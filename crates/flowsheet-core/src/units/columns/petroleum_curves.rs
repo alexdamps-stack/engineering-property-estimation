@@ -9,20 +9,27 @@
 //! light ends) have no boiling-point characterisation in the package and are
 //! left out, and their mole fraction is reported with the curve.
 //!
-//! A side product may be specified by a cut point, the TBP or D86
-//! temperature at a liquid volume percent. Its molar flow then becomes the
-//! unknown of an outer quasi-Newton (Broyden) iteration on the logarithms of
-//! the cut-point products' molar flows, each evaluation a converged column
-//! (including any standard-volume products). The Jacobian starts from
+//! A product may be specified by a cut point, the TBP or D86 temperature at
+//! a liquid volume percent. An outer quasi-Newton (Broyden) iteration on the
+//! logarithms of side-product, reflux or bottoms flows meets the targets,
+//! with a converged column at each evaluation, including any standard-volume
+//! products. The Jacobian starts from
 //! forward differences. A cut point that the column cannot reach fails
 //! explicitly: a target outside the pseudo-components' TBP range, a column
 //! with no solution on the way, a residual that no longer decreases, or no
 //! convergence within the iteration limit.
 
+use std::borrow::Cow;
+use std::fmt;
+
 use thermo_data::{CurveComponent, D86_MAX_VOLUME_PERCENT, REPORTED_VOLUME_PERCENTS, TbpCurve};
 
-use super::petroleum::{DrawRate, PetroleumFractionatorSpec, standard_volumes};
-use super::{DistillationColumnResult, DistillationCondenser};
+use super::petroleum::{
+    DrawRate, FractionatorBottom, FractionatorTop, PetroleumFractionatorSpec, standard_volumes,
+};
+use super::{
+    BottomSpecification, DistillationColumnResult, DistillationCondenser, TopSpecification,
+};
 use crate::MaterialStream;
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional};
 use crate::units::{CalcContext, UnitOutput};
@@ -46,7 +53,7 @@ pub enum CurveBasis {
     AstmD86,
 }
 
-/// Cut-point specification of a side product: the temperature of its TBP or
+/// Cut-point specification of a product: the temperature of its TBP or
 /// D86 curve at a liquid volume percent distilled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CutPoint {
@@ -55,9 +62,9 @@ pub struct CutPoint {
     pub volume_percent: f64,
     /// Specified temperature, K.
     pub temperature_k: Option<f64>,
-    /// Starting molar flow of the product, mol/s. Without it the iteration
-    /// starts from the hydrocarbon feed flow divided by twice the number of
-    /// side products plus one.
+    /// Starting molar flow, mol/s. For a distillate cut point this is the
+    /// reflux flow, as it is for a bottoms cut point paired with a fixed
+    /// distillate rate. Otherwise it is the specified product's flow.
     pub estimate_mol_s: Option<f64>,
 }
 
@@ -73,31 +80,94 @@ impl Default for CutPoint {
 }
 
 impl CutPoint {
-    pub(super) fn issues(&self, out: &mut Vec<SpecIssue>) {
+    pub(super) fn issues(&self, out: &mut Vec<SpecIssue>, product: CutProduct) {
+        let (percent, temperature, flow) = match product {
+            CutProduct::Distillate => (
+                "distillate cut-point volume percent",
+                "distillate cut-point temperature",
+                "distillate cut-point flow estimate",
+            ),
+            CutProduct::Bottoms => (
+                "bottoms cut-point volume percent",
+                "bottoms cut-point temperature",
+                "bottoms cut-point flow estimate",
+            ),
+            CutProduct::SideDraw(_) => (
+                "side-product cut-point volume percent",
+                "side-product cut-point temperature",
+                "side-product cut-point flow estimate",
+            ),
+        };
         let max = match self.basis {
             CurveBasis::Tbp => 100.0,
             CurveBasis::AstmD86 => D86_MAX_VOLUME_PERCENT,
         };
         if !(0.0..=max).contains(&self.volume_percent) {
             out.push(SpecIssue {
-                field: "side-product cut-point volume percent",
+                field: percent,
                 problem: SpecProblem::OutOfRange,
             });
         }
-        check_optional(
-            out,
-            "side-product cut-point temperature",
-            self.temperature_k,
-            Sign::Positive,
-        );
+        check_optional(out, temperature, self.temperature_k, Sign::Positive);
         if let Some(estimate) = self.estimate_mol_s
             && !(estimate.is_finite() && estimate > 0.0)
         {
             out.push(SpecIssue {
-                field: "side-product cut-point flow estimate",
+                field: flow,
                 problem: SpecProblem::OutOfRange,
             });
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CutProduct {
+    Distillate,
+    Bottoms,
+    SideDraw(usize),
+}
+
+impl fmt::Display for CutProduct {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Distillate => f.write_str("distillate"),
+            Self::Bottoms => f.write_str("bottoms"),
+            Self::SideDraw(k) => write!(f, "side draw {}", k + 1),
+        }
+    }
+}
+
+/// The top specification refers to total distillate, including both outlets
+/// of a partial vapor-and-liquid condenser.
+fn distillate_composition<'a>(
+    spec: &PetroleumFractionatorSpec,
+    outlets: &'a [MaterialStream],
+) -> Cow<'a, [f64]> {
+    let overhead = &outlets[0];
+    let z = |outlet: &'a MaterialStream| {
+        outlet
+            .state
+            .as_ref()
+            .expect("column products carry a state")
+            .mole_fractions
+            .as_slice()
+    };
+    if matches!(
+        spec.condenser,
+        DistillationCondenser::PartialVaporLiquid { .. }
+    ) {
+        let liquid = &outlets[2 + usize::from(spec.side_draws)];
+        let vapor_share =
+            overhead.molar_flow_mol_s / (overhead.molar_flow_mol_s + liquid.molar_flow_mol_s);
+        Cow::Owned(
+            z(overhead)
+                .iter()
+                .zip(z(liquid))
+                .map(|(y, x)| vapor_share * y + (1.0 - vapor_share) * x)
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(z(overhead))
     }
 }
 
@@ -105,7 +175,7 @@ impl CutPoint {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProductCurve {
     /// Outlet port label (`overhead`, `bottoms`, `side draw k`,
-    /// `liquid distillate`).
+    /// `liquid distillate`) or `total distillate` for a combined cut-point curve.
     pub product: String,
     /// Mole fraction of the product without a boiling-point
     /// characterisation (database components), left out of the curve.
@@ -201,9 +271,27 @@ pub(super) fn product_curves(
 ) -> Result<Vec<ProductCurve>, String> {
     let data = CurveData::new(ctx)?;
     let mut curves = Vec::new();
-    for (label, outlet) in product_labels(spec).into_iter().zip(&output.outlets) {
-        let Some(state) = &outlet.state else { continue };
-        let points = data.curve(&state.mole_fractions).and_then(|curve| {
+    let total = (matches!(spec.top, FractionatorTop::DistillateCutPoint(_))
+        && matches!(
+            spec.condenser,
+            DistillationCondenser::PartialVaporLiquid { .. }
+        ))
+    .then(|| {
+        (
+            "total distillate".to_owned(),
+            distillate_composition(spec, &output.outlets),
+        )
+    });
+    let products = product_labels(spec)
+        .into_iter()
+        .zip(&output.outlets)
+        .filter_map(|(label, outlet)| {
+            let state = outlet.state.as_ref()?;
+            Some((label, Cow::Borrowed(state.mole_fractions.as_slice())))
+        })
+        .chain(total);
+    for (label, z) in products {
+        let points = data.curve(&z).and_then(|curve| {
             let Some((curve, excluded)) = curve else {
                 return Ok(None);
             };
@@ -231,21 +319,49 @@ pub(super) fn product_curves(
     Ok(curves)
 }
 
-/// Solves a column calculation with the cut-point products' molar flows.
+/// Solves a column calculation at the trial molar flows.
 type Rates = fn(
     &PetroleumFractionatorSpec,
     &[MaterialStream],
     &CalcContext<'_>,
+    Option<f64>,
 ) -> Result<(UnitOutput, DistillationColumnResult), String>;
 
-/// Solves the fractionator with cut-point side products by an outer
-/// iteration on their molar flows; `rates` solves the column at fixed flows.
+/// Solves a fractionator with cut points by an outer iteration on trial
+/// molar flows; `rates` solves the column at those flows.
 pub(super) fn solve(
     spec: &PetroleumFractionatorSpec,
     inlets: &[MaterialStream],
     ctx: &CalcContext<'_>,
     rates: Rates,
 ) -> Result<(UnitOutput, DistillationColumnResult), String> {
+    let draws = usize::from(spec.side_draws);
+    let top = match spec.top {
+        FractionatorTop::DistillateCutPoint(c) => Some((CutProduct::Distillate, c)),
+        FractionatorTop::Column(_) => None,
+    };
+    let bottom = match spec.bottom {
+        FractionatorBottom::ReboilerCutPoint(c) => Some((CutProduct::Bottoms, c)),
+        _ => None,
+    };
+    let cuts: Vec<_> = top
+        .into_iter()
+        .chain(bottom)
+        .chain((0..draws).filter_map(|k| match spec.product(k).rate {
+            DrawRate::CutPoint(c) => Some((CutProduct::SideDraw(k), c)),
+            _ => None,
+        }))
+        .collect();
+    if cuts.is_empty() {
+        return rates(spec, inlets, ctx, None);
+    }
+    // When D is already specified, the bottoms flow follows from the total
+    // material balance. Vary reflux in that case to change its composition.
+    let bottoms_vary_reflux = bottom.is_some()
+        && matches!(
+            spec.top,
+            FractionatorTop::Column(TopSpecification::DistillateRate(_))
+        );
     let data = CurveData::new(ctx)?;
     if data.0.iter().all(Option::is_none) {
         return Err(
@@ -253,21 +369,13 @@ pub(super) fn solve(
                 .into(),
         );
     }
-    let draws = usize::from(spec.side_draws);
-    let cuts: Vec<(usize, CutPoint)> = (0..draws)
-        .filter_map(|k| match spec.products.get(k).map(|p| p.rate) {
-            Some(DrawRate::CutPoint(c)) => Some((k, c)),
-            _ => None,
-        })
-        .collect();
     let (low, high) = data.range()?;
     let mut targets = Vec::new();
-    for (k, cut) in &cuts {
+    for (product, cut) in &cuts {
         let target = cut.temperature_k.expect("checked cut-point temperature");
         if cut.basis == CurveBasis::Tbp && !(low < target && target < high) {
             return Err(format!(
-                "petroleum fractionator side draw {} cut point {target} K is not attainable: the pseudo-components' TBP curve spans {low:.2} to {high:.2} K",
-                k + 1
+                "petroleum fractionator {product} cut point {target} K is not attainable: the pseudo-components' TBP curve spans {low:.2} to {high:.2} K"
             ));
         }
         targets.push(target);
@@ -276,31 +384,101 @@ pub(super) fn solve(
         .iter()
         .map(|s| s.molar_flow_mol_s)
         .sum();
-    let start = feed / (2.0 * (draws as f64 + 1.0));
+    let side_start = feed / (2.0 * (draws as f64 + 1.0));
+    let side_total: f64 = (0..draws)
+        .map(|k| match spec.product(k).rate {
+            DrawRate::Molar(Some(flow)) => flow,
+            DrawRate::CutPoint(c) => c.estimate_mol_s.unwrap_or(side_start),
+            _ => side_start,
+        })
+        .sum();
+    let liquid_distillate = match spec.condenser {
+        DistillationCondenser::PartialVaporLiquid {
+            liquid_distillate_mol_s,
+        } => liquid_distillate_mol_s.expect("checked liquid distillate rate"),
+        _ => 0.0,
+    };
+    let available_to_bottoms = feed - side_total - liquid_distillate;
+    let bottoms_start = if available_to_bottoms > 0.0 {
+        0.5 * available_to_bottoms
+    } else {
+        0.5 * side_start
+    };
+    let reflux_start = match (&spec.top, &spec.bottom) {
+        (FractionatorTop::Column(TopSpecification::DistillateRate(Some(d))), _) => 2.0 * d,
+        (_, FractionatorBottom::Reboiler(BottomSpecification::DistillateFraction(Some(f)))) => {
+            2.0 * f * feed
+        }
+        _ => 0.6 * feed,
+    };
     let mut u: Vec<f64> = cuts
         .iter()
-        .map(|(_, c)| c.estimate_mol_s.unwrap_or(start).ln())
+        .map(|(product, c)| {
+            let start = match product {
+                CutProduct::Distillate => reflux_start,
+                CutProduct::Bottoms if bottoms_vary_reflux => reflux_start,
+                CutProduct::Bottoms => bottoms_start,
+                CutProduct::SideDraw(_) => side_start,
+            };
+            c.estimate_mol_s.unwrap_or(start).ln()
+        })
         .collect();
+    let flow_labels: Vec<_> = cuts
+        .iter()
+        .map(|(product, _)| match product {
+            CutProduct::Distillate => "reflux (distillate target)".to_owned(),
+            CutProduct::Bottoms if bottoms_vary_reflux => "reflux (bottoms target)".to_owned(),
+            _ => product.to_string(),
+        })
+        .collect();
+    let flow_labels = flow_labels.join(", ");
     let mut column = spec.clone();
     column.products.resize(draws, Default::default());
     let evaluate =
         |u: &[f64]| -> Result<(Vec<f64>, (UnitOutput, DistillationColumnResult)), String> {
             let mut column = column.clone();
-            for ((k, _), u) in cuts.iter().zip(u) {
-                column.products[*k].rate = DrawRate::Molar(Some(u.exp()));
+            let mut fixed_reflux = None;
+            for ((product, _), u) in cuts.iter().zip(u) {
+                let rate = u.exp();
+                if !(rate.is_finite() && rate > 0.0) {
+                    return Err(format!(
+                        "{product} trial molar flow must be positive and finite"
+                    ));
+                }
+                let flow = Some(rate);
+                match product {
+                    CutProduct::Distillate => {
+                        column.top = TopSpecification::RefluxRate(flow).into()
+                    }
+                    CutProduct::Bottoms if bottoms_vary_reflux => fixed_reflux = flow,
+                    CutProduct::Bottoms => {
+                        column.bottom =
+                            FractionatorBottom::Reboiler(BottomSpecification::BottomsRate(flow))
+                    }
+                    CutProduct::SideDraw(k) => column.products[*k].rate = DrawRate::Molar(flow),
+                }
             }
-            let solved = rates(&column, inlets, ctx)?;
+            let solved = rates(&column, inlets, ctx, fixed_reflux)?;
             let mut residuals = Vec::new();
-            for ((k, cut), target) in cuts.iter().zip(&targets) {
-                let state = solved.0.outlets[2 + k]
-                    .state
-                    .as_ref()
-                    .expect("column products carry a state");
-                let (curve, _) = data.curve(&state.mole_fractions)?.ok_or_else(|| {
-                    format!(
-                        "side draw {} carries no pseudo-component for its cut point",
-                        k + 1
-                    )
+            let outlets = &solved.0.outlets;
+            let composition = |i: usize| {
+                Cow::Borrowed(
+                    outlets[i]
+                        .state
+                        .as_ref()
+                        .expect("column products carry a state")
+                        .mole_fractions
+                        .as_slice(),
+                )
+            };
+            for ((product, cut), target) in cuts.iter().zip(&targets) {
+                let z = match product {
+                    CutProduct::Distillate => distillate_composition(spec, outlets),
+                    CutProduct::Bottoms => composition(1),
+                    CutProduct::SideDraw(k) => composition(2 + k),
+                };
+                let (curve, _) = data.curve(&z)?.ok_or_else(|| {
+                    format!("{product} carries no pseudo-component for its cut point")
                 })?;
                 let t = match cut.basis {
                     CurveBasis::Tbp => curve.temperature_at(cut.volume_percent),
@@ -315,7 +493,7 @@ pub(super) fn solve(
     let norm = |r: &[f64]| r.iter().map(|r| r * r).sum::<f64>().sqrt();
     let (mut r, mut solved) = evaluate(&u).map_err(|e| {
         format!(
-            "petroleum fractionator cut-point iteration at the starting side-product molar flows {:?} mol/s: {e}",
+            "petroleum fractionator cut-point iteration at the starting molar flows ({flow_labels}) {:?} mol/s: {e}",
             flows(&u)
         )
     })?;
@@ -327,7 +505,7 @@ pub(super) fn solve(
             shifted[j] += DIFFERENCE_STEP;
             let (rj, _) = evaluate(&shifted).map_err(|e| {
                 format!(
-                    "petroleum fractionator cut-point sensitivity at side-product molar flows {:?} mol/s: {e}",
+                    "petroleum fractionator cut-point sensitivity at molar flows ({flow_labels}) {:?} mol/s: {e}",
                     flows(&shifted)
                 )
             })?;
@@ -337,6 +515,9 @@ pub(super) fn solve(
         }
         Ok(jac)
     };
+    if r.iter().all(|r| r.abs() <= CUT_POINT_TOLERANCE_K) {
+        return Ok(solved);
+    }
     let mut jac = jacobian(&u, &r)?;
     let mut fresh = true;
     let mut limited = 0;
@@ -346,7 +527,7 @@ pub(super) fn solve(
         }
         let step = solve_linear(&jac, &r.iter().map(|r| -r).collect::<Vec<_>>()).ok_or_else(|| {
             format!(
-                "petroleum fractionator cut points do not respond independently to the side-product molar flows {:?} mol/s",
+                "petroleum fractionator cut points do not respond independently to the trial molar flows ({flow_labels}) {:?} mol/s",
                 flows(&u)
             )
         })?;
@@ -373,14 +554,28 @@ pub(super) fn solve(
                 fresh = true;
                 continue;
             }
-            return Err(unattained(&cuts, &targets, &r, &flows(&u), failure));
+            return Err(unattained(
+                &cuts,
+                &targets,
+                &r,
+                &flows(&u),
+                &flow_labels,
+                failure,
+            ));
         };
         // Steps cut back by column failures twice in a row: the targets lie
         // beyond the flows the column can deliver.
         if failure.is_some() {
             limited += 1;
             if limited >= 2 {
-                return Err(unattained(&cuts, &targets, &rt, &flows(&trial), failure));
+                return Err(unattained(
+                    &cuts,
+                    &targets,
+                    &rt,
+                    &flows(&trial),
+                    &flow_labels,
+                    failure,
+                ));
             }
         } else {
             limited = 0;
@@ -402,27 +597,26 @@ pub(super) fn solve(
         return Ok(solved);
     }
     Err(format!(
-        "petroleum fractionator cut points did not converge in {CUT_POINT_ITERATIONS} iterations (residuals {r:?} K at side-product molar flows {:?} mol/s)",
+        "petroleum fractionator cut points did not converge in {CUT_POINT_ITERATIONS} iterations (residuals {r:?} K at molar flows ({flow_labels}) {:?} mol/s)",
         flows(&u)
     ))
 }
 
 fn unattained(
-    cuts: &[(usize, CutPoint)],
+    cuts: &[(CutProduct, CutPoint)],
     targets: &[f64],
     residuals: &[f64],
     flows: &[f64],
+    flow_labels: &str,
     failure: Option<String>,
 ) -> String {
     let parts: Vec<String> = cuts
         .iter()
         .zip(targets)
         .zip(residuals)
-        .zip(flows)
-        .map(|((((k, cut), target), r), f)| {
+        .map(|(((product, cut), target), r)| {
             format!(
-                "side draw {} {} {} vol% {target} K (closest {:.4} K at {f:.6} mol/s)",
-                k + 1,
+                "{product} {} {} vol% {target} K (reached {:.4} K)",
                 match cut.basis {
                     CurveBasis::Tbp => "TBP",
                     CurveBasis::AstmD86 => "D86",
@@ -439,7 +633,7 @@ fn unattained(
         |e| format!("the column solve fails beyond these flows: {e}"),
     );
     format!(
-        "petroleum fractionator cut-point specification could not be met: {}; {reason}",
+        "petroleum fractionator cut-point specification could not be met: {} at molar flows ({flow_labels}) {flows:?} mol/s; {reason}",
         parts.join(", ")
     )
 }
@@ -495,7 +689,7 @@ mod tests {
             temperature_k: None,
             estimate_mol_s: Some(-1.0),
         }
-        .issues(&mut issues);
+        .issues(&mut issues, CutProduct::SideDraw(0));
         let fields: Vec<_> = issues.iter().map(|i| i.field).collect();
         assert_eq!(
             fields,
@@ -511,7 +705,7 @@ mod tests {
             temperature_k: Some(500.0),
             ..Default::default()
         }
-        .issues(&mut issues);
+        .issues(&mut issues, CutProduct::SideDraw(0));
         assert!(issues.is_empty());
     }
 

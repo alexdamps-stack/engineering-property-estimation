@@ -12,7 +12,7 @@ use flowsheet_core::units::columns::packing_data::{
 use flowsheet_core::units::columns::{
     BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget, CurveBasis,
     CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate, FractionatorBottom,
-    MAX_COLUMN_PORTS, MAX_COLUMN_STAGES, MAX_DISTILLATION_INTERNAL_STAGES,
+    FractionatorTop, MAX_COLUMN_PORTS, MAX_COLUMN_STAGES, MAX_DISTILLATION_INTERNAL_STAGES,
     PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
     ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom, TopSpecification,
 };
@@ -22,6 +22,8 @@ use super::{
     choice, count_field, drawn_only_note, note_row, opt_field, optional_field, value_field,
 };
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity};
+
+const CUT_POINT_CHOICE: usize = 6;
 
 /// Form of a [`ColumnSpec`]. Feeds and side draws are numbered ports; a
 /// connected port cannot be removed (disconnect it first).
@@ -208,7 +210,32 @@ fn petroleum_form(
         &mut s.pressure_drop,
         units,
     );
-    top_form(ui, &mut s.top, units, components);
+    let top = match &s.top {
+        FractionatorTop::Column(top) => Some(top),
+        FractionatorTop::DistillateCutPoint(_) => None,
+    };
+    if let Some(picked) = top_choice(ui, top, true) {
+        s.top = if picked == CUT_POINT_CHOICE {
+            FractionatorTop::DistillateCutPoint(CutPoint::default())
+        } else {
+            new_top_spec(picked).into()
+        };
+    }
+    match &mut s.top {
+        FractionatorTop::Column(top) => top_fields(ui, top, units, components),
+        FractionatorTop::DistillateCutPoint(cut) => {
+            cut_point_form(ui, "Distillate", "reflux flow estimate", cut, units);
+            if matches!(
+                s.condenser,
+                DistillationCondenser::PartialVaporLiquid { .. }
+            ) {
+                note_row(
+                    ui,
+                    "The cut point uses the combined vapor and liquid distillate.",
+                );
+            }
+        }
+    }
     let steam = s.steam() as usize;
     match choice(
         ui,
@@ -220,12 +247,38 @@ fn petroleum_form(
         Some(1) if steam != 1 => s.bottom = FractionatorBottom::StrippingSteam,
         _ => {}
     }
-    match &mut s.bottom {
-        FractionatorBottom::Reboiler(bottom) => bottom_form(ui, bottom, units, components),
-        FractionatorBottom::StrippingSteam => note_row(
+    if s.steam() {
+        note_row(
             ui,
             "Steam enters the adiabatic bottom stage; the top specification is the only one.",
-        ),
+        );
+    } else {
+        let bottom = match &s.bottom {
+            FractionatorBottom::Reboiler(bottom) => Some(bottom),
+            _ => None,
+        };
+        if let Some(picked) = bottom_choice(ui, bottom, true) {
+            s.bottom = if picked == CUT_POINT_CHOICE {
+                FractionatorBottom::ReboilerCutPoint(CutPoint::default())
+            } else {
+                FractionatorBottom::Reboiler(new_bottom_spec(picked))
+            };
+        }
+        match &mut s.bottom {
+            FractionatorBottom::Reboiler(bottom) => bottom_fields(ui, bottom, units, components),
+            FractionatorBottom::ReboilerCutPoint(cut) => {
+                let flow = if matches!(
+                    s.top,
+                    FractionatorTop::Column(TopSpecification::DistillateRate(_))
+                ) {
+                    "reflux flow estimate"
+                } else {
+                    "flow estimate"
+                };
+                cut_point_form(ui, "Bottoms", flow, cut, units);
+            }
+            FractionatorBottom::StrippingSteam => unreachable!("reboiled bottom"),
+        }
     }
     note_row(
         ui,
@@ -291,7 +344,13 @@ fn petroleum_form(
                     Quantity::VolumeFlow,
                     units,
                 ),
-                DrawRate::CutPoint(cut) => cut_point_form(ui, i + 1, cut, units),
+                DrawRate::CutPoint(cut) => cut_point_form(
+                    ui,
+                    &format!("Product {}", i + 1),
+                    "flow estimate",
+                    cut,
+                    units,
+                ),
             }
         });
         if product != original {
@@ -455,13 +514,19 @@ fn side_stripper_form(
     }
 }
 
-/// Cut-point specification of side product `n`: TBP or ASTM D86 temperature
+/// Cut-point specification of a product: TBP or ASTM D86 temperature
 /// at a liquid volume percent, with an optional starting molar flow.
-fn cut_point_form(ui: &mut Ui, n: usize, cut: &mut CutPoint, units: DisplayUnits) {
+fn cut_point_form(
+    ui: &mut Ui,
+    product: &str,
+    estimate: &str,
+    cut: &mut CutPoint,
+    units: DisplayUnits,
+) {
     let current = (cut.basis == CurveBasis::AstmD86) as usize;
     match choice(
         ui,
-        &format!("Product {n} curve"),
+        &format!("{product} curve"),
         current,
         &["TBP", "ASTM D86 (from TBP)"],
     ) {
@@ -477,7 +542,7 @@ fn cut_point_form(ui: &mut Ui, n: usize, cut: &mut CutPoint, units: DisplayUnits
     } else {
         95.0
     };
-    let label = ui.label(format!("Product {n} volume distilled"));
+    let label = ui.label(format!("{product} volume distilled"));
     ui.add(
         DragValue::new(&mut cut.volume_percent)
             .range(0.0..=max)
@@ -489,12 +554,12 @@ fn cut_point_form(ui: &mut Ui, n: usize, cut: &mut CutPoint, units: DisplayUnits
     ui.end_row();
     opt_field(
         ui,
-        &format!("Product {n} cut-point temperature"),
+        &format!("{product} cut-point temperature"),
         &mut cut.temperature_k,
         Quantity::Temperature,
         units,
     );
-    ui.label(format!("Product {n} flow estimate"));
+    ui.label(format!("{product} {estimate}"));
     ui.horizontal(|ui| match &mut cut.estimate_mol_s {
         Some(v) => {
             let mut shown = units.si_to_display(Quantity::MolarFlow, *v);
@@ -527,9 +592,9 @@ fn cut_point_form(ui: &mut Ui, n: usize, cut: &mut CutPoint, units: DisplayUnits
     ui.end_row();
     note_row(
         ui,
-        "The product's molar flow is iterated until its curve meets the cut point. Curves are \
-         on a pseudo-component basis (TBP by component boiling intervals; D86 by the inverse \
-         API Riazi–Daubert method, 0–95 vol%).",
+        "The solver adjusts the indicated molar flow until the curve meets the cut point. \
+         Curves use characterised pseudo-components. D86 is converted from TBP and is \
+         available through 95 vol%.",
     );
 }
 
@@ -624,38 +689,56 @@ fn target_form(
 }
 
 fn top_form(ui: &mut Ui, top: &mut TopSpecification, u: DisplayUnits, components: &[String]) {
+    if let Some(picked) = top_choice(ui, Some(top), false) {
+        *top = new_top_spec(picked);
+    }
+    top_fields(ui, top, u, components);
+}
+
+fn top_choice(ui: &mut Ui, top: Option<&TopSpecification>, petroleum: bool) -> Option<usize> {
     use TopSpecification as T;
     let current = match top {
-        T::RefluxRatio(_) => 0,
-        T::RefluxRate(_) => 1,
-        T::DistillateRate(_) => 2,
-        T::CondenserDuty(_) => 3,
-        T::DistillatePurity(_) => 4,
-        T::DistillateRecovery(_) => 5,
+        Some(T::RefluxRatio(_)) => 0,
+        Some(T::RefluxRate(_)) => 1,
+        Some(T::DistillateRate(_)) => 2,
+        Some(T::CondenserDuty(_)) => 3,
+        Some(T::DistillatePurity(_)) => 4,
+        Some(T::DistillateRecovery(_)) => 5,
+        None => CUT_POINT_CHOICE,
     };
-    if let Some(picked) = choice(
+    let labels = [
+        "Reflux ratio",
+        "Reflux rate",
+        "Distillate rate",
+        "Condenser duty",
+        "Distillate purity",
+        "Distillate recovery",
+        "Distillate cut point (TBP / D86)",
+    ];
+    choice(
         ui,
         "Top specification",
         current,
-        &[
-            "Reflux ratio",
-            "Reflux rate",
-            "Distillate rate",
-            "Condenser duty",
-            "Distillate purity",
-            "Distillate recovery",
-        ],
-    ) && picked != current
-    {
-        *top = match picked {
-            0 => T::RefluxRatio(None),
-            1 => T::RefluxRate(None),
-            2 => T::DistillateRate(None),
-            3 => T::CondenserDuty(None),
-            4 => T::DistillatePurity(Default::default()),
-            _ => T::DistillateRecovery(Default::default()),
-        };
+        &labels[..CUT_POINT_CHOICE + usize::from(petroleum)],
+    )
+    .filter(|&picked| picked != current)
+}
+
+fn new_top_spec(picked: usize) -> TopSpecification {
+    use TopSpecification as T;
+    match picked {
+        0 => T::RefluxRatio(None),
+        1 => T::RefluxRate(None),
+        2 => T::DistillateRate(None),
+        3 => T::CondenserDuty(None),
+        4 => T::DistillatePurity(Default::default()),
+        5 => T::DistillateRecovery(Default::default()),
+        _ => unreachable!("conventional top specification"),
     }
+}
+
+fn top_fields(ui: &mut Ui, top: &mut TopSpecification, u: DisplayUnits, components: &[String]) {
+    use TopSpecification as T;
     match top {
         T::RefluxRatio(v) => opt_field(ui, "Reflux ratio L/D", v, Quantity::Factor, u),
         T::RefluxRate(v) => opt_field(ui, "Reflux molar flow", v, Quantity::MolarFlow, u),
@@ -672,38 +755,65 @@ fn bottom_form(
     u: DisplayUnits,
     components: &[String],
 ) {
+    if let Some(picked) = bottom_choice(ui, Some(bottom), false) {
+        *bottom = new_bottom_spec(picked);
+    }
+    bottom_fields(ui, bottom, u, components);
+}
+
+fn bottom_choice(
+    ui: &mut Ui,
+    bottom: Option<&BottomSpecification>,
+    petroleum: bool,
+) -> Option<usize> {
     use BottomSpecification as B;
     let current = match bottom {
-        B::DistillateFraction(_) => 0,
-        B::BottomsRate(_) => 1,
-        B::ReboilerDuty(_) => 2,
-        B::BoilupRatio(_) => 3,
-        B::BottomsPurity(_) => 4,
-        B::BottomsRecovery(_) => 5,
+        Some(B::DistillateFraction(_)) => 0,
+        Some(B::BottomsRate(_)) => 1,
+        Some(B::ReboilerDuty(_)) => 2,
+        Some(B::BoilupRatio(_)) => 3,
+        Some(B::BottomsPurity(_)) => 4,
+        Some(B::BottomsRecovery(_)) => 5,
+        None => CUT_POINT_CHOICE,
     };
-    if let Some(picked) = choice(
+    let labels = [
+        "Distillate to feed",
+        "Bottoms rate",
+        "Reboiler duty",
+        "Boilup ratio",
+        "Bottoms purity",
+        "Bottoms recovery",
+        "Bottoms cut point (TBP / D86)",
+    ];
+    choice(
         ui,
         "Bottom specification",
         current,
-        &[
-            "Distillate to feed",
-            "Bottoms rate",
-            "Reboiler duty",
-            "Boilup ratio",
-            "Bottoms purity",
-            "Bottoms recovery",
-        ],
-    ) && picked != current
-    {
-        *bottom = match picked {
-            0 => B::DistillateFraction(None),
-            1 => B::BottomsRate(None),
-            2 => B::ReboilerDuty(None),
-            3 => B::BoilupRatio(None),
-            4 => B::BottomsPurity(Default::default()),
-            _ => B::BottomsRecovery(Default::default()),
-        };
+        &labels[..CUT_POINT_CHOICE + usize::from(petroleum)],
+    )
+    .filter(|&picked| picked != current)
+}
+
+fn new_bottom_spec(picked: usize) -> BottomSpecification {
+    use BottomSpecification as B;
+    match picked {
+        0 => B::DistillateFraction(None),
+        1 => B::BottomsRate(None),
+        2 => B::ReboilerDuty(None),
+        3 => B::BoilupRatio(None),
+        4 => B::BottomsPurity(Default::default()),
+        5 => B::BottomsRecovery(Default::default()),
+        _ => unreachable!("conventional bottom specification"),
     }
+}
+
+fn bottom_fields(
+    ui: &mut Ui,
+    bottom: &mut BottomSpecification,
+    u: DisplayUnits,
+    components: &[String],
+) {
+    use BottomSpecification as B;
     match bottom {
         B::DistillateFraction(v) => opt_field(ui, "Feed to distillate", v, Quantity::Fraction, u),
         B::BottomsRate(v) => opt_field(ui, "Bottoms molar flow", v, Quantity::MolarFlow, u),

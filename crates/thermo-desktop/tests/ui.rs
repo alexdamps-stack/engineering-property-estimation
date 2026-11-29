@@ -2541,6 +2541,73 @@ fn petroleum_fractionator_form_offers_cut_point_products() {
 }
 
 #[test]
+fn petroleum_fractionator_form_offers_end_product_cut_points() {
+    use flowsheet_core::units::{
+        ColumnSpec,
+        columns::{CutPoint, FractionatorBottom, FractionatorTop, TopSpecification},
+    };
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let column = ed.add_unit_at(UnitKind::PetroleumFractionator, egui::pos2(220.0, 150.0));
+    ed.selection = Some(Selection::Unit(column));
+    let mut h = harness(app, egui::Theme::Dark);
+
+    for label in [
+        "Distillate cut point (TBP / D86)",
+        "Bottoms cut point (TBP / D86)",
+    ] {
+        h.get_by_label(label).scroll_to_me();
+        h.run();
+        h.get_by_label(label).click_accesskit();
+        h.run();
+    }
+    for product in ["Distillate", "Bottoms"] {
+        h.get_by_label(&format!("{product} volume distilled"));
+        h.get_by_label(&format!("{product} cut-point temperature"));
+    }
+    h.get_by_label("Distillate reflux flow estimate");
+    h.get_by_label("Bottoms flow estimate");
+    let unit = h.state().editor().fs.unit(column).unwrap();
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)) = &unit.spec else {
+        panic!("{:?}", unit.spec)
+    };
+    assert_eq!(
+        spec.top,
+        FractionatorTop::DistillateCutPoint(CutPoint::default())
+    );
+    assert_eq!(
+        spec.bottom,
+        FractionatorBottom::ReboilerCutPoint(CutPoint::default())
+    );
+    assert_eq!(unit.ports().last().unwrap().label(), "reboiler duty");
+
+    h.get_by_label("Distillate rate").scroll_to_me();
+    h.run();
+    h.get_by_label("Distillate rate").click_accesskit();
+    h.run();
+    h.get_by_label("Bottoms reflux flow estimate");
+    assert!(
+        h.query_by_label("Distillate cut-point temperature")
+            .is_none()
+    );
+    h.get_by_label("Stripping steam (no reboiler)")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("Stripping steam (no reboiler)")
+        .click_accesskit();
+    h.run();
+    assert!(h.query_by_label("Bottoms cut point (TBP / D86)").is_none());
+    let unit = h.state().editor().fs.unit(column).unwrap();
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)) = &unit.spec else {
+        panic!("{:?}", unit.spec)
+    };
+    assert_eq!(spec.top, TopSpecification::DistillateRate(None).into());
+    assert_eq!(spec.bottom, FractionatorBottom::StrippingSteam);
+    assert_eq!(unit.ports().last().unwrap().label(), "stripping steam");
+}
+
+#[test]
 fn petroleum_fractionator_form_edits_pump_arounds_and_side_strippers() {
     use flowsheet_core::units::{
         ColumnSpec,

@@ -420,7 +420,7 @@ pub struct DistillationColumnEstimate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProductCurveEstimate {
-    /// Outlet port label.
+    /// Outlet port label or `total distillate` for a combined cut-point curve.
     pub product: String,
     /// Mole fraction left out of the pseudo-component curve.
     pub excluded_mole_fraction: f64,
