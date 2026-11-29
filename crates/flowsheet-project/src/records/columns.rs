@@ -13,9 +13,10 @@ use flowsheet_core::units::columns::packing_data::{
 use flowsheet_core::units::columns::{
     AbsorberSpec, BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget,
     CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate,
-    FractionatorBottom, LiquidSideDraw, MAX_COLUMN_PORTS, PetroleumFractionatorSpec, PumpAround,
-    PumpAroundCooling, ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux, SideProduct,
-    SideStripper, SideStripperBottom, TopSpecification, VaporSideDraw,
+    FractionatorBottom, FractionatorTop, LiquidSideDraw, MAX_COLUMN_PORTS,
+    PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
+    ShortcutCondenser, ShortcutReflux, SideProduct, SideStripper, SideStripperBottom,
+    TopSpecification, VaporSideDraw,
 };
 use serde::{Deserialize, Serialize};
 
@@ -466,10 +467,7 @@ impl DrawRateRecord {
             Self::MolarFlowMolS(v) | Self::StandardLiquidVolumeFlowM3S(v) => {
                 v.into_iter().collect()
             }
-            Self::CutPoint(c) => [Some(c.volume_percent), c.temperature_k, c.estimate_mol_s]
-                .into_iter()
-                .flatten()
-                .collect(),
+            Self::CutPoint(c) => c.numbers().collect(),
         }
     }
 }
@@ -482,7 +480,7 @@ pub(crate) enum CurveBasisRecord {
     AstmD86,
 }
 
-/// Cut-point specification of a side product (#190).
+/// Cut-point specification of a fractionator product (#190).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CutPointRecord {
@@ -491,6 +489,18 @@ pub(crate) struct CutPointRecord {
     temperature_k: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     estimate_mol_s: Option<f64>,
+}
+
+impl CutPointRecord {
+    fn numbers(&self) -> impl Iterator<Item = f64> {
+        [
+            Some(self.volume_percent),
+            self.temperature_k,
+            self.estimate_mol_s,
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 impl From<CutPoint> for CutPointRecord {
@@ -1062,6 +1072,11 @@ pub(crate) enum ColumnRecord {
         distillate_fraction: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bottom_specification: Option<BottomSpecificationRecord>,
+        /// Alternative top and reboiler specifications, respectively.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distillate_cut_point: Option<CutPointRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bottoms_cut_point: Option<CutPointRecord>,
         /// Stripping steam instead of a reboiler; no bottom specification.
         #[serde(default, skip_serializing_if = "is_false")]
         stripping_steam: bool,
@@ -1162,6 +1177,8 @@ impl ColumnRecord {
                 top_specification,
                 distillate_fraction,
                 bottom_specification,
+                distillate_cut_point,
+                bottoms_cut_point,
                 pump_arounds,
                 side_strippers,
                 ..
@@ -1180,6 +1197,12 @@ impl ColumnRecord {
                 .flatten()
                 .collect();
                 values.extend(products.iter().flat_map(|p| p.rate.numbers()));
+                values.extend(
+                    distillate_cut_point
+                        .iter()
+                        .flat_map(CutPointRecord::numbers),
+                );
+                values.extend(bottoms_cut_point.iter().flat_map(CutPointRecord::numbers));
                 values.extend(internals.iter().flat_map(|i| i.numbers()));
                 values.extend(pump_arounds.iter().flat_map(PumpAroundRecord::numbers));
                 values.extend(side_strippers.iter().filter_map(SideStripperRecord::number));
@@ -1250,10 +1273,14 @@ impl From<&ColumnSpec> for ColumnRecord {
                 },
             },
             ColumnSpec::PetroleumFractionator(x) => {
-                let (reflux_ratio, top_specification) = top_record(&x.top);
+                let (reflux_ratio, top_specification) = match &x.top {
+                    FractionatorTop::Column(t) => top_record(t),
+                    FractionatorTop::DistillateCutPoint(_) => (None, None),
+                };
                 let (distillate_fraction, bottom_specification) = match &x.bottom {
                     FractionatorBottom::Reboiler(b) => bottom_record(b),
-                    FractionatorBottom::StrippingSteam => (None, None),
+                    FractionatorBottom::ReboilerCutPoint(_)
+                    | FractionatorBottom::StrippingSteam => (None, None),
                 };
                 Self::PetroleumFractionator {
                     side_draws: x.side_draws,
@@ -1270,6 +1297,14 @@ impl From<&ColumnSpec> for ColumnRecord {
                     top_specification,
                     distillate_fraction,
                     bottom_specification,
+                    distillate_cut_point: match x.top {
+                        FractionatorTop::DistillateCutPoint(c) => Some(c.into()),
+                        FractionatorTop::Column(_) => None,
+                    },
+                    bottoms_cut_point: match x.bottom {
+                        FractionatorBottom::ReboilerCutPoint(c) => Some(c.into()),
+                        _ => None,
+                    },
                     stripping_steam: x.steam(),
                     pump_arounds: x.pump_arounds.iter().map(|&p| p.into()).collect(),
                     side_strippers: x.side_strippers.iter().map(|&s| s.into()).collect(),
@@ -1395,6 +1430,8 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 top_specification,
                 distillate_fraction,
                 bottom_specification,
+                distillate_cut_point,
+                bottoms_cut_point,
                 stripping_steam,
                 pump_arounds,
                 side_strippers,
@@ -1409,14 +1446,29 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                             .into(),
                     );
                 }
+                let top = if let Some(cut) = distillate_cut_point {
+                    if reflux_ratio.is_some() || top_specification.is_some() {
+                        return Err("petroleum fractionator has both a distillate cut point and another top specification".into());
+                    }
+                    FractionatorTop::DistillateCutPoint(cut.into())
+                } else {
+                    top_spec(reflux_ratio, top_specification)?.into()
+                };
+                let conventional_bottom =
+                    distillate_fraction.is_some() || bottom_specification.is_some();
                 let bottom = if stripping_steam {
-                    if distillate_fraction.is_some() || bottom_specification.is_some() {
+                    if conventional_bottom || bottoms_cut_point.is_some() {
                         return Err(
                             "petroleum fractionator has both stripping steam and a reboiler specification"
                                 .into(),
                         );
                     }
                     FractionatorBottom::StrippingSteam
+                } else if let Some(cut) = bottoms_cut_point {
+                    if conventional_bottom {
+                        return Err("petroleum fractionator has both a bottoms cut point and another reboiler specification".into());
+                    }
+                    FractionatorBottom::ReboilerCutPoint(cut.into())
                 } else {
                     FractionatorBottom::Reboiler(bottom_spec(
                         distillate_fraction,
@@ -1436,7 +1488,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                     condenser_pressure_drop_pa,
                     pressure_drop: pressure_drop.into(),
                     condenser: condenser.into(),
-                    top: top_spec(reflux_ratio, top_specification)?,
+                    top,
                     bottom,
                     pump_arounds: pump_arounds.into_iter().map(Into::into).collect(),
                     side_strippers: side_strippers.into_iter().map(Into::into).collect(),

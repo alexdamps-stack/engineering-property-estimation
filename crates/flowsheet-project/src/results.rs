@@ -267,16 +267,30 @@ pub struct UnitResult {
     /// (A14, #182; added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotating: Option<RotatingPerformance>,
+    /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
     /// Engine warnings (for example a single-phase separator).
     pub warnings: Vec<String>,
-    /// Largest scaled component balance residual (internal units only).
+    /// Largest scaled component balance residual (internal units and audits).
     pub max_scaled_component_residual: Option<f64>,
-    /// Scaled energy balance residual (internal units only).
+    /// Scaled energy balance residual (internal units and audits).
     pub scaled_energy_residual: Option<f64>,
+    /// Unscaled residuals of a read-only Balance audit, in package order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_residuals: Option<AuditResiduals>,
     /// Reactors only (format 4): extents, generation and standard heat of
     /// reaction of the solved state. `None` for other units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<ReactionResult>,
+}
+
+/// Signed outlet-minus-inlet residuals of a Balance audit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditResiduals {
+    pub component_flows_mol_s: Vec<f64>,
+    pub energy_w: f64,
 }
 
 /// Reacting terms of a solved reactor.
@@ -406,7 +420,7 @@ pub struct DistillationColumnEstimate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProductCurveEstimate {
-    /// Outlet port label.
+    /// Outlet port label or `total distillate` for a combined cut-point curve.
     pub product: String,
     /// Mole fraction left out of the pseudo-component curve.
     pub excluded_mole_fraction: f64,
@@ -966,6 +980,17 @@ impl ResultSet {
                         liquid_extractor: u.liquid_extractor.as_ref().map(Into::into),
                         three_phase_column: u.three_phase_column.as_ref().map(Into::into),
                         rotating: u.rotating.as_ref().map(Into::into),
+                        spreadsheet: u.spreadsheet.as_ref().map(|cells| {
+                            cells
+                                .iter()
+                                .map(|(address, result)| {
+                                    (
+                                        address.to_string(),
+                                        result.map_err(|error| error.to_string()),
+                                    )
+                                })
+                                .collect()
+                        }),
                         warnings: u.warnings.clone(),
                         max_scaled_component_residual: u
                             .balance
@@ -975,6 +1000,18 @@ impl ResultSet {
                             .balance
                             .as_ref()
                             .map(|b| b.scaled_energy_residual),
+                        audit_residuals: u
+                            .balance
+                            .as_ref()
+                            .filter(|_| {
+                                fs.unit(*id).is_some_and(|unit| {
+                                    unit.kind == flowsheet_core::UnitKind::Balance
+                                })
+                            })
+                            .map(|b| AuditResiduals {
+                                component_flows_mol_s: b.component_residuals_mol_s.clone(),
+                                energy_w: b.energy_residual_w,
+                            }),
                         reaction: u
                             .balance
                             .as_ref()
@@ -1104,6 +1141,11 @@ impl ResultSet {
         for (id, u) in &self.units {
             if bad(u.duty_w)
                 || opt(u.transferred_duty_w)
+                || u.spreadsheet.as_ref().is_some_and(|cells| {
+                    cells
+                        .values()
+                        .any(|result| result.as_ref().is_ok_and(|&v| bad(v)))
+                })
                 || u.material_exchange.as_ref().is_some_and(|x| {
                     bad(x.molar_flow_mol_s)
                         || bad(x.enthalpy_flow_w)
@@ -1142,6 +1184,9 @@ impl ResultSet {
                 || u.rotating.as_ref().is_some_and(|r| r.numbers().any(bad))
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
+                || u.audit_residuals.as_ref().is_some_and(|r| {
+                    bad(r.energy_w) || r.component_flows_mol_s.iter().any(|v| bad(*v))
+                })
                 || u.reaction.as_ref().is_some_and(|r| {
                     bad(r.standard_reaction_enthalpy_w)
                         || bad(r.mass_residual_kg_s)
@@ -1205,10 +1250,18 @@ impl ResultSet {
         None
     }
 
-    /// Describes the first stored composition or material exchange with a
+    /// Describes the first stored component array with a
     /// component count different from the package, if any.
     pub(crate) fn first_component_mismatch(&self, components: usize) -> Option<String> {
         for (id, u) in &self.units {
+            if let Some(r) = &u.audit_residuals
+                && r.component_flows_mol_s.len() != components
+            {
+                return Some(format!(
+                    "stored balance audit of unit {id} has {} residuals for {components} components",
+                    r.component_flows_mol_s.len(),
+                ));
+            }
             if let Some(r) = &u.reaction
                 && r.generation_mol_s.len() != components
             {

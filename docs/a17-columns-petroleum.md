@@ -31,10 +31,12 @@ the project results and the desktop panel show them unchanged.
   modelled: a condenser liquid that splits fails as
   "stage 1 liquid splits into two liquids".
 - **Top specification.** The distillation set: reflux ratio, reflux rate,
-  distillate rate, condenser duty, distillate mole fraction or recovery.
+  distillate rate, condenser duty, distillate mole fraction or recovery, plus
+  a TBP or D86 cut point on the total distillate.
 - **Bottom.** *Reboiler*: a partial reboiler with one of the distillation
   bottom specifications (distillate fraction, bottoms rate, reboiler duty,
-  boilup ratio, bottoms mole fraction or recovery) and the `reboiler duty`
+  boilup ratio, bottoms mole fraction or recovery) or a TBP or D86 cut point
+  on the bottoms, and the `reboiler duty`
   energy inlet. *Stripping steam*: a `stripping steam` inlet enters the bottom
   stage, which is adiabatic and has no reboiler. The zero bottom duty replaces
   the second specification, so the distillate becomes a Newton unknown
@@ -97,22 +99,34 @@ draws, liquid distillate) reports TBP and D86 temperatures at 5, 10, 30, 50,
 `distillation_column.product_curves` behind format version 4 (results
 saved before it load with no curves) and shown in the desktop results.
 
-**Cut-point side products.** `DrawRate::CutPoint` specifies the TBP (0–100
-vol%) or D86 (0–95 vol%) temperature of a side product at a volume percent,
-with an optional starting molar flow (default: hydrocarbon feed flow divided
-by twice the number of side products plus one). The molar flows of all
-cut-point products are the unknowns of an outer Broyden iteration on their
-logarithms, started from a forward-difference Jacobian; each evaluation is a
-converged column, including any standard-volume products. Steps are limited
-to a factor e^0.5 and halved (at most four times) until the residual norm
-decreases. Converged when every cut point is met within 1e-6 K
-(`CUT_POINT_TOLERANCE_K`), at most 25 iterations. Explicit failures: a TBP
-target outside the pseudo-components' TBP span; a column solve that fails on
-two consecutive steps ("not attainable", with the closest temperature and
-flow); a residual that no longer decreases after a Jacobian refresh;
-interdependent cut points (singular Jacobian); no convergence. Cut points
-on the distillate or bottoms, gap/overlap specifications and light ends in
-the curves are not implemented.
+**Cut-point specifications.** A cut point sets the TBP (0–100 vol%) or D86
+(0–95 vol%) temperature at a selected volume percent. Each cut point takes
+one specification. Select **Distillate cut point** as the top specification,
+**Bottoms cut point** as the reboiler specification, or **Cut point** as a
+side-product rate. A steam-stripped bottom has zero duty, which takes the
+bottom specification. Its distillate and side products can still use cut
+points. For a partial vapor-and-liquid condenser, the distillate cut uses
+the molar-flow-weighted composition of both outlets. The results add a
+`total distillate` curve alongside the two outlet curves in this case.
+
+The outer Broyden iteration varies the logarithms of the reflux flow for a
+distillate cut, the bottoms flow for a bottoms cut, and the side-product flow
+for a side cut. When a fixed total distillate rate is paired with a bottoms
+cut, the material balance sets the bottoms flow and the iteration varies
+reflux instead. The optional starting estimate is in mol/s of the flow being
+varied. By default reflux starts at twice the specified distillate flow, or
+60% of the main feed when that flow is free. The bottoms estimate starts at
+half the main feed remaining after estimated side draws and any fixed liquid
+distillate. A side draw starts at the main feed divided by
+`2 × (number of side products + 1)`.
+
+Each evaluation solves the column, including any standard-volume products.
+The algorithm starts with a forward-difference Jacobian, limits flow changes
+to a factor of `exp(0.5)`, and halves a step up to four times to reduce the
+residual norm. Convergence requires every target to be met within 1e-6 K in
+at most 25 iterations. The solver reports targets beyond the TBP span,
+singular sensitivities, stalled residuals, failed trial solves and iteration
+limits.
 
 ## Pump-arounds and side strippers
 
@@ -265,6 +279,15 @@ column against the petroleum-v1 budgets (the recovered draw flows agree to
 points, the stored record, a save/reload round trip and results without
 curves.
 
+The same independent fixtures supply targets for a simultaneous overhead
+TBP 95%, bottoms D86 50% and side-draw TBP 95% solve, a bottoms TBP 50%
+solve at fixed total distillate rate, and an overhead D86 95% solve with
+stripping steam and a partial condenser. The tests check the recovered
+stage profiles, outlet flows and compositions, duties and balances, plus
+the end-cut records and conflicts on load. An analytical TBP median from
+the two outlet flow compositions checks the combined curve of a split
+distillate in a column with standard-volume side draws.
+
 This is implementation agreement for the stated equilibrium-stage model, not
 accuracy against plant data or a commercial simulator.
 
@@ -305,6 +328,12 @@ a reboiler specification is refused. A cut-point side product is stored as
 "temperature_k": …, "estimate_mol_s": …}}}` (estimate omitted when unset),
 also behind format version 4.
 
+End-product cuts use optional `distillate_cut_point` and `bottoms_cut_point`
+fields with the same object as `cut_point`. They use format version 4 and
+are omitted unless selected. The reader rejects a cut point alongside
+another specification for the same end, including stripping steam with a
+bottoms cut point.
+
 Pump-arounds and side strippers are two further optional lists behind format
 version 4 (no bump), omitted when empty, so every earlier fractionator record
 loads without them and is written back unchanged:
@@ -333,11 +362,9 @@ omitted when empty.
   only (no partial vaporisation on return is checked for a duty
   specification) and have no temperature-drop or return-flow-ratio
   specifications.
-- **Further curve specifications.** Cut points on the distillate or bottoms
-  (they would replace a top or bottom specification), 5–95 % gap and overlap
-  specifications between products, and light ends in the curves (database
-  components lack boiling-point and standard-density data). Side-product cut
-  points are implemented (above).
+- **Further curve specifications.** 5–95% gap and overlap specifications
+  between products, and light ends in the curves (database components lack
+  boiling-point and standard-density data).
 - **Three-phase condenser / free-water decant**, needed for realistic steam
   stripping with a cold reflux drum.
 - Tray efficiencies, overflash and heater (furnace)

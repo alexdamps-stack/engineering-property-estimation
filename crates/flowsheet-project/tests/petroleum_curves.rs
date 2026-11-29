@@ -1,4 +1,4 @@
-//! Petroleum fractionator product curves and cut-point side products (#190)
+//! Petroleum fractionator product curves and cut-point specifications (#190)
 //! against the independent references of `petroleum-curves-v1.json` (Python
 //! standard library on the teqp columns of `petroleum-v1.json`); explicit
 //! failures; persistence and results saved before the curves.
@@ -8,8 +8,8 @@ use std::ops::ControlFlow;
 use flowsheet_core::units::ColumnSpec;
 use flowsheet_core::units::columns::{
     BottomSpecification, CUT_POINT_TOLERANCE_K, ColumnInternals, ColumnPressureDrop, CurveBasis,
-    CutPoint, DistillationCondenser, DrawRate, FractionatorBottom, PetroleumFractionatorSpec,
-    SideProduct, TopSpecification,
+    CutPoint, DistillationCondenser, DrawRate, FractionatorBottom, FractionatorTop,
+    PetroleumFractionatorSpec, SideProduct, TopSpecification,
 };
 use flowsheet_core::{EnergySourceDuty, PortRef, StreamId, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{
@@ -110,7 +110,7 @@ fn spec_for(case: &Value) -> PetroleumFractionatorSpec {
             "total" => DistillationCondenser::Total,
             _ => DistillationCondenser::PartialVapor,
         },
-        top: TopSpecification::RefluxRatio(Some(number(&case["top"]["reflux_ratio"]))),
+        top: TopSpecification::RefluxRatio(Some(number(&case["top"]["reflux_ratio"]))).into(),
         bottom: if case["steam"].is_null() {
             FractionatorBottom::Reboiler(BottomSpecification::DistillateFraction(Some(number(
                 &case["bottom"]["distillate_fraction"],
@@ -183,6 +183,7 @@ impl Rig {
         let outlets: Vec<usize> = [1, 2]
             .into_iter()
             .chain((1..=spec.side_draws).map(|k| index(&format!("side draw {k}"))))
+            .chain(ports.iter().position(|p| p.label() == "liquid distillate"))
             .collect();
         let products = outlets
             .into_iter()
@@ -236,6 +237,338 @@ impl Rig {
         let error = self.solve().unwrap_err();
         assert_eq!(error.unit, Some(self.column), "{}", error.message);
         error.message
+    }
+}
+
+fn reference_cut(id: &str, product: &str, basis: CurveBasis, volume_percent: f64) -> CutPoint {
+    let fixture = curves();
+    let curve = fixture["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["case"] == id && p["product"] == product)
+        .unwrap();
+    let field = match basis {
+        CurveBasis::Tbp => "tbp_K",
+        CurveBasis::AstmD86 => "d86_K",
+    };
+    let point = curve[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|point| number(&point[0]) == volume_percent)
+        .unwrap();
+    CutPoint {
+        basis,
+        volume_percent,
+        temperature_k: Some(number(&point[1])),
+        estimate_mol_s: None,
+    }
+}
+
+fn assert_cut(result: &ResultSet, column: UnitId, label: &str, cut: CutPoint) {
+    let column = result.units[&column].distillation_column.as_ref().unwrap();
+    let curve = column
+        .product_curves
+        .iter()
+        .find(|c| c.product == label)
+        .unwrap();
+    let points = match cut.basis {
+        CurveBasis::Tbp => &curve.tbp_k,
+        CurveBasis::AstmD86 => &curve.d86_k,
+    };
+    let point = points.iter().find(|p| p[0] == cut.volume_percent).unwrap();
+    assert!(
+        (point[1] - cut.temperature_k.unwrap()).abs() <= CUT_POINT_TOLERANCE_K,
+        "{label}: {} K",
+        point[1]
+    );
+}
+
+fn assert_reference_column(rig: &Rig, result: &ResultSet, base: &Value) {
+    let unit = &result.units[&rig.column];
+    assert!(unit.max_scaled_component_residual.unwrap() < 1e-9);
+    assert!(unit.scaled_energy_residual.unwrap().abs() < 1e-9);
+    let column = unit.distillation_column.as_ref().unwrap();
+    let fixture = columns();
+    let within = |actual: f64, expected: f64, quantity: &str| {
+        let budget = numbers(&fixture["tolerances"][quantity]);
+        assert!(
+            (actual - expected).abs() <= budget[0] + expected.abs() * budget[1],
+            "{quantity}: {actual} vs {expected}"
+        );
+    };
+    within(
+        column.reflux_mol_s.unwrap(),
+        number(&base["reflux_mol_s"]),
+        "molar_flow_mol_s",
+    );
+    within(
+        column.condenser_duty_w.abs(),
+        number(&base["condenser_duty_W"]),
+        "duty_W",
+    );
+    within(
+        column.reboiler_duty_w,
+        number(&base["reboiler_duty_W"]),
+        "duty_W",
+    );
+    for (t, expected) in column
+        .stage_temperatures_k
+        .iter()
+        .zip(numbers(&base["stage_temperatures_K"]))
+    {
+        within(*t, expected, "temperature_K");
+    }
+    for (stream, expected) in rig.products.iter().zip(base["outlets"].as_array().unwrap()) {
+        let actual = &result.streams[stream];
+        within(
+            actual.molar_flow_mol_s,
+            number(&expected["molar_flow_mol_s"]),
+            "molar_flow_mol_s",
+        );
+        for (x, z) in actual
+            .state
+            .as_ref()
+            .unwrap()
+            .mole_fractions
+            .iter()
+            .zip(numbers(&expected["z"]))
+        {
+            within(*x, z, "composition");
+        }
+    }
+}
+
+#[test]
+fn end_and_side_cut_points_recover_the_independent_reboiled_column() {
+    let id = "crude-two-draws-reboiled-PR";
+    let base = case(id);
+    let top = CutPoint {
+        estimate_mol_s: Some(56.0),
+        ..reference_cut(id, "overhead", CurveBasis::Tbp, 95.0)
+    };
+    let bottom = reference_cut(id, "bottoms", CurveBasis::AstmD86, 50.0);
+    let side = reference_cut(id, "side draw 1", CurveBasis::Tbp, 95.0);
+    let mut spec = spec_for(&base);
+    spec.top = FractionatorTop::DistillateCutPoint(top);
+    spec.bottom = FractionatorBottom::ReboilerCutPoint(bottom);
+    spec.products[0].rate = DrawRate::CutPoint(side);
+    let mut rig = Rig::new(&base, spec.clone());
+    let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    for (label, cut) in [
+        ("overhead", top),
+        ("bottoms", bottom),
+        ("side draw 1", side),
+    ] {
+        assert_cut(&result, rig.column, label, cut);
+    }
+    assert_reference_column(&rig, &result, &base);
+
+    rig.project.results = Some(result);
+    let saved = rig.project.to_json().unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(reopened.to_json().unwrap(), saved);
+    assert_eq!(
+        reopened.flowsheet.unit(rig.column).unwrap().spec,
+        UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec))
+    );
+    let value: Value = serde_json::from_str(&saved).unwrap();
+    let record = &value["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["kind"] == "petroleum_fractionator")
+        .unwrap()["spec"]["unit"];
+    assert_eq!(
+        record["distillate_cut_point"],
+        json!({"basis":"tbp", "volume_percent":95.0,
+        "temperature_k": top.temperature_k, "estimate_mol_s":56.0})
+    );
+    assert_eq!(
+        record["bottoms_cut_point"],
+        json!({"basis":"astm_d86", "volume_percent":50.0,
+        "temperature_k": bottom.temperature_k})
+    );
+}
+
+#[test]
+fn bottoms_cut_at_fixed_distillate_rate_recovers_reference_by_varying_reflux() {
+    let id = "crude-two-draws-reboiled-PR";
+    let base = case(id);
+    let bottom = CutPoint {
+        estimate_mol_s: Some(65.0),
+        ..reference_cut(id, "bottoms", CurveBasis::Tbp, 50.0)
+    };
+    let mut spec = spec_for(&base);
+    spec.top = TopSpecification::DistillateRate(Some(number(&base["distillate_mol_s"]))).into();
+    spec.bottom = FractionatorBottom::ReboilerCutPoint(bottom);
+    let rig = Rig::new(&base, spec);
+    let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    assert_cut(&result, rig.column, "bottoms", bottom);
+    assert_reference_column(&rig, &result, &base);
+}
+
+#[test]
+fn distillate_cut_on_a_steam_bottom_recovers_the_independent_partial_column() {
+    let id = "crude-steam-stripped-PR";
+    let base = case(id);
+    let top = reference_cut(id, "overhead", CurveBasis::AstmD86, 95.0);
+    let mut spec = spec_for(&base);
+    spec.top = FractionatorTop::DistillateCutPoint(top);
+    let rig = Rig::new(&base, spec);
+    let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    assert_cut(&result, rig.column, "overhead", top);
+    assert_reference_column(&rig, &result, &base);
+}
+
+#[test]
+fn split_distillate_cut_uses_both_outlets_at_a_fixed_liquid_rate() {
+    let base = case("crude-volume-draws-partial-pressure-drop-PR");
+    let mut spec = spec_for(&base);
+    spec.condenser = DistillationCondenser::PartialVaporLiquid {
+        liquid_distillate_mol_s: Some(5.0),
+    };
+    let mut rig = Rig::new(&base, spec.clone());
+    let reference = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    let vapor = &reference.streams[&rig.products[0]];
+    let liquid = &reference.streams[rig.products.last().unwrap()];
+    let product_moles = |i: usize| {
+        vapor.molar_flow_mol_s * vapor.state.as_ref().unwrap().mole_fractions[i]
+            + liquid.molar_flow_mol_s * liquid.state.as_ref().unwrap().mole_fractions[i]
+    };
+    // Independent TBP interpolation for the equal-width cuts in this assay.
+    // At the median, fill whole intervals and then the needed share of the last one.
+    let components = base["components"].as_array().unwrap();
+    let volumes: Vec<_> = components
+        .iter()
+        .enumerate()
+        .map(|(i, c)| product_moles(i) * number(&c["standard_liquid_volume_m3_per_mol"]))
+        .collect();
+    let tb0 = number(&components[0]["normal_boiling_point_K"]);
+    let width = number(&components[1]["normal_boiling_point_K"]) - tb0;
+    let median = 0.5 * volumes.iter().sum::<f64>();
+    let (i, upper_volume) = volumes
+        .iter()
+        .scan(0.0, |sum, v| {
+            *sum += v;
+            Some(*sum)
+        })
+        .enumerate()
+        .find(|(_, upper)| *upper >= median)
+        .unwrap();
+    let target = tb0 + width * (i as f64 + 0.5 - (upper_volume - median) / volumes[i]);
+    let top = CutPoint {
+        basis: CurveBasis::Tbp,
+        volume_percent: 50.0,
+        temperature_k: Some(target),
+        estimate_mol_s: Some(70.0),
+    };
+    spec.top = FractionatorTop::DistillateCutPoint(top);
+    rig.set(spec);
+    let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    assert_cut(&result, rig.column, "total distillate", top);
+    let column = result.units[&rig.column]
+        .distillation_column
+        .as_ref()
+        .unwrap();
+    for label in ["overhead", "liquid distillate"] {
+        let curve = column
+            .product_curves
+            .iter()
+            .find(|c| c.product == label)
+            .unwrap();
+        let median = curve.tbp_k.iter().find(|point| point[0] == 50.0).unwrap()[1];
+        assert!(
+            (median - target).abs() > 0.1,
+            "{label}: {median} K vs {target} K"
+        );
+    }
+    assert!((column.reflux_mol_s.unwrap() - 75.0).abs() < 2e-5);
+    assert!((result.streams[&rig.products[0]].molar_flow_mol_s - 20.0).abs() < 1e-10);
+    assert!((result.streams[rig.products.last().unwrap()].molar_flow_mol_s - 5.0).abs() < 1e-10);
+}
+
+#[test]
+fn invalid_and_overspecified_end_cuts_are_rejected() {
+    let id = "crude-two-draws-reboiled-PR";
+    let base = case(id);
+    let mut spec = spec_for(&base);
+    spec.top = FractionatorTop::DistillateCutPoint(CutPoint {
+        basis: CurveBasis::AstmD86,
+        volume_percent: 96.0,
+        ..CutPoint::default()
+    });
+    spec.bottom = FractionatorBottom::ReboilerCutPoint(CutPoint {
+        temperature_k: Some(450.0),
+        estimate_mol_s: Some(-1.0),
+        ..CutPoint::default()
+    });
+    let mut rig = Rig::new(&base, spec.clone());
+    let issues = rig.project.flowsheet.unit(rig.column).unwrap().issues();
+    let fields: Vec<_> = issues.iter().map(|i| i.field).collect();
+    assert_eq!(
+        fields,
+        [
+            "distillate cut-point volume percent",
+            "distillate cut-point temperature",
+            "bottoms cut-point flow estimate"
+        ]
+    );
+
+    spec.top = FractionatorTop::DistillateCutPoint(CutPoint {
+        temperature_k: Some(600.0),
+        ..CutPoint::default()
+    });
+    spec.bottom =
+        FractionatorBottom::ReboilerCutPoint(reference_cut(id, "bottoms", CurveBasis::Tbp, 50.0));
+    rig.set(spec);
+    let message = rig.error();
+    assert!(
+        message.contains("distillate cut point") && message.contains("is not attainable"),
+        "{message}"
+    );
+
+    let json: Value = serde_json::from_str(&rig.project.to_json().unwrap()).unwrap();
+    for (field, extra, expected) in [
+        (
+            "reflux_ratio",
+            json!(2.0),
+            "both a distillate cut point and another top specification",
+        ),
+        (
+            "top_specification",
+            json!({"distillate_rate_mol_s": 30.0}),
+            "both a distillate cut point and another top specification",
+        ),
+        (
+            "distillate_fraction",
+            json!(0.3),
+            "both a bottoms cut point and another reboiler specification",
+        ),
+        (
+            "bottom_specification",
+            json!({"bottoms_rate_mol_s": 40.0}),
+            "both a bottoms cut point and another reboiler specification",
+        ),
+        (
+            "stripping_steam",
+            json!(true),
+            "both stripping steam and a reboiler specification",
+        ),
+    ] {
+        let mut overspecified = json.clone();
+        let record = overspecified["units"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|u| u["kind"] == "petroleum_fractionator")
+            .unwrap();
+        record["spec"]["unit"][field] = extra;
+        let message = Project::from_json(&overspecified.to_string())
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(expected), "{message}");
     }
 }
 

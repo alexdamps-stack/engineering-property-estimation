@@ -1,5 +1,5 @@
 //! Simple and logical group: component splitter (#172), multiplier /
-//! duplicator (#173), selector (#174), stream cutter (#175), tank (#178),
+//! duplicator (#173), selector (#174), Virtual Stream, stream cutter (#175), tank (#178),
 //! adjust (#212), set (#213), spreadsheet / calculator (#214), balance
 //! (#215), recycle block (#216), control blocks (#217) and user / CAPE-OPEN
 //! unit (#218).
@@ -8,11 +8,21 @@
 //! Logical blocks (adjust, set, spreadsheet, control) have no material
 //! ports; the variable links they need are part of this group's design.
 
+mod balance;
 mod component_splitter;
+mod set;
+mod spreadsheet;
 mod tank;
+mod virtual_stream;
 
+pub(crate) use balance::audit;
+pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
 pub use component_splitter::ComponentSplitterSpec;
+pub(crate) use set::SetPlan;
+pub use set::{SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
+pub use spreadsheet::*;
 pub use tank::TankSpec;
+pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
 
 use super::{CalcContext, DRAWN_ONLY, GroupSpec, UnitInputs, UnitOutput, kind_info, numbered};
 use crate::engine::{MaterialExchange, MaterialStream, empty};
@@ -40,12 +50,20 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
         UnitKind::ComponentSplitter => kind_info("Component splitter", "X", M, &SPLIT, &DUTY, 172),
         UnitKind::Multiplier => kind_info("Stream multiplier", "MULT", M, &SINGLE, &[], 173),
         UnitKind::Selector => kind_info("Stream selector", "SEL", M, &SELECTED, &[], 174),
+        UnitKind::VirtualStream => KindInfo {
+            label: "Virtual Stream",
+            tag_series: "VS",
+            category: M,
+            ports: &[],
+            energy_ports: &[],
+            issue: None,
+        },
         UnitKind::StreamCutter => kind_info("Stream cutter", "CUT", M, &SINGLE, &[], 175),
         UnitKind::Tank => kind_info("Tank", "TK", S, &SINGLE, &DUTY, 178),
         UnitKind::Adjust => kind_info("Adjust", "ADJ", L, &[], &[], 212),
         UnitKind::Set => kind_info("Set", "SET", L, &[], &[], 213),
         UnitKind::Spreadsheet => kind_info("Spreadsheet", "SPRDSHT", L, &[], &[], 214),
-        UnitKind::Balance => kind_info("Balance", "BAL", L, &SINGLE, &[], 215),
+        UnitKind::Balance => kind_info("Balance", "BAL", L, &[], &[], 215),
         UnitKind::RecycleBlock => kind_info("Recycle", "RCY", L, &SINGLE, &[], 216),
         UnitKind::ControlBlock => kind_info("Control block", "CTL", L, &[], &[], 217),
         UnitKind::UserUnit => kind_info("User unit", "UOP", X, &SINGLE, &DUTY, 218),
@@ -59,10 +77,12 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         UnitKind::ComponentSplitter
         | UnitKind::Multiplier
         | UnitKind::Selector
-        | UnitKind::Tank => CalculationStatus::Calculated,
-        UnitKind::Balance => CalculationStatus::DrawnOnly(
-            "requires stream references and a solver for unknown balance variables",
-        ),
+        | UnitKind::Spreadsheet
+        | UnitKind::VirtualStream
+        | UnitKind::Set
+        | UnitKind::Tank
+        | UnitKind::Balance
+        | UnitKind::RecycleBlock => CalculationStatus::Calculated,
         _ => DRAWN_ONLY,
     }
 }
@@ -76,6 +96,8 @@ pub enum SimpleLogicalSpec {
     Multiplier(MultiplierSpec),
     /// Stream selector (#174).
     Selector(SelectorSpec),
+    /// Source selection and independently scaled material copies.
+    VirtualStream(VirtualStreamSpec),
     /// Stream cutter (#175).
     StreamCutter(StreamCutterSpec),
     /// Tank (#178).
@@ -134,19 +156,8 @@ pub struct StreamCutterSpec {}
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AdjustSpec {}
 
-/// Set specification (#213).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SetSpec {}
-
-/// Spreadsheet specification (#214).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SpreadsheetSpec {}
-
-/// Balance specification (#215).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct BalanceSpec {}
-
-/// Recycle block specification (#216).
+/// Recycle block specification (#216). Placement on a loop selects its
+/// outlet as a tear for the network solver, using the default start and limits.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecycleBlockSpec {}
 
@@ -165,6 +176,7 @@ pub(crate) fn default_spec(kind: UnitKind) -> SimpleLogicalSpec {
         UnitKind::ComponentSplitter => S::ComponentSplitter(Default::default()),
         UnitKind::Multiplier => S::Multiplier(Default::default()),
         UnitKind::Selector => S::Selector(Default::default()),
+        UnitKind::VirtualStream => S::VirtualStream(Default::default()),
         UnitKind::StreamCutter => S::StreamCutter(Default::default()),
         UnitKind::Tank => S::Tank(Default::default()),
         UnitKind::Adjust => S::Adjust(Default::default()),
@@ -185,6 +197,7 @@ impl GroupSpec for SimpleLogicalSpec {
             S::ComponentSplitter(_) => UnitKind::ComponentSplitter,
             S::Multiplier(_) => UnitKind::Multiplier,
             S::Selector(_) => UnitKind::Selector,
+            S::VirtualStream(_) => UnitKind::VirtualStream,
             S::StreamCutter(_) => UnitKind::StreamCutter,
             S::Tank(_) => UnitKind::Tank,
             S::Adjust(_) => UnitKind::Adjust,
@@ -227,6 +240,16 @@ impl GroupSpec for SimpleLogicalSpec {
                 issues
             }
             SimpleLogicalSpec::Tank(s) => s.issues(),
+            SimpleLogicalSpec::VirtualStream(s) => s.issues(),
+            SimpleLogicalSpec::Set(s) => s.issues(),
+            SimpleLogicalSpec::Balance(BalanceSpec::Audit { references })
+                if references.is_empty() =>
+            {
+                vec![SpecIssue {
+                    field: "balance references",
+                    problem: SpecProblem::Missing,
+                }]
+            }
             _ => Vec::new(),
         }
     }
@@ -234,6 +257,8 @@ impl GroupSpec for SimpleLogicalSpec {
     fn variable_ports(&self) -> Vec<PortSpec> {
         match self {
             SimpleLogicalSpec::Selector(s) => numbered(PortSpec::inlet("in"), s.inlets).collect(),
+            SimpleLogicalSpec::VirtualStream(s) => s.ports(),
+            SimpleLogicalSpec::Balance(BalanceSpec::Legacy) => SINGLE.to_vec(),
             _ => Vec::new(),
         }
     }
@@ -251,6 +276,11 @@ pub(crate) fn calculate(
             component_splitter::calculate(s, &inputs.material[0], ctx)
         }
         SimpleLogicalSpec::Tank(s) => tank::calculate(s, &inputs.material[0], ctx),
+        SimpleLogicalSpec::VirtualStream(s) => s.calculate(inputs.material, ctx.component_count()),
+        // Its dependency and specification write are handled by the engine.
+        SimpleLogicalSpec::Set(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),
+        // The report-only cell calculation runs once solved streams are available.
+        SimpleLogicalSpec::Spreadsheet(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),
         SimpleLogicalSpec::Multiplier(s) => {
             let factor = s.factor.ok_or("missing flow factor")?;
             let inlet = &inputs.material[0];
@@ -291,6 +321,11 @@ pub(crate) fn calculate(
                 ..UnitOutput::new(vec![outlet.clone()], 0.0, vec![])
             })
         }
+        SimpleLogicalSpec::RecycleBlock(_) => Ok(UnitOutput::new(
+            vec![inputs.material[0].clone()],
+            0.0,
+            vec![],
+        )),
         _ => Err(super::not_implemented(kind)),
     }
 }

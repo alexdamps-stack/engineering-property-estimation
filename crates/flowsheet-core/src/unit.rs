@@ -304,6 +304,8 @@ pub enum UnitKind {
     Multiplier,
     /// Stream selector (#174).
     Selector,
+    /// Logical source selection and flow-scaled copies.
+    VirtualStream,
     /// Property-package / stream cutter (#175).
     StreamCutter,
     /// Three-phase separator (#176).
@@ -396,7 +398,7 @@ pub enum UnitKind {
 
 impl UnitKind {
     /// All kinds, in palette order (grouped by [`PaletteCategory`]).
-    pub const ALL: [UnitKind; 61] = [
+    pub const ALL: [UnitKind; 62] = [
         // Streams
         UnitKind::Feed,
         UnitKind::Product,
@@ -408,6 +410,7 @@ impl UnitKind {
         UnitKind::ComponentSplitter,
         UnitKind::Multiplier,
         UnitKind::Selector,
+        UnitKind::VirtualStream,
         UnitKind::StreamCutter,
         // Separators
         UnitKind::Separator,
@@ -480,8 +483,8 @@ impl UnitKind {
             AirCooler | FiredHeater | MultiStreamExchanger | PipeSegment | ReliefValve => {
                 UnitGroup::HeatTransport
             }
-            ComponentSplitter | Multiplier | Selector | StreamCutter | Tank | Adjust | Set
-            | Spreadsheet | Balance | RecycleBlock | ControlBlock | UserUnit => {
+            ComponentSplitter | Multiplier | Selector | VirtualStream | StreamCutter | Tank
+            | Adjust | Set | Spreadsheet | Balance | RecycleBlock | ControlBlock | UserUnit => {
                 UnitGroup::SimpleLogical
             }
             ConversionReactor | YieldReactor | EquilibriumReactor | GibbsReactor | Cstr
@@ -2118,7 +2121,10 @@ mod tests {
             assert!(kind.category().kinds().any(|k| k == kind));
             let existing = matches!(
                 kind,
-                UnitKind::Pump | UnitKind::Compressor | UnitKind::Expander
+                UnitKind::Pump
+                    | UnitKind::Compressor
+                    | UnitKind::Expander
+                    | UnitKind::VirtualStream
             );
             if kind.group() != UnitGroup::Core && !existing {
                 issues.push(kind.issue().expect("A17 kinds name their issue"));

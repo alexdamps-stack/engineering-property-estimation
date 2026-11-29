@@ -3,9 +3,12 @@
 
 use eframe::egui::{self, DragValue, RichText, Ui};
 use flowsheet_core::units::HeatTransportSpec;
+use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
+use flowsheet_core::units::simple_logical::CellAddress;
+use flowsheet_core::units::simple_logical::{BalanceSpec, SetSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
 };
@@ -14,7 +17,7 @@ use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use super::presentation::stream_summary;
 use super::reaction::chemistry_form;
-use super::spec::spec_form;
+use super::spec::{spec_form, spreadsheet};
 use super::{status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
@@ -50,12 +53,36 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         .package
         .as_ref()
         .map_or(&[][..], |p| p.components.as_slice());
-    egui::Grid::new(("spec", id))
-        .num_columns(2)
-        .spacing([8.0, 6.0])
-        .show(ui, |ui| spec_form(ui, unit.kind, &mut spec, u, components));
+    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &mut spec {
+        ui.push_id(("spreadsheet", id), |ui| {
+            spreadsheet::form(ui, spec, &ed.fs)
+        });
+    } else {
+        egui::Grid::new(("spec", id))
+            .num_columns(2)
+            .spacing([8.0, 6.0])
+            .show(ui, |ui| {
+                spec_form(ui, unit.kind, &mut spec, u, components, &ed.fs);
+                for writer in ed.fs.units() {
+                    if let Some(target) = SetSpec::of(&writer.spec).and_then(|s| s.target)
+                        && target.unit == id
+                    {
+                        ui.label(format!("Linked {}", target.field.label()));
+                        if ui.link(&writer.name).clicked() {
+                            ed.selection = Some(Selection::Unit(writer.id));
+                        }
+                        ui.end_row();
+                    }
+                }
+            });
+    }
     chemistry_form(ui, &mut spec, components, u);
     let issues = spec.issues();
+    if let Some(s @ BalanceSpec::Audit { .. }) = BalanceSpec::of(&spec)
+        && let Some(message) = s.reference_error(&ed.fs)
+    {
+        ui.colored_label(theme.error, message);
+    }
     if let Err(e) = ed.fs.try_set_spec(id, spec) {
         // For example fewer column feeds while the last one is connected.
         ed.status = Some(format!("Specification not changed: {e}."));
@@ -72,34 +99,39 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         feed_composition(ui, ed, id);
     }
 
-    ui.add_space(8.0);
-    ui.strong("Connections");
-    egui::Grid::new(("ports", id))
-        .num_columns(2)
-        .show(ui, |ui| {
-            for (i, port) in unit.ports().iter().enumerate() {
-                let label = match port.medium {
-                    PortMedium::Material => port.label(),
-                    PortMedium::Energy => format!("{port} (energy)"),
-                };
-                ui.label(label);
-                match ed.fs.stream_at(PortRef::new(id, i)) {
-                    Some(s) => {
-                        let sid = s.id;
-                        if ui.link(s.name.clone()).clicked() {
-                            ed.selection = Some(Selection::Stream(sid));
+    let ports = unit.ports();
+    if !matches!(unit.kind, UnitKind::Set | UnitKind::Spreadsheet)
+        && (unit.kind != UnitKind::Balance || !ports.is_empty())
+    {
+        ui.add_space(8.0);
+        ui.strong("Connections");
+        egui::Grid::new(("ports", id))
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (i, port) in ports.iter().enumerate() {
+                    let label = match port.medium {
+                        PortMedium::Material => port.label(),
+                        PortMedium::Energy => format!("{port} (energy)"),
+                    };
+                    ui.label(label);
+                    match ed.fs.stream_at(PortRef::new(id, i)) {
+                        Some(s) => {
+                            let sid = s.id;
+                            if ui.link(s.name.clone()).clicked() {
+                                ed.selection = Some(Selection::Stream(sid));
+                            }
+                        }
+                        None if port.optional => {
+                            ui.label(RichText::new("optional, not connected").weak());
+                        }
+                        None => {
+                            ui.label(RichText::new("not connected").color(theme.warning));
                         }
                     }
-                    None if port.optional => {
-                        ui.label(RichText::new("optional, not connected").weak());
-                    }
-                    None => {
-                        ui.label(RichText::new("not connected").color(theme.warning));
-                    }
+                    ui.end_row();
                 }
-                ui.end_row();
-            }
-        });
+            });
+    }
 
     unit_results(ui, ed, id, status, &fps);
     ui.add_space(12.0);
@@ -205,6 +237,24 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             return;
         };
         let stale = status == ItemStatus::Stale;
+        if let Some(cells) = &r.spreadsheet {
+            if cells.is_empty() {
+                ui.label("No cells configured.");
+            }
+            egui::Grid::new(("spreadsheet_results", id)).num_columns(2).show(ui, |ui| {
+                for address in CellAddress::all().map(|cell| cell.to_string()) {
+                    let Some(result) = cells.get(&address) else { continue };
+                    ui.label(address);
+                    match result {
+                        Ok(value) => ui.label(value_text(format!("{value:.8e}"), stale)),
+                        Err(error) if stale => ui.label(value_text(error.clone(), true)),
+                        Err(error) => ui.colored_label(theme.error, error),
+                    };
+                    ui.end_row();
+                }
+            });
+            return;
+        }
         egui::Grid::new(("unit_results", id))
             .num_columns(2)
             .show(ui, |ui| {
@@ -213,6 +263,17 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ed.results.as_ref()?.streams.get(&connected.id)
                 };
                 let temperature = |port| Some(stream(port)?.state.as_ref()?.temperature_k);
+                if kind == Some(UnitKind::PipeSegment)
+                    && let (Some(inlet), Some(outlet)) = (stream(0), stream(1))
+                    && let (Some(inlet), Some(outlet)) = (&inlet.state, &outlet.state)
+                {
+                    ui.label("Net pressure drop (inlet − outlet)");
+                    ui.label(value_text(
+                        format_quantity(u, Quantity::PressureDrop, inlet.pressure_pa - outlet.pressure_pa),
+                        stale,
+                    ));
+                    ui.end_row();
+                }
                 if matches!(
                     kind,
                     Some(
@@ -270,12 +331,36 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         false,
                     ));
                     ui.end_row();
-                    if matches!(s.thermal, AirCoolerThermal::HotEndApproach(_) | AirCoolerThermal::ColdEndApproach(_))
+                    if matches!(
+                        s.thermal,
+                        AirCoolerThermal::HotEndApproach(_)
+                            | AirCoolerThermal::ColdEndApproach(_)
+                            | AirCoolerThermal::Ua(_)
+                    )
                         && let Some(pre_fan) = s.pre_fan_air_outlet_temperature_k(r.duty_w)
                     {
                         ui.label("Pre-fan air outlet temperature");
                         ui.label(value_text(format_quantity(u, Quantity::Temperature, pre_fan), false));
                         ui.end_row();
+                        if matches!(s.thermal, AirCoolerThermal::Ua(_)) {
+                            let hot_gap = temperature(0).map(|t| t - pre_fan);
+                            let cold_gap = temperature(1)
+                                .zip(s.ambient_temperature_k)
+                                .map(|(hot, cold)| hot - cold);
+                            for (label, delta) in [
+                                ("Achieved hot-end approach", hot_gap),
+                                ("Achieved cold-end approach", cold_gap),
+                            ] {
+                                if let Some(delta) = delta {
+                                    ui.label(label);
+                                    ui.label(value_text(
+                                        format_quantity(u, Quantity::TemperatureDifference, delta),
+                                        false,
+                                    ));
+                                    ui.end_row();
+                                }
+                            }
+                        }
                     }
                     ui.label("Fan power");
                     ui.label(value_text(
@@ -572,6 +657,24 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ui.label(value_text(stream_summary(sr, u), st));
                         ui.end_row();
                     }
+                }
+                if let Some(audit) = &r.audit_residuals {
+                    ui.label("Audit residuals");
+                    ui.label("Out minus In");
+                    ui.end_row();
+                    if !stale && let Some(package) = &ed.package {
+                        for (id, flow) in package.components.iter().zip(&audit.component_flows_mol_s) {
+                            ui.label(format!("{id} residual"));
+                            ui.label(format_quantity(u, Quantity::MolarFlow, *flow));
+                            ui.end_row();
+                        }
+                    }
+                    ui.label("Energy residual");
+                    ui.label(value_text(
+                        format_quantity(u, Quantity::Duty, audit.energy_w),
+                        stale,
+                    ));
+                    ui.end_row();
                 }
                 if let (Some(c), Some(e)) =
                     (r.max_scaled_component_residual, r.scaled_energy_residual)

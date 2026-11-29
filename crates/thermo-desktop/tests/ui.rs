@@ -30,6 +30,91 @@ use thermo_desktop::view::{port_exit, port_pos, stream_route};
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
 
 #[test]
+fn desktop_recycle_block_places_connects_solves_and_reloads() {
+    let mut h = harness(
+        FlowsheetApp::with_recycle_demonstration(),
+        egui::Theme::Dark,
+    );
+    let ed = h.state_mut().editor_mut();
+    let original = ed
+        .fs
+        .streams()
+        .find(|s| s.name == "recycle")
+        .unwrap()
+        .clone();
+    ed.selection = Some(Selection::Stream(original.id));
+    let canvas_center = ed.canvas_rect.center();
+    h.event(Event::PointerMoved(canvas_center));
+    h.step();
+    key(&mut h, Key::Delete);
+    assert!(h.state().editor().fs.stream(original.id).is_none());
+    for category in PaletteCategory::ALL {
+        h.state_mut()
+            .set_palette_category_open(category, category == PaletteCategory::Logical);
+    }
+    h.run();
+    h.get_by_label("Recycle").scroll_to_me();
+    h.run();
+    h.get_by_label("Recycle").click();
+    h.run();
+    let block = unit_of_kind(&h, UnitKind::RecycleBlock);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(block)));
+    h.get_by_label("Place on a recycle loop to use the outlet stream as the tear. The block passes the inlet through unchanged.");
+    h.get_by_label("Fit view").click();
+    h.run();
+    let layout = &h.state().editor().layout;
+    let center = to_screen(&h, layout[&block]);
+    let below_loop = to_screen(&h, layout[&original.to.unit] + vec2(200.0, 170.0));
+    drag(&mut h, center, below_loop);
+    h.get_by_label("Fit view").click();
+    h.run();
+    let (inlet, outlet) = (PortRef::new(block, 0), PortRef::new(block, 1));
+    let (start, end) = (nozzle(&h, original.from), nozzle(&h, inlet));
+    drag(&mut h, start, end);
+    assert!(h.state().editor().fs.stream_at(inlet).is_some());
+    let (start, end) = (nozzle(&h, outlet), nozzle(&h, original.to));
+    drag(&mut h, start, end);
+    let ed = h.state().editor();
+    let tear = ed
+        .fs
+        .stream_at(outlet)
+        .unwrap_or_else(|| panic!("Recycle outlet failed to connect: {:?}", ed.status))
+        .id;
+
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    assert!(
+        statuses(&mut h)
+            .iter()
+            .all(|(_, status)| *status == ItemStatus::Solved)
+    );
+    h.get_by_label_contains("Messages (").click();
+    h.run();
+    let results = h.state().editor().results.as_ref().unwrap();
+    let closure = results.recycle.as_ref().unwrap();
+    h.get_by_label_contains(&format!(
+        "Recycle converged: {} iterations, max scaled residual {:.2e}; tears [\"S{}\"]",
+        closure.iterations, closure.max_scaled_residual, tear.0
+    ));
+    assert!((results.streams[&tear].molar_flow_mol_s - 100.0).abs() < 1e-7);
+
+    let path = std::env::temp_dir().join(format!(
+        "thermo-explicit-recycle-ui-{}.flowsheet.json",
+        std::process::id()
+    ));
+    h.state_mut().editor_mut().save_to(&path).unwrap();
+    h.state_mut().editor_mut().open_path(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(unit_of_kind(&h, UnitKind::RecycleBlock), block);
+    assert_eq!(h.state().editor().fs.automatic_tears(), [tear].into());
+    assert!(
+        statuses(&mut h)
+            .iter()
+            .all(|(_, status)| *status == ItemStatus::Solved)
+    );
+}
+
+#[test]
 fn recycle_demo_solves_invalidates_reloads_and_reports_failure() {
     let mut h = harness(
         FlowsheetApp::with_recycle_demonstration(),
@@ -258,6 +343,45 @@ fn palette_click_places_and_selects_a_unit() {
 }
 
 #[test]
+fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut()
+        .new_project(PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinson,
+            vec!["methane".into()],
+            "spreadsheet form test",
+        ));
+    for category in PaletteCategory::ALL {
+        app.set_palette_category_open(category, category == PaletteCategory::Logical);
+    }
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Spreadsheet").click();
+    h.run();
+    let sheet = unit_of_kind(&h, UnitKind::Spreadsheet);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(sheet)));
+
+    for (cell, expression) in [("A1", "=2 * (3 + 4)"), ("B1", "=A1 / 0")] {
+        h.get_by_label("Add cell").click();
+        h.run();
+        h.get_by_label(cell).click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, cell)
+            .click();
+        h.run();
+        h.event(Event::Text(expression.into()));
+        h.run();
+    }
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    assert_eq!(statuses(&mut h)[0].1, ItemStatus::Warning);
+    h.get_by_label("1.40000000e1");
+    h.get_by_label("Division by zero");
+}
+
+#[test]
 fn dragging_from_outlet_to_inlet_creates_a_stream() {
     let mut h = harness(
         two_units(UnitKind::Feed, UnitKind::Product),
@@ -471,7 +595,7 @@ fn component_splitter_recovery_is_edited_from_the_properties_panel() {
 fn logical_stream_specs_and_exchange_use_the_properties_panel() {
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::{MultiplierSpec, SelectorSpec};
-    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection, Project};
 
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
@@ -506,6 +630,8 @@ fn logical_stream_specs_and_exchange_use_the_properties_panel() {
             .connect(PortRef::new(from, out), PortRef::new(to, inlet))
             .unwrap();
     }
+    let project = ed.to_project().unwrap();
+    ed.load_project(Project::from_json(&project.to_json().unwrap()).unwrap());
     ed.selection = Some(Selection::Unit(scale));
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Enter value").click();
@@ -536,6 +662,231 @@ fn logical_stream_specs_and_exchange_use_the_properties_panel() {
     let r = h.state().editor().results.as_ref().unwrap();
     let exchange = r.units[&select].material_exchange.as_ref().unwrap();
     assert_eq!(exchange.component_flows_mol_s, [-2.0]);
+}
+
+#[test]
+fn virtual_stream_palette_form_and_results() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::VirtualStreamSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "single-component UI test",
+    ));
+    let first = ed.add_unit_at(UnitKind::Feed, egui::pos2(-180.0, -50.0));
+    let second = ed.add_unit_at(UnitKind::Feed, egui::pos2(-180.0, 50.0));
+    let first_product = ed.add_unit_at(UnitKind::Product, egui::pos2(180.0, -50.0));
+    let second_product = ed.add_unit_at(UnitKind::Product, egui::pos2(180.0, 50.0));
+    for (id, n) in [(first, 2.0), (second, 3.0)] {
+        ed.fs.set_spec(
+            id,
+            UnitSpec::Feed {
+                temperature_k: Some(330.0),
+                pressure_pa: Some(2e6),
+                molar_flow_mol_s: Some(n),
+            },
+        );
+        ed.feeds.insert(id, vec![1.0]);
+    }
+
+    let mut h = harness(app, egui::Theme::Dark);
+    assert!(h.query_by_label("Stream multiplier").is_none());
+    assert!(h.query_by_label("Stream selector").is_none());
+    h.get_by_label("Virtual Stream").click();
+    h.run();
+    let block = unit_of_kind(&h, UnitKind::VirtualStream);
+    let set_number = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_label(label).click();
+        h.run();
+        h.event(Event::Text(value.to_owned()));
+        key(h, Key::Enter);
+        h.run();
+    };
+    let select_second_inlet = |h: &mut Harness<FlowsheetApp>| {
+        h.get_by_label("Source inlet").click();
+        h.run();
+        h.get_by_label("Inlet 2").click();
+        h.run();
+    };
+    set_number(&mut h, "Inlets", "2");
+    set_number(&mut h, "Outlets", "2");
+    set_number(&mut h, "Outlet 2 flow factor", "2.5");
+    select_second_inlet(&mut h);
+    set_number(&mut h, "Inlets", "1");
+    assert!(matches!(
+        &h.state().editor().fs.unit(block).unwrap().spec,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(VirtualStreamSpec {
+            inlets: 1,
+            selected_inlet: None,
+            ..
+        }))
+    ));
+    set_number(&mut h, "Inlets", "2");
+    select_second_inlet(&mut h);
+    let spec = UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(VirtualStreamSpec {
+        inlets: 2,
+        selected_inlet: Some(2),
+        outlet_factors: vec![1.0, 2.5],
+    }));
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(ed.fs.unit(block).unwrap().spec, spec);
+    let streams = [
+        (first, 0, block, 0),
+        (second, 0, block, 1),
+        (block, 2, first_product, 0),
+        (block, 3, second_product, 0),
+    ]
+    .map(|(from, a, to, b)| {
+        ed.fs
+            .connect(PortRef::new(from, a), PortRef::new(to, b))
+            .unwrap()
+    });
+    h.run();
+    set_number(&mut h, "Outlets", "1");
+    assert_eq!(h.state().editor().fs.unit(block).unwrap().spec, spec);
+
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("External material (+ into unit)");
+    h.get_by_label("Enthalpy carried by material");
+    let result = h.state().editor().results.as_ref().unwrap();
+    let exchange = result.units[&block].material_exchange.as_ref().unwrap();
+    assert_eq!(exchange.component_flows_mol_s, [5.5]);
+    assert_eq!(result.streams[&streams[2]].molar_flow_mol_s, 3.0);
+    assert_eq!(result.streams[&streams[3]].molar_flow_mol_s, 7.5);
+}
+
+#[test]
+fn set_links_are_selected_and_solved_from_the_properties_panel() {
+    use flowsheet_core::units::simple_logical::{
+        SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
+    };
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "pure methane Set UI test",
+    ));
+    let [(target, output), (_, source)] =
+        [(None, 0.0), (Some(345.0), 160.0)].map(|(temperature_k, y)| {
+            let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, y));
+            ed.fs.set_spec(
+                feed,
+                UnitSpec::Feed {
+                    temperature_k,
+                    pressure_pa: Some(2e6),
+                    molar_flow_mol_s: Some(2.0),
+                },
+            );
+            ed.feeds.insert(feed, vec![1.0]);
+            let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, y));
+            let stream = ed
+                .fs
+                .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+                .unwrap();
+            (feed, stream)
+        });
+    ed.fs.rename_stream(source, "Temperature reference");
+    let target_name = ed.fs.unit(target).unwrap().name.clone();
+    let link = ed.add_unit_at(UnitKind::Set, egui::pos2(140.0, 80.0));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Source").click();
+    h.run();
+    h.get_by_label("Temperature reference").click();
+    h.run();
+    h.get_by_label("Target").click();
+    h.run();
+    h.get_by_label(&format!("{target_name} · temperature"))
+        .click();
+    h.run();
+    assert_eq!(
+        SetSpec::of(&h.state().editor().fs.unit(link).unwrap().spec),
+        Some(&SetSpec {
+            source: Some(SetSource::MaterialStream {
+                stream: source,
+                property: SetStreamProperty::Temperature
+            }),
+            target: Some(SetTarget {
+                unit: target,
+                field: SetTargetField::Temperature
+            }),
+        }),
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let result = h.state().editor().results.as_ref().unwrap();
+    assert_eq!(
+        result.streams[&output]
+            .state
+            .as_ref()
+            .unwrap()
+            .temperature_k,
+        345.0
+    );
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(target));
+    h.run();
+    h.get_by_label("Linked temperature");
+}
+
+#[test]
+fn balance_audit_form_reports_residuals_and_missing_references() {
+    use flowsheet_core::units::simple_logical::{AuditDirection, BalanceSpec};
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let cooler = ed
+        .fs
+        .units()
+        .find(|u| u.kind == UnitKind::Cooler)
+        .unwrap()
+        .id;
+    let inlet = ed.fs.stream_at(PortRef::new(cooler, 0)).unwrap().id;
+    let outlet = ed.fs.stream_at(PortRef::new(cooler, 1)).unwrap().id;
+    ed.fs.rename_stream(inlet, "Audit inlet");
+    ed.fs.rename_stream(outlet, "Audit outlet");
+    let audit = ed.add_unit_at(UnitKind::Balance, egui::pos2(0.0, 260.0));
+    ed.selection = Some(Selection::Unit(audit));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    for name in ["Audit inlet (material", "Audit outlet (material"] {
+        h.get_by_label("Add reference").click();
+        h.run();
+        h.get_by_label_contains(name).click();
+        h.run();
+    }
+    h.get_all_by_label("Out").nth(1).unwrap().click();
+    h.run();
+    let unit = h.state().editor().fs.unit(audit).unwrap();
+    let Some(BalanceSpec::Audit { references }) = BalanceSpec::of(&unit.spec) else {
+        panic!("expected audit spec");
+    };
+    assert_eq!(references.len(), 2);
+    assert_eq!(references[1].direction, AuditDirection::Out);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Energy residual");
+    h.get_by_label("methane residual");
+    h.get_by_label("⚠ Balance audit failed to close within component and energy tolerances.");
+    assert_eq!(
+        statuses(&mut h)
+            .iter()
+            .find(|(name, _)| name.starts_with("BAL"))
+            .unwrap()
+            .1,
+        ItemStatus::Warning,
+    );
+    h.state_mut().editor_mut().fs.disconnect(outlet).unwrap();
+    h.run();
+    h.get_by_label(&format!(
+        "unavailable balance reference to material stream {outlet}"
+    ));
 }
 
 #[test]
@@ -570,7 +921,8 @@ fn every_palette_entry_places_its_unit_kind() {
     let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
     let available = UnitKind::ALL
         .into_iter()
-        .filter(|kind| kind.category() != PaletteCategory::Solids);
+        .filter(|kind| kind.category() != PaletteCategory::Solids)
+        .filter(|kind| !matches!(kind, UnitKind::Multiplier | UnitKind::Selector));
     for kind in available.clone() {
         // Only the kind's palette category is expanded, so it is in view.
         for category in PaletteCategory::ALL {
@@ -683,6 +1035,80 @@ fn tank_thermal_mode_is_editable_and_duty_is_reported() {
         298.15
     );
     assert!(r.units[&tank].duty_w < 0.0);
+}
+
+#[test]
+fn multiphase_vessel_forms_edit_temperature_and_solve() {
+    use flowsheet_core::SeparatorThermal;
+    use flowsheet_core::units::{MultiphaseSpec, multiphase::MultiphaseSeparatorSpec};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    for (kind, light_port, last_port) in [
+        (UnitKind::ThreePhaseSeparator, 2, 3),
+        (UnitKind::Decanter, 1, 2),
+    ] {
+        let mut app = FlowsheetApp::default();
+        let ed = app.editor_mut();
+        ed.new_project(PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinson,
+            vec!["propane".into()],
+            "Single-component liquid for the flash vessel UI test",
+        ));
+        let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+        let vessel = ed.add_unit_at(kind, egui::pos2(150.0, 0.0));
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(285.0),
+                pressure_pa: Some(2e6),
+                molar_flow_mol_s: Some(2.0),
+            },
+        );
+        ed.feeds.insert(feed, vec![1.0]);
+        ed.fs
+            .connect(PortRef::new(feed, 0), PortRef::new(vessel, 0))
+            .unwrap();
+        let outlets: Vec<_> = (1..=last_port)
+            .map(|port| {
+                let product =
+                    ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 40.0 * port as f32));
+                ed.fs
+                    .connect(PortRef::new(vessel, port), PortRef::new(product, 0))
+                    .unwrap()
+            })
+            .collect();
+        ed.selection = Some(Selection::Unit(vessel));
+        let mut h = harness(app, egui::Theme::Dark);
+        h.get_by_label("Outlet T").click();
+        h.run();
+        h.get_by_label("Enter value").click();
+        h.run();
+        let UnitSpec::Multiphase(
+            MultiphaseSpec::ThreePhaseSeparator(spec) | MultiphaseSpec::Decanter(spec),
+        ) = &h.state().editor().fs.unit(vessel).unwrap().spec
+        else {
+            panic!("expected a flash vessel specification");
+        };
+        assert_eq!(
+            *spec,
+            MultiphaseSeparatorSpec {
+                thermal: SeparatorThermal::OutletTemperature(Some(298.15)),
+                pressure_drop_pa: 0.0,
+            }
+        );
+        key(&mut h, Key::F5);
+        finish_solve(&mut h);
+        let result = h.state().editor().results.as_ref().unwrap();
+        for (index, outlet) in outlets.iter().enumerate() {
+            let stream = &result.streams[outlet];
+            if index + 1 == light_port {
+                assert_eq!(stream.molar_flow_mol_s, 2.0);
+                assert_eq!(stream.state.as_ref().unwrap().temperature_k, 298.15);
+            } else {
+                assert!(stream.state.is_none());
+            }
+        }
+    }
 }
 
 #[test]
@@ -882,6 +1308,26 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.run();
     h.get_by_label("Achieved hot-end approach");
     h.get_by_label("Transferred duty (hot to cold)");
+
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(cooler));
+    h.run();
+    h.get_by_label("UA rating").click();
+    h.run();
+    h.get_by_label("Effective UA");
+    h.get_by_label("Enter value").click();
+    h.run();
+    assert!(matches!(
+        h.state().editor().fs.unit(cooler).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(AirCoolerSpec {
+            thermal: AirCoolerThermal::Ua(Some(1_000.0)),
+            ..
+        }))
+    ));
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Pre-fan air outlet temperature");
+    h.get_by_label("Achieved hot-end approach");
+    h.get_by_label("Achieved cold-end approach");
 }
 
 #[test]
@@ -2092,6 +2538,73 @@ fn petroleum_fractionator_form_offers_cut_point_products() {
     assert_eq!(cut.basis, CurveBasis::AstmD86);
     assert_eq!(cut.volume_percent, 95.0);
     assert_eq!(cut.temperature_k, None);
+}
+
+#[test]
+fn petroleum_fractionator_form_offers_end_product_cut_points() {
+    use flowsheet_core::units::{
+        ColumnSpec,
+        columns::{CutPoint, FractionatorBottom, FractionatorTop, TopSpecification},
+    };
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let column = ed.add_unit_at(UnitKind::PetroleumFractionator, egui::pos2(220.0, 150.0));
+    ed.selection = Some(Selection::Unit(column));
+    let mut h = harness(app, egui::Theme::Dark);
+
+    for label in [
+        "Distillate cut point (TBP / D86)",
+        "Bottoms cut point (TBP / D86)",
+    ] {
+        h.get_by_label(label).scroll_to_me();
+        h.run();
+        h.get_by_label(label).click_accesskit();
+        h.run();
+    }
+    for product in ["Distillate", "Bottoms"] {
+        h.get_by_label(&format!("{product} volume distilled"));
+        h.get_by_label(&format!("{product} cut-point temperature"));
+    }
+    h.get_by_label("Distillate reflux flow estimate");
+    h.get_by_label("Bottoms flow estimate");
+    let unit = h.state().editor().fs.unit(column).unwrap();
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)) = &unit.spec else {
+        panic!("{:?}", unit.spec)
+    };
+    assert_eq!(
+        spec.top,
+        FractionatorTop::DistillateCutPoint(CutPoint::default())
+    );
+    assert_eq!(
+        spec.bottom,
+        FractionatorBottom::ReboilerCutPoint(CutPoint::default())
+    );
+    assert_eq!(unit.ports().last().unwrap().label(), "reboiler duty");
+
+    h.get_by_label("Distillate rate").scroll_to_me();
+    h.run();
+    h.get_by_label("Distillate rate").click_accesskit();
+    h.run();
+    h.get_by_label("Bottoms reflux flow estimate");
+    assert!(
+        h.query_by_label("Distillate cut-point temperature")
+            .is_none()
+    );
+    h.get_by_label("Stripping steam (no reboiler)")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("Stripping steam (no reboiler)")
+        .click_accesskit();
+    h.run();
+    assert!(h.query_by_label("Bottoms cut point (TBP / D86)").is_none());
+    let unit = h.state().editor().fs.unit(column).unwrap();
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)) = &unit.spec else {
+        panic!("{:?}", unit.spec)
+    };
+    assert_eq!(spec.top, TopSpecification::DistillateRate(None).into());
+    assert_eq!(spec.bottom, FractionatorBottom::StrippingSteam);
+    assert_eq!(unit.ports().last().unwrap().label(), "stripping steam");
 }
 
 #[test]

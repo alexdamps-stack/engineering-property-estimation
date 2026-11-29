@@ -7,6 +7,8 @@ use crate::unit::{
     EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue, SpecProblem, Unit, UnitId,
     UnitKind, UnitSpec, ports_for,
 };
+use crate::units::simple_logical::{AuditSource, BalanceSpec, SetPlan, SetSource, SetSpec};
+use crate::units::{SimpleLogicalSpec, simple_logical::SpreadsheetCell};
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
 /// the interoperable integer range for JSON readers using binary64 numbers.
@@ -168,9 +170,11 @@ pub enum DiagnosticKind {
     MissingSpecification(UnitId, Vec<&'static str>),
     /// A specified value is outside its admissible range.
     InvalidSpecification(UnitId, SpecIssue),
+    /// A Balance audit reference cannot be used.
+    InvalidBalanceReference(UnitId),
     /// A cycle requires the tear-stream solver rather than the acyclic API.
     RecycleUnsupported(Vec<UnitId>),
-    /// The flowsheet contains no feed.
+    /// A process flowsheet requires a material feed.
     NoFeed,
     /// Both ends of an energy stream determine its duty (#171).
     EnergyOverspecified(StreamId),
@@ -183,6 +187,10 @@ pub enum DiagnosticKind {
     /// A unit takes its duty from an energy stream, but the port is not
     /// connected.
     EnergyStreamMissing(PortRef),
+    /// A Set references an unavailable, incompatible or already specified field.
+    InvalidSetLink(UnitId),
+    /// A dependency cycle contains at least one Set.
+    SetCycle(Vec<UnitId>),
 }
 
 /// A structural problem that prevents calculation of the flowsheet.
@@ -211,6 +219,7 @@ pub enum UnitStatus {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flowsheet {
     units: BTreeMap<UnitId, Unit>,
+    set_unit_ids: BTreeSet<UnitId>,
     streams: BTreeMap<StreamId, Stream>,
     next_unit: u64,
     next_stream: u64,
@@ -232,6 +241,10 @@ impl Flowsheet {
     /// Units in identifier order.
     pub fn units(&self) -> impl Iterator<Item = &Unit> {
         self.units.values()
+    }
+
+    pub(crate) fn set_units(&self) -> impl Iterator<Item = &Unit> {
+        self.set_unit_ids.iter().map(|id| &self.units[id])
     }
 
     /// Streams in identifier order.
@@ -324,22 +337,29 @@ impl Flowsheet {
         // generated name, which need not be unique.
         *counter = counter.saturating_add(1);
         let name = kind.tag(*counter);
-        self.units.insert(
+        self.insert_unit(Unit {
             id,
-            Unit {
-                id,
-                kind,
-                name,
-                spec: kind.default_spec(),
-            },
-        );
+            kind,
+            name,
+            spec: kind.default_spec(),
+        });
         self.revision += 1;
         Ok(id)
+    }
+
+    fn insert_unit(&mut self, unit: Unit) {
+        if unit.kind == UnitKind::Set {
+            self.set_unit_ids.insert(unit.id);
+        }
+        self.units.insert(unit.id, unit);
     }
 
     /// Removes a unit and every stream attached to it. Returns the removed unit.
     pub fn remove_unit(&mut self, id: UnitId) -> Option<Unit> {
         let unit = self.units.remove(&id)?;
+        if unit.kind == UnitKind::Set {
+            self.set_unit_ids.remove(&id);
+        }
         self.streams
             .retain(|_, s| s.from.unit != id && s.to.unit != id);
         self.revision += 1;
@@ -480,7 +500,8 @@ impl Flowsheet {
     /// every stream is reconnected through the same checks as [`Self::connect`].
     ///
     /// Identifiers must lie in `1..=`[`MAX_IDENTIFIER`]. Identifier counters
-    /// continue after the largest stored identifier, and tag counters after
+    /// continue after the largest stored identifier, including dangling references in Set,
+    /// Balance and Spreadsheet specs. Tag counters continue after
     /// the largest stored tag number of each series (numbers above
     /// [`MAX_IDENTIFIER`] count as user-chosen names), so new units never
     /// reuse a stored identifier or generated tag. The restored flowsheet
@@ -503,6 +524,19 @@ impl Flowsheet {
                 return Err(RestoreError::SpecKindMismatch(unit.id));
             }
             fs.next_unit = fs.next_unit.max(unit.id.0);
+            // A deleted stream must stay unresolved after saving and
+            // reopening the project, even if new streams are connected.
+            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &unit.spec
+                && let Some(id) = spec
+                    .cells
+                    .values()
+                    .filter_map(SpreadsheetCell::stream)
+                    .map(|id| id.0)
+                    .filter(|&id| id <= MAX_IDENTIFIER)
+                    .max()
+            {
+                fs.next_stream = fs.next_stream.max(id);
+            }
             let series = unit.kind.tag_series();
             let in_series = series_sizes.entry(series).or_insert(0);
             *in_series += 1;
@@ -513,7 +547,7 @@ impl Flowsheet {
                 .unwrap_or(0);
             let counter = fs.tag_counters.entry(series).or_insert(0);
             *counter = (*counter).max(*in_series).max(tag_number);
-            fs.units.insert(unit.id, unit);
+            fs.insert_unit(unit);
         }
         let mut occupied: HashSet<PortRef> = HashSet::new();
         for stream in streams {
@@ -531,6 +565,41 @@ impl Flowsheet {
             fs.next_stream = fs.next_stream.max(id.0);
             fs.streams.insert(id, stream);
         }
+        for unit in fs.units.values() {
+            if let Some(set) = SetSpec::of(&unit.spec) {
+                match set.source {
+                    Some(SetSource::MaterialStream { stream, .. })
+                        if stream.0 <= MAX_IDENTIFIER =>
+                    {
+                        fs.next_stream = fs.next_stream.max(stream.0);
+                    }
+                    Some(SetSource::UnitDuty(id)) if id.0 <= MAX_IDENTIFIER => {
+                        fs.next_unit = fs.next_unit.max(id.0);
+                    }
+                    _ => {}
+                }
+                if let Some(target) = set.target
+                    && target.unit.0 <= MAX_IDENTIFIER
+                {
+                    fs.next_unit = fs.next_unit.max(target.unit.0);
+                }
+            }
+            if let Some(BalanceSpec::Audit { references }) = BalanceSpec::of(&unit.spec) {
+                for reference in references {
+                    match reference.source {
+                        AuditSource::Material(id) | AuditSource::Energy(id)
+                            if (1..=MAX_IDENTIFIER).contains(&id.0) =>
+                        {
+                            fs.next_stream = fs.next_stream.max(id.0);
+                        }
+                        AuditSource::UnitTerms(id) if (1..=MAX_IDENTIFIER).contains(&id.0) => {
+                            fs.next_unit = fs.next_unit.max(id.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         fs.revision = 0;
         Ok(fs)
     }
@@ -538,16 +607,47 @@ impl Flowsheet {
     /// Pre-calculation status of a unit, or `None` if it does not exist.
     pub fn unit_status(&self, id: UnitId) -> Option<UnitStatus> {
         let unit = self.units.get(&id)?;
+        Some(self.unit_status_with(unit, &self.set_plan(), |port| {
+            self.stream_at(port).is_some()
+        }))
+    }
+
+    /// Readiness of all units in identifier order, using one Set plan and port index.
+    pub fn unit_statuses(&self) -> impl Iterator<Item = (&Unit, UnitStatus)> {
+        let plan = self.set_plan();
+        let connected: HashSet<_> = self.streams().flat_map(|s| [s.from, s.to]).collect();
+        self.units().map(move |unit| {
+            (
+                unit,
+                self.unit_status_with(unit, &plan, |port| connected.contains(&port)),
+            )
+        })
+    }
+
+    fn unit_status_with(
+        &self,
+        unit: &Unit,
+        plan: &SetPlan,
+        connected: impl Fn(PortRef) -> bool,
+    ) -> UnitStatus {
         let open_port = unit
             .ports()
             .iter()
             .enumerate()
-            .any(|(i, p)| !p.optional && self.stream_at(PortRef::new(id, i)).is_none());
-        Some(if open_port || !unit.issues().is_empty() {
+            .any(|(i, p)| !p.optional && !connected(PortRef::new(unit.id, i)));
+        let invalid_spec = unit
+            .issues()
+            .iter()
+            .any(|issue| !plan.supplies(unit.id, issue));
+        let invalid_link = plan.invalid_units.contains(&unit.id);
+        let invalid_audit = BalanceSpec::of(&unit.spec)
+            .and_then(|s| s.reference_error(self))
+            .is_some();
+        if open_port || invalid_spec || invalid_link || invalid_audit {
             UnitStatus::Underspecified
         } else {
             UnitStatus::Ready
-        })
+        }
     }
 
     fn checked_port(&self, port: PortRef) -> Result<PortSpec, ConnectError> {
@@ -611,6 +711,14 @@ impl Flowsheet {
             out.push(Diagnostic { kind, message });
         }
         for unit in self.units.values() {
+            if let Some(message) =
+                BalanceSpec::of(&unit.spec).and_then(|spec| spec.reference_error(self))
+            {
+                out.push(Diagnostic {
+                    kind: DiagnosticKind::InvalidBalanceReference(unit.id),
+                    message: format!("{}: {message}.", unit.name),
+                });
+            }
             for (index, spec) in unit.ports().iter().enumerate() {
                 let port = PortRef::new(unit.id, index);
                 if spec.medium == PortMedium::Energy
@@ -637,7 +745,11 @@ impl Flowsheet {
     /// it says nothing about whether a calculation would converge.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
-        if !self.units.values().any(|u| u.kind == UnitKind::Feed) {
+        let plan = self.set_plan();
+        let has_feed = self.units.values().any(|u| u.kind == UnitKind::Feed);
+        let spreadsheets_only =
+            !self.units.is_empty() && self.units.values().all(|u| u.kind == UnitKind::Spreadsheet);
+        if !has_feed && !spreadsheets_only {
             out.push(Diagnostic {
                 kind: DiagnosticKind::NoFeed,
                 message: "The flowsheet has no feed.".into(),
@@ -656,6 +768,7 @@ impl Flowsheet {
             let (missing, invalid): (Vec<SpecIssue>, Vec<SpecIssue>) = unit
                 .issues()
                 .into_iter()
+                .filter(|issue| !plan.supplies(unit.id, issue))
                 .partition(|i| i.problem == SpecProblem::Missing);
             if !missing.is_empty() {
                 let fields: Vec<&'static str> = missing.iter().map(|i| i.field).collect();
@@ -672,6 +785,18 @@ impl Flowsheet {
             }
         }
         self.energy_diagnostics(&mut out);
+        if let Some(mut cycle) = self.set_cycle(&plan) {
+            cycle.sort_by_key(|&id| (self.units[&id].kind != UnitKind::Set, id));
+            let names: Vec<_> = cycle
+                .iter()
+                .map(|id| self.units[id].name.as_str())
+                .collect();
+            out.push(Diagnostic {
+                message: format!("Set dependency cycle involving {}.", names.join(", ")),
+                kind: DiagnosticKind::SetCycle(cycle),
+            });
+        }
+        out.extend(plan.diagnostics);
         if let Some(cycle) = self.find_cycle() {
             let names: Vec<&str> = cycle
                 .iter()

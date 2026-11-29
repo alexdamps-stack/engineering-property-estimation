@@ -57,9 +57,10 @@ driving a compressor). The machines call the package PS flash (`FlowsheetPackage
 
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
 |---|---|---|---|---|---|
-| Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive process duty, or a fixed terminal approach. Assign pressure drop, ambient air temperature, dry-air mass flow, and optional nonnegative fan power. | Analytic sensible-air and fan energy balance, TP/PH agreement, approach targets and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
+| Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive process duty, a fixed terminal approach, or effective UA for rating. Assign pressure drop, ambient air temperature, dry-air mass flow, and optional nonnegative fan power. | Analytical countercurrent effectiveness, sensible-air and fan energy balances, TP/PH agreement, terminal feasibility and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
 | Fired heater | #180 | calculated | Specify process outlet temperature, nonnegative process duty, or duty from an energy stream, with an assigned pressure drop. | Reverse of the independent process cooler reference for PR and PR-BM, plus sign, connection and zero-flow checks. | Duty-only model with one material inlet and one outlet. ISO asset `s2-2533-furnace`. |
 | Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on all but one pass. The last degree of freedom closes the heat balance. | Independent dilute-gas heat-capacity integral, endpoint feasibility and closure tests, and fixed-approach solve and v4 reload checks. | Full-span countercurrent core with two checked terminals. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
+| Pipe segment | #183 | calculated (partial) | Assign length, inside diameter, Darcy friction factor and signed elevation change. Use a qualified package engineering liquid density or supply a constant reference density. | Analytic Darcy–Weisbach and energy cases for uphill, horizontal and downhill flow, plus phase and input failures and v4 reload. | Adiabatic full-bore single-liquid model. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
 
 The air cooler and fired heater carry the process molar flow and overall composition through one
 equilibrium outlet. Assigned outlet temperature uses TP and derives process duty
@@ -69,12 +70,12 @@ and process enthalpy balances using the signed process duty.
 
 The air cooler models a dry, near-atmospheric air stream with constant
 \(c_p = 1005\) J/(kg K). The air-side flow is imposed. Positive heat rejection
-requires the process inlet to be warmer than ambient. The model accepts zero
-terminal approach at either end. The process outlet must be at least as warm
+requires the process inlet to be warmer than ambient. The specified-duty,
+outlet-temperature and fixed-approach modes accept zero terminal approach at
+either end. The process outlet must be at least as warm
 as the air inlet, and the air leaving the exchanger must be at most as warm
-as the process inlet. Sizing or predicting operating duty
-from fan speed would require exchanger conductance, geometry and fan curves.
-Humidity and evaporative cooling are outside the model.
+as the process inlet. Equipment sizing, fan-speed prediction, humidity, and
+evaporative cooling are outside the model.
 [WMO dry-air heat capacity, summarized in Table 1](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=929976).
 
 The process duty \(Q\) is negative for heat rejection. Fan power \(W_f\) is
@@ -122,6 +123,45 @@ The results show the achieved approach and solved duty. Version 4 records
 store the terminal choice and difference in kelvins. Earlier records keep
 their thermal choice and connection identities.
 
+### Dry-air UA rating
+
+UA rating takes a finite, nonnegative effective overall conductance in W/K.
+The effective UA uses a countercurrent log-mean temperature difference (LMTD)
+basis. For a real crossflow bundle, supply a conductance that already includes
+the flow-arrangement correction at the operating point. The model treats it as
+constant during the solve.
+
+For heat rejection \(q=-Q>0\), the air-side heat-capacity rate is
+\(C_a=\dot m_a c_p\) and the air outlet before fan heat is
+\(T_{a,\mathrm{in}}+q/C_a\). The process outlet is the equilibrium PH state
+at the specified outlet pressure and molar enthalpy
+\(h_{p,\mathrm{in}}-q/\dot n_p\). The solver bounds \(q\) by the air-side
+terminal and the process enthalpy at the lower feasible temperature, then
+solves \(q=UA_{\mathrm{eff}}\,\mathrm{LMTD}\). It requires both
+\(T_{p,\mathrm{in}}-T_{a,\mathrm{out}}\) and
+\(T_{p,\mathrm{out}}-T_{a,\mathrm{in}}\) to be strictly positive. The
+desktop shows both approaches and both the pre-fan and discharge air
+temperatures. Zero UA gives zero process duty with the assigned pressure drop.
+A stopped process retains the empty outlet and zero process duty. Fan power
+remains independent in both cases.
+
+The terminal LMTD is a lumped approximation. The property package supplies
+equilibrium enthalpy and can represent phase change within its flash domain.
+The rating does not resolve internal pinches, separate phase zones, detailed
+pressure profiles, fin or tube geometry, or changes in conductance with flow
+or fouling. Rating fails if the package cannot evaluate the required states or
+if no duty closes the equation with positive terminal differences within the
+package domain and numerical resolution.
+
+The independent constant-heat-capacity reference uses the closed-form
+countercurrent effectiveness–NTU relation, including its equal-capacity limit.
+At 420 K process inlet, 300 K air inlet, 2,010 W/K on both sides and 2,010 W/K
+effective UA, it gives 120,600 W of heat rejection and 360 K at both outlets
+before fan heat. The test also covers unequal capacity rates with each side
+limiting, and checks the process and fan-inclusive air balances. The rating
+option is an additive `ua_w_per_k` thermal choice in project format 4. Earlier
+records keep their existing thermal choice or load with the same unset default.
+
 ### Multi-stream exchanger
 
 Each `in k` connects through its own pass to `out k` with the same molar
@@ -165,15 +205,75 @@ They load with zero drops and minimum approach, one hot pass first, cold
 passes after it, and the last pass selected for heat balance. Specify the
 other thermal settings before solving.
 
+### Pipe segment
+
+This model applies to steady forward flow through a full, circular pipe of
+constant inside diameter and uniform grade. Enter the Darcy friction factor
+for the operating conditions. Length and diameter must be positive, the factor
+must be nonnegative, and the magnitude of the elevation change cannot exceed
+the pipe length. Positive elevation change raises the outlet.
+
+For mass flow $\dot m$, bore area $A = \pi D^2/4$, and constant density $\rho$,
+the mean velocity is $u = \dot m/(\rho A)$. Darcy–Weisbach gives the friction
+loss $f_D(L/D)\rho u^2/2$. The outlet absolute pressure is the inlet pressure
+less this loss and the signed hydrostatic term $\rho g \Delta z$, with
+$g=9.80665$ m/s². A downhill pipe can gain pressure. The outlet pressure must
+stay positive. The flow and overall mole fractions are carried through.
+
+With no heat transfer or shaft work and equal inlet and outlet velocities,
+the target molar enthalpy is $h_{out}=h_{in}-M g\Delta z$, where $M$ is the
+mixture molar mass. The package PH flash determines the outlet state.
+Friction dissipates mechanical energy within the stream. The energy balance
+counts the elevation term separately as $\dot m g\Delta z$, and external duty
+is zero. The optional legacy heat port reports zero to a calculated energy
+source. A stopped pipe has an empty outlet and zero duty.
+
+The hydraulic density comes from the package's engineering liquid density at
+the inlet when the reference density is blank. Both endpoints must then be
+in the correlation's qualified domain. Entering a reference density explicitly
+uses that value throughout the pipe. Both routes require one equilibrium
+liquid phase at each endpoint. The model rejects more than 5% relative change
+from the inlet value in the package thermodynamic density, and also in the
+engineering density when selected. The thermodynamic density check screens
+the incompressible approximation. The package retains its own volume and
+caloric model for equilibrium.
+
+The endpoint checks use the phase states returned by the selected package.
+The model assumes liquid flow throughout the segment. Local high points,
+changing bore, fittings, heat transfer, compressible or multiphase flow,
+independent liquid–liquid stability checks, friction-factor prediction, and
+transient behavior are outside this model. Earlier format 4 records retain
+their unit and port identities and load with length, diameter and friction
+factor unset and elevation change zero.
+
+The test in `flowsheet-project/tests/heat_transport.rs` compares a 1 kg/s
+water flow to an independent Darcy–Weisbach calculation for a 100 m pipe,
+50 mm bore, friction factor 0.024 and density 997 kg/m³. The friction loss
+is 6243.905239 Pa and a 12 m rise adds 117326.7606 Pa of hydrostatic head.
+The test compares pressures within 0.001 Pa and enthalpy changes within
+0.00002 J/mol, and checks the engine's component and energy tolerances.
+
 ## Simple and logical
 
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
 |---|---|---|---|---|---|
 | Component splitter | #172 | calculated | Overhead recovery from 0 to 1 for each package component. Bottoms receives the remainder. | Analytic component split, empty outlet, signed duty and failure cases through `flowsheet-project/tests/component_splitter.rs`. Desktop form exercised headlessly. | The isothermal, zero-pressure-drop mode reuses the cubic TP flash at each flowing outlet. It calculates the net duty and can report it on its optional energy inlet. Recoveries are stored by component ID in project format 4. |
-| Stream multiplier | #173 | calculated | Finite flow factor ≥ 0. Factor 2 doubles the stream into one outlet. | Analytic flow and enthalpy accounting in `flowsheet-project/tests/logical_streams.rs`. | Logical block with one inlet and one outlet. |
-| Stream selector | #174 | calculated | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Retains ISO asset `s6-2103-valve-three-way-type-general`. |
+| Virtual Stream | #173, #174 | calculated | Choose the source from 1–12 numbered material inlets. Set 1–12 numbered outlets with an independent finite, nonnegative flow factor for each. Defaults to inlet 1 and outlet 1 at factor 1. | State copying, signed boundary accounting, resizing and round trips in `flowsheet-project/tests/logical_streams.rs`. Desktop form exercised headlessly. | Logical box in Mixing/splitting, with required material ports on both sides. |
+| Stream multiplier | #173 | calculated (legacy) | One finite, nonnegative flow factor. | Analytic flow and enthalpy accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original one-inlet, one-outlet layout and specification editor in saved projects. |
+| Stream selector | #174 | calculated (legacy) | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original specification editor and ISO asset `s6-2103-valve-three-way-type-general` in saved projects. |
 | Tank | #178 | calculated | Adiabatic, specified outlet temperature, or signed duty, with a specified pressure drop. | Matched isenthalpic outlet reference, closure, failure and v4 reload checks in `flowsheet-project/tests/tank.rs`. | One inlet and one bulk outlet. Retains ISO asset `s1-x2063-tank-with-conical-roof-and-flat-bottom`. |
-| Balance | #215 | drawn only | General envelope around selected existing streams. | Requires the prerequisites below. | The engine's unit balance checks remain available on all calculable units. |
+| Set | #213 | calculated | Copy one scalar from a calculated stream property or unit duty into an unset specification of the same quantity. | Direct equality, balances, invalid links, cycles and v4 reload checks in `flowsheet-project/tests/set_links.rs`. | Logical `SET` block with no material or energy ports. |
+| Spreadsheet | #214 | calculated | Cells contain an arithmetic expression or read a solved material or energy stream value. | Analytic formulas, stream bindings, errors, recycle closure, and reload in `flowsheet-project/tests/spreadsheet.rs`. | Portless logical block with the existing `f(x)` symbol. |
+| Balance | #215 | calculated (partial) | Read-only audit with signed references to connected material and energy streams and optional unit process terms. | Closed and unclosed envelopes, calculated energy, external material exchange, recycle closure, project round trip and desktop form tests. | The logical block retains its existing `BAL` symbol because the ISO 10628 catalog has no balance-audit symbol. |
+| Recycle | #216 | calculated | Insert the Logical palette's Recycle block in a loop to select its material outlet as the tear. No fields to set. | A10 material and energy conservation case, mixed explicit/automatic tears, version 4 save and reload, and headless desktop wiring and solve. | Passes the inlet state and flow through with zero duty. Retains the existing `RCY` logical box (no ISO 10628 equivalent) and two material ports. |
+
+The network solver cuts every Recycle block outlet that lies on a directed
+cycle before selecting automatic tears for the remaining cycles. Outside a
+cycle the block passes the stream through without introducing iteration.
+The A10 starting states, direct substitution limits, cancellation, balance
+checks and tear reports apply. The desktop has no custom tear guess,
+circulation-flow or acceleration controls. The existing version 4 block and
+stream records carry the configuration without a format change.
 
 The splitter prescribes component recoveries. Both outlets can contain vapor
 and liquid depending on their composition at the inlet temperature and pressure.
@@ -181,7 +281,43 @@ An empty outlet has no thermodynamic state. Adiabatic and prescribed-duty
 splitting would require a separate outlet-temperature solve. The existing
 palette drawing retains ISO reference asset `s3-x2616-impact-separator`.
 
-The multiplier and selector can exchange material with the modeled boundary.
+Virtual Stream replaces the multiplier and selector for new placements. Connect
+every configured port. Each positive factor scales the selected inlet's molar flow
+and copies its thermodynamic state without a flash. A factor of zero produces an
+empty outlet without a state. Selecting a zero-flow inlet gives zero flow at every
+outlet, even when another inlet has flow. The signed material exchange is the sum
+of the outlet flows minus all inlet flows, calculated for total moles, each
+component and stream enthalpy at the respective states. Heat duty is zero.
+Numbered connections survive resizing by port identity. To remove a connected
+port, disconnect it first. If the desktop inlet count removes the source,
+choose a new source before solving. Growing the outlet count starts each new
+factor at 1.
+
+Add a Spreadsheet from the Logical palette and choose an address under **Add
+cell**. A project containing only spreadsheets can solve without a feed.
+Formula cells accept an optional leading `=`, decimal numbers (including
+scientific notation), unary signs, parentheses, `+`, `-`, `*`, `/`, and
+case-insensitive references to cells on the same sheet. For example,
+`=(A2 - 273.15) / 10`. Multiplication and division bind more tightly than
+addition and subtraction, and operators at the same precedence associate to
+the left. The sheet has 128 addresses (A1:H16), a 512-byte limit per formula,
+and a 32-level limit on nested parentheses and unary signs. Arithmetic uses
+binary64 scalars with no automatic unit conversion.
+
+Material bindings read molar flow (mol/s), mass flow (kg/s), temperature (K),
+absolute pressure (Pa), or molar enthalpy (J/mol). Energy bindings read signed
+duty (W), positive into the stream destination. Select **Solve** to evaluate
+the sheet against the final process results, including converged recycle
+streams. Empty streams can report zero flow. State properties require a
+thermodynamic state. Invalid expressions, empty references, circular
+references, zero divisors, non-finite values and unavailable bindings appear
+in the Results section alongside independent successful cells. A cell error
+leaves the solved process results available. Read-only bindings preserve the
+process calculation order.
+Project format 4 stores cells and their optional result snapshot. A legacy
+Spreadsheet block opens with an empty sheet.
+
+The legacy multiplier and selector can exchange material with the modeled boundary.
 The multiplier's external material is the inlet scaled by `factor − 1` at its existing state.
 The selector forwards its chosen inlet as-is, including zero flow, and records
 the other inlets as external outflow. Each unselected inlet carries its own
@@ -191,9 +327,10 @@ flows and their carried enthalpy, with positive flow into the flowsheet.
 The same component and energy closure checks include these terms in both
 acyclic solves and final recycle closure.
 
-Both specifications and the optional result field are stored in project format
-4. Older records preserve their ports and load with the factor or selection
-unset. Specify the missing value before solving. The engine revision marks
+Virtual Stream, the legacy specifications and the optional exchange result are
+stored in project format 4. Existing multiplier and selector records retain
+their ports and stored settings. If the record omits the legacy factor or
+selection, enter the missing value before solving. The engine revision marks
 results from older balance rules stale.
 
 The steady-state tank carries the inlet flow and overall composition to a
@@ -206,15 +343,70 @@ outlets and a zero-duty warning. Inventory, level and time-dependent
 operations are outside the steady-state model. Existing v4 tank records
 default to adiabatic operation and zero pressure drop.
 
-A Balance block can form an envelope around streams already connected
-elsewhere and solve for an unknown stream variable. An audit-only first
-step needs signed, non-consuming material and energy stream references
-and result fingerprints for those references. It would report residuals
-after recycle closure and account for heat duty and logical material exchange
-exactly once. Solving unknowns additionally needs degree-of-freedom and rank
-checks, explicit ownership of each calculated variable, and a reflash and
-atomic update path that works within recycle sequencing.
+Balance Audit evaluates an envelope after the process converges, including
+recycle closure. Select each crossing material or energy stream once and
+mark it In or Out. Energy follows its stream direction and retains the
+solved duty's sign. An audit has no physical ports; several audits can
+reference the same stream. For each unit inside the envelope, add its
+process terms as In when they are relevant. These terms include external
+ material exchange and its enthalpy, component generation and the negative
+ standard heat of reaction, the negative change in gravitational potential
+ energy, and the net unit duty less duties already
+represented by connected energy streams. Reference energy streams
+separately where they cross the envelope. Internal transfers cancel within
+the envelope.
+
+Results show outlet-minus-inlet component residuals (mol/s) and energy
+residual (W). The component closure budget is 1e-8 relative to the sum of
+absolute component-flow contributions. The energy closure budget is 2e-9
+relative to the largest of absolute energy contributions summed, the
+summed material thermal scale, and 1 W. A mismatch raises a warning and
+retains the residuals and process results. Duplicate or unavailable
+references are input errors. Project format 4 stores the reference IDs,
+directions, and results. Referenced inputs can independently stale the audit.
+Older Balance blocks keep their original ports and connections on load.
+Disconnect those ports and choose **Switch to Audit** to configure an audit.
+
+Solve mode still needs explicit variable ownership, degree-of-freedom and
+rank checks, and a reflash and atomic update path compatible with recycle
+sequencing.
 [Aspen Plus User Guide, chapter 25](https://web.ist.utl.pt/ist11038/acad/Aspen/AspUserGuide10.pdf).
+
+### Set links
+
+Add Set from **Logical**, then select its source and target in the specification
+panel. Choose the target unit's specification mode and leave the linked input
+blank. Each target input accepts one writer. Changing the target mode, entering
+a fixed value, or deleting a referenced stream or unit makes the link invalid
+until it is corrected. The Messages panel identifies the Set block.
+
+| Source | Compatible targets |
+|---|---|
+| Material stream temperature (K) | Feed temperature or heater, cooler or separator outlet temperature |
+| Material stream absolute pressure (Pa) | Feed or valve outlet absolute pressure |
+| Material stream molar flow (mol/s) | Feed molar flow |
+| Material stream molar vapor fraction (0 to 1) | Splitter fraction to outlet 1 |
+| Heater, cooler or separator duty (W, positive into the source unit) | Heater, cooler or separator duty |
+
+Set copies the value in SI with no scale or offset. The target retains its
+usual sign, range and process checks. A zero-flow source can supply its flow
+value. Temperature, pressure and vapor fraction require a calculated state,
+and the package must report a vapor fraction to use it as a source. Set itself
+transfers no material or heat. The target unit solves and balances normally.
+
+The engine runs the source producer before Set and Set before the target.
+Links can form acyclic chains across branches. A cycle containing Set is
+rejected even with explicit tear guesses. For a non-Mixer tear inlet, Solve
+initializes from the nearest upstream feed and evaluates its Set inputs as their
+dependencies and tear guesses become available. If initialization cannot
+proceed because a required tear lacks a guess, supply explicit tear states
+through the solver API.
+
+Format 4 stores optional typed `source` and `target` records. An older empty
+Set record opens as an unconfigured Set. References use stable stream and unit
+identifiers, and linked results become stale when their source, link or target
+inputs change. The palette uses the project's existing `SET` box because
+ISO 10628-2 has no logical Set symbol.
 
 ## Reactors
 
@@ -242,7 +434,7 @@ bed, yielding the outlet phase flows and the stage temperature profile.
 |---|---|---|---|---|---|
 | Rigorous distillation column | #186 | calculated (partial) | Condenser pressure plus condenser drop and a per-stage or whole-column drop; total, partial-vapor or partial vapor-and-liquid condenser; top specification (reflux ratio, reflux rate, distillate rate, condenser duty, distillate mole fraction or recovery) and bottom specification (distillate fraction, bottoms rate, reboiler duty, boilup ratio, bottoms mole fraction or recovery); 1–24 ideal trays or one HETP bed; numbered feeds, liquid and vapor side draws. | `distillation-v1.json` (PR/PR-BM ethane/propane), `extended-v1.json` (PR methanol/water at 1 atm, PR propane/methanol to 430 K) and `specs-v1.json` (partial condensers, vapor draw, pressure drop, reboiler duty, purity/boilup, condenser duty/recovery) from independent teqp/Cantera/SciPy generators; `flowsheet-project/tests/{distillation_column,columns_domain,column_specifications}.rs`. NRTL-IG methanol/water and GERG-2008 behaviour tests; liquid–liquid split, unsupported-package and infeasible-specification failures; headless desktop form test. | Any package component; package bubble/dew domain. Stage liquid–liquid check with the package VLLE flash. No tray efficiency, side heaters, subcooling or stage-temperature specifications. Specification fields added behind format version 4. |
 | Absorber / stripper | #187, #241 | calculated (partial) | Column pressure; 1–24 ideal trays or one HETP bed; or (#241) a **rate-based** packed bed (up to the 20 bar absolute transport ceiling with supported hydraulics): packed height, diameter, metal Pall rings 25/50 mm (Perry's Table 14-13), Onda 1968 mass transfer with a user σc, effective-diffusivity two-film model, 1–24 segments, interfacial-area factor, optional trace-component transport basis. | `absorber-v1.json` (PR/PR-BM ethane/propane) and the methane/CO2/methanol-solvent case of `extended-v1.json`; `flowsheet-project/tests/{absorber,columns_domain}.rs`, NRTL-IG behaviour test. Rate-based: `rate-based-v1.json` (PR/PR-BM nitrogen/methanol/water scrubbing at 2–2.5 bar, segment profiles and hydraulics; published worked examples of Fuller, Wilke–Chang and Robbins) from the independent generator, large-area limit against the equilibrium stages, pressure, flooding, wetting and transport failures, round trip and legacy reload (`flowsheet-project/tests/rate_based_absorber.rs`). | Any package component; stage temperatures in the package bubble/dew interval, pressure bounded by the package's TP/PH operations. Same liquid–liquid check. Rate-based: [a17-columns-rate-based.md](a17-columns-rate-based.md); needs package transport properties, engineering liquid density and Fuller/Wilke–Chang data (eight transport components, gas ≤ 2 MPa); fixed or coupled pressure, with Robbins, pre-loading Billet–Schultes, Stichlmair, or vendor pressure drop and independent flood capacity. Structured packing, Maxwell–Stefan films, and the rate-based distillation bed remain open. |
-| Petroleum fractionator | #190 | calculated (partial) | One main column composed on the rigorous MESH solve: numbered feeds carrying characterised pseudo-components, total / partial-vapor / partial vapor-and-liquid condenser, the distillation top specification, a reboiler (with a distillation bottom specification) or stripping steam to an adiabatic bottom stage, liquid side products by molar flow, standard liquid volume flow at 60 °F (M/(SG ρw)) or a TBP / ASTM D86 cut point (temperature at a vol%, outer Broyden iteration on the draw rates), pressure profile, 1–24 trays or one HETP bed; pump-arounds (draw stage → return stage at or above it, molar circulation, return temperature or duty, `pump-around duty k` energy outlets) and side strippers on side products (1–24 stages at the draw-stage pressure, steam or reboiler with duty or boilup ratio, vapor returned to a chosen stage, bottoms = product), solved simultaneously with the main column in one Newton system. TBP and D86 5/10/30/50/70/90/95 % points of every product in the results and the desktop (pseudo-component basis; D86 by the inverse API Riazi–Daubert method). | `petroleum-v1.json` from the independent teqp/NumPy/SciPy generator (8-cut crude-like TBP curve; two molar draws with reboiler; two volume draws plus a molar draw with partial condenser and pressure drop; steam-stripped with water kij = 0.5 approximation); `flowsheet-project/tests/petroleum_fractionator.rs` (reference agreement, balance closure, infeasible draws, missing characterisation, unsupported packages, round trip, drawn-only legacy record); `petroleum-v2.json` from the independent network-MESH generator (two pump-arounds by return temperature and duty; two reboiled strippers by duty and boilup ratio with a volume-specified stripped product; steam stripper plus pump-around on a steam-stripped column) and `petroleum_side_sections.rs` (reference agreement incl. stripper profiles and all duties, balance closure, infeasible pump-around and stripper failures, nonconvergence, ports, records and results round trip, older records).; `petroleum-curves-v1.json` from the standard-library generator (synthetic curves, every reference product's curves, E3.1 read backwards, a TBP 95 % + D86 50 % cut-point case on the two-draw column); `flowsheet-project/tests/petroleum_curves.rs` and `thermo-data/tests/distillation_curves.rs` (curves, cut points met and the reference column recovered, unattainable cut points, round trip, results without curves). | [a17-columns-petroleum.md](a17-columns-petroleum.md). **Not yet modelled:** cut points on the distillate or bottoms, gap/overlap specifications and light ends in the curves (database components have no boiling point or standard density data), three-phase condenser with free-water decant (realistic steam stripping with a cold drum fails as a condenser liquid split), general MultiFrac/SCFrac multi-column coupling beyond side strippers (the solver block structure allows it; no column-network interface exists), furnace/overflash specifications and refinery correlations beyond the pseudo-component characterisation. Pseudo-components exist in the cubic packages only (250–600 K). Fields added behind format version 4. |
+| Petroleum fractionator | #190 | calculated (partial) | One main column composed on the rigorous MESH solve: numbered feeds carrying characterised pseudo-components, total / partial-vapor / partial vapor-and-liquid condenser, the distillation top specifications or a total-distillate cut point, a reboiler (with a distillation bottom specification or a bottoms cut point) or stripping steam to an adiabatic bottom stage, liquid side products by molar flow, standard liquid volume flow at 60 °F (M/(SG ρw)) or a TBP / ASTM D86 cut point (temperature at a vol%, outer Broyden iteration on trial molar flows), pressure profile, 1–24 trays or one HETP bed; pump-arounds (draw stage → return stage at or above it, molar circulation, return temperature or duty, `pump-around duty k` energy outlets) and side strippers on side products (1–24 stages at the draw-stage pressure, steam or reboiler with duty or boilup ratio, vapor returned to a chosen stage, bottoms = product), solved simultaneously with the main column in one Newton system. TBP and D86 5/10/30/50/70/90/95 % points of every product in the results and the desktop (pseudo-component basis; D86 by the inverse API Riazi–Daubert method). | `petroleum-v1.json` from the independent teqp/NumPy/SciPy generator (8-cut crude-like TBP curve; two molar draws with reboiler; two volume draws plus a molar draw with partial condenser and pressure drop; steam-stripped with water kij = 0.5 approximation); `flowsheet-project/tests/petroleum_fractionator.rs` (reference agreement, balance closure, infeasible draws, missing characterisation, unsupported packages, round trip, drawn-only legacy record); `petroleum-v2.json` from the independent network-MESH generator (two pump-arounds by return temperature and duty; two reboiled strippers by duty and boilup ratio with a volume-specified stripped product; steam stripper plus pump-around on a steam-stripped column) and `petroleum_side_sections.rs` (reference agreement incl. stripper profiles and all duties, balance closure, infeasible pump-around and stripper failures, nonconvergence, ports, records and results round trip, older records).; `petroleum-curves-v1.json` from the standard-library generator (synthetic curves, every reference product's curves, E3.1 read backwards, a TBP 95 % + D86 50 % cut-point case on the two-draw column); `flowsheet-project/tests/petroleum_curves.rs` and `thermo-data/tests/distillation_curves.rs` (curves, side and end cut points recover the independent columns, split-distillate TBP median, invalid or conflicting specifications, round trip, results without curves). | [a17-columns-petroleum.md](a17-columns-petroleum.md). **Not yet modelled:** gap/overlap specifications and light ends in the curves (database components have no boiling point or standard density data), three-phase condenser with free-water decant (realistic steam stripping with a cold drum fails as a condenser liquid split), general MultiFrac/SCFrac multi-column coupling beyond side strippers (the solver block structure allows it; no column-network interface exists), furnace/overflash specifications and refinery correlations beyond the pseudo-component characterisation. Pseudo-components exist in the cubic packages only (250–600 K). Fields added behind format version 4. |
 
 ### Shortcut column
 
@@ -364,8 +556,36 @@ temperature approach to a defined utility reference.
 
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
 |---|---|---|---|---|---|
+| Three-phase separator | #176 | Calculated | Adiabatic, outlet temperature, or signed duty, with an assigned pressure drop. | Independent PR/PR-BM VLLE TP and physical NRTL-IG invariant PH cases, with balances, in `crates/flowsheet-project/tests/multiphase_separator.rs`. | Vapor, light liquid and heavy liquid outlets. |
+| Decanter | #177 | Calculated | Same vessel specifications. The equilibrium state must contain liquid phases only. | Independent NRTL-IG water/1-butanol liquid split, vapor rejection, balances and v4 reload in `crates/flowsheet-project/tests/multiphase_separator.rs`. | Light liquid and heavy liquid outlets. |
 | Liquid-liquid extractor | #189 | Calculated (PR, PR-BM, NRTL-IG; GERG-2008 and EOS-CG-2021 fail with `UnsupportedCapability`) | 1–50 ideal stages or a packed section (HETP, height or stage basis); column pressure; isothermal (temperature) or adiabatic; feed phase detect/heavy/light | `validation/multiphase/extractor-v1.json` (Python standard library, NRTL water/methanol/1-butanol, 1, 3 and 8 stages); single stage = VLLE TP flash; adiabatic single stage = VLLE PH flash; balances; project round trip | [a17-multiphase-extractor.md](a17-multiphase-extractor.md). Records added behind format version 4. |
 | Three-phase distillation | #188 | Calculated (PR, PR-BM, NRTL-IG; GERG-2008 and EOS-CG-2021 fail explicitly) | 1–24 ideal trays or one packed bed (HETP); feed stage 2..N; column pressure; decanter temperature; reflux liquid light / heavy (whole liquid or reflux ratio) or fractions of both; feed-to-bottoms fraction | `validation/multiphase/three-phase-column-v1.json` (Python standard library, NRTL-IG water/1-butanol, four decanter-only cases covering all reflux modes) and `three-phase-column-vlle-v1.json` (Python standard library, two NRTL-IG water/1-butanol and two PR water/propane cases with two liquids on trays and reboiler); decanter = VLLE TP flash of the condensate; three-phase stage = VLLE PH flash of its contents; balances; energy ports; failure paths; project round trip and drawn-only record | [a17-multiphase-three-phase-column.md](a17-multiphase-three-phase-column.md). Full VLLE stage model: any tray and the reboiler carry one or two liquids, found automatically (phase-count oscillation, nonconvergence and unsupported packages fail explicitly). Per-stage phase counts and both liquids in the results and the desktop. PR water–hydrocarbon kij = 0.5 is the documented VLLE approximation. Records and results added behind format version 4. |
+
+The separator and decanter flash at the inlet pressure minus the specified
+nonnegative drop. Outlet pressure must stay positive. Specified outlet
+temperature uses the package VLLE/LLE TP flash and calculates duty from the
+enthalpy change. Adiabatic operation uses the VLLE/LLE PH flash at the inlet
+molar enthalpy, including at zero pressure drop. Specified duty shifts the
+PH target by duty divided by the inlet molar flow. Positive duty heats the
+fluid. The optional energy inlet reports the signed duty to a calculated
+energy source. Empty inlets yield empty outlets and zero applied duty during
+recycle iteration. A nonzero duty requires positive inlet flow in the final
+result.
+
+The package sorts two liquids by mass density. A lone liquid goes to
+`light liquid`, and absent phases have zero flow and no state. The separator
+routes a single supercritical phase to `vapor` and retains its phase label.
+The decanter fails if a vapor or supercritical phase forms because its
+ports carry liquids only. The vessels use the cubic package and NRTL-IG
+VLLE/LLE domains. Packages without that operation (GERG-2008 and
+EOS-CG-2021) return an unsupported capability error for flowing inlets.
+The model assumes equilibrium and steady state. Settling rate, entrainment,
+and vessel sizing are outside its scope.
+
+The existing ISO 10628 symbols and port identities are retained. Old version
+4 records open in adiabatic mode at zero pressure drop. The independent
+reference is `validation/fixtures/vlle-v1.json` from the locked Julia
+Clapeyron generator.
 
 ## Solids
 

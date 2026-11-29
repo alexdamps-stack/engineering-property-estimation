@@ -114,7 +114,7 @@ fn spec_for(case: &Value) -> PetroleumFractionatorSpec {
             "partial_vapor" => DistillationCondenser::PartialVapor,
             other => panic!("unexpected condenser {other}"),
         },
-        top: TopSpecification::RefluxRatio(Some(number(&case["top"]["reflux_ratio"]))),
+        top: TopSpecification::RefluxRatio(Some(number(&case["top"]["reflux_ratio"]))).into(),
         bottom: if case["steam"].is_null() {
             FractionatorBottom::Reboiler(BottomSpecification::DistillateFraction(Some(number(
                 &case["bottom"]["distillate_fraction"],
@@ -608,7 +608,7 @@ fn records_round_trip_and_drawn_only_records_load() {
     let case = case("crude-volume-draws-partial-pressure-drop-PR");
     let mut rig = Rig::from_case(&case);
     let mut spec = spec_for(&case);
-    spec.top = TopSpecification::RefluxRate(Some(70.0));
+    spec.top = TopSpecification::RefluxRate(Some(70.0)).into();
     spec.bottom = FractionatorBottom::Reboiler(BottomSpecification::ReboilerDuty(Some(1.0e6)));
     spec.internals = ColumnInternals::Trays(12);
     rig.set(spec.clone());

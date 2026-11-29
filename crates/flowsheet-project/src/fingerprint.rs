@@ -3,6 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use flowsheet_core::UnitSpec;
+use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::simple_logical::SpreadsheetCell;
+use flowsheet_core::units::simple_logical::{AuditSource, BalanceSpec, SetSource, SetSpec};
 use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -110,17 +114,70 @@ impl Fingerprints {
             // Serialize local inputs once, then traverse indexed dependencies.
             // Repeated ancestors in long chains/loops do not rescan streams or
             // repeatedly serialize the same specifications and compositions.
-            let inputs: BTreeMap<_, _> = fs
+            let mut inputs: BTreeMap<_, _> = fs
                 .units()
                 .map(|u| (u.id, local_inputs(fs, feeds, u.id)))
                 .collect();
             for u in fs.units() {
+                if let Some(target) = SetSpec::of(&u.spec).and_then(|s| s.target)
+                    && let Some(node) = inputs.get_mut(&target.unit)
+                {
+                    node.upstream.push(u.id);
+                }
+            }
+            for u in fs.units() {
                 units.insert(u.id, closure_fp(&inputs, pfp, u.id));
             }
         }
-        Self {
+        let mut fingerprints = Self {
             package: package_fp,
             units,
+        };
+        if package_fp.is_some() {
+            for u in fs.units() {
+                if let Some(BalanceSpec::Audit { references }) = BalanceSpec::of(&u.spec) {
+                    let mut h = Fnv::new();
+                    h.field("balance-audit-v1")
+                        .number(fingerprints.units[&u.id].0);
+                    for reference in references {
+                        match reference.source {
+                            AuditSource::Material(id) | AuditSource::Energy(id) => {
+                                fingerprints.hash_audit_stream(fs, id, &mut h);
+                            }
+                            AuditSource::UnitTerms(id) => {
+                                match fs.unit(id).filter(|u| BalanceSpec::of(&u.spec).is_none()) {
+                                    Some(unit) => {
+                                        h.field("unit").number(fingerprints.units[&id].0);
+                                        for (i, p) in unit.ports().iter().enumerate() {
+                                            if p.medium == PortMedium::Energy
+                                                && let Some(s) = fs.stream_at(PortRef::new(id, i))
+                                            {
+                                                fingerprints.hash_audit_stream(fs, s.id, &mut h);
+                                            }
+                                        }
+                                    }
+                                    None => {
+                                        h.field("missing-unit");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    fingerprints.units.insert(u.id, h.finish());
+                }
+            }
+        }
+        fingerprints
+    }
+
+    fn hash_audit_stream(&self, fs: &Flowsheet, id: StreamId, h: &mut Fnv) {
+        match self.stream(fs, id) {
+            Some(fp) => {
+                h.field("stream").number(id.0).number(fp.0);
+            }
+            None => {
+                h.field("missing-stream");
+            }
         }
     }
 
@@ -195,6 +252,40 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
             }
             None => {
                 h.field("open");
+            }
+        }
+    }
+    if let Some(source) = SetSpec::of(&u.spec).and_then(|s| s.source)
+        && let Some(producer) = source.producer(fs)
+    {
+        h.field("set source").number(producer.0);
+        if let SetSource::MaterialStream { stream, .. } = source {
+            h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
+        }
+        upstream.push(producer);
+    }
+    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &u.spec {
+        for (address, cell) in &spec.cells {
+            let medium = match cell {
+                SpreadsheetCell::Formula(_) => continue,
+                SpreadsheetCell::Material { .. } => PortMedium::Material,
+                SpreadsheetCell::Energy { .. } => PortMedium::Energy,
+            };
+            let Some(stream) = cell
+                .stream()
+                .and_then(|id| fs.stream(id))
+                .filter(|stream| fs.stream_medium(stream.id) == Some(medium))
+            else {
+                continue;
+            };
+            h.field("spreadsheet-stream")
+                .field(&address.to_string())
+                .number(stream.from.unit.0)
+                .number(stream.from.port as u64);
+            upstream.push(stream.from.unit);
+            if medium == PortMedium::Energy {
+                h.number(stream.to.unit.0).number(stream.to.port as u64);
+                upstream.push(stream.to.unit);
             }
         }
     }

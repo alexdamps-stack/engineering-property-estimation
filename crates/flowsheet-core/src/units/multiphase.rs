@@ -2,15 +2,16 @@
 //! (#177), three-phase distillation (#188) and liquid–liquid extractor
 //! (#189).
 //!
-//! Owned by the multiphase work package (`docs/a17-architecture.md`). The
-//! VLLE / LLE flash is a prerequisite this group adds (the package exposes
-//! TP/PH two-phase flashes and fugacity coefficients through
-//! [`CalcContext`]).
+//! Owned by the multiphase work package (`docs/a17-architecture.md`).
+//! The vessels use the package's VLLE / LLE TP and PH flashes.
 
 use property_packages::MultiphaseEquilibrium;
 
-use super::{CalcContext, DRAWN_ONLY, GroupSpec, UnitInputs, UnitOutput, kind_info};
+use super::{CalcContext, GroupSpec, UnitInputs, UnitOutput, kind_info};
 use crate::unit::{CalculationStatus, KindInfo, PaletteCategory, PortSpec, SpecIssue, UnitKind};
+
+mod separator;
+pub use separator::MultiphaseSeparatorSpec;
 
 // Liquid–liquid extractor (#189).
 pub mod extractor;
@@ -79,8 +80,11 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
 /// Calculation status of a multiphase kind.
 pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
     match kind {
-        UnitKind::LiquidExtractor | UnitKind::ThreePhaseColumn => CalculationStatus::Calculated,
-        _ => DRAWN_ONLY,
+        UnitKind::ThreePhaseSeparator
+        | UnitKind::Decanter
+        | UnitKind::LiquidExtractor
+        | UnitKind::ThreePhaseColumn => CalculationStatus::Calculated,
+        _ => unreachable!("{kind:?} is not a multiphase kind"),
     }
 }
 
@@ -98,12 +102,10 @@ pub enum MultiphaseSpec {
 }
 
 /// Three-phase separator specification (#176).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ThreePhaseSeparatorSpec {}
+pub type ThreePhaseSeparatorSpec = MultiphaseSeparatorSpec;
 
 /// Decanter specification (#177).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct DecanterSpec {}
+pub type DecanterSpec = MultiphaseSeparatorSpec;
 
 /// Default specification of a multiphase kind.
 pub(crate) fn default_spec(kind: UnitKind) -> MultiphaseSpec {
@@ -128,9 +130,9 @@ impl GroupSpec for MultiphaseSpec {
 
     fn issues(&self) -> Vec<SpecIssue> {
         match self {
+            MultiphaseSpec::ThreePhaseSeparator(s) | MultiphaseSpec::Decanter(s) => s.issues(),
             MultiphaseSpec::LiquidExtractor(s) => s.issues(),
             MultiphaseSpec::ThreePhaseColumn(s) => s.issues(),
-            _ => Vec::new(),
         }
     }
 }
@@ -161,12 +163,15 @@ impl CalcContext<'_> {
 
 /// Calculates a multiphase unit.
 pub(crate) fn calculate(
-    kind: UnitKind,
     spec: &MultiphaseSpec,
     inputs: &UnitInputs,
     ctx: &CalcContext,
 ) -> Result<UnitOutput, String> {
     match spec {
+        MultiphaseSpec::ThreePhaseSeparator(s) => {
+            separator::calculate(s, inputs.material, ctx, true)
+        }
+        MultiphaseSpec::Decanter(s) => separator::calculate(s, inputs.material, ctx, false),
         MultiphaseSpec::LiquidExtractor(s) => {
             let (mut output, result) = extractor::calculate(s, inputs.material, ctx)?;
             output.liquid_extractor = Some(result);
@@ -177,7 +182,6 @@ pub(crate) fn calculate(
             output.three_phase_column = Some(result);
             Ok(output)
         }
-        _ => Err(super::not_implemented(kind)),
     }
 }
 

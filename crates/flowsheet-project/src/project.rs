@@ -183,7 +183,7 @@ impl Project {
     pub fn to_json(&self) -> Result<String, ProjectError> {
         let fs = &self.flowsheet;
         check_topology_size(fs.units().count(), fs.streams().count())?;
-        self.check_finite()?;
+        self.check_serializable_inputs()?;
         let port = |p: PortRef| PortRecord {
             unit: p.unit.0,
             port: p.port,
@@ -251,9 +251,9 @@ impl Project {
         Ok(text)
     }
 
-    /// Non-finite input numbers, which JSON cannot represent. Results are
-    /// checked in [`Self::to_json`] after obsolete entries are dropped.
-    fn check_finite(&self) -> Result<(), ProjectError> {
+    /// Check that input numbers and reference IDs can be exchanged as JSON.
+    /// Results are checked in [`Self::to_json`] after obsolete entries are dropped.
+    fn check_serializable_inputs(&self) -> Result<(), ProjectError> {
         let p = &self.package;
         if p.kij.iter().flatten().any(|v| !v.is_finite()) {
             return Err(non_finite("package interaction matrix"));
@@ -262,12 +262,13 @@ impl Project {
             return Err(non_finite("package PH search interval"));
         }
         for u in self.flowsheet.units() {
-            if SpecRecord::from(&u.spec)
-                .numbers()
-                .iter()
-                .any(|v| !v.is_finite())
-            {
+            let spec = SpecRecord::from(&u.spec);
+            if spec.numbers().iter().any(|v| !v.is_finite()) {
                 return Err(non_finite(&format!("specification of {}", u.name)));
+            }
+            if let SpecRecord::SimpleLogical { unit } = spec {
+                unit.check_structure()
+                    .map_err(|e| ProjectError::Invalid(format!("unit {}: {e}", u.name)))?;
             }
         }
         for (id, x) in &self.feeds {

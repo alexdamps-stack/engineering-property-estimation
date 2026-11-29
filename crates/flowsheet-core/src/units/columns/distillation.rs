@@ -502,6 +502,9 @@ pub(super) struct ColumnOptions {
     /// the profile; all inlets when `None`. A stripping-steam inlet is left
     /// out so that the start is the hydrocarbon feed's bubble point.
     pub(super) seed_inlets: Option<usize>,
+    /// Trial reflux replacing the reboiler specification when a petroleum
+    /// bottoms cut point is paired with a fixed top distillate rate.
+    pub(super) fixed_reflux: Option<f64>,
 }
 
 /// How the solve obtains the total distillate.
@@ -1065,6 +1068,10 @@ pub(super) fn calculate_sections(
     sections: SideSections,
 ) -> Result<(UnitOutput, DistillationColumnResult), String> {
     let reboiled = options.bottom == BottomEnd::Reboiler;
+    debug_assert!(
+        options.fixed_reflux.is_none()
+            || (reboiled && matches!(spec.top, TopSpecification::DistillateRate(_)))
+    );
     if reboiled && spec.overspecified() {
         return Err(
             "column distillate rate and the bottom specification both fix the \
@@ -1165,6 +1172,7 @@ pub(super) fn calculate_sections(
             equations.push(SpecEquation::ReboilerDuty(0.0));
             None
         }
+        _ if options.fixed_reflux.is_some() => None,
         BottomSpecification::DistillateFraction(f) => Some(flow * f.expect("checked")),
         BottomSpecification::BottomsRate(b) => Some(available - b.expect("checked")),
         BottomSpecification::ReboilerDuty(q) => {
@@ -1191,7 +1199,9 @@ pub(super) fn calculate_sections(
         TopSpecification::RefluxRate(l) => RefluxFlow::Fixed(l.expect("checked")),
         TopSpecification::DistillateRate(d) => {
             distillate = Some(d.expect("checked"));
-            RefluxFlow::Free
+            options
+                .fixed_reflux
+                .map_or(RefluxFlow::Free, RefluxFlow::Fixed)
         }
         TopSpecification::CondenserDuty(q) => {
             equations.insert(0, SpecEquation::CondenserDuty(q.expect("checked")));

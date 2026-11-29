@@ -2,6 +2,7 @@
 //! work package.
 
 use eframe::egui::Ui;
+use flowsheet_core::units::MultiphaseSpec;
 use flowsheet_core::units::columns::packing::{
     PackedSectionBasis, PackedSectionSpec, StageRounding,
 };
@@ -10,20 +11,30 @@ use flowsheet_core::units::multiphase::{
     DecanterReflux, ExtractorInternals, ExtractorThermal, FeedPhase, LiquidExtractorSpec,
     MAX_EXTRACTOR_STAGES, PhaseReflux, ThreePhaseColumnSpec,
 };
-use flowsheet_core::units::{GroupSpec, MultiphaseSpec};
 
-use super::{choice, count_field, drawn_only_note, note_row, opt_field};
+use super::{choice, count_field, note_row, opt_field, vessel_thermal_fields};
 use crate::units::{DisplayUnits, Quantity};
 
 /// Form of a [`MultiphaseSpec`].
 pub(super) fn form(ui: &mut Ui, spec: &mut MultiphaseSpec, u: DisplayUnits) {
-    let kind = spec.kind();
     match spec {
+        MultiphaseSpec::ThreePhaseSeparator(s) => {
+            vessel_thermal_fields(ui, &mut s.thermal, &mut s.pressure_drop_pa, u);
+            note_row(
+                ui,
+                "A single liquid leaves through the light liquid outlet.",
+            );
+        }
+        MultiphaseSpec::Decanter(s) => {
+            vessel_thermal_fields(ui, &mut s.thermal, &mut s.pressure_drop_pa, u);
+            note_row(
+                ui,
+                "A single liquid leaves through the light liquid outlet. Select conditions that keep the feed liquid.",
+            );
+        }
         MultiphaseSpec::LiquidExtractor(s) => extractor_form(ui, s, u),
         MultiphaseSpec::ThreePhaseColumn(s) => three_phase_column_form(ui, s, u),
-        _ => {}
     }
-    drawn_only_note(ui, kind);
 }
 
 fn three_phase_column_form(ui: &mut Ui, s: &mut ThreePhaseColumnSpec, u: DisplayUnits) {

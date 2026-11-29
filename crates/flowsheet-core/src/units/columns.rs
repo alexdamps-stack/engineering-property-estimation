@@ -25,8 +25,8 @@ pub use distillation::{
     DistillationColumnSpec, DistillationCondenser, LiquidSideDraw, TopSpecification, VaporSideDraw,
 };
 pub use petroleum::{
-    DrawRate, FractionatorBottom, PetroleumFractionatorSpec, PumpAround, PumpAroundCooling,
-    SideProduct, SideStripper, SideStripperBottom, WATER_DENSITY_60F_KG_M3,
+    DrawRate, FractionatorBottom, FractionatorTop, PetroleumFractionatorSpec, PumpAround,
+    PumpAroundCooling, SideProduct, SideStripper, SideStripperBottom, WATER_DENSITY_60F_KG_M3,
 };
 pub use petroleum_curves::{CUT_POINT_TOLERANCE_K, CurveBasis, CutPoint, ProductCurve};
 pub use shortcut::{ShortcutColumnResult, ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
@@ -249,7 +249,10 @@ impl GroupSpec for ColumnSpec {
                     )
                     .chain([match s.bottom {
                         FractionatorBottom::StrippingSteam => PortSpec::inlet("stripping steam"),
-                        FractionatorBottom::Reboiler(_) => PortSpec::energy_inlet("reboiler duty"),
+                        FractionatorBottom::Reboiler(_)
+                        | FractionatorBottom::ReboilerCutPoint(_) => {
+                            PortSpec::energy_inlet("reboiler duty")
+                        }
                     }])
                     // Pump-arounds and side strippers (#190) follow, so existing
                     // connections keep their indices.

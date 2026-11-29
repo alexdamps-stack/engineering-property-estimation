@@ -49,7 +49,7 @@ pub use project::{
     write_atomically,
 };
 pub use results::{
-    AbsorberProfile, Currency, DistillationColumnEstimate, EnergyStreamResult,
+    AbsorberProfile, AuditResiduals, Currency, DistillationColumnEstimate, EnergyStreamResult,
     EngineeringDensityResult, LiquidExtractorProfile, MaterialExchangeResult, PhaseResult,
     ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionResult,
     RecycleResult, ResultSet, RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate,
@@ -65,4 +65,4 @@ pub use time::format_utc;
 /// It also names the stream transport-property methods and data (#225),
 /// `thermo_models::TRANSPORT_MODEL_VERSION` and
 /// `thermo_data::TRANSPORT_DATA_VERSION`, which stored phase results carry.
-pub const ENGINE_REVISION: &str = "flowsheet-core a17-integrated-v8; transport-v1 2026-11-24.1";
+pub const ENGINE_REVISION: &str = "flowsheet-core a17-integrated-v9; transport-v1 2026-11-24.1";

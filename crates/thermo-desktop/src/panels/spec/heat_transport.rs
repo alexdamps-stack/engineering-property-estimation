@@ -4,12 +4,13 @@
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
-    MultiStreamExchangerSpec,
+    MultiStreamExchangerSpec, PipeSegmentSpec,
 };
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
 use super::{
-    choice, count_field, drawn_only_note, note_row, opt_field, process_thermal_fields, value_field,
+    choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
+    process_thermal_fields, value_field,
 };
 use crate::units::{DisplayUnits, Quantity};
 
@@ -23,6 +24,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
                 AirCoolerThermal::Duty(_) => 1,
                 AirCoolerThermal::HotEndApproach(_) => 2,
                 AirCoolerThermal::ColdEndApproach(_) => 3,
+                AirCoolerThermal::Ua(_) => 4,
             };
             match choice(
                 ui,
@@ -33,12 +35,14 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
                     "Duty",
                     "Fixed hot-end approach",
                     "Fixed cold-end approach",
+                    "UA rating",
                 ],
             ) {
                 Some(0) => s.thermal = AirCoolerThermal::OutletTemperature(None),
                 Some(1) => s.thermal = AirCoolerThermal::Duty(None),
                 Some(2) => s.thermal = AirCoolerThermal::HotEndApproach(None),
-                Some(_) => s.thermal = AirCoolerThermal::ColdEndApproach(None),
+                Some(3) => s.thermal = AirCoolerThermal::ColdEndApproach(None),
+                Some(_) => s.thermal = AirCoolerThermal::Ua(None),
                 None => {}
             }
             match &mut s.thermal {
@@ -72,6 +76,13 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
                     note_row(
                         ui,
                         "Sets the process outlet and solves duty and air discharge.",
+                    );
+                }
+                AirCoolerThermal::Ua(ua) => {
+                    opt_field(ui, "Effective UA", ua, Quantity::ThermalConductance, u);
+                    note_row(
+                        ui,
+                        "Uses countercurrent terminal temperature differences. Include any flow-arrangement correction in the effective UA.",
                     );
                 }
             }
@@ -116,9 +127,51 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
             );
         }
         HeatTransportSpec::MultiStreamExchanger(s) => multi_stream_form(ui, s, u),
-        HeatTransportSpec::PipeSegment(_) | HeatTransportSpec::ReliefValve(_) => {}
+        HeatTransportSpec::PipeSegment(s) => pipe_form(ui, s, u),
+        HeatTransportSpec::ReliefValve(_) => {}
     }
     drawn_only_note(ui, kind);
+}
+
+fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
+    note_row(
+        ui,
+        "Adiabatic, full pipe with one incompressible liquid phase.",
+    );
+    opt_field(ui, "Pipe length", &mut spec.length_m, Quantity::Length, u);
+    opt_field(
+        ui,
+        "Inside diameter",
+        &mut spec.inside_diameter_m,
+        Quantity::Length,
+        u,
+    );
+    opt_field(
+        ui,
+        "Darcy friction factor",
+        &mut spec.darcy_friction_factor,
+        Quantity::Factor,
+        u,
+    );
+    value_field(
+        ui,
+        "Elevation change (+ uphill)",
+        &mut spec.elevation_change_m,
+        Quantity::ElevationChange,
+        u,
+    );
+    optional_field(
+        ui,
+        "Reference density",
+        &mut spec.reference_density_kg_m3,
+        Quantity::Density,
+        u,
+        false,
+    );
+    note_row(
+        ui,
+        "With reference density unset, the pipe uses the package’s engineering liquid density.",
+    );
 }
 
 fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: DisplayUnits) {

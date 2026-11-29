@@ -269,6 +269,7 @@ pub const TRACED: [TracedSymbol; 48] = [
 pub fn fallback_code(kind: UnitKind) -> Option<&'static str> {
     Some(match kind {
         UnitKind::Multiplier => "×n",
+        UnitKind::VirtualStream => "VIRT",
         UnitKind::Adjust => "ADJ",
         UnitKind::Set => "SET",
         UnitKind::Spreadsheet => "f(x)",
@@ -716,6 +717,7 @@ mod tests {
                 UnitKind::EnergySink,
                 UnitKind::Splitter,
                 UnitKind::Multiplier,
+                UnitKind::VirtualStream,
                 UnitKind::Adjust,
                 UnitKind::Set,
                 UnitKind::Spreadsheet,

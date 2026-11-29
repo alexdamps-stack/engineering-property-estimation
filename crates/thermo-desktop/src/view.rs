@@ -126,6 +126,32 @@ pub fn block_rect(kind: UnitKind, center: Pos2) -> Rect {
     Rect::from_center_size(center, block_size(kind))
 }
 
+/// World-space symbol bounds, including space for variable Virtual Stream ports.
+pub fn unit_block_rect(unit: &Unit, center: Pos2) -> Rect {
+    if unit.kind == UnitKind::VirtualStream {
+        block_rect_with_ports(unit.kind, &unit.ports(), center)
+    } else {
+        block_rect(unit.kind, center)
+    }
+}
+
+fn block_rect_with_ports(kind: UnitKind, ports: &[PortSpec], center: Pos2) -> Rect {
+    let mut rect = block_rect(kind, center);
+    if kind == UnitKind::VirtualStream {
+        let inlets = ports
+            .iter()
+            .filter(|p| p.direction == PortDirection::Inlet)
+            .count();
+        let most_ports = inlets.max(ports.len() - inlets);
+        let size = vec2(
+            rect.width(),
+            rect.height().max((most_ports + 1) as f32 * 20.0),
+        );
+        rect = Rect::from_center_size(center, size);
+    }
+    rect
+}
+
 /// Direction in which a stream leaves (outlet) or arrives at (inlet,
 /// reversed) a nozzle. Inlets are entered from the left; separator vapor
 /// leaves through the top head and liquid through the bottom head, as on a
@@ -181,7 +207,7 @@ pub fn unit_port_pos(unit: &Unit, center: Pos2, index: usize) -> Pos2 {
 
 /// Nozzles on the same edge are spread evenly along it, in port order.
 fn port_pos_in(kind: UnitKind, ports: &[PortSpec], center: Pos2, index: usize) -> Pos2 {
-    let rect = block_rect(kind, center);
+    let rect = block_rect_with_ports(kind, ports, center);
     if index >= ports.len() {
         return center;
     }
@@ -405,6 +431,46 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_stream_fits_all_numbered_ports_on_the_block_edges() {
+        use flowsheet_core::units::SimpleLogicalSpec;
+        use flowsheet_core::units::simple_logical::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
+        use flowsheet_core::{Flowsheet, UnitSpec};
+
+        let mut flowsheet = Flowsheet::new();
+        let id = flowsheet.add_unit(UnitKind::VirtualStream);
+        let count = MAX_VIRTUAL_STREAM_PORTS;
+        flowsheet
+            .try_set_spec(
+                id,
+                UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(VirtualStreamSpec {
+                    inlets: count,
+                    selected_inlet: Some(1),
+                    outlet_factors: vec![1.0; usize::from(count)],
+                })),
+            )
+            .unwrap();
+        let unit = flowsheet.unit(id).unwrap();
+        let rect = unit_block_rect(unit, Pos2::ZERO);
+        for (direction, x) in [
+            (PortDirection::Inlet, rect.left()),
+            (PortDirection::Outlet, rect.right()),
+        ] {
+            let mut y = rect.top();
+            for (index, _) in unit
+                .ports()
+                .iter()
+                .enumerate()
+                .filter(|(_, port)| port.direction == direction)
+            {
+                let p = unit_port_pos(unit, Pos2::ZERO, index);
+                assert_eq!(p.x, x);
+                assert!(p.y - y >= 19.0 && p.y < rect.bottom());
+                y = p.y;
+            }
+        }
+    }
 
     fn canvas() -> Rect {
         Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 600.0))

@@ -460,7 +460,11 @@ impl RateColumn<'_, '_> {
         let d_v = self
             .diffusivity
             .gas_effective(&y, s.t_v, p_v)
-            .map_err(|e| context(e.to_string()))?;
+            .map_err(|e| {
+                context(format!(
+                    "Fuller gas diffusivity at the bulk vapor outlet: {e}"
+                ))
+            })?;
         let d_l = self
             .diffusivity
             .liquid_in_solvent(self.reference(&self.liquid.z), s.t_l, mu_l)
@@ -758,35 +762,66 @@ impl RateColumn<'_, '_> {
         out
     }
 
+    fn uses_robbins_drop(&self) -> bool {
+        self.spec.pressure_drop_correlation == PressureDropCorrelation::Robbins1991
+    }
+
+    fn uses_kister_gill(&self) -> bool {
+        self.spec.flooding_correlation == pd::FloodingCorrelation::KisterGill
+    }
+
+    fn check_pressure_applicability(&self, pressures: &[f64]) -> Result<(), String> {
+        let hydraulic_method = match (self.uses_robbins_drop(), self.uses_kister_gill()) {
+            (true, true) => Some("Robbins pressure drop and Kister–Gill flood capacity"),
+            (true, false) => Some("Robbins pressure drop"),
+            (false, true) => Some("Kister–Gill flood capacity (using Robbins)"),
+            (false, false) => None,
+        };
+        for (j, bounds) in pressures.windows(2).enumerate() {
+            let vapor = bounds[0];
+            if vapor > FULLER_MAX_PRESSURE_PA {
+                return Err(format!(
+                    "rate-based segment {}: bulk vapor outlet pressure {vapor} Pa exceeds the Fuller gas diffusivity ceiling of 20 bar absolute",
+                    j + 1,
+                ));
+            }
+            let midpoint = vapor.midpoint(bounds[1]);
+            if let Some(method) = hydraulic_method
+                && midpoint > pd::ROBBINS_MAX_PRESSURE_PA
+            {
+                return Err(format!(
+                    "rate-based segment {}: {method} not suitable above 3 bar absolute (hydraulic midpoint pressure {midpoint} Pa)",
+                    j + 1,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep predictive pressure updates inside the method domains while
+    /// iterating. The profile increases from top to bottom, so the last
+    /// segment has the highest vapor outlet and hydraulic midpoint pressures.
+    fn bound_pressure_update(&self, pressures: &mut [f64]) {
+        let (bottom, vapor_outlets) = pressures.split_last_mut().expect("bed boundary");
+        if self.uses_robbins_drop() || self.uses_kister_gill() {
+            let limit = pd::ROBBINS_MAX_PRESSURE_PA;
+            for pressure in &mut *vapor_outlets {
+                *pressure = pressure.min(limit);
+            }
+            let last_vapor = vapor_outlets.last().expect("last segment vapor outlet");
+            *bottom = bottom.min(limit + (limit - last_vapor));
+        } else {
+            for pressure in vapor_outlets {
+                *pressure = pressure.min(FULLER_MAX_PRESSURE_PA);
+            }
+        }
+    }
+
     pub(super) fn solve(
         mut self,
         seed: &StageCascade,
         gas_inlet_pressure_pa: f64,
     ) -> Result<Solved, String> {
-        let robbins_drop =
-            self.spec.pressure_drop_correlation == PressureDropCorrelation::Robbins1991;
-        let kister_gill = self.spec.flooding_correlation == pd::FloodingCorrelation::KisterGill;
-        let pressure_limit = if robbins_drop || kister_gill {
-            pd::ROBBINS_MAX_PRESSURE_PA
-        } else {
-            FULLER_MAX_PRESSURE_PA
-        };
-        let limit_name = if robbins_drop || kister_gill {
-            "Robbins limit of 3 bar absolute (pressure drop or Kister-Gill capacity)"
-        } else {
-            "Fuller gas diffusivity ceiling of 20 bar absolute"
-        };
-        if self.pressure > pressure_limit {
-            return Err(format!(
-                "rate-based hydraulics: selected methods are not suitable above {} bar absolute (column pressure {} Pa; {limit_name})",
-                pressure_limit / 1e5,
-                self.pressure
-            ));
-        }
-        if kister_gill {
-            pd::flood_pressure_drop_pa_m(&self.packing())
-                .map_err(|e| format!("rate-based hydraulics: {e}"))?;
-        }
         let vendor_drop =
             self.spec.pressure_drop_correlation == PressureDropCorrelation::VendorRating;
         if vendor_drop && self.spec.couple_pressure_drop {
@@ -795,17 +830,19 @@ impl RateColumn<'_, '_> {
                 .specified_hydraulics
                 .and_then(|r| r.pressure_drop_pa)
                 .expect("specified pressure drop checked");
-            let bottom = self.pressure + drop;
-            if bottom > pressure_limit {
-                return Err(format!(
-                    "rate-based bed bottom pressure {bottom:.2} Pa exceeds the {limit_name}"
-                ));
-            }
-            check_gas_inlet_pressure(bottom, gas_inlet_pressure_pa)?;
             let n = self.segments();
             for (j, pressure) in self.boundary_pressures_pa.iter_mut().enumerate() {
                 *pressure = self.pressure + drop * (j as f64 / n as f64);
             }
+        }
+        self.check_pressure_applicability(&self.boundary_pressures_pa)?;
+        if vendor_drop && self.spec.couple_pressure_drop {
+            let bottom = *self.boundary_pressures_pa.last().expect("bed boundary");
+            check_gas_inlet_pressure(bottom, gas_inlet_pressure_pa)?;
+        }
+        if self.uses_kister_gill() {
+            pd::flood_pressure_drop_pa_m(&self.packing())
+                .map_err(|e| format!("rate-based hydraulics: {e}"))?;
         }
         let target = self.spec.interfacial_area_factor;
         let initial = self.seed(seed);
@@ -849,10 +886,9 @@ impl RateColumn<'_, '_> {
                 return self.finish(&segments, &props, hydraulics, pressures, iterations);
             }
             let bottom = *pressures.last().expect("bed boundary");
-            // Keep trial pressures in the correlation's domain. A capped
-            // fixed point is admissible only if the uncapped drop agrees.
-            for pressure in &mut pressures {
-                *pressure = pressure.min(pressure_limit);
+            let applicability = self.check_pressure_applicability(&pressures);
+            if applicability.is_err() {
+                self.bound_pressure_update(&mut pressures);
             }
             let change = pressures
                 .iter()
@@ -860,11 +896,7 @@ impl RateColumn<'_, '_> {
                 .map(|(next, current)| (next - current).abs())
                 .fold(0.0, f64::max);
             if change <= PRESSURE_TOLERANCE_PA {
-                if bottom > pressure_limit + PRESSURE_TOLERANCE_PA {
-                    return Err(format!(
-                        "rate-based hydraulics: bed bottom pressure {bottom:.2} Pa exceeds the {limit_name}"
-                    ));
-                }
+                applicability?;
                 check_gas_inlet_pressure(bottom, gas_inlet_pressure_pa)?;
                 return self.finish(
                     &segments,

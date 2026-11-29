@@ -14,7 +14,7 @@
 //! column. Pump-arounds and side strippers ([`super::side_sections`]) are
 //! solved simultaneously with the main column in one Newton system; a
 //! stripped side product is the stripper's bottoms. Product TBP/D86 curves
-//! and cut-point side products are in [`super::petroleum_curves`]. General
+//! and product cut points are in [`super::petroleum_curves`]. General
 //! coupled multi-column systems are not modelled
 //! (`docs/a17-columns-petroleum.md`).
 
@@ -160,12 +160,29 @@ impl Default for SideStripper {
     }
 }
 
+/// Top specification of the fractionator.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FractionatorTop {
+    /// A conventional column top specification.
+    Column(TopSpecification),
+    /// Cut point of the total distillate; iterate on the reflux molar flow.
+    DistillateCutPoint(CutPoint),
+}
+
+impl From<TopSpecification> for FractionatorTop {
+    fn from(spec: TopSpecification) -> Self {
+        Self::Column(spec)
+    }
+}
+
 /// Bottom end of the fractionator.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FractionatorBottom {
     /// Partial reboiler (energy port `reboiler duty`) with its column
     /// specification.
     Reboiler(BottomSpecification),
+    /// Partial reboiler with a cut point on its bottoms product.
+    ReboilerCutPoint(CutPoint),
     /// Stripping steam (port `stripping steam`) enters the adiabatic bottom
     /// stage; the bottom has no reboiler and no second specification.
     StrippingSteam,
@@ -206,9 +223,8 @@ pub struct PetroleumFractionatorSpec {
     pub pressure_drop: ColumnPressureDrop,
     /// Condenser type; the vapor or liquid distillate is the `overhead`.
     pub condenser: DistillationCondenser,
-    /// Top specification (reflux ratio, rates, condenser duty, purity or
-    /// recovery).
-    pub top: TopSpecification,
+    /// Conventional top specification or distillate cut point.
+    pub top: FractionatorTop,
     /// Reboiler with its specification, or stripping steam.
     pub bottom: FractionatorBottom,
     /// Pump-arounds, at most [`MAX_COLUMN_PORTS`].
@@ -229,7 +245,7 @@ impl Default for PetroleumFractionatorSpec {
             condenser_pressure_drop_pa: 0.0,
             pressure_drop: ColumnPressureDrop::default(),
             condenser: DistillationCondenser::Total,
-            top: TopSpecification::default(),
+            top: TopSpecification::default().into(),
             bottom: FractionatorBottom::default(),
             pump_arounds: Vec::new(),
             side_strippers: Vec::new(),
@@ -240,7 +256,9 @@ impl Default for PetroleumFractionatorSpec {
 impl PetroleumFractionatorSpec {
     fn bottom_end(&self) -> BottomEnd {
         match self.bottom {
-            FractionatorBottom::Reboiler(_) => BottomEnd::Reboiler,
+            FractionatorBottom::Reboiler(_) | FractionatorBottom::ReboilerCutPoint(_) => {
+                BottomEnd::Reboiler
+            }
             FractionatorBottom::StrippingSteam => BottomEnd::Adiabatic,
         }
     }
@@ -250,7 +268,7 @@ impl PetroleumFractionatorSpec {
         self.bottom == FractionatorBottom::StrippingSteam
     }
 
-    fn product(&self, k: usize) -> SideProduct {
+    pub(super) fn product(&self, k: usize) -> SideProduct {
         self.products.get(k).copied().unwrap_or_default()
     }
 
@@ -273,7 +291,8 @@ impl PetroleumFractionatorSpec {
     /// bottoms; its main-column draw is part of the side sections). `None`
     /// keeps every product as a draw at its molar specification (and marks
     /// a volume-specified product as set, its value is checked separately),
-    /// for the specification checks.
+    /// for the specification checks. End cut points use placeholder column
+    /// specifications here. The cut solver supplies the actual trial flows.
     fn column(&self, molar: Option<&[f64]>) -> DistillationColumnSpec {
         let draws: Vec<usize> = (0..usize::from(self.side_draws.min(MAX_COLUMN_PORTS)))
             .filter(|&k| molar.is_none() || self.stripper_of(k).is_none())
@@ -319,9 +338,16 @@ impl PetroleumFractionatorSpec {
             condenser_pressure_drop_pa: self.condenser_pressure_drop_pa,
             pressure_drop: self.pressure_drop,
             condenser: self.condenser,
-            top: self.top.clone(),
+            top: match &self.top {
+                FractionatorTop::Column(top) => top.clone(),
+                // Trial values let the conventional checks validate the shared inputs.
+                FractionatorTop::DistillateCutPoint(_) => TopSpecification::RefluxRate(Some(1.0)),
+            },
             bottom: match &self.bottom {
                 FractionatorBottom::Reboiler(b) => b.clone(),
+                FractionatorBottom::ReboilerCutPoint(_) => {
+                    BottomSpecification::BoilupRatio(Some(1.0))
+                }
                 FractionatorBottom::StrippingSteam => BottomSpecification::default(),
             },
         }
@@ -347,6 +373,12 @@ impl PetroleumFractionatorSpec {
             return issues;
         }
         issues.extend(self.column(None).issues_with(self.bottom_end()));
+        if let FractionatorTop::DistillateCutPoint(cut) = &self.top {
+            cut.issues(&mut issues, petroleum_curves::CutProduct::Distillate);
+        }
+        if let FractionatorBottom::ReboilerCutPoint(cut) = &self.bottom {
+            cut.issues(&mut issues, petroleum_curves::CutProduct::Bottoms);
+        }
         for k in 0..usize::from(self.side_draws) {
             match self.product(k).rate {
                 DrawRate::StandardLiquidVolume(v) => check_optional(
@@ -355,7 +387,9 @@ impl PetroleumFractionatorSpec {
                     v,
                     Sign::Positive,
                 ),
-                DrawRate::CutPoint(cut) => cut.issues(&mut issues),
+                DrawRate::CutPoint(cut) => {
+                    cut.issues(&mut issues, petroleum_curves::CutProduct::SideDraw(k))
+                }
                 DrawRate::Molar(_) => {}
             }
         }
@@ -592,13 +626,7 @@ pub(super) fn calculate(
             issue.field, issue.problem
         ));
     }
-    let cut_points = (0..usize::from(spec.side_draws))
-        .any(|k| matches!(spec.product(k).rate, DrawRate::CutPoint(_)));
-    let (mut output, mut result) = if cut_points {
-        petroleum_curves::solve(spec, inlets, ctx, calculate_rates)?
-    } else {
-        calculate_rates(spec, inlets, ctx)?
-    };
+    let (mut output, mut result) = petroleum_curves::solve(spec, inlets, ctx, calculate_rates)?;
     result.product_curves = petroleum_curves::product_curves(spec, &mut output, ctx)?;
     Ok((output, result))
 }
@@ -608,6 +636,7 @@ fn calculate_rates(
     spec: &PetroleumFractionatorSpec,
     inlets: &[MaterialStream],
     ctx: &CalcContext<'_>,
+    fixed_reflux: Option<f64>,
 ) -> Result<(UnitOutput, DistillationColumnResult), String> {
     if let Some(issue) = spec.issues().first() {
         return Err(format!(
@@ -651,6 +680,7 @@ fn calculate_rates(
     let options = ColumnOptions {
         bottom: spec.bottom_end(),
         seed_inlets: spec.steam().then_some(feeds),
+        fixed_reflux,
     };
     // Side-stripper steam follows the main-column inlets.
     let (main, steam) = inlets.split_at(feeds + usize::from(spec.steam()));
@@ -735,7 +765,7 @@ mod tests {
             internals: ColumnInternals::Trays(8),
             bottom: FractionatorBottom::StrippingSteam,
             pressure_pa: Some(2e5),
-            top: TopSpecification::RefluxRatio(Some(2.0)),
+            top: TopSpecification::RefluxRatio(Some(2.0)).into(),
             ..Default::default()
         };
         let column = spec.column(None);
@@ -764,7 +794,7 @@ mod tests {
                 },
             ],
             pressure_pa: Some(2e5),
-            top: TopSpecification::RefluxRatio(Some(2.0)),
+            top: TopSpecification::RefluxRatio(Some(2.0)).into(),
             bottom: FractionatorBottom::Reboiler(BottomSpecification::DistillateFraction(Some(
                 0.3,
             ))),

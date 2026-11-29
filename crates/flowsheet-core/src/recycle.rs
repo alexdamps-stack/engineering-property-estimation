@@ -2,12 +2,15 @@
 use crate::engine::{empty, molar_thermal_scale, validate_empty_thermal_spec};
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, ExchangerSpec, FeedCompositions, Flowsheet,
-    MaterialStream, PortMedium, PortRef, SeparatorThermal, SolveError, SolveProgress, StreamId,
-    ThermalSpec, UnitKind, UnitSpec,
+    MaterialStream, PortMedium, PortRef, SeparatorThermal, SolveError, SolveProgress, Stream,
+    StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
 };
 use property_packages::FlowsheetPackage;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ops::ControlFlow;
+
+/// Inlets and Set dependencies. An inlet on a cut edge reads a tear guess.
+type SeedInputs = BTreeMap<UnitId, Vec<(UnitId, Option<StreamId>)>>;
 
 /// Bounded direct substitution. There is no convergence claim for arbitrary loops.
 #[derive(Debug, Clone, Copy)]
@@ -46,8 +49,63 @@ fn error(message: impl Into<String>) -> SolveError {
     }
 }
 
+/// Select the linked feeds whose upstream dependencies can run in this pass.
+fn linked_feed_seed_pass(
+    order: &[UnitId],
+    upstream: &SeedInputs,
+    linked: &BTreeMap<StreamId, UnitId>,
+    guesses: &BTreeMap<StreamId, MaterialStream>,
+) -> Result<(Vec<UnitId>, Vec<StreamId>), SolveError> {
+    let mut blocked = BTreeMap::new();
+    for &id in order {
+        if let Some(tear) = upstream
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .find_map(|&(source, tear)| match tear {
+                Some(tear) => (!guesses.contains_key(&tear)).then_some(tear),
+                None => blocked.get(&source).copied(),
+            })
+        {
+            blocked.insert(id, tear);
+        }
+    }
+    let ready: Vec<_> = linked
+        .iter()
+        .filter(|(_, feed)| !blocked.contains_key(feed))
+        .map(|(&id, _)| id)
+        .collect();
+    if ready.is_empty() {
+        let feed = linked.values().next().expect("pending linked feed");
+        let tear = blocked[feed];
+        return Err(error(format!(
+            "{tear}: automatic initialization of a Set-linked feed depends on this unseeded tear; supply explicit tear states"
+        )));
+    }
+    let mut pending: Vec<_> = ready.iter().map(|id| linked[id]).collect();
+    let mut needed = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if needed.insert(id) {
+            pending.extend(
+                upstream
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&(source, tear)| tear.is_none().then_some(source)),
+            );
+        }
+    }
+    let pass = order
+        .iter()
+        .copied()
+        .filter(|id| needed.contains(id))
+        .collect();
+    Ok((pass, ready))
+}
+
 impl Flowsheet {
-    /// Recycle-capable solve using deterministic automatic tears and defaults.
+    /// Recycle-capable solve using recycle block outlets and automatic tears
+    /// with default starting states and convergence options.
     pub fn solve_network(
         &self,
         package: &dyn FlowsheetPackage,
@@ -64,11 +122,14 @@ impl Flowsheet {
             .collect()
     }
 
-    /// Deterministically cuts one stream of each remaining directed cycle.
-    /// All other branches remain intact. This is not a minimum-tear algorithm.
+    /// Selects recycle block outlets on directed cycles, then deterministically
+    /// cuts one stream of each remaining cycle. This is not a minimum-tear algorithm.
     pub fn automatic_tears(&self) -> BTreeSet<StreamId> {
         let mut graph = self.clone();
-        let mut tears = BTreeSet::new();
+        let mut tears = self.recycle_block_tears();
+        for &id in &tears {
+            graph.disconnect(id);
+        }
         while let Some(cycle) = graph.find_cycle() {
             // Prefer a material stream (energy streams cannot be torn) and
             // a mixer inlet: a fresh flowing inlet can start a recycle from
@@ -95,11 +156,52 @@ impl Flowsheet {
         tears
     }
 
-    /// Solves acyclic networks normally, or automatically tears loops and starts
+    /// An outlet lies on a cycle if its destination can reach the block.
+    /// Test each outlet in the original graph before cutting any of them.
+    fn recycle_block_tears(&self) -> BTreeSet<StreamId> {
+        let candidates: Vec<_> = self
+            .material_streams()
+            .filter(|s| {
+                self.unit(s.from.unit).expect("stream source").kind == UnitKind::RecycleBlock
+            })
+            .collect();
+        if candidates.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut successors: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
+        for stream in self.streams() {
+            successors
+                .entry(stream.from.unit)
+                .or_default()
+                .push(stream.to.unit);
+        }
+        candidates
+            .into_iter()
+            .filter(|s| {
+                let mut pending = vec![s.to.unit];
+                let mut visited = HashSet::new();
+                while let Some(unit) = pending.pop() {
+                    if unit == s.from.unit {
+                        return true;
+                    }
+                    if visited.insert(unit)
+                        && let Some(next) = successors.get(&unit)
+                    {
+                        pending.extend(next);
+                    }
+                }
+                false
+            })
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// Solves acyclic networks normally, or selects loop tears and starts
     /// mixer-inlet tears at zero flow. Other tears start from the nearest feed
-    /// along the same material path and use the source outlet temperature
-    /// when specified. For disconnected loops or process-specific starts use
-    /// [`Self::solve_recycles`].
+    /// along the same material path, resolving Set inputs as their upstream
+    /// dependencies and any required tear guesses become available. A specified
+    /// source outlet temperature can override the feed temperature. For
+    /// disconnected loops or process-specific starts use [`Self::solve_recycles`].
     pub fn solve_network_with_progress(
         &self,
         package: &dyn FlowsheetPackage,
@@ -110,10 +212,11 @@ impl Flowsheet {
         if ids.is_empty() {
             return self.solve_with_progress(package, feeds, progress);
         }
-        self.tear_order(&ids)?;
+        let order = self.tear_order(&ids)?;
         self.validate_inputs(package, feeds)?;
         let mut guesses = BTreeMap::new();
-        for id in ids {
+        let mut seed_feeds = BTreeMap::new();
+        for &id in &ids {
             let stream = self.stream(id).expect("tear stream");
             if self.unit(stream.to.unit).expect("tear inlet unit").kind == UnitKind::Mixer {
                 guesses.insert(id, empty());
@@ -132,54 +235,46 @@ impl Flowsheet {
             let feed = self.upstream_feed(stream.from).ok_or_else(|| {
                 error(format!("{id}: recycle initialization requires a materially reachable feed; supply explicit tear states"))
             })?;
-            let UnitSpec::Feed {
-                temperature_k: Some(t),
-                pressure_pa: Some(p),
-                molar_flow_mol_s: Some(n),
-            } = self.unit(feed).expect("feed unit").spec
-            else {
-                unreachable!("preflight specification")
-            };
-            // A specified equipment outlet can be much warmer than the fresh feed.
-            let source = self.unit(stream.from.unit).expect("tear outlet unit");
-            let t = match source.spec {
-                UnitSpec::HeatExchange {
-                    thermal: ThermalSpec::OutletTemperature(Some(t)),
-                    ..
+            seed_feeds.insert(id, feed);
+        }
+        let mut linked = BTreeMap::new();
+        for (id, feed) in seed_feeds {
+            let feed_unit = self.unit(feed).expect("feed unit");
+            if !feed_unit.issues().is_empty() {
+                linked.insert(id, feed);
+                continue;
+            }
+            let stream = self.stream(id).expect("tear stream");
+            let guess = self.initial_tear_guess(
+                stream,
+                &feed_unit.spec,
+                &feeds[&feed],
+                package,
+                &mut progress,
+            )?;
+            guesses.insert(id, guess);
+        }
+        if !linked.is_empty() {
+            let upstream = self.tear_seed_inputs(&ids);
+            while !linked.is_empty() {
+                let (seed_order, ready) =
+                    linked_feed_seed_pass(&order, &upstream, &linked, &guesses)?;
+                let initial =
+                    self.solve_pass(package, feeds, seed_order, &guesses, &mut progress)?;
+                for id in ready {
+                    let feed = linked.remove(&id).expect("ready linked feed");
+                    let feed_unit = self.unit(feed).expect("feed unit");
+                    let stream = self.stream(id).expect("tear stream");
+                    let guess = self.initial_tear_guess(
+                        stream,
+                        initial.effective_spec(feed_unit),
+                        &feeds[&feed],
+                        package,
+                        &mut progress,
+                    )?;
+                    guesses.insert(id, guess);
                 }
-                | UnitSpec::Separator {
-                    thermal: SeparatorThermal::OutletTemperature(Some(t)),
-                    ..
-                }
-                | UnitSpec::ConversionReactor {
-                    thermal: SeparatorThermal::OutletTemperature(Some(t)),
-                    ..
-                }
-                | UnitSpec::YieldReactor {
-                    thermal: SeparatorThermal::OutletTemperature(Some(t)),
-                    ..
-                } => t,
-                UnitSpec::HeatExchanger {
-                    thermal: ExchangerSpec::HotOutletTemperature(Some(t)),
-                    ..
-                } if stream.from.port == 2 => t,
-                UnitSpec::HeatExchanger {
-                    thermal: ExchangerSpec::ColdOutletTemperature(Some(t)),
-                    ..
-                } if stream.from.port == 3 => t,
-                _ => t,
-            };
-            let z: Vec<_> = feeds[&feed].entries().iter().map(|(_, x)| *x).collect();
-            let state = package
-                .tp(&z, t, p)
-                .map_err(|e| error(format!("{id}: recycle initialization: {e}")))?;
-            guesses.insert(
-                id,
-                MaterialStream {
-                    molar_flow_mol_s: n,
-                    state: Some(state),
-                },
-            );
+            }
         }
         self.solve_recycles(
             package,
@@ -188,6 +283,88 @@ impl Flowsheet {
             RecycleOptions::default(),
             progress,
         )
+    }
+
+    fn initial_tear_guess(
+        &self,
+        stream: &Stream,
+        spec: &UnitSpec,
+        composition: &thermo_types::Composition,
+        package: &dyn FlowsheetPackage,
+        progress: &mut impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<MaterialStream, SolveError> {
+        let id = stream.id;
+        let UnitSpec::Feed {
+            temperature_k: Some(t),
+            pressure_pa: Some(p),
+            molar_flow_mol_s: Some(n),
+        } = *spec
+        else {
+            return Err(error(format!(
+                "{id}: automatic recycle initialization needs temperature, pressure and flow on the upstream feed; supply explicit tear states"
+            )));
+        };
+        // A specified equipment outlet can be much warmer than the fresh feed.
+        let source = self.unit(stream.from.unit).expect("tear outlet unit");
+        let t = match source.spec {
+            UnitSpec::HeatExchange {
+                thermal: ThermalSpec::OutletTemperature(Some(t)),
+                ..
+            }
+            | UnitSpec::Separator {
+                thermal: SeparatorThermal::OutletTemperature(Some(t)),
+                ..
+            }
+            | UnitSpec::ConversionReactor {
+                thermal: SeparatorThermal::OutletTemperature(Some(t)),
+                ..
+            }
+            | UnitSpec::YieldReactor {
+                thermal: SeparatorThermal::OutletTemperature(Some(t)),
+                ..
+            } => t,
+            UnitSpec::HeatExchanger {
+                thermal: ExchangerSpec::HotOutletTemperature(Some(t)),
+                ..
+            } if stream.from.port == 2 => t,
+            UnitSpec::HeatExchanger {
+                thermal: ExchangerSpec::ColdOutletTemperature(Some(t)),
+                ..
+            } if stream.from.port == 3 => t,
+            _ => t,
+        };
+        let z: Vec<_> = composition.entries().iter().map(|(_, x)| *x).collect();
+        if progress(SolveProgress {
+            iteration: 0,
+            completed: 0,
+            total: self.units().count(),
+            unit: stream.to.unit,
+        })
+        .is_break()
+        {
+            return Err(SolveError::cancelled());
+        }
+        let state = package
+            .tp(&z, t, p)
+            .map_err(|e| error(format!("{id}: recycle initialization: {e}")))?;
+        Ok(MaterialStream {
+            molar_flow_mol_s: n,
+            state: Some(state),
+        })
+    }
+
+    fn tear_seed_inputs(&self, tears: &BTreeSet<StreamId>) -> SeedInputs {
+        let mut upstream = SeedInputs::new();
+        for stream in self.streams() {
+            upstream.entry(stream.to.unit).or_default().push((
+                stream.from.unit,
+                tears.contains(&stream.id).then_some(stream.id),
+            ));
+        }
+        for (from, to) in self.set_plan().edges {
+            upstream.entry(to).or_default().push((from, None));
+        }
+        upstream
     }
 
     /// Explicit tear states are generated by the caller's *same* package. They
@@ -287,6 +464,8 @@ impl Flowsheet {
                             max_scaled_residual: last,
                             tear_residuals: residuals,
                         });
+                        self.audit_balances(&mut report, package.component_ids().len(), progress)?;
+                        report.evaluate_spreadsheets();
                         return Ok(report);
                     }
                     Some(e) => balance_failure = Some(e),
@@ -358,7 +537,9 @@ impl Flowsheet {
         report: &mut Calculation,
         package: &dyn FlowsheetPackage,
     ) -> Result<Option<String>, SolveError> {
-        for u in self.units().filter(|u| !u.kind.is_boundary()) {
+        for u in self.units().filter(|u| {
+            !u.kind.is_boundary() && !matches!(u.kind, UnitKind::Balance | UnitKind::Spreadsheet)
+        }) {
             let ports = self.unit_ports(u);
             let stream = |s: &Option<StreamId>| {
                 s.map_or_else(crate::engine::empty, |s| report.streams[&s].clone())
@@ -385,6 +566,9 @@ impl Flowsheet {
                 &inputs,
                 &outputs,
                 unit.duty_w,
+                unit.balance
+                    .as_ref()
+                    .map_or(0.0, |b| b.potential_energy_change_w),
                 unit.material_exchange.as_ref(),
                 package.component_ids().len(),
                 terms.as_ref().zip(chemistry.as_ref()),
@@ -393,12 +577,11 @@ impl Flowsheet {
                 Ok(balance) => unit.balance = Some(balance),
                 Err(e) => return Ok(Some(format!("{}: {e}", u.name))),
             }
-            validate_empty_thermal_spec(&u.spec, &inputs, &outputs, package).map_err(|e| {
-                SolveError {
+            validate_empty_thermal_spec(report.effective_spec(u), &inputs, &outputs, package)
+                .map_err(|e| SolveError {
                     unit: Some(u.id),
                     ..error(format!("{}: {e}", u.name))
-                }
-            })?;
+                })?;
         }
         Ok(None)
     }

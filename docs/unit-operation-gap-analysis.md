@@ -129,7 +129,7 @@ All require a solids substream / particle size distribution model.
 | Set (linked variable) | Set | Transfer / Calculator | — |
 | Spreadsheet / calculator | Spreadsheet | Calculator | Expression evaluation |
 | Balance | Balance | (Mult / Calculator) | — |
-| Explicit recycle block | Recycle | (Tear streams) | A10 tear streams exist; palette object only |
+| Explicit recycle block | Recycle | (Tear streams) | Implemented in [A17](a17-status.md#simple-and-logical), using the A10 tear-stream solver |
 | Control blocks (PID, ratio, surge, transfer function) | PID / Ratio / Surge Controller, Transfer Function | (Aspen Plus Dynamics) | Dynamic simulation |
 
 ### Extensibility

@@ -117,7 +117,7 @@ fn spec_for(case: &Value) -> PetroleumFractionatorSpec {
             "partial_vapor" => DistillationCondenser::PartialVapor,
             other => panic!("unexpected condenser {other}"),
         },
-        top: TopSpecification::RefluxRatio(Some(number(&case["top"]["reflux_ratio"]))),
+        top: TopSpecification::RefluxRatio(Some(number(&case["top"]["reflux_ratio"]))).into(),
         bottom: if case["steam"].is_null() {
             FractionatorBottom::Reboiler(BottomSpecification::DistillateFraction(Some(number(
                 &case["bottom"]["distillate_fraction"],

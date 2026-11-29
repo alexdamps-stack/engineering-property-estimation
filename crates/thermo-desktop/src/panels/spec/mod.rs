@@ -7,7 +7,7 @@
 
 use eframe::egui::{DragValue, RichText, Ui};
 use flowsheet_core::{
-    CalculationStatus, EnergySourceDuty, ExchangerSpec, MixerPressure, PressureSpec,
+    CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
 };
 
@@ -21,6 +21,7 @@ mod reactors;
 mod rotating;
 mod simple_logical;
 mod solids;
+pub(super) mod spreadsheet;
 
 /// Specification form; mutually exclusive choices use radio buttons
 /// (proposal section 3).
@@ -30,6 +31,7 @@ pub(super) fn spec_form(
     spec: &mut UnitSpec,
     u: DisplayUnits,
     components: &[String],
+    fs: &Flowsheet,
 ) {
     match spec {
         UnitSpec::Product | UnitSpec::EnergySink => {
@@ -56,7 +58,7 @@ pub(super) fn spec_form(
         }
         UnitSpec::Rotating(s) => rotating::form(ui, s, u),
         UnitSpec::HeatTransport(s) => heat_transport::form(ui, s, u),
-        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, components),
+        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, components, fs),
         UnitSpec::ConversionReactor { .. }
         | UnitSpec::YieldReactor { .. }
         | UnitSpec::EquilibriumReactor { .. }
@@ -365,9 +367,13 @@ pub(super) fn optional_field(
 
 /// A value that always has a default (for example a pressure drop of zero).
 fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: DisplayUnits) {
-    ui.label(label);
+    let label = ui.label(label);
     let mut shown = u.si_to_display(q, *si);
-    if ui.add(drag_value(&mut shown, q, u)).changed() {
+    if ui
+        .add(drag_value(&mut shown, q, u))
+        .labelled_by(label.id)
+        .changed()
+    {
         *si = u.display_to_si(q, shown);
     }
     ui.end_row();
