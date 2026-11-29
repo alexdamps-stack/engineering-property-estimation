@@ -7,7 +7,7 @@ use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec,
     ExchangerPassThermal, FiredHeaterSpec, MAX_PASSES, MultiStreamExchangerSpec, PipeFlowModel,
-    PipeSegmentSpec,
+    PipeSegmentSpec, ReliefValveSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -167,7 +167,19 @@ pub(crate) enum HeatTransportRecord {
         #[serde(default)]
         reference_density_kg_m3: Option<f64>,
     },
-    ReliefValve {},
+    ReliefValve {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ReliefSizingRecord>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "basis", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ReliefSizingRecord {
+    ChokedIdealGas {
+        back_pressure_pa: Option<f64>,
+        heat_capacity_ratio: Option<f64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -323,7 +335,17 @@ impl HeatTransportRecord {
             .into_iter()
             .flatten()
             .collect(),
-            _ => Vec::new(),
+            Self::ReliefValve {
+                sizing:
+                    Some(ReliefSizingRecord::ChokedIdealGas {
+                        back_pressure_pa,
+                        heat_capacity_ratio,
+                    }),
+            } => [*back_pressure_pa, *heat_capacity_ratio]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Self::ReliefValve { sizing: None } => Vec::new(),
         }
     }
 }
@@ -398,7 +420,18 @@ impl From<&HeatTransportSpec> for HeatTransportRecord {
                     reference_density_kg_m3,
                 }
             }
-            HeatTransportSpec::ReliefValve(_) => Self::ReliefValve {},
+            HeatTransportSpec::ReliefValve(s) => Self::ReliefValve {
+                sizing: match *s {
+                    ReliefValveSpec::DrawingOnly => None,
+                    ReliefValveSpec::ChokedIdealGas {
+                        back_pressure_pa,
+                        heat_capacity_ratio,
+                    } => Some(ReliefSizingRecord::ChokedIdealGas {
+                        back_pressure_pa,
+                        heat_capacity_ratio,
+                    }),
+                },
+            },
         }
     }
 }
@@ -519,7 +552,16 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                 darcy_friction_factor,
                 elevation_change_m,
             }),
-            HeatTransportRecord::ReliefValve {} => Self::ReliefValve(Default::default()),
+            HeatTransportRecord::ReliefValve { sizing } => Self::ReliefValve(match sizing {
+                Some(ReliefSizingRecord::ChokedIdealGas {
+                    back_pressure_pa,
+                    heat_capacity_ratio,
+                }) => ReliefValveSpec::ChokedIdealGas {
+                    back_pressure_pa,
+                    heat_capacity_ratio,
+                },
+                None => ReliefValveSpec::DrawingOnly,
+            }),
         })
     }
 }

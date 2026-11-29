@@ -347,6 +347,17 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 if let Some(m) = &r.rotating {
                     rotating_rows(ui, u, stale, m);
                 }
+                if let Some(relief) = &r.relief_valve {
+                    ui.label("Ideal sonic throat area");
+                    ui.label(value_text(format!("{:.6e} m²", relief.ideal_throat_area_m2), stale));
+                    ui.end_row();
+                    ui.label("Ideal choking limit (back pressure)");
+                    ui.label(value_text(
+                        format_quantity(u, Quantity::Pressure, relief.critical_back_pressure_pa),
+                        stale,
+                    ));
+                    ui.end_row();
+                }
                 // These quantities combine the solved duty with the current specification.
                 if !stale
                     && let Some(UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(s))) =

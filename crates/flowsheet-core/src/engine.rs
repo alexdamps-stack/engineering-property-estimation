@@ -141,6 +141,8 @@ pub struct UnitCalculation {
     pub three_phase_column: Option<units::multiphase::ThreePhaseColumnResult>,
     /// Stages, isentropic states and shaft power of a rotating machine.
     pub rotating: Option<units::rotating::RotatingResult>,
+    /// Ideal choked-gas nozzle estimate for a prescribed relief case (#184).
+    pub relief_valve: Option<units::heat_transport::ReliefValveEstimate>,
     /// Report-only cells evaluated from the final solved streams.
     pub spreadsheet: Option<SpreadsheetResults>,
     /// Final bounded design-specification solve.
@@ -622,6 +624,7 @@ impl Flowsheet {
                 liquid_extractor,
                 three_phase_column,
                 rotating,
+                relief_valve,
                 material_exchange,
                 warnings,
                 reaction,
@@ -701,6 +704,7 @@ impl Flowsheet {
                     liquid_extractor,
                     three_phase_column,
                     rotating,
+                    relief_valve,
                     spreadsheet: None,
                     adjust: None,
                     balance_solve: None,
@@ -977,7 +981,7 @@ fn calculate_unit(
         }
         UnitSpec::Rotating(s) => return units::rotating::calculate(kind, s, unit_inputs, ctx),
         UnitSpec::HeatTransport(s) => {
-            return units::heat_transport::calculate(kind, s, unit_inputs, ctx);
+            return units::heat_transport::calculate(s, unit_inputs, ctx);
         }
         UnitSpec::SimpleLogical(s) => {
             return units::simple_logical::calculate(kind, s, unit_inputs, ctx);
@@ -1257,6 +1261,7 @@ fn calculate_unit(
                 liquid_extractor: None,
                 three_phase_column: None,
                 rotating: None,
+                relief_valve: None,
                 material_exchange: None,
                 energy: Vec::new(),
                 warnings: vec![
@@ -1353,6 +1358,7 @@ fn calculate_unit(
                 liquid_extractor: None,
                 three_phase_column: None,
                 rotating: None,
+                relief_valve: None,
                 material_exchange: None,
                 energy: Vec::new(),
                 warnings: vec![],

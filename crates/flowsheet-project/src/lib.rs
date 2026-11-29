@@ -53,7 +53,7 @@ pub use results::{
     AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, Currency,
     DistillationColumnEstimate, EnergyStreamResult, EngineeringDensityResult, ExchangerZonePinchResult,
     LiquidExtractorProfile, MaterialExchangeResult, PhaseResult, ProductCurveEstimate,
-    PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionResult, RecycleResult, ResultSet,
+    PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionResult, RecycleResult, ReliefNozzleEstimate, ResultSet,
     RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate, SideStripperResult,
     StageLiquidSplitProfile, StateResult, StreamResult, ThreePhaseColumnProfile, TransportResult,
     UnitResult,

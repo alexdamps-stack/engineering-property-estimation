@@ -4,7 +4,7 @@
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::heat_transport::{
     AirCoolerAirSide, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
-    MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec,
+    MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec, ReliefValveSpec,
 };
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
@@ -117,7 +117,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
         }
         HeatTransportSpec::MultiStreamExchanger(s) => multi_stream_form(ui, s, u),
         HeatTransportSpec::PipeSegment(s) => pipe_form(ui, s, u),
-        HeatTransportSpec::ReliefValve(_) => {}
+        HeatTransportSpec::ReliefValve(s) => relief_form(ui, s, u),
     }
     drawn_only_note(ui, kind);
 }
@@ -208,6 +208,37 @@ fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: DisplayUnits
         ui,
         "Fan power warms the discharge air. A calculated energy source can report it.",
     );
+}
+
+fn relief_form(ui: &mut Ui, spec: &mut ReliefValveSpec, u: DisplayUnits) {
+    let current = matches!(spec, ReliefValveSpec::ChokedIdealGas { .. }) as usize;
+    match choice(
+        ui,
+        "Sizing basis",
+        current,
+        &["Drawing only", "Choked ideal gas"],
+    ) {
+        Some(0) => *spec = ReliefValveSpec::DrawingOnly,
+        Some(_) => {
+            *spec = ReliefValveSpec::ChokedIdealGas {
+                back_pressure_pa: None,
+                heat_capacity_ratio: None,
+            };
+        }
+        None => {}
+    }
+    if let ReliefValveSpec::ChokedIdealGas {
+        back_pressure_pa,
+        heat_capacity_ratio,
+    } = spec
+    {
+        opt_field(ui, "Back pressure", back_pressure_pa, Quantity::Pressure, u);
+        opt_field(ui, "Gas cp/cv", heat_capacity_ratio, Quantity::Factor, u);
+        note_row(
+            ui,
+            "Supply the relief load, stagnation temperature and absolute stagnation pressure on the inlet. This basis assumes dry gas and constant cp/cv through the expansion.",
+        );
+    }
 }
 
 fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {

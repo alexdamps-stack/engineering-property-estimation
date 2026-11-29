@@ -1694,6 +1694,70 @@ fn pipe_segment_switches_to_the_gas_model_and_solves() {
 }
 
 #[test]
+fn relief_valve_inspector_enables_the_ideal_basis_and_shows_the_nozzle_estimate() {
+    use flowsheet_core::units::HeatTransportSpec;
+    use flowsheet_core::units::heat_transport::ReliefValveSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["nitrogen".into()],
+        "prescribed relief case form test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(40.0, 150.0));
+    let relief = ed.add_unit_at(UnitKind::ReliefValve, egui::pos2(220.0, 150.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(420.0, 150.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(300_000.0),
+            molar_flow_mol_s: Some(100.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(relief, 0))
+        .unwrap();
+    ed.fs
+        .connect(PortRef::new(relief, 1), PortRef::new(product, 0))
+        .unwrap();
+    ed.selection = Some(Selection::Unit(relief));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Choked ideal gas").click();
+    h.run();
+    h.get_by_label("Back pressure");
+    h.get_by_label("Gas cp/cv");
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.fs.unit(relief).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::ReliefValve(
+            ReliefValveSpec::ChokedIdealGas {
+                back_pressure_pa: None,
+                heat_capacity_ratio: None,
+            }
+        ))
+    );
+    ed.fs.set_spec(
+        relief,
+        UnitSpec::HeatTransport(HeatTransportSpec::ReliefValve(
+            ReliefValveSpec::ChokedIdealGas {
+                back_pressure_pa: Some(101_325.0),
+                heat_capacity_ratio: Some(1.4),
+            },
+        )),
+    );
+    h.run();
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Ideal sonic throat area");
+    h.get_by_label("Ideal choking limit (back pressure)");
+}
+
+#[test]
 fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() {
     use flowsheet_core::ExchangerSpec;
     use flowsheet_core::units::HeatTransportSpec;

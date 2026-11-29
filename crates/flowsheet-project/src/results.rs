@@ -278,6 +278,9 @@ pub struct UnitResult {
     /// (A14, #182; added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotating: Option<RotatingPerformance>,
+    /// Ideal nozzle estimate for a prescribed choked-gas relief case (#184).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relief_valve: Option<ReliefNozzleEstimate>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -816,6 +819,16 @@ impl From<&flowsheet_core::units::multiphase::LiquidExtractorResult> for LiquidE
     }
 }
 
+/// Saved ideal nozzle estimate for the specified relief load.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReliefNozzleEstimate {
+    /// Ideal sonic throat area in m².
+    pub ideal_throat_area_m2: f64,
+    /// Maximum absolute back pressure for ideal choking, Pa.
+    pub critical_back_pressure_pa: f64,
+}
+
 /// Saved isentropic-efficiency stage of a rotating machine. Powers are W,
 /// positive into the fluid (negative for an expander).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1048,6 +1061,10 @@ impl ResultSet {
                         liquid_extractor: u.liquid_extractor.as_ref().map(Into::into),
                         three_phase_column: u.three_phase_column.as_ref().map(Into::into),
                         rotating: u.rotating.as_ref().map(Into::into),
+                        relief_valve: u.relief_valve.map(|r| ReliefNozzleEstimate {
+                            ideal_throat_area_m2: r.ideal_throat_area_m2,
+                            critical_back_pressure_pa: r.critical_back_pressure_pa,
+                        }),
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1311,6 +1328,9 @@ impl ResultSet {
                     .as_ref()
                     .is_some_and(|r| r.numbers().any(bad))
                 || u.rotating.as_ref().is_some_and(|r| r.numbers().any(bad))
+                || u.relief_valve.is_some_and(|r| {
+                    bad(r.ideal_throat_area_m2) || bad(r.critical_back_pressure_pa)
+                })
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
                 || u.audit_residuals.as_ref().is_some_and(|r| {
