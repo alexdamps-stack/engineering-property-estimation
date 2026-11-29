@@ -516,6 +516,7 @@ mod tests {
                 std::slice::from_ref(&inlet),
                 &output.outlets,
                 output.duty_w,
+                output.potential_energy_change_w,
                 None,
                 2,
                 None,
