@@ -57,8 +57,11 @@ fn saturated_liquid_recycled_to_a_mixer_through_an_empty_tear_converges() {
     assert!(closure.max_scaled_residual <= 1e-10, "{closure:?}");
 
     let stream = |port| &report.streams[&fs.stream_at(port).unwrap().id];
+    let inlet = stream(PortRef::new(feed, 0));
+    let vapor_product = stream(PortRef::new(sep, 1));
     let liquid = stream(PortRef::new(sep, 2));
     let mixed = stream(PortRef::new(mix, 2));
+    let recycle = &report.streams[&tear];
     let out = stream(PortRef::new(split, 2));
     let l = liquid.state.as_ref().unwrap();
     let m = mixed.state.as_ref().unwrap();
@@ -81,10 +84,40 @@ fn saturated_liquid_recycled_to_a_mixer_through_an_empty_tear_converges() {
     // Steady state: the loop carries L / (1 − 0.3) and the product returns L.
     assert!((mixed.molar_flow_mol_s * 0.7 / liquid.molar_flow_mol_s - 1.0).abs() < 1e-8);
     assert!((out.molar_flow_mol_s / liquid.molar_flow_mol_s - 1.0).abs() < 1e-8);
-    for u in report.units.values() {
-        if let Some(b) = &u.balance {
-            assert!(b.max_scaled_component_residual <= 1e-8);
-            assert!(b.scaled_energy_residual.abs() <= 1e-8);
-        }
+    for id in [sep, mix, split] {
+        let unit = &report.units[&id];
+        assert_eq!(unit.duty_w, 0.0);
+        let balance = unit.balance.as_ref().unwrap();
+        assert!(balance.max_scaled_component_residual <= 1e-8, "{balance:?}");
+        assert!(balance.scaled_energy_residual.abs() <= 2e-9, "{balance:?}");
+    }
+    let mixed_inlet_enthalpy = liquid.enthalpy_flow_w() + recycle.enthalpy_flow_w();
+    assert!(
+        (mixed.enthalpy_flow_w() - mixed_inlet_enthalpy).abs()
+            <= 2e-9
+                * mixed_inlet_enthalpy
+                    .abs()
+                    .max(mixed.thermal_scale_w())
+                    .max(1.0)
+    );
+    let product_enthalpy = vapor_product.enthalpy_flow_w() + out.enthalpy_flow_w();
+    assert!(
+        (product_enthalpy - inlet.enthalpy_flow_w()).abs()
+            <= 2e-9
+                * inlet
+                    .enthalpy_flow_w()
+                    .abs()
+                    .max(inlet.thermal_scale_w())
+                    .max(1.0)
+    );
+    let count = m.mole_fractions.len();
+    let vapor_components = vapor_product.component_flows_mol_s(count);
+    let product_components = out.component_flows_mol_s(count);
+    for (i, n_in) in inlet.component_flows_mol_s(count).into_iter().enumerate() {
+        let residual = vapor_components[i] + product_components[i] - n_in;
+        assert!(
+            residual.abs() <= 1e-8 * n_in.max(1.0),
+            "component {i}: {residual:e}"
+        );
     }
 }

@@ -322,6 +322,11 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
     let feed = model.ln_fugacity(temperature, pressure, RootSelection::MinimumGibbs)?;
     let (g_vapor, g_liquid, g_feed) = (g(&y, &vapor), g(&x, &liquid), g(&z, &feed));
     let reduced_gibbs_change = beta * g_vapor + (1.0 - beta) * g_liquid - g_feed;
+    if !reduced_gibbs_change.is_finite() {
+        return Err(Error::NumericalFailure(
+            "converged split has nonfinite Gibbs energy change".into(),
+        ));
+    }
     if reduced_gibbs_change >= 0.0 {
         if !is_boundary_split(beta, reduced_gibbs_change, [g_vapor, g_liquid, g_feed]) {
             return Err(Error::NumericalFailure(format!(
@@ -406,8 +411,8 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
 /// Largest incipient phase fraction, min(β, 1 − β), at which a converged split
 /// may be accepted without a resolvable Gibbs decrease. Near a bubble or dew
 /// point Δg/RT ≈ ½ β |tm| with |tm| ∝ β, so Δg/RT ∝ β² falls below double-
-/// precision round-off of |g| ~ 1 at β ~ 1e-7 (#274); 1e-6 leaves a decade of
-/// margin while keeping the accepted split materially identical to the feed.
+/// precision round-off of |g| ~ 1 at β ~ 1e-7 (#274). The cap limits the
+/// amount of incipient phase even when the Gibbs scale gives a larger allowance.
 const BOUNDARY_PHASE_FRACTION: f64 = 1e-6;
 /// Round-off allowance for Δg/RT in units of machine epsilon times the largest
 /// reduced Gibbs magnitude entering the difference.
