@@ -61,8 +61,11 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         let unit = match d.kind {
             DiagnosticKind::UnconnectedPort(p) => Some(p.unit),
             DiagnosticKind::MissingSpecification(u, _)
-            | DiagnosticKind::InvalidSpecification(u, _) => Some(u),
-            DiagnosticKind::RecycleUnsupported(ref c) => c.first().copied(),
+            | DiagnosticKind::InvalidSpecification(u, _)
+            | DiagnosticKind::InvalidSetLink(u) => Some(u),
+            DiagnosticKind::RecycleUnsupported(ref c) | DiagnosticKind::SetCycle(ref c) => {
+                c.first().copied()
+            }
             DiagnosticKind::NoFeed => None,
             DiagnosticKind::EnergyStreamMissing(p) => Some(p.unit),
             DiagnosticKind::EnergyOverspecified(s)

@@ -7,7 +7,7 @@
 
 use eframe::egui::{DragValue, RichText, Ui};
 use flowsheet_core::{
-    CalculationStatus, EnergySourceDuty, ExchangerSpec, MixerPressure, PressureSpec,
+    CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
 };
 
@@ -30,6 +30,7 @@ pub(super) fn spec_form(
     spec: &mut UnitSpec,
     u: DisplayUnits,
     components: &[String],
+    fs: &Flowsheet,
 ) {
     match spec {
         UnitSpec::Product | UnitSpec::EnergySink => {
@@ -56,7 +57,7 @@ pub(super) fn spec_form(
         }
         UnitSpec::Rotating(s) => rotating::form(ui, s, u),
         UnitSpec::HeatTransport(s) => heat_transport::form(ui, s, u),
-        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, components),
+        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, components, fs),
         UnitSpec::ConversionReactor { .. }
         | UnitSpec::YieldReactor { .. }
         | UnitSpec::EquilibriumReactor { .. }

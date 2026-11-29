@@ -223,6 +223,7 @@ The test compares pressures within 0.001 Pa and enthalpy changes within
 | Stream multiplier | #173 | calculated (legacy) | One finite, nonnegative flow factor. | Analytic flow and enthalpy accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original one-inlet, one-outlet layout and specification editor in saved projects. |
 | Stream selector | #174 | calculated (legacy) | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original specification editor and ISO asset `s6-2103-valve-three-way-type-general` in saved projects. |
 | Tank | #178 | calculated | Adiabatic, specified outlet temperature, or signed duty, with a specified pressure drop. | Matched isenthalpic outlet reference, closure, failure and v4 reload checks in `flowsheet-project/tests/tank.rs`. | One inlet and one bulk outlet. Retains ISO asset `s1-x2063-tank-with-conical-roof-and-flat-bottom`. |
+| Set | #213 | calculated | Copy one scalar from a calculated stream property or unit duty into an unset specification of the same quantity. | Direct equality, balances, invalid links, cycles and v4 reload checks in `flowsheet-project/tests/set_links.rs`. | Logical `SET` block with no material or energy ports. |
 | Balance | #215 | drawn only | General envelope around selected existing streams. | Requires the prerequisites below. | The engine's unit balance checks remain available on all calculable units. |
 | Recycle | #216 | calculated | Insert the Logical palette's Recycle block in a loop to select its material outlet as the tear. No fields to set. | A10 material and energy conservation case, mixed explicit/automatic tears, version 4 save and reload, and headless desktop wiring and solve. | Passes the inlet state and flow through with zero duty. Retains the existing `RCY` logical box (no ISO 10628 equivalent) and two material ports. |
 
@@ -287,6 +288,40 @@ exactly once. Solving unknowns additionally needs degree-of-freedom and rank
 checks, explicit ownership of each calculated variable, and a reflash and
 atomic update path that works within recycle sequencing.
 [Aspen Plus User Guide, chapter 25](https://web.ist.utl.pt/ist11038/acad/Aspen/AspUserGuide10.pdf).
+
+### Set links
+
+Add Set from **Logical**, then select its source and target in the specification
+panel. Choose the target unit's specification mode and leave the linked input
+blank. Each target input accepts one writer. Changing the target mode, entering
+a fixed value, or deleting a referenced stream or unit makes the link invalid
+until it is corrected. The Messages panel identifies the Set block.
+
+| Source | Compatible targets |
+|---|---|
+| Material stream temperature (K) | Feed temperature or heater, cooler or separator outlet temperature |
+| Material stream absolute pressure (Pa) | Feed or valve outlet absolute pressure |
+| Material stream molar flow (mol/s) | Feed molar flow |
+| Material stream molar vapor fraction (0 to 1) | Splitter fraction to outlet 1 |
+| Heater, cooler or separator duty (W, positive into the source unit) | Heater, cooler or separator duty |
+
+Set copies the value in SI with no scale or offset. The target retains its
+usual sign, range and process checks. A zero-flow source can supply its flow
+value. Temperature, pressure and vapor fraction require a calculated state,
+and the package must report a vapor fraction to use it as a source. Set itself
+transfers no material or heat. The target unit solves and balances normally.
+
+The engine runs the source producer before Set and Set before the target.
+Links can form acyclic chains across branches. A cycle containing Set is
+rejected even with explicit tear guesses. In a separate material recycle, if
+automatic initialization needs an upstream feed whose inputs are supplied by
+Set, use explicit tear states.
+
+Format 4 stores optional typed `source` and `target` records. An older empty
+Set record opens as an unconfigured Set. References use stable stream and unit
+identifiers, and linked results become stale when their source, link or target
+inputs change. The palette uses the project's existing `SET` box because
+ISO 10628-2 has no logical Set symbol.
 
 ## Reactors
 

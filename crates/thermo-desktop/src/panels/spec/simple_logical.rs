@@ -2,7 +2,11 @@
 //! simple/logical work package.
 
 use eframe::egui::{ComboBox, Ui};
-use flowsheet_core::units::simple_logical::{MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS};
+use flowsheet_core::Flowsheet;
+use flowsheet_core::units::simple_logical::{
+    MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, SetSource, SetSpec, SetStreamProperty, SetTarget,
+    SetTargetField,
+};
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 
 use super::{
@@ -16,6 +20,7 @@ pub(super) fn form(
     spec: &mut SimpleLogicalSpec,
     u: DisplayUnits,
     components: &[String],
+    fs: &Flowsheet,
 ) {
     let kind = spec.kind();
     match spec {
@@ -139,7 +144,113 @@ pub(super) fn form(
             ui,
             "Place on a recycle loop to use the outlet stream as the tear. The block passes the inlet through unchanged.",
         ),
+        SimpleLogicalSpec::Set(s) => set_form(ui, s, fs),
         _ => {}
     }
     drawn_only_note(ui, kind);
+}
+
+fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
+    let source_name = match spec.source {
+        None => "Choose a source".into(),
+        Some(SetSource::MaterialStream { stream, .. }) => fs
+            .stream(stream)
+            .map_or_else(|| format!("{stream} (missing)"), |s| s.name.clone()),
+        Some(SetSource::UnitDuty(unit)) => fs.unit(unit).map_or_else(
+            || format!("{unit} (missing)"),
+            |u| format!("{} · duty", u.name),
+        ),
+    };
+    let label = ui.label("Source");
+    ComboBox::from_id_salt("set_source")
+        .selected_text(source_name)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut spec.source, None, "Choose a source");
+            let property = match spec.source {
+                Some(SetSource::MaterialStream { property, .. }) => property,
+                _ => SetStreamProperty::Temperature,
+            };
+            for stream in fs.material_streams() {
+                ui.selectable_value(
+                    &mut spec.source,
+                    Some(SetSource::MaterialStream {
+                        stream: stream.id,
+                        property,
+                    }),
+                    &stream.name,
+                );
+            }
+            for unit in fs.units() {
+                let source = SetSource::UnitDuty(unit.id);
+                if source.producer(fs).is_some() {
+                    ui.selectable_value(
+                        &mut spec.source,
+                        Some(source),
+                        format!("{} · duty", unit.name),
+                    );
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
+
+    if let Some(SetSource::MaterialStream { property, .. }) = &mut spec.source {
+        let label = ui.label("Property");
+        ComboBox::from_id_salt("set_property")
+            .selected_text(property.label())
+            .show_ui(ui, |ui| {
+                for option in SetStreamProperty::ALL {
+                    ui.selectable_value(property, option, option.label());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+    }
+
+    let target_name = spec.target.map_or_else(
+        || "Choose a target".into(),
+        |target| {
+            let name = fs
+                .unit(target.unit)
+                .map_or_else(|| format!("{} (missing)", target.unit), |u| u.name.clone());
+            format!("{name} · {}", target.field.label())
+        },
+    );
+    let label = ui.label("Target");
+    ComboBox::from_id_salt("set_target")
+        .selected_text(target_name)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut spec.target, None, "Choose a target");
+            for unit in fs.units() {
+                for field in SetTargetField::ALL {
+                    if spec
+                        .source
+                        .is_some_and(|source| !source.is_compatible(field))
+                    {
+                        continue;
+                    }
+                    if let Some(value) = field.input(&unit.spec) {
+                        let target = SetTarget {
+                            unit: unit.id,
+                            field,
+                        };
+                        let fixed = if value.is_some() { " (fixed)" } else { "" };
+                        ui.selectable_value(
+                            &mut spec.target,
+                            Some(target),
+                            format!("{} · {}{fixed}", unit.name, field.label()),
+                        );
+                    }
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
+    note_row(
+        ui,
+        "Set copies the source value. Select the target's specification mode and leave its input blank.",
+    );
 }

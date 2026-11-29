@@ -3,6 +3,7 @@ use crate::reaction::{self, Chemistry, ReactionBalance, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
+use crate::units::simple_logical::SetSpec;
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
     CalculationStatus, Diagnostic, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
@@ -149,6 +150,7 @@ pub struct Calculation {
     topology: Flowsheet,
     feeds: FeedCompositions,
     package_identity: std::sync::Arc<()>,
+    linked_units: BTreeMap<UnitId, Unit>,
     pub order: Vec<UnitId>,
     pub streams: BTreeMap<StreamId, MaterialStream>,
     /// Solved energy streams; material streams are in `streams`.
@@ -159,6 +161,10 @@ pub struct Calculation {
 }
 
 impl Calculation {
+    pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
+        &self.linked_units.get(&unit.id).unwrap_or(unit).spec
+    }
+
     /// Whether this result still answers the given inputs. Only solve-relevant
     /// content is compared ([`Flowsheet::same_calculation_inputs`]): renaming a
     /// unit or stream, or a revision bump alone, does not make results stale.
@@ -238,13 +244,19 @@ impl Flowsheet {
         Ok(self.kahn_order(|_| true))
     }
 
-    /// Kahn topological order over the streams accepted by `keep`, ties broken by
-    /// unit identifier. Each kept connection counts individually. Units on a cycle
-    /// of kept streams are omitted, so a short result means the kept graph is cyclic.
+    /// Kahn topological order over Set dependencies and streams accepted by
+    /// `keep`, ties broken by unit identifier. A short order indicates a cycle.
     pub(crate) fn kahn_order(&self, keep: impl Fn(&Stream) -> bool) -> Vec<UnitId> {
         let mut incoming: BTreeMap<_, usize> = self.units().map(|u| (u.id, 0)).collect();
-        for s in self.streams().filter(|s| keep(s)) {
-            *incoming.get_mut(&s.to.unit).expect("checked topology") += 1;
+        let mut successors = BTreeMap::<UnitId, Vec<UnitId>>::new();
+        for (from, to) in self
+            .streams()
+            .filter(|s| keep(s))
+            .map(|s| (s.from.unit, s.to.unit))
+            .chain(self.set_plan().edges)
+        {
+            *incoming.get_mut(&to).expect("checked topology") += 1;
+            successors.entry(from).or_default().push(to);
         }
         let mut ready: BTreeSet<_> = incoming
             .iter()
@@ -253,11 +265,11 @@ impl Flowsheet {
         let mut order = Vec::new();
         while let Some(id) = ready.pop_first() {
             order.push(id);
-            for s in self.streams().filter(|s| s.from.unit == id && keep(s)) {
-                let n = incoming.get_mut(&s.to.unit).expect("checked topology");
+            for &to in successors.get(&id).into_iter().flatten() {
+                let n = incoming.get_mut(&to).expect("checked topology");
                 *n -= 1;
                 if *n == 0 {
-                    ready.insert(s.to.unit);
+                    ready.insert(to);
                 }
             }
         }
@@ -370,6 +382,7 @@ impl Flowsheet {
             topology: self.clone(),
             feeds: feeds.clone(),
             package_identity: package.identity().clone(),
+            linked_units: BTreeMap::new(),
             order: order.clone(),
             streams: BTreeMap::new(),
             energy_streams: BTreeMap::new(),
@@ -388,6 +401,32 @@ impl Flowsheet {
                 return Err(SolveError::cancelled());
             }
             let u = self.unit(id).expect("checked topology");
+            if let Some(SetSpec {
+                source: Some(source),
+                target: Some(target),
+            }) = SetSpec::of(&u.spec)
+            {
+                let value = source.read(&report).map_err(|e| fail(id, e))?;
+                let linked = report
+                    .linked_units
+                    .entry(target.unit)
+                    .or_insert_with(|| self.unit(target.unit).expect("checked Set target").clone());
+                *target
+                    .field
+                    .slot(&mut linked.spec)
+                    .expect("checked Set field") = Some(value);
+                if let Some(issue) = linked
+                    .issues()
+                    .into_iter()
+                    .find(|i| i.field == target.field.label())
+                {
+                    return Err(fail(
+                        id,
+                        format!("{}: linked {} {}", linked.name, issue.field, issue.problem),
+                    ));
+                }
+            }
+            let spec = report.effective_spec(u);
             let ports = self.unit_ports(u);
             let inlets: Vec<MaterialStream> = ports
                 .material_inlets
@@ -427,9 +466,9 @@ impl Flowsheet {
                 warnings,
                 reaction,
                 energy,
-            } = calculate_unit(u.kind, &u.spec, &inputs, &ctx).map_err(|e| fail(id, e))?;
+            } = calculate_unit(u.kind, spec, &inputs, &ctx).map_err(|e| fail(id, e))?;
             if tears.is_empty() {
-                validate_empty_thermal_spec(&u.spec, &inlets, &outlets, package)
+                validate_empty_thermal_spec(spec, &inlets, &outlets, package)
                     .map_err(|e| fail(id, e))?;
             }
             if !duty_w.is_finite()

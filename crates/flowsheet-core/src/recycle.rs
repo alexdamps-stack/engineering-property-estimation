@@ -182,7 +182,9 @@ impl Flowsheet {
                 molar_flow_mol_s: Some(n),
             } = self.unit(feed).expect("feed unit").spec
             else {
-                unreachable!("preflight specification")
+                return Err(error(format!(
+                    "{id}: automatic recycle initialization needs fixed temperature, pressure and flow on the upstream feed; supply explicit tear states"
+                )));
             };
             // A specified equipment outlet can be much warmer than the fresh feed.
             let source = self.unit(stream.from.unit).expect("tear outlet unit");
@@ -440,12 +442,11 @@ impl Flowsheet {
                 Ok(balance) => unit.balance = Some(balance),
                 Err(e) => return Ok(Some(format!("{}: {e}", u.name))),
             }
-            validate_empty_thermal_spec(&u.spec, &inputs, &outputs, package).map_err(|e| {
-                SolveError {
+            validate_empty_thermal_spec(report.effective_spec(u), &inputs, &outputs, package)
+                .map_err(|e| SolveError {
                     unit: Some(u.id),
                     ..error(format!("{}: {e}", u.name))
-                }
-            })?;
+                })?;
         }
         Ok(None)
     }

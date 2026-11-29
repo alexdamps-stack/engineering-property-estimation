@@ -1,0 +1,426 @@
+//! Typed scalar dependencies of the steady-state Set block.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    Calculation, Diagnostic, DiagnosticKind, Flowsheet, PressureSpec, SeparatorThermal, SpecIssue,
+    SpecProblem, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
+};
+
+use super::SimpleLogicalSpec;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dimension {
+    Temperature,
+    Pressure,
+    MolarFlow,
+    Fraction,
+    Power,
+}
+
+/// A scalar read from a calculated material stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetStreamProperty {
+    /// Absolute temperature in K.
+    Temperature,
+    /// Absolute pressure in Pa.
+    Pressure,
+    /// Total molar flow in mol/s, including zero flow.
+    MolarFlow,
+    /// Molar vapor fraction, from zero to one.
+    VaporFraction,
+}
+
+impl SetStreamProperty {
+    /// Supported stream properties in display order.
+    pub const ALL: [Self; 4] = [
+        Self::Temperature,
+        Self::Pressure,
+        Self::MolarFlow,
+        Self::VaporFraction,
+    ];
+
+    /// Name used in the link editor.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Temperature => "Temperature",
+            Self::Pressure => "Absolute pressure",
+            Self::MolarFlow => "Molar flow",
+            Self::VaporFraction => "Vapor fraction",
+        }
+    }
+
+    fn dimension(self) -> Dimension {
+        match self {
+            Self::Temperature => Dimension::Temperature,
+            Self::Pressure => Dimension::Pressure,
+            Self::MolarFlow => Dimension::MolarFlow,
+            Self::VaporFraction => Dimension::Fraction,
+        }
+    }
+}
+
+/// Typed reference to a calculated value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetSource {
+    /// A property of the stream at its producing outlet.
+    MaterialStream {
+        stream: StreamId,
+        property: SetStreamProperty,
+    },
+    /// Heater, cooler or separator duty in W, positive into the source unit.
+    UnitDuty(UnitId),
+}
+
+impl SetSource {
+    /// The unit whose calculation produces the value, if the reference is valid.
+    pub fn producer(self, flowsheet: &Flowsheet) -> Option<UnitId> {
+        match self {
+            Self::MaterialStream { stream, .. } => (flowsheet.stream_medium(stream)
+                == Some(crate::PortMedium::Material))
+            .then(|| flowsheet.stream(stream).expect("material stream").from.unit),
+            Self::UnitDuty(id) => flowsheet.unit(id).and_then(|unit| {
+                matches!(
+                    unit.kind,
+                    UnitKind::Heater | UnitKind::Cooler | UnitKind::Separator
+                )
+                .then_some(id)
+            }),
+        }
+    }
+
+    /// Whether the source and target use the same physical quantity.
+    pub fn is_compatible(self, field: SetTargetField) -> bool {
+        let dimension = match self {
+            Self::MaterialStream { property, .. } => property.dimension(),
+            Self::UnitDuty(_) => Dimension::Power,
+        };
+        dimension == field.dimension()
+    }
+
+    pub(crate) fn read(self, report: &Calculation) -> Result<f64, String> {
+        match self {
+            Self::UnitDuty(unit) => report
+                .units
+                .get(&unit)
+                .map(|result| result.duty_w)
+                .ok_or_else(|| format!("source duty for {unit} is unavailable")),
+            Self::MaterialStream { stream, property } => {
+                let result = report
+                    .streams
+                    .get(&stream)
+                    .ok_or_else(|| format!("source stream {stream} is unavailable"))?;
+                if property == SetStreamProperty::MolarFlow {
+                    return Ok(result.molar_flow_mol_s);
+                }
+                let state = result
+                    .state
+                    .as_ref()
+                    .ok_or_else(|| format!("source stream {stream} has no thermodynamic state"))?;
+                match property {
+                    SetStreamProperty::Temperature => Ok(state.temperature_k),
+                    SetStreamProperty::Pressure => Ok(state.pressure_pa),
+                    SetStreamProperty::VaporFraction => state.vapor_fraction().ok_or_else(|| {
+                        format!("vapor fraction is unavailable for source stream {stream}")
+                    }),
+                    SetStreamProperty::MolarFlow => unreachable!("flow handled without a state"),
+                }
+            }
+        }
+    }
+}
+
+/// Writable scalar in an existing unit specification mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SetTargetField {
+    /// Feed temperature.
+    Temperature,
+    /// Feed absolute pressure.
+    Pressure,
+    /// Feed molar flow.
+    MolarFlow,
+    /// Heater, cooler or separator outlet temperature.
+    OutletTemperature,
+    /// Valve outlet absolute pressure.
+    OutletPressure,
+    /// Heater, cooler or separator duty, positive into the unit.
+    Duty,
+    /// Splitter fraction sent to the first outlet.
+    SplitFraction,
+}
+
+impl SetTargetField {
+    /// Fields offered by the link editor.
+    pub const ALL: [Self; 7] = [
+        Self::Temperature,
+        Self::Pressure,
+        Self::MolarFlow,
+        Self::OutletTemperature,
+        Self::OutletPressure,
+        Self::Duty,
+        Self::SplitFraction,
+    ];
+
+    /// Name shared with the unit specification checks.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Temperature => "temperature",
+            Self::Pressure => "pressure",
+            Self::MolarFlow => "molar flow",
+            Self::OutletTemperature => "outlet temperature",
+            Self::OutletPressure => "outlet pressure",
+            Self::Duty => "duty",
+            Self::SplitFraction => "split fraction",
+        }
+    }
+
+    fn dimension(self) -> Dimension {
+        match self {
+            Self::Temperature | Self::OutletTemperature => Dimension::Temperature,
+            Self::Pressure | Self::OutletPressure => Dimension::Pressure,
+            Self::MolarFlow => Dimension::MolarFlow,
+            Self::Duty => Dimension::Power,
+            Self::SplitFraction => Dimension::Fraction,
+        }
+    }
+
+    /// The field is available in this mode. Its value must be unset to link it.
+    pub fn input(self, spec: &UnitSpec) -> Option<Option<f64>> {
+        if !matches!(
+            spec,
+            UnitSpec::Feed { .. }
+                | UnitSpec::HeatExchange { .. }
+                | UnitSpec::Separator { .. }
+                | UnitSpec::Valve { .. }
+                | UnitSpec::Splitter { .. }
+        ) {
+            return None;
+        }
+        self.slot(&mut spec.clone()).map(|value| *value)
+    }
+
+    pub(crate) fn slot(self, spec: &mut UnitSpec) -> Option<&mut Option<f64>> {
+        match (self, spec) {
+            (Self::Temperature, UnitSpec::Feed { temperature_k, .. }) => Some(temperature_k),
+            (Self::Pressure, UnitSpec::Feed { pressure_pa, .. }) => Some(pressure_pa),
+            (
+                Self::MolarFlow,
+                UnitSpec::Feed {
+                    molar_flow_mol_s, ..
+                },
+            ) => Some(molar_flow_mol_s),
+            (
+                Self::OutletTemperature,
+                UnitSpec::HeatExchange {
+                    thermal: ThermalSpec::OutletTemperature(value),
+                    ..
+                }
+                | UnitSpec::Separator {
+                    thermal: SeparatorThermal::OutletTemperature(value),
+                    ..
+                },
+            ) => Some(value),
+            (
+                Self::Duty,
+                UnitSpec::HeatExchange {
+                    thermal: ThermalSpec::Duty(value),
+                    ..
+                }
+                | UnitSpec::Separator {
+                    thermal: SeparatorThermal::Duty(value),
+                    ..
+                },
+            ) => Some(value),
+            (
+                Self::OutletPressure,
+                UnitSpec::Valve {
+                    pressure: PressureSpec::OutletPressure(value),
+                },
+            ) => Some(value),
+            (Self::SplitFraction, UnitSpec::Splitter { fraction_to_first }) => {
+                Some(fraction_to_first)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A unit input filled by Set during calculation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SetTarget {
+    /// Unit that owns the specification.
+    pub unit: UnitId,
+    /// Field in that specification.
+    pub field: SetTargetField,
+}
+
+/// Direct equality between a calculated source and a writable unit input.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SetSpec {
+    /// Source to read, or unset while editing.
+    pub source: Option<SetSource>,
+    /// Target to write, or unset while editing.
+    pub target: Option<SetTarget>,
+}
+
+impl SetSpec {
+    /// Returns the Set specification of a unit, when applicable.
+    pub fn of(spec: &UnitSpec) -> Option<&Self> {
+        match spec {
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::Set(spec)) => Some(spec),
+            _ => None,
+        }
+    }
+
+    pub(super) fn issues(&self) -> Vec<SpecIssue> {
+        [
+            ("source link", self.source.is_none()),
+            ("target link", self.target.is_none()),
+        ]
+        .into_iter()
+        .filter(|&(_, missing)| missing)
+        .map(|(field, _)| SpecIssue {
+            field,
+            problem: SpecProblem::Missing,
+        })
+        .collect()
+    }
+}
+
+/// Validated links and the diagnostics for any rejected link.
+#[derive(Default)]
+pub(crate) struct SetPlan {
+    pub(crate) edges: Vec<(UnitId, UnitId)>,
+    pub(crate) writers: BTreeMap<SetTarget, UnitId>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+impl SetPlan {
+    pub(crate) fn supplies(&self, unit: UnitId, issue: &SpecIssue) -> bool {
+        issue.problem == SpecProblem::Missing
+            && SetTargetField::ALL.into_iter().any(|field| {
+                field.label() == issue.field
+                    && self.writers.contains_key(&SetTarget { unit, field })
+            })
+    }
+}
+
+impl Flowsheet {
+    pub(crate) fn set_plan(&self) -> SetPlan {
+        let mut plan = SetPlan::default();
+        for unit in self.units() {
+            let Some(SetSpec {
+                source: Some(source),
+                target: Some(target),
+            }) = SetSpec::of(&unit.spec)
+            else {
+                continue;
+            };
+            let validate = || {
+                let producer = source
+                    .producer(self)
+                    .ok_or("source is missing or unsupported")?;
+                let to = self.unit(target.unit).ok_or("target unit is missing")?;
+                match target.field.input(&to.spec) {
+                    None => {
+                        return Err(
+                            "target field is unavailable in the selected specification mode".into(),
+                        );
+                    }
+                    Some(Some(_)) => {
+                        return Err(format!(
+                            "clear the fixed {} on {} before linking it",
+                            target.field.label(),
+                            to.name
+                        ));
+                    }
+                    Some(None) => {}
+                }
+                if !source.is_compatible(target.field) {
+                    return Err(format!(
+                        "source quantity is incompatible with {} on {}",
+                        target.field.label(),
+                        to.name
+                    ));
+                }
+                if let Some(writer) = plan.writers.get(target) {
+                    return Err(format!(
+                        "{} on {} already has a Set writer ({})",
+                        target.field.label(),
+                        to.name,
+                        self.unit(*writer).expect("writer").name
+                    ));
+                }
+                Ok(producer)
+            };
+            match validate() {
+                Ok(producer) => {
+                    plan.edges
+                        .extend([(producer, unit.id), (unit.id, target.unit)]);
+                    plan.writers.insert(*target, unit.id);
+                }
+                Err(message) => plan.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::InvalidSetLink(unit.id),
+                    message: format!("{}: {message}.", unit.name),
+                }),
+            }
+        }
+        plan
+    }
+
+    // Find a strongly connected component containing a Set. Material-only
+    // recycles remain the responsibility of the tear-stream solver.
+    pub(crate) fn set_cycle(&self, plan: &SetPlan) -> Option<Vec<UnitId>> {
+        if plan.edges.is_empty() {
+            return None;
+        }
+        let mut forward = BTreeMap::<UnitId, Vec<UnitId>>::new();
+        let mut reverse = BTreeMap::<UnitId, Vec<UnitId>>::new();
+        for (from, to) in self
+            .streams()
+            .map(|s| (s.from.unit, s.to.unit))
+            .chain(plan.edges.iter().copied())
+        {
+            forward.entry(from).or_default().push(to);
+            reverse.entry(to).or_default().push(from);
+        }
+        let mut finished = Vec::new();
+        let mut seen = BTreeSet::new();
+        for unit in self.units() {
+            let mut stack = vec![(unit.id, false)];
+            while let Some((id, expanded)) = stack.pop() {
+                if expanded {
+                    finished.push(id);
+                } else if seen.insert(id) {
+                    stack.push((id, true));
+                    stack.extend(
+                        forward
+                            .get(&id)
+                            .into_iter()
+                            .flatten()
+                            .map(|&next| (next, false)),
+                    );
+                }
+            }
+        }
+        seen.clear();
+        for start in finished.into_iter().rev() {
+            let mut component = Vec::new();
+            let mut stack = vec![start];
+            while let Some(id) = stack.pop() {
+                if seen.insert(id) {
+                    component.push(id);
+                    stack.extend(reverse.get(&id).into_iter().flatten().copied());
+                }
+            }
+            if component.len() > 1
+                && component
+                    .iter()
+                    .any(|&id| self.unit(id).expect("unit").kind == UnitKind::Set)
+            {
+                return Some(component);
+            }
+        }
+        None
+    }
+}

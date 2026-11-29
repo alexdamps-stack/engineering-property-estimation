@@ -9,10 +9,12 @@
 //! ports; the variable links they need are part of this group's design.
 
 mod component_splitter;
+mod set;
 mod tank;
 mod virtual_stream;
 
 pub use component_splitter::ComponentSplitterSpec;
+pub use set::{SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use tank::TankSpec;
 pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
 
@@ -70,6 +72,7 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         | UnitKind::Multiplier
         | UnitKind::Selector
         | UnitKind::VirtualStream
+        | UnitKind::Set
         | UnitKind::Tank => CalculationStatus::Calculated,
         UnitKind::Balance => CalculationStatus::DrawnOnly(
             "requires stream references and a solver for unknown balance variables",
@@ -147,10 +150,6 @@ pub struct StreamCutterSpec {}
 /// Adjust specification (#212).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AdjustSpec {}
-
-/// Set specification (#213).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SetSpec {}
 
 /// Spreadsheet specification (#214).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -245,6 +244,7 @@ impl GroupSpec for SimpleLogicalSpec {
             }
             SimpleLogicalSpec::Tank(s) => s.issues(),
             SimpleLogicalSpec::VirtualStream(s) => s.issues(),
+            SimpleLogicalSpec::Set(s) => s.issues(),
             _ => Vec::new(),
         }
     }
@@ -271,6 +271,8 @@ pub(crate) fn calculate(
         }
         SimpleLogicalSpec::Tank(s) => tank::calculate(s, &inputs.material[0], ctx),
         SimpleLogicalSpec::VirtualStream(s) => s.calculate(inputs.material, ctx.component_count()),
+        // Its dependency and specification write are handled by the engine.
+        SimpleLogicalSpec::Set(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),
         SimpleLogicalSpec::Multiplier(s) => {
             let factor = s.factor.ok_or("missing flow factor")?;
             let inlet = &inputs.material[0];

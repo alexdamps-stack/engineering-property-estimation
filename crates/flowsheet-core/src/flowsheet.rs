@@ -7,6 +7,7 @@ use crate::unit::{
     EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue, SpecProblem, Unit, UnitId,
     UnitKind, UnitSpec, ports_for,
 };
+use crate::units::simple_logical::{SetSource, SetSpec};
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
 /// the interoperable integer range for JSON readers using binary64 numbers.
@@ -183,6 +184,10 @@ pub enum DiagnosticKind {
     /// A unit takes its duty from an energy stream, but the port is not
     /// connected.
     EnergyStreamMissing(PortRef),
+    /// A Set references an unavailable, incompatible or already specified field.
+    InvalidSetLink(UnitId),
+    /// A dependency cycle contains at least one Set.
+    SetCycle(Vec<UnitId>),
 }
 
 /// A structural problem that prevents calculation of the flowsheet.
@@ -480,7 +485,8 @@ impl Flowsheet {
     /// every stream is reconnected through the same checks as [`Self::connect`].
     ///
     /// Identifiers must lie in `1..=`[`MAX_IDENTIFIER`]. Identifier counters
-    /// continue after the largest stored identifier, and tag counters after
+    /// continue after the largest stored identifier (including dangling Set
+    /// references), and tag counters after
     /// the largest stored tag number of each series (numbers above
     /// [`MAX_IDENTIFIER`] count as user-chosen names), so new units never
     /// reuse a stored identifier or generated tag. The restored flowsheet
@@ -531,6 +537,26 @@ impl Flowsheet {
             fs.next_stream = fs.next_stream.max(id.0);
             fs.streams.insert(id, stream);
         }
+        for unit in fs.units.values() {
+            if let Some(set) = SetSpec::of(&unit.spec) {
+                match set.source {
+                    Some(SetSource::MaterialStream { stream, .. })
+                        if stream.0 <= MAX_IDENTIFIER =>
+                    {
+                        fs.next_stream = fs.next_stream.max(stream.0);
+                    }
+                    Some(SetSource::UnitDuty(id)) if id.0 <= MAX_IDENTIFIER => {
+                        fs.next_unit = fs.next_unit.max(id.0);
+                    }
+                    _ => {}
+                }
+                if let Some(target) = set.target
+                    && target.unit.0 <= MAX_IDENTIFIER
+                {
+                    fs.next_unit = fs.next_unit.max(target.unit.0);
+                }
+            }
+        }
         fs.revision = 0;
         Ok(fs)
     }
@@ -543,7 +569,13 @@ impl Flowsheet {
             .iter()
             .enumerate()
             .any(|(i, p)| !p.optional && self.stream_at(PortRef::new(id, i)).is_none());
-        Some(if open_port || !unit.issues().is_empty() {
+        let plan = self.set_plan();
+        let invalid_spec = unit.issues().iter().any(|issue| !plan.supplies(id, issue));
+        let invalid_link = plan
+            .diagnostics
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::InvalidSetLink(id));
+        Some(if open_port || invalid_spec || invalid_link {
             UnitStatus::Underspecified
         } else {
             UnitStatus::Ready
@@ -637,6 +669,7 @@ impl Flowsheet {
     /// it says nothing about whether a calculation would converge.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
+        let plan = self.set_plan();
         if !self.units.values().any(|u| u.kind == UnitKind::Feed) {
             out.push(Diagnostic {
                 kind: DiagnosticKind::NoFeed,
@@ -656,6 +689,7 @@ impl Flowsheet {
             let (missing, invalid): (Vec<SpecIssue>, Vec<SpecIssue>) = unit
                 .issues()
                 .into_iter()
+                .filter(|issue| !plan.supplies(unit.id, issue))
                 .partition(|i| i.problem == SpecProblem::Missing);
             if !missing.is_empty() {
                 let fields: Vec<&'static str> = missing.iter().map(|i| i.field).collect();
@@ -672,6 +706,18 @@ impl Flowsheet {
             }
         }
         self.energy_diagnostics(&mut out);
+        if let Some(mut cycle) = self.set_cycle(&plan) {
+            cycle.sort_by_key(|&id| (self.units[&id].kind != UnitKind::Set, id));
+            let names: Vec<_> = cycle
+                .iter()
+                .map(|id| self.units[id].name.as_str())
+                .collect();
+            out.push(Diagnostic {
+                message: format!("Set dependency cycle involving {}.", names.join(", ")),
+                kind: DiagnosticKind::SetCycle(cycle),
+            });
+        }
+        out.extend(plan.diagnostics);
         if let Some(cycle) = self.find_cycle() {
             let names: Vec<&str> = cycle
                 .iter()

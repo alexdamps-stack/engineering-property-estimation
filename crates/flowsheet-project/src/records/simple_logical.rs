@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use flowsheet_core::SeparatorThermal;
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     ComponentSplitterSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MultiplierSpec,
-    SelectorSpec, TankSpec, VirtualStreamSpec,
+    SelectorSpec, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, TankSpec,
+    VirtualStreamSpec,
 };
+use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
 
 use super::{ThermalRecord, count_in};
@@ -20,6 +21,80 @@ fn default_inlets() -> u16 {
 
 fn adiabatic() -> ThermalRecord {
     ThermalRecord::Adiabatic
+}
+
+fn check_link_id(value: u64, field: &str) -> Result<(), String> {
+    if (1..=MAX_IDENTIFIER).contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("{field} {value} is outside 1..={MAX_IDENTIFIER}"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "SetStreamProperty", rename_all = "snake_case")]
+enum SetStreamPropertyRecord {
+    Temperature,
+    Pressure,
+    MolarFlow,
+    VaporFraction,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "SetTargetField", rename_all = "snake_case")]
+enum SetTargetFieldRecord {
+    Temperature,
+    Pressure,
+    MolarFlow,
+    OutletTemperature,
+    OutletPressure,
+    Duty,
+    SplitFraction,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum SetSourceRecord {
+    MaterialStream {
+        stream: u64,
+        #[serde(with = "SetStreamPropertyRecord")]
+        property: SetStreamProperty,
+    },
+    UnitDuty {
+        unit: u64,
+    },
+}
+
+impl From<SetSource> for SetSourceRecord {
+    fn from(source: SetSource) -> Self {
+        match source {
+            SetSource::MaterialStream { stream, property } => Self::MaterialStream {
+                stream: stream.0,
+                property,
+            },
+            SetSource::UnitDuty(unit) => Self::UnitDuty { unit: unit.0 },
+        }
+    }
+}
+
+impl From<SetSourceRecord> for SetSource {
+    fn from(source: SetSourceRecord) -> Self {
+        match source {
+            SetSourceRecord::MaterialStream { stream, property } => Self::MaterialStream {
+                stream: StreamId(stream),
+                property,
+            },
+            SetSourceRecord::UnitDuty { unit } => Self::UnitDuty(UnitId(unit)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetTargetRecord {
+    unit: u64,
+    #[serde(with = "SetTargetFieldRecord")]
+    field: SetTargetField,
 }
 
 /// Simple/logical specification, tagged by unit kind.
@@ -54,7 +129,12 @@ pub(crate) enum SimpleLogicalRecord {
         pressure_drop_pa: f64,
     },
     Adjust {},
-    Set {},
+    Set {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<SetSourceRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<SetTargetRecord>,
+    },
     Spreadsheet {},
     Balance {},
     RecycleBlock {},
@@ -63,6 +143,24 @@ pub(crate) enum SimpleLogicalRecord {
 }
 
 impl SimpleLogicalRecord {
+    pub(crate) fn check_set_ids(&self) -> Result<(), String> {
+        if let Self::Set { source, target } = self {
+            match source {
+                Some(SetSourceRecord::MaterialStream { stream, .. }) => {
+                    check_link_id(*stream, "Set source stream")?;
+                }
+                Some(SetSourceRecord::UnitDuty { unit }) => {
+                    check_link_id(*unit, "Set source unit")?;
+                }
+                None => {}
+            }
+            if let Some(target) = target {
+                check_link_id(target.unit, "Set target unit")?;
+            }
+        }
+        Ok(())
+    }
+
     /// Every number set in the record (counts are integers and always finite).
     pub(crate) fn numbers(&self) -> Vec<f64> {
         match self {
@@ -115,7 +213,13 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                 pressure_drop_pa: s.pressure_drop_pa,
             },
             S::Adjust(_) => Self::Adjust {},
-            S::Set(_) => Self::Set {},
+            S::Set(s) => Self::Set {
+                source: s.source.map(Into::into),
+                target: s.target.map(|t| SetTargetRecord {
+                    unit: t.unit.0,
+                    field: t.field,
+                }),
+            },
             S::Spreadsheet(_) => Self::Spreadsheet {},
             S::Balance(_) => Self::Balance {},
             S::RecycleBlock(_) => Self::RecycleBlock {},
@@ -130,6 +234,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
 
     fn try_from(r: SimpleLogicalRecord) -> Result<Self, String> {
         use SimpleLogicalRecord as R;
+        r.check_set_ids()?;
         Ok(match r {
             R::ComponentSplitter { overhead_recovery } => {
                 Self::ComponentSplitter(ComponentSplitterSpec { overhead_recovery })
@@ -177,7 +282,13 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 pressure_drop_pa,
             }),
             R::Adjust {} => Self::Adjust(Default::default()),
-            R::Set {} => Self::Set(Default::default()),
+            R::Set { source, target } => Self::Set(SetSpec {
+                source: source.map(Into::into),
+                target: target.map(|t| SetTarget {
+                    unit: UnitId(t.unit),
+                    field: t.field,
+                }),
+            }),
             R::Spreadsheet {} => Self::Spreadsheet(Default::default()),
             R::Balance {} => Self::Balance(Default::default()),
             R::RecycleBlock {} => Self::RecycleBlock(Default::default()),

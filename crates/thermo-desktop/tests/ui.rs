@@ -722,6 +722,81 @@ fn virtual_stream_palette_form_and_results() {
 }
 
 #[test]
+fn set_links_are_selected_and_solved_from_the_properties_panel() {
+    use flowsheet_core::units::simple_logical::{
+        SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
+    };
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "pure methane Set UI test",
+    ));
+    let [(target, output), (_, source)] =
+        [(None, 0.0), (Some(345.0), 160.0)].map(|(temperature_k, y)| {
+            let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, y));
+            ed.fs.set_spec(
+                feed,
+                UnitSpec::Feed {
+                    temperature_k,
+                    pressure_pa: Some(2e6),
+                    molar_flow_mol_s: Some(2.0),
+                },
+            );
+            ed.feeds.insert(feed, vec![1.0]);
+            let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, y));
+            let stream = ed
+                .fs
+                .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+                .unwrap();
+            (feed, stream)
+        });
+    ed.fs.rename_stream(source, "Temperature reference");
+    let target_name = ed.fs.unit(target).unwrap().name.clone();
+    let link = ed.add_unit_at(UnitKind::Set, egui::pos2(140.0, 80.0));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Source").click();
+    h.run();
+    h.get_by_label("Temperature reference").click();
+    h.run();
+    h.get_by_label("Target").click();
+    h.run();
+    h.get_by_label(&format!("{target_name} · temperature"))
+        .click();
+    h.run();
+    assert_eq!(
+        SetSpec::of(&h.state().editor().fs.unit(link).unwrap().spec),
+        Some(&SetSpec {
+            source: Some(SetSource::MaterialStream {
+                stream: source,
+                property: SetStreamProperty::Temperature
+            }),
+            target: Some(SetTarget {
+                unit: target,
+                field: SetTargetField::Temperature
+            }),
+        }),
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let result = h.state().editor().results.as_ref().unwrap();
+    assert_eq!(
+        result.streams[&output]
+            .state
+            .as_ref()
+            .unwrap()
+            .temperature_k,
+        345.0
+    );
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(target));
+    h.run();
+    h.get_by_label("Linked temperature");
+}
+
+#[test]
 fn snapshot_demonstration_dark() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     check_snapshot(&mut h, "demonstration_dark");

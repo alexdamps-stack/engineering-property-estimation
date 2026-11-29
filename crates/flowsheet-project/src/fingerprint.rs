@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use flowsheet_core::units::simple_logical::{SetSource, SetSpec};
 use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -110,10 +111,17 @@ impl Fingerprints {
             // Serialize local inputs once, then traverse indexed dependencies.
             // Repeated ancestors in long chains/loops do not rescan streams or
             // repeatedly serialize the same specifications and compositions.
-            let inputs: BTreeMap<_, _> = fs
+            let mut inputs: BTreeMap<_, _> = fs
                 .units()
                 .map(|u| (u.id, local_inputs(fs, feeds, u.id)))
                 .collect();
+            for u in fs.units() {
+                if let Some(target) = SetSpec::of(&u.spec).and_then(|s| s.target)
+                    && let Some(node) = inputs.get_mut(&target.unit)
+                {
+                    node.upstream.push(u.id);
+                }
+            }
             for u in fs.units() {
                 units.insert(u.id, closure_fp(&inputs, pfp, u.id));
             }
@@ -197,6 +205,15 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
                 h.field("open");
             }
         }
+    }
+    if let Some(source) = SetSpec::of(&u.spec).and_then(|s| s.source)
+        && let Some(producer) = source.producer(fs)
+    {
+        h.field("set source").number(producer.0);
+        if let SetSource::MaterialStream { stream, .. } = source {
+            h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
+        }
+        upstream.push(producer);
     }
     InputNode {
         fingerprint: h.finish(),

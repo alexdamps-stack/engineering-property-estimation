@@ -6,6 +6,7 @@ use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
+use flowsheet_core::units::simple_logical::SetSpec;
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
 };
@@ -53,7 +54,20 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     egui::Grid::new(("spec", id))
         .num_columns(2)
         .spacing([8.0, 6.0])
-        .show(ui, |ui| spec_form(ui, unit.kind, &mut spec, u, components));
+        .show(ui, |ui| {
+            spec_form(ui, unit.kind, &mut spec, u, components, &ed.fs);
+            for writer in ed.fs.units() {
+                if let Some(target) = SetSpec::of(&writer.spec).and_then(|s| s.target)
+                    && target.unit == id
+                {
+                    ui.label(format!("Linked {}", target.field.label()));
+                    if ui.link(&writer.name).clicked() {
+                        ed.selection = Some(Selection::Unit(writer.id));
+                    }
+                    ui.end_row();
+                }
+            }
+        });
     chemistry_form(ui, &mut spec, components, u);
     let issues = spec.issues();
     if let Err(e) = ed.fs.try_set_spec(id, spec) {
@@ -72,34 +86,36 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         feed_composition(ui, ed, id);
     }
 
-    ui.add_space(8.0);
-    ui.strong("Connections");
-    egui::Grid::new(("ports", id))
-        .num_columns(2)
-        .show(ui, |ui| {
-            for (i, port) in unit.ports().iter().enumerate() {
-                let label = match port.medium {
-                    PortMedium::Material => port.label(),
-                    PortMedium::Energy => format!("{port} (energy)"),
-                };
-                ui.label(label);
-                match ed.fs.stream_at(PortRef::new(id, i)) {
-                    Some(s) => {
-                        let sid = s.id;
-                        if ui.link(s.name.clone()).clicked() {
-                            ed.selection = Some(Selection::Stream(sid));
+    if unit.kind != UnitKind::Set {
+        ui.add_space(8.0);
+        ui.strong("Connections");
+        egui::Grid::new(("ports", id))
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (i, port) in unit.ports().iter().enumerate() {
+                    let label = match port.medium {
+                        PortMedium::Material => port.label(),
+                        PortMedium::Energy => format!("{port} (energy)"),
+                    };
+                    ui.label(label);
+                    match ed.fs.stream_at(PortRef::new(id, i)) {
+                        Some(s) => {
+                            let sid = s.id;
+                            if ui.link(s.name.clone()).clicked() {
+                                ed.selection = Some(Selection::Stream(sid));
+                            }
+                        }
+                        None if port.optional => {
+                            ui.label(RichText::new("optional, not connected").weak());
+                        }
+                        None => {
+                            ui.label(RichText::new("not connected").color(theme.warning));
                         }
                     }
-                    None if port.optional => {
-                        ui.label(RichText::new("optional, not connected").weak());
-                    }
-                    None => {
-                        ui.label(RichText::new("not connected").color(theme.warning));
-                    }
+                    ui.end_row();
                 }
-                ui.end_row();
-            }
-        });
+            });
+    }
 
     unit_results(ui, ed, id, status, &fps);
     ui.add_space(12.0);
