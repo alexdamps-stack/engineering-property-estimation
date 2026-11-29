@@ -6,6 +6,8 @@ use crate::engine::{MaterialStream, empty};
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional, check_value};
 use crate::units::{CalcContext, UnitOutput};
 
+use super::air_cooler_fan::AirCoolerFanRating;
+
 const DRY_AIR_CP_J_KG_K: f64 = 1005.0;
 const TERMINAL_TOLERANCE_K: f64 = 1e-9;
 const RATING_RELATIVE_TOLERANCE: f64 = 1e-8;
@@ -31,8 +33,30 @@ impl Default for AirCoolerThermal {
     }
 }
 
-/// Steady-state air cooler with prescribed dry-air flow and a constant air
-/// heat capacity of 1005 J/(kg K).
+/// Mutually exclusive airflow and fan power modes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AirCoolerAirSide {
+    /// User-assigned dry-air flow and parasitic fan power.
+    Specified {
+        /// Dry-air mass flow in kg/s.
+        air_mass_flow_kg_s: Option<f64>,
+        /// Assigned fan work in W, accounted for in the discharge air.
+        fan_power_w: f64,
+    },
+    /// Rate a fixed-speed fan against a calibrated air-path resistance.
+    FanRating(Box<AirCoolerFanRating>),
+}
+
+impl Default for AirCoolerAirSide {
+    fn default() -> Self {
+        Self::Specified {
+            air_mass_flow_kg_s: None,
+            fan_power_w: 0.0,
+        }
+    }
+}
+
+/// Steady-state air cooler with a constant dry-air heat capacity of 1005 J/(kg K).
 ///
 /// With heat transfer or a fixed terminal approach, the process outlet must be
 /// at least as warm as ambient and the exchanger air outlet at most as warm as
@@ -46,10 +70,22 @@ pub struct AirCoolerSpec {
     pub pressure_drop_pa: f64,
     /// Ambient air inlet temperature in K.
     pub ambient_temperature_k: Option<f64>,
+    /// Airflow and fan work specification.
+    pub air_side: AirCoolerAirSide,
+}
+
+/// Air-side conditions used in the process heat balance and discharge calculation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AirCoolerOperatingPoint {
+    ambient_k: f64,
     /// Dry-air mass flow in kg/s.
-    pub air_mass_flow_kg_s: Option<f64>,
-    /// Assigned parasitic fan power in W, dissipated into the air after the exchanger.
+    pub air_mass_flow_kg_s: f64,
+    /// Fan power in W, accounted for in the discharge air.
     pub fan_power_w: f64,
+    /// Rated ambient volumetric airflow in m³/s, when using the fan curve.
+    pub volume_flow_m3_s: Option<f64>,
+    /// Rated fan total pressure rise in Pa, when using the fan curve.
+    pub fan_total_pressure_pa: Option<f64>,
 }
 
 impl AirCoolerSpec {
@@ -82,56 +118,105 @@ impl AirCoolerSpec {
             self.pressure_drop_pa,
             Sign::NonNegative,
         );
+        self.check_air(&mut issues);
+        issues
+    }
+
+    fn check_air(&self, issues: &mut Vec<SpecIssue>) {
         check_optional(
-            &mut issues,
+            issues,
             "ambient temperature",
             self.ambient_temperature_k,
             Sign::Positive,
         );
-        check_optional(
-            &mut issues,
-            "air mass flow",
-            self.air_mass_flow_kg_s,
-            Sign::Positive,
-        );
-        check_value(
-            &mut issues,
-            "fan power",
-            self.fan_power_w,
-            Sign::NonNegative,
-        );
-        issues
+        match &self.air_side {
+            AirCoolerAirSide::Specified {
+                air_mass_flow_kg_s,
+                fan_power_w,
+            } => {
+                check_optional(issues, "air mass flow", *air_mass_flow_kg_s, Sign::Positive);
+                check_value(issues, "fan power", *fan_power_w, Sign::NonNegative);
+            }
+            AirCoolerAirSide::FanRating(rating) => rating.check(issues),
+        }
+    }
+
+    /// Resolve the specified or rated air-side operating point independently of the process.
+    pub fn air_operating_point(&self) -> Result<AirCoolerOperatingPoint, String> {
+        let mut issues = Vec::new();
+        self.check_air(&mut issues);
+        if let Some(issue) = issues.first() {
+            return Err(format!("air cooler {} {}", issue.field, issue.problem));
+        }
+        self.resolve_air()
+    }
+
+    fn resolve_air(&self) -> Result<AirCoolerOperatingPoint, String> {
+        let ambient_k = self
+            .ambient_temperature_k
+            .ok_or("missing ambient temperature")?;
+        Ok(match &self.air_side {
+            AirCoolerAirSide::Specified {
+                air_mass_flow_kg_s,
+                fan_power_w,
+            } => AirCoolerOperatingPoint {
+                ambient_k,
+                air_mass_flow_kg_s: air_mass_flow_kg_s.ok_or("missing air mass flow")?,
+                fan_power_w: *fan_power_w,
+                volume_flow_m3_s: None,
+                fan_total_pressure_pa: None,
+            },
+            AirCoolerAirSide::FanRating(rating) => {
+                let fan = rating
+                    .rate(ambient_k)
+                    .map_err(|error| format!("air cooler {error}"))?;
+                AirCoolerOperatingPoint {
+                    ambient_k,
+                    air_mass_flow_kg_s: fan.mass_flow_kg_s,
+                    fan_power_w: fan.shaft_power_w,
+                    volume_flow_m3_s: Some(fan.volume_flow_m3_s),
+                    fan_total_pressure_pa: Some(fan.total_pressure_pa),
+                }
+            }
+        })
     }
 
     /// Discharge air temperature in K after fan heat. Pass the solved, signed
     /// process duty in W. Missing or invalid air inputs, invalid duty or a
     /// nonfinite discharge temperature yield `None`.
     pub fn air_outlet_temperature_k(&self, process_duty_w: f64) -> Option<f64> {
-        self.air_temperature_k(process_duty_w, self.fan_power_w)
+        self.air_operating_point()
+            .ok()?
+            .air_outlet_temperature_k(process_duty_w)
     }
 
     /// Exchanger air outlet temperature in K before fan heat. Pass the solved,
     /// signed process duty in W. Invalid air inputs or duty and a nonfinite
     /// outlet temperature yield `None`.
     pub fn pre_fan_air_outlet_temperature_k(&self, process_duty_w: f64) -> Option<f64> {
+        self.air_operating_point()
+            .ok()?
+            .pre_fan_air_outlet_temperature_k(process_duty_w)
+    }
+}
+
+impl AirCoolerOperatingPoint {
+    /// Discharge air temperature in K for a solved, signed process duty in W.
+    pub fn air_outlet_temperature_k(&self, process_duty_w: f64) -> Option<f64> {
+        self.air_temperature_k(process_duty_w, self.fan_power_w)
+    }
+
+    /// Exchanger air outlet temperature in K, excluding fan work.
+    pub fn pre_fan_air_outlet_temperature_k(&self, process_duty_w: f64) -> Option<f64> {
         self.air_temperature_k(process_duty_w, 0.0)
     }
 
     fn air_temperature_k(&self, process_duty_w: f64, fan_power_w: f64) -> Option<f64> {
-        let ambient = self.ambient_temperature_k?;
-        let air_mass_flow = self.air_mass_flow_kg_s?;
-        if !ambient.is_finite()
-            || ambient <= 0.0
-            || !air_mass_flow.is_finite()
-            || air_mass_flow <= 0.0
-            || !fan_power_w.is_finite()
-            || fan_power_w < 0.0
-            || !process_duty_w.is_finite()
-            || process_duty_w > 0.0
-        {
+        if !process_duty_w.is_finite() || process_duty_w > 0.0 {
             return None;
         }
 
+        let air_mass_flow = self.air_mass_flow_kg_s;
         let capacity = air_mass_flow * DRY_AIR_CP_J_KG_K;
         let rise = |power: f64| {
             if capacity.is_finite() {
@@ -140,7 +225,7 @@ impl AirCoolerSpec {
                 (power / air_mass_flow) / DRY_AIR_CP_J_KG_K
             }
         };
-        let temperature = ambient + rise(-process_duty_w) + rise(fan_power_w);
+        let temperature = self.ambient_k + rise(-process_duty_w) + rise(fan_power_w);
         temperature.is_finite().then_some(temperature)
     }
 }
@@ -155,6 +240,7 @@ pub(super) fn calculate(
     if let Some(issue) = spec.issues().first() {
         return Err(format!("air cooler {} {}", issue.field, issue.problem));
     }
+    let air = spec.resolve_air()?;
 
     let fixed_approach = matches!(spec.thermal, ColdEndApproach(_) | HotEndApproach(_));
     let flow = inlet.molar_flow_mol_s;
@@ -186,9 +272,7 @@ pub(super) fn calculate(
         }
         let z = &state.mole_fractions;
         let h_in = state.enthalpy();
-        let ambient = spec
-            .ambient_temperature_k
-            .ok_or("missing ambient temperature")?;
+        let ambient = air.ambient_k;
         let thermal = match spec.thermal {
             Ua(Some(0.0)) => Duty(Some(0.0)),
             ColdEndApproach(Some(delta)) => OutletTemperature(Some(ambient + delta)),
@@ -197,8 +281,7 @@ pub(super) fn calculate(
                 if air_rise < 0.0 {
                     return Err("air cooler hot-end approach would add heat to the process".into());
                 }
-                let air_flow = spec.air_mass_flow_kg_s.ok_or("missing air mass flow")?;
-                let duty = -(air_rise * DRY_AIR_CP_J_KG_K) * air_flow;
+                let duty = -(air_rise * DRY_AIR_CP_J_KG_K) * air.air_mass_flow_kg_s;
                 if !duty.is_finite() {
                     return Err("air cooler process duty is nonfinite".into());
                 }
@@ -221,7 +304,7 @@ pub(super) fn calculate(
             // Unchanged pressure and enthalpy fix the PH state exactly.
             Duty(Some(q)) if q == 0.0 && spec.pressure_drop_pa == 0.0 => (state.clone(), 0.0),
             Duty(Some(q)) => (ctx.ph(z, pressure, h_in + q / flow)?, q),
-            Ua(Some(ua)) => rate_ua(spec, ctx, state, pressure, flow, ua)?,
+            Ua(Some(ua)) => rate_ua(&air, ctx, state, pressure, flow, ua)?,
             _ => return Err("missing air cooler thermal specification".into()),
         };
         if !duty.is_finite() {
@@ -246,7 +329,7 @@ pub(super) fn calculate(
                         .into(),
                 );
             }
-            let air_outlet = spec
+            let air_outlet = air
                 .pre_fan_air_outlet_temperature_k(duty)
                 .ok_or("air cooler exchanger air outlet temperature is nonfinite")?;
             let hot_gap = state.temperature_k - air_outlet;
@@ -276,30 +359,27 @@ pub(super) fn calculate(
         )
     };
 
-    spec.air_outlet_temperature_k(output.duty_w)
+    air.air_outlet_temperature_k(output.duty_w)
         .ok_or("air cooler discharge air temperature is nonfinite")?;
-    output.energy = vec![Some(spec.fan_power_w)];
+    output.energy = vec![Some(air.fan_power_w)];
     Ok(output)
 }
 
 fn rate_ua(
-    spec: &AirCoolerSpec,
+    air: &AirCoolerOperatingPoint,
     ctx: &CalcContext,
     inlet: &EquilibriumState,
     pressure: f64,
     flow: f64,
     ua: f64,
 ) -> Result<(EquilibriumState, f64), String> {
-    let ambient = spec
-        .ambient_temperature_k
-        .ok_or("missing ambient temperature")?;
+    let ambient = air.ambient_k;
     let inlet_gap = inlet.temperature_k - ambient;
     if inlet_gap <= 0.0 {
         return Err(
             "air cooler process inlet must be warmer than ambient air for UA rating".into(),
         );
     }
-    let air_flow = spec.air_mass_flow_kg_s.ok_or("missing air mass flow")?;
     let z = &inlet.mole_fractions;
     let h_in = inlet.enthalpy();
     let zero_duty_outlet_k = if pressure == inlet.pressure_pa {
@@ -317,7 +397,7 @@ fn rate_ua(
     let floor = ambient.max(ctx.package().temperature_interval()[0]);
     let coldest = ctx.tp(z, floor, pressure)?;
     let process_limit = flow * (h_in - coldest.enthalpy());
-    let air_limit = (inlet_gap * DRY_AIR_CP_J_KG_K) * air_flow;
+    let air_limit = (inlet_gap * DRY_AIR_CP_J_KG_K) * air.air_mass_flow_kg_s;
     let mut low: f64 = 0.0;
     let mut high = process_limit
         .min(air_limit)
@@ -334,7 +414,7 @@ fn rate_ua(
             break;
         }
         let outlet = ctx.ph(z, pressure, h_in - heat / flow)?;
-        let air_out = spec
+        let air_out = air
             .pre_fan_air_outlet_temperature_k(-heat)
             .ok_or("air cooler exchanger air outlet temperature is nonfinite")?;
         let hot_gap = inlet.temperature_k - air_out;
@@ -413,13 +493,19 @@ mod tests {
         }
     }
 
+    fn specified_air(flow: f64, power: f64) -> AirCoolerAirSide {
+        AirCoolerAirSide::Specified {
+            air_mass_flow_kg_s: Some(flow),
+            fan_power_w: power,
+        }
+    }
+
     fn spec() -> AirCoolerSpec {
         AirCoolerSpec {
             thermal: AirCoolerThermal::Duty(Some(-50_250.0)),
             pressure_drop_pa: 50_000.0,
             ambient_temperature_k: Some(300.0),
-            air_mass_flow_kg_s: Some(2.0),
-            fan_power_w: 10_050.0,
+            air_side: specified_air(2.0, 10_050.0),
         }
     }
 
@@ -466,6 +552,129 @@ mod tests {
         }
     }
 
+    fn fan_rating() -> AirCoolerFanRating {
+        AirCoolerFanRating {
+            ambient_pressure_pa: Some(86_115.0),
+            reference_density_kg_m3: Some(1.2),
+            low_flow_m3_s: Some(4.0),
+            low_flow_total_pressure_pa: Some(300.0),
+            high_flow_m3_s: Some(12.0),
+            high_flow_total_pressure_pa: Some(100.0),
+            reference_flow_area_m2: Some(0.8),
+            total_loss_coefficient: Some(4.0),
+            total_efficiency: Some(0.6),
+        }
+    }
+
+    #[test]
+    fn rated_fan_closes_air_path_and_effective_ua_balances() {
+        let template = process_inlet(&CalcContext::new(&package(), None))
+            .state
+            .unwrap();
+        let pkg = ConstantCp(template, Arc::new(()));
+        let ctx = CalcContext::new(&pkg, None);
+        let inlet = process_inlet(&ctx);
+        let mut fan = fan_rating();
+        let mut spec = AirCoolerSpec {
+            thermal: AirCoolerThermal::Ua(Some(2_000.0)),
+            air_side: AirCoolerAirSide::FanRating(Box::new(fan.clone())),
+            ..spec()
+        };
+
+        // Closed-form pressure intersection and countercurrent effectiveness.
+        // Inputs and equations are recorded in docs/air-cooler-fan-rating.md.
+        let air = spec.air_operating_point().unwrap();
+        assert!((air.volume_flow_m3_s.unwrap() - 7.519_213_730_733).abs() < 1e-11);
+        assert!((air.air_mass_flow_kg_s - 7.519_213_730_733).abs() < 1e-11);
+        assert!((air.fan_total_pressure_pa.unwrap() - 176.683_047_276_393).abs() < 1e-9);
+        assert!((air.fan_power_w - 2_214.195_991_780_710).abs() < 1e-8);
+        let result = calculate(&spec, &inlet, &ctx).unwrap();
+        assert!((result.duty_w + 112_976.321_779_549).abs() < 0.002);
+        let outlet = result.outlets[0].state.as_ref().unwrap();
+        assert!((outlet.temperature_k - 325.853_065_183_709).abs() < 2e-6);
+        let pre_fan = air.pre_fan_air_outlet_temperature_k(result.duty_w).unwrap();
+        let discharge = air.air_outlet_temperature_k(result.duty_w).unwrap();
+        assert!((pre_fan - 314.950_266_683_795).abs() < 2e-6);
+        assert!((discharge - 315.243_273_395_696).abs() < 2e-6);
+        assert_eq!(result.energy, [Some(air.fan_power_w)]);
+
+        fan.ambient_pressure_pa = Some(103_338.0);
+        spec.air_side = AirCoolerAirSide::FanRating(Box::new(fan.clone()));
+        let denser = spec.air_operating_point().unwrap();
+        assert_eq!(denser.volume_flow_m3_s, air.volume_flow_m3_s);
+        assert!((denser.air_mass_flow_kg_s - 9.023_056_476_880).abs() < 1e-11);
+        assert!((denser.fan_power_w - 2_657.035_190_136_853).abs() < 1e-8);
+
+        fan.ambient_pressure_pa = Some(86_115.0);
+        fan.reference_flow_area_m2 = Some(1.0);
+        spec.air_side = AirCoolerAirSide::FanRating(Box::new(fan));
+        let wider = spec.air_operating_point().unwrap();
+        assert!((wider.volume_flow_m3_s.unwrap() - 8.712_636_560_240).abs() < 1e-11);
+        assert!((wider.fan_total_pressure_pa.unwrap() - 151.820_071_661_665).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fan_rating_rejects_unsupported_curve_and_air_path_inputs() {
+        let mut spec = spec();
+        for (rating, message) in [
+            (
+                AirCoolerFanRating {
+                    high_flow_m3_s: Some(3.0),
+                    ..fan_rating()
+                },
+                "must exceed lower airflow",
+            ),
+            (
+                AirCoolerFanRating {
+                    high_flow_total_pressure_pa: Some(310.0),
+                    ..fan_rating()
+                },
+                "must exceed pressure at upper flow",
+            ),
+            (
+                AirCoolerFanRating {
+                    total_efficiency: Some(1.1),
+                    ..fan_rating()
+                },
+                "fan total efficiency",
+            ),
+            (
+                AirCoolerFanRating {
+                    reference_flow_area_m2: None,
+                    ..fan_rating()
+                },
+                "reference flow area is missing",
+            ),
+            (
+                AirCoolerFanRating {
+                    total_loss_coefficient: Some(0.01),
+                    ..fan_rating()
+                },
+                "outside the supplied fan curve",
+            ),
+            (
+                AirCoolerFanRating {
+                    total_loss_coefficient: Some(100.0),
+                    ..fan_rating()
+                },
+                "outside the supplied fan curve",
+            ),
+            (
+                AirCoolerFanRating {
+                    low_flow_total_pressure_pa: Some(2_001.0),
+                    ..fan_rating()
+                },
+                "low-pressure rating range",
+            ),
+        ] {
+            spec.air_side = AirCoolerAirSide::FanRating(Box::new(rating));
+            let Err(error) = spec.air_operating_point() else {
+                panic!("expected failure containing {message}");
+            };
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
     #[test]
     fn ua_rating_agrees_with_analytical_countercurrent_effectiveness() {
         let template = process_inlet(&CalcContext::new(&package(), None))
@@ -507,11 +716,8 @@ mod tests {
             assert!((outlet.temperature_k - (420.0 - heat / process_capacity)).abs() < 2e-6);
             assert!((pre_fan - (300.0 + heat / air_capacity)).abs() < 2e-6);
             assert!(outlet.temperature_k > 300.0 && pre_fan < 420.0);
-            assert!(
-                (air_capacity * (discharge - 300.0) + output.duty_w - spec.fan_power_w).abs()
-                    < 1e-8
-            );
-            assert_eq!(output.energy, [Some(spec.fan_power_w)]);
+            assert!((air_capacity * (discharge - 300.0) + output.duty_w - 10_050.0).abs() < 1e-8);
+            assert_eq!(output.energy, [Some(10_050.0)]);
             balance(
                 std::slice::from_ref(&inlet),
                 &output.outlets,
@@ -617,13 +823,13 @@ mod tests {
         assert!((cold.outlets[0].state.as_ref().unwrap().temperature_k - 300.0).abs() < 1e-9);
 
         spec.thermal = AirCoolerThermal::HotEndApproach(Some(0.0));
-        spec.air_mass_flow_kg_s = Some(0.5);
+        spec.air_side = specified_air(0.5, 10_050.0);
         let hot = calculate(&spec, &inlet, &ctx).unwrap();
         assert!((hot.duty_w + 60_300.0).abs() < 1e-9);
         assert!((spec.pre_fan_air_outlet_temperature_k(hot.duty_w).unwrap() - 420.0).abs() < 1e-9);
         assert!((spec.air_outlet_temperature_k(hot.duty_w).unwrap() - 440.0).abs() < 1e-9);
 
-        spec.air_mass_flow_kg_s = Some(-cold.duty_w / (1005.0 * 120.0));
+        spec.air_side = specified_air(-cold.duty_w / (1005.0 * 120.0), 10_050.0);
         let both = calculate(&spec, &inlet, &ctx).unwrap();
         assert!((both.duty_w - cold.duty_w).abs() < 1e-8);
     }
@@ -653,7 +859,7 @@ mod tests {
                 .unwrap_err()
                 .contains("below ambient")
         );
-        spec.air_mass_flow_kg_s = Some(0.1);
+        spec.air_side = specified_air(0.1, 10_050.0);
         spec.thermal = AirCoolerThermal::ColdEndApproach(Some(80.0));
         assert!(
             calculate(&spec, &inlet, &ctx)
@@ -796,19 +1002,18 @@ mod tests {
                 .contains("below ambient")
         );
         spec.ambient_temperature_k = Some(300.0);
-        spec.air_mass_flow_kg_s = Some(0.4);
+        spec.air_side = specified_air(0.4, 10_050.0);
         assert!(
             calculate(&spec, &inlet, &ctx)
                 .unwrap_err()
                 .contains("process inlet limit")
         );
         spec.thermal = AirCoolerThermal::Duty(Some(-60_300.0));
-        spec.air_mass_flow_kg_s = Some(0.5);
+        spec.air_side = specified_air(0.5, 10_050.0);
         assert!(calculate(&spec, &inlet, &ctx).is_ok());
 
         spec.thermal = AirCoolerThermal::Duty(Some(-50_250.0));
-        spec.air_mass_flow_kg_s = Some(2.0);
-        spec.fan_power_w = 241_200.0;
+        spec.air_side = specified_air(2.0, 241_200.0);
         let output = calculate(&spec, &inlet, &ctx).unwrap();
         assert!((spec.air_outlet_temperature_k(output.duty_w).unwrap() - 445.0).abs() < 1e-12);
     }
@@ -817,7 +1022,7 @@ mod tests {
     fn validates_required_values_and_input_ranges() {
         let default = AirCoolerSpec::default();
         assert_eq!(default.thermal, AirCoolerThermal::OutletTemperature(None));
-        assert!(default.fan_power_w.abs() < f64::EPSILON);
+        assert_eq!(default.air_side, AirCoolerAirSide::default());
         assert_eq!(
             default
                 .issues()
@@ -831,8 +1036,7 @@ mod tests {
         spec.thermal = AirCoolerThermal::Duty(Some(1.0));
         spec.pressure_drop_pa = f64::INFINITY;
         spec.ambient_temperature_k = Some(0.0);
-        spec.air_mass_flow_kg_s = Some(f64::NAN);
-        spec.fan_power_w = -1.0;
+        spec.air_side = specified_air(f64::NAN, -1.0);
         assert_eq!(
             spec.issues()
                 .iter()

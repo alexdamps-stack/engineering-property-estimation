@@ -2,7 +2,7 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::heat_transport::{
-    AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec, PipeFlowModel, PipeSegmentSpec,
+    AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec, PipeFlowModel, PipeSegmentSpec,
 };
 use flowsheet_core::units::simple_logical::{
     AuditDirection::{In, Out},
@@ -122,6 +122,76 @@ impl ProcessLine {
     }
 }
 
+fn specified_air(flow: f64, power: f64) -> AirCoolerAirSide {
+    AirCoolerAirSide::Specified {
+        air_mass_flow_kg_s: Some(flow),
+        fan_power_w: power,
+    }
+}
+
+#[test]
+fn air_cooler_rated_fan_round_trips_and_reports_shaft_work() {
+    let mut line = ProcessLine::air(25.0);
+    let mut rating = AirCoolerFanRating {
+        ambient_pressure_pa: Some(86_115.0),
+        reference_density_kg_m3: Some(1.2),
+        low_flow_m3_s: Some(4.0),
+        low_flow_total_pressure_pa: Some(300.0),
+        high_flow_m3_s: Some(12.0),
+        high_flow_total_pressure_pa: Some(100.0),
+        reference_flow_area_m2: Some(0.8),
+        total_loss_coefficient: Some(4.0),
+        total_efficiency: Some(0.6),
+    };
+    let mut spec = AirCoolerSpec {
+        ambient_temperature_k: Some(300.0),
+        thermal: AirCoolerThermal::Ua(Some(900.0)),
+        air_side: AirCoolerAirSide::FanRating(Box::new(rating.clone())),
+        ..Default::default()
+    };
+    line.set(HeatTransportSpec::AirCooler(spec.clone()));
+    line.reopen();
+    assert_eq!(
+        line.project.flowsheet.unit(line.unit).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(spec.clone()))
+    );
+    let rated = line.solve().unwrap();
+    line.check_balances(&rated);
+    let fan_power = rated.energy_streams[&line.energy].duty_w;
+    assert!((fan_power - 2_214.195_991_780_710).abs() < 1e-8);
+
+    let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
+    assert_eq!(saved["format_version"], 4);
+    let unit = saved["units"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|u| u["kind"] == "air_cooler")
+        .unwrap();
+    assert_eq!(
+        unit["spec"]["unit"]["fan_rating"]["reference_flow_area_m2"],
+        0.8
+    );
+    unit["spec"]["unit"]["air_mass_flow_kg_s"] = json!(5.0);
+    assert!(
+        Project::from_json(&saved.to_string())
+            .unwrap_err()
+            .to_string()
+            .contains("conflicts")
+    );
+
+    spec.air_side = specified_air(7.519_213_730_733_139, fan_power);
+    line.set(HeatTransportSpec::AirCooler(spec.clone()));
+    assert!(!line.project.to_json().unwrap().contains("fan_rating"));
+    let specified = line.solve().unwrap();
+    assert!((rated.units[&line.unit].duty_w - specified.units[&line.unit].duty_w).abs() < 1e-6);
+
+    rating.total_efficiency = Some(f64::NAN);
+    spec.air_side = AirCoolerAirSide::FanRating(Box::new(rating));
+    line.set(HeatTransportSpec::AirCooler(spec));
+    assert!(line.project.to_json().is_err());
+}
+
 #[test]
 fn air_cooler_keeps_process_duty_and_fan_work_separate() {
     let mut line = ProcessLine::air(25.0);
@@ -129,8 +199,7 @@ fn air_cooler_keeps_process_duty_and_fan_work_separate() {
         thermal: AirCoolerThermal::OutletTemperature(Some(320.0)),
         pressure_drop_pa: 20_000.0,
         ambient_temperature_k: Some(300.0),
-        air_mass_flow_kg_s: Some(5.0),
-        fan_power_w: 250.0,
+        air_side: specified_air(5.0, 250.0),
     };
     line.set(HeatTransportSpec::AirCooler(spec.clone()));
     line.reopen();
@@ -170,10 +239,10 @@ fn air_cooler_keeps_process_duty_and_fan_work_separate() {
     line.set(HeatTransportSpec::AirCooler(spec.clone()));
     assert_eq!(line.solve().unwrap_err().unit, Some(line.unit));
     spec.thermal = AirCoolerThermal::OutletTemperature(Some(320.0));
-    spec.air_mass_flow_kg_s = Some(0.001);
+    spec.air_side = specified_air(0.001, 250.0);
     line.set(HeatTransportSpec::AirCooler(spec.clone()));
     assert_eq!(line.solve().unwrap_err().unit, Some(line.unit));
-    spec.fan_power_w = f64::INFINITY;
+    spec.air_side = specified_air(0.001, f64::INFINITY);
     line.set(HeatTransportSpec::AirCooler(spec));
     assert!(line.project.to_json().is_err());
 }
@@ -184,8 +253,7 @@ fn air_cooler_fixed_approaches_round_trip_and_keep_fan_heat_separate() {
     let base = AirCoolerSpec {
         pressure_drop_pa: 20_000.0,
         ambient_temperature_k: Some(300.0),
-        air_mass_flow_kg_s: Some(1.0),
-        fan_power_w: 502.5,
+        air_side: specified_air(1.0, 502.5),
         ..Default::default()
     };
     for thermal in [
@@ -242,8 +310,7 @@ fn air_cooler_ua_round_trip_closes_heat_at_both_terminals() {
         thermal: AirCoolerThermal::Ua(Some(900.0)),
         pressure_drop_pa: 20_000.0,
         ambient_temperature_k: Some(300.0),
-        air_mass_flow_kg_s: Some(1.0),
-        fan_power_w: 502.5,
+        air_side: specified_air(1.0, 502.5),
     };
     line.set(HeatTransportSpec::AirCooler(spec.clone()));
     line.reopen();
@@ -271,7 +338,7 @@ fn air_cooler_ua_round_trip_closes_heat_at_both_terminals() {
     // Even a fan that raises discharge above the process inlet leaves the
     // exchanger duty and pre-fan terminal unchanged.
     let mut high_fan = spec.clone();
-    high_fan.fan_power_w = 100_500.0;
+    high_fan.air_side = specified_air(1.0, 100_500.0);
     line.set(HeatTransportSpec::AirCooler(high_fan.clone()));
     let result = line.solve().unwrap();
     assert_eq!(result.units[&line.unit].duty_w, duty);
@@ -392,8 +459,7 @@ fn zero_process_flow_has_no_process_duty_but_fan_can_run() {
     line.set(HeatTransportSpec::AirCooler(AirCoolerSpec {
         thermal: AirCoolerThermal::OutletTemperature(Some(320.0)),
         ambient_temperature_k: Some(300.0),
-        air_mass_flow_kg_s: Some(1.0),
-        fan_power_w: 502.5,
+        air_side: specified_air(1.0, 502.5),
         ..Default::default()
     }));
     let result = line.solve().unwrap();

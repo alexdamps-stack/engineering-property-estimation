@@ -1478,7 +1478,7 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
 #[test]
 fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     use flowsheet_core::units::HeatTransportSpec;
-    use flowsheet_core::units::heat_transport::{AirCoolerSpec, FiredHeaterSpec};
+    use flowsheet_core::units::heat_transport::{AirCoolerAirSide, AirCoolerSpec, FiredHeaterSpec};
     use flowsheet_core::{EnergySourceDuty, ThermalSpec};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
@@ -1513,8 +1513,10 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
         cooler,
         UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(AirCoolerSpec {
             ambient_temperature_k: Some(280.0),
-            air_mass_flow_kg_s: Some(2.0),
-            fan_power_w: 75.0,
+            air_side: AirCoolerAirSide::Specified {
+                air_mass_flow_kg_s: Some(2.0),
+                fan_power_w: 75.0,
+            },
             ..Default::default()
         })),
     );
@@ -1640,7 +1642,9 @@ fn pipe_segment_switches_to_the_gas_model_and_solves() {
 fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() {
     use flowsheet_core::ExchangerSpec;
     use flowsheet_core::units::HeatTransportSpec;
-    use flowsheet_core::units::heat_transport::{AirCoolerSpec, AirCoolerThermal};
+    use flowsheet_core::units::heat_transport::{
+        AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal,
+    };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
     let mut app = FlowsheetApp::default();
@@ -1669,8 +1673,10 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     }
     let mut air_spec = AirCoolerSpec {
         ambient_temperature_k: Some(295.0),
-        air_mass_flow_kg_s: Some(4.0),
-        fan_power_w: 500.0,
+        air_side: AirCoolerAirSide::Specified {
+            air_mass_flow_kg_s: Some(4.0),
+            fan_power_w: 500.0,
+        },
         ..Default::default()
     };
     ed.fs.set_spec(
@@ -1696,7 +1702,11 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
         .unwrap();
     ed.selection = Some(Selection::Unit(exchanger));
 
-    let mut h = harness(app, egui::Theme::Dark);
+    let mut h = Harness::builder()
+        .with_size(vec2(WINDOW.x, 1200.0))
+        .with_theme(egui::Theme::Dark)
+        .build_eframe(move |_cc| app);
+    h.run();
     h.get_by_label("Fixed hot-end approach").click();
     h.run();
     h.get_by_label("Hot inlet − cold outlet");
@@ -1769,6 +1779,38 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.get_by_label("Pre-fan air outlet temperature");
     h.get_by_label("Achieved hot-end approach");
     h.get_by_label("Achieved cold-end approach");
+
+    h.get_by_label("Fan curve rating").click();
+    h.run();
+    h.get_by_label("Ambient air pressure");
+    h.get_by_label("Air-path reference flow area");
+    let UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(mut spec)) =
+        h.state().editor().fs.unit(cooler).unwrap().spec.clone()
+    else {
+        panic!("expected air cooler specification");
+    };
+    assert!(matches!(spec.air_side, AirCoolerAirSide::FanRating(_)));
+    spec.air_side = AirCoolerAirSide::FanRating(Box::new(AirCoolerFanRating {
+        ambient_pressure_pa: Some(86_115.0),
+        reference_density_kg_m3: Some(1.2),
+        low_flow_m3_s: Some(4.0),
+        low_flow_total_pressure_pa: Some(300.0),
+        high_flow_m3_s: Some(12.0),
+        high_flow_total_pressure_pa: Some(100.0),
+        reference_flow_area_m2: Some(0.8),
+        total_loss_coefficient: Some(4.0),
+        total_efficiency: Some(0.6),
+    }));
+    h.state_mut().editor_mut().fs.set_spec(
+        cooler,
+        UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(spec)),
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Rated air volume flow");
+    h.get_by_label("Rated dry-air mass flow");
+    h.get_by_label("Fan total pressure rise");
+    h.get_by_label("Fan shaft power");
 }
 
 #[test]

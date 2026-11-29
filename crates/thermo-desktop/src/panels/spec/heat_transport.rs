@@ -3,7 +3,7 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::heat_transport::{
-    AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
+    AirCoolerAirSide, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
     MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec,
 };
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
@@ -100,18 +100,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
                 Quantity::Temperature,
                 u,
             );
-            opt_field(
-                ui,
-                "Dry-air mass flow",
-                &mut s.air_mass_flow_kg_s,
-                Quantity::MassFlow,
-                u,
-            );
-            value_field(ui, "Fan power (≥ 0)", &mut s.fan_power_w, Quantity::Duty, u);
-            note_row(
-                ui,
-                "Fan power warms the discharge air. A calculated energy source can report it.",
-            );
+            air_side_fields(ui, &mut s.air_side, u);
         }
         HeatTransportSpec::FiredHeater(s) => {
             process_thermal_fields(
@@ -131,6 +120,94 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
         HeatTransportSpec::ReliefValve(_) => {}
     }
     drawn_only_note(ui, kind);
+}
+
+fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: DisplayUnits) {
+    let current = usize::from(matches!(air_side, AirCoolerAirSide::FanRating(_)));
+    match choice(
+        ui,
+        "Air side",
+        current,
+        &["Specified airflow", "Fan curve rating"],
+    ) {
+        Some(0) => *air_side = AirCoolerAirSide::default(),
+        Some(_) => *air_side = AirCoolerAirSide::FanRating(Box::default()),
+        None => {}
+    }
+    match air_side {
+        AirCoolerAirSide::Specified {
+            air_mass_flow_kg_s,
+            fan_power_w,
+        } => {
+            opt_field(
+                ui,
+                "Dry-air mass flow",
+                air_mass_flow_kg_s,
+                Quantity::MassFlow,
+                u,
+            );
+            value_field(ui, "Fan power (≥ 0)", fan_power_w, Quantity::Duty, u);
+        }
+        AirCoolerAirSide::FanRating(rating) => {
+            for (label, value, quantity) in [
+                (
+                    "Ambient air pressure",
+                    &mut rating.ambient_pressure_pa,
+                    Quantity::Pressure,
+                ),
+                (
+                    "Fan curve reference density",
+                    &mut rating.reference_density_kg_m3,
+                    Quantity::Density,
+                ),
+                (
+                    "Lower fan airflow",
+                    &mut rating.low_flow_m3_s,
+                    Quantity::VolumeFlow,
+                ),
+                (
+                    "Total pressure rise at lower flow",
+                    &mut rating.low_flow_total_pressure_pa,
+                    Quantity::PressureDrop,
+                ),
+                (
+                    "Upper fan airflow",
+                    &mut rating.high_flow_m3_s,
+                    Quantity::VolumeFlow,
+                ),
+                (
+                    "Total pressure rise at upper flow",
+                    &mut rating.high_flow_total_pressure_pa,
+                    Quantity::PressureDrop,
+                ),
+                (
+                    "Air-path reference flow area",
+                    &mut rating.reference_flow_area_m2,
+                    Quantity::Area,
+                ),
+                (
+                    "Air-path total loss coefficient",
+                    &mut rating.total_loss_coefficient,
+                    Quantity::Factor,
+                ),
+                (
+                    "Fan total efficiency",
+                    &mut rating.total_efficiency,
+                    Quantity::Fraction,
+                ),
+            ] {
+                opt_field(ui, label, value, quantity, u);
+            }
+            note_row(
+                ui,
+                "Use two points on a stable descending curve at one speed. Match the flow area to the calibrated loss coefficient for the full air path, including exit loss.",
+            );
+        }
+    }
+    note_row(
+        ui,
+        "Fan power warms the discharge air. A calculated energy source can report it.",
+    );
 }
 
 fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {

@@ -348,7 +348,8 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 if !stale
                     && let Some(UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(s))) =
                         unit.map(|x| &x.spec)
-                    && let Some(t) = s.air_outlet_temperature_k(r.duty_w)
+                    && let Ok(air) = s.air_operating_point()
+                    && let Some(t) = air.air_outlet_temperature_k(r.duty_w)
                 {
                     ui.label("Air discharge temperature");
                     ui.label(value_text(
@@ -362,7 +363,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             | AirCoolerThermal::ColdEndApproach(_)
                             | AirCoolerThermal::Ua(_)
                     )
-                        && let Some(pre_fan) = s.pre_fan_air_outlet_temperature_k(r.duty_w)
+                        && let Some(pre_fan) = air.pre_fan_air_outlet_temperature_k(r.duty_w)
                     {
                         ui.label("Pre-fan air outlet temperature");
                         ui.label(value_text(format_quantity(u, Quantity::Temperature, pre_fan), false));
@@ -387,12 +388,27 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             }
                         }
                     }
+                    if let (Some(volume_flow), Some(total_pressure)) =
+                        (air.volume_flow_m3_s, air.fan_total_pressure_pa)
+                    {
+                        for (label, quantity, value) in [
+                            ("Rated air volume flow", Quantity::VolumeFlow, volume_flow),
+                            ("Rated dry-air mass flow", Quantity::MassFlow, air.air_mass_flow_kg_s),
+                            ("Fan total pressure rise", Quantity::PressureDrop, total_pressure),
+                            ("Fan shaft power", Quantity::Duty, air.fan_power_w),
+                        ] {
+                            ui.label(label);
+                            ui.label(value_text(format_quantity(u, quantity, value), false));
+                            ui.end_row();
+                        }
+                    } else {
                     ui.label("Fan power");
                     ui.label(value_text(
-                        format_quantity(u, Quantity::Duty, s.fan_power_w),
+                        format_quantity(u, Quantity::Duty, air.fan_power_w),
                         false,
                     ));
                     ui.end_row();
+                    }
                 }
                 if matches!(kind, Some(UnitKind::HeatExchanger | UnitKind::MultiStreamExchanger)) {
                     // An exchanger reports internal transfer and has zero external duty.

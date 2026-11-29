@@ -9,11 +9,13 @@ use crate::unit::{
 };
 
 mod air_cooler;
+mod air_cooler_fan;
 mod fired_heater;
 mod multi_stream_exchanger;
 mod pipe_segment;
 
-pub use air_cooler::{AirCoolerSpec, AirCoolerThermal};
+pub use air_cooler::{AirCoolerAirSide, AirCoolerOperatingPoint, AirCoolerSpec, AirCoolerThermal};
+pub use air_cooler_fan::AirCoolerFanRating;
 pub use fired_heater::FiredHeaterSpec;
 pub use multi_stream_exchanger::{
     ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, ExchangerZonePinch,
