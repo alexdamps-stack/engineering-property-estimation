@@ -1,11 +1,12 @@
 # Guidance for AI contributors
 
-After completing codebase changes in the local Windows/Ubuntu environment,
-refresh the installed desktop prototype with
+Reserve installed Flowsheet Simulator rebuilds for dedicated update workspaces
+or explicit requests. Run the relevant code checks for routine changes.
+For a requested update in the local Windows/Ubuntu environment, run
 `powershell -File scripts/update-local-app.ps1`, then run the same command with
 `-Check`. The updater verifies a candidate before publishing it and leaves open
-app windows running. Report failed or unavailable updates explicitly; do not
-claim the installed app contains the changes until the check passes.
+app windows running. Report failed or unavailable updates and confirm the
+installed version only after the check passes.
 
 For PR/PR-BM or NRTL/gamma-phi model, caloric-data, or equilibrium-solver changes, run the
 Clapeyron standard check in addition to ordinary Rust checks:
