@@ -11,7 +11,7 @@
 //! reflux as an additional Newton unknown.
 
 use property_packages::SaturationKind;
-use thermo_types::Phase;
+use thermo_types::{CalculationError, Phase};
 
 use super::mesh::{self, TEMPERATURE_SCALE};
 use super::side_sections::{Cooling, SideSections, SideStripperProfile, Stripping};
@@ -1233,14 +1233,46 @@ pub(super) fn calculate_sections(
     // When that liquid has no single-liquid bubble point (it splits into two
     // liquids), the condenser starts at the feed bubble point instead; the
     // converged column is then rejected by the stage liquid–liquid check.
-    let condenser_seed = match ctx.saturation_temperature(
+    let condenser = spec.condenser.stage_condenser();
+    let condenser_seed = match ctx.package().saturation_temperature(
         &seed.vapor_composition,
         pressures[0],
         SaturationKind::Bubble,
     ) {
-        Ok(state) => state,
-        Err(e) if is_liquid_split(&e) => seed.clone(),
-        Err(e) => return Err(format!("column condenser bubble-point initialization: {e}")),
+        Ok(state) if state.second_liquid.is_none() => CondenserSeed {
+            temperature_k: state.temperature_k,
+            liquid: seed.vapor_composition.clone(),
+            vapor: state.vapor_composition,
+        },
+        // A light overhead (#275) can lack a verified bubble point. For a
+        // partial condenser, start with the liquid and vapor at the seed
+        // feed's bubble point, evaluated at the condenser pressure.
+        Err(e) if condenser == Condenser::Partial && is_unavailable_bubble_point(&e) => {
+            let at_condenser_pressure;
+            let fallback = if pressures[0] == seed_pressure {
+                &seed
+            } else {
+                at_condenser_pressure = ctx
+                    .saturation_temperature(&seed_composition, pressures[0], SaturationKind::Bubble)
+                    .map_err(|fallback| {
+                        format!("column condenser bubble-point initialization: {e} (feed bubble-point fallback: {fallback})")
+                    })?;
+                &at_condenser_pressure
+            };
+            CondenserSeed {
+                temperature_k: fallback.temperature_k,
+                liquid: fallback.liquid_composition.clone(),
+                vapor: fallback.vapor_composition.clone(),
+            }
+        }
+        Err(e) if !is_liquid_split(&e.to_string()) => {
+            return Err(format!("column condenser bubble-point initialization: {e}"));
+        }
+        _ => CondenserSeed {
+            temperature_k: seed.temperature_k,
+            liquid: seed.vapor_composition.clone(),
+            vapor: seed.vapor_composition.clone(),
+        },
     };
     let column = Column {
         ctx,
@@ -1254,7 +1286,7 @@ pub(super) fn calculate_sections(
         active_components,
         flow,
         available,
-        condenser: spec.condenser.stage_condenser(),
+        condenser,
         liquid_distillate,
         distillate: distillate.map_or(DistillateFlow::Free, DistillateFlow::Fixed),
         reflux,
@@ -1294,9 +1326,9 @@ pub(super) fn calculate_sections(
     let y = ratios(&seed.vapor_composition);
     let mut initial = vec![condenser_seed.temperature_k / TEMPERATURE_SCALE];
     if column.partial() {
-        initial.extend(ratios(&seed.vapor_composition));
+        initial.extend(ratios(&condenser_seed.liquid));
     }
-    initial.extend(ratios(&condenser_seed.vapor_composition));
+    initial.extend(ratios(&condenser_seed.vapor));
     for j in 1..n {
         initial.push(seed.temperature_k / TEMPERATURE_SCALE);
         initial.extend(&x);
@@ -1547,4 +1579,19 @@ fn column_solve(
 /// NRTL tangent-plane trials.
 fn is_liquid_split(message: &str) -> bool {
     message.contains("splits into two liquids") || message.contains("liquid-liquid split")
+}
+
+fn is_unavailable_bubble_point(error: &CalculationError) -> bool {
+    match error {
+        CalculationError::OutsideValidityDomain(message) => !is_liquid_split(message),
+        CalculationError::NonConvergence(message) => message.contains("no verified boundary"),
+        _ => false,
+    }
+}
+
+/// Starting temperature and phase compositions of the condenser.
+struct CondenserSeed {
+    temperature_k: f64,
+    liquid: Vec<f64>,
+    vapor: Vec<f64>,
 }
