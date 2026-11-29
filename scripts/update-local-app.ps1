@@ -2,8 +2,12 @@
 .SYNOPSIS
   Updates the installed Ubuntu/WSL desktop prototype, or checks its source version.
 #>
+[CmdletBinding(DefaultParameterSetName = 'Update')]
 param(
+    [Parameter(ParameterSetName = 'Check')]
     [switch]$Check,
+    [Parameter(ParameterSetName = 'Update')]
+    [switch]$ReclaimSpace,
     [string]$Distribution = 'Ubuntu'
 )
 
@@ -11,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $arguments = @('-d', $Distribution, '--cd', $root, '--', 'python3', 'scripts/update-local-app.py')
 if ($Check) { $arguments += '--check' }
+if ($ReclaimSpace) { $arguments += '--reclaim-space' }
 & wsl.exe @arguments
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -24,7 +29,8 @@ $documents = [Environment]::GetFolderPath('MyDocuments')
 if ($documents -notmatch '^([A-Za-z]):[\\/]') { throw 'Expected a local Windows Documents folder.' }
 $linuxDocuments = '/mnt/' + $documents.Substring(0, 1).ToLower() + $documents.Substring(2).Replace('\', '/')
 $app = $linuxHome + '/.local/share/property-estimation-prototype/current/thermo-desktop'
-$launchArguments = '-d "' + $Distribution + '" --cd "' + $linuxDocuments + '" -- "' + $app + '" --demo'
+# WSLg interprets quotes around a distribution name literally in shortcut arguments.
+$launchArguments = '-d ' + $Distribution + ' --cd "' + $linuxDocuments + '" -- "' + $app + '" --demo'
 $shell = New-Object -ComObject WScript.Shell
 foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
     $shortcutPath = Join-Path $folder 'Property Estimation Prototype.lnk'

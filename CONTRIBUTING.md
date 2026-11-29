@@ -12,6 +12,23 @@ Use English for new documentation, source comments, and commit messages. Keep th
 
 Commit the root `Cargo.lock`. Do not commit build output, credentials, local environment files, or unreviewed datasets. Dependency and toolchain updates should be explicit changes with the workspace checks rerun.
 
+### WSL development tests
+
+From the repository root in PowerShell, run Rust tests through the temporary
+build directory wrapper. Pass the same arguments you would pass to `cargo test`.
+
+```powershell
+wsl -d Ubuntu --cd "$PWD" -- bash scripts/wsl-cargo-test.sh -p flowsheet-core
+wsl -d Ubuntu --cd "$PWD" -- bash scripts/wsl-ui-tests.sh
+```
+
+Each run gets its own Linux build directory, removed on success, failure, or
+normal interruption. The wrapper attempts a noninteractive WSL trim after
+cleanup. Cargo's downloaded dependencies, the desktop updater's build cache,
+installed releases, and UI snapshot files stay available. Tests rebuild their
+artifacts on each run. Use the existing `-ReclaimSpace` updater flag to clean
+the separate desktop build cache.
+
 ### Local desktop update
 
 After codebase changes on the local Windows/Ubuntu machine, run
@@ -28,6 +45,16 @@ source fingerprint includes tracked and nonignored untracked files, including
 local edits. `build.json` records the source checkout, commit and binary hash.
 Previous releases remain in
 `~/.local/share/property-estimation-prototype/releases/` for recovery.
+
+For a lower-disk-use build, run `powershell -File scripts/update-local-app.ps1
+-ReclaimSpace` (Ubuntu equivalent `python3 scripts/update-local-app.py
+--reclaim-space`). This defaults to no incremental compilation and no debug
+symbols for that build. Once the app is current, it cleans the updater's
+default `~/.cache/thermo-target` cache. Custom Cargo targets and installed
+releases are left intact. The next build may take longer. In WSL the updater
+also attempts a noninteractive trim and reports when it needs a manual retry.
+Use `-Check` separately. WSL still needs enough Windows disk space to start
+and complete the candidate build.
 
 Save open projects and reopen **Property Estimation Prototype** from the desktop
 to use the new build. The updater leaves running windows open. This is a required

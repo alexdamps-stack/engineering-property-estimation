@@ -15,17 +15,9 @@
 #   wsl -d Ubuntu --cd "$PWD" -- env UPDATE_SNAPSHOTS=1 bash scripts/wsl-ui-tests.sh
 set -euo pipefail
 
-# `wsl -- bash script` starts a non-login shell without rustup on PATH.
-if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
-  # shellcheck disable=SC1091
-  . "$HOME/.cargo/env"
-fi
-
-# Keep Linux build output out of the Windows `target/` directory and on the
-# faster Linux file system.
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/thermo-target}"
 # Force headless rendering through lavapipe so results do not depend on the
 # host GPU passthrough.
 export WGPU_BACKEND="${WGPU_BACKEND:-vulkan}"
 
-cargo test -p thermo-desktop --test ui --locked -- "$@"
+exec bash "$(dirname -- "${BASH_SOURCE[0]}")/wsl-cargo-test.sh" \
+  -p thermo-desktop --test ui -- "$@"

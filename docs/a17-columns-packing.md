@@ -71,9 +71,10 @@ factor), the mass-transfer correlation (Onda 1968), film model, segment count
 and an interfacial-area factor, and reports hydraulics (pressure drop,
 flooding fraction). Rate-based segments are not theoretical stages, and no
 HETP applies there. It is implemented for the absorber / stripper; the
-distillation column's bed remains on this path. Billet–Schultes and
-Bravo–Rocha–Fair, and an HETP correlation as a further `hetp_m` source, are
-not implemented.
+distillation column continues to use the equilibrium HETP path. The
+rate-based absorber offers Robbins, pre-loading Billet–Schultes, Stichlmair,
+and vendor or measured pressure drops. Structured-packing mass transfer
+and a correlation for the HETP input remain open.
 
 ## Integration needs
 
