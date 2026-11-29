@@ -16,6 +16,10 @@ fn default_passes() -> u16 {
     MultiStreamExchangerSpec::default().passes.len() as u16
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 fn unset_temperature() -> ThermalRecord {
     ThermalRecord::OutletTemperatureK(None)
 }
@@ -63,6 +67,8 @@ pub(crate) enum HeatTransportRecord {
         pass_specs: Option<Vec<ExchangerPassRecord>>,
         #[serde(default)]
         minimum_approach_k: f64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        check_internal_zones: bool,
     },
     PipeSegment {
         #[serde(default)]
@@ -268,6 +274,7 @@ impl From<&HeatTransportSpec> for HeatTransportRecord {
                 passes: u16::try_from(x.passes.len()).unwrap_or(u16::MAX),
                 pass_specs: Some(x.passes.iter().map(Into::into).collect()),
                 minimum_approach_k: x.minimum_approach_k,
+                check_internal_zones: x.check_internal_zones,
             },
             HeatTransportSpec::PipeSegment(s) => Self::PipeSegment {
                 length_m: s.length_m,
@@ -329,6 +336,7 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                 passes,
                 pass_specs,
                 minimum_approach_k,
+                check_internal_zones,
             } => {
                 let count = count_in(passes, "passes", 2..=MAX_PASSES)?;
                 let passes = match pass_specs {
@@ -346,6 +354,7 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                 Self::MultiStreamExchanger(MultiStreamExchangerSpec {
                     passes,
                     minimum_approach_k,
+                    check_internal_zones,
                 })
             }
             HeatTransportRecord::PipeSegment {

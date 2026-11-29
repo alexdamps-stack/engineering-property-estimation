@@ -16,8 +16,8 @@ mod pipe_segment;
 pub use air_cooler::{AirCoolerSpec, AirCoolerThermal};
 pub use fired_heater::FiredHeaterSpec;
 pub use multi_stream_exchanger::{
-    ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
-    MultiStreamExchangerSpec,
+    ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, ExchangerZonePinch,
+    MAX_PASSES, MultiStreamExchangerSpec,
 };
 pub use pipe_segment::PipeSegmentSpec;
 

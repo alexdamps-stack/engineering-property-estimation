@@ -51,7 +51,7 @@ pub use project::{
 };
 pub use results::{
     AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, Currency,
-    DistillationColumnEstimate, EnergyStreamResult, EngineeringDensityResult,
+    DistillationColumnEstimate, EnergyStreamResult, EngineeringDensityResult, ExchangerZonePinchResult,
     LiquidExtractorProfile, MaterialExchangeResult, PhaseResult, ProductCurveEstimate,
     PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionResult, RecycleResult, ResultSet,
     RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate, SideStripperResult,

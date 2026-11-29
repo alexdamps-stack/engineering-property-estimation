@@ -191,19 +191,29 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
     }
     note_row(
         ui,
-        "Countercurrent flow. Each inlet goes to the outlet with the same number.",
+        "Countercurrent flow. Numbered inlets feed matching outlets. Assign one pass to heat balance.",
     );
+    if let Some(pick) = choice(
+        ui,
+        "Approach check",
+        usize::from(spec.check_internal_zones),
+        &["Terminals", "Full-span zones"],
+    ) {
+        spec.check_internal_zones = pick == 1;
+    }
     value_field(
         ui,
-        "Minimum terminal approach",
+        "Minimum approach",
         &mut spec.minimum_approach_k,
         Quantity::TemperatureDifference,
         u,
     );
-    note_row(
-        ui,
-        "Assign one pass to heat balance. Approach checks cover the two ends of the exchanger.",
-    );
+    if spec.check_internal_zones {
+        note_row(
+            ui,
+            "Each zone uses the same fraction of each pass duty. The check uses equilibrium temperatures at zone boundaries.",
+        );
+    }
 
     for i in 0..spec.passes.len() {
         let number = i + 1;

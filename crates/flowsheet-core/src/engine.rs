@@ -127,6 +127,8 @@ pub struct UnitCalculation {
     /// heat exchanger, W. `None` for other units. It is not an external duty
     /// and does not enter the energy balance.
     pub transferred_duty_w: Option<f64>,
+    /// Minimum approach in the multi-stream exchanger zone model.
+    pub exchanger_zone_pinch: Option<units::heat_transport::ExchangerZonePinch>,
     /// Design estimates for a shortcut distillation column.
     pub shortcut_column: Option<units::columns::ShortcutColumnResult>,
     /// Solved profile and duties for a rigorous distillation column.
@@ -541,6 +543,7 @@ impl Flowsheet {
                 duty_w,
                 potential_energy_change_w,
                 transferred_duty_w,
+                exchanger_zone_pinch,
                 shortcut_column,
                 distillation_column,
                 absorber,
@@ -619,6 +622,7 @@ impl Flowsheet {
                 UnitCalculation {
                     duty_w,
                     transferred_duty_w,
+                    exchanger_zone_pinch,
                     shortcut_column,
                     distillation_column,
                     absorber,
@@ -1174,6 +1178,7 @@ fn calculate_unit(
                 duty_w: 0.0,
                 potential_energy_change_w: 0.0,
                 transferred_duty_w: Some(0.0),
+                exchanger_zone_pinch: None,
                 shortcut_column: None,
                 distillation_column: None,
                 absorber: None,
@@ -1269,6 +1274,7 @@ fn calculate_unit(
                 duty_w: 0.0,
                 potential_energy_change_w: 0.0,
                 transferred_duty_w: Some(q),
+                exchanger_zone_pinch: None,
                 shortcut_column: None,
                 distillation_column: None,
                 absorber: None,

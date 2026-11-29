@@ -1695,7 +1695,7 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
 }
 
 #[test]
-fn multi_stream_exchanger_solves_a_fixed_terminal_approach_from_properties() {
+fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_properties() {
     use flowsheet_core::units::HeatTransportSpec;
     use flowsheet_core::units::heat_transport::{ExchangerPassThermal, MultiStreamExchangerSpec};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
@@ -1754,6 +1754,9 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_from_properties() {
         reference_pass: 1,
         approach_k: Some(0.0),
     };
+    h.get_by_label("Full-span zones").click();
+    h.run();
+    spec.check_internal_zones = true;
     assert_eq!(
         h.state().editor().fs.unit(exchanger).unwrap().spec,
         UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(spec)),
@@ -1765,6 +1768,9 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_from_properties() {
     h.get_by_label("Pass 1 duty (+ into fluid)");
     h.get_by_label("Pass 2 duty (+ into fluid)");
     h.get_by_label("Pass 2 terminal approach");
+    h.get_by_label("Minimum zone approach");
+    h.get_by_label("Zone pinch location");
+    h.get_by_label("Hot pass 1, cold pass 2 at 100.00% duty from the cold end");
     let result = h.state().editor().results.as_ref().unwrap();
     assert!(result.units[&exchanger].transferred_duty_w.unwrap() > 0.0);
     assert_eq!(

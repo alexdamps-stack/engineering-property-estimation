@@ -432,6 +432,30 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     && let Some(UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(s))) =
                         unit.map(|x| &x.spec)
                 {
+                    if s.check_internal_zones {
+                        ui.label("Minimum zone approach");
+                        if let Some(pinch) = r.exchanger_zone_pinch {
+                            ui.label(value_text(
+                                format_quantity(
+                                    u,
+                                    Quantity::TemperatureDifference,
+                                    pinch.temperature_difference_k,
+                                ),
+                                false,
+                            ));
+                            ui.end_row();
+                            ui.label("Zone pinch location");
+                            ui.label(format!(
+                                "Hot pass {}, cold pass {} at {:.2}% duty from the cold end",
+                                pinch.hot_pass,
+                                pinch.cold_pass,
+                                100.0 * pinch.duty_fraction,
+                            ));
+                        } else {
+                            ui.label(RichText::new("No flowing hot/cold pair").weak());
+                        }
+                        ui.end_row();
+                    }
                     for (i, pass) in s.passes.iter().enumerate() {
                         let (Some(inlet), Some(outlet)) = (stream(i * 2), stream(i * 2 + 1)) else {
                             continue;

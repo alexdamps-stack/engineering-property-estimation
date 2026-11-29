@@ -89,6 +89,8 @@ pub struct UnitOutput {
     pub potential_energy_change_w: f64,
     /// Heat moved internally between sides of an exchanger, W.
     pub transferred_duty_w: Option<f64>,
+    /// Minimum approach in the multi-stream exchanger zone model.
+    pub exchanger_zone_pinch: Option<heat_transport::ExchangerZonePinch>,
     /// Design estimates for a shortcut distillation column.
     pub shortcut_column: Option<columns::ShortcutColumnResult>,
     /// Stage temperatures and duties of a rigorous distillation column.
@@ -123,6 +125,7 @@ impl UnitOutput {
             duty_w,
             potential_energy_change_w: 0.0,
             transferred_duty_w: None,
+            exchanger_zone_pinch: None,
             shortcut_column: None,
             distillation_column: None,
             absorber: None,

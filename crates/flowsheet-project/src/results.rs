@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use flowsheet_core::units::heat_transport::ExchangerZonePinch;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
@@ -245,6 +246,9 @@ pub struct UnitResult {
     /// read from format version 1 or 2 files, which did not store it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred_duty_w: Option<f64>,
+    /// Full-span zone pinch of a multi-stream exchanger, when calculated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchanger_zone_pinch: Option<ExchangerZonePinchResult>,
     /// Material and enthalpy crossing the modeled flowsheet boundary at this unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_exchange: Option<MaterialExchangeResult>,
@@ -315,6 +319,29 @@ pub struct BalanceSolution {
     pub residual_mol_s: f64,
     /// Number of full flowsheet trials including the rank probe.
     pub evaluations: usize,
+}
+
+/// Minimum separation of the full-span zone profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExchangerZonePinchResult {
+    pub temperature_difference_k: f64,
+    /// Fraction of total duty from the cold end (0) to the hot end (1).
+    pub duty_fraction: f64,
+    /// One-based pass numbers.
+    pub hot_pass: u16,
+    pub cold_pass: u16,
+}
+
+impl From<ExchangerZonePinch> for ExchangerZonePinchResult {
+    fn from(pinch: ExchangerZonePinch) -> Self {
+        Self {
+            temperature_difference_k: pinch.temperature_difference_k,
+            duty_fraction: pinch.duty_fraction,
+            hot_pass: pinch.hot_pass,
+            cold_pass: pinch.cold_pass,
+        }
+    }
 }
 
 /// Signed outlet-minus-inlet residuals of a Balance audit.
@@ -999,6 +1026,7 @@ impl ResultSet {
                         fingerprint: *fingerprints.units.get(id)?,
                         duty_w: u.duty_w,
                         transferred_duty_w: u.transferred_duty_w,
+                        exchanger_zone_pinch: u.exchanger_zone_pinch.map(Into::into),
                         material_exchange: u.material_exchange.as_ref().map(|x| {
                             MaterialExchangeResult {
                                 molar_flow_mol_s: x.molar_flow_mol_s,
@@ -1188,6 +1216,8 @@ impl ResultSet {
                     .is_some_and(|r| [r.input, r.measured, r.residual].into_iter().any(bad))
                 || u.balance_solve
                     .is_some_and(|r| bad(r.input_mol_s) || bad(r.residual_mol_s))
+                || u.exchanger_zone_pinch
+                    .is_some_and(|p| bad(p.temperature_difference_k) || bad(p.duty_fraction))
                 || u.spreadsheet.as_ref().is_some_and(|cells| {
                     cells
                         .values()
