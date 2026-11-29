@@ -206,11 +206,25 @@ impl Flowsheet {
         &self,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        if let Some(adjust) = self.adjust_unit() {
+            return self.solve_adjust(adjust, progress, |trial, progress| {
+                trial.solve_automatic_tears(package, feeds, progress)
+            });
+        }
+        self.solve_automatic_tears(package, feeds, progress)
+    }
+
+    fn solve_automatic_tears(
+        &self,
+        package: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let ids = self.automatic_tears();
         if ids.is_empty() {
-            return self.solve_with_progress(package, feeds, progress);
+            return self.solve_acyclic(package, feeds, progress);
         }
         let order = self.tear_order(&ids)?;
         self.validate_inputs(package, feeds)?;
@@ -276,7 +290,7 @@ impl Flowsheet {
                 }
             }
         }
-        self.solve_recycles(
+        self.solve_with_tears(
             package,
             feeds,
             &guesses,
@@ -361,7 +375,7 @@ impl Flowsheet {
                 tears.contains(&stream.id).then_some(stream.id),
             ));
         }
-        for (from, to) in self.set_plan().edges {
+        for (from, to) in self.link_plan().edges {
             upstream.entry(to).or_default().push((from, None));
         }
         upstream
@@ -375,6 +389,22 @@ impl Flowsheet {
     /// Cancellation is checked before every unit, on every pass. Failure or
     /// iteration exhaustion returns no partially current calculation.
     pub fn solve_recycles(
+        &self,
+        package: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
+        guesses: &BTreeMap<StreamId, MaterialStream>,
+        options: RecycleOptions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        if let Some(adjust) = self.adjust_unit() {
+            return self.solve_adjust(adjust, progress, |trial, progress| {
+                trial.solve_with_tears(package, feeds, guesses, options, progress)
+            });
+        }
+        self.solve_with_tears(package, feeds, guesses, options, progress)
+    }
+
+    fn solve_with_tears(
         &self,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
@@ -402,7 +432,7 @@ impl Flowsheet {
             )));
         }
         if guesses.is_empty() {
-            return self.solve_with_progress(package, feeds, progress);
+            return self.solve_acyclic(package, feeds, progress);
         }
         self.validate_inputs(package, feeds)?;
         let mut tears = BTreeMap::new();
@@ -510,15 +540,7 @@ impl Flowsheet {
     fn tear_order(&self, tears: &BTreeSet<StreamId>) -> Result<Vec<crate::UnitId>, SolveError> {
         let diagnostics = self.recycle_diagnostics();
         if !diagnostics.is_empty() {
-            return Err(SolveError {
-                message: diagnostics
-                    .iter()
-                    .map(|d| d.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                diagnostics,
-                ..error("")
-            });
+            return Err(SolveError::preflight(diagnostics));
         }
         if let Some(id) = tears.iter().find(|id| self.stream(**id).is_none()) {
             return Err(error(format!("Unknown tear stream {id}")));

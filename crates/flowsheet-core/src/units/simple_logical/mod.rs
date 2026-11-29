@@ -8,6 +8,7 @@
 //! Logical blocks (adjust, set, spreadsheet, control) have no material
 //! ports; the variable links they need are part of this group's design.
 
+mod adjust;
 mod balance;
 mod component_splitter;
 mod set;
@@ -16,10 +17,11 @@ mod tank;
 mod user_unit;
 mod virtual_stream;
 
+pub use adjust::{AdjustResult, AdjustSpec};
 pub(crate) use balance::audit;
 pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
 pub use component_splitter::ComponentSplitterSpec;
-pub(crate) use set::SetPlan;
+pub(crate) use set::LinkPlan;
 pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
 pub use tank::TankSpec;
@@ -81,6 +83,7 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         | UnitKind::Selector
         | UnitKind::Spreadsheet
         | UnitKind::VirtualStream
+        | UnitKind::Adjust
         | UnitKind::Set
         | UnitKind::Tank
         | UnitKind::Balance
@@ -154,10 +157,6 @@ impl Default for SelectorSpec {
 /// Stream cutter specification (#175).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StreamCutterSpec {}
-
-/// Adjust specification (#212).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct AdjustSpec {}
 
 /// Recycle block specification (#216). Placement on a loop selects its
 /// outlet as a tear for the network solver, using the default start and limits.
@@ -240,6 +239,7 @@ impl GroupSpec for SimpleLogicalSpec {
             }
             SimpleLogicalSpec::Tank(s) => s.issues(),
             SimpleLogicalSpec::VirtualStream(s) => s.issues(),
+            SimpleLogicalSpec::Adjust(s) => s.issues(),
             SimpleLogicalSpec::Set(s) => s.issues(),
             SimpleLogicalSpec::UserUnit(s) => s.issues(),
             SimpleLogicalSpec::Balance(BalanceSpec::Audit { references })

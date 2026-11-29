@@ -3,7 +3,7 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
-    AuditDirection, AuditReference, AuditSource, BalanceSpec, MAX_SELECTOR_INLETS,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSpec, MAX_SELECTOR_INLETS,
     MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget,
     SetTargetField, SpreadsheetSpec,
 };
@@ -147,6 +147,7 @@ pub(super) fn form(
             "Place on a recycle loop to use the outlet stream as the tear. The block passes the inlet through unchanged.",
         ),
         SimpleLogicalSpec::Set(s) => set_form(ui, s, fs),
+        SimpleLogicalSpec::Adjust(s) => adjust_form(ui, s, fs, u),
         SimpleLogicalSpec::Balance(s) => balance_form(ui, s, fs),
         _ => {}
     }
@@ -154,8 +155,117 @@ pub(super) fn form(
 }
 
 fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
-    let source_name = match spec.source {
-        None => "Choose a source".into(),
+    source_picker(ui, "Source", "Choose a source", &mut spec.source, fs, true);
+    spreadsheet_source_picker(ui, &mut spec.source, fs);
+    target_picker(
+        ui,
+        "Target",
+        "Choose a target",
+        &mut spec.target,
+        spec.source,
+        fs,
+    );
+    note_row(
+        ui,
+        "Set copies the source value. Select the target's specification mode and leave its input blank.",
+    );
+}
+
+fn adjust_form(ui: &mut Ui, spec: &mut AdjustSpec, fs: &Flowsheet, u: DisplayUnits) {
+    let previous = spec.measurement.and_then(measurement_quantity);
+    source_picker(
+        ui,
+        "Measurement",
+        "Choose a measurement",
+        &mut spec.measurement,
+        fs,
+        false,
+    );
+    if let Some(q) = spec.measurement.and_then(measurement_quantity) {
+        if previous.is_some_and(|old| old != q) {
+            spec.setpoint = None;
+            spec.tolerance = None;
+        }
+        opt_field(ui, "Setpoint", &mut spec.setpoint, q, u);
+        opt_field(
+            ui,
+            "Absolute tolerance",
+            &mut spec.tolerance,
+            difference_quantity(q),
+            u,
+        );
+    } else if previous.is_some() {
+        spec.setpoint = None;
+        spec.tolerance = None;
+    }
+
+    let previous = spec.adjustable.map(|t| adjustable_quantity(t.field));
+    target_picker(
+        ui,
+        "Adjustable input",
+        "Choose an input",
+        &mut spec.adjustable,
+        None,
+        fs,
+    );
+    if let Some(q) = spec.adjustable.map(|t| adjustable_quantity(t.field)) {
+        if previous.is_some_and(|old| old != q) {
+            spec.lower_bound = None;
+            spec.upper_bound = None;
+        }
+        opt_field(ui, "Lower bound", &mut spec.lower_bound, q, u);
+        opt_field(ui, "Upper bound", &mut spec.upper_bound, q, u);
+    } else if previous.is_some() {
+        spec.lower_bound = None;
+        spec.upper_bound = None;
+    }
+    note_row(
+        ui,
+        "Leave the adjustable input blank on its unit. The endpoint measurements must bracket the setpoint or meet the tolerance.",
+    );
+}
+
+pub(in crate::panels) fn measurement_quantity(source: SetSource) -> Option<Quantity> {
+    Some(match source {
+        SetSource::UnitDuty(_) => Quantity::Duty,
+        SetSource::MaterialStream { property, .. } => match property {
+            SetStreamProperty::Temperature => Quantity::Temperature,
+            SetStreamProperty::Pressure => Quantity::Pressure,
+            SetStreamProperty::MolarFlow => Quantity::MolarFlow,
+            SetStreamProperty::VaporFraction => Quantity::Fraction,
+        },
+        SetSource::SpreadsheetCell { .. } => return None,
+    })
+}
+
+pub(in crate::panels) fn adjustable_quantity(field: SetTargetField) -> Quantity {
+    match field {
+        SetTargetField::Temperature | SetTargetField::OutletTemperature => Quantity::Temperature,
+        SetTargetField::Pressure | SetTargetField::OutletPressure => Quantity::Pressure,
+        SetTargetField::MolarFlow => Quantity::MolarFlow,
+        SetTargetField::Duty => Quantity::Duty,
+        SetTargetField::SplitFraction => Quantity::Fraction,
+    }
+}
+
+pub(in crate::panels) fn difference_quantity(q: Quantity) -> Quantity {
+    match q {
+        Quantity::Temperature => Quantity::TemperatureDifference,
+        Quantity::Pressure => Quantity::PressureDrop,
+        _ => q,
+    }
+}
+
+fn source_picker(
+    ui: &mut Ui,
+    label: &str,
+    placeholder: &str,
+    source: &mut Option<SetSource>,
+    fs: &Flowsheet,
+    allow_spreadsheet: bool,
+) {
+    let source_name = match *source {
+        None => placeholder.into(),
         Some(SetSource::MaterialStream { stream, .. }) => fs
             .stream(stream)
             .map_or_else(|| format!("{stream} (missing)"), |s| s.name.clone()),
@@ -168,18 +278,18 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
             |unit| format!("{} · Spreadsheet", unit.name),
         ),
     };
-    let label = ui.label("Source");
+    let label = ui.label(label);
     ComboBox::from_id_salt("set_source")
         .selected_text(source_name)
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut spec.source, None, "Choose a source");
-            let property = match spec.source {
+            ui.selectable_value(source, None, placeholder);
+            let property = match *source {
                 Some(SetSource::MaterialStream { property, .. }) => property,
                 _ => SetStreamProperty::Temperature,
             };
             for stream in fs.material_streams() {
                 ui.selectable_value(
-                    &mut spec.source,
+                    source,
                     Some(SetSource::MaterialStream {
                         stream: stream.id,
                         property,
@@ -188,20 +298,17 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
                 );
             }
             for unit in fs.units() {
-                let source = SetSource::UnitDuty(unit.id);
-                if source.producer(fs).is_some() {
-                    ui.selectable_value(
-                        &mut spec.source,
-                        Some(source),
-                        format!("{} · duty", unit.name),
-                    );
+                let duty = SetSource::UnitDuty(unit.id);
+                if duty.producer(fs).is_some() {
+                    ui.selectable_value(source, Some(duty), format!("{} · duty", unit.name));
                 }
-                if let Some(sheet) = SpreadsheetSpec::of(&unit.spec)
-                    && let Some(source) = sheet.cells.iter().find_map(|(&cell, input)| spreadsheet::set_source(unit.id, cell, input))
+                if allow_spreadsheet
+                    && let Some(sheet) = SpreadsheetSpec::of(&unit.spec)
+                    && let Some(choice) = sheet.cells.iter().find_map(|(&cell, input)| spreadsheet::set_source(unit.id, cell, input))
                 {
-                    let selected = matches!(spec.source, Some(SetSource::SpreadsheetCell { sheet, .. }) if sheet == unit.id);
+                    let selected = matches!(*source, Some(SetSource::SpreadsheetCell { sheet, .. }) if sheet == unit.id);
                     if ui.selectable_label(selected, format!("{} · Spreadsheet", unit.name)).clicked() && !selected {
-                        spec.source = Some(source);
+                        *source = Some(choice);
                     }
                 }
             }
@@ -210,7 +317,7 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
         .labelled_by(label.id);
     ui.end_row();
 
-    if let Some(SetSource::MaterialStream { property, .. }) = &mut spec.source {
+    if let Some(SetSource::MaterialStream { property, .. }) = source {
         let label = ui.label("Property");
         ComboBox::from_id_salt("set_property")
             .selected_text(property.label())
@@ -223,8 +330,10 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
             .labelled_by(label.id);
         ui.end_row();
     }
+}
 
-    if let Some(mut source @ SetSource::SpreadsheetCell { sheet, cell, .. }) = spec.source
+fn spreadsheet_source_picker(ui: &mut Ui, selected: &mut Option<SetSource>, fs: &Flowsheet) {
+    if let Some(mut source @ SetSource::SpreadsheetCell { sheet, cell, .. }) = *selected
         && let Some(sheet_spec) = fs
             .unit(sheet)
             .and_then(|unit| SpreadsheetSpec::of(&unit.spec))
@@ -264,11 +373,21 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
                 .labelled_by(label.id);
             ui.end_row();
         }
-        spec.source = Some(source);
+        *selected = Some(source);
     }
 
-    let target_name = spec.target.map_or_else(
-        || "Choose a target".into(),
+}
+
+fn target_picker(
+    ui: &mut Ui,
+    label: &str,
+    placeholder: &str,
+    target: &mut Option<SetTarget>,
+    compatible_with: Option<SetSource>,
+    fs: &Flowsheet,
+) {
+    let target_name = target.map_or_else(
+        || placeholder.into(),
         |target| {
             let name = fs
                 .unit(target.unit)
@@ -276,28 +395,25 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
             format!("{name} · {}", target.field.label())
         },
     );
-    let label = ui.label("Target");
+    let label = ui.label(label);
     ComboBox::from_id_salt("set_target")
         .selected_text(target_name)
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut spec.target, None, "Choose a target");
+            ui.selectable_value(target, None, placeholder);
             for unit in fs.units() {
                 for field in SetTargetField::ALL {
-                    if spec
-                        .source
-                        .is_some_and(|source| !source.is_compatible(field))
-                    {
+                    if compatible_with.is_some_and(|source| !source.is_compatible(field)) {
                         continue;
                     }
                     if let Some(value) = field.input(&unit.spec) {
-                        let target = SetTarget {
+                        let input = SetTarget {
                             unit: unit.id,
                             field,
                         };
                         let fixed = if value.is_some() { " (fixed)" } else { "" };
                         ui.selectable_value(
-                            &mut spec.target,
-                            Some(target),
+                            target,
+                            Some(input),
                             format!("{} · {}{fixed}", unit.name, field.label()),
                         );
                     }
@@ -307,10 +423,6 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
         .response
         .labelled_by(label.id);
     ui.end_row();
-    note_row(
-        ui,
-        "Set copies the source value. Select the target's specification mode and leave its input blank.",
-    );
 }
 
 fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {

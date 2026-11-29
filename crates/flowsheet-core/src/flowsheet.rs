@@ -8,8 +8,9 @@ use crate::unit::{
     UnitKind, UnitSpec, ports_for,
 };
 use crate::units::simple_logical::{
-    AuditSource, BalanceSpec, CalculatorSpec, SetPlan, SetSource, SetSpec, SpreadsheetCell,
-    SpreadsheetSpec,
+use crate::units::simple_logical::{
+    AdjustSpec, AuditSource, BalanceSpec, CalculatorSpec, LinkPlan, SetSource, SetSpec,
+    SpreadsheetCell, SpreadsheetSpec,
 };
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
@@ -191,6 +192,8 @@ pub enum DiagnosticKind {
     EnergyStreamMissing(PortRef),
     /// A Set references an unavailable, incompatible or already specified field.
     InvalidSetLink(UnitId),
+    /// An Adjust link, bound or number of Adjust blocks is unsupported.
+    InvalidAdjustLink(UnitId),
     /// A dependency cycle contains at least one Set.
     SetCycle(Vec<UnitId>),
 }
@@ -221,7 +224,7 @@ pub enum UnitStatus {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flowsheet {
     units: BTreeMap<UnitId, Unit>,
-    spec_writer_unit_ids: BTreeSet<UnitId>,
+    link_unit_ids: BTreeSet<UnitId>,
     streams: BTreeMap<StreamId, Stream>,
     next_unit: u64,
     next_stream: u64,
@@ -245,8 +248,12 @@ impl Flowsheet {
         self.units.values()
     }
 
-    pub(crate) fn spec_writer_units(&self) -> impl Iterator<Item = &Unit> {
-        self.spec_writer_unit_ids.iter().map(|id| &self.units[id])
+    pub(crate) fn link_units(&self) -> impl Iterator<Item = &Unit> {
+        self.link_unit_ids.iter().map(|id| &self.units[id])
+    }
+
+    pub(crate) fn adjust_unit(&self) -> Option<&Unit> {
+        self.link_units().find(|u| u.kind == UnitKind::Adjust)
     }
 
     /// Streams in identifier order.
@@ -350,8 +357,8 @@ impl Flowsheet {
     }
 
     fn insert_unit(&mut self, unit: Unit) {
-        if matches!(unit.kind, UnitKind::Set | UnitKind::UserUnit) {
-            self.spec_writer_unit_ids.insert(unit.id);
+        if matches!(unit.kind, UnitKind::Set | UnitKind::Adjust | UnitKind::UserUnit) {
+            self.link_unit_ids.insert(unit.id);
         }
         self.units.insert(unit.id, unit);
     }
@@ -359,9 +366,7 @@ impl Flowsheet {
     /// Removes a unit and every stream attached to it. Returns the removed unit.
     pub fn remove_unit(&mut self, id: UnitId) -> Option<Unit> {
         let unit = self.units.remove(&id)?;
-        if matches!(unit.kind, UnitKind::Set | UnitKind::UserUnit) {
-            self.spec_writer_unit_ids.remove(&id);
-        }
+        self.link_unit_ids.remove(&id);
         self.streams
             .retain(|_, s| s.from.unit != id && s.to.unit != id);
         self.revision += 1;
@@ -569,8 +574,11 @@ impl Flowsheet {
             fs.streams.insert(id, stream);
         }
         for unit in fs.units.values() {
-            if let Some(set) = SetSpec::of(&unit.spec) {
-                match set.source {
+            if matches!(unit.kind, UnitKind::Set | UnitKind::Adjust) {
+                let source = SetSpec::of(&unit.spec)
+                    .and_then(|s| s.source)
+                    .or_else(|| AdjustSpec::of(&unit.spec).and_then(|s| s.measurement));
+                match source {
                     Some(SetSource::MaterialStream { stream, .. })
                         if stream.0 <= MAX_IDENTIFIER =>
                     {
@@ -613,14 +621,14 @@ impl Flowsheet {
     /// Pre-calculation status of a unit, or `None` if it does not exist.
     pub fn unit_status(&self, id: UnitId) -> Option<UnitStatus> {
         let unit = self.units.get(&id)?;
-        Some(self.unit_status_with(unit, &self.set_plan(), |port| {
+        Some(self.unit_status_with(unit, &self.link_plan(), |port| {
             self.stream_at(port).is_some()
         }))
     }
 
-    /// Readiness of all units in identifier order, using one Set plan and port index.
+    /// Readiness of all units in identifier order, using one link plan and port index.
     pub fn unit_statuses(&self) -> impl Iterator<Item = (&Unit, UnitStatus)> {
-        let plan = self.set_plan();
+        let plan = self.link_plan();
         let connected: HashSet<_> = self.streams().flat_map(|s| [s.from, s.to]).collect();
         self.units().map(move |unit| {
             (
@@ -633,7 +641,7 @@ impl Flowsheet {
     fn unit_status_with(
         &self,
         unit: &Unit,
-        plan: &SetPlan,
+        plan: &LinkPlan,
         connected: impl Fn(PortRef) -> bool,
     ) -> UnitStatus {
         let open_port = unit
@@ -751,7 +759,7 @@ impl Flowsheet {
     /// it says nothing about whether a calculation would converge.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
-        let plan = self.set_plan();
+        let plan = self.link_plan();
         let has_feed = self.units.values().any(|u| u.kind == UnitKind::Feed);
         let spreadsheets_only =
             !self.units.is_empty() && self.units.values().all(|u| u.kind == UnitKind::Spreadsheet);

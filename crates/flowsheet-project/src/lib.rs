@@ -50,11 +50,11 @@ pub use project::{
     write_atomically,
 };
 pub use results::{
-    AbsorberProfile, AuditResiduals, Currency, DistillationColumnEstimate, EnergyStreamResult,
-    EngineeringDensityResult, LiquidExtractorProfile, MaterialExchangeResult, PhaseResult,
-    ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionResult,
-    RecycleResult, ResultSet, RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate,
-    SideStripperResult, StageLiquidSplitProfile, StateResult, StreamResult,
+    AbsorberProfile, AdjustSolution, AuditResiduals, Currency, DistillationColumnEstimate,
+    EnergyStreamResult, EngineeringDensityResult, LiquidExtractorProfile, MaterialExchangeResult,
+    PhaseResult, ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile,
+    ReactionResult, RecycleResult, ResultSet, RotatingPerformance, RotatingStageResult,
+    ShortcutColumnEstimate, SideStripperResult, StageLiquidSplitProfile, StateResult, StreamResult,
     ThreePhaseColumnProfile, TransportResult, UnitResult,
 };
 pub use spreadsheet_csv::{export_spreadsheet_csv, parse_spreadsheet_csv, read_spreadsheet_csv};

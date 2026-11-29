@@ -270,6 +270,9 @@ pub struct UnitResult {
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
+    /// Final bounded design-specification solution (#212).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjust: Option<AdjustSolution>,
     /// Engine warnings (for example a single-phase separator).
     pub warnings: Vec<String>,
     /// Largest scaled component balance residual (internal units and audits).
@@ -283,6 +286,20 @@ pub struct UnitResult {
     /// reaction of the solved state. `None` for other units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<ReactionResult>,
+}
+
+/// Values from the accepted Adjust trial.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustSolution {
+    /// Adjusted input in its quantity's SI units.
+    pub input: f64,
+    /// Measured value in its quantity's SI units.
+    pub measured: f64,
+    /// Measured value minus setpoint, in SI units.
+    pub residual: f64,
+    /// Number of full flowsheet trials.
+    pub evaluations: usize,
 }
 
 /// Signed outlet-minus-inlet residuals of a Balance audit.
@@ -991,6 +1008,12 @@ impl ResultSet {
                                 })
                                 .collect()
                         }),
+                        adjust: u.adjust.map(|r| AdjustSolution {
+                            input: r.input,
+                            measured: r.measured,
+                            residual: r.residual,
+                            evaluations: r.evaluations,
+                        }),
                         warnings: u.warnings.clone(),
                         max_scaled_component_residual: u
                             .balance
@@ -1141,6 +1164,8 @@ impl ResultSet {
         for (id, u) in &self.units {
             if bad(u.duty_w)
                 || opt(u.transferred_duty_w)
+                || u.adjust
+                    .is_some_and(|r| [r.input, r.measured, r.residual].into_iter().any(bad))
                 || u.spreadsheet.as_ref().is_some_and(|cells| {
                     cells
                         .values()

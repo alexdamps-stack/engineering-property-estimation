@@ -1,4 +1,4 @@
-//! Typed scalar dependencies of the steady-state Set block.
+//! Typed scalar links and shared input ownership for Set and Adjust.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +7,7 @@ use crate::{
     SpecProblem, StreamId, ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
 };
 
-use super::{CalculatorSpec, CellAddress, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec};
+use super::{AdjustSpec, CalculatorSpec, CellAddress, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetQuantity {
@@ -326,7 +326,7 @@ impl SetTargetField {
     }
 }
 
-/// A unit input filled by Set during calculation.
+/// A unit input filled by a logical writer during calculation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SetTarget {
     /// Unit that owns the specification.
@@ -353,11 +353,12 @@ impl SetSpec {
         }
     }
 
-    /// Specification writes declared by Set and Calculator. A draft Set
-    /// target can be present while its source is still unset.
+    /// Specification writes declared by logical units. Outer solves have no direct
+    /// source because they supply their input through repeated solves.
     pub fn writes(unit: &Unit) -> impl Iterator<Item = (Option<SetSource>, SetTarget)> + '_ {
         let set =
             Self::of(&unit.spec).and_then(|spec| spec.target.map(|target| (spec.source, target)));
+        let adjust = AdjustSpec::of(&unit.spec).and_then(|spec| spec.adjustable.map(|target| (None, target)));
         let calculator = CalculatorSpec::of(&unit.spec)
             .into_iter()
             .flat_map(|spec| &spec.outputs)
@@ -369,7 +370,7 @@ impl SetSpec {
                 };
                 (Some(source), target)
             });
-        set.into_iter().chain(calculator)
+        set.into_iter().chain(calculator).chain(adjust)
     }
 
     pub(super) fn issues(&self) -> Vec<SpecIssue> {
@@ -387,16 +388,33 @@ impl SetSpec {
     }
 }
 
+impl SetTarget {
+    /// Returns the input referenced by a Set or Adjust specification.
+    pub fn written_by(spec: &UnitSpec) -> Option<Self> {
+        SetSpec::of(spec)
+            .and_then(|s| s.target)
+            .or_else(|| AdjustSpec::of(spec).and_then(|s| s.adjustable))
+    }
+}
+
 /// Validated links and the diagnostics for any rejected link.
 #[derive(Default)]
-pub(crate) struct SetPlan {
+pub(crate) struct LinkPlan {
     pub(crate) edges: Vec<(UnitId, UnitId)>,
     pub(crate) writers: BTreeMap<SetTarget, UnitId>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) invalid_units: BTreeSet<UnitId>,
 }
 
-impl SetPlan {
+impl LinkPlan {
+    fn invalid_adjust(&mut self, unit: UnitId, message: String) {
+        self.invalid_units.insert(unit);
+        self.diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::InvalidAdjustLink(unit),
+            message,
+        });
+    }
+
     pub(crate) fn supplies(&self, unit: UnitId, issue: &SpecIssue) -> bool {
         issue.problem == SpecProblem::Missing
             && SetTargetField::ALL.into_iter().any(|field| {
@@ -407,51 +425,14 @@ impl SetPlan {
 }
 
 impl Flowsheet {
-    pub(crate) fn set_plan(&self) -> SetPlan {
+    pub(crate) fn link_plan(&self) -> LinkPlan {
         let mut plan = SetPlan::default();
-        for unit in self.spec_writer_units() {
+        for unit in self.link_units() {
             for (source, target) in SetSpec::writes(unit) {
                 let Some(source) = source else { continue };
                 let validate = || {
                     let producers = source.dependencies(self)?;
-                    let to = self.unit(target.unit).ok_or("target unit is missing")?;
-                    match target.field.input(&to.spec) {
-                        None => {
-                            return Err(
-                                "target field is unavailable in the selected specification mode"
-                                    .into(),
-                            );
-                        }
-                        Some(Some(_)) => {
-                            return Err(format!(
-                                "clear the fixed {} on {} before linking it",
-                                target.field.label(),
-                                to.name
-                            ));
-                        }
-                        Some(None) => {}
-                    }
-                    if !source.is_compatible(target.field) {
-                        return Err(format!(
-                            "source quantity is incompatible with {} on {}",
-                            target.field.label(),
-                            to.name
-                        ));
-                    }
-                    if let Some(writer) = plan.writers.get(&target) {
-                        let writer = self.unit(*writer).expect("writer");
-                        let owner = if writer.kind == UnitKind::Set {
-                            "Set"
-                        } else {
-                            "Calculator"
-                        };
-                        return Err(format!(
-                            "{} on {} already has a {owner} writer ({})",
-                            target.field.label(),
-                            to.name,
-                            writer.name
-                        ));
-                    }
+                    self.link_target(target, Some(source), &plan)?;
                     Ok(producers)
                 };
                 match validate() {
@@ -471,12 +452,113 @@ impl Flowsheet {
                 }
             }
         }
+        let mut adjusts = self.link_units().filter(|u| u.kind == UnitKind::Adjust);
+        if let Some(unit) = adjusts.next() {
+            if let Some(second) = adjusts.next() {
+                for adjust in [unit, second].into_iter().chain(adjusts) {
+                    plan.invalid_adjust(
+                        adjust.id,
+                        format!(
+                            "{}: only one Adjust per flowsheet is supported.",
+                            adjust.name
+                        ),
+                    );
+                }
+            } else if let Some(target) = self.adjust_target(unit, &plan) {
+                match target {
+                    Ok(target) => {
+                        plan.writers.insert(target, unit.id);
+                    }
+                    Err(message) => {
+                        plan.invalid_adjust(unit.id, format!("{}: {message}.", unit.name))
+                    }
+                }
+            }
+        }
         plan
+    }
+
+    fn adjust_target(
+        &self,
+        unit: &crate::Unit,
+        plan: &LinkPlan,
+    ) -> Option<Result<SetTarget, String>> {
+        let spec = AdjustSpec::of(&unit.spec)?;
+        let source = spec.measurement?;
+        let target = spec.adjustable?;
+        Some((|| {
+            source
+                .producer(self)
+                .ok_or("measurement is missing or unsupported")?;
+            let to = self.link_target(target, None, plan)?;
+            let mut bounded = to.clone();
+            let field = target.field.label();
+            for (label, bound) in [
+                ("lower bound", spec.lower_bound),
+                ("upper bound", spec.upper_bound),
+            ] {
+                if let Some(bound) = bound.filter(|v| v.is_finite()) {
+                    *target
+                        .field
+                        .slot(&mut bounded.spec)
+                        .expect("checked Adjust field") = Some(bound);
+                    if let Some(issue) = bounded
+                        .issues()
+                        .into_iter()
+                        .find(|issue| issue.field == field)
+                    {
+                        return Err(format!(
+                            "{label} for {field} on {} {}",
+                            to.name, issue.problem
+                        ));
+                    }
+                }
+            }
+            Ok(target)
+        })())
+    }
+
+    fn link_target(
+        &self,
+        target: SetTarget,
+        compatible_with: Option<SetSource>,
+        plan: &LinkPlan,
+    ) -> Result<&crate::Unit, String> {
+        let to = self.unit(target.unit).ok_or("target unit is missing")?;
+        let field = target.field.label();
+        match target.field.input(&to.spec) {
+            None => {
+                return Err(
+                    "target field is unavailable in the selected specification mode".into(),
+                );
+            }
+            Some(Some(_)) => {
+                return Err(format!(
+                    "clear the fixed {field} on {} before linking it",
+                    to.name
+                ));
+            }
+            Some(None) => {}
+        }
+        if compatible_with.is_some_and(|source| !source.is_compatible(target.field)) {
+            return Err(format!(
+                "source quantity is incompatible with {field} on {}",
+                to.name
+            ));
+        }
+        if let Some(writer) = plan.writers.get(&target) {
+            let writer = self.unit(*writer).expect("writer");
+            return Err(format!(
+                "{field} on {} already has a {} writer ({})",
+                to.name, if writer.kind == UnitKind::UserUnit { "Calculator" } else { writer.kind.label() }, writer.name
+            ));
+        }
+        Ok(to)
     }
 
     // Find a strongly connected component containing a specification writer.
     // Material-only recycles remain the responsibility of the tear-stream solver.
-    pub(crate) fn set_cycle(&self, plan: &SetPlan) -> Option<Vec<UnitId>> {
+    pub(crate) fn set_cycle(&self, plan: &LinkPlan) -> Option<Vec<UnitId>> {
         if plan.edges.is_empty() {
             return None;
         }

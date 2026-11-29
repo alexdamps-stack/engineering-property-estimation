@@ -23,6 +23,7 @@ mod simple_logical;
 mod solids;
 pub(super) mod spreadsheet;
 pub(super) mod user_unit;
+pub(super) use simple_logical::{adjustable_quantity, difference_quantity, measurement_quantity};
 
 /// Specification form; mutually exclusive choices use radio buttons
 /// (proposal section 3).
@@ -338,11 +339,15 @@ pub(super) fn optional_field(
     u: DisplayUnits,
     required: bool,
 ) {
-    ui.label(label);
+    let label = ui.label(label);
     ui.horizontal(|ui| match value {
         Some(si) => {
             let mut shown = u.si_to_display(q, *si);
-            if ui.add(drag_value(&mut shown, q, u)).changed() {
+            if ui
+                .add(drag_value(&mut shown, q, u))
+                .labelled_by(label.id)
+                .changed()
+            {
                 *si = u.display_to_si(q, shown);
             }
             if ui.small_button("×").on_hover_text("Clear").clicked() {

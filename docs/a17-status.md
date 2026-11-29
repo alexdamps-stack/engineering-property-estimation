@@ -262,6 +262,7 @@ The test compares pressures within 0.001 Pa and enthalpy changes within
 | Stream multiplier | #173 | calculated (legacy) | One finite, nonnegative flow factor. | Analytic flow and enthalpy accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original one-inlet, one-outlet layout and specification editor in saved projects. |
 | Stream selector | #174 | calculated (legacy) | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original specification editor and ISO asset `s6-2103-valve-three-way-type-general` in saved projects. |
 | Tank | #178 | calculated | Adiabatic, specified outlet temperature, or signed duty, with a specified pressure drop. | Matched isenthalpic outlet reference, closure, failure and v4 reload checks in `flowsheet-project/tests/tank.rs`. | One inlet and one bulk outlet. Retains ISO asset `s1-x2063-tank-with-conical-roof-and-flat-bottom`. |
+| Adjust | #212 | calculated | Vary one unset unit input within finite bounds to meet a specified measured value. | Analytical splitter and recycle cases, failure and reload checks in `flowsheet-project/tests/adjust.rs`. | Logical `ADJ` block with no material or energy ports. |
 | Set | #213 | calculated | Copy one scalar from a calculated stream property or unit duty into an unset specification of the same quantity. | Direct equality, balances, invalid links, cycles and v4 reload checks in `flowsheet-project/tests/set_links.rs`. | Logical `SET` block with no material or energy ports. |
 | Spreadsheet | #214 | calculated | Imports literal CSV cells and typed process inputs, reads solved streams, evaluates formulas, and exports values to CSV or process inputs through Set. | CSV round trips, formulas, writer validation, recycle closure, and reload in `flowsheet-project/tests/spreadsheet.rs`. | Portless logical block with the existing `f(x)` symbol. |
 | User unit | #218 | calculated in Custom Unit or Calculator mode | Map local inlet values and formulas to a material outlet state, or use a portless Calculator to write selected process specifications. | Component and energy closure, typed writes, conflicts, ordering, failure and format-4 reload cases in `flowsheet-project/tests/user_unit.rs`. | [Native mode configuration and limits](a17-user-unit.md). |
@@ -405,6 +406,39 @@ Solve mode still needs explicit variable ownership, degree-of-freedom and
 rank checks, and a reflash and atomic update path compatible with recycle
 sequencing.
 [Aspen Plus User Guide, chapter 25](https://web.ist.utl.pt/ist11038/acad/Aspen/AspUserGuide10.pdf).
+
+### Adjust design specification
+
+Add one Adjust from **Logical**. Choose a measurement, its setpoint and an
+absolute tolerance. Choose the adjustable input and set its inclusive lower
+and upper bounds. The bounds use the input's units. The setpoint and tolerance
+use the measured quantity's units, with a difference unit for temperature or
+pressure tolerance. Calculations and project records use SI.
+
+Adjust shares the typed references in the Set table below. The measurement and
+input can have different dimensions. For example, vary the splitter fraction
+to reach a product molar flow. Set the unit's specification mode first and
+leave the adjustable input blank. Each input can have one writer. Set can own
+a different input, including another field on the same unit.
+
+The solver evaluates the lower bound first, then the upper bound if needed.
+An endpoint within the tolerance is accepted. Otherwise the endpoint
+measurements must straddle the setpoint and the solver bisects the bracket.
+Each trial runs the full process solve and converges any recycle before
+reading the measurement. Cancellation, inner failure, an unavailable
+measurement, a missing bracket, and failure to meet the tolerance at floating
+point precision or within 66 trials all prevent publication of a trial result.
+Choose bounds over a continuous operating range where the inner model can
+solve. The method does not search unbracketed roots or choose among multiple
+solutions. Recycle accuracy can limit the attainable outer tolerance.
+
+The accepted result records the adjusted input, measured value, signed
+residual and trial count. Adjust adds no material, energy, or process terms to
+the flowsheet. Trial inputs are temporary. Format 4 stores the specification
+and optional result. Earlier format 4 placeholders load with an empty
+specification, and deleted references stay unresolved until edited.
+The palette uses the existing logical `ADJ` box. The ISO 10628-2 catalog has
+no portless design-specification symbol.
 
 ### Set links
 

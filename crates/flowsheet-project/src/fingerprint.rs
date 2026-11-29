@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use flowsheet_core::units::simple_logical::{
-    AuditSource, BalanceSpec, CellAddress, SetSource, SetSpec, SpreadsheetCell, SpreadsheetSpec,
+    AdjustSpec, AuditSource, BalanceSpec, CellAddress, SetSource, SetSpec, SpreadsheetCell, SpreadsheetSpec,
 };
 use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -277,6 +277,20 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
                 h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
             }
             upstream.push(producer);
+        }
+    }
+    if let Some(adjust) = AdjustSpec::of(&u.spec) {
+        if let Some(source) = adjust.measurement
+            && let Some(producer) = source.producer(fs)
+        {
+            h.field("adjust measurement").number(producer.0);
+            if let SetSource::MaterialStream { stream, .. } = source {
+                h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
+            }
+            upstream.push(producer);
+        }
+        if let Some(target) = adjust.adjustable.filter(|t| fs.unit(t.unit).is_some()) {
+            upstream.push(target.unit);
         }
     }
     if let Some(spec) = SpreadsheetSpec::for_report(&u.spec) {

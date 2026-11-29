@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    AuditDirection, AuditReference, AuditSource, BalanceSpec, CalculatorSpec, CellAddress,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSpec, CalculatorSpec, CellAddress,
     ComponentSplitterSpec, CustomThermal, CustomUnitSpec, MAX_SELECTOR_INLETS,
     MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty, MultiplierSpec, SelectorSpec, SetQuantity,
     SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell,
@@ -210,7 +210,20 @@ pub(crate) enum SimpleLogicalRecord {
         #[serde(default)]
         pressure_drop_pa: f64,
     },
-    Adjust {},
+    Adjust {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measurement: Option<SetSourceRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adjustable: Option<SetTargetRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lower_bound: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upper_bound: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        setpoint: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f64>,
+    },
     Set {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<SetSourceRecord>,
@@ -409,21 +422,31 @@ impl SimpleLogicalRecord {
     /// Checks the persisted structure independently of whether references resolve.
     pub(crate) fn check_structure(&self) -> Result<(), String> {
         match self {
-            Self::Set { source, target } => {
+            Self::Set { source, target }
+            | Self::Adjust {
+                measurement: source,
+                adjustable: target,
+                ..
+            } => {
+                let kind = if matches!(self, Self::Set { .. }) {
+                    "Set"
+                } else {
+                    "Adjust"
+                };
                 match source {
                     Some(SetSourceRecord::MaterialStream { stream, .. }) => {
-                        check_link_id(*stream, "Set source stream")?;
+                        check_link_id(*stream, &format!("{kind} source stream"))?;
                     }
                     Some(SetSourceRecord::UnitDuty { unit }) => {
-                        check_link_id(*unit, "Set source unit")?;
+                        check_link_id(*unit, &format!("{kind} source unit"))?;
                     }
                     Some(SetSourceRecord::SpreadsheetCell { sheet, .. }) => {
-                        check_link_id(*sheet, "Set source spreadsheet")?;
+                        check_link_id(*sheet, &format!("{kind} source spreadsheet"))?;
                     }
                     None => {}
                 }
                 if let Some(target) = target {
-                    check_link_id(target.unit, "Set target unit")?;
+                    check_link_id(target.unit, &format!("{kind} target unit"))?;
                 }
             }
             Self::Spreadsheet { cells } => check_cells(cells)?,
@@ -476,6 +499,16 @@ impl SimpleLogicalRecord {
             }
             Self::Multiplier { factor } => factor.iter().copied().collect(),
             Self::VirtualStream { outlet_factors, .. } => outlet_factors.clone(),
+            Self::Adjust {
+                lower_bound,
+                upper_bound,
+                setpoint,
+                tolerance,
+                ..
+            } => [*lower_bound, *upper_bound, *setpoint, *tolerance]
+                .into_iter()
+                .flatten()
+                .collect(),
             Self::Tank {
                 thermal,
                 pressure_drop_pa,
@@ -563,7 +596,14 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                 },
                 pressure_drop_pa: s.pressure_drop_pa,
             },
-            S::Adjust(_) => Self::Adjust {},
+            S::Adjust(s) => Self::Adjust {
+                measurement: s.measurement.map(Into::into),
+                adjustable: s.adjustable.map(Into::into),
+                lower_bound: s.lower_bound,
+                upper_bound: s.upper_bound,
+                setpoint: s.setpoint,
+                tolerance: s.tolerance,
+            },
             S::Set(s) => Self::Set {
                 source: s.source.map(Into::into),
                 target: s.target.map(Into::into),
@@ -657,7 +697,21 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 },
                 pressure_drop_pa,
             }),
-            R::Adjust {} => Self::Adjust(Default::default()),
+            R::Adjust {
+                measurement,
+                adjustable,
+                lower_bound,
+                upper_bound,
+                setpoint,
+                tolerance,
+            } => Self::Adjust(AdjustSpec {
+                measurement: measurement.map(Into::into),
+                adjustable: adjustable.map(Into::into),
+                lower_bound,
+                upper_bound,
+                setpoint,
+                tolerance,
+            }),
             R::Set { source, target } => Self::Set(SetSpec {
                 source: source.map(Into::into),
                 target: target.map(Into::into),

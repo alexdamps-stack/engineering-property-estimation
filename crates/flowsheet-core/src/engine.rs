@@ -4,7 +4,7 @@ use crate::reactors;
 use crate::units::MultiphaseSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
 use crate::units::simple_logical::{
-    BalanceSpec, SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
+    AdjustResult, BalanceSpec, SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
 };
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
@@ -141,6 +141,8 @@ pub struct UnitCalculation {
     pub rotating: Option<units::rotating::RotatingResult>,
     /// Report-only cells evaluated from the final solved streams.
     pub spreadsheet: Option<SpreadsheetResults>,
+    /// Final bounded design-specification solve.
+    pub adjust: Option<AdjustResult>,
     /// Additional flowsheet boundary contribution from material and its enthalpy.
     pub material_exchange: Option<MaterialExchange>,
     pub balance: Option<Balance>,
@@ -167,6 +169,27 @@ pub struct Calculation {
 impl Calculation {
     pub(crate) fn topology(&self) -> &Flowsheet {
         &self.topology
+    }
+
+    pub(crate) fn finish_adjust(
+        &mut self,
+        original: &Flowsheet,
+        id: UnitId,
+        target: &Unit,
+        result: AdjustResult,
+    ) {
+        self.topology = original.clone();
+        self.linked_units
+            .entry(target.id)
+            .or_insert_with(|| target.clone());
+        self.order.push(id);
+        self.units.insert(
+            id,
+            UnitCalculation {
+                adjust: Some(result),
+                ..UnitCalculation::default()
+            },
+        );
     }
 
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
@@ -225,6 +248,19 @@ pub struct SolveProgress {
 }
 
 impl SolveError {
+    pub(crate) fn preflight(diagnostics: Vec<Diagnostic>) -> Self {
+        Self {
+            unit: None,
+            message: diagnostics
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            diagnostics,
+            cancelled: false,
+        }
+    }
+
     /// The error returned when the progress callback stops a solve.
     pub(crate) fn cancelled() -> Self {
         Self {
@@ -247,26 +283,17 @@ impl Flowsheet {
     /// Validates the full topology/specification set before returning a stable
     /// topological order. Multiple connections between two units are counted
     /// individually; branched/rejoined graphs are supported, recycles rejected.
-    /// Read-only Balance audits follow the process units.
+    /// Read-only Balance audits and the final Adjust result follow the process units.
     pub fn calculation_order(&self) -> Result<Vec<UnitId>, SolveError> {
         let diagnostics = self.diagnostics();
         if !diagnostics.is_empty() {
-            return Err(SolveError {
-                unit: None,
-                message: diagnostics
-                    .iter()
-                    .map(|d| d.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                diagnostics,
-                cancelled: false,
-            });
+            return Err(SolveError::preflight(diagnostics));
         }
         let mut order = self.kahn_order(|_| true);
-        order.sort_by_key(|id| {
-            self.unit(*id)
-                .is_some_and(|u| u.kind == UnitKind::Balance)
-                .then_some(*id)
+        order.sort_by_key(|&id| match self.unit(id).expect("ordered unit").kind {
+            UnitKind::Balance => (1, Some(id)),
+            UnitKind::Adjust => (2, Some(id)),
+            _ => (0, None),
         });
         Ok(order)
     }
@@ -280,7 +307,7 @@ impl Flowsheet {
             .streams()
             .filter(|s| keep(s))
             .map(|s| (s.from.unit, s.to.unit))
-            .chain(self.set_plan().edges)
+            .chain(self.link_plan().edges)
         {
             *incoming.get_mut(&to).expect("checked topology") += 1;
             successors.entry(from).or_default().push(to);
@@ -318,6 +345,20 @@ impl Flowsheet {
     /// [`SolveError`] with `cancelled` set; no partial result is returned.
     /// The callback cannot interrupt a property calculation in progress.
     pub fn solve_with_progress(
+        &self,
+        package: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        if let Some(adjust) = self.adjust_unit() {
+            return self.solve_adjust(adjust, progress, |trial, progress| {
+                trial.solve_acyclic(package, feeds, progress)
+            });
+        }
+        self.solve_acyclic(package, feeds, progress)
+    }
+
+    pub(crate) fn solve_acyclic(
         &self,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
@@ -573,6 +614,7 @@ impl Flowsheet {
                     three_phase_column,
                     rotating,
                     spreadsheet: None,
+                    adjust: None,
                     material_exchange,
                     balance,
                     warnings,

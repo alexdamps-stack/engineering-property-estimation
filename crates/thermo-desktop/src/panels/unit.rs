@@ -5,7 +5,7 @@ use eframe::egui::{self, DragValue, RichText, Ui};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
-use flowsheet_core::units::simple_logical::{BalanceSpec, CalculatorSpec, SetSpec};
+use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
@@ -15,7 +15,9 @@ use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use super::presentation::stream_summary;
 use super::reaction::chemistry_form;
-use super::spec::{spec_form, spreadsheet, user_unit};
+use super::spec::{
+    adjustable_quantity, difference_quantity, measurement_quantity, spec_form, spreadsheet, user_unit,
+};
 use super::{status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
@@ -100,7 +102,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     }
 
     let ports = unit.ports();
-    if unit.kind != UnitKind::Set
+    if !matches!(unit.kind, UnitKind::Set | UnitKind::Adjust)
         && (!matches!(unit.kind, UnitKind::Balance | UnitKind::UserUnit) || !ports.is_empty())
     {
         ui.add_space(8.0);
@@ -241,6 +243,27 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             return;
         };
         let stale = status == ItemStatus::Stale;
+        if let Some(adjust) = r.adjust {
+            let spec = unit.and_then(|unit| AdjustSpec::of(&unit.spec)).filter(|_| !stale);
+            let input = spec.and_then(|s| s.adjustable).map(|t| adjustable_quantity(t.field));
+            let measurement = spec.and_then(|s| s.measurement).and_then(measurement_quantity);
+            egui::Grid::new(("adjust_results", id)).num_columns(2).show(ui, |ui| {
+                for (label, value, q) in [
+                    ("Adjusted input", adjust.input, input),
+                    ("Measured value", adjust.measured, measurement),
+                    ("Setpoint residual", adjust.residual, measurement.map(difference_quantity)),
+                ] {
+                    ui.label(label);
+                    let text = q.map_or_else(|| format!("{value:.8e} SI"), |q| format_quantity(u, q, value));
+                    ui.label(value_text(text, stale));
+                    ui.end_row();
+                }
+                ui.label("Flowsheet trials");
+                ui.label(value_text(adjust.evaluations.to_string(), stale));
+                ui.end_row();
+            });
+            return;
+        }
         egui::Grid::new(("unit_results", id))
             .num_columns(2)
             .show(ui, |ui| {

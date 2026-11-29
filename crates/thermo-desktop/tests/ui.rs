@@ -1031,6 +1031,91 @@ fn set_links_are_selected_and_solved_from_the_properties_panel() {
 }
 
 #[test]
+fn adjust_links_bounds_and_tolerance_are_editable_and_solve_from_the_panel() {
+    use flowsheet_core::units::simple_logical::AdjustSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    for category in PaletteCategory::ALL {
+        app.set_palette_category_open(category, category == PaletteCategory::Logical);
+    }
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "pure methane Adjust UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: None,
+            pressure_pa: Some(2e6),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 0.0));
+    let stream = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    ed.fs.rename_stream(stream, "Measured temperature");
+    let feed_name = ed.fs.unit(feed).unwrap().name.clone();
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Adjust").scroll_to_me();
+    h.run();
+    h.get_by_label("Adjust").click();
+    h.run();
+    let block = unit_of_kind(&h, UnitKind::Adjust);
+    h.get_by_label("Measurement").click();
+    h.run();
+    h.get_by_label("Measured temperature").click();
+    h.run();
+    h.get_by_label("Adjustable input").click();
+    h.run();
+    h.get_by_label(&format!("{feed_name} · temperature"))
+        .click();
+    h.run();
+    for (label, value) in [
+        ("Setpoint", "50"),
+        ("Absolute tolerance", "0.01"),
+        ("Lower bound", "30"),
+        ("Upper bound", "70"),
+    ] {
+        h.get_all_by_label("Enter value").next().unwrap().click();
+        h.run();
+        h.get_by_label(label).click();
+        h.run();
+        h.event(Event::Text(value.into()));
+        key(&mut h, Key::Enter);
+        h.run();
+    }
+    let ed = h.state().editor();
+    let spec = AdjustSpec::of(&ed.fs.unit(block).unwrap().spec).unwrap();
+    assert_eq!(spec.setpoint, Some(323.15));
+    assert_eq!(spec.tolerance, Some(0.01));
+    assert_eq!(spec.lower_bound, Some(303.15));
+    assert_eq!(spec.upper_bound, Some(343.15));
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Adjusted input");
+    h.get_by_label("Setpoint residual");
+    let ed = h.state().editor();
+    let r = ed.results.as_ref().unwrap().units[&block].adjust.unwrap();
+    assert!((r.input - 323.15).abs() <= 0.01);
+    assert!(r.residual.abs() <= 0.01);
+    assert!(matches!(
+        ed.fs.unit(feed).unwrap().spec,
+        UnitSpec::Feed {
+            temperature_k: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn balance_audit_form_reports_residuals_and_missing_references() {
     use flowsheet_core::units::simple_logical::{AuditDirection, BalanceSpec};
 

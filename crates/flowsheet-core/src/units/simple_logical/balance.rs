@@ -56,7 +56,7 @@ impl AuditSource {
             Self::Material(id) => fs.stream_medium(id) == Some(PortMedium::Material),
             Self::Energy(id) => fs.stream_medium(id) == Some(PortMedium::Energy),
             Self::UnitTerms(id) => fs.unit(id).is_some_and(|u| {
-                u.kind != UnitKind::Balance
+                !matches!(u.kind, UnitKind::Balance | UnitKind::Adjust)
                     && !u.kind.is_boundary()
                     && u.kind.calculation_status() == crate::CalculationStatus::Calculated
             }),
