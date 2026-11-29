@@ -234,6 +234,100 @@ fn ternary_column_closes_with_an_inactive_package_component() {
     assert!(top[0] > 0.06 && bottom[0] < 0.06);
 }
 
+/// Deethanizer of the gas-plant benchmark (#276): the PR-BM demonstration
+/// components with zero interactions, ten internal stages plus the total
+/// condenser and reboiler, feed on stage 6 and D/F 0.15. Nitrogen takes its
+/// mole fraction from the propane and is listed last to exercise selection
+/// of the composition reference component.
+fn deethanizer(
+    feed_pressure_pa: f64,
+    pressure_pa: f64,
+    reflux_ratio: f64,
+    nitrogen: f64,
+) -> ColumnCase {
+    let mut ids = flowsheet_project::DEMONSTRATION_COMPONENTS;
+    ids.swap(3, 4);
+    let z = [
+        0.000_256_291_658_777_531,
+        0.075_519_442_497_761_44,
+        0.914_979_644_657_080_1 - nitrogen,
+        0.009_244_621_186_381_533,
+        nitrogen,
+    ];
+    ColumnCase::new(&json!({
+        "variant": "PR-BM",
+        "ids": ids,
+        "feeds": [{
+            "stage": 6,
+            "temperature_K": 323.666_245_431_195_4,
+            "pressure_Pa": feed_pressure_pa,
+            "molar_flow_mol_s": 22.619_797_906_352_296,
+            "z": z,
+        }],
+        "draws": [],
+        "internal_stages": 10,
+        "pressure_Pa": pressure_pa,
+        "reflux_ratio": reflux_ratio,
+        "distillate_fraction": 0.15,
+    }))
+}
+
+/// A component reaching the column only in trace amounts (#276) neither
+/// stalls the MESH line search nor makes its Jacobian singular, and its own
+/// balance closes to the solve precision rather than to the total flow.
+#[test]
+fn deethanizer_with_trace_nitrogen_converges() {
+    for (feed_pressure, pressure, reflux_ratio) in [(2.0e6, 2.0e6, 2.0), (2.5e6, 2.4e6, 3.0)] {
+        let reference = deethanizer(feed_pressure, pressure, reflux_ratio, 0.0)
+            .solve()
+            .unwrap();
+        for nitrogen in [4.286_541_907_158_014_5e-8, 1e-8, 1e-10, 1e-12] {
+            let case = format!("{pressure:e} Pa, reflux ratio {reflux_ratio}, N2 {nitrogen:e}");
+            let rig = deethanizer(feed_pressure, pressure, reflux_ratio, nitrogen);
+            let result = rig
+                .solve()
+                .unwrap_or_else(|e| panic!("{case}: {}", e.message));
+            let unit = &result.units[&rig.column];
+            assert!(unit.max_scaled_component_residual.unwrap() < 1e-9);
+            assert!(unit.scaled_energy_residual.unwrap().abs() < 1e-9);
+            let flow = |stream: StreamId| result.streams[&stream].molar_flow_mol_s;
+            let fraction = |stream: StreamId, i: usize| {
+                result.streams[&stream]
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .mole_fractions[i]
+            };
+            let [distillate, bottoms] = [rig.products[0], rig.products[1]];
+            // Nitrogen leaves overhead; its own balance closes relatively.
+            let feed = 22.619_797_906_352_296 * nitrogen;
+            let top = flow(distillate) * fraction(distillate, 4);
+            let bottom = flow(bottoms) * fraction(bottoms, 4);
+            assert!(
+                ((top + bottom) / feed - 1.0).abs() < 1e-9,
+                "{case}: {top:e} + {bottom:e} != {feed:e}"
+            );
+            assert!(top > 0.999 * feed, "{case}: {top:e}");
+            // The trace leaves the nitrogen-free profile in place.
+            let column = unit.distillation_column.as_ref().unwrap();
+            let base = reference.units[&rig.column]
+                .distillation_column
+                .as_ref()
+                .unwrap();
+            for (t, t0) in column
+                .stage_temperatures_k
+                .iter()
+                .zip(&base.stage_temperatures_k)
+            {
+                assert!(
+                    (t - t0).abs() < 1e-6 + 1e5 * nitrogen,
+                    "{case}: {t} K vs {t0} K"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn legacy_column_keeps_its_feed_and_draw_connections() {
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();

@@ -108,6 +108,24 @@ duties, and a single stage built from a cubic TP flash (ethane/propane, PR).
   A damped Newton solve closes the remaining component, log-fugacity and
   internal energy equations. The column then TP-flashes the midpoint of every
   solved tie line to verify its two phases before publishing results.
+- The Newton solve has two phases (#276). The first divides each stage
+  component imbalance by the total feed `F`, so trace components hardly
+  enter its merit function and the major components converge first. The
+  second continues from that iterate with each independent component balance written
+  as `ln(in/out)·(1 + out/F)`: near closure the imbalance divided by a
+  smooth minimum of the component's own stage flow and `F`. Its tolerance
+  (2e-11 in the max norm) controls convergence. This gives trace components
+  a relative closure criterion and keeps their Jacobian rows resolvable.
+  The most abundant feed component is the log-ratio reference. Its stage
+  balance follows from total-flow closure and the other component balances.
+  The scale is bounded by `F`. Each
+  iteration uses a forward-difference Jacobian; when it is singular or the
+  backtracking line search finds no lower max-norm residual, the iteration
+  is repeated once with a central-difference Jacobian and equilibrated rows.
+  A first phase that still stops short of its tolerance below a
+  feed-scaled residual of 1e-6 hands its iterate to the second phase; any
+  other failure fails the column. The same equations serve side strippers
+  and equilibrium absorbers.
 - The column takes its domain from the selected package (see
   [Package domain](#package-domain-and-liquidliquid-check)): any package
   component, stage temperatures inside the package's bubble/dew interval,
