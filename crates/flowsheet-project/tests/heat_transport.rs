@@ -2,12 +2,15 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::HeatTransportSpec;
-use flowsheet_core::units::heat_transport::{AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec};
+use flowsheet_core::units::heat_transport::{
+    AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec, PipeSegmentSpec,
+};
 use flowsheet_core::{
     EnergySourceDuty, ExchangerSpec, PortRef, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
 };
 use flowsheet_project::{
-    CubicVariantChoice, PackageSelection, Project, ResultSet, SolveFailure, solve_project,
+    CubicVariantChoice, PackageChoice, PackageSelection, Project, ResultSet, SolveFailure,
+    solve_project,
 };
 use serde_json::{Value, json};
 
@@ -396,12 +399,13 @@ fn fired_heater_reverses_independent_cooling_reference() {
 
 #[test]
 fn legacy_v4_heat_transport_records_load_with_inputs_unset() {
-    for (kind, name) in [
-        (UnitKind::AirCooler, "air_cooler"),
-        (UnitKind::FiredHeater, "fired_heater"),
+    for (kind, name, missing_field) in [
+        (UnitKind::AirCooler, "air_cooler", "outlet temperature"),
+        (UnitKind::FiredHeater, "fired_heater", "outlet temperature"),
+        (UnitKind::PipeSegment, "pipe_segment", "pipe length"),
     ] {
         let mut line = ProcessLine::air(25.0);
-        if kind == UnitKind::FiredHeater {
+        if kind != UnitKind::AirCooler {
             line = ProcessLine::new(kind, line.project.package, vec![1.0], 360.0, 2e6, 25.0);
         }
         let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
@@ -418,11 +422,207 @@ fn legacy_v4_heat_transport_records_load_with_inputs_unset() {
         let loaded = line.project.flowsheet.unit(line.unit).unwrap();
         assert_eq!(loaded.spec, kind.default_spec());
         assert_eq!(loaded.ports(), original_ports);
-        assert!(
-            line.solve()
-                .unwrap_err()
-                .message
-                .contains("outlet temperature")
+        assert!(line.solve().unwrap_err().message.contains(missing_field));
+    }
+}
+
+fn pipe_line(component: &str, t: f64, p: f64, n: f64) -> ProcessLine {
+    ProcessLine::new(
+        UnitKind::PipeSegment,
+        PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinson,
+            vec![component.into()],
+            "single-component pipe test",
+        ),
+        vec![1.0],
+        t,
+        p,
+        n,
+    )
+}
+
+fn pipe_spec() -> PipeSegmentSpec {
+    PipeSegmentSpec {
+        length_m: Some(100.0),
+        inside_diameter_m: Some(0.05),
+        darcy_friction_factor: Some(0.024),
+        elevation_change_m: 12.0,
+        reference_density_kg_m3: Some(997.0),
+    }
+}
+
+#[test]
+fn pipe_matches_analytic_cases_and_reloads_specs_and_results() {
+    // Independent Darcy–Weisbach calculation for 1 kg/s of water: 0.510828303 m/s,
+    // 6243.905239 Pa friction loss, and 117326.7606 Pa signed static head at 12 m.
+    // A 12 m rise exchanges 2.120033135 J/mol of enthalpy for elevation.
+    let mut line = pipe_line("water", 300.0, 2e6, 1.0 / 0.018015268);
+    for (elevation, expected_pressure, expected_delta_h) in [
+        (12.0, 1_876_429.334_161, -2.120_033_135),
+        (0.0, 1_993_756.094_761, 0.0),
+        (-12.0, 2_111_082.855_361, 2.120_033_135),
+    ] {
+        line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+            elevation_change_m: elevation,
+            ..pipe_spec()
+        }));
+        line.reopen();
+        let result = line.solve().unwrap();
+        line.check_balances(&result);
+        let inlet = result.streams[&line.inlet].state.as_ref().unwrap();
+        let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
+        assert!((outlet.pressure_pa - expected_pressure).abs() < 1e-3);
+        assert!((outlet.enthalpy_j_mol - inlet.enthalpy_j_mol - expected_delta_h).abs() < 2e-5);
+        assert_eq!(outlet.phases[0].label, "liquid");
+        assert_eq!(result.units[&line.unit].duty_w, 0.0);
+        assert_eq!(result.energy_streams[&line.energy].duty_w, 0.0);
+        let solved_pressure = outlet.pressure_pa;
+        line.project.results = Some(result);
+        line.reopen();
+        let saved = line.project.results.as_ref().unwrap();
+        assert_eq!(
+            saved.streams[&line.outlet]
+                .state
+                .as_ref()
+                .unwrap()
+                .pressure_pa,
+            solved_pressure
         );
     }
+}
+
+#[test]
+fn pipe_uses_package_engineering_density_when_reference_is_unset() {
+    let mut line = pipe_line("propane", 260.0, 3e6, 2.0);
+    line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+        darcy_friction_factor: Some(0.0),
+        reference_density_kg_m3: None,
+        ..pipe_spec()
+    }));
+    let result = line.solve().unwrap();
+    line.check_balances(&result);
+    let inlet = result.streams[&line.inlet].state.as_ref().unwrap();
+    let liquid = &inlet.phases[0];
+    let rho = liquid
+        .engineering_liquid_density
+        .as_ref()
+        .unwrap()
+        .density_kg_m3
+        .unwrap();
+    assert!((rho - liquid.density_kg_m3).abs() > 1.0);
+    let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
+    assert!((inlet.pressure_pa - outlet.pressure_pa - rho * 9.80665 * 12.0).abs() < 1e-6);
+}
+
+#[test]
+fn pipe_accepts_reference_density_for_a_package_without_engineering_density() {
+    let mut line = pipe_line("water", 300.0, 2e5, 2.0);
+    line.project.package =
+        PackageSelection::default_for(PackageChoice::NrtlIdealGas, vec!["water".into()], "");
+    line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+        reference_density_kg_m3: None,
+        ..pipe_spec()
+    }));
+    let error = line.solve().unwrap_err();
+    assert_eq!(error.unit, Some(line.unit));
+    assert!(
+        error.message.contains("Supply a reference density"),
+        "{error:?}"
+    );
+
+    line.set(HeatTransportSpec::PipeSegment(pipe_spec()));
+    line.check_balances(&line.solve().unwrap());
+}
+
+#[test]
+fn pipe_rejects_invalid_geometry_and_out_of_domain_states() {
+    let mut liquid = pipe_line("water", 300.0, 2e6, 1.0);
+    for (spec, field) in [
+        (
+            PipeSegmentSpec {
+                inside_diameter_m: Some(0.0),
+                ..pipe_spec()
+            },
+            "inside diameter",
+        ),
+        (
+            PipeSegmentSpec {
+                darcy_friction_factor: Some(-0.024),
+                ..pipe_spec()
+            },
+            "Darcy friction factor",
+        ),
+        (
+            PipeSegmentSpec {
+                elevation_change_m: 101.0,
+                ..pipe_spec()
+            },
+            "elevation change",
+        ),
+        (
+            PipeSegmentSpec {
+                reference_density_kg_m3: Some(-1.0),
+                ..pipe_spec()
+            },
+            "reference density",
+        ),
+        (
+            PipeSegmentSpec {
+                inside_diameter_m: Some(0.001),
+                ..pipe_spec()
+            },
+            "positive absolute outlet pressure",
+        ),
+    ] {
+        liquid.set(HeatTransportSpec::PipeSegment(spec));
+        let error = liquid.solve().unwrap_err();
+        assert!(error.message.contains(field), "{error:?}");
+    }
+
+    let mut vapor = pipe_line("propane", 360.0, 1e6, 2.0);
+    vapor.set(HeatTransportSpec::PipeSegment(pipe_spec()));
+    let error = vapor.solve().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("inlet must be a single liquid phase"),
+        "{error:?}"
+    );
+
+    let mut flashing = pipe_line("propane", 300.0, 1.5e6, 2.0);
+    flashing.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+        length_m: Some(200.0),
+        darcy_friction_factor: Some(0.0),
+        elevation_change_m: 200.0,
+        reference_density_kg_m3: Some(500.0),
+        ..pipe_spec()
+    }));
+    let error = flashing.solve().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("outlet must be a single liquid phase"),
+        "{error:?}"
+    );
+
+    let mut variable_density = pipe_line("propane", 360.0, 7e6, 2.0);
+    variable_density.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+        length_m: Some(490.0),
+        darcy_friction_factor: Some(0.0),
+        elevation_change_m: 490.0,
+        reference_density_kg_m3: Some(500.0),
+        ..pipe_spec()
+    }));
+    let error = variable_density.solve().unwrap_err();
+    assert!(error.message.contains("at most 5% change"), "{error:?}");
+}
+
+#[test]
+fn pipe_with_zero_flow_has_no_outlet_state_or_duty() {
+    let mut line = pipe_line("water", 300.0, 2e6, 0.0);
+    line.set(HeatTransportSpec::PipeSegment(pipe_spec()));
+    let result = line.solve().unwrap();
+    line.check_balances(&result);
+    assert!(result.streams[&line.outlet].state.is_none());
+    assert_eq!(result.units[&line.unit].duty_w, 0.0);
 }

@@ -85,6 +85,8 @@ pub struct UnitOutput {
     /// Net external duty in W, positive into the unit; it enters the energy
     /// balance. Energy streams at the unit's energy ports are part of it.
     pub duty_w: f64,
+    /// Outlet minus inlet gravitational potential energy flow in W.
+    pub potential_energy_change_w: f64,
     /// Heat moved internally between sides of an exchanger, W.
     pub transferred_duty_w: Option<f64>,
     /// Design estimates for a shortcut distillation column.
@@ -119,6 +121,7 @@ impl UnitOutput {
         Self {
             outlets,
             duty_w,
+            potential_energy_change_w: 0.0,
             transferred_duty_w: None,
             shortcut_column: None,
             distillation_column: None,

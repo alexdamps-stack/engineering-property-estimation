@@ -4,12 +4,13 @@
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
-    MultiStreamExchangerSpec,
+    MultiStreamExchangerSpec, PipeSegmentSpec,
 };
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
 use super::{
-    choice, count_field, drawn_only_note, note_row, opt_field, process_thermal_fields, value_field,
+    choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
+    process_thermal_fields, value_field,
 };
 use crate::units::{DisplayUnits, Quantity};
 
@@ -116,9 +117,51 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
             );
         }
         HeatTransportSpec::MultiStreamExchanger(s) => multi_stream_form(ui, s, u),
-        HeatTransportSpec::PipeSegment(_) | HeatTransportSpec::ReliefValve(_) => {}
+        HeatTransportSpec::PipeSegment(s) => pipe_form(ui, s, u),
+        HeatTransportSpec::ReliefValve(_) => {}
     }
     drawn_only_note(ui, kind);
+}
+
+fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
+    note_row(
+        ui,
+        "Adiabatic, full pipe with one incompressible liquid phase.",
+    );
+    opt_field(ui, "Pipe length", &mut spec.length_m, Quantity::Length, u);
+    opt_field(
+        ui,
+        "Inside diameter",
+        &mut spec.inside_diameter_m,
+        Quantity::Length,
+        u,
+    );
+    opt_field(
+        ui,
+        "Darcy friction factor",
+        &mut spec.darcy_friction_factor,
+        Quantity::Factor,
+        u,
+    );
+    value_field(
+        ui,
+        "Elevation change (+ uphill)",
+        &mut spec.elevation_change_m,
+        Quantity::ElevationChange,
+        u,
+    );
+    optional_field(
+        ui,
+        "Reference density",
+        &mut spec.reference_density_kg_m3,
+        Quantity::Density,
+        u,
+        false,
+    );
+    note_row(
+        ui,
+        "With reference density unset, the pipe uses the package’s engineering liquid density.",
+    );
 }
 
 fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: DisplayUnits) {

@@ -11,6 +11,7 @@ use crate::unit::{
 mod air_cooler;
 mod fired_heater;
 mod multi_stream_exchanger;
+mod pipe_segment;
 
 pub use air_cooler::{AirCoolerSpec, AirCoolerThermal};
 pub use fired_heater::FiredHeaterSpec;
@@ -18,6 +19,7 @@ pub use multi_stream_exchanger::{
     ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
     MultiStreamExchangerSpec,
 };
+pub use pipe_segment::PipeSegmentSpec;
 
 const SINGLE: [PortSpec; 2] = [PortSpec::inlet("in"), PortSpec::outlet("out")];
 
@@ -43,9 +45,10 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
 /// Calculation status of a heat-transport kind.
 pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
     match kind {
-        UnitKind::AirCooler | UnitKind::FiredHeater | UnitKind::MultiStreamExchanger => {
-            CalculationStatus::Calculated
-        }
+        UnitKind::AirCooler
+        | UnitKind::FiredHeater
+        | UnitKind::MultiStreamExchanger
+        | UnitKind::PipeSegment => CalculationStatus::Calculated,
         _ => DRAWN_ONLY,
     }
 }
@@ -64,10 +67,6 @@ pub enum HeatTransportSpec {
     /// Relief valve (#184).
     ReliefValve(ReliefValveSpec),
 }
-
-/// Pipe segment specification (#183).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PipeSegmentSpec {}
 
 /// Relief valve specification (#184).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -103,6 +102,7 @@ impl GroupSpec for HeatTransportSpec {
             HeatTransportSpec::AirCooler(s) => s.issues(),
             HeatTransportSpec::FiredHeater(s) => s.issues(),
             HeatTransportSpec::MultiStreamExchanger(s) => s.issues(),
+            HeatTransportSpec::PipeSegment(s) => s.issues(),
             _ => Vec::new(),
         }
     }
@@ -140,6 +140,9 @@ pub(crate) fn calculate(
         }
         HeatTransportSpec::MultiStreamExchanger(s) => {
             multi_stream_exchanger::calculate(s, inputs.material, ctx)
+        }
+        HeatTransportSpec::PipeSegment(s) => {
+            pipe_segment::calculate(s, &inputs.material[0], inputs.energy, ctx)
         }
         _ => Err(super::not_implemented(kind)),
     }

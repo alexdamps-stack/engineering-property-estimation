@@ -42,6 +42,8 @@ pub enum Quantity {
     VolumeFlow,
     /// Length, stored in m.
     Length,
+    /// Signed elevation change, stored in m.
+    ElevationChange,
     /// Time, stored in s.
     Time,
     /// Heat-transfer coefficient, stored in W/(m² K).
@@ -104,7 +106,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (_, Quantity::Volume) => "m³",
             (DisplayUnits::Si, Quantity::VolumeFlow) => "m³/s",
             (DisplayUnits::ProcessMetric, Quantity::VolumeFlow) => "m³/h",
-            (_, Quantity::Length) => "m",
+            (_, Quantity::Length | Quantity::ElevationChange) => "m",
             (_, Quantity::Time) => "s",
             (_, Quantity::TemperatureDifference) => "K",
             (_, Quantity::HeatTransferCoefficient) => "W/(m² K)",
@@ -146,6 +148,7 @@ impl DisplayUnitsExt for DisplayUnits {
                 DisplayUnits::ProcessMetric,
                 Quantity::Volume
                 | Quantity::Length
+                | Quantity::ElevationChange
                 | Quantity::Time
                 | Quantity::HeatTransferCoefficient,
             ) => si,
@@ -178,6 +181,7 @@ impl DisplayUnitsExt for DisplayUnits {
                 DisplayUnits::ProcessMetric,
                 Quantity::Volume
                 | Quantity::Length
+                | Quantity::ElevationChange
                 | Quantity::Time
                 | Quantity::HeatTransferCoefficient,
             ) => shown,
@@ -199,7 +203,9 @@ impl DisplayUnitsExt for DisplayUnits {
 
     fn display_min(self, q: Quantity) -> f64 {
         match q {
-            Quantity::Duty | Quantity::TemperatureDifference => f64::NEG_INFINITY,
+            Quantity::Duty | Quantity::TemperatureDifference | Quantity::ElevationChange => {
+                f64::NEG_INFINITY
+            }
             _ => self.si_to_display(q, 0.0),
         }
     }
@@ -220,7 +226,10 @@ pub fn starting_value(q: Quantity) -> f64 {
         Quantity::Temperature => 298.15,
         Quantity::Pressure => 101_325.0,
         Quantity::MolarFlow => 1.0,
-        Quantity::TemperatureDifference | Quantity::PressureDrop | Quantity::Duty => 0.0,
+        Quantity::TemperatureDifference
+        | Quantity::PressureDrop
+        | Quantity::Duty
+        | Quantity::ElevationChange => 0.0,
         Quantity::Fraction => 0.5,
         Quantity::PressureGradient => 100.0,
         Quantity::Factor => 1.0,

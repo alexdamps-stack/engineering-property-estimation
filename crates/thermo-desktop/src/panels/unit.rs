@@ -213,6 +213,17 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ed.results.as_ref()?.streams.get(&connected.id)
                 };
                 let temperature = |port| Some(stream(port)?.state.as_ref()?.temperature_k);
+                if kind == Some(UnitKind::PipeSegment)
+                    && let (Some(inlet), Some(outlet)) = (stream(0), stream(1))
+                    && let (Some(inlet), Some(outlet)) = (&inlet.state, &outlet.state)
+                {
+                    ui.label("Net pressure drop (inlet − outlet)");
+                    ui.label(value_text(
+                        format_quantity(u, Quantity::PressureDrop, inlet.pressure_pa - outlet.pressure_pa),
+                        stale,
+                    ));
+                    ui.end_row();
+                }
                 if matches!(
                     kind,
                     Some(

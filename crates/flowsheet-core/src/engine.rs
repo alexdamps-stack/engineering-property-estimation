@@ -108,6 +108,8 @@ pub struct Balance {
     pub max_scaled_component_residual: f64,
     pub energy_residual_w: f64,
     pub scaled_energy_residual: f64,
+    /// Outlet minus inlet gravitational potential energy flow in W.
+    pub potential_energy_change_w: f64,
     /// Reactors only: the generation and standard heat of reaction that the
     /// component and energy residuals account for, with mass and element
     /// closure.
@@ -413,6 +415,7 @@ impl Flowsheet {
             let UnitOutput {
                 outlets,
                 duty_w,
+                potential_energy_change_w,
                 transferred_duty_w,
                 shortcut_column,
                 distillation_column,
@@ -430,6 +433,7 @@ impl Flowsheet {
                     .map_err(|e| fail(id, e))?;
             }
             if !duty_w.is_finite()
+                || !potential_energy_change_w.is_finite()
                 || transferred_duty_w.is_some_and(|q| !q.is_finite())
                 || energy.iter().flatten().any(|q| !q.is_finite())
                 || outlets.iter().any(|s| {
@@ -466,6 +470,7 @@ impl Flowsheet {
                         &inlets,
                         &outlets,
                         duty_w,
+                        potential_energy_change_w,
                         material_exchange.as_ref(),
                         package.component_ids().len(),
                         reaction.as_ref().zip(chemistry.as_ref()),
@@ -1005,6 +1010,7 @@ fn calculate_unit(
             Ok(UnitOutput {
                 outlets,
                 duty_w: 0.0,
+                potential_energy_change_w: 0.0,
                 transferred_duty_w: Some(0.0),
                 shortcut_column: None,
                 distillation_column: None,
@@ -1099,6 +1105,7 @@ fn calculate_unit(
             Ok(UnitOutput {
                 outlets: vec![stream(nh, ho), stream(nc, co)],
                 duty_w: 0.0,
+                potential_energy_change_w: 0.0,
                 transferred_duty_w: Some(q),
                 shortcut_column: None,
                 distillation_column: None,
@@ -1379,13 +1386,14 @@ pub(crate) fn balance(
     inputs: &[MaterialStream],
     outputs: &[MaterialStream],
     duty: f64,
+    potential_energy_change_w: f64,
     exchange: Option<&MaterialExchange>,
     count: usize,
     reacting: Option<(&ReactionTerms, &Chemistry)>,
 ) -> Result<Balance, String> {
     let mut residual = vec![0.0; count];
-    let mut energy = -duty;
-    let mut energy_scale = duty.abs();
+    let mut energy = potential_energy_change_w - duty;
+    let mut energy_scale = duty.abs() + potential_energy_change_w.abs();
     let mut thermal_scale = 0.0;
     if let Some((terms, _)) = reacting {
         for (r, g) in residual.iter_mut().zip(&terms.generation_mol_s) {
@@ -1505,6 +1513,7 @@ pub(crate) fn balance(
         max_scaled_component_residual: max_scaled,
         energy_residual_w: energy,
         scaled_energy_residual: scaled_energy,
+        potential_energy_change_w,
         reaction,
     })
 }

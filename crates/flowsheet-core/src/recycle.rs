@@ -385,6 +385,9 @@ impl Flowsheet {
                 &inputs,
                 &outputs,
                 unit.duty_w,
+                unit.balance
+                    .as_ref()
+                    .map_or(0.0, |b| b.potential_energy_change_w),
                 unit.material_exchange.as_ref(),
                 package.component_ids().len(),
                 terms.as_ref().zip(chemistry.as_ref()),

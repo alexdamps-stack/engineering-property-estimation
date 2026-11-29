@@ -60,6 +60,7 @@ driving a compressor). The machines call the package PS flash (`FlowsheetPackage
 | Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive process duty, or a fixed terminal approach. Assign pressure drop, ambient air temperature, dry-air mass flow, and optional nonnegative fan power. | Analytic sensible-air and fan energy balance, TP/PH agreement, approach targets and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
 | Fired heater | #180 | calculated | Specify process outlet temperature, nonnegative process duty, or duty from an energy stream, with an assigned pressure drop. | Reverse of the independent process cooler reference for PR and PR-BM, plus sign, connection and zero-flow checks. | Duty-only model with one material inlet and one outlet. ISO asset `s2-2533-furnace`. |
 | Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on all but one pass. The last degree of freedom closes the heat balance. | Independent dilute-gas heat-capacity integral, endpoint feasibility and closure tests, and fixed-approach solve and v4 reload checks. | Full-span countercurrent core with two checked terminals. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
+| Pipe segment | #183 | calculated (partial) | Assign length, inside diameter, Darcy friction factor and signed elevation change. Use a qualified package engineering liquid density or supply a constant reference density. | Analytic Darcy–Weisbach and energy cases for uphill, horizontal and downhill flow, plus phase and input failures and v4 reload. | Adiabatic full-bore single-liquid model. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
 
 The air cooler and fired heater carry the process molar flow and overall composition through one
 equilibrium outlet. Assigned outlet temperature uses TP and derives process duty
@@ -164,6 +165,54 @@ Legacy v4 exchanger records keep their count, numbering and connections.
 They load with zero drops and minimum approach, one hot pass first, cold
 passes after it, and the last pass selected for heat balance. Specify the
 other thermal settings before solving.
+
+### Pipe segment
+
+This model applies to steady forward flow through a full, circular pipe of
+constant inside diameter and uniform grade. Enter the Darcy friction factor
+for the operating conditions. Length and diameter must be positive, the factor
+must be nonnegative, and the magnitude of the elevation change cannot exceed
+the pipe length. Positive elevation change raises the outlet.
+
+For mass flow $\dot m$, bore area $A = \pi D^2/4$, and constant density $\rho$,
+the mean velocity is $u = \dot m/(\rho A)$. Darcy–Weisbach gives the friction
+loss $f_D(L/D)\rho u^2/2$. The outlet absolute pressure is the inlet pressure
+less this loss and the signed hydrostatic term $\rho g \Delta z$, with
+$g=9.80665$ m/s². A downhill pipe can gain pressure. The outlet pressure must
+stay positive. The flow and overall mole fractions are carried through.
+
+With no heat transfer or shaft work and equal inlet and outlet velocities,
+the target molar enthalpy is $h_{out}=h_{in}-M g\Delta z$, where $M$ is the
+mixture molar mass. The package PH flash determines the outlet state.
+Friction dissipates mechanical energy within the stream. The energy balance
+counts the elevation term separately as $\dot m g\Delta z$, and external duty
+is zero. The optional legacy heat port reports zero to a calculated energy
+source. A stopped pipe has an empty outlet and zero duty.
+
+The hydraulic density comes from the package's engineering liquid density at
+the inlet when the reference density is blank. Both endpoints must then be
+in the correlation's qualified domain. Entering a reference density explicitly
+uses that value throughout the pipe. Both routes require one equilibrium
+liquid phase at each endpoint. The model rejects more than 5% relative change
+from the inlet value in the package thermodynamic density, and also in the
+engineering density when selected. The thermodynamic density check screens
+the incompressible approximation. The package retains its own volume and
+caloric model for equilibrium.
+
+The endpoint checks use the phase states returned by the selected package.
+The model assumes liquid flow throughout the segment. Local high points,
+changing bore, fittings, heat transfer, compressible or multiphase flow,
+independent liquid–liquid stability checks, friction-factor prediction, and
+transient behavior are outside this model. Earlier format 4 records retain
+their unit and port identities and load with length, diameter and friction
+factor unset and elevation change zero.
+
+The test in `flowsheet-project/tests/heat_transport.rs` compares a 1 kg/s
+water flow to an independent Darcy–Weisbach calculation for a 100 m pipe,
+50 mm bore, friction factor 0.024 and density 997 kg/m³. The friction loss
+is 6243.905239 Pa and a 12 m rise adds 117326.7606 Pa of hydrostatic head.
+The test compares pressures within 0.001 Pa and enthalpy changes within
+0.00002 J/mol, and checks the engine's component and energy tolerances.
 
 ## Simple and logical
 

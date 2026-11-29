@@ -6,7 +6,7 @@ use flowsheet_core::ThermalSpec;
 use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerSpec, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec,
-    ExchangerPassThermal, FiredHeaterSpec, MAX_PASSES, MultiStreamExchangerSpec,
+    ExchangerPassThermal, FiredHeaterSpec, MAX_PASSES, MultiStreamExchangerSpec, PipeSegmentSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +63,18 @@ pub(crate) enum HeatTransportRecord {
         #[serde(default)]
         minimum_approach_k: f64,
     },
-    PipeSegment {},
+    PipeSegment {
+        #[serde(default)]
+        length_m: Option<f64>,
+        #[serde(default)]
+        inside_diameter_m: Option<f64>,
+        #[serde(default)]
+        darcy_friction_factor: Option<f64>,
+        #[serde(default)]
+        elevation_change_m: f64,
+        #[serde(default)]
+        reference_density_kg_m3: Option<f64>,
+    },
     ReliefValve {},
 }
 
@@ -200,6 +211,22 @@ impl HeatTransportRecord {
                     [Some(pass.pressure_drop_pa), value].into_iter().flatten()
                 }))
                 .collect(),
+            Self::PipeSegment {
+                length_m,
+                inside_diameter_m,
+                darcy_friction_factor,
+                elevation_change_m,
+                reference_density_kg_m3,
+            } => [
+                *length_m,
+                *inside_diameter_m,
+                *darcy_friction_factor,
+                Some(*elevation_change_m),
+                *reference_density_kg_m3,
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             _ => Vec::new(),
         }
     }
@@ -239,7 +266,13 @@ impl From<&HeatTransportSpec> for HeatTransportRecord {
                 pass_specs: Some(x.passes.iter().map(Into::into).collect()),
                 minimum_approach_k: x.minimum_approach_k,
             },
-            HeatTransportSpec::PipeSegment(_) => Self::PipeSegment {},
+            HeatTransportSpec::PipeSegment(s) => Self::PipeSegment {
+                length_m: s.length_m,
+                inside_diameter_m: s.inside_diameter_m,
+                darcy_friction_factor: s.darcy_friction_factor,
+                elevation_change_m: s.elevation_change_m,
+                reference_density_kg_m3: s.reference_density_kg_m3,
+            },
             HeatTransportSpec::ReliefValve(_) => Self::ReliefValve {},
         }
     }
@@ -311,7 +344,19 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                     minimum_approach_k,
                 })
             }
-            HeatTransportRecord::PipeSegment {} => Self::PipeSegment(Default::default()),
+            HeatTransportRecord::PipeSegment {
+                length_m,
+                inside_diameter_m,
+                darcy_friction_factor,
+                elevation_change_m,
+                reference_density_kg_m3,
+            } => Self::PipeSegment(PipeSegmentSpec {
+                length_m,
+                inside_diameter_m,
+                darcy_friction_factor,
+                elevation_change_m,
+                reference_density_kg_m3,
+            }),
             HeatTransportRecord::ReliefValve {} => Self::ReliefValve(Default::default()),
         })
     }
