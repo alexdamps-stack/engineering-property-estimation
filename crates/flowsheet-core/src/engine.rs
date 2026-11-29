@@ -2,10 +2,10 @@
 use crate::reaction::{self, Chemistry, ReactionBalance, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
-use crate::units::SimpleLogicalSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
-use crate::units::simple_logical::SpreadsheetResults;
-use crate::units::simple_logical::{BalanceSpec, SetSpec, audit};
+use crate::units::simple_logical::{
+    BalanceSpec, SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
+};
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
     CalculationStatus, Diagnostic, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
@@ -175,7 +175,7 @@ impl Calculation {
 
     pub(crate) fn evaluate_spreadsheets(&mut self) {
         for u in self.topology.units() {
-            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &u.spec {
+            if let Some(spec) = SpreadsheetSpec::for_report(&u.spec) {
                 let values = spec.evaluate(self);
                 self.units
                     .get_mut(&u.id)
@@ -271,7 +271,7 @@ impl Flowsheet {
         Ok(order)
     }
 
-    /// Kahn topological order over Set dependencies and streams accepted by
+    /// Kahn topological order over specification writes and streams accepted by
     /// `keep`, ties broken by unit identifier. A short order indicates a cycle.
     pub(crate) fn kahn_order(&self, keep: impl Fn(&Stream) -> bool) -> Vec<UnitId> {
         let mut incoming: BTreeMap<_, usize> = self.units().map(|u| (u.id, 0)).collect();
@@ -435,20 +435,18 @@ impl Flowsheet {
                 return Err(SolveError::cancelled());
             }
             report.order.push(id);
-            if let Some(SetSpec {
-                source: Some(source),
-                target: Some(target),
-            }) = SetSpec::of(&u.spec)
-            {
+            for (source, target) in SetSpec::writes(u) {
+                let Some(source) = source else { continue };
                 let value = source.read(&report).map_err(|e| fail(id, e))?;
-                let linked = report
-                    .linked_units
-                    .entry(target.unit)
-                    .or_insert_with(|| self.unit(target.unit).expect("checked Set target").clone());
+                let linked = report.linked_units.entry(target.unit).or_insert_with(|| {
+                    self.unit(target.unit)
+                        .expect("checked write target")
+                        .clone()
+                });
                 *target
                     .field
                     .slot(&mut linked.spec)
-                    .expect("checked Set field") = Some(value);
+                    .expect("checked writable field") = Some(value);
                 if let Some(issue) = linked
                     .issues()
                     .into_iter()
@@ -535,7 +533,7 @@ impl Flowsheet {
                 .map(|_| Chemistry::of(package))
                 .transpose()
                 .map_err(|e| fail(id, e.to_string()))?;
-            let balance = if u.kind.is_boundary() || u.kind == UnitKind::Spreadsheet {
+            let balance = if u.kind.is_boundary() || SpreadsheetSpec::for_report(spec).is_some() {
                 None
             } else {
                 Some(

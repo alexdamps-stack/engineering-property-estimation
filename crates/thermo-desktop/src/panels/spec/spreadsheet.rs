@@ -68,7 +68,7 @@ pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         }
     }
 
-    form(ui, &mut spec, &ed.fs);
+    form(ui, &mut spec, &ed.fs, false);
     if let Err(error) = ed.fs.try_set_spec(
         id,
         UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec.clone())),
@@ -106,7 +106,12 @@ pub(super) fn set_source(
     })
 }
 
-fn show_values(ui: &mut Ui, ed: &mut Editor, id: UnitId, spec: &SpreadsheetSpec) {
+pub(in crate::panels) fn show_values(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    id: UnitId,
+    spec: &SpreadsheetSpec,
+) {
     ui.add_space(8.0);
     ui.strong("Results");
     let fps = ed.fingerprints();
@@ -150,7 +155,7 @@ fn show_values(ui: &mut Ui, ed: &mut Editor, id: UnitId, spec: &SpreadsheetSpec)
         });
 }
 
-fn form(ui: &mut Ui, spec: &mut SpreadsheetSpec, fs: &Flowsheet) {
+pub(super) fn form(ui: &mut Ui, spec: &mut SpreadsheetSpec, fs: &Flowsheet, local_inlet: bool) {
     ui.label("Use A1-style references and +, -, *, / in formulas. Process values use SI units.");
     let (material, energy): (Vec<_>, Vec<_>) = fs
         .streams()
@@ -175,13 +180,20 @@ fn form(ui: &mut Ui, spec: &mut SpreadsheetSpec, fs: &Flowsheet) {
                         "Number",
                         "Text",
                         "Process input",
-                        "Material stream",
+                        if local_inlet {
+                            "Inlet value"
+                        } else {
+                            "Material stream"
+                        },
                         "Energy stream",
                     ];
                     ComboBox::from_id_salt("type")
                         .selected_text(labels[mode])
                         .show_ui(ui, |ui| {
                             for (index, label) in labels.into_iter().enumerate() {
+                                if local_inlet && !matches!(index, 0 | 1 | 4) {
+                                    continue;
+                                }
                                 if ui.selectable_label(mode == index, label).clicked()
                                     && mode != index
                                 {
@@ -221,7 +233,9 @@ fn form(ui: &mut Ui, spec: &mut SpreadsheetSpec, fs: &Flowsheet) {
                 }
                 SpreadsheetCell::Specification(input) => input_choice(ui, address, input, fs),
                 SpreadsheetCell::Material { stream, property } => {
-                    stream_choice(ui, address, stream, &material);
+                    if !local_inlet {
+                        stream_choice(ui, address, stream, &material);
+                    }
                     ComboBox::from_id_salt("property")
                         .selected_text(property.label())
                         .show_ui(ui, |ui| {

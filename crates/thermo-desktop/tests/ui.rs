@@ -382,6 +382,73 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
 }
 
 #[test]
+fn user_unit_mode_editor_configures_and_solves_a_portless_calculator() {
+    use flowsheet_core::units::simple_logical::CalculatorSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "calculator mode UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(500_000.0),
+            molar_flow_mol_s: None,
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    let tag = ed.fs.unit(feed).unwrap().name.clone();
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 0.0));
+    let stream = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(150.0, 100.0));
+    ed.selection = Some(Selection::Unit(unit));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Operating mode").click();
+    h.run();
+    h.get_by_label("Custom Unit").click();
+    h.run();
+    h.get_by_label("Output mappings");
+    h.get_by_label("Inlet values and formulas");
+    assert_eq!(h.state().editor().fs.unit(unit).unwrap().ports().len(), 3);
+    h.get_by_label("Operating mode").click();
+    h.run();
+    h.get_by_label("Calculator").click();
+    h.run();
+    assert!(h.state().editor().fs.unit(unit).unwrap().ports().is_empty());
+
+    h.get_by_label("Add cell").click();
+    h.run();
+    h.get_by_label("A1").click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "A1")
+        .click();
+    h.run();
+    h.event(Event::Text("=2 * 3".into()));
+    h.run();
+    h.get_by_label("Write A1 to process spec").click();
+    h.run();
+    h.get_by_label(&format!("{tag} · molar flow · Molar flow (mol/s)"))
+        .click();
+    h.run();
+    let calc = CalculatorSpec::of(&h.state().editor().fs.unit(unit).unwrap().spec).unwrap();
+    assert_eq!(calc.outputs[&"A1".parse().unwrap()].unit, feed);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let results = h.state().editor().results.as_ref().unwrap();
+    assert_eq!(results.streams[&stream].molar_flow_mol_s, 6.0);
+}
+
+#[test]
 fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::{

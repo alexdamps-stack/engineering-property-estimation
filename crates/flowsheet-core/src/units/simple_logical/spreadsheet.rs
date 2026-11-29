@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use crate::{Calculation, EnergyRole, Flowsheet, PortMedium, StreamId, UnitId, UnitSpec};
+use crate::{
+    Calculation, EnergyRole, Flowsheet, MaterialStream, PortMedium, StreamId, UnitId, UnitSpec,
+};
 
-use super::{SetQuantity, SetTarget, SimpleLogicalSpec};
+use super::{CalculatorSpec, SetQuantity, SetTarget, SimpleLogicalSpec};
 
 pub const SPREADSHEET_COLUMNS: usize = 8;
 pub const SPREADSHEET_ROWS: usize = 16;
@@ -84,6 +86,17 @@ impl MaterialCellProperty {
             Self::Pressure => "Absolute pressure (Pa)",
             Self::MolarEnthalpy => "Molar enthalpy (J/mol)",
         }
+    }
+
+    fn read(self, stream: &MaterialStream, missing_state: CellError) -> Result<f64, CellError> {
+        let state = || stream.state.as_ref().ok_or(missing_state);
+        finite(match self {
+            Self::MolarFlow => stream.molar_flow_mol_s,
+            Self::MassFlow => stream.mass_flow_kg_s(),
+            Self::Temperature => state()?.temperature_k,
+            Self::Pressure => state()?.pressure_pa,
+            Self::MolarEnthalpy => state()?.enthalpy(),
+        })
     }
 }
 
@@ -172,6 +185,7 @@ pub enum CellError {
     Unbound,
     UnavailableStream(StreamId),
     MissingState(StreamId),
+    MissingInletState,
     TextCell(CellAddress),
     ChooseSpecification,
     UnavailableSpecification(SetTarget),
@@ -195,6 +209,7 @@ impl fmt::Display for CellError {
                 write!(f, "No solved stream of this type for {stream}")
             }
             Self::MissingState(stream) => write!(f, "Stream {stream} has no thermodynamic state"),
+            Self::MissingInletState => f.write_str("The material inlet has no thermodynamic state"),
             Self::TextCell(cell) => write!(f, "Cell {cell} contains text"),
             Self::ChooseSpecification => f.write_str("Choose a process input"),
             Self::UnavailableSpecification(input) => {
@@ -227,6 +242,11 @@ impl SpreadsheetSpec {
         }
     }
 
+    /// Cells that can show solved values or supply a typed process write.
+    pub fn for_report(spec: &UnitSpec) -> Option<&Self> {
+        Self::of(spec).or_else(|| CalculatorSpec::of(spec).map(|calculator| &calculator.sheet))
+    }
+
     /// Cell inputs reachable from a selected output, including the output itself.
     pub fn dependencies(&self, root: CellAddress) -> BTreeSet<CellAddress> {
         let mut cells = BTreeSet::new();
@@ -257,11 +277,20 @@ impl SpreadsheetSpec {
     /// Live values for formulas and saved inputs before a process solve.
     /// Stream bindings return unavailable until solved values are supplied.
     pub fn preview(&self, fs: &Flowsheet) -> SpreadsheetResults {
-        self.evaluate_with(fs, None, self.cells.keys().copied())
+        self.evaluate_with(Some(fs), None, None, self.cells.keys().copied())
     }
 
     pub(crate) fn evaluate(&self, solved: &Calculation) -> SpreadsheetResults {
-        self.evaluate_with(solved.topology(), Some(solved), self.cells.keys().copied())
+        self.evaluate_with(
+            Some(solved.topology()),
+            Some(solved),
+            None,
+            self.cells.keys().copied(),
+        )
+    }
+
+    pub(super) fn evaluate_inlet(&self, inlet: &MaterialStream) -> SpreadsheetResults {
+        self.evaluate_with(None, None, Some(inlet), self.cells.keys().copied())
     }
 
     pub(crate) fn evaluate_cell(
@@ -270,8 +299,9 @@ impl SpreadsheetSpec {
         solved: &Calculation,
     ) -> Result<f64, CellError> {
         self.evaluate_with(
-            solved.topology(),
+            Some(solved.topology()),
             Some(solved),
+            None,
             self.dependencies(address).iter().copied(),
         )
         .remove(&address)
@@ -280,8 +310,9 @@ impl SpreadsheetSpec {
 
     fn evaluate_with(
         &self,
-        fs: &Flowsheet,
+        fs: Option<&Flowsheet>,
         solved: Option<&Calculation>,
+        inlet: Option<&MaterialStream>,
         addresses: impl Iterator<Item = CellAddress> + Clone,
     ) -> SpreadsheetResults {
         let formulas: BTreeMap<_, _> = addresses
@@ -295,6 +326,7 @@ impl SpreadsheetSpec {
             spec: self,
             fs,
             solved,
+            inlet,
             formulas: &formulas,
             results: cycles(&formulas),
         };
@@ -315,8 +347,9 @@ impl SpreadsheetSpec {
 
 struct Evaluator<'a> {
     spec: &'a SpreadsheetSpec,
-    fs: &'a Flowsheet,
+    fs: Option<&'a Flowsheet>,
     solved: Option<&'a Calculation>,
+    inlet: Option<&'a MaterialStream>,
     formulas: &'a BTreeMap<CellAddress, Result<Vec<Op>, CellError>>,
     results: SpreadsheetResults,
 }
@@ -338,7 +371,7 @@ impl Evaluator<'_> {
                     let input = input.ok_or(CellError::ChooseSpecification)?;
                     let value = self
                         .fs
-                        .unit(input.unit)
+                        .and_then(|fs| fs.unit(input.unit))
                         .and_then(|unit| input.field.input(&unit.spec));
                     finite(
                         value
@@ -388,19 +421,15 @@ impl Evaluator<'_> {
         id: Option<StreamId>,
         property: MaterialCellProperty,
     ) -> Result<f64, CellError> {
+        if let (None, Some(inlet)) = (id, self.inlet) {
+            return property.read(inlet, CellError::MissingInletState);
+        }
         let id = id.ok_or(CellError::Unbound)?;
         let stream = self
             .solved
             .and_then(|solved| solved.streams.get(&id))
             .ok_or(CellError::UnavailableStream(id))?;
-        let state = || stream.state.as_ref().ok_or(CellError::MissingState(id));
-        finite(match property {
-            MaterialCellProperty::MolarFlow => stream.molar_flow_mol_s,
-            MaterialCellProperty::MassFlow => stream.mass_flow_kg_s(),
-            MaterialCellProperty::Temperature => state()?.temperature_k,
-            MaterialCellProperty::Pressure => state()?.pressure_pa,
-            MaterialCellProperty::MolarEnthalpy => state()?.enthalpy(),
-        })
+        property.read(stream, CellError::MissingState(id))
     }
 }
 

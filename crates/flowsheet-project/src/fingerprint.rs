@@ -118,10 +118,10 @@ impl Fingerprints {
                 .map(|u| (u.id, local_inputs(fs, feeds, u.id)))
                 .collect();
             for u in fs.units() {
-                if let Some(target) = SetSpec::of(&u.spec).and_then(|s| s.target)
-                    && let Some(node) = inputs.get_mut(&target.unit)
-                {
-                    node.upstream.push(u.id);
+                for (_, target) in SetSpec::writes(u) {
+                    if let Some(node) = inputs.get_mut(&target.unit) {
+                        node.upstream.push(u.id);
+                    }
                 }
             }
             for u in fs.units() {
@@ -256,7 +256,10 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
     }
     if let Some(source) = SetSpec::of(&u.spec).and_then(|s| s.source) {
         if let SetSource::SpreadsheetCell { sheet, cell, .. } = source {
-            if let Some(spec) = fs.unit(sheet).and_then(|u| SpreadsheetSpec::of(&u.spec)) {
+            if let Some(spec) = fs
+                .unit(sheet)
+                .and_then(|u| SpreadsheetSpec::for_report(&u.spec))
+            {
                 h.field("set spreadsheet source");
                 for address in spec.dependencies(cell) {
                     h.field(&address.to_string());
@@ -276,7 +279,7 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
             upstream.push(producer);
         }
     }
-    if let Some(spec) = SpreadsheetSpec::of(&u.spec) {
+    if let Some(spec) = SpreadsheetSpec::for_report(&u.spec) {
         for (&address, cell) in &spec.cells {
             hash_sheet_binding(fs, address, cell, true, &mut h, &mut upstream);
         }

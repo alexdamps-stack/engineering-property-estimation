@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, Flowsheet, PressureSpec, SeparatorThermal, SpecIssue,
-    SpecProblem, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
+    SpecProblem, StreamId, ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
 };
 
-use super::{CellAddress, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec};
+use super::{CalculatorSpec, CellAddress, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetQuantity {
@@ -146,8 +146,8 @@ impl SetSource {
         let unit = fs
             .unit(sheet)
             .ok_or_else(|| format!("source spreadsheet {sheet} is missing"))?;
-        let spec = SpreadsheetSpec::of(&unit.spec)
-            .ok_or_else(|| format!("{} is not a spreadsheet", unit.name))?;
+        let spec = SpreadsheetSpec::for_report(&unit.spec)
+            .ok_or_else(|| format!("{} does not contain calculation cells", unit.name))?;
         let address = format!("{} {cell}", unit.name);
         let input = spec
             .cells
@@ -177,7 +177,7 @@ impl SetSource {
         match self {
             Self::SpreadsheetCell { sheet, cell, .. } => {
                 let unit = report.topology().unit(sheet).expect("checked spreadsheet");
-                let spec = SpreadsheetSpec::of(&unit.spec).expect("checked spreadsheet spec");
+                let spec = SpreadsheetSpec::for_report(&unit.spec).expect("checked cell source");
                 spec.evaluate_cell(cell, report)
                     .map_err(|e| format!("{} {cell}: {e}", unit.name))
             }
@@ -353,6 +353,25 @@ impl SetSpec {
         }
     }
 
+    /// Specification writes declared by Set and Calculator. A draft Set
+    /// target can be present while its source is still unset.
+    pub fn writes(unit: &Unit) -> impl Iterator<Item = (Option<SetSource>, SetTarget)> + '_ {
+        let set =
+            Self::of(&unit.spec).and_then(|spec| spec.target.map(|target| (spec.source, target)));
+        let calculator = CalculatorSpec::of(&unit.spec)
+            .into_iter()
+            .flat_map(|spec| &spec.outputs)
+            .map(move |(&cell, &target)| {
+                let source = SetSource::SpreadsheetCell {
+                    sheet: unit.id,
+                    cell,
+                    quantity: Some(target.field.quantity()),
+                };
+                (Some(source), target)
+            });
+        set.into_iter().chain(calculator)
+    }
+
     pub(super) fn issues(&self) -> Vec<SpecIssue> {
         [
             ("source link", self.source.is_none()),
@@ -390,70 +409,73 @@ impl SetPlan {
 impl Flowsheet {
     pub(crate) fn set_plan(&self) -> SetPlan {
         let mut plan = SetPlan::default();
-        for unit in self.set_units() {
-            let Some(SetSpec {
-                source: Some(source),
-                target: Some(target),
-            }) = SetSpec::of(&unit.spec)
-            else {
-                continue;
-            };
-            let validate = || {
-                let producers = source.dependencies(self)?;
-                let to = self.unit(target.unit).ok_or("target unit is missing")?;
-                match target.field.input(&to.spec) {
-                    None => {
-                        return Err(
-                            "target field is unavailable in the selected specification mode".into(),
-                        );
+        for unit in self.spec_writer_units() {
+            for (source, target) in SetSpec::writes(unit) {
+                let Some(source) = source else { continue };
+                let validate = || {
+                    let producers = source.dependencies(self)?;
+                    let to = self.unit(target.unit).ok_or("target unit is missing")?;
+                    match target.field.input(&to.spec) {
+                        None => {
+                            return Err(
+                                "target field is unavailable in the selected specification mode"
+                                    .into(),
+                            );
+                        }
+                        Some(Some(_)) => {
+                            return Err(format!(
+                                "clear the fixed {} on {} before linking it",
+                                target.field.label(),
+                                to.name
+                            ));
+                        }
+                        Some(None) => {}
                     }
-                    Some(Some(_)) => {
+                    if !source.is_compatible(target.field) {
                         return Err(format!(
-                            "clear the fixed {} on {} before linking it",
+                            "source quantity is incompatible with {} on {}",
                             target.field.label(),
                             to.name
                         ));
                     }
-                    Some(None) => {}
-                }
-                if !source.is_compatible(target.field) {
-                    return Err(format!(
-                        "source quantity is incompatible with {} on {}",
-                        target.field.label(),
-                        to.name
-                    ));
-                }
-                if let Some(writer) = plan.writers.get(target) {
-                    return Err(format!(
-                        "{} on {} already has a Set writer ({})",
-                        target.field.label(),
-                        to.name,
-                        self.unit(*writer).expect("writer").name
-                    ));
-                }
-                Ok(producers)
-            };
-            match validate() {
-                Ok(producers) => {
-                    plan.edges
-                        .extend(producers.into_iter().map(|producer| (producer, unit.id)));
-                    plan.edges.push((unit.id, target.unit));
-                    plan.writers.insert(*target, unit.id);
-                }
-                Err(message) => {
-                    plan.invalid_units.insert(unit.id);
-                    plan.diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::InvalidSetLink(unit.id),
-                        message: format!("{}: {message}.", unit.name),
-                    });
+                    if let Some(writer) = plan.writers.get(&target) {
+                        let writer = self.unit(*writer).expect("writer");
+                        let owner = if writer.kind == UnitKind::Set {
+                            "Set"
+                        } else {
+                            "Calculator"
+                        };
+                        return Err(format!(
+                            "{} on {} already has a {owner} writer ({})",
+                            target.field.label(),
+                            to.name,
+                            writer.name
+                        ));
+                    }
+                    Ok(producers)
+                };
+                match validate() {
+                    Ok(producers) => {
+                        plan.edges
+                            .extend(producers.into_iter().map(|producer| (producer, unit.id)));
+                        plan.edges.push((unit.id, target.unit));
+                        plan.writers.insert(target, unit.id);
+                    }
+                    Err(message) => {
+                        plan.invalid_units.insert(unit.id);
+                        plan.diagnostics.push(Diagnostic {
+                            kind: DiagnosticKind::InvalidSetLink(unit.id),
+                            message: format!("{}: {message}.", unit.name),
+                        });
+                    }
                 }
             }
         }
         plan
     }
 
-    // Find a strongly connected component containing a Set. Material-only
-    // recycles remain the responsibility of the tear-stream solver.
+    // Find a strongly connected component containing a specification writer.
+    // Material-only recycles remain the responsibility of the tear-stream solver.
     pub(crate) fn set_cycle(&self, plan: &SetPlan) -> Option<Vec<UnitId>> {
         if plan.edges.is_empty() {
             return None;
@@ -498,9 +520,11 @@ impl Flowsheet {
                 }
             }
             if component.len() > 1
-                && component
-                    .iter()
-                    .any(|&id| self.unit(id).expect("unit").kind == UnitKind::Set)
+                && component.iter().any(|&id| {
+                    SetSpec::writes(self.unit(id).expect("unit"))
+                        .next()
+                        .is_some()
+                })
             {
                 return Some(component);
             }

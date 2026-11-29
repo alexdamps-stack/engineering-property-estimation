@@ -22,6 +22,7 @@ mod rotating;
 mod simple_logical;
 mod solids;
 pub(super) mod spreadsheet;
+pub(super) mod user_unit;
 
 /// Specification form; mutually exclusive choices use radio buttons
 /// (proposal section 3).

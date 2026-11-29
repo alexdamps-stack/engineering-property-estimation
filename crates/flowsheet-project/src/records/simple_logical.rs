@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    AuditDirection, AuditReference, AuditSource, BalanceSpec, CellAddress, ComponentSplitterSpec,
-    MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty, MultiplierSpec,
-    SelectorSpec, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
-    SpreadsheetCell, SpreadsheetSpec, TankSpec, VirtualStreamSpec,
+    AuditDirection, AuditReference, AuditSource, BalanceSpec, CalculatorSpec, CellAddress,
+    ComponentSplitterSpec, CustomThermal, CustomUnitSpec, MAX_SELECTOR_INLETS,
+    MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty, MultiplierSpec, SelectorSpec, SetQuantity,
+    SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell,
+    SpreadsheetSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
 };
 use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,10 @@ mod cell_address {
             .map_err(D::Error::custom)
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct CellAddressRecord(#[serde(with = "cell_address")] CellAddress);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -222,7 +227,32 @@ pub(crate) enum SimpleLogicalRecord {
     },
     RecycleBlock {},
     ControlBlock {},
-    UserUnit {},
+    UserUnit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<Box<UserUnitModeRecord>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum UserUnitModeRecord {
+    Custom {
+        cells: BTreeMap<String, CellRecord>,
+        outlet_pressure: Option<CellAddressRecord>,
+        thermal: CustomThermalRecord,
+    },
+    Calculator {
+        cells: BTreeMap<String, CellRecord>,
+        outputs: BTreeMap<String, SetTargetRecord>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CustomThermalRecord {
+    Adiabatic,
+    OutletTemperature(Option<CellAddressRecord>),
+    Duty(Option<CellAddressRecord>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -396,29 +426,28 @@ impl SimpleLogicalRecord {
                     check_link_id(target.unit, "Set target unit")?;
                 }
             }
-            Self::Spreadsheet { cells } => {
-                for (address, cell) in cells {
-                    if let CellRecord::Number { value } = cell
-                        && !value.is_finite()
-                    {
-                        return Err(format!(
-                            "spreadsheet cell {address}: expected a finite number"
-                        ));
-                    }
-                    if let CellRecord::Material {
-                        stream: Some(id), ..
-                    }
-                    | CellRecord::Energy { stream: Some(id) } = cell
-                    {
-                        check_link_id(*id, "stream ID")
-                            .map_err(|e| format!("spreadsheet cell {address}: {e}"))?;
-                    }
-                    if let CellRecord::Specification { input: Some(input) } = cell {
-                        check_link_id(input.unit, "input unit ID")
-                            .map_err(|e| format!("spreadsheet cell {address}: {e}"))?;
+            Self::Spreadsheet { cells } => check_cells(cells)?,
+            Self::UserUnit { mode: Some(mode) } => match mode.as_ref() {
+                UserUnitModeRecord::Custom { cells, .. } => {
+                    check_cells(cells)?;
+                    if cells.values().any(|cell| {
+                        !matches!(
+                            cell,
+                            CellRecord::Number { .. }
+                                | CellRecord::Formula { .. }
+                                | CellRecord::Material { stream: None, .. }
+                        )
+                    }) {
+                        return Err("Custom Unit can only bind local inlet properties".into());
                     }
                 }
-            }
+                UserUnitModeRecord::Calculator { cells, outputs } => {
+                    check_cells(cells)?;
+                    for target in outputs.values() {
+                        check_link_id(target.unit, "Calculator target unit")?;
+                    }
+                }
+            },
             Self::Selector { inlets, .. } => {
                 count_in(*inlets, "inlets", 2..=MAX_SELECTOR_INLETS)?;
             }
@@ -464,6 +493,50 @@ impl SimpleLogicalRecord {
     }
 }
 
+fn check_cells(cells: &BTreeMap<String, CellRecord>) -> Result<(), String> {
+    for (address, cell) in cells {
+        let check = match cell {
+            CellRecord::Number { value } if !value.is_finite() => {
+                Err("expected a finite number".into())
+            }
+            CellRecord::Material {
+                stream: Some(id), ..
+            }
+            | CellRecord::Energy { stream: Some(id) } => check_link_id(*id, "stream ID"),
+            CellRecord::Specification { input: Some(input) } => {
+                check_link_id(input.unit, "input unit ID")
+            }
+            _ => Ok(()),
+        };
+        check.map_err(|e| format!("spreadsheet cell {address}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn write_cells(sheet: &SpreadsheetSpec) -> BTreeMap<String, CellRecord> {
+    sheet
+        .cells
+        .iter()
+        .map(|(address, cell)| (address.to_string(), cell.into()))
+        .collect()
+}
+
+fn read_cell_map<R, T: From<R>>(
+    records: BTreeMap<String, R>,
+    label: &str,
+) -> Result<BTreeMap<CellAddress, T>, String> {
+    let mut cells = BTreeMap::new();
+    for (address, value) in records {
+        let address = address
+            .parse::<CellAddress>()
+            .map_err(|e| format!("{label} '{address}': {e}"))?;
+        if cells.insert(address, value.into()).is_some() {
+            return Err(format!("{label} {address} appears twice"));
+        }
+    }
+    Ok(cells)
+}
+
 impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
     fn from(s: &SimpleLogicalSpec) -> Self {
         use SimpleLogicalSpec as S;
@@ -496,11 +569,7 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                 target: s.target.map(Into::into),
             },
             S::Spreadsheet(s) => Self::Spreadsheet {
-                cells: s
-                    .cells
-                    .iter()
-                    .map(|(address, cell)| (address.to_string(), cell.into()))
-                    .collect(),
+                cells: write_cells(s),
             },
             S::Balance(spec) => Self::Balance {
                 mode: match spec {
@@ -512,7 +581,34 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
             },
             S::RecycleBlock(_) => Self::RecycleBlock {},
             S::ControlBlock(_) => Self::ControlBlock {},
-            S::UserUnit(_) => Self::UserUnit {},
+            S::UserUnit(s) => Self::UserUnit {
+                mode: match s {
+                    UserUnitSpec::Unconfigured => None,
+                    UserUnitSpec::Custom(spec) => Some(Box::new(UserUnitModeRecord::Custom {
+                        cells: write_cells(&spec.sheet),
+                        outlet_pressure: spec.outlet_pressure.map(CellAddressRecord),
+                        thermal: match spec.thermal {
+                            CustomThermal::Adiabatic => CustomThermalRecord::Adiabatic,
+                            CustomThermal::OutletTemperature(cell) => {
+                                CustomThermalRecord::OutletTemperature(cell.map(CellAddressRecord))
+                            }
+                            CustomThermal::Duty(cell) => {
+                                CustomThermalRecord::Duty(cell.map(CellAddressRecord))
+                            }
+                        },
+                    })),
+                    UserUnitSpec::Calculator(spec) => {
+                        Some(Box::new(UserUnitModeRecord::Calculator {
+                            cells: write_cells(&spec.sheet),
+                            outputs: spec
+                                .outputs
+                                .iter()
+                                .map(|(address, &target)| (address.to_string(), target.into()))
+                                .collect(),
+                        }))
+                    }
+                },
+            },
         }
     }
 }
@@ -566,18 +662,9 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 source: source.map(Into::into),
                 target: target.map(Into::into),
             }),
-            R::Spreadsheet { cells } => {
-                let mut spec = SpreadsheetSpec::default();
-                for (address, cell) in cells {
-                    let address = address
-                        .parse::<CellAddress>()
-                        .map_err(|e| format!("spreadsheet cell '{address}': {e}"))?;
-                    if spec.cells.insert(address, cell.into()).is_some() {
-                        return Err(format!("spreadsheet cell {address} appears twice"));
-                    }
-                }
-                Self::Spreadsheet(spec)
-            }
+            R::Spreadsheet { cells } => Self::Spreadsheet(SpreadsheetSpec {
+                cells: read_cell_map(cells, "spreadsheet cell")?,
+            }),
             R::Balance { mode } => Self::Balance(match mode {
                 Some(BalanceModeRecord::Audit { references }) => BalanceSpec::Audit {
                     references: references.into_iter().map(Into::into).collect(),
@@ -586,7 +673,36 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
             }),
             R::RecycleBlock {} => Self::RecycleBlock(Default::default()),
             R::ControlBlock {} => Self::ControlBlock(Default::default()),
-            R::UserUnit {} => Self::UserUnit(Default::default()),
+            R::UserUnit { mode } => Self::UserUnit(match mode.map(|mode| *mode) {
+                None => UserUnitSpec::Unconfigured,
+                Some(UserUnitModeRecord::Custom {
+                    cells,
+                    outlet_pressure,
+                    thermal,
+                }) => UserUnitSpec::Custom(CustomUnitSpec {
+                    sheet: SpreadsheetSpec {
+                        cells: read_cell_map(cells, "Custom Unit cell")?,
+                    },
+                    outlet_pressure: outlet_pressure.map(|cell| cell.0),
+                    thermal: match thermal {
+                        CustomThermalRecord::Adiabatic => CustomThermal::Adiabatic,
+                        CustomThermalRecord::OutletTemperature(cell) => {
+                            CustomThermal::OutletTemperature(cell.map(|cell| cell.0))
+                        }
+                        CustomThermalRecord::Duty(cell) => {
+                            CustomThermal::Duty(cell.map(|cell| cell.0))
+                        }
+                    },
+                }),
+                Some(UserUnitModeRecord::Calculator { cells, outputs }) => {
+                    UserUnitSpec::Calculator(CalculatorSpec {
+                        sheet: SpreadsheetSpec {
+                            cells: read_cell_map(cells, "Calculator cell")?,
+                        },
+                        outputs: read_cell_map(outputs, "Calculator output")?,
+                    })
+                }
+            }),
         })
     }
 }

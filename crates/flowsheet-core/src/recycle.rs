@@ -538,7 +538,9 @@ impl Flowsheet {
         package: &dyn FlowsheetPackage,
     ) -> Result<Option<String>, SolveError> {
         for u in self.units().filter(|u| {
-            !u.kind.is_boundary() && !matches!(u.kind, UnitKind::Balance | UnitKind::Spreadsheet)
+            !u.kind.is_boundary()
+                && u.kind != UnitKind::Balance
+                && crate::units::simple_logical::SpreadsheetSpec::for_report(&u.spec).is_none()
         }) {
             let ports = self.unit_ports(u);
             let stream = |s: &Option<StreamId>| {

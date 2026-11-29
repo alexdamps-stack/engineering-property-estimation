@@ -7,8 +7,10 @@ use crate::unit::{
     EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue, SpecProblem, Unit, UnitId,
     UnitKind, UnitSpec, ports_for,
 };
-use crate::units::simple_logical::{AuditSource, BalanceSpec, SetPlan, SetSource, SetSpec};
-use crate::units::{SimpleLogicalSpec, simple_logical::SpreadsheetCell};
+use crate::units::simple_logical::{
+    AuditSource, BalanceSpec, CalculatorSpec, SetPlan, SetSource, SetSpec, SpreadsheetCell,
+    SpreadsheetSpec,
+};
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
 /// the interoperable integer range for JSON readers using binary64 numbers.
@@ -219,7 +221,7 @@ pub enum UnitStatus {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flowsheet {
     units: BTreeMap<UnitId, Unit>,
-    set_unit_ids: BTreeSet<UnitId>,
+    spec_writer_unit_ids: BTreeSet<UnitId>,
     streams: BTreeMap<StreamId, Stream>,
     next_unit: u64,
     next_stream: u64,
@@ -243,8 +245,8 @@ impl Flowsheet {
         self.units.values()
     }
 
-    pub(crate) fn set_units(&self) -> impl Iterator<Item = &Unit> {
-        self.set_unit_ids.iter().map(|id| &self.units[id])
+    pub(crate) fn spec_writer_units(&self) -> impl Iterator<Item = &Unit> {
+        self.spec_writer_unit_ids.iter().map(|id| &self.units[id])
     }
 
     /// Streams in identifier order.
@@ -348,8 +350,8 @@ impl Flowsheet {
     }
 
     fn insert_unit(&mut self, unit: Unit) {
-        if unit.kind == UnitKind::Set {
-            self.set_unit_ids.insert(unit.id);
+        if matches!(unit.kind, UnitKind::Set | UnitKind::UserUnit) {
+            self.spec_writer_unit_ids.insert(unit.id);
         }
         self.units.insert(unit.id, unit);
     }
@@ -357,8 +359,8 @@ impl Flowsheet {
     /// Removes a unit and every stream attached to it. Returns the removed unit.
     pub fn remove_unit(&mut self, id: UnitId) -> Option<Unit> {
         let unit = self.units.remove(&id)?;
-        if unit.kind == UnitKind::Set {
-            self.set_unit_ids.remove(&id);
+        if matches!(unit.kind, UnitKind::Set | UnitKind::UserUnit) {
+            self.spec_writer_unit_ids.remove(&id);
         }
         self.streams
             .retain(|_, s| s.from.unit != id && s.to.unit != id);
@@ -501,7 +503,7 @@ impl Flowsheet {
     ///
     /// Identifiers must lie in `1..=`[`MAX_IDENTIFIER`]. Identifier counters
     /// continue after the largest stored identifier, including dangling references in Set,
-    /// Balance and Spreadsheet specs. Tag counters continue after
+    /// Balance, Spreadsheet and Calculator specs. Tag counters continue after
     /// the largest stored tag number of each series (numbers above
     /// [`MAX_IDENTIFIER`] count as user-chosen names), so new units never
     /// reuse a stored identifier or generated tag. The restored flowsheet
@@ -526,7 +528,7 @@ impl Flowsheet {
             fs.next_unit = fs.next_unit.max(unit.id.0);
             // A deleted stream must stay unresolved after saving and
             // reopening the project, even if new streams are connected.
-            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &unit.spec {
+            if let Some(spec) = SpreadsheetSpec::for_report(&unit.spec) {
                 for cell in spec.cells.values() {
                     if let Some(id) = cell.stream().filter(|id| id.0 <= MAX_IDENTIFIER) {
                         fs.next_stream = fs.next_stream.max(id.0);
@@ -582,9 +584,9 @@ impl Flowsheet {
                     }
                     _ => {}
                 }
-                if let Some(target) = set.target
-                    && target.unit.0 <= MAX_IDENTIFIER
-                {
+            }
+            for (_, target) in SetSpec::writes(unit) {
+                if target.unit.0 <= MAX_IDENTIFIER {
                     fs.next_unit = fs.next_unit.max(target.unit.0);
                 }
             }
@@ -790,13 +792,21 @@ impl Flowsheet {
         }
         self.energy_diagnostics(&mut out);
         if let Some(mut cycle) = self.set_cycle(&plan) {
-            cycle.sort_by_key(|&id| (self.units[&id].kind != UnitKind::Set, id));
+            cycle.sort_by_key(|&id| (SetSpec::writes(&self.units[&id]).next().is_none(), id));
             let names: Vec<_> = cycle
                 .iter()
                 .map(|id| self.units[id].name.as_str())
                 .collect();
+            let label = if cycle
+                .iter()
+                .any(|id| CalculatorSpec::of(&self.units[id].spec).is_some())
+            {
+                "Calculator/Set"
+            } else {
+                "Set"
+            };
             out.push(Diagnostic {
-                message: format!("Set dependency cycle involving {}.", names.join(", ")),
+                message: format!("{label} dependency cycle involving {}.", names.join(", ")),
                 kind: DiagnosticKind::SetCycle(cycle),
             });
         }

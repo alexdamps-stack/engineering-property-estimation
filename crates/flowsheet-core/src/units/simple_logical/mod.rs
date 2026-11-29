@@ -1,8 +1,8 @@
 //! Simple and logical group: component splitter (#172), multiplier /
 //! duplicator (#173), selector (#174), Virtual Stream, stream cutter (#175), tank (#178),
 //! adjust (#212), set (#213), spreadsheet / calculator (#214), balance
-//! (#215), recycle block (#216), control blocks (#217) and user / CAPE-OPEN
-//! unit (#218).
+//! (#215), recycle block (#216), control blocks (#217) and native User unit
+//! modes (#218).
 //!
 //! Owned by the simple/logical work package (`docs/a17-architecture.md`).
 //! Logical blocks (adjust, set, spreadsheet, control) have no material
@@ -13,6 +13,7 @@ mod component_splitter;
 mod set;
 mod spreadsheet;
 mod tank;
+mod user_unit;
 mod virtual_stream;
 
 pub(crate) use balance::audit;
@@ -22,6 +23,7 @@ pub(crate) use set::SetPlan;
 pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
 pub use tank::TankSpec;
+pub use user_unit::{CalculatorSpec, CustomThermal, CustomUnitSpec, UserUnitSpec};
 pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
 
 use super::{CalcContext, DRAWN_ONLY, GroupSpec, UnitInputs, UnitOutput, kind_info, numbered};
@@ -82,6 +84,7 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         | UnitKind::Set
         | UnitKind::Tank
         | UnitKind::Balance
+        | UnitKind::UserUnit
         | UnitKind::RecycleBlock => CalculationStatus::Calculated,
         _ => DRAWN_ONLY,
     }
@@ -114,7 +117,7 @@ pub enum SimpleLogicalSpec {
     RecycleBlock(RecycleBlockSpec),
     /// Control block (#217).
     ControlBlock(ControlBlockSpec),
-    /// User / CAPE-OPEN unit (#218).
+    /// Custom Unit or Calculator (#218).
     UserUnit(UserUnitSpec),
 }
 
@@ -164,10 +167,6 @@ pub struct RecycleBlockSpec {}
 /// Control block specification (#217).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlBlockSpec {}
-
-/// User / CAPE-OPEN unit specification (#218).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct UserUnitSpec {}
 
 /// Default specification of a simple/logical kind.
 pub(crate) fn default_spec(kind: UnitKind) -> SimpleLogicalSpec {
@@ -242,6 +241,7 @@ impl GroupSpec for SimpleLogicalSpec {
             SimpleLogicalSpec::Tank(s) => s.issues(),
             SimpleLogicalSpec::VirtualStream(s) => s.issues(),
             SimpleLogicalSpec::Set(s) => s.issues(),
+            SimpleLogicalSpec::UserUnit(s) => s.issues(),
             SimpleLogicalSpec::Balance(BalanceSpec::Audit { references })
                 if references.is_empty() =>
             {
@@ -276,6 +276,12 @@ pub(crate) fn calculate(
             component_splitter::calculate(s, &inputs.material[0], ctx)
         }
         SimpleLogicalSpec::Tank(s) => tank::calculate(s, &inputs.material[0], ctx),
+        SimpleLogicalSpec::UserUnit(UserUnitSpec::Custom(s)) => {
+            s.calculate(&inputs.material[0], ctx)
+        }
+        SimpleLogicalSpec::UserUnit(UserUnitSpec::Calculator(_)) => {
+            Ok(UnitOutput::new(vec![], 0.0, vec![]))
+        }
         SimpleLogicalSpec::VirtualStream(s) => s.calculate(inputs.material, ctx.component_count()),
         // Its dependency and specification write are handled by the engine.
         SimpleLogicalSpec::Set(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),
