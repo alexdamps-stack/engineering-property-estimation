@@ -1623,6 +1623,17 @@ fn pipe_segment_switches_to_the_gas_model_and_solves() {
     h.get_by_label("Net pressure drop (inlet − outlet)");
     let result = h.state().editor().results.as_ref().unwrap();
     assert!(result.streams[&outlet].state.as_ref().unwrap().pressure_pa < 2e6);
+
+    h.get_by_label("Homogeneous vapor–liquid").click();
+    h.run();
+    assert!(h.query_by_label("Reference density").is_none());
+    assert_eq!(
+        h.state().editor().fs.unit(pipe).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+            flow_model: PipeFlowModel::HomogeneousVaporLiquid,
+            ..spec
+        })),
+    );
 }
 
 #[test]

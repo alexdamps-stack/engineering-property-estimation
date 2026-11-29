@@ -60,7 +60,7 @@ driving a compressor). The machines call the package PS flash (`FlowsheetPackage
 | Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive process duty, a fixed terminal approach, or effective UA for rating. Assign pressure drop, ambient air temperature, dry-air mass flow, and optional nonnegative fan power. | Analytical countercurrent effectiveness, sensible-air and fan energy balances, TP/PH agreement, terminal feasibility and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
 | Fired heater | #180 | calculated | Specify process outlet temperature, nonnegative process duty, or duty from an energy stream, with an assigned pressure drop. | Reverse of the independent process cooler reference for PR and PR-BM, plus sign, connection and zero-flow checks. | Duty-only model with one material inlet and one outlet. ISO asset `s2-2533-furnace`. |
 | Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on all but one pass. The last degree of freedom closes the heat balance. Optionally check the minimum approach through full-span heat-duty zones. | Independent dilute-gas heat-capacity integral, propane saturation plateaus, heat closure, and fixed-approach solve and v4 reload checks. | Full-span countercurrent feasibility for a prescribed duty distribution. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
-| Pipe segment | #183 | calculated (partial) | Choose incompressible liquid or low-Mach compressible gas. Assign length, inside diameter, Darcy friction factor and signed elevation change. An optional reference density applies to liquid flow. | Independent pressure and energy cases for both modes, phase and domain failures, and v4 reload. | Adiabatic full-bore, single-phase models. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
+| Pipe segment | #183 | calculated (partial) | Choose incompressible liquid, low-Mach compressible gas, or homogeneous vapor–liquid flow. Assign length, inside diameter, Darcy friction factor and signed elevation change. An optional reference density applies to liquid flow. | Independent pressure and energy cases, phase and domain failures, and v4 reload. | Adiabatic full-bore flow. The vapor–liquid mode requires equal phase velocities and both phases throughout. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
 
 The air cooler and fired heater carry the process molar flow and overall composition through one
 equilibrium outlet. Assigned outlet temperature uses TP and derives process duty
@@ -247,11 +247,11 @@ other thermal settings before solving.
 
 ### Pipe segment
 
-Both flow models apply to steady forward flow through a full, circular pipe of
+The flow models apply to steady forward flow through a full, circular pipe of
 constant inside diameter and uniform grade. Enter the Darcy friction factor
 for the operating conditions. Length and diameter must be positive, the factor
 must be nonnegative, and the magnitude of the elevation change cannot exceed
-the pipe length. Positive elevation change raises the outlet. Both models
+the pipe length. Positive elevation change raises the outlet. All models
 preserve molar flow and overall composition. The energy balance counts
 $\dot m g\Delta z$ separately. The optional legacy heat port reports zero to
 a calculated energy source. The pipe rejects a nonzero heat specification.
@@ -331,17 +331,67 @@ use constant ideal-gas entropy to obtain 190300.782761 and 210069.999724 Pa,
 respectively. These references verify the reduced equations within 0.02 Pa
 and the tests also check temperature, component flow and energy closure.
 
+#### Homogeneous vapor–liquid flow
+
+Choose this mode when both phases can be represented by a common velocity and
+local thermodynamic equilibrium. Use an effective two-phase Darcy friction
+factor for those conditions. The model applies the reduced momentum equation
+above with the homogeneous density. The mixture specific volume is
+$v=1/\rho=(1-q)/\rho_l+q/\rho_v$, where $q$ is **mass** vapor quality.
+The package provides the phase mole amounts, compositions and volumes. The
+pipe divides their total volume by their total mass so that different phase
+molar masses are accounted for. The PH flash updates phase amounts and
+densities as pressure and elevation change. The same adiabatic molar enthalpy
+relation closes the energy balance. [Lee, Devahdhanush and Mudawar (2017),
+eqs. (17) and (20), with the Fanning factor converted to Darcy](https://engineering.purdue.edu/mudawar/files/articles-all/2017/2017-09.pdf).
+
+At each integration sample the package must return one vapor and one denser
+liquid with positive amounts and volumes, within the flash interval and
+without an extrapolation flag. The method also tests a centered PH stencil
+with pressure perturbations of $10^{-5}p$ and molar enthalpy perturbations
+of $10^{-5}RT$. With $v_m$ the mixture molar volume and $h$ molar enthalpy,
+it requires $(\partial v/\partial p)_h + v_m(\partial v/\partial h)_p < 0$
+and $G^2(|(\partial v/\partial p)_h| + |v_m(\partial v/\partial h)_p|)\leq
+0.04$. These checks bound the local coefficients of the neglected
+$G^2\,dv/dx$ momentum term and the kinetic energy change. The sum of
+derivatives before taking absolute values is $(\partial v/\partial p)_s$,
+so the bound also limits the local equilibrium Mach number to 0.2.
+It is a numerical applicability screen for the reduced equations, with no
+flow-pattern or critical-flow prediction. A phase boundary that interrupts
+PH or removes a phase at a sample or stencil point fails with a diagnostic.
+The model can carry small nonzero amounts of either phase as long as those
+checks pass. Use the phase checks as samples of the calculated path.
+
+The independent short-segment test uses the NIST saturation volumes at
+100 kPa, $v_l=0.00104315$ and $v_v=1.6939$ m³/kg. At 20% mass quality,
+6 mol/s of water, a 0.1 m bore, 20 m length and a Darcy factor of 0.02,
+the constant-inlet-volume approximation gives a friction loss of
+128.653154 Pa and signed elevation head of ±288.758266 Pa for ±10 m.
+The test compares the three outlet pressures within 7 Pa to allow for
+the ideal-gas vapor volume and property changes along the short segment.
+It also checks component and energy closure, gas and liquid traces at
+0.01% mass, and failure at dryout and excessive inertia.
+[NISTIR 5078, Table 2](https://www.nist.gov/system/files/documents/srd/NISTIR5078-Tab2.pdf).
+
+A horizontal methanol–water case independently integrates density over
+pressure at constant enthalpy. The pressure integral must equal
+$f_D(L/D)G^2/2$ within a relative tolerance of $10^{-5}$. The reference
+computes mass quality from the returned phase compositions and component
+molar masses.
+
 #### Project compatibility and remaining scope
 
 Existing v4 pipe records use the liquid mode and retain geometry, reference
 density, results and port identities. Earlier palette-only records load with
-length, diameter and friction factor unset and elevation change zero. The gas
-mode adds an explicit `flow_model: "low_mach_gas"` discriminator in v4. In the
-desktop, selecting gas clears the liquid-only reference density.
+length, diameter and friction factor unset and elevation change zero. The
+v4 discriminators for the variable-density modes are `low_mach_gas` and
+`homogeneous_vapor_liquid`. Selecting either mode clears the liquid-only
+reference density.
 
-Multiphase flow, fittings and other local losses, heat transfer, kinetic energy
-and choking models, friction-factor prediction, changing bore or grade, and
-transient behavior remain outside the supported scope.
+Slip, separated or unqualified flow patterns, phase appearance or
+disappearance, three-phase flow, fittings and other local losses, heat
+transfer, kinetic energy and choking models, friction-factor prediction,
+changing bore or grade, and transient behavior remain outside this scope.
 
 ## Simple and logical
 

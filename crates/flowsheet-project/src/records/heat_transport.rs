@@ -46,6 +46,7 @@ pub(crate) enum PipeFlowModelRecord {
     #[default]
     IncompressibleLiquid,
     LowMachGas,
+    HomogeneousVaporLiquid,
 }
 
 impl PipeFlowModelRecord {
@@ -304,6 +305,9 @@ impl From<&HeatTransportSpec> for HeatTransportRecord {
                         reference_density_kg_m3,
                     ),
                     PipeFlowModel::LowMachGas => (PipeFlowModelRecord::LowMachGas, None),
+                    PipeFlowModel::HomogeneousVaporLiquid => {
+                        (PipeFlowModelRecord::HomogeneousVaporLiquid, None)
+                    }
                 };
                 Self::PipeSegment {
                     flow_model,
@@ -407,6 +411,16 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                     }
                     PipeFlowModelRecord::LowMachGas => {
                         return Err("gas pipe cannot specify a liquid reference density".into());
+                    }
+                    PipeFlowModelRecord::HomogeneousVaporLiquid
+                        if reference_density_kg_m3.is_none() =>
+                    {
+                        PipeFlowModel::HomogeneousVaporLiquid
+                    }
+                    PipeFlowModelRecord::HomogeneousVaporLiquid => {
+                        return Err(
+                            "vapor–liquid pipe cannot specify a liquid reference density".into(),
+                        );
                     }
                 },
                 length_m,

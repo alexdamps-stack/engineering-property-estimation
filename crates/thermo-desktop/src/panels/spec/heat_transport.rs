@@ -134,15 +134,24 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
 }
 
 fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
-    let current = usize::from(spec.flow_model == PipeFlowModel::LowMachGas);
+    let current = match spec.flow_model {
+        PipeFlowModel::IncompressibleLiquid { .. } => 0,
+        PipeFlowModel::LowMachGas => 1,
+        PipeFlowModel::HomogeneousVaporLiquid => 2,
+    };
     match choice(
         ui,
         "Flow model",
         current,
-        &["Incompressible liquid", "Low-Mach compressible gas"],
+        &[
+            "Incompressible liquid",
+            "Low-Mach compressible gas",
+            "Homogeneous vapor–liquid",
+        ],
     ) {
         Some(0) => spec.flow_model = PipeFlowModel::default(),
-        Some(_) => spec.flow_model = PipeFlowModel::LowMachGas,
+        Some(1) => spec.flow_model = PipeFlowModel::LowMachGas,
+        Some(_) => spec.flow_model = PipeFlowModel::HomogeneousVaporLiquid,
         None => {}
     }
     note_row(
@@ -191,6 +200,10 @@ fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
         PipeFlowModel::LowMachGas => note_row(
             ui,
             "Uses package vapor density and speed of sound. Requires one vapor phase, Mach ≤ 0.2 and Z between 0.8 and 1.2. Neglects acceleration and kinetic energy changes.",
+        ),
+        PipeFlowModel::HomogeneousVaporLiquid => note_row(
+            ui,
+            "Requires one vapor and one liquid phase throughout, with equal phase velocities and negligible acceleration. Enter the effective two-phase Darcy factor.",
         ),
     }
 }

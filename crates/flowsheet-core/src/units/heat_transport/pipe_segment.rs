@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use property_packages::{EquilibriumPhase, EquilibriumState};
-use thermo_types::{Phase, ValidityStatus};
+use thermo_types::{MOLAR_GAS_CONSTANT, Phase, ValidityStatus};
 
 use crate::engine::{MaterialStream, empty};
 use crate::numerics::integrate;
@@ -13,6 +13,7 @@ use crate::units::{CalcContext, UnitOutput};
 
 const MAX_RELATIVE_DENSITY_CHANGE: f64 = 0.05;
 const MAX_GAS_MACH: f64 = 0.2;
+const MAX_HOMOGENEOUS_INERTIA: f64 = 0.04;
 
 /// Hydraulic and thermodynamic assumptions of the segment.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,6 +27,9 @@ pub enum PipeFlowModel {
     /// Variable package vapor density, with acceleration neglected in
     /// momentum and kinetic energy changes neglected in the energy balance.
     LowMachGas,
+    /// Package vapor–liquid equilibrium with equal phase velocities and
+    /// negligible acceleration and change in kinetic energy.
+    HomogeneousVaporLiquid,
 }
 
 impl Default for PipeFlowModel {
@@ -168,14 +172,17 @@ pub(super) fn calculate(
             }
             outlet
         }
-        PipeFlowModel::LowMachGas => gas_outlet(
-            state,
-            mass_flow / area,
-            friction_length_ratio,
-            elevation_energy,
-            enthalpy_change,
-            ctx,
-        )?,
+        model @ (PipeFlowModel::LowMachGas | PipeFlowModel::HomogeneousVaporLiquid) => {
+            variable_density_outlet(
+                model,
+                state,
+                mass_flow / area,
+                friction_length_ratio,
+                elevation_energy,
+                enthalpy_change,
+                ctx,
+            )?
+        }
     };
 
     let mut result = UnitOutput::new(
@@ -214,7 +221,8 @@ fn flash_at(
     }
 }
 
-fn gas_outlet(
+fn variable_density_outlet(
+    model: PipeFlowModel,
     inlet: &EquilibriumState,
     mass_flux: f64,
     friction_length_ratio: f64,
@@ -222,15 +230,31 @@ fn gas_outlet(
     enthalpy_change: f64,
     ctx: &CalcContext,
 ) -> Result<EquilibriumState, String> {
+    let pipe = match model {
+        PipeFlowModel::LowMachGas => "gas pipe",
+        PipeFlowModel::HomogeneousVaporLiquid => "vapor–liquid pipe",
+        PipeFlowModel::IncompressibleLiquid { .. } => unreachable!("constant-density pipe"),
+    };
     if !mass_flux.is_finite() || mass_flux <= 0.0 || !friction_length_ratio.is_finite() {
-        return Err("gas pipe requires finite positive mass flux and finite fL/D".into());
+        return Err(format!(
+            "{pipe} requires finite positive mass flux and finite fL/D"
+        ));
     }
     let temperature_interval = ctx.package().temperature_interval();
-    let inlet_density = gas_density(inlet, mass_flux, temperature_interval, "gas pipe inlet")?;
+    let density_at = |state: &EquilibriumState, location: &str| match model {
+        PipeFlowModel::LowMachGas => gas_density(state, mass_flux, temperature_interval, location),
+        PipeFlowModel::HomogeneousVaporLiquid => {
+            homogeneous_density(state, mass_flux, temperature_interval, location, ctx)
+        }
+        PipeFlowModel::IncompressibleLiquid { .. } => unreachable!("constant-density pipe"),
+    };
     let p_in = inlet.pressure_pa;
     if !p_in.is_finite() || p_in <= 0.0 {
-        return Err("gas pipe inlet requires finite positive absolute pressure".into());
+        return Err(format!(
+            "{pipe} inlet requires finite positive absolute pressure"
+        ));
     }
+    let inlet_density = density_at(inlet, &format!("{pipe} inlet"))?;
     if friction_length_ratio == 0.0 && elevation_energy == 0.0 {
         return Ok(inlet.clone());
     }
@@ -242,7 +266,7 @@ fn gas_outlet(
     let mut last_rejected_state = None;
     let points = integrate(
         |fraction, p| {
-            let location = format!("gas pipe at {:.4}% of length", 100.0 * fraction);
+            let location = format!("{pipe} at {:.4}% of length", 100.0 * fraction);
             let density = if fraction == 0.0 {
                 Ok(inlet_density)
             } else {
@@ -253,7 +277,13 @@ fn gas_outlet(
                     &location,
                     ctx,
                 )
-                .and_then(|state| gas_density(&state, mass_flux, temperature_interval, &location))
+                .map_err(|error| match model {
+                    PipeFlowModel::HomogeneousVaporLiquid => format!(
+                        "{error}. Phase appearance and disappearance are outside this model."
+                    ),
+                    _ => error,
+                })
+                .and_then(|state| density_at(&state, &location))
             };
             match density {
                 Ok(rho) => {
@@ -277,14 +307,105 @@ fn gas_outlet(
     )
     .map_err(|err| match last_rejected_state {
         Some(state) => {
-            format!("gas pipe pressure integration failed: {err}. Last rejected state: {state}")
+            format!("{pipe} pressure integration failed: {err}. Last rejected state: {state}")
         }
-        None => format!("gas pipe pressure integration failed: {err}"),
+        None => format!("{pipe} pressure integration failed: {err}"),
     })?;
     let pressure = points.last().expect("integration has a final point").1[0] * p_in;
-    let outlet = flash_at(inlet, pressure, enthalpy_change, "gas pipe outlet", ctx)?;
-    gas_density(&outlet, mass_flux, temperature_interval, "gas pipe outlet")?;
+    let location = format!("{pipe} outlet");
+    let outlet = flash_at(inlet, pressure, enthalpy_change, &location, ctx)?;
+    density_at(&outlet, &location)?;
     Ok(outlet)
+}
+
+fn homogeneous_density(
+    state: &EquilibriumState,
+    mass_flux: f64,
+    temperature_interval: [f64; 2],
+    location: &str,
+    ctx: &CalcContext,
+) -> Result<f64, String> {
+    let (specific_volume, molar_volume) =
+        homogeneous_volumes(state, temperature_interval, location)?;
+    let p = state.pressure_pa;
+    let dp = p * 1e-5;
+    let dh = MOLAR_GAS_CONSTANT * state.temperature_k * 1e-5;
+    let probe = |pressure, enthalpy_change| {
+        let trial =
+            flash_at(state, pressure, enthalpy_change, location, ctx).map_err(|error| {
+                format!(
+                    "{error}. The homogeneous inertia check needs two-phase PH derivatives. Phase appearance and disappearance are outside this model."
+                )
+            })?;
+        homogeneous_volumes(&trial, temperature_interval, location).map(|(v, _)| v)
+    };
+    // With equal velocities, momentum flux includes G² v. The omitted
+    // acceleration is G² dv/dx and the omitted kinetic energy change is
+    // G² v dv/dx per unit mass. Check both PH derivatives separately to
+    // bound their coefficients without relying on cancellation.
+    let dv_dp = (probe(p + dp, 0.0)? - probe(p - dp, 0.0)?) / (2.0 * dp);
+    let dv_dh = (probe(p, dh)? - probe(p, -dh)?) / (2.0 * dh);
+    let enthalpy_contribution = molar_volume * dv_dh;
+    let inertia = mass_flux.powi(2) * (dv_dp.abs() + enthalpy_contribution.abs());
+    if !inertia.is_finite() || dv_dp + enthalpy_contribution >= 0.0 {
+        return Err(format!(
+            "{location} requires a finite, positive equilibrium compressibility"
+        ));
+    }
+    if inertia > MAX_HOMOGENEOUS_INERTIA {
+        return Err(format!(
+            "{location} exceeds the {MAX_HOMOGENEOUS_INERTIA} homogeneous inertia limit"
+        ));
+    }
+    Ok(specific_volume.recip())
+}
+
+/// Specific (m³/kg) and molar (m³/mol) equilibrium mixture volumes.
+fn homogeneous_volumes(
+    state: &EquilibriumState,
+    [t_min, t_max]: [f64; 2],
+    location: &str,
+) -> Result<(f64, f64), String> {
+    let (liquid, vapor) = match state.phases.as_slice() {
+        [a, b] if a.phase == Phase::Liquid && b.phase == Phase::Vapor => (a, b),
+        [a, b] if b.phase == Phase::Liquid && a.phase == Phase::Vapor => (b, a),
+        _ => {
+            return Err(format!(
+                "{location} requires one vapor and one liquid phase. Phase appearance and disappearance are outside this model."
+            ));
+        }
+    };
+    if !(t_min..=t_max).contains(&state.temperature_k)
+        || [liquid, vapor].iter().any(|phase| {
+            phase.state.validity == ValidityStatus::Extrapolated
+                || ![
+                    phase.phase_fraction,
+                    phase.state.molar_volume,
+                    phase.state.mass_density,
+                ]
+                .into_iter()
+                .all(|value| value.is_finite() && value > 0.0)
+        })
+        || liquid.state.mass_density <= vapor.state.mass_density
+    {
+        return Err(format!(
+            "{location} requires valid equilibrium phases with positive holdup and a denser liquid"
+        ));
+    }
+    // Lee et al. (2017), eq. (17): add phase volumes and masses.
+    // The package returns mole fractions of phases, whereas quality is mass-based.
+    let liquid_volume = liquid.phase_fraction * liquid.state.molar_volume;
+    let vapor_volume = vapor.phase_fraction * vapor.state.molar_volume;
+    let molar_volume = liquid_volume + vapor_volume;
+    let molar_mass =
+        liquid_volume * liquid.state.mass_density + vapor_volume * vapor.state.mass_density;
+    let specific_volume = molar_volume / molar_mass;
+    if !specific_volume.is_finite() || specific_volume <= 0.0 {
+        return Err(format!(
+            "{location} requires finite positive mixture specific volume"
+        ));
+    }
+    Ok((specific_volume, molar_volume))
 }
 
 fn gas_density(
