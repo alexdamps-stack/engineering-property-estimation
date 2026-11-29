@@ -7,8 +7,7 @@ Use English for new documentation, source comments, and commit messages. Keep th
 1. Install the toolchain selected by `rust-toolchain.toml` and your platform's native linker prerequisites.
 2. Make a focused change on a feature branch.
 3. Run the formatting, Clippy, test, and documentation commands in the root README.
-4. Refresh the installed local desktop prototype and check its source version.
-5. Describe behavior, evidence, and remaining limits in the pull request.
+4. Describe behavior, evidence, and remaining limits in the pull request.
 
 Commit the root `Cargo.lock`. Do not commit build output, credentials, local environment files, or unreviewed datasets. Dependency and toolchain updates should be explicit changes with the workspace checks rerun.
 
@@ -31,7 +30,8 @@ the separate desktop build cache.
 
 ### Local desktop update
 
-After codebase changes on the local Windows/Ubuntu machine, run
+Reserve installed Flowsheet Simulator rebuilds for dedicated update workspaces
+or explicit requests. To update the installed prototype on Windows/Ubuntu, run
 `powershell -File scripts/update-local-app.ps1`, followed by the same command
 with `-Check`. The check verifies the source fingerprint, installed binary and
 Windows shortcuts; it returns exit code 1 for a missing or stale installation.
@@ -57,8 +57,7 @@ Use `-Check` separately. WSL still needs enough Windows disk space to start
 and complete the candidate build.
 
 Save open projects and reopen **Property Estimation Prototype** from the desktop
-to use the new build. The updater leaves running windows open. This is a required
-workflow step; there is no file watcher or automatic restart.
+to use the new build. The updater leaves running windows open.
 
 Use `-Distribution` to select another WSL distribution. From Ubuntu, the updater
 can also run as `python3 scripts/update-local-app.py`; use PowerShell to set up or
