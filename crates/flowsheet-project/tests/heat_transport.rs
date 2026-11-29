@@ -1,10 +1,14 @@
 //! Heat-transfer modes through the normal solver and version 4 records.
 use std::ops::ControlFlow;
 
-use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec, PipeSegmentSpec,
 };
+use flowsheet_core::units::simple_logical::{
+    AuditDirection::{In, Out},
+    AuditReference, AuditSource, BalanceSpec,
+};
+use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     EnergySourceDuty, ExchangerSpec, PortRef, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
 };
@@ -526,6 +530,26 @@ fn pipe_matches_analytic_cases_and_reloads_specs_and_results() {
     // 6243.905239 Pa friction loss, and 117326.7606 Pa signed static head at 12 m.
     // A 12 m rise exchanges 2.120033135 J/mol of enthalpy for elevation.
     let mut line = pipe_line("water", 300.0, 2e6, 1.0 / 0.018015268);
+    let audit = line.project.flowsheet.add_unit(UnitKind::Balance);
+    line.project.flowsheet.set_spec(
+        audit,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Balance(BalanceSpec::Audit {
+            references: vec![
+                AuditReference {
+                    source: AuditSource::Material(line.inlet),
+                    direction: In,
+                },
+                AuditReference {
+                    source: AuditSource::Material(line.outlet),
+                    direction: Out,
+                },
+                AuditReference {
+                    source: AuditSource::UnitTerms(line.unit),
+                    direction: In,
+                },
+            ],
+        })),
+    );
     for (elevation, expected_pressure, expected_delta_h) in [
         (12.0, 1_876_429.334_161, -2.120_033_135),
         (0.0, 1_993_756.094_761, 0.0),
@@ -538,6 +562,10 @@ fn pipe_matches_analytic_cases_and_reloads_specs_and_results() {
         line.reopen();
         let result = line.solve().unwrap();
         line.check_balances(&result);
+        let residual = result.units[&audit].audit_residuals.as_ref().unwrap();
+        assert_eq!(residual.component_flows_mol_s, [0.0]);
+        assert!(residual.energy_w.abs() < 1e-3, "{residual:?}");
+        assert!(result.units[&audit].warnings.is_empty());
         let inlet = result.streams[&line.inlet].state.as_ref().unwrap();
         let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
         assert!((outlet.pressure_pa - expected_pressure).abs() < 1e-3);

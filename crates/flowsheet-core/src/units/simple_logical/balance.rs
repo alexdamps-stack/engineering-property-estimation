@@ -45,7 +45,7 @@ pub enum AuditSource {
     Material(StreamId),
     Energy(StreamId),
     /// Unit contributions based on positive inflow: unstreamed net duty,
-    /// external material exchange and any net reaction generation.
+    /// external material exchange, elevation work and net reaction generation.
     UnitTerms(UnitId),
 }
 
@@ -145,6 +145,9 @@ pub(crate) fn audit(
                 // Remove the duties represented by connected streams. The
                 // audit counts those only when explicitly referenced.
                 let mut duty = result.duty_w;
+                if let Some(balance) = &result.balance {
+                    duty -= balance.potential_energy_change_w;
+                }
                 for port in fs.unit_ports(u).energy {
                     if let Some(id) = port.stream {
                         let q = report
@@ -202,6 +205,7 @@ pub(crate) fn audit(
             max_scaled_component_residual: max_scaled,
             energy_residual_w: energy,
             scaled_energy_residual: scaled_energy,
+            potential_energy_change_w: 0.0,
             reaction: None,
         }),
         warnings,

@@ -329,6 +329,6 @@ fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
     ui.end_row();
     note_row(
         ui,
-        "Use process terms as In for equipment inside the envelope. They include unstreamed duty, material exchange and reaction generation.",
+        "Use process terms as In for equipment inside the envelope. They include unstreamed duty, material exchange, elevation work and reaction generation.",
     );
 }

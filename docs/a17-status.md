@@ -349,8 +349,9 @@ mark it In or Out. Energy follows its stream direction and retains the
 solved duty's sign. An audit has no physical ports; several audits can
 reference the same stream. For each unit inside the envelope, add its
 process terms as In when they are relevant. These terms include external
-material exchange and its enthalpy, component generation and the negative
-standard heat of reaction, and the net unit duty less duties already
+ material exchange and its enthalpy, component generation and the negative
+ standard heat of reaction, the negative change in gravitational potential
+ energy, and the net unit duty less duties already
 represented by connected energy streams. Reference energy streams
 separately where they cross the envelope. Internal transfers cancel within
 the envelope.
