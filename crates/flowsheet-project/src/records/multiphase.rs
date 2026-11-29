@@ -17,18 +17,29 @@ use flowsheet_core::units::columns::packing::{
 };
 use flowsheet_core::units::multiphase::{
     DecanterReflux, ExtractorInternals, ExtractorThermal, FeedPhase, LiquidExtractorSpec,
-    PhaseReflux, ThreePhaseColumnSpec,
+    MultiphaseSeparatorSpec, PhaseReflux, ThreePhaseColumnSpec,
 };
 use serde::{Deserialize, Serialize};
 
 use super::columns::InternalsRecord;
+use super::{ThermalRecord, separator_thermal, thermal_record};
 
 /// Multiphase specification, tagged by unit kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum MultiphaseRecord {
-    ThreePhaseSeparator {},
-    Decanter {},
+    ThreePhaseSeparator {
+        #[serde(default = "adiabatic")]
+        thermal: ThermalRecord,
+        #[serde(default)]
+        pressure_drop_pa: f64,
+    },
+    Decanter {
+        #[serde(default = "adiabatic")]
+        thermal: ThermalRecord,
+        #[serde(default)]
+        pressure_drop_pa: f64,
+    },
     ThreePhaseColumn {
         /// `None` (a drawn-only record) opens with five ideal trays.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +65,10 @@ pub(crate) enum MultiphaseRecord {
         #[serde(default)]
         feed_phase: FeedPhaseRecord,
     },
+}
+
+fn adiabatic() -> ThermalRecord {
+    ThermalRecord::Adiabatic
 }
 
 fn default_feed_stage() -> u16 {
@@ -290,7 +305,22 @@ impl MultiphaseRecord {
                 .chain(reflux.numbers())
                 .chain(*bottoms_fraction)
                 .collect(),
-            _ => Vec::new(),
+            Self::ThreePhaseSeparator {
+                thermal,
+                pressure_drop_pa,
+            }
+            | Self::Decanter {
+                thermal,
+                pressure_drop_pa,
+            } => {
+                let mut out = vec![*pressure_drop_pa];
+                if let ThermalRecord::OutletTemperatureK(Some(t)) | ThermalRecord::DutyW(Some(t)) =
+                    thermal
+                {
+                    out.push(*t);
+                }
+                out
+            }
         }
     }
 }
@@ -298,8 +328,14 @@ impl MultiphaseRecord {
 impl From<&MultiphaseSpec> for MultiphaseRecord {
     fn from(s: &MultiphaseSpec) -> Self {
         match s {
-            MultiphaseSpec::ThreePhaseSeparator(_) => Self::ThreePhaseSeparator {},
-            MultiphaseSpec::Decanter(_) => Self::Decanter {},
+            MultiphaseSpec::ThreePhaseSeparator(s) => Self::ThreePhaseSeparator {
+                thermal: thermal_record(s.thermal),
+                pressure_drop_pa: s.pressure_drop_pa,
+            },
+            MultiphaseSpec::Decanter(s) => Self::Decanter {
+                thermal: thermal_record(s.thermal),
+                pressure_drop_pa: s.pressure_drop_pa,
+            },
             MultiphaseSpec::ThreePhaseColumn(c) => Self::ThreePhaseColumn {
                 internals: Some(c.internals.into()),
                 feed_stage: c.feed_stage,
@@ -332,10 +368,20 @@ impl TryFrom<MultiphaseRecord> for MultiphaseSpec {
 
     fn try_from(r: MultiphaseRecord) -> Result<Self, String> {
         Ok(match r {
-            MultiphaseRecord::ThreePhaseSeparator {} => {
-                Self::ThreePhaseSeparator(Default::default())
-            }
-            MultiphaseRecord::Decanter {} => Self::Decanter(Default::default()),
+            MultiphaseRecord::ThreePhaseSeparator {
+                thermal,
+                pressure_drop_pa,
+            } => Self::ThreePhaseSeparator(MultiphaseSeparatorSpec {
+                thermal: separator_thermal(thermal)?,
+                pressure_drop_pa,
+            }),
+            MultiphaseRecord::Decanter {
+                thermal,
+                pressure_drop_pa,
+            } => Self::Decanter(MultiphaseSeparatorSpec {
+                thermal: separator_thermal(thermal)?,
+                pressure_drop_pa,
+            }),
             MultiphaseRecord::ThreePhaseColumn {
                 internals,
                 feed_stage,

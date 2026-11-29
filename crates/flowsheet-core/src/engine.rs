@@ -1,6 +1,8 @@
 //! Deterministic sequential-modular execution. No GUI dependencies.
 use crate::reaction::{self, Chemistry, ReactionBalance, ReactionTerms};
 use crate::reactors;
+use crate::units::MultiphaseSpec;
+use crate::units::multiphase::MultiphaseSeparatorSpec;
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
     CalculationStatus, Diagnostic, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
@@ -629,6 +631,16 @@ pub(crate) fn validate_empty_thermal_spec(
             thermal: SeparatorThermal::Duty(Some(q)),
             ..
         }
+        | UnitSpec::Multiphase(
+            MultiphaseSpec::ThreePhaseSeparator(MultiphaseSeparatorSpec {
+                thermal: SeparatorThermal::Duty(Some(q)),
+                ..
+            })
+            | MultiphaseSpec::Decanter(MultiphaseSeparatorSpec {
+                thermal: SeparatorThermal::Duty(Some(q)),
+                ..
+            }),
+        )
         | UnitSpec::ConversionReactor {
             thermal: SeparatorThermal::Duty(Some(q)),
             ..
@@ -728,7 +740,7 @@ fn calculate_unit(
             return units::simple_logical::calculate(kind, s, unit_inputs, ctx);
         }
         UnitSpec::Columns(s) => return units::columns::calculate(kind, s, unit_inputs, ctx),
-        UnitSpec::Multiphase(s) => return units::multiphase::calculate(kind, s, unit_inputs, ctx),
+        UnitSpec::Multiphase(s) => return units::multiphase::calculate(s, unit_inputs, ctx),
         UnitSpec::Solids(s) => return units::solids::calculate(kind, s, unit_inputs, ctx),
         _ => {}
     }

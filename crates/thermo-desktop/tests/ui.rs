@@ -686,6 +686,80 @@ fn tank_thermal_mode_is_editable_and_duty_is_reported() {
 }
 
 #[test]
+fn multiphase_vessel_forms_edit_temperature_and_solve() {
+    use flowsheet_core::SeparatorThermal;
+    use flowsheet_core::units::{MultiphaseSpec, multiphase::MultiphaseSeparatorSpec};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    for (kind, light_port, last_port) in [
+        (UnitKind::ThreePhaseSeparator, 2, 3),
+        (UnitKind::Decanter, 1, 2),
+    ] {
+        let mut app = FlowsheetApp::default();
+        let ed = app.editor_mut();
+        ed.new_project(PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinson,
+            vec!["propane".into()],
+            "Single-component liquid for the flash vessel UI test",
+        ));
+        let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+        let vessel = ed.add_unit_at(kind, egui::pos2(150.0, 0.0));
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(285.0),
+                pressure_pa: Some(2e6),
+                molar_flow_mol_s: Some(2.0),
+            },
+        );
+        ed.feeds.insert(feed, vec![1.0]);
+        ed.fs
+            .connect(PortRef::new(feed, 0), PortRef::new(vessel, 0))
+            .unwrap();
+        let outlets: Vec<_> = (1..=last_port)
+            .map(|port| {
+                let product =
+                    ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 40.0 * port as f32));
+                ed.fs
+                    .connect(PortRef::new(vessel, port), PortRef::new(product, 0))
+                    .unwrap()
+            })
+            .collect();
+        ed.selection = Some(Selection::Unit(vessel));
+        let mut h = harness(app, egui::Theme::Dark);
+        h.get_by_label("Outlet T").click();
+        h.run();
+        h.get_by_label("Enter value").click();
+        h.run();
+        let UnitSpec::Multiphase(
+            MultiphaseSpec::ThreePhaseSeparator(spec) | MultiphaseSpec::Decanter(spec),
+        ) = &h.state().editor().fs.unit(vessel).unwrap().spec
+        else {
+            panic!("expected a flash vessel specification");
+        };
+        assert_eq!(
+            *spec,
+            MultiphaseSeparatorSpec {
+                thermal: SeparatorThermal::OutletTemperature(Some(298.15)),
+                pressure_drop_pa: 0.0,
+            }
+        );
+        key(&mut h, Key::F5);
+        finish_solve(&mut h);
+        let result = h.state().editor().results.as_ref().unwrap();
+        for (index, outlet) in outlets.iter().enumerate() {
+            let stream = &result.streams[outlet];
+            if index + 1 == light_port {
+                assert_eq!(stream.molar_flow_mol_s, 2.0);
+                assert_eq!(stream.state.as_ref().unwrap().temperature_k, 298.15);
+            } else {
+                assert!(stream.state.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     use flowsheet_core::units::HeatTransportSpec;
     use flowsheet_core::units::heat_transport::{AirCoolerSpec, FiredHeaterSpec};

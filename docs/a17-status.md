@@ -364,8 +364,36 @@ temperature approach to a defined utility reference.
 
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
 |---|---|---|---|---|---|
+| Three-phase separator | #176 | Calculated | Adiabatic, outlet temperature, or signed duty, with an assigned pressure drop. | Independent PR/PR-BM VLLE TP and physical NRTL-IG invariant PH cases, with balances, in `crates/flowsheet-project/tests/multiphase_separator.rs`. | Vapor, light liquid and heavy liquid outlets. |
+| Decanter | #177 | Calculated | Same vessel specifications. The equilibrium state must contain liquid phases only. | Independent NRTL-IG water/1-butanol liquid split, vapor rejection, balances and v4 reload in `crates/flowsheet-project/tests/multiphase_separator.rs`. | Light liquid and heavy liquid outlets. |
 | Liquid-liquid extractor | #189 | Calculated (PR, PR-BM, NRTL-IG; GERG-2008 and EOS-CG-2021 fail with `UnsupportedCapability`) | 1–50 ideal stages or a packed section (HETP, height or stage basis); column pressure; isothermal (temperature) or adiabatic; feed phase detect/heavy/light | `validation/multiphase/extractor-v1.json` (Python standard library, NRTL water/methanol/1-butanol, 1, 3 and 8 stages); single stage = VLLE TP flash; adiabatic single stage = VLLE PH flash; balances; project round trip | [a17-multiphase-extractor.md](a17-multiphase-extractor.md). Records added behind format version 4. |
 | Three-phase distillation | #188 | Calculated (PR, PR-BM, NRTL-IG; GERG-2008 and EOS-CG-2021 fail explicitly) | 1–24 ideal trays or one packed bed (HETP); feed stage 2..N; column pressure; decanter temperature; reflux liquid light / heavy (whole liquid or reflux ratio) or fractions of both; feed-to-bottoms fraction | `validation/multiphase/three-phase-column-v1.json` (Python standard library, NRTL-IG water/1-butanol, four decanter-only cases covering all reflux modes) and `three-phase-column-vlle-v1.json` (Python standard library, two NRTL-IG water/1-butanol and two PR water/propane cases with two liquids on trays and reboiler); decanter = VLLE TP flash of the condensate; three-phase stage = VLLE PH flash of its contents; balances; energy ports; failure paths; project round trip and drawn-only record | [a17-multiphase-three-phase-column.md](a17-multiphase-three-phase-column.md). Full VLLE stage model: any tray and the reboiler carry one or two liquids, found automatically (phase-count oscillation, nonconvergence and unsupported packages fail explicitly). Per-stage phase counts and both liquids in the results and the desktop. PR water–hydrocarbon kij = 0.5 is the documented VLLE approximation. Records and results added behind format version 4. |
+
+The separator and decanter flash at the inlet pressure minus the specified
+nonnegative drop. Outlet pressure must stay positive. Specified outlet
+temperature uses the package VLLE/LLE TP flash and calculates duty from the
+enthalpy change. Adiabatic operation uses the VLLE/LLE PH flash at the inlet
+molar enthalpy, including at zero pressure drop. Specified duty shifts the
+PH target by duty divided by the inlet molar flow. Positive duty heats the
+fluid. The optional energy inlet reports the signed duty to a calculated
+energy source. Empty inlets yield empty outlets and zero applied duty during
+recycle iteration. A nonzero duty requires positive inlet flow in the final
+result.
+
+The package sorts two liquids by mass density. A lone liquid goes to
+`light liquid`, and absent phases have zero flow and no state. The separator
+routes a single supercritical phase to `vapor` and retains its phase label.
+The decanter fails if a vapor or supercritical phase forms because its
+ports carry liquids only. The vessels use the cubic package and NRTL-IG
+VLLE/LLE domains. Packages without that operation (GERG-2008 and
+EOS-CG-2021) return an unsupported capability error for flowing inlets.
+The model assumes equilibrium and steady state. Settling rate, entrainment,
+and vessel sizing are outside its scope.
+
+The existing ISO 10628 symbols and port identities are retained. Old version
+4 records open in adiabatic mode at zero pressure drop. The independent
+reference is `validation/fixtures/vlle-v1.json` from the locked Julia
+Clapeyron generator.
 
 ## Solids
 

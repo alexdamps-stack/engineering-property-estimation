@@ -458,7 +458,7 @@ fn separator_thermal(t: ThermalRecord) -> Result<SeparatorThermal, String> {
         ThermalRecord::OutletTemperatureK(t) => SeparatorThermal::OutletTemperature(t),
         ThermalRecord::DutyW(q) => SeparatorThermal::Duty(q),
         ThermalRecord::EnergyStream => {
-            return Err("energy_stream is not valid for a reactor".into());
+            return Err("energy_stream is not a vessel or reactor thermal mode".into());
         }
     })
 }

@@ -532,8 +532,6 @@ fn a_package_without_vlle_is_rejected() {
 #[test]
 fn three_phase_column_is_calculated() {
     assert!(UnitKind::ThreePhaseColumn.calculation_planned());
-    assert!(!UnitKind::ThreePhaseSeparator.calculation_planned());
-    assert!(!UnitKind::Decanter.calculation_planned());
 }
 
 const VLLE_FIXTURE: &str =
