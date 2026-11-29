@@ -1271,6 +1271,188 @@ fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
     assert_eq!(h.state().editor().feeds[&feed], vec![0.5, 0.5]);
 }
 
+/// A PR project with methane and two petroleum pseudo-components, one with
+/// a measured molar mass and specified critical constants, feeding a product.
+fn pseudo_component_app() -> (FlowsheetApp, UnitId) {
+    use flowsheet_project::{
+        PackageChoice, PackageSelection, PseudoComponentInput, SpecifiedConstants,
+    };
+    let light = PseudoComponentInput {
+        id: "pseudo:cut-1".into(),
+        normal_boiling_point_k: 450.0,
+        specific_gravity: 0.78,
+        molar_mass_kg_per_mol: None,
+        specified_constants: None,
+    };
+    let heavy = PseudoComponentInput {
+        id: "pseudo:cut-2".into(),
+        normal_boiling_point_k: 500.0,
+        specific_gravity: 0.80,
+        molar_mass_kg_per_mol: Some(0.150),
+        specified_constants: Some(SpecifiedConstants {
+            critical_temperature_k: 690.0,
+            critical_pressure_pa: 2.1e6,
+            acentric_factor: 0.48,
+            source: "UI test values, not a characterisation".into(),
+        }),
+    };
+    let package = PackageSelection::with_pseudo_components(
+        PackageChoice::PengRobinson,
+        vec!["methane".into()],
+        vec![light, heavy],
+        vec![vec![0.0; 3]; 3],
+        "explicit approximation: kij = 0 for methane and the pseudo-component pairs; UI test",
+    );
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(package);
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(200.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(400.0),
+            pressure_pa: Some(200_000.0),
+            molar_flow_mol_s: Some(1.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![0.1, 0.45, 0.45]);
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    ed.selection = None;
+    (app, feed)
+}
+
+/// #238: the project panel shows the stored pseudo-component inputs, keeps
+/// them across a PR -> SRK switch, refuses packages that cannot use them,
+/// and the project survives a save and reload.
+#[test]
+fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages() {
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::PackageChoice;
+
+    let (app, feed) = pseudo_component_app();
+    let original = app.editor().package.clone().unwrap();
+    let mut h = harness(app, egui::Theme::Dark);
+
+    // Read-only view of the characterisation inputs and their sources.
+    h.get_by_label("Pseudo-components (2)");
+    h.get_by_label("pseudo:cut-1");
+    h.get_by_label("pseudo:cut-2");
+    h.get_by_label("Riazi–Daubert (1987) correlation");
+    h.get_by_label("150.00 g/mol (measured)");
+    h.get_by_label("Kesler–Lee (1976) correlations");
+    h.get_by_label("UI test values, not a characterisation");
+
+    // Packages without pseudo-components are disabled in the model list.
+    let model = || egui::accesskit::Role::ComboBox;
+    h.get_by_role_and_label(model(), "Model").click();
+    h.run();
+    for label in ["GERG-2008", "EOS-CG-2021", "NRTL-IG"] {
+        assert!(
+            h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    for label in ["PR", "PR-BM", "SRK"] {
+        assert!(
+            !h.get_by_label(label).accesskit_node().is_disabled(),
+            "{label}"
+        );
+    }
+    h.get_by_label("SRK").click();
+    h.run();
+    let switched = h.state().editor().package.clone().unwrap();
+    assert_eq!(switched.variant, PackageChoice::SoaveRedlichKwong);
+    assert_eq!(switched.components, original.components);
+    assert_eq!(switched.pseudo_components, original.pseudo_components);
+    assert_eq!(
+        [
+            switched.ph_minimum_temperature_k,
+            switched.ph_maximum_temperature_k
+        ],
+        [
+            original.ph_minimum_temperature_k,
+            original.ph_maximum_temperature_k
+        ]
+    );
+    assert!(switched.build().is_ok());
+    assert!(
+        h.state()
+            .editor()
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("2 pseudo-component(s) kept")
+    );
+    h.get_by_label("Pseudo-components (2)");
+
+    // Clicking a disabled package changes nothing.
+    h.get_by_role_and_label(model(), "Model").click();
+    h.run();
+    h.get_by_label("GERG-2008").click();
+    h.run();
+    assert_eq!(h.state().editor().package.as_ref(), Some(&switched));
+
+    // The editor refuses the switch with the reason and removes nothing.
+    for other in [
+        PackageChoice::Gerg2008,
+        PackageChoice::EosCg2021,
+        PackageChoice::NrtlIdealGas,
+    ] {
+        let reason = h
+            .state_mut()
+            .editor_mut()
+            .change_package_model(other)
+            .unwrap_err();
+        assert!(reason.contains("pseudo-components"), "{reason}");
+        let ed = h.state().editor();
+        assert_eq!(ed.status.as_deref(), Some(reason.as_str()));
+        assert_eq!(ed.package.as_ref(), Some(&switched));
+    }
+
+    // Solve with SRK, save, reload: package, feed and results are current.
+    {
+        let ed = h.state_mut().editor_mut();
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        assert!(ed.failure.is_none(), "{:?}", ed.failure);
+    }
+    h.run();
+    let dir = std::env::temp_dir().join(format!("thermo-desktop-pseudo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pseudo.flowsheet.json");
+    h.state_mut().editor_mut().save_to(&path).unwrap();
+    let mut reopened = harness(FlowsheetApp::with_file(path.clone()), egui::Theme::Dark);
+    std::fs::remove_dir_all(&dir).unwrap();
+    {
+        let ed = reopened.state().editor();
+        assert!(!ed.is_modified());
+        assert_eq!(ed.package.as_ref(), Some(&switched));
+        assert_eq!(ed.feeds[&feed], vec![0.1, 0.45, 0.45]);
+    }
+    assert!(
+        statuses(&mut reopened)
+            .iter()
+            .all(|(_, s)| *s == ItemStatus::Solved),
+        "{:?}",
+        statuses(&mut reopened)
+    );
+    reopened.get_by_label("Pseudo-components (2)");
+
+    // Switching on to PR-BM keeps them as well.
+    reopened
+        .state_mut()
+        .editor_mut()
+        .change_package_model(PackageChoice::PengRobinsonBostonMathias)
+        .unwrap();
+    let ed = reopened.state().editor();
+    let pr_bm = ed.package.as_ref().unwrap();
+    assert_eq!(pr_bm.pseudo_components, original.pseudo_components);
+    assert!(pr_bm.build().is_ok());
+}
+
 #[test]
 fn stream_table_copies_values_with_units_and_status() {
     let mut app = FlowsheetApp::with_demonstration();

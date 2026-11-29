@@ -1,6 +1,6 @@
 # Petroleum pseudo-components — status (#229)
 
-Status: November 24, 2026. This record follows the
+Status: November 24, 2026; desktop package switching updated November 29, 2026 (#238). This record follows the
 [property-model requirements](property-model-requirements.md) for a
 pseudo-component capability of the cubic packages (PR, PR-BM, SRK).
 
@@ -11,7 +11,8 @@ pseudo-component capability of the cubic packages (PR, PR-BM, SRK).
 | `thermo-data` (`pseudo.rs`, `assay.rs`) | Stored input `PseudoComponentInput` (id, Tb, SG 60 °F/60 °F, optional measured M, optional specified critical constants with a source); the correlations; characterisation into a `Component`; `ComponentDatabase::with_pseudo_components`; ASTM D86 → TBP, VABP/MeABP, Watson K, TBP cutting into equal-temperature cuts at constant Watson K, and cut mole fractions. |
 | `property-packages` (`pseudo.rs`) | `cubic_package_with_pseudo_components`: database components and pseudo-components in one `CubicPackage`, with a complete explicit interaction matrix. |
 | `flowsheet-core` | Reactors reject pseudo-components in the preflight (no formula, no formation properties). |
-| `flowsheet-project` | `PackageSelection::pseudo_components` (serde default, omitted when empty, unknown fields refused) and `PackageSelection::with_pseudo_components`. The stored inputs are part of the package fingerprint, so editing a cut makes results stale. |
+| `flowsheet-project` | `PackageSelection::pseudo_components` (serde default, omitted when empty, unknown fields refused) and `PackageSelection::with_pseudo_components`. The stored inputs are part of the package fingerprint, so editing a cut makes results stale. `PackageChoice::supports_pseudo_components` (PR, PR-BM, SRK) decides support; `PackageSelection::model_change_refusal` names why a model switch is refused, and `with_model` never drops pseudo-components (a non-cubic target then fails to build explicitly). `PseudoComponentInput` and `SpecifiedConstants` are re-exported. |
+| `thermo-desktop` (#238) | The project panel keeps pseudo-components when the model is switched between PR, PR-BM and SRK. GERG-2008, EOS-CG-2021 and NRTL-IG are disabled in the model list, with the reason as hover text, and `Editor::change_package_model` refuses them with the reason in the status line; nothing is removed. The panel lists the stored inputs read-only: id, Tb, SG, measured M or the Riazi–Daubert correlation, and specified Tc, Pc, ω with their source or the Kesler–Lee correlations. |
 
 ## Correlations and sources
 
@@ -92,6 +93,7 @@ reactors refuse them before solving.
 | Kerosene surrogate against its pseudo-component characterisation | Model comparison | same test and fixture | Declared before the first comparison (below) |
 | Heater and flash separator with five TBP cuts and methane, save/reload, stale-on-edit | Flowsheet evidence | `crates/flowsheet-project/tests/pseudo_components.rs` | Component residual < 1e-8, scaled energy residual < 2e-9 |
 | Failure paths: undefined, unselected or duplicate pseudo-components, partial matrix, empty source, interval outside the cp domain, non-cubic packages, saturation outside the requested bounds, reactors, out-of-domain inputs, unknown stored fields | Failure behaviour | the three test files | — |
+| Desktop: inputs shown read-only; PR → SRK switch in the model list keeps them; GERG-2008, EOS-CG-2021 and NRTL-IG disabled and refused by the editor; SRK solve, save and reload current; switch on to PR-BM | Interface behaviour (#238) | `crates/thermo-desktop/tests/ui.rs` (`pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages`) | — |
 
 ### Surrogate versus pseudo-component case
 
@@ -150,9 +152,12 @@ experimental validation of either one.
   no extrapolation of TBP curves (cuts span only the supplied points).
   Lumping, binary-interaction correlations (for example Chueh–Prausnitz) and
   hydrogen-sulfide/water pairs are not provided; such pairs need explicit values.
-- **Interface:** the desktop package dialog cannot yet edit pseudo-components.
-  Projects that carry them load and solve, but changing the package in the
-  dialog rebuilds the selection from database components only. There is no
+- **Interface:** since #238 the desktop project panel keeps pseudo-components
+  across PR, PR-BM and SRK, refuses the other packages with a reason, and shows
+  the stored inputs read-only. It cannot yet add, edit or remove
+  pseudo-components (that needs a project file). A switch between PR/PR-BM and
+  SRK replaces the interaction matrix by the explicit zero-kij approximation,
+  as for every cubic project; the status line says so. There is no
   `thermo-cli` example yet.
 - **Reactors:** pseudo-components are refused (no formula or formation properties).
 - **Installed prototype:** this change has not refreshed the installed desktop prototype.

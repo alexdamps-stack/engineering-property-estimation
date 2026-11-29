@@ -86,6 +86,13 @@ impl PackageChoice {
     pub fn uses_kij(self) -> bool {
         self.cubic_model().is_some()
     }
+
+    /// Whether the package can carry petroleum pseudo-components (#229).
+    /// Only the cubic packages characterise them; the others have fixed
+    /// component sets with embedded data.
+    pub fn supports_pseudo_components(self) -> bool {
+        self.cubic_model().is_some()
+    }
 }
 
 /// One immutable package choice for the whole flowsheet.
@@ -190,6 +197,55 @@ impl PackageSelection {
         }
     }
 
+    /// Why this selection cannot switch to `variant` without losing or
+    /// invalidating inputs, or `None` if it can. A package that cannot use
+    /// the stored pseudo-components, or that has no data for a selected
+    /// component, is refused; nothing is removed to make a switch possible.
+    pub fn model_change_refusal(&self, variant: PackageChoice) -> Option<String> {
+        if variant == self.variant {
+            return None;
+        }
+        if !self.pseudo_components.is_empty() && !variant.supports_pseudo_components() {
+            return Some(format!(
+                "{} does not support petroleum pseudo-components, and this project carries {} \
+                 ({}). Choose PR, PR-BM or SRK.",
+                variant.label(),
+                self.pseudo_components.len(),
+                self.pseudo_components
+                    .iter()
+                    .map(|p| p.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        // The cubic packages share the embedded component database.
+        if variant.uses_kij() {
+            return None;
+        }
+        match Self::available_components_for(variant) {
+            Ok(ids) => {
+                let missing: Vec<&str> = self
+                    .components
+                    .iter()
+                    .filter(|id| !ids.contains(id))
+                    .map(String::as_str)
+                    .collect();
+                (!missing.is_empty()).then(|| {
+                    format!(
+                        "{} has no data for {}. It supports {}.",
+                        variant.label(),
+                        missing.join(", "),
+                        ids.join(", ")
+                    )
+                })
+            }
+            Err(error) => Some(error.to_string()),
+        }
+    }
+
+    /// The selection with another model. Pseudo-components are always kept:
+    /// a package that cannot use them fails to build with an explicit error
+    /// instead of dropping them (check [`Self::model_change_refusal`] first).
     pub fn with_model(&self, variant: PackageChoice, zero_kij_source: &str) -> Self {
         use PackageChoice::{PengRobinson, PengRobinsonBostonMathias};
         if variant == self.variant
@@ -205,14 +261,14 @@ impl PackageSelection {
             };
         }
         let mut selection = Self::default_for(variant, self.components.clone(), zero_kij_source);
-        if variant.uses_kij() {
-            // Pseudo-components stay with any cubic model; the new zero
-            // matrix carries the caller's explicit approximation note.
-            selection.pseudo_components = self.pseudo_components.clone();
-            if !selection.pseudo_components.is_empty() {
-                selection.ph_minimum_temperature_k = self.ph_minimum_temperature_k;
-                selection.ph_maximum_temperature_k = self.ph_maximum_temperature_k;
-            }
+        // Pseudo-components are never dropped. With a cubic model the new
+        // zero matrix carries the caller's explicit approximation note and
+        // the PH interval stays within the pseudo-component cp domain; with
+        // any other model the build refuses them explicitly.
+        selection.pseudo_components = self.pseudo_components.clone();
+        if !selection.pseudo_components.is_empty() && variant.supports_pseudo_components() {
+            selection.ph_minimum_temperature_k = self.ph_minimum_temperature_k;
+            selection.ph_maximum_temperature_k = self.ph_maximum_temperature_k;
         }
         selection
     }
@@ -296,7 +352,7 @@ impl PackageSelection {
                 "select at least one component".into(),
             ));
         }
-        if !self.pseudo_components.is_empty() && !self.variant.uses_kij() {
+        if !self.pseudo_components.is_empty() && !self.variant.supports_pseudo_components() {
             return Err(ProjectError::Package(format!(
                 "{} does not support petroleum pseudo-components; select PR, PR-BM or SRK",
                 self.variant.label()

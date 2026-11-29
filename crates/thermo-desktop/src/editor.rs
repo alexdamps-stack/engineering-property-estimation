@@ -185,6 +185,50 @@ impl Editor {
         self.package = Some(package);
     }
 
+    /// Changes the property model of the project package, keeping its
+    /// components and pseudo-components. A switch that would lose or
+    /// invalidate inputs ([`PackageSelection::model_change_refusal`]) is
+    /// refused with the reason, also shown in the status line; nothing is
+    /// removed to make it possible. A different package makes every result
+    /// stale (fingerprints).
+    pub fn change_package_model(
+        &mut self,
+        variant: flowsheet_project::PackageChoice,
+    ) -> Result<(), String> {
+        let Some(package) = &mut self.package else {
+            return Err("Create a project with a property package first.".into());
+        };
+        if variant == package.variant {
+            return Ok(());
+        }
+        if let Some(reason) = package.model_change_refusal(variant) {
+            self.status = Some(reason.clone());
+            return Err(reason);
+        }
+        let previous = package.variant;
+        let changed = package.with_model(variant, crate::app::DIALOG_INTERACTIONS);
+        let reset =
+            package.kij != changed.kij || package.interaction_source != changed.interaction_source;
+        let kept = changed.pseudo_components.len();
+        *package = changed;
+        let mut status = format!(
+            "Property package changed from {} to {}.",
+            previous.label(),
+            variant.label()
+        );
+        if kept > 0 {
+            status.push_str(&format!(" {kept} pseudo-component(s) kept."));
+        }
+        if reset && variant.uses_kij() {
+            status.push_str(
+                " The interaction matrix was replaced by the explicit zero-kij approximation; \
+                 kij values do not carry over between cubic models.",
+            );
+        }
+        self.status = Some(status);
+        Ok(())
+    }
+
     /// Adds a unit at `center` (world) and selects it.
     ///
     /// # Panics
