@@ -2,14 +2,17 @@
 //! results and their currency, plus GUI-only layout, viewport and selection.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{Pos2, Rect, Vec2, pos2};
-use flowsheet_core::{Flowsheet, PortRef, StreamId, UnitId, UnitKind, UnitStatus};
+use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::simple_logical::SpreadsheetSpec;
+use flowsheet_core::{Flowsheet, PortRef, StreamId, UnitId, UnitKind, UnitSpec, UnitStatus};
 use flowsheet_project::{
     CubicVariantChoice, Currency, FeedFractions, Fingerprint, Fingerprints, InputIssue,
-    PackageSelection, Project, ResultSet, write_atomically,
+    PackageSelection, Project, ResultSet, export_spreadsheet_csv, read_spreadsheet_csv,
+    write_atomically,
 };
 
 use crate::solve::{PackageCache, SolveJob, SolveOutcome};
@@ -447,6 +450,60 @@ impl Editor {
         } else {
             format!("Opened {}.", path.display())
         });
+        Ok(())
+    }
+
+    /// Replaces one sheet after the entire CSV has been read and validated.
+    pub fn import_spreadsheet_csv(&mut self, id: UnitId, path: &Path) -> Result<(), String> {
+        let spec = read_spreadsheet_csv(path).map_err(|e| format!("CSV import failed: {e}"))?;
+        let count = spec.cells.len();
+        self.fs
+            .try_set_spec(
+                id,
+                UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)),
+            )
+            .map_err(|e| format!("CSV import failed: {e}"))?;
+        self.status = Some(format!("Imported {count} cells from {}.", path.display()));
+        Ok(())
+    }
+
+    pub(crate) fn current_spreadsheet_values(
+        &self,
+        id: UnitId,
+        fps: &Fingerprints,
+    ) -> Option<&BTreeMap<String, Result<f64, String>>> {
+        let results = self.results.as_ref()?;
+        if results.unit_currency(id, fps) != Currency::Current {
+            return None;
+        }
+        results.units.get(&id)?.spreadsheet.as_ref()
+    }
+
+    /// Writes the sheet's current values without changing project inputs.
+    pub fn export_spreadsheet_csv(&mut self, id: UnitId, path: &Path) -> Result<(), String> {
+        let fps = self.fingerprints();
+        let spec = self
+            .fs
+            .unit(id)
+            .and_then(|unit| SpreadsheetSpec::of(&unit.spec))
+            .ok_or("Choose a spreadsheet before exporting.")?;
+        let preview;
+        let values = if let Some(values) = self.current_spreadsheet_values(id, &fps) {
+            values
+        } else if spec.uses_streams() {
+            return Err("Solve to update the spreadsheet's stream values before exporting.".into());
+        } else {
+            preview = spec
+                .preview(&self.fs)
+                .into_iter()
+                .map(|(cell, result)| (cell.to_string(), result.map_err(|e| e.to_string())))
+                .collect();
+            &preview
+        };
+        let csv =
+            export_spreadsheet_csv(spec, values).map_err(|e| format!("CSV export failed: {e}"))?;
+        write_atomically(path, csv.as_bytes()).map_err(|e| format!("CSV export failed: {e}"))?;
+        self.status = Some(format!("Exported spreadsheet to {}.", path.display()));
         Ok(())
     }
 

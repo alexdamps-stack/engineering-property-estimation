@@ -2,14 +2,15 @@ use std::ops::ControlFlow;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    CellAddress, MaterialCellProperty, MultiplierSpec, SpreadsheetCell, SpreadsheetSpec,
+    CellAddress, MaterialCellProperty, MultiplierSpec, SetQuantity, SetSource, SetSpec, SetTarget,
+    SetTargetField, SpreadsheetCell, SpreadsheetSpec,
 };
 use flowsheet_core::{
-    EnergySourceDuty, PortRef, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
+    DiagnosticKind, EnergySourceDuty, PortRef, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
 };
 use flowsheet_project::{
-    CubicVariantChoice, Currency, PackageSelection, Project, ResultSet, recycle_demonstration,
-    solve_project,
+    CubicVariantChoice, Currency, PackageSelection, Project, ResultSet, export_spreadsheet_csv,
+    parse_spreadsheet_csv, recycle_demonstration, solve_project,
 };
 
 fn project() -> Project {
@@ -279,5 +280,320 @@ fn spreadsheet_reads_converged_recycle_output() {
     assert_eq!(
         unit.spreadsheet.as_ref().unwrap()["A1"],
         Ok(results.streams[&stream].molar_flow_mol_s)
+    );
+}
+
+#[test]
+fn csv_results_reimport_as_values_and_preserve_literal_text() {
+    let mut project = project();
+    let sheet = project.flowsheet.add_unit(UnitKind::Spreadsheet);
+    let mut spec = parse_spreadsheet_csv(
+        "\u{feff}1.2345678901234567,\"012\",=2+2,\"say \"\"hi\"\", then\r\nβ\"\r\n,\"\",,'note\r\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    let address = |s: &str| s.parse::<CellAddress>().unwrap();
+    assert_eq!(
+        spec.cells[&address("B1")],
+        SpreadsheetCell::Text("012".into())
+    );
+    assert_eq!(
+        spec.cells[&address("C1")],
+        SpreadsheetCell::Text("=2+2".into())
+    );
+    assert_eq!(
+        spec.cells[&address("D1")],
+        SpreadsheetCell::Text("say \"hi\", then\r\nβ".into())
+    );
+    assert!(!spec.cells.contains_key(&address("A2")));
+    assert_eq!(
+        spec.cells[&address("B2")],
+        SpreadsheetCell::Text(String::new())
+    );
+    spec.cells.insert(address("A3"), formula("=A1 * 10"));
+    spec.cells.insert(address("B3"), formula("=A1 / 0"));
+    spec.cells.insert(address("C3"), formula("=C1"));
+    project.flowsheet.set_spec(
+        sheet,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec.clone())),
+    );
+    let results = solve(&project);
+    let values = results.units[&sheet].spreadsheet.as_ref().unwrap();
+    assert_eq!(values["C3"], Err("Cell C1 contains text".into()));
+    let csv = export_spreadsheet_csv(&spec, values).unwrap();
+    assert_eq!(
+        csv,
+        "1.2345678901234567,\"012\",\"'=2+2\",\"say \"\"hi\"\", then\r\nβ\"\r\n,\"\",,\"''note\"\r\n12.345678901234567,\"Error: Division by zero\",\"Error: Cell C1 contains text\",\r\n"
+    );
+    let imported = parse_spreadsheet_csv(csv.as_bytes()).unwrap();
+    for cell in ["A1", "B1", "C1", "D1", "B2", "D2"] {
+        assert_eq!(imported.cells[&address(cell)], spec.cells[&address(cell)]);
+    }
+    assert_eq!(
+        imported.cells[&address("A3")],
+        SpreadsheetCell::Number(values["A3"].clone().unwrap())
+    );
+    assert_eq!(
+        imported.cells[&address("B3")],
+        SpreadsheetCell::Text("Error: Division by zero".into())
+    );
+    let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert_eq!(
+        SpreadsheetSpec::of(&loaded.flowsheet.unit(sheet).unwrap().spec),
+        Some(&spec)
+    );
+}
+
+#[test]
+fn csv_reports_malformed_encoding_fields_and_grid_limits() {
+    for (input, message) in [
+        ("1,\"oops", "row 1, column 2: unterminated quoted field"),
+        (
+            "1,\"a\"x",
+            "row 1, column 2: expected a comma or line ending",
+        ),
+        ("1\na\"b", "row 2, column 1: unexpected quote"),
+        ("1\r2", "row 1, column 1: expected a comma or line ending"),
+        ("1,1e999", "row 1, column 2: expected a finite number"),
+        (",,,,,,,,", "row 1, column 9: outside A1:H16"),
+        (
+            "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n1",
+            "row 17, column 1: outside A1:H16",
+        ),
+    ] {
+        assert!(
+            parse_spreadsheet_csv(input.as_bytes())
+                .unwrap_err()
+                .contains(message),
+            "{input:?}"
+        );
+    }
+    assert!(parse_spreadsheet_csv(&[255]).unwrap_err().contains("UTF-8"));
+    assert!(
+        parse_spreadsheet_csv(&vec![b'x'; 256 * 1024 + 1])
+            .unwrap_err()
+            .contains("exceeds")
+    );
+}
+
+fn add_follower(project: &mut Project) -> (UnitId, StreamId, SetTarget) {
+    let fs = &mut project.flowsheet;
+    let feed = fs.add_unit(UnitKind::Feed);
+    fs.set_spec(feed, feed_spec(300.0, None));
+    project.feeds.insert(feed, vec![1.0]);
+    let product = fs.add_unit(UnitKind::Product);
+    let outlet = fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    (
+        feed,
+        outlet,
+        SetTarget {
+            unit: feed,
+            field: SetTargetField::MolarFlow,
+        },
+    )
+}
+
+fn feed_spec(temperature: f64, flow: Option<f64>) -> UnitSpec {
+    UnitSpec::Feed {
+        temperature_k: Some(temperature),
+        pressure_pa: Some(2e6),
+        molar_flow_mol_s: flow,
+    }
+}
+
+fn writer(
+    project: &mut Project,
+    sheet: UnitId,
+    address: &str,
+    quantity: SetQuantity,
+    target: SetTarget,
+) -> UnitId {
+    let id = project.flowsheet.add_unit(UnitKind::Set);
+    project.flowsheet.set_spec(
+        id,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Set(SetSpec {
+            source: Some(SetSource::SpreadsheetCell {
+                sheet,
+                cell: address.parse().unwrap(),
+                quantity: Some(quantity),
+            }),
+            target: Some(target),
+        })),
+    );
+    id
+}
+
+#[test]
+fn spreadsheet_export_owns_one_unset_field_and_tracks_only_its_dependencies() {
+    let mut project = project();
+    let (feed, outlet, target) = add_follower(&mut project);
+    let sheet = project.flowsheet.add_unit(UnitKind::Spreadsheet);
+    let input = SpreadsheetCell::Specification(Some(SetTarget {
+        unit: feed,
+        field: SetTargetField::Temperature,
+    }));
+    let observation = material(outlet, MaterialCellProperty::MolarFlow);
+    let assign = |project: &mut Project, source: SpreadsheetCell, unused: &str| {
+        set_cells(
+            project,
+            sheet,
+            &[
+                ("A1", SpreadsheetCell::Number(0.01)),
+                ("A2", source),
+                ("B1", formula("=A1 * A2")),
+                ("B2", observation.clone()),
+                ("C1", formula(unused)),
+            ],
+        )
+    };
+    assign(&mut project, input.clone(), "0");
+    let set = writer(&mut project, sheet, "B1", SetQuantity::MolarFlow, target);
+
+    let mut project = Project::from_json(&project.to_json().unwrap()).unwrap();
+    let results = solve(&project);
+    assert_eq!(results.streams[&outlet].molar_flow_mol_s, 3.0);
+    let values = results.units[&sheet].spreadsheet.as_ref().unwrap();
+    assert_eq!(
+        (values["A2"].clone(), values["B2"].clone()),
+        (Ok(300.0), Ok(3.0))
+    );
+    assert_eq!(
+        target
+            .field
+            .input(&project.flowsheet.unit(feed).unwrap().spec),
+        Some(None)
+    );
+    assert!(
+        project
+            .flowsheet
+            .calculation_order()
+            .unwrap()
+            .iter()
+            .position(|&id| id == set)
+            < project
+                .flowsheet
+                .calculation_order()
+                .unwrap()
+                .iter()
+                .position(|&id| id == feed)
+    );
+
+    assign(&mut project, input.clone(), "42");
+    assert_eq!(
+        results.unit_currency(feed, &project.fingerprints()),
+        Currency::Current
+    );
+    project.flowsheet.set_spec(feed, feed_spec(320.0, None));
+    assert_eq!(
+        results.unit_currency(set, &project.fingerprints()),
+        Currency::Stale
+    );
+    assert_eq!(solve(&project).streams[&outlet].molar_flow_mol_s, 3.2);
+
+    let duplicate = writer(&mut project, sheet, "B1", SetQuantity::MolarFlow, target);
+    assert!(
+        project
+            .flowsheet
+            .diagnostics()
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::InvalidSetLink(duplicate)
+                && d.message.contains("already has a Set writer"))
+    );
+    project.flowsheet.remove_unit(duplicate).unwrap();
+
+    project
+        .flowsheet
+        .set_spec(feed, feed_spec(320.0, Some(5.0)));
+    assert!(
+        project
+            .flowsheet
+            .diagnostics()
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::InvalidSetLink(set)
+                && d.message.contains("clear the fixed molar flow"))
+    );
+    assert_eq!(
+        target
+            .field
+            .input(&project.flowsheet.unit(feed).unwrap().spec),
+        Some(Some(5.0))
+    );
+    project.flowsheet.set_spec(feed, feed_spec(320.0, None));
+
+    let wrong_units = writer(&mut project, sheet, "A2", SetQuantity::MolarFlow, target);
+    assert!(
+        project
+            .flowsheet
+            .diagnostics()
+            .iter()
+            .any(|d| d.kind == DiagnosticKind::InvalidSetLink(wrong_units)
+                && d.message.contains("uses Temperature (K)"))
+    );
+    project.flowsheet.remove_unit(wrong_units).unwrap();
+
+    set_cells(&mut project, sheet, &[("B1", formula("=1 / 0"))]);
+    let failure = solve_project(
+        &project,
+        &project.package.prepare().unwrap(),
+        |_| ControlFlow::Continue(()),
+        0,
+    )
+    .unwrap_err();
+    assert_eq!(failure.unit, Some(set));
+    assert!(failure.message.contains("B1: Division by zero"));
+    assert_eq!(
+        target
+            .field
+            .input(&project.flowsheet.unit(feed).unwrap().spec),
+        Some(None)
+    );
+
+    assign(&mut project, observation.clone(), "42");
+    assert!(project.flowsheet.diagnostics().iter().any(|d| matches!(&d.kind, DiagnosticKind::SetCycle(cycle) if cycle.contains(&feed) && cycle.contains(&set))));
+}
+
+#[test]
+fn spreadsheet_write_consumes_the_final_pass_value_when_a_recycle_converges() {
+    let mut project = recycle_demonstration(CubicVariantChoice::PengRobinson);
+    let recycle = project
+        .flowsheet
+        .streams()
+        .find(|s| s.name == "recycle")
+        .unwrap()
+        .id;
+    let (feed, outlet, target) = add_follower(&mut project);
+    let fractions = project
+        .feeds
+        .iter()
+        .find(|(id, _)| **id != feed)
+        .unwrap()
+        .1
+        .clone();
+    project.feeds.insert(feed, fractions);
+    let sheet = project.flowsheet.add_unit(UnitKind::Spreadsheet);
+    set_cells(
+        &mut project,
+        sheet,
+        &[
+            ("A1", material(recycle, MaterialCellProperty::MolarFlow)),
+            ("B1", formula("=A1 + 2")),
+        ],
+    );
+    writer(&mut project, sheet, "B1", SetQuantity::MolarFlow, target);
+    let results = solve(&project);
+    assert!(results.recycle.is_some());
+    let final_flow = results.streams[&recycle].molar_flow_mol_s + 2.0;
+    assert_eq!(
+        results.units[&sheet].spreadsheet.as_ref().unwrap()["B1"],
+        Ok(final_flow)
+    );
+    assert_eq!(results.streams[&outlet].molar_flow_mol_s, final_flow);
+    assert_eq!(
+        target
+            .field
+            .input(&project.flowsheet.unit(feed).unwrap().spec),
+        Some(None)
     );
 }

@@ -32,6 +32,7 @@ mod project;
 mod reactor_records;
 mod records;
 mod results;
+mod spreadsheet_csv;
 mod time;
 
 pub use acceptance::{AcceptanceReport, run_acceptance};
@@ -56,6 +57,7 @@ pub use results::{
     SideStripperResult, StageLiquidSplitProfile, StateResult, StreamResult,
     ThreePhaseColumnProfile, TransportResult, UnitResult,
 };
+pub use spreadsheet_csv::{export_spreadsheet_csv, parse_spreadsheet_csv, read_spreadsheet_csv};
 pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
 pub use time::format_utc;
 

@@ -4,13 +4,15 @@
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
     AuditDirection, AuditReference, AuditSource, BalanceSpec, MAX_SELECTOR_INLETS,
-    MAX_VIRTUAL_STREAM_PORTS, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
+    MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget,
+    SetTargetField, SpreadsheetSpec,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{Flowsheet, PortMedium};
 
 use super::{
-    count_field, drawn_only_note, note_row, opt_field, value_field, vessel_thermal_fields,
+    count_field, drawn_only_note, note_row, opt_field, spreadsheet, value_field,
+    vessel_thermal_fields,
 };
 use crate::units::{DisplayUnits, Quantity};
 
@@ -161,6 +163,10 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
             || format!("{unit} (missing)"),
             |u| format!("{} · duty", u.name),
         ),
+        Some(SetSource::SpreadsheetCell { sheet, .. }) => fs.unit(sheet).map_or_else(
+            || format!("{sheet} (missing)"),
+            |unit| format!("{} · Spreadsheet", unit.name),
+        ),
     };
     let label = ui.label("Source");
     ComboBox::from_id_salt("set_source")
@@ -190,6 +196,14 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
                         format!("{} · duty", unit.name),
                     );
                 }
+                if let Some(sheet) = SpreadsheetSpec::of(&unit.spec)
+                    && let Some(source) = sheet.cells.iter().find_map(|(&cell, input)| spreadsheet::set_source(unit.id, cell, input))
+                {
+                    let selected = matches!(spec.source, Some(SetSource::SpreadsheetCell { sheet, .. }) if sheet == unit.id);
+                    if ui.selectable_label(selected, format!("{} · Spreadsheet", unit.name)).clicked() && !selected {
+                        spec.source = Some(source);
+                    }
+                }
             }
         })
         .response
@@ -208,6 +222,49 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
             .response
             .labelled_by(label.id);
         ui.end_row();
+    }
+
+    if let Some(mut source @ SetSource::SpreadsheetCell { sheet, cell, .. }) = spec.source
+        && let Some(sheet_spec) = fs
+            .unit(sheet)
+            .and_then(|unit| SpreadsheetSpec::of(&unit.spec))
+    {
+        let label = ui.label("Spreadsheet cell");
+        ComboBox::from_id_salt("set_sheet_cell")
+            .selected_text(cell.to_string())
+            .show_ui(ui, |ui| {
+                for (&address, input) in &sheet_spec.cells {
+                    if let Some(choice) = spreadsheet::set_source(sheet, address, input)
+                        && ui
+                            .selectable_label(address == cell, address.to_string())
+                            .clicked()
+                        && address != cell
+                    {
+                        source = choice;
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+
+        if let SetSource::SpreadsheetCell { cell, quantity, .. } = &mut source {
+            let bound = sheet_spec.cells.get(cell).and_then(|cell| cell.quantity());
+            let label = ui.label("Output units");
+            ComboBox::from_id_salt("set_sheet_quantity")
+                .selected_text(quantity.map_or("Choose SI units", SetQuantity::label))
+                .show_ui(ui, |ui| {
+                    for option in SetQuantity::WRITABLE {
+                        if bound.is_none_or(|bound| bound == option) {
+                            ui.selectable_value(quantity, Some(option), option.label());
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            ui.end_row();
+        }
+        spec.source = Some(source);
     }
 
     let target_name = spec.target.map_or_else(

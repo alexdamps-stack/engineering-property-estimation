@@ -3,14 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use flowsheet_core::UnitSpec;
-use flowsheet_core::units::SimpleLogicalSpec;
-use flowsheet_core::units::simple_logical::SpreadsheetCell;
-use flowsheet_core::units::simple_logical::{AuditSource, BalanceSpec, SetSource, SetSpec};
+use flowsheet_core::units::simple_logical::{
+    AuditSource, BalanceSpec, CellAddress, SetSource, SetSpec, SpreadsheetCell, SpreadsheetSpec,
+};
 use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::records::{KindRecord, SpecRecord};
+use crate::records::{CellRecord, KindRecord, SpecRecord};
 use crate::{FeedFractions, PackageSelection, Provenance};
 
 /// 64-bit FNV-1a digest of a canonical input description. It detects
@@ -255,44 +254,81 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
             }
         }
     }
-    if let Some(source) = SetSpec::of(&u.spec).and_then(|s| s.source)
-        && let Some(producer) = source.producer(fs)
-    {
-        h.field("set source").number(producer.0);
-        if let SetSource::MaterialStream { stream, .. } = source {
-            h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
-        }
-        upstream.push(producer);
-    }
-    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &u.spec {
-        for (address, cell) in &spec.cells {
-            let medium = match cell {
-                SpreadsheetCell::Formula(_) => continue,
-                SpreadsheetCell::Material { .. } => PortMedium::Material,
-                SpreadsheetCell::Energy { .. } => PortMedium::Energy,
-            };
-            let Some(stream) = cell
-                .stream()
-                .and_then(|id| fs.stream(id))
-                .filter(|stream| fs.stream_medium(stream.id) == Some(medium))
-            else {
-                continue;
-            };
-            h.field("spreadsheet-stream")
-                .field(&address.to_string())
-                .number(stream.from.unit.0)
-                .number(stream.from.port as u64);
-            upstream.push(stream.from.unit);
-            if medium == PortMedium::Energy {
-                h.number(stream.to.unit.0).number(stream.to.port as u64);
-                upstream.push(stream.to.unit);
+    if let Some(source) = SetSpec::of(&u.spec).and_then(|s| s.source) {
+        if let SetSource::SpreadsheetCell { sheet, cell, .. } = source {
+            if let Some(spec) = fs.unit(sheet).and_then(|u| SpreadsheetSpec::of(&u.spec)) {
+                h.field("set spreadsheet source");
+                for address in spec.dependencies(cell) {
+                    h.field(&address.to_string());
+                    if let Some(cell) = spec.cells.get(&address) {
+                        h.field(&serde_json::to_string(&CellRecord::from(cell)).expect("cell"));
+                        hash_sheet_binding(fs, address, cell, false, &mut h, &mut upstream);
+                    } else {
+                        h.field("empty");
+                    }
+                }
             }
+        } else if let Some(producer) = source.producer(fs) {
+            h.field("set source").number(producer.0);
+            if let SetSource::MaterialStream { stream, .. } = source {
+                h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
+            }
+            upstream.push(producer);
+        }
+    }
+    if let Some(spec) = SpreadsheetSpec::of(&u.spec) {
+        for (&address, cell) in &spec.cells {
+            hash_sheet_binding(fs, address, cell, true, &mut h, &mut upstream);
         }
     }
     InputNode {
         fingerprint: h.finish(),
         upstream,
     }
+}
+
+fn hash_sheet_binding(
+    fs: &Flowsheet,
+    address: CellAddress,
+    cell: &SpreadsheetCell,
+    report: bool,
+    h: &mut Fnv,
+    upstream: &mut Vec<UnitId>,
+) {
+    if let SpreadsheetCell::Specification(Some(input)) = cell {
+        h.field("spreadsheet-input").field(&address.to_string());
+        match fs.unit(input.unit).and_then(|u| input.field.input(&u.spec)) {
+            Some(Some(value)) => {
+                h.field("fixed").number(value.to_bits());
+            }
+            Some(None) => {
+                h.field("unset");
+            }
+            None => {
+                h.field("unavailable");
+            }
+        }
+    }
+    let Some(producer) = cell.producer(fs) else {
+        return;
+    };
+    let stream = fs
+        .stream(cell.stream().expect("stream cell"))
+        .expect("checked stream");
+    h.field("spreadsheet-stream")
+        .field(&address.to_string())
+        .number(stream.from.unit.0)
+        .number(stream.from.port as u64);
+    if matches!(cell, SpreadsheetCell::Energy { .. }) {
+        h.number(stream.to.unit.0).number(stream.to.port as u64);
+        if report {
+            // Retain the existing read-only energy-cell fingerprint.
+            upstream.extend([stream.from.unit, stream.to.unit]);
+            return;
+        }
+        h.number(producer.0);
+    }
+    upstream.push(producer);
 }
 
 fn closure_fp(

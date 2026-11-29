@@ -382,6 +382,134 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
 }
 
 #[test]
+fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{
+        MaterialCellProperty, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
+    };
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "spreadsheet I/O UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(2e6),
+            molar_flow_mol_s: None,
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    let feed_tag = ed.fs.unit(feed).unwrap().name.clone();
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 0.0));
+    let stream = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    let sheet = ed.add_unit_at(UnitKind::Spreadsheet, egui::pos2(140.0, 80.0));
+
+    // The path methods are the file-dialog callbacks; the harness opens no native dialogs.
+    let input = std::env::temp_dir().join(format!("thermo-sheet-input-{}.csv", std::process::id()));
+    let output =
+        std::env::temp_dir().join(format!("thermo-sheet-result-{}.csv", std::process::id()));
+    std::fs::write(&input, "0.01").unwrap();
+    ed.import_spreadsheet_csv(sheet, &input).unwrap();
+    let original = ed.fs.unit(sheet).unwrap().spec.clone();
+    let revision = ed.fs.revision();
+    std::fs::write(&input, "3,\"broken").unwrap();
+    assert!(
+        ed.import_spreadsheet_csv(sheet, &input)
+            .unwrap_err()
+            .contains("column 2")
+    );
+    assert_eq!(ed.fs.revision(), revision);
+    assert_eq!(ed.fs.unit(sheet).unwrap().spec, original);
+    std::fs::remove_file(&input).unwrap();
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Replace cells from CSV…");
+    h.get_by_label("Export values to CSV…");
+    for cell in ["B1", "C1"] {
+        h.get_by_label("Add cell").click();
+        h.run();
+        h.get_by_label(cell).click();
+        h.run();
+    }
+    h.get_by_label("B1 input type").click();
+    h.run();
+    h.get_by_label("Process input").click();
+    h.run();
+    h.get_by_label("B1 fixed process input").click();
+    h.run();
+    h.get_by_label(&format!("{feed_tag} · temperature")).click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "C1")
+        .click();
+    h.run();
+    h.event(Event::Text("=A1 * B1".into()));
+    h.run();
+    h.get_by_label("3.00000000e0");
+
+    h.get_by_label("Export cell via Set").click();
+    h.run();
+    h.get_by_label("Export C1").click();
+    h.run();
+    let writer = unit_of_kind(&h, UnitKind::Set);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(writer)));
+    h.get_by_label("Output units").click();
+    h.run();
+    h.get_by_label("Molar flow (mol/s)").click();
+    h.run();
+    h.get_by_label("Target").click();
+    h.run();
+    h.get_by_label(&format!("{feed_tag} · molar flow")).click();
+    h.run();
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.results.as_ref().unwrap().streams[&stream].molar_flow_mol_s,
+        3.0
+    );
+    assert_eq!(
+        SetTargetField::MolarFlow.input(&ed.fs.unit(feed).unwrap().spec),
+        Some(None)
+    );
+    ed.export_spreadsheet_csv(sheet, &output).unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), b"0.01,300,3\r\n");
+
+    let mut spec = SpreadsheetSpec::of(&ed.fs.unit(sheet).unwrap().spec)
+        .unwrap()
+        .clone();
+    spec.cells.insert(
+        "D1".parse().unwrap(),
+        SpreadsheetCell::Material {
+            stream: Some(stream),
+            property: MaterialCellProperty::MolarFlow,
+        },
+    );
+    ed.fs.set_spec(
+        sheet,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)),
+    );
+    assert!(
+        ed.export_spreadsheet_csv(sheet, &output)
+            .unwrap_err()
+            .contains("Solve to update")
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), b"0.01,300,3\r\n");
+    std::fs::remove_file(output).unwrap();
+}
+
+#[test]
 fn dragging_from_outlet_to_inlet_creates_a_stream() {
     let mut h = harness(
         two_units(UnitKind::Feed, UnitKind::Product),

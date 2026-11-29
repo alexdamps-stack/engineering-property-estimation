@@ -165,6 +165,10 @@ pub struct Calculation {
 }
 
 impl Calculation {
+    pub(crate) fn topology(&self) -> &Flowsheet {
+        &self.topology
+    }
+
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
         &self.linked_units.get(&unit.id).unwrap_or(unit).spec
     }

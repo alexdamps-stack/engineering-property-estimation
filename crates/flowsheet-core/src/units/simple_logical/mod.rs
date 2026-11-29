@@ -19,7 +19,7 @@ pub(crate) use balance::audit;
 pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
 pub use component_splitter::ComponentSplitterSpec;
 pub(crate) use set::SetPlan;
-pub use set::{SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
+pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
 pub use tank::TankSpec;
 pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};

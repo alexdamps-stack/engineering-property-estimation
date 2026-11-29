@@ -526,16 +526,17 @@ impl Flowsheet {
             fs.next_unit = fs.next_unit.max(unit.id.0);
             // A deleted stream must stay unresolved after saving and
             // reopening the project, even if new streams are connected.
-            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &unit.spec
-                && let Some(id) = spec
-                    .cells
-                    .values()
-                    .filter_map(SpreadsheetCell::stream)
-                    .map(|id| id.0)
-                    .filter(|&id| id <= MAX_IDENTIFIER)
-                    .max()
-            {
-                fs.next_stream = fs.next_stream.max(id);
+            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &unit.spec {
+                for cell in spec.cells.values() {
+                    if let Some(id) = cell.stream().filter(|id| id.0 <= MAX_IDENTIFIER) {
+                        fs.next_stream = fs.next_stream.max(id.0);
+                    }
+                    if let SpreadsheetCell::Specification(Some(input)) = cell
+                        && input.unit.0 <= MAX_IDENTIFIER
+                    {
+                        fs.next_unit = fs.next_unit.max(input.unit.0);
+                    }
+                }
             }
             let series = unit.kind.tag_series();
             let in_series = series_sizes.entry(series).or_insert(0);
@@ -575,6 +576,9 @@ impl Flowsheet {
                     }
                     Some(SetSource::UnitDuty(id)) if id.0 <= MAX_IDENTIFIER => {
                         fs.next_unit = fs.next_unit.max(id.0);
+                    }
+                    Some(SetSource::SpreadsheetCell { sheet, .. }) if sheet.0 <= MAX_IDENTIFIER => {
+                        fs.next_unit = fs.next_unit.max(sheet.0);
                     }
                     _ => {}
                 }

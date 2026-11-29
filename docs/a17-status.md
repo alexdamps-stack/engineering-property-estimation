@@ -263,7 +263,7 @@ The test compares pressures within 0.001 Pa and enthalpy changes within
 | Stream selector | #174 | calculated (legacy) | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original specification editor and ISO asset `s6-2103-valve-three-way-type-general` in saved projects. |
 | Tank | #178 | calculated | Adiabatic, specified outlet temperature, or signed duty, with a specified pressure drop. | Matched isenthalpic outlet reference, closure, failure and v4 reload checks in `flowsheet-project/tests/tank.rs`. | One inlet and one bulk outlet. Retains ISO asset `s1-x2063-tank-with-conical-roof-and-flat-bottom`. |
 | Set | #213 | calculated | Copy one scalar from a calculated stream property or unit duty into an unset specification of the same quantity. | Direct equality, balances, invalid links, cycles and v4 reload checks in `flowsheet-project/tests/set_links.rs`. | Logical `SET` block with no material or energy ports. |
-| Spreadsheet | #214 | calculated | Cells contain an arithmetic expression or read a solved material or energy stream value. | Analytic formulas, stream bindings, errors, recycle closure, and reload in `flowsheet-project/tests/spreadsheet.rs`. | Portless logical block with the existing `f(x)` symbol. |
+| Spreadsheet | #214 | calculated | Imports literal CSV cells and typed process inputs, reads solved streams, evaluates formulas, and exports values to CSV or process inputs through Set. | CSV round trips, formulas, writer validation, recycle closure, and reload in `flowsheet-project/tests/spreadsheet.rs`. | Portless logical block with the existing `f(x)` symbol. |
 | Balance | #215 | calculated (partial) | Read-only audit with signed references to connected material and energy streams and optional unit process terms. | Closed and unclosed envelopes, calculated energy, external material exchange, recycle closure, project round trip and desktop form tests. | The logical block retains its existing `BAL` symbol because the ISO 10628 catalog has no balance-audit symbol. |
 | Recycle | #216 | calculated | Insert the Logical palette's Recycle block in a loop to select its material outlet as the tear. No fields to set. | A10 material and energy conservation case, mixed explicit/automatic tears, version 4 save and reload, and headless desktop wiring and solve. | Passes the inlet state and flow through with zero duty. Retains the existing `RCY` logical box (no ISO 10628 equivalent) and two material ports. |
 
@@ -304,18 +304,51 @@ the left. The sheet has 128 addresses (A1:H16), a 512-byte limit per formula,
 and a 32-level limit on nested parentheses and unary signs. Arithmetic uses
 binary64 scalars with no automatic unit conversion.
 
+Choose **Process input** in the cell editor to read a fixed input in SI units.
+The available fields are the Set scalar fields in each unit's selected mode.
+The binding follows later edits to that input. Clearing the input, changing
+its mode, or deleting the unit produces a cell diagnostic. Stream bindings
+read the solved process state, which reflects any Set writes.
+
 Material bindings read molar flow (mol/s), mass flow (kg/s), temperature (K),
 absolute pressure (Pa), or molar enthalpy (J/mol). Energy bindings read signed
-duty (W), positive into the stream destination. Select **Solve** to evaluate
-the sheet against the final process results, including converged recycle
-streams. Empty streams can report zero flow. State properties require a
-thermodynamic state. Invalid expressions, empty references, circular
-references, zero divisors, non-finite values and unavailable bindings appear
-in the Results section alongside independent successful cells. A cell error
-leaves the solved process results available. Read-only bindings preserve the
-process calculation order.
-Project format 4 stores cells and their optional result snapshot. A legacy
-Spreadsheet block opens with an empty sheet.
+duty (W), positive into the stream destination. The Results section previews
+formulas, numbers and fixed inputs as you edit. Select **Solve** to update
+stream-bound cells from the final process results, including converged
+recycle streams. Empty streams can report zero flow. State properties need a
+thermodynamic state. Cell errors appear alongside independent results.
+
+Select **Replace cells from CSV…** to load a headerless UTF-8 grid starting at
+A1. The file may have a UTF-8 BOM and LF or CRLF record endings. Within a
+quoted field, commas and line breaks are literal and doubled quotes encode a
+quote. Unquoted empty fields leave cells empty, unquoted finite decimals
+create numbers, and quoted fields create text. Other unquoted strings also
+create text, including strings starting with `=`. Enter an expression in
+**Formula** mode to evaluate it. An empty file clears the sheet. CSV is
+limited to 256 KiB and A1:H16. The entire file must parse before cells change.
+
+Select **Export values to CSV…** to write the occupied rectangle as UTF-8
+with CRLF record endings. Formula and binding results are exported as
+values, and errors are exported as quoted `Error:` text. Solve before
+exporting a sheet with stream bindings. Export quotes all text and prefixes
+an apostrophe when it starts with an apostrophe, tab or line break, or the
+first non-space character is `=`, `+`, `-` or `@`. Import removes that marker
+from quoted fields, so those text values round trip.
+
+Select **Export cell via Set** for a numeric cell, then choose its output
+quantity in SI units and a compatible process target. Direct input and
+stream bindings supply their own quantity. Formulas and numbers require an
+explicit output quantity. A target's mode must support the field and its
+saved value must be blank. Each field can have one Set writer. Set copies the
+value during calculation and validates it against the target specification.
+The saved target remains blank. A connected Set reads the selected cell's
+dependencies on each calculation pass. Links that create process dependency
+cycles are rejected. A cell error in an exported dependency fails that Set
+calculation, while errors in other cells leave process results available.
+Read-only bindings preserve the process calculation order.
+
+Project format 4 stores cells, Set links and the optional result snapshot.
+A legacy Spreadsheet block opens with an empty sheet.
 
 The legacy multiplier and selector can exchange material with the modeled boundary.
 The multiplier's external material is the inlet scaled by `factor − 1` at its existing state.

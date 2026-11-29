@@ -7,15 +7,39 @@ use crate::{
     SpecProblem, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
 };
 
-use super::SimpleLogicalSpec;
+use super::{CellAddress, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dimension {
+pub enum SetQuantity {
     Temperature,
     Pressure,
     MolarFlow,
     Fraction,
     Power,
+    MassFlow,
+    MolarEnthalpy,
+}
+
+impl SetQuantity {
+    pub const WRITABLE: [Self; 5] = [
+        Self::Temperature,
+        Self::Pressure,
+        Self::MolarFlow,
+        Self::Fraction,
+        Self::Power,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Temperature => "Temperature (K)",
+            Self::Pressure => "Absolute pressure (Pa)",
+            Self::MolarFlow => "Molar flow (mol/s)",
+            Self::Fraction => "Fraction (0–1)",
+            Self::Power => "Duty (W)",
+            Self::MassFlow => "Mass flow (kg/s)",
+            Self::MolarEnthalpy => "Molar enthalpy (J/mol)",
+        }
+    }
 }
 
 /// A scalar read from a calculated material stream.
@@ -50,12 +74,12 @@ impl SetStreamProperty {
         }
     }
 
-    fn dimension(self) -> Dimension {
+    fn quantity(self) -> SetQuantity {
         match self {
-            Self::Temperature => Dimension::Temperature,
-            Self::Pressure => Dimension::Pressure,
-            Self::MolarFlow => Dimension::MolarFlow,
-            Self::VaporFraction => Dimension::Fraction,
+            Self::Temperature => SetQuantity::Temperature,
+            Self::Pressure => SetQuantity::Pressure,
+            Self::MolarFlow => SetQuantity::MolarFlow,
+            Self::VaporFraction => SetQuantity::Fraction,
         }
     }
 }
@@ -70,10 +94,17 @@ pub enum SetSource {
     },
     /// Heater, cooler or separator duty in W, positive into the source unit.
     UnitDuty(UnitId),
+    /// A cell result expressed in the declared SI quantity.
+    SpreadsheetCell {
+        sheet: UnitId,
+        cell: CellAddress,
+        quantity: Option<SetQuantity>,
+    },
 }
 
 impl SetSource {
-    /// The unit whose calculation produces the value, if the reference is valid.
+    /// The process producer of a stream or duty source. Spreadsheet sources
+    /// can depend on multiple producers through their cell references.
     pub fn producer(self, flowsheet: &Flowsheet) -> Option<UnitId> {
         match self {
             Self::MaterialStream { stream, .. } => (flowsheet.stream_medium(stream)
@@ -86,20 +117,70 @@ impl SetSource {
                 )
                 .then_some(id)
             }),
+            Self::SpreadsheetCell { .. } => None,
         }
     }
 
     /// Whether the source and target use the same physical quantity.
     pub fn is_compatible(self, field: SetTargetField) -> bool {
-        let dimension = match self {
-            Self::MaterialStream { property, .. } => property.dimension(),
-            Self::UnitDuty(_) => Dimension::Power,
+        let quantity = match self {
+            Self::MaterialStream { property, .. } => property.quantity(),
+            Self::UnitDuty(_) => SetQuantity::Power,
+            Self::SpreadsheetCell { quantity, .. } => return quantity == Some(field.quantity()),
         };
-        dimension == field.dimension()
+        quantity == field.quantity()
+    }
+
+    fn dependencies(self, fs: &Flowsheet) -> Result<BTreeSet<UnitId>, String> {
+        let Self::SpreadsheetCell {
+            sheet,
+            cell,
+            quantity,
+        } = self
+        else {
+            return self
+                .producer(fs)
+                .map(|id| BTreeSet::from([id]))
+                .ok_or_else(|| "source is missing or unsupported".into());
+        };
+        let unit = fs
+            .unit(sheet)
+            .ok_or_else(|| format!("source spreadsheet {sheet} is missing"))?;
+        let spec = SpreadsheetSpec::of(&unit.spec)
+            .ok_or_else(|| format!("{} is not a spreadsheet", unit.name))?;
+        let address = format!("{} {cell}", unit.name);
+        let input = spec
+            .cells
+            .get(&cell)
+            .ok_or_else(|| format!("{address} is empty"))?;
+        if matches!(input, SpreadsheetCell::Text(_)) {
+            return Err(format!("{address} contains text"));
+        }
+        let quantity = quantity.ok_or_else(|| format!("choose the SI quantity of {address}"))?;
+        if let Some(bound) = input.quantity()
+            && bound != quantity
+        {
+            return Err(format!(
+                "{address} uses {}, but the link declares {}",
+                bound.label(),
+                quantity.label()
+            ));
+        }
+        Ok(spec
+            .dependencies(cell)
+            .into_iter()
+            .filter_map(|cell| spec.cells.get(&cell)?.producer(fs))
+            .collect())
     }
 
     pub(crate) fn read(self, report: &Calculation) -> Result<f64, String> {
         match self {
+            Self::SpreadsheetCell { sheet, cell, .. } => {
+                let unit = report.topology().unit(sheet).expect("checked spreadsheet");
+                let spec = SpreadsheetSpec::of(&unit.spec).expect("checked spreadsheet spec");
+                spec.evaluate_cell(cell, report)
+                    .map_err(|e| format!("{} {cell}: {e}", unit.name))
+            }
             Self::UnitDuty(unit) => report
                 .units
                 .get(&unit)
@@ -174,13 +255,13 @@ impl SetTargetField {
         }
     }
 
-    fn dimension(self) -> Dimension {
+    pub fn quantity(self) -> SetQuantity {
         match self {
-            Self::Temperature | Self::OutletTemperature => Dimension::Temperature,
-            Self::Pressure | Self::OutletPressure => Dimension::Pressure,
-            Self::MolarFlow => Dimension::MolarFlow,
-            Self::Duty => Dimension::Power,
-            Self::SplitFraction => Dimension::Fraction,
+            Self::Temperature | Self::OutletTemperature => SetQuantity::Temperature,
+            Self::Pressure | Self::OutletPressure => SetQuantity::Pressure,
+            Self::MolarFlow => SetQuantity::MolarFlow,
+            Self::Duty => SetQuantity::Power,
+            Self::SplitFraction => SetQuantity::Fraction,
         }
     }
 
@@ -318,9 +399,7 @@ impl Flowsheet {
                 continue;
             };
             let validate = || {
-                let producer = source
-                    .producer(self)
-                    .ok_or("source is missing or unsupported")?;
+                let producers = source.dependencies(self)?;
                 let to = self.unit(target.unit).ok_or("target unit is missing")?;
                 match target.field.input(&to.spec) {
                     None => {
@@ -352,12 +431,13 @@ impl Flowsheet {
                         self.unit(*writer).expect("writer").name
                     ));
                 }
-                Ok(producer)
+                Ok(producers)
             };
             match validate() {
-                Ok(producer) => {
+                Ok(producers) => {
                     plan.edges
-                        .extend([(producer, unit.id), (unit.id, target.unit)]);
+                        .extend(producers.into_iter().map(|producer| (producer, unit.id)));
+                    plan.edges.push((unit.id, target.unit));
                     plan.writers.insert(*target, unit.id);
                 }
                 Err(message) => {

@@ -8,7 +8,7 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     AuditDirection, AuditReference, AuditSource, BalanceSpec, CellAddress, ComponentSplitterSpec,
     MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty, MultiplierSpec,
-    SelectorSpec, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
+    SelectorSpec, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
     SpreadsheetCell, SpreadsheetSpec, TankSpec, VirtualStreamSpec,
 };
 use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
@@ -54,6 +54,39 @@ enum SetTargetFieldRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "SetQuantity", rename_all = "snake_case")]
+enum SetQuantityName {
+    Temperature,
+    Pressure,
+    MolarFlow,
+    Fraction,
+    Power,
+    MassFlow,
+    MolarEnthalpy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct SetQuantityRecord(#[serde(with = "SetQuantityName")] SetQuantity);
+
+mod cell_address {
+    use super::CellAddress;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(cell: &CellAddress, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(cell)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<CellAddress, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(D::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SetSourceRecord {
     MaterialStream {
@@ -63,6 +96,13 @@ pub(crate) enum SetSourceRecord {
     },
     UnitDuty {
         unit: u64,
+    },
+    SpreadsheetCell {
+        sheet: u64,
+        #[serde(with = "cell_address")]
+        cell: CellAddress,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantity: Option<SetQuantityRecord>,
     },
 }
 
@@ -74,6 +114,15 @@ impl From<SetSource> for SetSourceRecord {
                 property,
             },
             SetSource::UnitDuty(unit) => Self::UnitDuty { unit: unit.0 },
+            SetSource::SpreadsheetCell {
+                sheet,
+                cell,
+                quantity,
+            } => Self::SpreadsheetCell {
+                sheet: sheet.0,
+                cell,
+                quantity: quantity.map(SetQuantityRecord),
+            },
         }
     }
 }
@@ -86,6 +135,15 @@ impl From<SetSourceRecord> for SetSource {
                 property,
             },
             SetSourceRecord::UnitDuty { unit } => Self::UnitDuty(UnitId(unit)),
+            SetSourceRecord::SpreadsheetCell {
+                sheet,
+                cell,
+                quantity,
+            } => Self::SpreadsheetCell {
+                sheet: UnitId(sheet),
+                cell,
+                quantity: quantity.map(|value| value.0),
+            },
         }
     }
 }
@@ -96,6 +154,24 @@ pub(crate) struct SetTargetRecord {
     unit: u64,
     #[serde(with = "SetTargetFieldRecord")]
     field: SetTargetField,
+}
+
+impl From<SetTarget> for SetTargetRecord {
+    fn from(target: SetTarget) -> Self {
+        Self {
+            unit: target.unit.0,
+            field: target.field,
+        }
+    }
+}
+
+impl From<SetTargetRecord> for SetTarget {
+    fn from(target: SetTargetRecord) -> Self {
+        Self {
+            unit: UnitId(target.unit),
+            field: target.field,
+        }
+    }
 }
 
 /// Simple/logical specification, tagged by unit kind.
@@ -201,6 +277,15 @@ pub(crate) enum CellRecord {
     Formula {
         expression: String,
     },
+    Number {
+        value: f64,
+    },
+    Text {
+        text: String,
+    },
+    Specification {
+        input: Option<SetTargetRecord>,
+    },
     Material {
         stream: Option<u64>,
         property: MaterialPropertyRecord,
@@ -226,6 +311,11 @@ impl From<&SpreadsheetCell> for CellRecord {
         match cell {
             SpreadsheetCell::Formula(expression) => Self::Formula {
                 expression: expression.clone(),
+            },
+            SpreadsheetCell::Number(value) => Self::Number { value: *value },
+            SpreadsheetCell::Text(text) => Self::Text { text: text.clone() },
+            SpreadsheetCell::Specification(input) => Self::Specification {
+                input: input.map(Into::into),
             },
             SpreadsheetCell::Material { stream, property } => Self::Material {
                 stream: stream.map(|id| id.0),
@@ -265,6 +355,9 @@ impl From<CellRecord> for SpreadsheetCell {
         use MaterialPropertyRecord as P;
         match cell {
             CellRecord::Formula { expression } => Self::Formula(expression),
+            CellRecord::Number { value } => Self::Number(value),
+            CellRecord::Text { text } => Self::Text(text),
+            CellRecord::Specification { input } => Self::Specification(input.map(Into::into)),
             CellRecord::Material { stream, property } => Self::Material {
                 stream: stream.map(StreamId),
                 property: match property {
@@ -294,6 +387,9 @@ impl SimpleLogicalRecord {
                     Some(SetSourceRecord::UnitDuty { unit }) => {
                         check_link_id(*unit, "Set source unit")?;
                     }
+                    Some(SetSourceRecord::SpreadsheetCell { sheet, .. }) => {
+                        check_link_id(*sheet, "Set source spreadsheet")?;
+                    }
                     None => {}
                 }
                 if let Some(target) = target {
@@ -302,12 +398,23 @@ impl SimpleLogicalRecord {
             }
             Self::Spreadsheet { cells } => {
                 for (address, cell) in cells {
+                    if let CellRecord::Number { value } = cell
+                        && !value.is_finite()
+                    {
+                        return Err(format!(
+                            "spreadsheet cell {address}: expected a finite number"
+                        ));
+                    }
                     if let CellRecord::Material {
                         stream: Some(id), ..
                     }
                     | CellRecord::Energy { stream: Some(id) } = cell
                     {
                         check_link_id(*id, "stream ID")
+                            .map_err(|e| format!("spreadsheet cell {address}: {e}"))?;
+                    }
+                    if let CellRecord::Specification { input: Some(input) } = cell {
+                        check_link_id(input.unit, "input unit ID")
                             .map_err(|e| format!("spreadsheet cell {address}: {e}"))?;
                     }
                 }
@@ -386,10 +493,7 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
             S::Adjust(_) => Self::Adjust {},
             S::Set(s) => Self::Set {
                 source: s.source.map(Into::into),
-                target: s.target.map(|t| SetTargetRecord {
-                    unit: t.unit.0,
-                    field: t.field,
-                }),
+                target: s.target.map(Into::into),
             },
             S::Spreadsheet(s) => Self::Spreadsheet {
                 cells: s
@@ -460,10 +564,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
             R::Adjust {} => Self::Adjust(Default::default()),
             R::Set { source, target } => Self::Set(SetSpec {
                 source: source.map(Into::into),
-                target: target.map(|t| SetTarget {
-                    unit: UnitId(t.unit),
-                    field: t.field,
-                }),
+                target: target.map(Into::into),
             }),
             R::Spreadsheet { cells } => {
                 let mut spec = SpreadsheetSpec::default();
