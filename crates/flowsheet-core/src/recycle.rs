@@ -208,12 +208,9 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        if let Some(adjust) = self.adjust_unit() {
-            return self.solve_adjust(adjust, progress, |trial, progress| {
-                trial.solve_automatic_tears(package, feeds, progress)
-            });
-        }
-        self.solve_automatic_tears(package, feeds, progress)
+        self.solve_outer(progress, |trial, progress| {
+            trial.solve_automatic_tears(package, feeds, progress)
+        })
     }
 
     fn solve_automatic_tears(
@@ -396,12 +393,9 @@ impl Flowsheet {
         options: RecycleOptions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        if let Some(adjust) = self.adjust_unit() {
-            return self.solve_adjust(adjust, progress, |trial, progress| {
-                trial.solve_with_tears(package, feeds, guesses, options, progress)
-            });
-        }
-        self.solve_with_tears(package, feeds, guesses, options, progress)
+        self.solve_outer(progress, |trial, progress| {
+            trial.solve_with_tears(package, feeds, guesses, options, progress)
+        })
     }
 
     fn solve_with_tears(

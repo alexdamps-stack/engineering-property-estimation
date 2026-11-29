@@ -4,7 +4,7 @@ use crate::reactors;
 use crate::units::MultiphaseSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
 use crate::units::simple_logical::{
-    AdjustResult, BalanceSpec, SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
+    AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
 };
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
@@ -143,6 +143,8 @@ pub struct UnitCalculation {
     pub spreadsheet: Option<SpreadsheetResults>,
     /// Final bounded design-specification solve.
     pub adjust: Option<AdjustResult>,
+    /// Final signed total molar-flow closure from Balance solve mode.
+    pub balance_solve: Option<BalanceSolveResult>,
     /// Additional flowsheet boundary contribution from material and its enthalpy.
     pub material_exchange: Option<MaterialExchange>,
     pub balance: Option<Balance>,
@@ -171,25 +173,19 @@ impl Calculation {
         &self.topology
     }
 
-    pub(crate) fn finish_adjust(
+    pub(crate) fn finish_outer(
         &mut self,
         original: &Flowsheet,
         id: UnitId,
         target: &Unit,
-        result: AdjustResult,
+        result: UnitCalculation,
     ) {
         self.topology = original.clone();
         self.linked_units
             .entry(target.id)
             .or_insert_with(|| target.clone());
         self.order.push(id);
-        self.units.insert(
-            id,
-            UnitCalculation {
-                adjust: Some(result),
-                ..UnitCalculation::default()
-            },
-        );
+        self.units.insert(id, result);
     }
 
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
@@ -283,17 +279,21 @@ impl Flowsheet {
     /// Validates the full topology/specification set before returning a stable
     /// topological order. Multiple connections between two units are counted
     /// individually; branched/rejoined graphs are supported, recycles rejected.
-    /// Read-only Balance audits and the final Adjust result follow the process units.
+    /// Balance audits and the outer solve result follow the process units.
     pub fn calculation_order(&self) -> Result<Vec<UnitId>, SolveError> {
         let diagnostics = self.diagnostics();
         if !diagnostics.is_empty() {
             return Err(SolveError::preflight(diagnostics));
         }
         let mut order = self.kahn_order(|_| true);
-        order.sort_by_key(|&id| match self.unit(id).expect("ordered unit").kind {
-            UnitKind::Balance => (1, Some(id)),
-            UnitKind::Adjust => (2, Some(id)),
-            _ => (0, None),
+        order.sort_by_key(|&id| {
+            let unit = self.unit(id).expect("ordered unit");
+            match unit.kind {
+                UnitKind::Adjust => (2, Some(id)),
+                UnitKind::Balance if BalanceSolveSpec::of(&unit.spec).is_some() => (2, Some(id)),
+                UnitKind::Balance => (1, Some(id)),
+                _ => (0, None),
+            }
         });
         Ok(order)
     }
@@ -350,12 +350,24 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        if let Some(adjust) = self.adjust_unit() {
-            return self.solve_adjust(adjust, progress, |trial, progress| {
-                trial.solve_acyclic(package, feeds, progress)
-            });
+        self.solve_outer(progress, |trial, progress| {
+            trial.solve_acyclic(package, feeds, progress)
+        })
+    }
+
+    pub(crate) fn solve_outer(
+        &self,
+        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+        mut solve: impl FnMut(
+            &Flowsheet,
+            &mut dyn FnMut(SolveProgress) -> ControlFlow<()>,
+        ) -> Result<Calculation, SolveError>,
+    ) -> Result<Calculation, SolveError> {
+        match self.outer_units().next() {
+            Some(unit) if unit.kind == UnitKind::Adjust => self.solve_adjust(unit, progress, solve),
+            Some(unit) => self.solve_balance(unit, progress, solve),
+            None => solve(self, &mut progress),
         }
-        self.solve_acyclic(package, feeds, progress)
     }
 
     pub(crate) fn solve_acyclic(
@@ -615,6 +627,7 @@ impl Flowsheet {
                     rotating,
                     spreadsheet: None,
                     adjust: None,
+                    balance_solve: None,
                     material_exchange,
                     balance,
                     warnings,

@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 
 use crate::{
     Calculation, Flowsheet, Sign, SolveError, SolveProgress, SpecIssue, SpecProblem, Unit,
-    UnitSpec, check_optional,
+    UnitCalculation, UnitSpec, check_optional,
 };
 
 use super::{SetSource, SetTarget, SimpleLogicalSpec};
@@ -171,15 +171,18 @@ impl Flowsheet {
             }
             let residual = measured - setpoint;
             let accepted = (residual.abs() <= tolerance).then(|| {
-                report.finish_adjust(
+                report.finish_outer(
                     self,
                     unit.id,
                     trial.unit(target.id).expect("trial target"),
-                    AdjustResult {
-                        input,
-                        measured,
-                        residual,
-                        evaluations,
+                    UnitCalculation {
+                        adjust: Some(AdjustResult {
+                            input,
+                            measured,
+                            residual,
+                            evaluations,
+                        }),
+                        ..UnitCalculation::default()
                     },
                 );
                 report

@@ -80,7 +80,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     }
     chemistry_form(ui, &mut spec, components, u);
     let issues = spec.issues();
-    if let Some(s @ BalanceSpec::Audit { .. }) = BalanceSpec::of(&spec)
+    if let Some(s) = BalanceSpec::of(&spec).filter(|s| !matches!(s, BalanceSpec::Legacy))
         && let Some(message) = s.reference_error(&ed.fs)
     {
         ui.colored_label(theme.error, message);
@@ -243,6 +243,22 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             return;
         };
         let stale = status == ItemStatus::Stale;
+        if let Some(solution) = r.balance_solve {
+            egui::Grid::new(("balance_solve_results", id)).num_columns(2).show(ui, |ui| {
+                for (label, value) in [
+                    ("Solved feed molar flow", solution.input_mol_s),
+                    ("Total molar flow residual", solution.residual_mol_s),
+                ] {
+                    ui.label(label);
+                    ui.label(value_text(format_quantity(u, Quantity::MolarFlow, value), stale));
+                    ui.end_row();
+                }
+                ui.label("Flowsheet trials");
+                ui.label(value_text(solution.evaluations.to_string(), stale));
+                ui.end_row();
+            });
+            return;
+        }
         if let Some(adjust) = r.adjust {
             let spec = unit.and_then(|unit| AdjustSpec::of(&unit.spec)).filter(|_| !stale);
             let input = spec.and_then(|s| s.adjustable).map(|t| adjustable_quantity(t.field));

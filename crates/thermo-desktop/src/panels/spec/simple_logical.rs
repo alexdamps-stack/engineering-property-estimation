@@ -3,7 +3,7 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
-    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSpec, MAX_SELECTOR_INLETS,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec, MAX_SELECTOR_INLETS,
     MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget,
     SetTargetField, SpreadsheetSpec,
 };
@@ -11,7 +11,7 @@ use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{Flowsheet, PortMedium};
 
 use super::{
-    count_field, drawn_only_note, note_row, opt_field, spreadsheet, value_field,
+    choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet, value_field,
     vessel_thermal_fields,
 };
 use crate::units::{DisplayUnits, Quantity};
@@ -148,7 +148,7 @@ pub(super) fn form(
         ),
         SimpleLogicalSpec::Set(s) => set_form(ui, s, fs),
         SimpleLogicalSpec::Adjust(s) => adjust_form(ui, s, fs, u),
-        SimpleLogicalSpec::Balance(s) => balance_form(ui, s, fs),
+        SimpleLogicalSpec::Balance(s) => balance_form(ui, s, fs, u),
         _ => {}
     }
     drawn_only_note(ui, kind);
@@ -164,6 +164,7 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
         &mut spec.target,
         spec.source,
         fs,
+        &SetTargetField::ALL,
     );
     note_row(
         ui,
@@ -207,6 +208,7 @@ fn adjust_form(ui: &mut Ui, spec: &mut AdjustSpec, fs: &Flowsheet, u: DisplayUni
         &mut spec.adjustable,
         None,
         fs,
+        &SetTargetField::ALL,
     );
     if let Some(q) = spec.adjustable.map(|t| adjustable_quantity(t.field)) {
         if previous.is_some_and(|old| old != q) {
@@ -385,6 +387,7 @@ fn target_picker(
     target: &mut Option<SetTarget>,
     compatible_with: Option<SetSource>,
     fs: &Flowsheet,
+    fields: &[SetTargetField],
 ) {
     let target_name = target.map_or_else(
         || placeholder.into(),
@@ -401,7 +404,7 @@ fn target_picker(
         .show_ui(ui, |ui| {
             ui.selectable_value(target, None, placeholder);
             for unit in fs.units() {
-                for field in SetTargetField::ALL {
+                for &field in fields {
                     if compatible_with.is_some_and(|source| !source.is_compatible(field)) {
                         continue;
                     }
@@ -425,8 +428,8 @@ fn target_picker(
     ui.end_row();
 }
 
-fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
-    let BalanceSpec::Audit { references } = spec else {
+fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet, u: DisplayUnits) {
+    if matches!(spec, BalanceSpec::Legacy) {
         note_row(
             ui,
             "Disconnect the legacy Balance ports before switching to Audit mode.",
@@ -437,19 +440,61 @@ fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
         }
         ui.end_row();
         return;
+    }
+    let current = matches!(spec, BalanceSpec::SolveTotalMolarFlow(_)) as usize;
+    if let Some(mode) = choice(ui, "Mode", current, &["Audit", "Solve total molar flow"]) {
+        let references = spec.references().to_vec();
+        *spec = if mode == 0 {
+            BalanceSpec::Audit { references }
+        } else {
+            BalanceSpec::SolveTotalMolarFlow(BalanceSolveSpec {
+                references,
+                ..Default::default()
+            })
+        };
+    }
+    let (references, material_only) = match spec {
+        BalanceSpec::Audit { references } => {
+            note_row(
+                ui,
+                "Audit reads converged results. Choose each crossing and its direction.",
+            );
+            (references, false)
+        }
+        BalanceSpec::SolveTotalMolarFlow(s) => {
+            target_picker(
+                ui,
+                "Adjustable feed",
+                "Choose a feed",
+                &mut s.adjustable,
+                None,
+                fs,
+                &[SetTargetField::MolarFlow],
+            );
+            for (label, value) in [
+                ("Lower flow bound", &mut s.lower_bound_mol_s),
+                ("Upper flow bound", &mut s.upper_bound_mol_s),
+                ("Absolute flow tolerance", &mut s.tolerance_mol_s),
+            ] {
+                opt_field(ui, label, value, Quantity::MolarFlow, u);
+            }
+            note_row(
+                ui,
+                "Leave the feed molar flow blank. The solver matches total inlet and outlet molar flow across the selected streams.",
+            );
+            (&mut s.references, true)
+        }
+        BalanceSpec::Legacy => unreachable!(),
     };
-    note_row(
-        ui,
-        "Audit reads converged results. Choose each crossing and its direction.",
-    );
     let streams = fs.streams().filter_map(|s| {
         let (source, medium) = match fs.stream_medium(s.id)? {
             PortMedium::Material => (AuditSource::Material(s.id), "material"),
+            PortMedium::Energy if material_only => return None,
             PortMedium::Energy => (AuditSource::Energy(s.id), "energy"),
         };
         Some((source, format!("{} ({medium}, {})", s.name, s.id)))
     });
-    let terms = fs.units().filter_map(|u| {
+    let terms = fs.units().filter(|_| !material_only).filter_map(|u| {
         let source = AuditSource::UnitTerms(u.id);
         source
             .is_available(fs)
@@ -480,7 +525,11 @@ fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
     }
     let label = ui.label("Add reference");
     ComboBox::from_id_salt("audit_source")
-        .selected_text("Choose a stream or unit")
+        .selected_text(if material_only {
+            "Choose a material stream"
+        } else {
+            "Choose a stream or unit"
+        })
         .show_ui(ui, |ui| {
             for (source, name) in choices {
                 if !references.iter().any(|r| r.source == source)
@@ -496,8 +545,10 @@ fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
         .response
         .labelled_by(label.id);
     ui.end_row();
-    note_row(
-        ui,
-        "Use process terms as In for equipment inside the envelope. They include unstreamed duty, material exchange, elevation work and reaction generation.",
-    );
+    if !material_only {
+        note_row(
+            ui,
+            "Use process terms as In for equipment inside the envelope. They include unstreamed duty, material exchange, elevation work and reaction generation.",
+        );
+    }
 }

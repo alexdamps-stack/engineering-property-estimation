@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSpec, CalculatorSpec, CellAddress,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec, CalculatorSpec, CellAddress,
     ComponentSplitterSpec, CustomThermal, CustomUnitSpec, MAX_SELECTOR_INLETS,
     MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty, MultiplierSpec, SelectorSpec, SetQuantity,
     SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell,
@@ -274,6 +274,17 @@ pub(crate) enum BalanceModeRecord {
     Audit {
         references: Vec<AuditReferenceRecord>,
     },
+    SolveTotalMolarFlow {
+        references: Vec<AuditReferenceRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adjustable: Option<SetTargetRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lower_bound_mol_s: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upper_bound_mol_s: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance_mol_s: Option<f64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -471,6 +482,28 @@ impl SimpleLogicalRecord {
                     }
                 }
             },
+            Self::Balance {
+                mode:
+                    Some(BalanceModeRecord::SolveTotalMolarFlow {
+                        adjustable,
+                        references,
+                        ..
+                    }),
+            } => {
+                if let Some(target) = adjustable {
+                    check_link_id(target.unit, "Balance input unit")?;
+                }
+                for reference in references {
+                    match reference.source {
+                        AuditSourceRecord::Material(id) | AuditSourceRecord::Energy(id) => {
+                            check_link_id(id, "Balance equation stream")?;
+                        }
+                        AuditSourceRecord::UnitTerms(id) => {
+                            check_link_id(id, "Balance equation unit")?;
+                        }
+                    }
+                }
+            }
             Self::Selector { inlets, .. } => {
                 count_in(*inlets, "inlets", 2..=MAX_SELECTOR_INLETS)?;
             }
@@ -506,6 +539,18 @@ impl SimpleLogicalRecord {
                 tolerance,
                 ..
             } => [*lower_bound, *upper_bound, *setpoint, *tolerance]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Self::Balance {
+                mode:
+                    Some(BalanceModeRecord::SolveTotalMolarFlow {
+                        lower_bound_mol_s,
+                        upper_bound_mol_s,
+                        tolerance_mol_s,
+                        ..
+                    }),
+            } => [*lower_bound_mol_s, *upper_bound_mol_s, *tolerance_mol_s]
                 .into_iter()
                 .flatten()
                 .collect(),
@@ -616,6 +661,15 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                     BalanceSpec::Audit { references } => Some(BalanceModeRecord::Audit {
                         references: references.iter().map(Into::into).collect(),
                     }),
+                    BalanceSpec::SolveTotalMolarFlow(s) => {
+                        Some(BalanceModeRecord::SolveTotalMolarFlow {
+                            references: s.references.iter().map(Into::into).collect(),
+                            adjustable: s.adjustable.map(Into::into),
+                            lower_bound_mol_s: s.lower_bound_mol_s,
+                            upper_bound_mol_s: s.upper_bound_mol_s,
+                            tolerance_mol_s: s.tolerance_mol_s,
+                        })
+                    }
                     BalanceSpec::Legacy => None,
                 },
             },
@@ -723,6 +777,19 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 Some(BalanceModeRecord::Audit { references }) => BalanceSpec::Audit {
                     references: references.into_iter().map(Into::into).collect(),
                 },
+                Some(BalanceModeRecord::SolveTotalMolarFlow {
+                    references,
+                    adjustable,
+                    lower_bound_mol_s,
+                    upper_bound_mol_s,
+                    tolerance_mol_s,
+                }) => BalanceSpec::SolveTotalMolarFlow(BalanceSolveSpec {
+                    references: references.into_iter().map(Into::into).collect(),
+                    adjustable: adjustable.map(Into::into),
+                    lower_bound_mol_s,
+                    upper_bound_mol_s,
+                    tolerance_mol_s,
+                }),
                 None => BalanceSpec::Legacy,
             }),
             R::RecycleBlock {} => Self::RecycleBlock(Default::default()),

@@ -7,7 +7,7 @@ use crate::{
     SpecProblem, StreamId, ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
 };
 
-use super::{AdjustSpec, CalculatorSpec, CellAddress, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec};
+use super::{AdjustSpec, BalanceSolveSpec, CalculatorSpec, CellAddress, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetQuantity {
@@ -358,7 +358,10 @@ impl SetSpec {
     pub fn writes(unit: &Unit) -> impl Iterator<Item = (Option<SetSource>, SetTarget)> + '_ {
         let set =
             Self::of(&unit.spec).and_then(|spec| spec.target.map(|target| (spec.source, target)));
-        let adjust = AdjustSpec::of(&unit.spec).and_then(|spec| spec.adjustable.map(|target| (None, target)));
+        let outer = AdjustSpec::of(&unit.spec)
+            .and_then(|spec| spec.adjustable)
+            .or_else(|| BalanceSolveSpec::of(&unit.spec).and_then(|spec| spec.adjustable))
+            .map(|target| (None, target));
         let calculator = CalculatorSpec::of(&unit.spec)
             .into_iter()
             .flat_map(|spec| &spec.outputs)
@@ -370,7 +373,7 @@ impl SetSpec {
                 };
                 (Some(source), target)
             });
-        set.into_iter().chain(calculator).chain(adjust)
+        set.into_iter().chain(calculator).chain(outer)
     }
 
     pub(super) fn issues(&self) -> Vec<SpecIssue> {
@@ -389,11 +392,12 @@ impl SetSpec {
 }
 
 impl SetTarget {
-    /// Returns the input referenced by a Set or Adjust specification.
+    /// Returns the input referenced by a logical writer.
     pub fn written_by(spec: &UnitSpec) -> Option<Self> {
         SetSpec::of(spec)
             .and_then(|s| s.target)
             .or_else(|| AdjustSpec::of(spec).and_then(|s| s.adjustable))
+            .or_else(|| BalanceSolveSpec::of(spec).and_then(|s| s.adjustable))
     }
 }
 
@@ -407,11 +411,15 @@ pub(crate) struct LinkPlan {
 }
 
 impl LinkPlan {
-    fn invalid_adjust(&mut self, unit: UnitId, message: String) {
-        self.invalid_units.insert(unit);
+    fn invalid_outer(&mut self, unit: &crate::Unit, message: String) {
+        self.invalid_units.insert(unit.id);
         self.diagnostics.push(Diagnostic {
-            kind: DiagnosticKind::InvalidAdjustLink(unit),
-            message,
+            kind: if unit.kind == UnitKind::Adjust {
+                DiagnosticKind::InvalidAdjustLink(unit.id)
+            } else {
+                DiagnosticKind::InvalidBalanceSolve(unit.id)
+            },
+            message: format!("{}: {message}.", unit.name),
         });
     }
 
@@ -452,30 +460,50 @@ impl Flowsheet {
                 }
             }
         }
-        let mut adjusts = self.link_units().filter(|u| u.kind == UnitKind::Adjust);
-        if let Some(unit) = adjusts.next() {
-            if let Some(second) = adjusts.next() {
-                for adjust in [unit, second].into_iter().chain(adjusts) {
-                    plan.invalid_adjust(
-                        adjust.id,
-                        format!(
-                            "{}: only one Adjust per flowsheet is supported.",
-                            adjust.name
-                        ),
-                    );
+        let mut outer = self.outer_units();
+        if let Some(unit) = outer.next() {
+            if let Some(second) = outer.next() {
+                let blocks = [unit, second].into_iter().chain(outer).collect::<Vec<_>>();
+                let message = if blocks.iter().all(|u| u.kind == UnitKind::Adjust) {
+                    "only one Adjust per flowsheet is supported"
+                } else {
+                    "only one outer solve per flowsheet is supported (Balance solve or Adjust)"
+                };
+                for block in blocks {
+                    plan.invalid_outer(block, message.into());
                 }
-            } else if let Some(target) = self.adjust_target(unit, &plan) {
-                match target {
-                    Ok(target) => {
-                        plan.writers.insert(target, unit.id);
-                    }
-                    Err(message) => {
-                        plan.invalid_adjust(unit.id, format!("{}: {message}.", unit.name))
+            } else {
+                let target = if let Some(spec) = BalanceSolveSpec::of(&unit.spec) {
+                    spec.adjustable
+                        .map(|target| self.balance_target(target, &plan))
+                } else {
+                    self.adjust_target(unit, &plan)
+                };
+                if let Some(target) = target {
+                    match target {
+                        Ok(target) => {
+                            plan.writers.insert(target, unit.id);
+                        }
+                        Err(message) => plan.invalid_outer(unit, message),
                     }
                 }
             }
         }
         plan
+    }
+
+    fn balance_target(&self, target: SetTarget, plan: &LinkPlan) -> Result<SetTarget, String> {
+        if target.field != SetTargetField::MolarFlow
+            || self
+                .unit(target.unit)
+                .is_some_and(|u| u.kind != UnitKind::Feed)
+        {
+            return Err(
+                "total molar flow solve supports only an unset feed molar-flow input".into(),
+            );
+        }
+        self.link_target(target, None, plan)?;
+        Ok(target)
     }
 
     fn adjust_target(

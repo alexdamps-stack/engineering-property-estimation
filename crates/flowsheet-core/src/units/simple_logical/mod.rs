@@ -10,6 +10,7 @@
 
 mod adjust;
 mod balance;
+mod balance_solve;
 mod component_splitter;
 mod set;
 mod spreadsheet;
@@ -20,6 +21,7 @@ mod virtual_stream;
 pub use adjust::{AdjustResult, AdjustSpec};
 pub(crate) use balance::audit;
 pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
+pub use balance_solve::{BalanceSolveResult, BalanceSolveSpec};
 pub use component_splitter::ComponentSplitterSpec;
 pub(crate) use set::LinkPlan;
 pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
@@ -250,6 +252,7 @@ impl GroupSpec for SimpleLogicalSpec {
                     problem: SpecProblem::Missing,
                 }]
             }
+            SimpleLogicalSpec::Balance(BalanceSpec::SolveTotalMolarFlow(s)) => s.issues(),
             _ => Vec::new(),
         }
     }

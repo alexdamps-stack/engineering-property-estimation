@@ -64,7 +64,8 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             | DiagnosticKind::InvalidSpecification(u, _)
             | DiagnosticKind::InvalidBalanceReference(u)
             | DiagnosticKind::InvalidSetLink(u)
-            | DiagnosticKind::InvalidAdjustLink(u) => Some(u),
+            | DiagnosticKind::InvalidAdjustLink(u)
+            | DiagnosticKind::InvalidBalanceSolve(u) => Some(u),
             DiagnosticKind::RecycleUnsupported(ref c) | DiagnosticKind::SetCycle(ref c) => {
                 c.first().copied()
             }

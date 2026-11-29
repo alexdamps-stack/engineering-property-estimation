@@ -273,6 +273,9 @@ pub struct UnitResult {
     /// Final bounded design-specification solution (#212).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjust: Option<AdjustSolution>,
+    /// Final total molar-flow solution from Balance (#215).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_solve: Option<BalanceSolution>,
     /// Engine warnings (for example a single-phase separator).
     pub warnings: Vec<String>,
     /// Largest scaled component balance residual (internal units and audits).
@@ -299,6 +302,18 @@ pub struct AdjustSolution {
     /// Measured value minus setpoint, in SI units.
     pub residual: f64,
     /// Number of full flowsheet trials.
+    pub evaluations: usize,
+}
+
+/// Values from the accepted Balance trial.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BalanceSolution {
+    /// Effective feed molar flow, in mol/s.
+    pub input_mol_s: f64,
+    /// Signed outlet-minus-inlet total molar-flow residual, in mol/s.
+    pub residual_mol_s: f64,
+    /// Number of full flowsheet trials including the rank probe.
     pub evaluations: usize,
 }
 
@@ -1014,6 +1029,11 @@ impl ResultSet {
                             residual: r.residual,
                             evaluations: r.evaluations,
                         }),
+                        balance_solve: u.balance_solve.map(|r| BalanceSolution {
+                            input_mol_s: r.input_mol_s,
+                            residual_mol_s: r.residual_mol_s,
+                            evaluations: r.evaluations,
+                        }),
                         warnings: u.warnings.clone(),
                         max_scaled_component_residual: u
                             .balance
@@ -1166,6 +1186,8 @@ impl ResultSet {
                 || opt(u.transferred_duty_w)
                 || u.adjust
                     .is_some_and(|r| [r.input, r.measured, r.residual].into_iter().any(bad))
+                || u.balance_solve
+                    .is_some_and(|r| bad(r.input_mol_s) || bad(r.residual_mol_s))
                 || u.spreadsheet.as_ref().is_some_and(|cells| {
                     cells
                         .values()

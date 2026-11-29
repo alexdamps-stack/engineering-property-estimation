@@ -266,7 +266,7 @@ The test compares pressures within 0.001 Pa and enthalpy changes within
 | Set | #213 | calculated | Copy one scalar from a calculated stream property or unit duty into an unset specification of the same quantity. | Direct equality, balances, invalid links, cycles and v4 reload checks in `flowsheet-project/tests/set_links.rs`. | Logical `SET` block with no material or energy ports. |
 | Spreadsheet | #214 | calculated | Imports literal CSV cells and typed process inputs, reads solved streams, evaluates formulas, and exports values to CSV or process inputs through Set. | CSV round trips, formulas, writer validation, recycle closure, and reload in `flowsheet-project/tests/spreadsheet.rs`. | Portless logical block with the existing `f(x)` symbol. |
 | User unit | #218 | calculated in Custom Unit or Calculator mode | Map local inlet values and formulas to a material outlet state, or use a portless Calculator to write selected process specifications. | Component and energy closure, typed writes, conflicts, ordering, failure and format-4 reload cases in `flowsheet-project/tests/user_unit.rs`. | [Native mode configuration and limits](a17-user-unit.md). |
-| Balance | #215 | calculated (partial) | Read-only audit with signed references to connected material and energy streams and optional unit process terms. | Closed and unclosed envelopes, calculated energy, external material exchange, recycle closure, project round trip and desktop form tests. | The logical block retains its existing `BAL` symbol because the ISO 10628 catalog has no balance-audit symbol. |
+| Balance | #215 | calculated (partial) | Audit of signed material, energy and process terms, or bounded solve of one feed molar flow against one total molar-flow equation. | Audit envelopes and energy accounting in `balance_audit.rs`. Analytical splitter and recycle closures, failure paths and v4 persistence in `balance_solve.rs`. Desktop form and results tests in `thermo-desktop/tests/ui.rs`. | The logical block retains its existing `BAL` symbol because the ISO 10628 catalog has no balance-audit symbol. |
 | Recycle | #216 | calculated | Insert the Logical palette's Recycle block in a loop to select its material outlet as the tear. No fields to set. | A10 material and energy conservation case, mixed explicit/automatic tears, version 4 save and reload, and headless desktop wiring and solve. | Passes the inlet state and flow through with zero duty. Retains the existing `RCY` logical box (no ISO 10628 equivalent) and two material ports. |
 
 The network solver cuts every Recycle block outlet that lies on a directed
@@ -402,10 +402,47 @@ directions, and results. Referenced inputs can independently stale the audit.
 Older Balance blocks keep their original ports and connections on load.
 Disconnect those ports and choose **Switch to Audit** to configure an audit.
 
-Solve mode still needs explicit variable ownership, degree-of-freedom and
-rank checks, and a reflash and atomic update path compatible with recycle
-sequencing.
 [Aspen Plus User Guide, chapter 25](https://web.ist.utl.pt/ist11038/acad/Aspen/AspUserGuide10.pdf).
+
+### Balance total molar flow solve
+
+Choose **Solve total molar flow**, select one Feed whose molar flow is blank,
+and enter increasing, finite flow bounds with a nonnegative lower bound.
+Mark at least one distinct material stream **In** and one **Out**. The
+equation is the sum of outlet molar flows minus the sum of inlet molar flows.
+Enter a strictly positive absolute tolerance for that residual. The editor
+uses the project's display units and the project stores values in mol/s.
+
+Balance owns exactly one typed input and one equation, giving one variable
+minus one equation and zero degrees of freedom before checking rank.
+The other unit inputs must be specified normally or supplied by valid Set
+links. A fixed value or another logical writer cannot own the selected
+feed flow. A flowsheet can contain one outer solve block, either Balance
+solve or Adjust, alongside any number of read-only Balance audits.
+Composition, component-flow and energy equations, non-feed variables, and
+coupled solves are outside this mode. Energy streams and unit terms remain
+available in Audit mode.
+
+Use a continuous operating range on one process branch. Each trial
+recalculates the process and closes any recycle before reading the signed
+crossings. The endpoints must bracket zero or one must meet the tolerance.
+Both endpoints and a probe near the accepted point must show a nonzero
+numerical response. The scalar rank check compares the change in residual,
+scaled by the larger total inlet or outlet flow, with the change in input
+as a fraction of bound width. It requires a normalized secant magnitude
+above 1e-7 and a scaled response above 128 machine epsilons. The local
+probe moves 0.1% of the bound width toward the farther endpoint. An
+identically closed envelope has rank zero and cannot determine a feed flow.
+
+The solver uses at most 66 bracket trials and one rank probe. An
+infeasible bracket, rank deficiency, inner solve failure, cancellation,
+precision exhaustion, or exceeding the trial limit returns a failure
+without publishing a partial calculation. Success publishes the converged
+process results from the accepted trial, the effective feed flow, the
+signed residual and the number of trials. The authored Feed input stays
+blank. Changing the equation, its reference inputs or the feed conditions
+stales dependent results. Project format 4 stores the tagged solve mode and
+its optional result. Existing audit and legacy records load as before.
 
 ### Adjust design specification
 

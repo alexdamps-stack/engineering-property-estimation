@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use flowsheet_core::units::simple_logical::{
-    AdjustSpec, AuditSource, BalanceSpec, CellAddress, SetSource, SetSpec, SpreadsheetCell, SpreadsheetSpec,
+    AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CellAddress, SetSource, SetSpec, SpreadsheetCell, SpreadsheetSpec,
 };
 use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -290,6 +290,23 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
             upstream.push(producer);
         }
         if let Some(target) = adjust.adjustable.filter(|t| fs.unit(t.unit).is_some()) {
+            upstream.push(target.unit);
+        }
+    }
+    if let Some(balance) = BalanceSolveSpec::of(&u.spec) {
+        for reference in &balance.references {
+            if let AuditSource::Material(id) = reference.source
+                && fs.stream_medium(id) == Some(PortMedium::Material)
+                && let Some(stream) = fs.stream(id)
+            {
+                h.field("balance crossing")
+                    .number(id.0)
+                    .number(stream.from.unit.0)
+                    .number(stream.from.port as u64);
+                upstream.push(stream.from.unit);
+            }
+        }
+        if let Some(target) = balance.adjustable.filter(|t| fs.unit(t.unit).is_some()) {
             upstream.push(target.unit);
         }
     }

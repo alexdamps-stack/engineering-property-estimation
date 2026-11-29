@@ -8,9 +8,7 @@ use crate::unit::{
     UnitKind, UnitSpec, ports_for,
 };
 use crate::units::simple_logical::{
-use crate::units::simple_logical::{
-    AdjustSpec, AuditSource, BalanceSpec, CalculatorSpec, LinkPlan, SetSource, SetSpec,
-    SpreadsheetCell, SpreadsheetSpec,
+    AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CalculatorSpec, LinkPlan, SetSource, SetSpec, SpreadsheetCell, SpreadsheetSpec,
 };
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
@@ -194,6 +192,8 @@ pub enum DiagnosticKind {
     InvalidSetLink(UnitId),
     /// An Adjust link, bound or number of Adjust blocks is unsupported.
     InvalidAdjustLink(UnitId),
+    /// A Balance solve input or combination of outer solves is unsupported.
+    InvalidBalanceSolve(UnitId),
     /// A dependency cycle contains at least one Set.
     SetCycle(Vec<UnitId>),
 }
@@ -252,8 +252,9 @@ impl Flowsheet {
         self.link_unit_ids.iter().map(|id| &self.units[id])
     }
 
-    pub(crate) fn adjust_unit(&self) -> Option<&Unit> {
-        self.link_units().find(|u| u.kind == UnitKind::Adjust)
+    pub(crate) fn outer_units(&self) -> impl Iterator<Item = &Unit> {
+        self.link_units()
+            .filter(|u| u.kind == UnitKind::Adjust || BalanceSolveSpec::of(&u.spec).is_some())
     }
 
     /// Streams in identifier order.
@@ -357,7 +358,10 @@ impl Flowsheet {
     }
 
     fn insert_unit(&mut self, unit: Unit) {
-        if matches!(unit.kind, UnitKind::Set | UnitKind::Adjust | UnitKind::UserUnit) {
+        if matches!(
+            unit.kind,
+            UnitKind::Set | UnitKind::Adjust | UnitKind::Balance | UnitKind::UserUnit
+        ) {
             self.link_unit_ids.insert(unit.id);
         }
         self.units.insert(unit.id, unit);
@@ -598,8 +602,8 @@ impl Flowsheet {
                     fs.next_unit = fs.next_unit.max(target.unit.0);
                 }
             }
-            if let Some(BalanceSpec::Audit { references }) = BalanceSpec::of(&unit.spec) {
-                for reference in references {
+            if let Some(balance) = BalanceSpec::of(&unit.spec) {
+                for reference in balance.references() {
                     match reference.source {
                         AuditSource::Material(id) | AuditSource::Energy(id)
                             if (1..=MAX_IDENTIFIER).contains(&id.0) =>

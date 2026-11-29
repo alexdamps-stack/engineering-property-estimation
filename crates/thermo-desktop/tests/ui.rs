@@ -1170,6 +1170,90 @@ fn balance_audit_form_reports_residuals_and_missing_references() {
 }
 
 #[test]
+fn balance_total_molar_flow_is_editable_solved_and_saved_from_desktop() {
+    use flowsheet_core::units::simple_logical::BalanceSolveSpec;
+    use flowsheet_project::{CubicVariantChoice, DisplayUnits, PackageSelection, Project};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Balance desktop test",
+    ));
+    ed.units = DisplayUnits::Si;
+    let mut add_feed = |y, flow, stream_name| {
+        let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, y));
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(320.0),
+                pressure_pa: Some(5e5),
+                molar_flow_mol_s: flow,
+            },
+        );
+        ed.feeds.insert(feed, vec![1.0]);
+        let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, y));
+        let stream = ed
+            .fs
+            .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+        ed.fs.rename_stream(stream, stream_name);
+        feed
+    };
+    let feed = add_feed(0.0, None, "Flow to solve");
+    add_feed(140.0, Some(5.0), "Known crossing");
+    let feed_name = ed.fs.unit(feed).unwrap().name.clone();
+    let block = ed.add_unit_at(UnitKind::Balance, egui::pos2(0.0, 280.0));
+    ed.selection = Some(Selection::Unit(block));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Solve total molar flow").click();
+    h.run();
+    h.get_by_label("Adjustable feed").click();
+    h.run();
+    h.get_by_label(&format!("{feed_name} · molar flow")).click();
+    h.run();
+    for (label, value) in [
+        ("Lower flow bound", "1"),
+        ("Upper flow bound", "9"),
+        ("Absolute flow tolerance", "0.000001"),
+    ] {
+        h.get_all_by_label("Enter value").next().unwrap().click();
+        h.run();
+        h.get_by_label(label).click();
+        h.run();
+        h.event(Event::Text(value.into()));
+        key(&mut h, Key::Enter);
+        h.run();
+    }
+    for name in ["Known crossing (material", "Flow to solve (material"] {
+        h.get_by_label("Add reference").click();
+        h.run();
+        h.get_by_label_contains(name).click();
+        h.run();
+    }
+    h.get_all_by_label("Out").nth(1).unwrap().click();
+    h.run();
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Solved feed molar flow");
+    h.get_by_label("Total molar flow residual");
+    let desktop_project = h.state().editor().to_project().unwrap();
+    let reloaded = Project::from_json(&desktop_project.to_json().unwrap()).unwrap();
+    let spec = BalanceSolveSpec::of(&reloaded.flowsheet.unit(block).unwrap().spec).unwrap();
+    assert_eq!(spec.adjustable.unwrap().unit, feed);
+    assert_eq!(spec.lower_bound_mol_s, Some(1.0));
+    assert_eq!(spec.upper_bound_mol_s, Some(9.0));
+    assert_eq!(spec.tolerance_mol_s, Some(1e-6));
+    let solved = reloaded.results.as_ref().unwrap().units[&block]
+        .balance_solve
+        .unwrap();
+    assert_eq!(solved.input_mol_s, 5.0);
+    assert_eq!(solved.residual_mol_s, 0.0);
+}
+
+#[test]
 fn snapshot_demonstration_dark() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     check_snapshot(&mut h, "demonstration_dark");
