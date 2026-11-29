@@ -287,6 +287,12 @@ the actual phase.
   both metal Pall-ring sizes at 8 bar absolute and the 50 mm rings at
   19.5 bar absolute, with coupled pressure, balance closure, and a project
   round trip.
+* The [50 mm metal Pall-ring measurements](../validation/columns/pall-ring-hydraulics-v1.md)
+  cover the pressure-drop rise at 1.65 bar absolute and flood capacity at
+  1.60 and 11.6 bar absolute. Stichlmair underpredicts the last measured
+  1.65 bar drop by 57% and overpredicts the 11.6 bar flood gas flux by
+  23–28% across two liquid-load interpretations. A matched above-3-bar
+  pressure-drop sweep through loading and flood is still needed.
 * Supplied-drop cases exercise the last segment exactly at and above the
   Kister–Gill and Fuller limits, with bed bottom pressures above those limits.
   Independent method selections also exercise the Robbins and Kister–Gill
@@ -311,9 +317,10 @@ the actual phase.
   Volume 2, Figure 9-21E. The HYSYS reference identifies that chart as the
   fit source, while Tsai (2010), Eq. 7.12, expresses the fit using a capacity
   parameter defined for a different GPDC chart in §3.6.4.
-* Independent pressurized pressure-drop and flood-capacity comparisons with
-  measured or vendor-rated data for identified packings, fluids, and loads,
-  including loading and near-flood behavior.
+* Resolve the liquid-load discrepancy in the published 11.6 bar flood
+  point and obtain a matched pressurized pressure-drop sweep through
+  loading and near flood. The measurement requirements and source leads
+  are in the [hydraulic comparison](../validation/columns/pall-ring-hydraulics-v1.md).
 * A dense-gas diffusion method, with independent validation of its mixture
   basis and an end-to-end case beyond the existing Fuller envelope.
   [Takahashi's high-pressure diffusion chart](https://doi.org/10.1252/jcej.7.417)

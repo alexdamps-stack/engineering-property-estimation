@@ -312,6 +312,10 @@ checks the transfer equations at the prescribed segment pressures and the
 ratio of local gas mass flow to the supplied flood rating. The pressure
 drop and capacity are case inputs.
 
+[Metal Pall-ring hydraulic measurements](pall-ring-hydraulics-v1.md) give
+an experimental comparison against the production pressure-drop and
+flood-capacity correlations, with a standalone `rustc --test` fixture.
+
 ```sh
 python -I validation/columns/generate-rate-based-references.py --output /tmp/rate-based-candidate.json
 python -I validation/columns/generate-rate-based-references.py --coupled-pressure --output /tmp/rate-based-coupled-candidate.json
