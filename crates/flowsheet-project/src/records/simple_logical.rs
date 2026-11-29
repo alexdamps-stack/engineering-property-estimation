@@ -312,6 +312,9 @@ impl SimpleLogicalRecord {
                     }
                 }
             }
+            Self::Selector { inlets, .. } => {
+                count_in(*inlets, "inlets", 2..=MAX_SELECTOR_INLETS)?;
+            }
             Self::VirtualStream {
                 inlets,
                 outlet_factors,
@@ -425,7 +428,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 inlets,
                 selected_inlet,
             } => Self::Selector(SelectorSpec {
-                inlets: count_in(inlets, "inlets", 2..=MAX_SELECTOR_INLETS)?,
+                inlets,
                 selected_inlet,
             }),
             R::VirtualStream {

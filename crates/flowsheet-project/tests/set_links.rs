@@ -1,5 +1,6 @@
 //! Set links through the engine and the project solve and persistence APIs.
 
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::SimpleLogicalSpec;
@@ -500,6 +501,110 @@ fn bulk_status_tracks_set_writers_across_reload_and_removal() {
             .unit_statuses()
             .all(|(unit, status)| { Some(status) == p.flowsheet.unit_status(unit.id) })
     );
+}
+
+fn append_demo_with_heater_tear(
+    project: &mut Project,
+    demo: &Project,
+) -> (UnitId, StreamId, StreamId) {
+    let fs = &mut project.flowsheet;
+    let mut units = BTreeMap::new();
+    for unit in demo.flowsheet.units() {
+        let id = fs.add_unit(unit.kind);
+        fs.set_spec(id, unit.spec.clone());
+        units.insert(unit.id, id);
+    }
+    let (&fresh, fractions) = demo.feeds.iter().next().unwrap();
+    let fresh = units[&fresh];
+    project.feeds.insert(fresh, fractions.clone());
+    let mut streams = BTreeMap::new();
+    for stream in demo.flowsheet.streams() {
+        let from = PortRef::new(units[&stream.from.unit], stream.from.port);
+        let to = PortRef::new(units[&stream.to.unit], stream.to.port);
+        streams.insert(stream.name.as_str(), fs.connect(from, to).unwrap());
+    }
+    let circulation = fs.disconnect(streams["circulation"]).unwrap();
+    let block = fs.add_unit(UnitKind::RecycleBlock);
+    fs.connect(circulation.from, PortRef::new(block, 0))
+        .unwrap();
+    let tear = fs.connect(PortRef::new(block, 1), circulation.to).unwrap();
+    (fresh, streams["heated"], tear)
+}
+
+#[test]
+fn mixed_loop_set_links_use_mixer_and_newly_initialized_tear_guesses() {
+    let demo = flowsheet_project::recycle_demonstration(CubicVariantChoice::PengRobinson);
+    let mut project = demo.clone();
+    let stream = |name: &str| {
+        demo.flowsheet
+            .streams()
+            .find(|s| s.name == name)
+            .unwrap()
+            .id
+    };
+    let mixer_tear = stream("recycle");
+    let mixer_heated = stream("heated");
+    // Add the dependent loop before the loops that supply its linked inputs.
+    let (last_feed, _, last_tear) = append_demo_with_heater_tear(&mut project, &demo);
+    let (middle_feed, middle_heated, middle_tear) =
+        append_demo_with_heater_tear(&mut project, &demo);
+    let (_, fixed_heated, fixed_tear) = append_demo_with_heater_tear(&mut project, &demo);
+    for (feed, source, pressure) in [
+        (middle_feed, mixer_heated, Some(5e6)),
+        (last_feed, middle_heated, None),
+    ] {
+        project.flowsheet.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: None,
+                pressure_pa: pressure,
+                molar_flow_mol_s: Some(100.0),
+            },
+        );
+        let writer = project.flowsheet.add_unit(UnitKind::Set);
+        set(
+            &mut project,
+            writer,
+            temperature(source),
+            feed,
+            SetTargetField::Temperature,
+        );
+    }
+    let writer = project.flowsheet.add_unit(UnitKind::Set);
+    set(
+        &mut project,
+        writer,
+        SetSource::MaterialStream {
+            stream: fixed_heated,
+            property: SetStreamProperty::Pressure,
+        },
+        last_feed,
+        SetTargetField::Pressure,
+    );
+
+    let project = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert!(project.flowsheet.recycle_diagnostics().is_empty());
+    let tears = [mixer_tear, last_tear, middle_tear, fixed_tear];
+    assert_eq!(project.flowsheet.automatic_tears(), tears.into());
+    let result = solve(&project).unwrap();
+    let closure = result.recycle.unwrap();
+    assert_eq!(
+        closure
+            .tears
+            .iter()
+            .map(|(id, _)| StreamId(*id))
+            .collect::<Vec<_>>(),
+        tears
+    );
+    assert!(closure.max_scaled_residual <= 1e-10);
+    assert!((result.streams[&mixer_tear].molar_flow_mol_s - 100.0).abs() < 1e-7);
+    for tear in [middle_tear, last_tear] {
+        let stream = &result.streams[&tear];
+        assert!((stream.molar_flow_mol_s - 200.0).abs() < 1e-7);
+        let state = stream.state.as_ref().unwrap();
+        assert!((state.temperature_k - 350.0).abs() < 1e-7);
+        assert_eq!(state.pressure_pa, 5e6);
+    }
 }
 
 #[test]

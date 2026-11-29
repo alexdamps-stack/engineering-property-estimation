@@ -2,10 +2,13 @@
 mod support;
 
 use flowsheet_core::*;
-use property_packages::CubicPackage;
+use property_packages::{CubicPackage, EquilibriumState, FlowsheetPackage};
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use thermo_models::CubicVariant;
+use thermo_types::CalculationError;
 
 fn network(
     variant: CubicVariant,
@@ -68,6 +71,83 @@ fn start(pkg: &CubicPackage, flow: f64, temperature: f64) -> MaterialStream {
                 .unwrap(),
         ),
     }
+}
+
+#[derive(Debug)]
+struct CountingPackage {
+    inner: CubicPackage,
+    tp_calls: AtomicUsize,
+}
+
+impl FlowsheetPackage for CountingPackage {
+    fn identity(&self) -> &Arc<()> {
+        self.inner.identity()
+    }
+
+    fn component_ids(&self) -> Vec<&str> {
+        FlowsheetPackage::component_ids(&self.inner)
+    }
+
+    fn temperature_interval(&self) -> [f64; 2] {
+        FlowsheetPackage::temperature_interval(&self.inner)
+    }
+
+    fn validate_composition(&self, fractions: &[f64]) -> Result<(), CalculationError> {
+        self.inner.validate_composition(fractions)
+    }
+
+    fn tp(&self, fractions: &[f64], t: f64, p: f64) -> Result<EquilibriumState, CalculationError> {
+        self.tp_calls.fetch_add(1, Ordering::Relaxed);
+        self.inner.tp(fractions, t, p)
+    }
+
+    fn ph(&self, fractions: &[f64], p: f64, h: f64) -> Result<EquilibriumState, CalculationError> {
+        self.inner.ph(fractions, p, h)
+    }
+
+    fn cubic(&self) -> Result<&CubicPackage, CalculationError> {
+        Ok(&self.inner)
+    }
+}
+
+#[test]
+fn cancellation_between_initial_tear_flashes_stops_the_second_tp() {
+    let (mut fs, inner, feeds, recycle) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let mixer = fs.stream(recycle).unwrap().to.unit;
+    let circulation = fs
+        .disconnect(fs.stream_at(PortRef::new(mixer, 2)).unwrap().id)
+        .unwrap();
+    let blocks = [
+        fs.add_unit(UnitKind::RecycleBlock),
+        fs.add_unit(UnitKind::RecycleBlock),
+    ];
+    fs.connect(circulation.from, PortRef::new(blocks[0], 0))
+        .unwrap();
+    let first = fs
+        .connect(PortRef::new(blocks[0], 1), PortRef::new(blocks[1], 0))
+        .unwrap();
+    let second = fs
+        .connect(PortRef::new(blocks[1], 1), circulation.to)
+        .unwrap();
+    assert_eq!(fs.automatic_tears(), [first, second].into());
+
+    let package = CountingPackage {
+        inner,
+        tp_calls: AtomicUsize::new(0),
+    };
+    let error = fs
+        .solve_network_with_progress(&package, &feeds, |step| {
+            if package.tp_calls.load(Ordering::Relaxed) == 0 {
+                ControlFlow::Continue(())
+            } else {
+                assert_eq!(step.unit, circulation.to.unit);
+                assert_eq!(step.iteration, 0);
+                ControlFlow::Break(())
+            }
+        })
+        .unwrap_err();
+    assert!(error.cancelled);
+    assert_eq!(package.tp_calls.load(Ordering::Relaxed), 1);
 }
 
 #[test]

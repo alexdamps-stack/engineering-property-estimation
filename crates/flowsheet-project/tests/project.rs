@@ -649,7 +649,7 @@ fn saving_replaces_the_file_atomically_and_failures_keep_the_original() {
 fn invalid_logical_records_are_rejected_on_save_and_load() {
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::{
-        MaterialCellProperty, SpreadsheetCell, SpreadsheetSpec, VirtualStreamSpec,
+        MaterialCellProperty, SelectorSpec, SpreadsheetCell, SpreadsheetSpec, VirtualStreamSpec,
     };
     use serde_json::{Value, json};
 
@@ -658,6 +658,7 @@ fn invalid_logical_records_are_rejected_on_save_and_load() {
     let mut project = Project::new(demonstration(CubicVariantChoice::PengRobinson).package);
     let sheet = project.flowsheet.add_unit(UnitKind::Spreadsheet);
     let route = project.flowsheet.add_unit(UnitKind::VirtualStream);
+    let selector = project.flowsheet.add_unit(UnitKind::Selector);
     let sheet_spec = |cell| {
         UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(SpreadsheetSpec {
             cells: [("A1".parse().unwrap(), cell)].into(),
@@ -698,6 +699,16 @@ fn invalid_logical_records_are_rejected_on_save_and_load() {
             "cells",
             json!({"A1": {"type": "material", "stream": MAX_IDENTIFIER + 1, "property": "molar_flow_mol_s"}}),
             "spreadsheet cell A1: stream ID",
+        ),
+        (
+            selector,
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::Selector(SelectorSpec {
+                inlets: 1,
+                selected_inlet: Some(1),
+            })),
+            "inlets",
+            json!(1),
+            "inlets 1 is outside 2..=12",
         ),
         (
             route,

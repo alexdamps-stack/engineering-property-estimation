@@ -397,9 +397,10 @@ transfers no material or heat. The target unit solves and balances normally.
 The engine runs the source producer before Set and Set before the target.
 Links can form acyclic chains across branches. A cycle containing Set is
 rejected even with explicit tear guesses. For a non-Mixer tear inlet, Solve
-initializes from the nearest upstream feed and evaluates its Set inputs when
-their dependencies can run before any tear. If those dependencies need a tear
-state, initialize the network through the explicit-guess API.
+initializes from the nearest upstream feed and evaluates its Set inputs as their
+dependencies and tear guesses become available. If initialization cannot
+proceed because a required tear lacks a guess, supply explicit tear states
+through the solver API.
 
 Format 4 stores optional typed `source` and `target` records. An older empty
 Set record opens as an unconfigured Set. References use stable stream and unit
