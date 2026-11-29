@@ -2975,10 +2975,10 @@ fn petroleum_fractionator_form_offers_steam_and_volume_products() {
 }
 
 #[test]
-fn petroleum_fractionator_form_offers_cut_point_products() {
+fn petroleum_fractionator_form_offers_side_product_curve_specs() {
     use flowsheet_core::units::{
         ColumnSpec,
-        columns::{CurveBasis, CutPoint, DrawRate, PetroleumFractionatorSpec},
+        columns::{CurveBasis, CutPoint, DrawRate, GapOverlap, PetroleumFractionatorSpec},
     };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
@@ -3027,6 +3027,15 @@ fn petroleum_fractionator_form_offers_cut_point_products() {
     assert_eq!(cut.basis, CurveBasis::AstmD86);
     assert_eq!(cut.volume_percent, 95.0);
     assert_eq!(cut.temperature_k, None);
+
+    let gap_option = "5–95% gap / overlap (TBP / D86)";
+    h.get_by_label(gap_option).scroll_to_me();
+    h.run();
+    h.get_by_label(gap_option).click_accesskit();
+    h.run();
+    assert_eq!(rate(&h), DrawRate::GapOverlap(GapOverlap::default()));
+    h.get_by_label("Product 1 comparison product");
+    h.get_by_label("Product 1 gap / overlap");
 }
 
 #[test]

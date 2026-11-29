@@ -13,7 +13,7 @@ use flowsheet_core::units::columns::packing_data::{
 use flowsheet_core::units::columns::{
     AbsorberSpec, BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget,
     CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate,
-    FractionatorBottom, FractionatorTop, LiquidSideDraw, MAX_COLUMN_PORTS,
+    FractionatorBottom, FractionatorTop, GapOverlap, GapProduct, LiquidSideDraw, MAX_COLUMN_PORTS,
     PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
     ShortcutCondenser, ShortcutReflux, SideProduct, SideStripper, SideStripperBottom,
     TopSpecification, VaporSideDraw,
@@ -459,6 +459,8 @@ pub(crate) enum DrawRateRecord {
     StandardLiquidVolumeFlowM3S(Option<f64>),
     /// TBP or ASTM D86 cut point (#190, added behind format version 4).
     CutPoint(CutPointRecord),
+    /// Signed 5–95% gap to another product (format version 4).
+    GapOverlap(GapOverlapRecord),
 }
 
 impl DrawRateRecord {
@@ -468,6 +470,10 @@ impl DrawRateRecord {
                 v.into_iter().collect()
             }
             Self::CutPoint(c) => c.numbers().collect(),
+            Self::GapOverlap(gap) => [gap.difference_k, gap.estimate_mol_s]
+                .into_iter()
+                .flatten()
+                .collect(),
         }
     }
 }
@@ -478,6 +484,24 @@ impl DrawRateRecord {
 pub(crate) enum CurveBasisRecord {
     Tbp,
     AstmD86,
+}
+
+impl From<CurveBasis> for CurveBasisRecord {
+    fn from(basis: CurveBasis) -> Self {
+        match basis {
+            CurveBasis::Tbp => Self::Tbp,
+            CurveBasis::AstmD86 => Self::AstmD86,
+        }
+    }
+}
+
+impl From<CurveBasisRecord> for CurveBasis {
+    fn from(basis: CurveBasisRecord) -> Self {
+        match basis {
+            CurveBasisRecord::Tbp => Self::Tbp,
+            CurveBasisRecord::AstmD86 => Self::AstmD86,
+        }
+    }
 }
 
 /// Cut-point specification of a fractionator product (#190).
@@ -506,10 +530,7 @@ impl CutPointRecord {
 impl From<CutPoint> for CutPointRecord {
     fn from(c: CutPoint) -> Self {
         Self {
-            basis: match c.basis {
-                CurveBasis::Tbp => CurveBasisRecord::Tbp,
-                CurveBasis::AstmD86 => CurveBasisRecord::AstmD86,
-            },
+            basis: c.basis.into(),
             volume_percent: c.volume_percent,
             temperature_k: c.temperature_k,
             estimate_mol_s: c.estimate_mol_s,
@@ -520,13 +541,58 @@ impl From<CutPoint> for CutPointRecord {
 impl From<CutPointRecord> for CutPoint {
     fn from(c: CutPointRecord) -> Self {
         Self {
-            basis: match c.basis {
-                CurveBasisRecord::Tbp => CurveBasis::Tbp,
-                CurveBasisRecord::AstmD86 => CurveBasis::AstmD86,
-            },
+            basis: c.basis.into(),
             volume_percent: c.volume_percent,
             temperature_k: c.temperature_k,
             estimate_mol_s: c.estimate_mol_s,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GapProductRecord {
+    Distillate,
+    Bottoms,
+    SideDraw(u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GapOverlapRecord {
+    basis: CurveBasisRecord,
+    other_product: GapProductRecord,
+    difference_k: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimate_mol_s: Option<f64>,
+}
+
+impl From<GapOverlap> for GapOverlapRecord {
+    fn from(gap: GapOverlap) -> Self {
+        Self {
+            basis: gap.basis.into(),
+            other_product: match gap.other_product {
+                GapProduct::Distillate => GapProductRecord::Distillate,
+                GapProduct::Bottoms => GapProductRecord::Bottoms,
+                GapProduct::SideDraw(k) => GapProductRecord::SideDraw(k),
+            },
+            difference_k: gap.difference_k,
+            estimate_mol_s: gap.estimate_mol_s,
+        }
+    }
+}
+
+impl From<GapOverlapRecord> for GapOverlap {
+    fn from(gap: GapOverlapRecord) -> Self {
+        Self {
+            basis: gap.basis.into(),
+            other_product: match gap.other_product {
+                GapProductRecord::Distillate => GapProduct::Distillate,
+                GapProductRecord::Bottoms => GapProduct::Bottoms,
+                GapProductRecord::SideDraw(k) => GapProduct::SideDraw(k),
+            },
+            difference_k: gap.difference_k,
+            estimate_mol_s: gap.estimate_mol_s,
         }
     }
 }
@@ -666,6 +732,7 @@ impl From<SideProduct> for SideProductRecord {
                 DrawRate::Molar(v) => DrawRateRecord::MolarFlowMolS(v),
                 DrawRate::StandardLiquidVolume(v) => DrawRateRecord::StandardLiquidVolumeFlowM3S(v),
                 DrawRate::CutPoint(c) => DrawRateRecord::CutPoint(c.into()),
+                DrawRate::GapOverlap(gap) => DrawRateRecord::GapOverlap(gap.into()),
             },
         }
     }
@@ -679,6 +746,7 @@ impl From<SideProductRecord> for SideProduct {
                 DrawRateRecord::MolarFlowMolS(v) => DrawRate::Molar(v),
                 DrawRateRecord::StandardLiquidVolumeFlowM3S(v) => DrawRate::StandardLiquidVolume(v),
                 DrawRateRecord::CutPoint(c) => DrawRate::CutPoint(c.into()),
+                DrawRateRecord::GapOverlap(gap) => DrawRate::GapOverlap(gap.into()),
             },
         }
     }

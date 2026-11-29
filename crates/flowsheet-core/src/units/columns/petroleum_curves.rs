@@ -1,4 +1,4 @@
-//! Product distillation curves and cut-point specifications of the
+//! Product distillation curves, cut points and gap/overlap specifications of the
 //! petroleum fractionator (#190).
 //!
 //! Each product's TBP curve is built from its composition by
@@ -10,7 +10,8 @@
 //! left out, and their mole fraction is reported with the curve.
 //!
 //! A product may be specified by a cut point, the TBP or D86 temperature at
-//! a liquid volume percent. An outer quasi-Newton (Broyden) iteration on the
+//! a liquid volume percent, or by its signed 5–95% gap to another product.
+//! An outer quasi-Newton (Broyden) iteration on the
 //! logarithms of side-product, reflux or bottoms flows meets the targets,
 //! with a converged column at each evaluation, including any standard-volume
 //! products. The Jacobian starts from
@@ -51,6 +52,23 @@ pub enum CurveBasis {
     Tbp,
     /// ASTM D86 curve converted from the TBP curve (0 to 95 vol%).
     AstmD86,
+}
+
+impl CurveBasis {
+    fn temperature(self, curve: &TbpCurve, volume_percent: f64) -> Result<f64, String> {
+        match self {
+            Self::Tbp => curve.temperature_at(volume_percent),
+            Self::AstmD86 => curve.d86_temperature_at(volume_percent),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tbp => "TBP",
+            Self::AstmD86 => "D86",
+        }
+    }
 }
 
 /// Cut-point specification of a product: the temperature of its TBP or
@@ -120,11 +138,121 @@ impl CutPoint {
     }
 }
 
+/// Comparison product for a side-product gap/overlap specification.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GapProduct {
+    /// Total distillate, including both outlets of a split condenser.
+    #[default]
+    Distillate,
+    Bottoms,
+    /// One-based side product number, independent of its draw stage.
+    SideDraw(u16),
+}
+
+/// Signed temperature difference T(5 vol% of the heavier product) minus
+/// T(95 vol% of the lighter product), using the same basis for both.
+/// Products are ordered by stage, from distillate to bottoms.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GapOverlap {
+    pub basis: CurveBasis,
+    pub other_product: GapProduct,
+    /// Target difference in K: positive for a gap, negative for an overlap.
+    pub difference_k: Option<f64>,
+    /// Optional starting molar flow of the side product owning this spec.
+    pub estimate_mol_s: Option<f64>,
+}
+
+impl GapOverlap {
+    fn ordered_pair(
+        self,
+        spec: &PetroleumFractionatorSpec,
+        draw: usize,
+    ) -> Option<(CutProduct, CutProduct)> {
+        let product = CutProduct::SideDraw(draw);
+        let pair = match self.other_product {
+            GapProduct::Distillate => (CutProduct::Distillate, product),
+            GapProduct::Bottoms => (product, CutProduct::Bottoms),
+            GapProduct::SideDraw(k) if (1..=spec.side_draws).contains(&k) => {
+                let k = usize::from(k - 1);
+                let other = CutProduct::SideDraw(k);
+                match spec.product(draw).stage.cmp(&spec.product(k).stage) {
+                    std::cmp::Ordering::Less => (product, other),
+                    std::cmp::Ordering::Greater => (other, product),
+                    std::cmp::Ordering::Equal => return None,
+                }
+            }
+            GapProduct::SideDraw(_) => return None,
+        };
+        Some(pair)
+    }
+
+    pub(super) fn issues(
+        self,
+        out: &mut Vec<SpecIssue>,
+        spec: &PetroleumFractionatorSpec,
+        draw: usize,
+    ) {
+        let field = "side-product gap/overlap comparison product";
+        if self.ordered_pair(spec, draw).is_none() {
+            out.push(SpecIssue {
+                field,
+                problem: SpecProblem::OutOfRange,
+            });
+        } else if let GapProduct::SideDraw(k) = self.other_product
+            && usize::from(k) <= draw
+            && let DrawRate::GapOverlap(other) = spec.product(usize::from(k - 1)).rate
+            && other.other_product == GapProduct::SideDraw(draw as u16 + 1)
+            && self.basis == other.basis
+        {
+            out.push(SpecIssue {
+                field,
+                problem: SpecProblem::Duplicate,
+            });
+        }
+        check_optional(
+            out,
+            "side-product gap/overlap temperature difference",
+            self.difference_k,
+            Sign::Any,
+        );
+        if self.estimate_mol_s.is_some() {
+            check_optional(
+                out,
+                "side-product gap/overlap flow estimate",
+                self.estimate_mol_s,
+                Sign::Positive,
+            );
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum CutProduct {
     Distillate,
     Bottoms,
     SideDraw(usize),
+}
+
+impl CutProduct {
+    fn composition<'a>(
+        self,
+        spec: &PetroleumFractionatorSpec,
+        outlets: &'a [MaterialStream],
+    ) -> Cow<'a, [f64]> {
+        let port = match self {
+            Self::Distillate => return distillate_composition(spec, outlets),
+            Self::Bottoms => 1,
+            Self::SideDraw(k) => 2 + k,
+        };
+        Cow::Borrowed(
+            outlets[port]
+                .state
+                .as_ref()
+                .expect("column products carry a state")
+                .mole_fractions
+                .as_slice(),
+        )
+    }
 }
 
 impl fmt::Display for CutProduct {
@@ -175,7 +303,7 @@ fn distillate_composition<'a>(
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProductCurve {
     /// Outlet port label (`overhead`, `bottoms`, `side draw k`,
-    /// `liquid distillate`) or `total distillate` for a combined cut-point curve.
+    /// `liquid distillate`) or `total distillate` for a combined curve specification.
     pub product: String,
     /// Mole fraction of the product without a boiling-point
     /// characterisation (database components), left out of the curve.
@@ -271,7 +399,17 @@ pub(super) fn product_curves(
 ) -> Result<Vec<ProductCurve>, String> {
     let data = CurveData::new(ctx)?;
     let mut curves = Vec::new();
-    let total = (matches!(spec.top, FractionatorTop::DistillateCutPoint(_))
+    let needs_total = matches!(spec.top, FractionatorTop::DistillateCutPoint(_))
+        || (0..usize::from(spec.side_draws)).any(|k| {
+            matches!(
+                spec.product(k).rate,
+                DrawRate::GapOverlap(GapOverlap {
+                    other_product: GapProduct::Distillate,
+                    ..
+                })
+            )
+        });
+    let total = (needs_total
         && matches!(
             spec.condenser,
             DistillationCondenser::PartialVaporLiquid { .. }
@@ -327,7 +465,70 @@ type Rates = fn(
     Option<f64>,
 ) -> Result<(UnitOutput, DistillationColumnResult), String>;
 
-/// Solves a fractionator with cut points by an outer iteration on trial
+#[derive(Clone, Copy)]
+enum CurveTarget {
+    CutPoint(CutPoint),
+    GapOverlap {
+        gap: GapOverlap,
+        lighter: CutProduct,
+        heavier: CutProduct,
+    },
+}
+
+impl CurveTarget {
+    fn estimate_mol_s(self) -> Option<f64> {
+        match self {
+            Self::CutPoint(cut) => cut.estimate_mol_s,
+            Self::GapOverlap { gap, .. } => gap.estimate_mol_s,
+        }
+    }
+
+    fn measure(
+        self,
+        product: CutProduct,
+        data: &CurveData,
+        spec: &PetroleumFractionatorSpec,
+        outlets: &[MaterialStream],
+    ) -> Result<f64, String> {
+        let temperature = |product: CutProduct, basis: CurveBasis, percent, kind| {
+            let z = product.composition(spec, outlets);
+            let (curve, _) = data
+                .curve(&z)?
+                .ok_or_else(|| format!("{product} carries no pseudo-component for its {kind}"))?;
+            basis.temperature(&curve, percent)
+        };
+        match self {
+            Self::CutPoint(cut) => temperature(product, cut.basis, cut.volume_percent, "cut point"),
+            Self::GapOverlap {
+                gap,
+                lighter,
+                heavier,
+            } => Ok(temperature(heavier, gap.basis, 5.0, "gap/overlap")?
+                - temperature(lighter, gap.basis, 95.0, "gap/overlap")?),
+        }
+    }
+
+    fn label(self, product: CutProduct) -> String {
+        match self {
+            Self::CutPoint(cut) => {
+                format!(
+                    "{product} {} {} vol%",
+                    cut.basis.label(),
+                    cut.volume_percent
+                )
+            }
+            Self::GapOverlap {
+                gap,
+                lighter,
+                heavier,
+            } => {
+                format!("{lighter} to {heavier} {} gap/overlap", gap.basis.label())
+            }
+        }
+    }
+}
+
+/// Solves a fractionator with curve specifications by an outer iteration on trial
 /// molar flows; `rates` solves the column at those flows.
 pub(super) fn solve(
     spec: &PetroleumFractionatorSpec,
@@ -337,24 +538,48 @@ pub(super) fn solve(
 ) -> Result<(UnitOutput, DistillationColumnResult), String> {
     let draws = usize::from(spec.side_draws);
     let top = match spec.top {
-        FractionatorTop::DistillateCutPoint(c) => Some((CutProduct::Distillate, c)),
+        FractionatorTop::DistillateCutPoint(c) => {
+            Some((CutProduct::Distillate, CurveTarget::CutPoint(c)))
+        }
         FractionatorTop::Column(_) => None,
     };
     let bottom = match spec.bottom {
-        FractionatorBottom::ReboilerCutPoint(c) => Some((CutProduct::Bottoms, c)),
+        FractionatorBottom::ReboilerCutPoint(c) => {
+            Some((CutProduct::Bottoms, CurveTarget::CutPoint(c)))
+        }
         _ => None,
     };
-    let cuts: Vec<_> = top
+    let specifications: Vec<_> = top
         .into_iter()
         .chain(bottom)
         .chain((0..draws).filter_map(|k| match spec.product(k).rate {
-            DrawRate::CutPoint(c) => Some((CutProduct::SideDraw(k), c)),
+            DrawRate::CutPoint(c) => Some((CutProduct::SideDraw(k), CurveTarget::CutPoint(c))),
+            DrawRate::GapOverlap(gap) => {
+                let (lighter, heavier) =
+                    gap.ordered_pair(spec, k).expect("checked gap/overlap pair");
+                Some((
+                    CutProduct::SideDraw(k),
+                    CurveTarget::GapOverlap {
+                        gap,
+                        lighter,
+                        heavier,
+                    },
+                ))
+            }
             _ => None,
         }))
         .collect();
-    if cuts.is_empty() {
+    if specifications.is_empty() {
         return rates(spec, inlets, ctx, None);
     }
+    let (kind, description) = if specifications
+        .iter()
+        .any(|(_, target)| matches!(target, CurveTarget::GapOverlap { .. }))
+    {
+        ("curve", "curve specifications")
+    } else {
+        ("cut-point", "cut points")
+    };
     // When D is already specified, the bottoms flow follows from the total
     // material balance. Vary reflux in that case to change its composition.
     let bottoms_vary_reflux = bottom.is_some()
@@ -371,13 +596,28 @@ pub(super) fn solve(
     }
     let (low, high) = data.range()?;
     let mut targets = Vec::new();
-    for (product, cut) in &cuts {
-        let target = cut.temperature_k.expect("checked cut-point temperature");
-        if cut.basis == CurveBasis::Tbp && !(low < target && target < high) {
-            return Err(format!(
-                "petroleum fractionator {product} cut point {target} K is not attainable: the pseudo-components' TBP curve spans {low:.2} to {high:.2} K"
-            ));
-        }
+    for &(product, measurement) in &specifications {
+        let target = match measurement {
+            CurveTarget::CutPoint(cut) => {
+                let target = cut.temperature_k.expect("checked cut-point temperature");
+                if cut.basis == CurveBasis::Tbp && !(low < target && target < high) {
+                    return Err(format!(
+                        "petroleum fractionator {product} cut point {target} K is not attainable: the pseudo-components' TBP curve spans {low:.2} to {high:.2} K"
+                    ));
+                }
+                target
+            }
+            CurveTarget::GapOverlap { gap, .. } => {
+                let target = gap.difference_k.expect("checked gap/overlap difference");
+                if gap.basis == CurveBasis::Tbp && target.abs() > high - low {
+                    return Err(format!(
+                        "petroleum fractionator {} target {target} K is not attainable: the pseudo-components' TBP curve spans {low:.2} to {high:.2} K",
+                        measurement.label(product)
+                    ));
+                }
+                target
+            }
+        };
         targets.push(target);
     }
     let feed: f64 = inlets[..usize::from(spec.feeds)]
@@ -389,6 +629,7 @@ pub(super) fn solve(
         .map(|k| match spec.product(k).rate {
             DrawRate::Molar(Some(flow)) => flow,
             DrawRate::CutPoint(c) => c.estimate_mol_s.unwrap_or(side_start),
+            DrawRate::GapOverlap(gap) => gap.estimate_mol_s.unwrap_or(side_start),
             _ => side_start,
         })
         .sum();
@@ -411,7 +652,7 @@ pub(super) fn solve(
         }
         _ => 0.6 * feed,
     };
-    let mut u: Vec<f64> = cuts
+    let mut u: Vec<f64> = specifications
         .iter()
         .map(|(product, c)| {
             let start = match product {
@@ -420,10 +661,10 @@ pub(super) fn solve(
                 CutProduct::Bottoms => bottoms_start,
                 CutProduct::SideDraw(_) => side_start,
             };
-            c.estimate_mol_s.unwrap_or(start).ln()
+            c.estimate_mol_s().unwrap_or(start).ln()
         })
         .collect();
-    let flow_labels: Vec<_> = cuts
+    let flow_labels: Vec<_> = specifications
         .iter()
         .map(|(product, _)| match product {
             CutProduct::Distillate => "reflux (distillate target)".to_owned(),
@@ -438,7 +679,7 @@ pub(super) fn solve(
         |u: &[f64]| -> Result<(Vec<f64>, (UnitOutput, DistillationColumnResult)), String> {
             let mut column = column.clone();
             let mut fixed_reflux = None;
-            for ((product, _), u) in cuts.iter().zip(u) {
+            for ((product, _), u) in specifications.iter().zip(u) {
                 let rate = u.exp();
                 if !(rate.is_finite() && rate > 0.0) {
                     return Err(format!(
@@ -459,41 +700,20 @@ pub(super) fn solve(
                 }
             }
             let solved = rates(&column, inlets, ctx, fixed_reflux)?;
-            let mut residuals = Vec::new();
-            let outlets = &solved.0.outlets;
-            let composition = |i: usize| {
-                Cow::Borrowed(
-                    outlets[i]
-                        .state
-                        .as_ref()
-                        .expect("column products carry a state")
-                        .mole_fractions
-                        .as_slice(),
-                )
-            };
-            for ((product, cut), target) in cuts.iter().zip(&targets) {
-                let z = match product {
-                    CutProduct::Distillate => distillate_composition(spec, outlets),
-                    CutProduct::Bottoms => composition(1),
-                    CutProduct::SideDraw(k) => composition(2 + k),
-                };
-                let (curve, _) = data.curve(&z)?.ok_or_else(|| {
-                    format!("{product} carries no pseudo-component for its cut point")
-                })?;
-                let t = match cut.basis {
-                    CurveBasis::Tbp => curve.temperature_at(cut.volume_percent),
-                    CurveBasis::AstmD86 => curve.d86_temperature_at(cut.volume_percent),
-                }
-                .map_err(|e| e.to_string())?;
-                residuals.push(t - target);
-            }
+            let residuals = specifications
+                .iter()
+                .zip(&targets)
+                .map(|(&(product, measurement), target)| {
+                    Ok(measurement.measure(product, &data, spec, &solved.0.outlets)? - target)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             Ok((residuals, solved))
         };
     let flows = |u: &[f64]| u.iter().map(|u| u.exp()).collect::<Vec<_>>();
     let norm = |r: &[f64]| r.iter().map(|r| r * r).sum::<f64>().sqrt();
     let (mut r, mut solved) = evaluate(&u).map_err(|e| {
         format!(
-            "petroleum fractionator cut-point iteration at the starting molar flows ({flow_labels}) {:?} mol/s: {e}",
+            "petroleum fractionator {kind} iteration at the starting molar flows ({flow_labels}) {:?} mol/s: {e}",
             flows(&u)
         )
     })?;
@@ -505,7 +725,7 @@ pub(super) fn solve(
             shifted[j] += DIFFERENCE_STEP;
             let (rj, _) = evaluate(&shifted).map_err(|e| {
                 format!(
-                    "petroleum fractionator cut-point sensitivity at molar flows ({flow_labels}) {:?} mol/s: {e}",
+                    "petroleum fractionator {kind} sensitivity at molar flows ({flow_labels}) {:?} mol/s: {e}",
                     flows(&shifted)
                 )
             })?;
@@ -527,7 +747,7 @@ pub(super) fn solve(
         }
         let step = solve_linear(&jac, &r.iter().map(|r| -r).collect::<Vec<_>>()).ok_or_else(|| {
             format!(
-                "petroleum fractionator cut points do not respond independently to the trial molar flows ({flow_labels}) {:?} mol/s",
+                "petroleum fractionator {description} do not respond independently to the trial molar flows ({flow_labels}) {:?} mol/s",
                 flows(&u)
             )
         })?;
@@ -555,11 +775,12 @@ pub(super) fn solve(
                 continue;
             }
             return Err(unattained(
-                &cuts,
+                &specifications,
                 &targets,
                 &r,
                 &flows(&u),
                 &flow_labels,
+                kind,
                 failure,
             ));
         };
@@ -569,11 +790,12 @@ pub(super) fn solve(
             limited += 1;
             if limited >= 2 {
                 return Err(unattained(
-                    &cuts,
+                    &specifications,
                     &targets,
                     &rt,
                     &flows(&trial),
                     &flow_labels,
+                    kind,
                     failure,
                 ));
             }
@@ -597,31 +819,28 @@ pub(super) fn solve(
         return Ok(solved);
     }
     Err(format!(
-        "petroleum fractionator cut points did not converge in {CUT_POINT_ITERATIONS} iterations (residuals {r:?} K at molar flows ({flow_labels}) {:?} mol/s)",
+        "petroleum fractionator {description} did not converge in {CUT_POINT_ITERATIONS} iterations (residuals {r:?} K at molar flows ({flow_labels}) {:?} mol/s)",
         flows(&u)
     ))
 }
 
 fn unattained(
-    cuts: &[(CutProduct, CutPoint)],
+    specifications: &[(CutProduct, CurveTarget)],
     targets: &[f64],
     residuals: &[f64],
     flows: &[f64],
     flow_labels: &str,
+    kind: &str,
     failure: Option<String>,
 ) -> String {
-    let parts: Vec<String> = cuts
+    let parts: Vec<String> = specifications
         .iter()
         .zip(targets)
         .zip(residuals)
-        .map(|(((product, cut), target), r)| {
+        .map(|((&(product, measurement), target), r)| {
             format!(
-                "{product} {} {} vol% {target} K (reached {:.4} K)",
-                match cut.basis {
-                    CurveBasis::Tbp => "TBP",
-                    CurveBasis::AstmD86 => "D86",
-                },
-                cut.volume_percent,
+                "{} {target} K (reached {:.4} K)",
+                measurement.label(product),
                 target + r
             )
         })
@@ -633,7 +852,7 @@ fn unattained(
         |e| format!("the column solve fails beyond these flows: {e}"),
     );
     format!(
-        "petroleum fractionator cut-point specification could not be met: {} at molar flows ({flow_labels}) {flows:?} mol/s; {reason}",
+        "petroleum fractionator {kind} specification could not be met: {} at molar flows ({flow_labels}) {flows:?} mol/s; {reason}",
         parts.join(", ")
     )
 }
