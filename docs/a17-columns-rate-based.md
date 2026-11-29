@@ -11,9 +11,9 @@ The **adiabatic absorber / stripper** has a rate-based mode. Select
 for predictive hydraulics through the loading region. Both work with fixed
 or coupled bed pressure and the two metal Pall-ring sizes. Robbins pressure
 drop and Kister–Gill flood capacity are limited to **3 bar absolute**. The
-rate-based solver is capped at **20 bar absolute** by Fuller gas diffusivity,
-subject to the selected property package and hydraulic correlations. The
-rigorous distillation column still uses the HETP bed.
+Fuller gas diffusivity is limited to **20 bar absolute**. These limits apply
+at the states described below. The rigorous distillation column still uses
+the HETP bed.
 
 ## Calculation mode
 
@@ -205,32 +205,42 @@ verified).
 ### Hydraulics
 
 Per segment: wetted area, fraction of flood and selected pressure drop at the
-segment's loads. Robbins is limited to 3 bar absolute. Billet–Schultes uses
+segment's loads. Robbins is limited to 3 bar absolute at the midpoint of the
+segment's boundary pressures. Billet–Schultes uses
 the published pre-loading holdup equation and is limited to 70% of the
 selected flood criterion in this implementation. Kister–Gill capacity is
 calculated using Robbins and inherits its 3 bar absolute limit, regardless
 of the selected pressure-drop method. The Billet–Schultes pressure-drop source data cover
 gas density through 28 kg/m³, while loading/flooding tests cover only through
-1.37 kg/m³. Vendor flood-flow ratings can be selected separately. Coupled
-pressure still respects the Fuller gas-diffusivity and property-package
-limits. [Billet and Schultes (1999)](https://doi.org/10.1205/026387699526520).
+1.37 kg/m³. Vendor pressure-drop and flood-flow ratings can be selected
+separately. [Billet and Schultes (1999)](https://doi.org/10.1205/026387699526520).
+
+Fuller gas diffusivity uses the bulk vapor outlet pressure of each segment,
+at its upper boundary. The bottom boundary is the liquid outlet pressure of
+the final segment. It may exceed a correlation's limit if the states that
+use that correlation remain within its domain and the property-package and
+gas-inlet constraints are satisfied. In fixed-pressure mode, all segment
+calculations use the specified column pressure. The estimated profile is a
+rating output.
 
 Stichlmair uses the irrigated frictional pressure drop (eqs. 13–16) and the
 flooding turn (eqs. 17–18). The solver brackets the lower pressure-drop root
 before the turn. Flood capacity is the gas load at the turn for that
 segment's liquid load and phase properties. Liquid viscosity is limited to
 5 mPa·s, the approximate upper range stated for the holdup equation. The
-holdup correlation is primarily based on air/water data. The 20 bar solver
-ceiling describes computational availability; published evidence does not
-qualify hydraulic accuracy across that entire pressure range or for all
-fluid pairs. [Stichlmair, Bravo and Fair (1989)](https://doi.org/10.1016/0950-4214(89)80016-7).
+holdup correlation is primarily based on air/water data. The project tests
+exercise the implementation up to 19.5 bar absolute at the bed top. Hydraulic
+accuracy across this pressure range and for other fluid pairs still needs
+qualification. [Stichlmair, Bravo and Fair (1989)](https://doi.org/10.1016/0950-4214(89)80016-7).
 
 ## Explicit failures
 
-* column pressure above 3 bar absolute when using Robbins; F_p > 60 1/ft;
+* segment hydraulic midpoint above 3 bar absolute for Robbins pressure drop
+  or Kister–Gill flood capacity, or F_p > 60 1/ft for Kister–Gill;
+* segment bulk vapor outlet pressure above 20 bar absolute for Fuller;
 * Billet–Schultes pre-loading estimate outside its implemented capacity range;
-* in coupled mode, bed bottom pressure above the selected model/property limit or the gas inlet
-  pressure, or pressure profile nonconvergence;
+* in coupled mode, bed bottom pressure above the gas inlet pressure, or
+  pressure profile nonconvergence;
 * flooding: a segment at or above the selected flood capacity, or no
   sub-flood root when using Stichlmair pressure drop;
 * Stichlmair holdup above its implemented liquid-viscosity limit or outside
@@ -277,6 +287,10 @@ the actual phase.
   both metal Pall-ring sizes at 8 bar absolute and the 50 mm rings at
   19.5 bar absolute, with coupled pressure, balance closure, and a project
   round trip.
+* Supplied-drop cases exercise the last segment exactly at and above the
+  Kister–Gill and Fuller limits, with bed bottom pressures above those limits.
+  Independent method selections also exercise the Robbins and Kister–Gill
+  diagnostics above 3 bar absolute.
 * Limiting behaviour: with an area factor of 1e5 the nitrogen/CO2/water wash
   at 3 bar reproduces the equilibrium-stage absorber with one tray per
   segment; with factor 1 less CO2 is absorbed.
@@ -297,6 +311,9 @@ the actual phase.
   Volume 2, Figure 9-21E. The HYSYS reference identifies that chart as the
   fit source, while Tsai (2010), Eq. 7.12, expresses the fit using a capacity
   parameter defined for a different GPDC chart in §3.6.4.
-* A dense-gas diffusion method, with a qualified reduced-state and mixture
-  basis, to extend the transfer model beyond the existing Fuller envelope.
+* Independent pressurized pressure-drop and flood-capacity comparisons with
+  measured or vendor-rated data for identified packings, fluids, and loads,
+  including loading and near-flood behavior.
+* A dense-gas diffusion method, with independent validation of its mixture
+  basis and an end-to-end case beyond the existing Fuller envelope.
   [Takahashi's high-pressure diffusion chart](https://doi.org/10.1252/jcej.7.417)

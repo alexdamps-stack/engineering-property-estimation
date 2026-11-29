@@ -509,14 +509,18 @@ fn specified_hydraulics_check_the_rating_pressure_and_flood_limits() {
     });
     let error = rig.solve().unwrap_err();
     assert!(
-        error.message.contains("above 3 bar absolute"),
+        error
+            .message
+            .contains("segment 1: Robbins pressure drop and Kister–Gill flood capacity")
+            && error
+                .message
+                .contains("hydraulic midpoint pressure 800000 Pa"),
         "{}",
         error.message
     );
 
     for (drop, flood, message) in [
         (20_000.0, 0.8, "exceeds the gas inlet pressure"),
-        (1.3e6, 0.8, "Fuller gas diffusivity ceiling"),
         (1_200.0, 0.1, "flooding exceeded"),
     ] {
         let mut rig = fixture_rig(case);
@@ -529,6 +533,119 @@ fn specified_hydraulics_check_the_rating_pressure_and_flood_limits() {
         let error = rig.solve().unwrap_err();
         assert!(error.message.contains(message), "{}", error.message);
     }
+}
+
+#[test]
+fn coupled_supplied_drop_checks_kister_gill_at_the_hydraulic_midpoint() {
+    let fixture: Value = serde_json::from_str(SPECIFIED_FIXTURE).unwrap();
+    let mut case = fixture["cases"][0].clone();
+    // Six segments with 100 Pa of drop each. The final midpoint is at the
+    // Kister–Gill limit even though the bed bottom is above it.
+    case["pressure_Pa"] = Value::from(299_450.0);
+    let mut rig = fixture_rig(&case);
+    rig.edit_rate(|rate| {
+        rate.flooding_correlation = FloodingCorrelation::KisterGill;
+        rate.specified_hydraulics = Some(SpecifiedPackedHydraulics {
+            pressure_drop_pa: Some(600.0),
+            flood_gas_flow_kg_s: None,
+        });
+    });
+    let result = rig.solve().unwrap();
+    let profile = result.units[&rig.column]
+        .absorber
+        .as_ref()
+        .unwrap()
+        .rate_based
+        .as_ref()
+        .unwrap();
+    assert_eq!(profile.estimated_boundary_pressures_pa[6], 300_050.0);
+    assert_eq!(profile.pressure_drop_pa, 600.0);
+
+    rig.edit(|spec| spec.pressure_pa = Some(299_451.0));
+    let error = rig.solve().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("segment 6: Kister–Gill flood capacity")
+            && error
+                .message
+                .contains("hydraulic midpoint pressure 300001 Pa"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn fuller_pressure_limit_uses_the_bulk_vapor_outlet() {
+    let fixture: Value = serde_json::from_str(SPECIFIED_FIXTURE).unwrap();
+    let mut case = fixture["cases"][0].clone();
+    let top_pressure = 1_995_000.0_f64;
+    case["pressure_Pa"] = Value::from(top_pressure);
+    case["gas"]["pressure_Pa"] = Value::from(2_010_000.0);
+    case["liquid"]["pressure_Pa"] = Value::from(2_010_000.0);
+    let mut rig = fixture_rig(&case);
+    rig.edit_rate(|rate| {
+        rate.specified_hydraulics.as_mut().unwrap().pressure_drop_pa = Some(6_000.0);
+    });
+    let result = rig.solve().unwrap();
+    let profile = result.units[&rig.column]
+        .absorber
+        .as_ref()
+        .unwrap()
+        .rate_based
+        .as_ref()
+        .unwrap();
+    assert_eq!(profile.estimated_boundary_pressures_pa[5], 2_000_000.0);
+    assert_eq!(profile.estimated_boundary_pressures_pa[6], 2_001_000.0);
+    assert_eq!(profile.pressure_drop_pa, 6_000.0);
+    assert!(profile.hydraulics_specified);
+
+    rig.edit(|spec| spec.pressure_pa = Some(top_pressure.next_up()));
+    let error = rig.solve().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("segment 6: bulk vapor outlet pressure")
+            && error
+                .message
+                .contains("Fuller gas diffusivity ceiling of 20 bar absolute"),
+        "{}",
+        error.message
+    );
+
+    rig.edit_rate(|rate| rate.couple_pressure_drop = false);
+    assert!(rig.solve().is_ok());
+    rig.edit(|spec| spec.pressure_pa = Some(2_000_000.0_f64.next_up()));
+    let error = rig.solve().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("segment 1: bulk vapor outlet pressure")
+            && error
+                .message
+                .contains("Fuller gas diffusivity ceiling of 20 bar absolute"),
+        "{}",
+        error.message
+    );
+
+    rig.edit(|spec| spec.pressure_pa = Some(2_000_000.0));
+    rig.edit_rate(|rate| {
+        rate.couple_pressure_drop = true;
+        rate.pressure_drop_correlation = PressureDropCorrelation::Stichlmair1989;
+        rate.flooding_correlation = FloodingCorrelation::Stichlmair1989;
+        rate.specified_hydraulics = None;
+    });
+    let error = rig.solve().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("segment 2: bulk vapor outlet pressure")
+            && error
+                .message
+                .contains("Fuller gas diffusivity ceiling of 20 bar absolute"),
+        "{}",
+        error.message
+    );
 }
 
 #[test]
@@ -587,7 +704,27 @@ fn pressure_drop_and_flood_capacity_can_use_different_methods() {
     rig.edit_rate(|rate| rate.flooding_correlation = FloodingCorrelation::KisterGill);
     let error = rig.solve().unwrap_err();
     assert!(
-        error.message.contains("3 bar absolute"),
+        error
+            .message
+            .contains("segment 1: Kister–Gill flood capacity")
+            && error
+                .message
+                .contains("hydraulic midpoint pressure 800000 Pa"),
+        "{}",
+        error.message
+    );
+    rig.edit_rate(|rate| {
+        rate.flooding_correlation = FloodingCorrelation::VendorRating;
+        rate.pressure_drop_correlation = PressureDropCorrelation::Robbins1991;
+    });
+    let error = rig.solve().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("segment 1: Robbins pressure drop not suitable")
+            && error
+                .message
+                .contains("hydraulic midpoint pressure 800000 Pa"),
         "{}",
         error.message
     );
@@ -726,7 +863,7 @@ fn coupled_rate_based_pressures_close_the_hydraulic_and_energy_balances() {
 }
 
 #[test]
-fn coupled_rate_based_pressures_check_gas_inlet_and_bed_bottom_limits() {
+fn coupled_rate_based_pressures_check_gas_inlet_and_local_hydraulic_limits() {
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
     let case = &fixture["cases"][0];
     let mut rig = fixture_rig(case);
@@ -751,7 +888,10 @@ fn coupled_rate_based_pressures_check_gas_inlet_and_bed_bottom_limits() {
     rig.edit_rate(|rate| rate.couple_pressure_drop = true);
     let error = rig.solve().unwrap_err();
     assert!(
-        error.message.contains("bed bottom pressure") && error.message.contains("Robbins limit"),
+        error
+            .message
+            .contains("segment 1: Robbins pressure drop and Kister–Gill flood capacity")
+            && error.message.contains("hydraulic midpoint pressure"),
         "{}",
         error.message
     );
