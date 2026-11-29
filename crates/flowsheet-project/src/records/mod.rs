@@ -276,7 +276,7 @@ pub(crate) enum SpecRecord {
         unit: ReactorRecord,
     },
     Columns {
-        unit: ColumnRecord,
+        unit: Box<ColumnRecord>,
     },
     Multiphase {
         unit: MultiphaseRecord,
@@ -659,7 +659,9 @@ impl From<&UnitSpec> for SpecRecord {
             UnitSpec::Rotating(ref s) => SpecRecord::Rotating { unit: s.into() },
             UnitSpec::HeatTransport(ref s) => SpecRecord::HeatTransport { unit: s.into() },
             UnitSpec::SimpleLogical(ref s) => SpecRecord::SimpleLogical { unit: s.into() },
-            UnitSpec::Columns(ref s) => SpecRecord::Columns { unit: s.into() },
+            UnitSpec::Columns(ref s) => SpecRecord::Columns {
+                unit: Box::new(s.into()),
+            },
             UnitSpec::Multiphase(ref s) => SpecRecord::Multiphase { unit: s.into() },
             UnitSpec::Solids(ref s) => SpecRecord::Solids { unit: s.into() },
         }
@@ -864,7 +866,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
             SpecRecord::HeatTransport { unit } => UnitSpec::HeatTransport(unit.try_into()?),
             SpecRecord::SimpleLogical { unit } => UnitSpec::SimpleLogical(unit.try_into()?),
             SpecRecord::Reactors { unit } => unit.default_spec(),
-            SpecRecord::Columns { unit } => UnitSpec::Columns(unit.try_into()?),
+            SpecRecord::Columns { unit } => UnitSpec::Columns((*unit).try_into()?),
             SpecRecord::Multiphase { unit } => UnitSpec::Multiphase(unit.try_into()?),
             SpecRecord::Solids { unit } => UnitSpec::Solids(unit.try_into()?),
         })
