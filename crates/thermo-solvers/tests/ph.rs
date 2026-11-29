@@ -463,3 +463,80 @@ fn ph_matches_independent_teqp_cantera_references() {
         "28 independent PH states: max |dT|={max_t:e} K, |dh|={max_h:e} J/mol, |d beta|={max_beta:e}"
     );
 }
+
+const GAS_PLANT: [&str; 5] = ["methane", "ethane", "propane", "nitrogen", "carbon-dioxide"];
+
+/// #274: PH of a saturated phase at its own enthalpy is a flash exactly at its
+/// bubble (liquid) or dew (vapor) point. The bracket approaches the boundary
+/// from the two-phase side, where the converged split has a vanishing
+/// incipient phase and Δg/RT at round-off; that is the boundary state, not a
+/// failed split.
+#[test]
+fn ph_of_a_saturated_phase_at_its_own_enthalpy_returns_the_boundary_state() {
+    let (temperature, pressure) = (235.0, 4.35e6);
+    let options = PhFlashOptions {
+        minimum_temperature_k: 200.0,
+        maximum_temperature_k: 400.0,
+        ..Default::default()
+    };
+    for variant in variants() {
+        let feed = model(&GAS_PLANT, &[0.549, 0.192, 0.197, 0.0, 0.062], variant);
+        let drum = tp_flash(&feed, t(temperature), p(pressure), FlashOptions::default()).unwrap();
+        assert_eq!(drum.phases.len(), 2);
+        // Vapor-labelled phase first: dew-point vapor, then bubble-point liquid.
+        for (saturated, expected) in drum.phases.iter().zip([1.0, 0.0]) {
+            let phase = model(&GAS_PLANT, &saturated.composition, variant);
+            let r = ph_flash(&phase, p(pressure), saturated.state.enthalpy, options)
+                .unwrap_or_else(|e| panic!("{variant:?} vapor fraction {expected}: {e}"));
+            assert!(r.scaled_energy_residual.abs() <= 1e-10);
+            close(r.temperature_k, temperature, 1e-6);
+            close(vapor_fraction_of(&r.phases).unwrap(), expected, 1e-8);
+            let tp = r.tp.as_ref().unwrap();
+            if tp.phases.len() == 2 {
+                assert!(tp.max_ln_fugacity_residual <= 1e-10);
+                assert!(tp.max_component_balance_residual <= 1e-12);
+            }
+        }
+    }
+}
+
+/// #274: the exact TP sample that failed inside the mixer's PH bracket, just
+/// above the bubble point of the drum liquid. The split converges with an
+/// incipient vapor fraction of ~4e-8 and Δg/RT that rounds to zero.
+#[test]
+fn tp_flash_just_inside_the_bubble_point_accepts_the_boundary_split() {
+    // Drum liquid as the package passes it on, via `with_fractions`.
+    let liquid = model(
+        &GAS_PLANT,
+        &[0.549, 0.192, 0.197, 0.0, 0.062],
+        CubicVariant::PengRobinsonBostonMathias,
+    )
+    .with_fractions(&[
+        0.4038349946429396,
+        0.24184274386980925,
+        0.27892891847173995,
+        0.0,
+        0.07539334301551134,
+    ])
+    .unwrap();
+    let r = tp_flash(
+        &liquid,
+        t(2.350_000_023_841_858e2),
+        p(4.35e6),
+        FlashOptions::default(),
+    )
+    .unwrap();
+    assert!(!r.feed_stability.stable_in_trials);
+    assert_eq!(r.phases.len(), 2);
+    let vapor = r.vapor_fraction().unwrap();
+    assert!(vapor > 0.0 && vapor <= 1e-6, "{vapor}");
+    assert!(r.max_ln_fugacity_residual <= 1e-10);
+    assert!(r.max_component_balance_residual <= 1e-12);
+    // At this β, Δg/RT ≈ ½ β |tm| ~ 1e-16 is below double-precision round-off.
+    assert!(r.reduced_gibbs_change.abs() <= 1e-13);
+    let flagged = r
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "A4-PHASE-BOUNDARY-SPLIT");
+    assert_eq!(flagged, r.reduced_gibbs_change >= 0.0);
+}
