@@ -1,6 +1,7 @@
 //! Two-phase TP flash: TPD stability of the feed, safeguarded Newton / accelerated
 //! successive substitution on ln K with a negative-flash Rachford–Rice inner solve, Gibbs
-//! decrease check, and post-split stability of each phase.
+//! decrease check (relaxed to round-off only for a split at a bubble or dew point), and
+//! post-split stability of each phase.
 use crate::equilibrium_model::EquilibriumModel;
 use crate::rachford_rice::{RACHFORD_RICE_MAX_ITERATIONS, rachford_rice_negative};
 use crate::stability::{StabilityAssessment, StabilityOptions, assess_stability_impl, normalized};
@@ -96,6 +97,8 @@ pub struct TpFlash {
     /// max_i |β y_i + (1−β) x_i − z_i| (mole-fraction units).
     pub max_component_balance_residual: f64,
     /// (G_split − G_feed)/(R T) per mole of feed; negative for a split, 0 for one phase.
+    /// A split at a bubble or dew point (incipient phase fraction ≤ 1e-6) may
+    /// report a round-off value ≥ 0, flagged by `A4-PHASE-BOUNDARY-SPLIT`.
     pub reduced_gibbs_change: f64,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -317,11 +320,22 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
         )));
     }
     let feed = model.ln_fugacity(temperature, pressure, RootSelection::MinimumGibbs)?;
-    let reduced_gibbs_change = beta * g(&y, &vapor) + (1.0 - beta) * g(&x, &liquid) - g(&z, &feed);
+    let (g_vapor, g_liquid, g_feed) = (g(&y, &vapor), g(&x, &liquid), g(&z, &feed));
+    let reduced_gibbs_change = beta * g_vapor + (1.0 - beta) * g_liquid - g_feed;
     if reduced_gibbs_change >= 0.0 {
-        return Err(Error::NumericalFailure(format!(
-            "converged split does not lower the Gibbs energy (Δg/RT = {reduced_gibbs_change:e})"
-        )));
+        if !is_boundary_split(beta, reduced_gibbs_change, [g_vapor, g_liquid, g_feed]) {
+            return Err(Error::NumericalFailure(format!(
+                "converged split does not lower the Gibbs energy (Δg/RT = {reduced_gibbs_change:e})"
+            )));
+        }
+        diagnostics.push(info(
+            "A4-PHASE-BOUNDARY-SPLIT",
+            format!(
+                "Feed lies at a phase boundary: the converged split has an incipient phase fraction of {:e} and Δg/RT = {reduced_gibbs_change:e} within double-precision round-off; the split is reported as the boundary state.",
+                beta.min(1.0 - beta)
+            ),
+            DiagnosticSeverity::Information,
+        ));
     }
     let max_component_balance_residual = (0..n)
         .map(|i| (beta * y[i] + (1.0 - beta) * x[i] - z[i]).abs())
@@ -387,6 +401,27 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
         reduced_gibbs_change,
         diagnostics,
     })
+}
+
+/// Largest incipient phase fraction, min(β, 1 − β), at which a converged split
+/// may be accepted without a resolvable Gibbs decrease. Near a bubble or dew
+/// point Δg/RT ≈ ½ β |tm| with |tm| ∝ β, so Δg/RT ∝ β² falls below double-
+/// precision round-off of |g| ~ 1 at β ~ 1e-7 (#274); 1e-6 leaves a decade of
+/// margin while keeping the accepted split materially identical to the feed.
+const BOUNDARY_PHASE_FRACTION: f64 = 1e-6;
+/// Round-off allowance for Δg/RT in units of machine epsilon times the largest
+/// reduced Gibbs magnitude entering the difference.
+const GIBBS_ROUNDOFF_EPSILONS: f64 = 256.0;
+
+/// True when a converged split with Δg/RT ≥ 0 is the boundary state of a feed
+/// at its bubble or dew point: the incipient phase fraction is at most
+/// [`BOUNDARY_PHASE_FRACTION`] and Δg/RT is within round-off of the reduced
+/// Gibbs energies `magnitudes` it was formed from. Any other nonnegative Δg/RT
+/// remains a failed split.
+fn is_boundary_split(beta: f64, reduced_gibbs_change: f64, magnitudes: [f64; 3]) -> bool {
+    let scale = magnitudes.iter().fold(1.0_f64, |m, g| m.max(g.abs()));
+    beta.min(1.0 - beta) <= BOUNDARY_PHASE_FRACTION
+        && reduced_gibbs_change.abs() <= GIBBS_ROUNDOFF_EPSILONS * f64::EPSILON * scale
 }
 
 /// Inside the split iteration, K values are iterates rather than user input: a
@@ -562,6 +597,27 @@ mod tests {
         .unwrap();
         assert!((candidate[0] - 3.0).abs() < 1e-9);
         assert!((candidate[1] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_a_vanishing_phase_with_round_off_gibbs_change_is_a_boundary_split() {
+        let g = [-0.85, -2.48, -2.48];
+        // #274: bubble point (β → 0) and dew point (β → 1) at round-off.
+        for beta in [3.6e-8, 1.0 - 3.6e-8, BOUNDARY_PHASE_FRACTION] {
+            assert!(is_boundary_split(beta, 0.0, g));
+            assert!(is_boundary_split(beta, 4.0 * f64::EPSILON, g));
+        }
+        // A resolvable Gibbs increase is a failed split even at the boundary.
+        assert!(!is_boundary_split(3.6e-8, 1e-12, g));
+        assert!(!is_boundary_split(3.6e-8, 1e-6, g));
+        // Round-off Δg with a finite amount of both phases is not a boundary.
+        for beta in [2.0 * BOUNDARY_PHASE_FRACTION, 1e-3, 0.5, 1.0 - 1e-3] {
+            assert!(!is_boundary_split(beta, 0.0, g));
+        }
+        // The round-off allowance scales with the Gibbs magnitudes, floor 1.
+        assert!(!is_boundary_split(1e-8, 1e-13, [0.0, 0.0, 0.0]));
+        assert!(is_boundary_split(1e-8, 1e-13, [0.0, -10.0, 0.0]));
+        assert!(!is_boundary_split(1e-8, f64::NAN, g));
     }
 
     #[test]
