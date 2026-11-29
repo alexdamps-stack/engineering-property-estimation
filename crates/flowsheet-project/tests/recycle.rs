@@ -15,6 +15,39 @@ fn solve(project: &Project) -> flowsheet_project::ResultSet {
 }
 
 #[test]
+fn recycle_block_round_trips_with_its_tear_and_can_be_solved_again() {
+    let mut project = recycle_demonstration(CubicVariantChoice::PengRobinsonBostonMathias);
+    let fs = &mut project.flowsheet;
+    let original = fs.streams().find(|s| s.name == "recycle").unwrap().id;
+    let original = fs.disconnect(original).unwrap();
+    let block = fs.add_unit(UnitKind::RecycleBlock);
+    fs.connect(original.from, PortRef::new(block, 0)).unwrap();
+    let tear = fs.connect(PortRef::new(block, 1), original.to).unwrap();
+    project.layout.insert(block, [340.0, 140.0]);
+    project.results = Some(solve(&project));
+
+    let mut loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert_eq!(
+        loaded.flowsheet.unit(block).unwrap().kind,
+        UnitKind::RecycleBlock
+    );
+    assert_eq!(loaded.layout[&block], [340.0, 140.0]);
+    assert_eq!(loaded.flowsheet.automatic_tears(), [tear].into());
+    let results = loaded.results.take().unwrap();
+    assert_eq!(
+        results.unit_currency(block, &loaded.fingerprints()),
+        Currency::Current
+    );
+    let converged = results.recycle.unwrap();
+    assert_eq!(converged.tears.len(), 1);
+    assert_eq!(converged.tears[0].0, tear.0);
+    assert!(converged.max_scaled_residual <= 1e-10);
+    let recalculated = solve(&loaded);
+    assert_eq!(recalculated.recycle.unwrap(), converged);
+    assert!((recalculated.streams[&tear].molar_flow_mol_s - 100.0).abs() < 1e-7);
+}
+
+#[test]
 fn cyclic_results_survive_reload_and_edits_invalidate_the_loop_and_downstream() {
     let mut project = recycle_demonstration(CubicVariantChoice::PengRobinsonBostonMathias);
     project.results = Some(solve(&project));

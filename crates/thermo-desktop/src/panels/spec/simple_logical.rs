@@ -94,6 +94,10 @@ pub(super) fn form(
                 "Steady state with one bulk outlet. Outlet flow equals inlet flow.",
             );
         }
+        SimpleLogicalSpec::RecycleBlock(_) => note_row(
+            ui,
+            "Place on a recycle loop to use the outlet stream as the tear. The block passes the inlet through unchanged.",
+        ),
         _ => {}
     }
     drawn_only_note(ui, kind);

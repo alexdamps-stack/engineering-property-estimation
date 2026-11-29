@@ -3,7 +3,7 @@ use crate::engine::{empty, molar_thermal_scale, validate_empty_thermal_spec};
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, ExchangerSpec, FeedCompositions, Flowsheet,
     MaterialStream, PortMedium, PortRef, SeparatorThermal, SolveError, SolveProgress, StreamId,
-    ThermalSpec, UnitKind, UnitSpec,
+    ThermalSpec, UnitId, UnitKind, UnitSpec,
 };
 use property_packages::FlowsheetPackage;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -47,7 +47,8 @@ fn error(message: impl Into<String>) -> SolveError {
 }
 
 impl Flowsheet {
-    /// Recycle-capable solve using deterministic automatic tears and defaults.
+    /// Recycle-capable solve using recycle block outlets and automatic tears
+    /// with default starting states and convergence options.
     pub fn solve_network(
         &self,
         package: &dyn FlowsheetPackage,
@@ -64,11 +65,14 @@ impl Flowsheet {
             .collect()
     }
 
-    /// Deterministically cuts one stream of each remaining directed cycle.
-    /// All other branches remain intact. This is not a minimum-tear algorithm.
+    /// Selects recycle block outlets on directed cycles, then deterministically
+    /// cuts one stream of each remaining cycle. This is not a minimum-tear algorithm.
     pub fn automatic_tears(&self) -> BTreeSet<StreamId> {
         let mut graph = self.clone();
-        let mut tears = BTreeSet::new();
+        let mut tears = self.recycle_block_tears();
+        for &id in &tears {
+            graph.disconnect(id);
+        }
         while let Some(cycle) = graph.find_cycle() {
             // Prefer a material stream (energy streams cannot be torn) and
             // a mixer inlet: a fresh flowing inlet can start a recycle from
@@ -95,7 +99,47 @@ impl Flowsheet {
         tears
     }
 
-    /// Solves acyclic networks normally, or automatically tears loops and starts
+    /// An outlet lies on a cycle if its destination can reach the block.
+    /// Test each outlet in the original graph before cutting any of them.
+    fn recycle_block_tears(&self) -> BTreeSet<StreamId> {
+        let candidates: Vec<_> = self
+            .material_streams()
+            .filter(|s| {
+                self.unit(s.from.unit).expect("stream source").kind == UnitKind::RecycleBlock
+            })
+            .collect();
+        if candidates.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut successors: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
+        for stream in self.streams() {
+            successors
+                .entry(stream.from.unit)
+                .or_default()
+                .push(stream.to.unit);
+        }
+        candidates
+            .into_iter()
+            .filter(|s| {
+                let mut pending = vec![s.to.unit];
+                let mut visited = HashSet::new();
+                while let Some(unit) = pending.pop() {
+                    if unit == s.from.unit {
+                        return true;
+                    }
+                    if visited.insert(unit)
+                        && let Some(next) = successors.get(&unit)
+                    {
+                        pending.extend(next);
+                    }
+                }
+                false
+            })
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// Solves acyclic networks normally, or selects loop tears and starts
     /// mixer-inlet tears at zero flow. Other tears start from the nearest feed
     /// along the same material path and use the source outlet temperature
     /// when specified. For disconnected loops or process-specific starts use

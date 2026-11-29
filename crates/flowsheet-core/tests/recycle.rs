@@ -70,6 +70,105 @@ fn start(pkg: &CubicPackage, flow: f64, temperature: f64) -> MaterialStream {
     }
 }
 
+#[test]
+fn recycle_block_selects_its_outlet_before_automatic_tears() {
+    let (mut fs, pkg, feeds, automatic_tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let mix = fs.stream(automatic_tear).unwrap().to.unit;
+    let circulation = fs
+        .disconnect(fs.stream_at(PortRef::new(mix, 2)).unwrap().id)
+        .unwrap();
+    let block = fs.add_unit(UnitKind::RecycleBlock);
+    let inlet = fs
+        .connect(circulation.from, PortRef::new(block, 0))
+        .unwrap();
+    let outlet = fs.connect(PortRef::new(block, 1), circulation.to).unwrap();
+
+    assert_eq!(fs.automatic_tears(), [outlet].into());
+    assert!(fs.solve(&pkg, &feeds).is_err());
+    let report = fs.solve_network(&pkg, &feeds).unwrap();
+    let closure = report.recycle.unwrap();
+    assert_eq!(
+        closure.tear_residuals.keys().copied().collect::<Vec<_>>(),
+        [outlet]
+    );
+    assert!(closure.max_scaled_residual <= 1e-10);
+    assert!((report.streams[&outlet].molar_flow_mol_s - 200.0).abs() < 1e-7);
+    let heater_duty = report.units[&circulation.to.unit].duty_w;
+    let expected_duty =
+        start(&pkg, 100.0, 350.0).enthalpy_flow_w() - start(&pkg, 100.0, 330.0).enthalpy_flow_w();
+    assert!((heater_duty / expected_duty - 1.0).abs() < 2e-8);
+    assert_eq!(
+        report.streams[&inlet].molar_flow_mol_s,
+        report.streams[&outlet].molar_flow_mol_s
+    );
+    assert_eq!(
+        report.streams[&inlet].state.as_ref().unwrap().temperature_k,
+        report.streams[&outlet]
+            .state
+            .as_ref()
+            .unwrap()
+            .temperature_k,
+    );
+    assert_eq!(report.units[&block].duty_w, 0.0);
+    let balance = report.units[&block].balance.as_ref().unwrap();
+    assert_eq!(balance.max_scaled_component_residual, 0.0);
+    assert_eq!(balance.scaled_energy_residual, 0.0);
+}
+
+#[test]
+fn recycle_blocks_preserve_automatic_tears_and_pass_through_outside_loops() {
+    let (mut fs, pkg, feeds, automatic_tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let product = fs
+        .units()
+        .find(|unit| unit.kind == UnitKind::Product)
+        .unwrap()
+        .id;
+    let product_stream = fs
+        .disconnect(fs.stream_at(PortRef::new(product, 0)).unwrap().id)
+        .unwrap();
+    let downstream = fs.add_unit(UnitKind::RecycleBlock);
+    let inlet = fs
+        .connect(product_stream.from, PortRef::new(downstream, 0))
+        .unwrap();
+    let outlet = fs
+        .connect(PortRef::new(downstream, 1), product_stream.to)
+        .unwrap();
+
+    assert_eq!(fs.automatic_tears(), [automatic_tear].into());
+    let report = fs.solve_network(&pkg, &feeds).unwrap();
+    assert_eq!(
+        report.streams[&inlet].molar_flow_mol_s,
+        report.streams[&outlet].molar_flow_mol_s
+    );
+
+    // Supply a second loop from the first loop's product path.
+    let second_mix = fs.add_unit(UnitKind::Mixer);
+    let second_split = fs.add_unit(UnitKind::Splitter);
+    let block = fs.add_unit(UnitKind::RecycleBlock);
+    fs.set_spec(
+        second_split,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.5),
+        },
+    );
+    fs.disconnect(outlet);
+    fs.connect(PortRef::new(downstream, 1), PortRef::new(second_mix, 0))
+        .unwrap();
+    fs.connect(PortRef::new(second_mix, 2), PortRef::new(second_split, 0))
+        .unwrap();
+    fs.connect(PortRef::new(second_split, 1), PortRef::new(block, 0))
+        .unwrap();
+    let explicit = fs
+        .connect(PortRef::new(block, 1), PortRef::new(second_mix, 1))
+        .unwrap();
+    let product_stream = fs
+        .connect(PortRef::new(second_split, 2), PortRef::new(product, 0))
+        .unwrap();
+    assert_eq!(fs.automatic_tears(), [automatic_tear, explicit].into());
+    let report = fs.solve_network(&pkg, &feeds).unwrap();
+    assert!((report.streams[&product_stream].molar_flow_mol_s - 100.0).abs() < 1e-7);
+}
+
 /// Feed → exchanger cold side → heater → exchanger hot side → product. The
 /// only cycle (exchanger ↔ heater) has no mixer.
 fn feed_effluent_exchanger(

@@ -223,6 +223,15 @@ The test compares pressures within 0.001 Pa and enthalpy changes within
 | Stream selector | #174 | calculated | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Retains ISO asset `s6-2103-valve-three-way-type-general`. |
 | Tank | #178 | calculated | Adiabatic, specified outlet temperature, or signed duty, with a specified pressure drop. | Matched isenthalpic outlet reference, closure, failure and v4 reload checks in `flowsheet-project/tests/tank.rs`. | One inlet and one bulk outlet. Retains ISO asset `s1-x2063-tank-with-conical-roof-and-flat-bottom`. |
 | Balance | #215 | drawn only | General envelope around selected existing streams. | Requires the prerequisites below. | The engine's unit balance checks remain available on all calculable units. |
+| Recycle | #216 | calculated | Insert the Logical palette's Recycle block in a loop to select its material outlet as the tear. No fields to set. | A10 material and energy conservation case, mixed explicit/automatic tears, version 4 save and reload, and headless desktop wiring and solve. | Passes the inlet state and flow through with zero duty. Retains the existing `RCY` logical box (no ISO 10628 equivalent) and two material ports. |
+
+The network solver cuts every Recycle block outlet that lies on a directed
+cycle before selecting automatic tears for the remaining cycles. Outside a
+cycle the block passes the stream through without introducing iteration.
+The A10 starting states, direct substitution limits, cancellation, balance
+checks and tear reports apply. The desktop has no custom tear guess,
+circulation-flow or acceleration controls. The existing version 4 block and
+stream records carry the configuration without a format change.
 
 The splitter prescribes component recoveries. Both outlets can contain vapor
 and liquid depending on their composition at the inlet temperature and pressure.

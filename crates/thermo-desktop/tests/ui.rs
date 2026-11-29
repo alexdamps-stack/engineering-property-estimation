@@ -30,6 +30,91 @@ use thermo_desktop::view::{port_exit, port_pos, stream_route};
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
 
 #[test]
+fn desktop_recycle_block_places_connects_solves_and_reloads() {
+    let mut h = harness(
+        FlowsheetApp::with_recycle_demonstration(),
+        egui::Theme::Dark,
+    );
+    let ed = h.state_mut().editor_mut();
+    let original = ed
+        .fs
+        .streams()
+        .find(|s| s.name == "recycle")
+        .unwrap()
+        .clone();
+    ed.selection = Some(Selection::Stream(original.id));
+    let canvas_center = ed.canvas_rect.center();
+    h.event(Event::PointerMoved(canvas_center));
+    h.step();
+    key(&mut h, Key::Delete);
+    assert!(h.state().editor().fs.stream(original.id).is_none());
+    for category in PaletteCategory::ALL {
+        h.state_mut()
+            .set_palette_category_open(category, category == PaletteCategory::Logical);
+    }
+    h.run();
+    h.get_by_label("Recycle").scroll_to_me();
+    h.run();
+    h.get_by_label("Recycle").click();
+    h.run();
+    let block = unit_of_kind(&h, UnitKind::RecycleBlock);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(block)));
+    h.get_by_label("Place on a recycle loop to use the outlet stream as the tear. The block passes the inlet through unchanged.");
+    h.get_by_label("Fit view").click();
+    h.run();
+    let layout = &h.state().editor().layout;
+    let center = to_screen(&h, layout[&block]);
+    let below_loop = to_screen(&h, layout[&original.to.unit] + vec2(200.0, 170.0));
+    drag(&mut h, center, below_loop);
+    h.get_by_label("Fit view").click();
+    h.run();
+    let (inlet, outlet) = (PortRef::new(block, 0), PortRef::new(block, 1));
+    let (start, end) = (nozzle(&h, original.from), nozzle(&h, inlet));
+    drag(&mut h, start, end);
+    assert!(h.state().editor().fs.stream_at(inlet).is_some());
+    let (start, end) = (nozzle(&h, outlet), nozzle(&h, original.to));
+    drag(&mut h, start, end);
+    let ed = h.state().editor();
+    let tear = ed
+        .fs
+        .stream_at(outlet)
+        .unwrap_or_else(|| panic!("Recycle outlet failed to connect: {:?}", ed.status))
+        .id;
+
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    assert!(
+        statuses(&mut h)
+            .iter()
+            .all(|(_, status)| *status == ItemStatus::Solved)
+    );
+    h.get_by_label_contains("Messages (").click();
+    h.run();
+    let results = h.state().editor().results.as_ref().unwrap();
+    let closure = results.recycle.as_ref().unwrap();
+    h.get_by_label_contains(&format!(
+        "Recycle converged: {} iterations, max scaled residual {:.2e}; tears [\"S{}\"]",
+        closure.iterations, closure.max_scaled_residual, tear.0
+    ));
+    assert!((results.streams[&tear].molar_flow_mol_s - 100.0).abs() < 1e-7);
+
+    let path = std::env::temp_dir().join(format!(
+        "thermo-explicit-recycle-ui-{}.flowsheet.json",
+        std::process::id()
+    ));
+    h.state_mut().editor_mut().save_to(&path).unwrap();
+    h.state_mut().editor_mut().open_path(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(unit_of_kind(&h, UnitKind::RecycleBlock), block);
+    assert_eq!(h.state().editor().fs.automatic_tears(), [tear].into());
+    assert!(
+        statuses(&mut h)
+            .iter()
+            .all(|(_, status)| *status == ItemStatus::Solved)
+    );
+}
+
+#[test]
 fn recycle_demo_solves_invalidates_reloads_and_reports_failure() {
     let mut h = harness(
         FlowsheetApp::with_recycle_demonstration(),

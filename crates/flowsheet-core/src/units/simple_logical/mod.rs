@@ -63,6 +63,7 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         UnitKind::Balance => CalculationStatus::DrawnOnly(
             "requires stream references and a solver for unknown balance variables",
         ),
+        UnitKind::RecycleBlock => CalculationStatus::Calculated,
         _ => DRAWN_ONLY,
     }
 }
@@ -146,7 +147,8 @@ pub struct SpreadsheetSpec {}
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BalanceSpec {}
 
-/// Recycle block specification (#216).
+/// Recycle block specification (#216). Placement on a loop selects its
+/// outlet as a tear for the network solver, using the default start and limits.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecycleBlockSpec {}
 
@@ -291,6 +293,11 @@ pub(crate) fn calculate(
                 ..UnitOutput::new(vec![outlet.clone()], 0.0, vec![])
             })
         }
+        SimpleLogicalSpec::RecycleBlock(_) => Ok(UnitOutput::new(
+            vec![inputs.material[0].clone()],
+            0.0,
+            vec![],
+        )),
         _ => Err(super::not_implemented(kind)),
     }
 }
