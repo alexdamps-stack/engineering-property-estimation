@@ -70,11 +70,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
 
     let fps = ed.fingerprints();
     let issues = ed.input_issues();
-    let statuses: HashMap<UnitId, ItemStatus> = ed
-        .fs
-        .units()
-        .map(|u| (u.id, ed.unit_status(u.id, &fps, &issues)))
-        .collect();
+    let statuses: HashMap<UnitId, ItemStatus> = ed.unit_statuses(&fps, &issues).collect();
 
     let z = ed.viewport.zoom;
     let scale = z.clamp(0.6, 1.6);

@@ -2,7 +2,7 @@
 //! results and their currency, plus GUI-only layout, viewport and selection.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{Pos2, Rect, Vec2, pos2};
@@ -526,6 +526,30 @@ impl Editor {
         {
             return ItemStatus::Underspecified;
         }
+        self.ready_unit_status(id, fps)
+    }
+
+    /// Display status of all units for a canvas or overview pass.
+    pub(crate) fn unit_statuses<'a>(
+        &'a self,
+        fps: &'a Fingerprints,
+        issues: &[InputIssue],
+    ) -> impl Iterator<Item = (UnitId, ItemStatus)> + 'a {
+        let invalid: HashSet<_> = issues.iter().map(|issue| issue.unit).collect();
+        self.fs.unit_statuses().map(move |(unit, readiness)| {
+            let status = if readiness != UnitStatus::Ready
+                || invalid.contains(&unit.id)
+                || (self.package.is_none() && unit.kind == UnitKind::Feed)
+            {
+                ItemStatus::Underspecified
+            } else {
+                self.ready_unit_status(unit.id, fps)
+            };
+            (unit.id, status)
+        })
+    }
+
+    fn ready_unit_status(&self, id: UnitId, fps: &Fingerprints) -> ItemStatus {
         if let Some(f) = &self.failure
             && f.unit == Some(id)
             && f.unit_fingerprint.is_some()

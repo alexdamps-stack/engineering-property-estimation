@@ -7,7 +7,7 @@ use crate::unit::{
     EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue, SpecProblem, Unit, UnitId,
     UnitKind, UnitSpec, ports_for,
 };
-use crate::units::simple_logical::{AuditSource, BalanceSpec, SetSource, SetSpec};
+use crate::units::simple_logical::{AuditSource, BalanceSpec, SetPlan, SetSource, SetSpec};
 use crate::units::{SimpleLogicalSpec, simple_logical::SpreadsheetCell};
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
@@ -219,6 +219,7 @@ pub enum UnitStatus {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flowsheet {
     units: BTreeMap<UnitId, Unit>,
+    set_unit_ids: BTreeSet<UnitId>,
     streams: BTreeMap<StreamId, Stream>,
     next_unit: u64,
     next_stream: u64,
@@ -240,6 +241,10 @@ impl Flowsheet {
     /// Units in identifier order.
     pub fn units(&self) -> impl Iterator<Item = &Unit> {
         self.units.values()
+    }
+
+    pub(crate) fn set_units(&self) -> impl Iterator<Item = &Unit> {
+        self.set_unit_ids.iter().map(|id| &self.units[id])
     }
 
     /// Streams in identifier order.
@@ -332,22 +337,29 @@ impl Flowsheet {
         // generated name, which need not be unique.
         *counter = counter.saturating_add(1);
         let name = kind.tag(*counter);
-        self.units.insert(
+        self.insert_unit(Unit {
             id,
-            Unit {
-                id,
-                kind,
-                name,
-                spec: kind.default_spec(),
-            },
-        );
+            kind,
+            name,
+            spec: kind.default_spec(),
+        });
         self.revision += 1;
         Ok(id)
+    }
+
+    fn insert_unit(&mut self, unit: Unit) {
+        if unit.kind == UnitKind::Set {
+            self.set_unit_ids.insert(unit.id);
+        }
+        self.units.insert(unit.id, unit);
     }
 
     /// Removes a unit and every stream attached to it. Returns the removed unit.
     pub fn remove_unit(&mut self, id: UnitId) -> Option<Unit> {
         let unit = self.units.remove(&id)?;
+        if unit.kind == UnitKind::Set {
+            self.set_unit_ids.remove(&id);
+        }
         self.streams
             .retain(|_, s| s.from.unit != id && s.to.unit != id);
         self.revision += 1;
@@ -535,7 +547,7 @@ impl Flowsheet {
                 .unwrap_or(0);
             let counter = fs.tag_counters.entry(series).or_insert(0);
             *counter = (*counter).max(*in_series).max(tag_number);
-            fs.units.insert(unit.id, unit);
+            fs.insert_unit(unit);
         }
         let mut occupied: HashSet<PortRef> = HashSet::new();
         for stream in streams {
@@ -595,27 +607,47 @@ impl Flowsheet {
     /// Pre-calculation status of a unit, or `None` if it does not exist.
     pub fn unit_status(&self, id: UnitId) -> Option<UnitStatus> {
         let unit = self.units.get(&id)?;
+        Some(self.unit_status_with(unit, &self.set_plan(), |port| {
+            self.stream_at(port).is_some()
+        }))
+    }
+
+    /// Readiness of all units in identifier order, using one Set plan and port index.
+    pub fn unit_statuses(&self) -> impl Iterator<Item = (&Unit, UnitStatus)> {
+        let plan = self.set_plan();
+        let connected: HashSet<_> = self.streams().flat_map(|s| [s.from, s.to]).collect();
+        self.units().map(move |unit| {
+            (
+                unit,
+                self.unit_status_with(unit, &plan, |port| connected.contains(&port)),
+            )
+        })
+    }
+
+    fn unit_status_with(
+        &self,
+        unit: &Unit,
+        plan: &SetPlan,
+        connected: impl Fn(PortRef) -> bool,
+    ) -> UnitStatus {
         let open_port = unit
             .ports()
             .iter()
             .enumerate()
-            .any(|(i, p)| !p.optional && self.stream_at(PortRef::new(id, i)).is_none());
-        let plan = self.set_plan();
-        let invalid_spec = unit.issues().iter().any(|issue| !plan.supplies(id, issue));
-        let invalid_link = plan
-            .diagnostics
+            .any(|(i, p)| !p.optional && !connected(PortRef::new(unit.id, i)));
+        let invalid_spec = unit
+            .issues()
             .iter()
-            .any(|d| d.kind == DiagnosticKind::InvalidSetLink(id));
+            .any(|issue| !plan.supplies(unit.id, issue));
+        let invalid_link = plan.invalid_units.contains(&unit.id);
         let invalid_audit = BalanceSpec::of(&unit.spec)
             .and_then(|s| s.reference_error(self))
             .is_some();
-        Some(
-            if open_port || invalid_spec || invalid_link || invalid_audit {
-                UnitStatus::Underspecified
-            } else {
-                UnitStatus::Ready
-            },
-        )
+        if open_port || invalid_spec || invalid_link || invalid_audit {
+            UnitStatus::Underspecified
+        } else {
+            UnitStatus::Ready
+        }
     }
 
     fn checked_port(&self, port: PortRef) -> Result<PortSpec, ConnectError> {

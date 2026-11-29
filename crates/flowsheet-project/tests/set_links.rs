@@ -406,6 +406,103 @@ fn acyclic_set_link_can_supply_an_independent_material_recycle() {
 }
 
 #[test]
+fn normal_project_solve_seeds_a_non_mixer_recycle_from_a_linked_feed() {
+    let mut p = flowsheet_project::recycle_demonstration(CubicVariantChoice::PengRobinson);
+    let fs = &mut p.flowsheet;
+    let circulation = fs.streams().find(|s| s.name == "circulation").unwrap().id;
+    let circulation = fs.disconnect(circulation).unwrap();
+    assert_eq!(fs.unit(circulation.to.unit).unwrap().kind, UnitKind::Heater);
+    let block = fs.add_unit(UnitKind::RecycleBlock);
+    fs.connect(circulation.from, PortRef::new(block, 0))
+        .unwrap();
+    let tear = fs.connect(PortRef::new(block, 1), circulation.to).unwrap();
+    let fresh = fs.units().find(|u| u.kind == UnitKind::Feed).unwrap().id;
+    let fixed = solve(&p).unwrap();
+
+    let reference = p.flowsheet.add_unit(UnitKind::Feed);
+    let reference_spec = p.flowsheet.unit(fresh).unwrap().spec.clone();
+    p.flowsheet.set_spec(reference, reference_spec);
+    p.feeds.insert(reference, p.feeds[&fresh].clone());
+    let source = to_product(&mut p, reference, 0);
+    p.flowsheet.set_spec(
+        fresh,
+        UnitSpec::Feed {
+            temperature_k: None,
+            pressure_pa: None,
+            molar_flow_mol_s: None,
+        },
+    );
+    for (property, field) in [
+        (SetStreamProperty::Temperature, SetTargetField::Temperature),
+        (SetStreamProperty::Pressure, SetTargetField::Pressure),
+        (SetStreamProperty::MolarFlow, SetTargetField::MolarFlow),
+    ] {
+        let writer = p.flowsheet.add_unit(UnitKind::Set);
+        set(
+            &mut p,
+            writer,
+            SetSource::MaterialStream {
+                stream: source,
+                property,
+            },
+            fresh,
+            field,
+        );
+    }
+
+    let p = Project::from_json(&p.to_json().unwrap()).unwrap();
+    assert!(p.flowsheet.recycle_diagnostics().is_empty());
+    assert_eq!(p.flowsheet.automatic_tears(), [tear].into());
+    let linked = solve(&p).unwrap();
+    assert_eq!(linked.recycle, fixed.recycle);
+    let linked_stream = &linked.streams[&tear];
+    let fixed_stream = &fixed.streams[&tear];
+    assert_eq!(linked_stream.state, fixed_stream.state);
+    assert_eq!(
+        linked_stream.molar_flow_mol_s,
+        fixed_stream.molar_flow_mol_s
+    );
+    assert_ne!(linked_stream.fingerprint, fixed_stream.fingerprint);
+    assert_eq!(linked.recycle.unwrap().tears[0].0, tear.0);
+}
+
+#[test]
+fn bulk_status_tracks_set_writers_across_reload_and_removal() {
+    let mut p = project();
+    let target = feed(&mut p, None, 2.0);
+    to_product(&mut p, target, 0);
+    let source = feed(&mut p, Some(330.0), 1.0);
+    let stream = to_product(&mut p, source, 0);
+    let writer = p.flowsheet.add_unit(UnitKind::Set);
+    set(
+        &mut p,
+        writer,
+        temperature(stream),
+        target,
+        SetTargetField::Temperature,
+    );
+    let mut p = Project::from_json(&p.to_json().unwrap()).unwrap();
+    let status = |p: &Project, id| {
+        p.flowsheet
+            .unit_statuses()
+            .find(|(unit, _)| unit.id == id)
+            .unwrap()
+            .1
+    };
+    assert_eq!(status(&p, target), UnitStatus::Ready);
+    p.flowsheet.set_spec(target, feed_spec(Some(330.0), 2.0));
+    assert_eq!(status(&p, writer), UnitStatus::Underspecified);
+    p.flowsheet.set_spec(target, feed_spec(None, 2.0));
+    p.flowsheet.remove_unit(writer).unwrap();
+    assert_eq!(status(&p, target), UnitStatus::Underspecified);
+    assert!(
+        p.flowsheet
+            .unit_statuses()
+            .all(|(unit, status)| { Some(status) == p.flowsheet.unit_status(unit.id) })
+    );
+}
+
+#[test]
 fn absent_stream_state_allows_linking_zero_flow_only() {
     let mut p = project();
     let source_feed = feed(&mut p, Some(344.0), 1.0);

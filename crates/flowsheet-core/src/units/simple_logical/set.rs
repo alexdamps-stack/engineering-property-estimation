@@ -293,6 +293,7 @@ pub(crate) struct SetPlan {
     pub(crate) edges: Vec<(UnitId, UnitId)>,
     pub(crate) writers: BTreeMap<SetTarget, UnitId>,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) invalid_units: BTreeSet<UnitId>,
 }
 
 impl SetPlan {
@@ -308,7 +309,7 @@ impl SetPlan {
 impl Flowsheet {
     pub(crate) fn set_plan(&self) -> SetPlan {
         let mut plan = SetPlan::default();
-        for unit in self.units() {
+        for unit in self.set_units() {
             let Some(SetSpec {
                 source: Some(source),
                 target: Some(target),
@@ -359,10 +360,13 @@ impl Flowsheet {
                         .extend([(producer, unit.id), (unit.id, target.unit)]);
                     plan.writers.insert(*target, unit.id);
                 }
-                Err(message) => plan.diagnostics.push(Diagnostic {
-                    kind: DiagnosticKind::InvalidSetLink(unit.id),
-                    message: format!("{}: {message}.", unit.name),
-                }),
+                Err(message) => {
+                    plan.invalid_units.insert(unit.id);
+                    plan.diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::InvalidSetLink(unit.id),
+                        message: format!("{}: {message}.", unit.name),
+                    });
+                }
             }
         }
         plan

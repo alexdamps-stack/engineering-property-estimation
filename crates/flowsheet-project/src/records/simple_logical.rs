@@ -260,21 +260,13 @@ impl From<AuditReferenceRecord> for AuditReference {
     }
 }
 
-impl TryFrom<CellRecord> for SpreadsheetCell {
-    type Error = String;
-
-    fn try_from(cell: CellRecord) -> Result<Self, String> {
+impl From<CellRecord> for SpreadsheetCell {
+    fn from(cell: CellRecord) -> Self {
         use MaterialPropertyRecord as P;
-        let stream_id = |id: Option<u64>| match id {
-            Some(id) if !(1..=MAX_IDENTIFIER).contains(&id) => {
-                Err(format!("invalid stream ID {id}"))
-            }
-            _ => Ok(id.map(StreamId)),
-        };
-        Ok(match cell {
+        match cell {
             CellRecord::Formula { expression } => Self::Formula(expression),
             CellRecord::Material { stream, property } => Self::Material {
-                stream: stream_id(stream)?,
+                stream: stream.map(StreamId),
                 property: match property {
                     P::MolarFlowMolS => MaterialCellProperty::MolarFlow,
                     P::MassFlowKgS => MaterialCellProperty::MassFlow,
@@ -284,27 +276,55 @@ impl TryFrom<CellRecord> for SpreadsheetCell {
                 },
             },
             CellRecord::Energy { stream } => Self::Energy {
-                stream: stream_id(stream)?,
+                stream: stream.map(StreamId),
             },
-        })
+        }
     }
 }
 
 impl SimpleLogicalRecord {
-    pub(crate) fn check_set_ids(&self) -> Result<(), String> {
-        if let Self::Set { source, target } = self {
-            match source {
-                Some(SetSourceRecord::MaterialStream { stream, .. }) => {
-                    check_link_id(*stream, "Set source stream")?;
+    /// Checks the persisted structure independently of whether references resolve.
+    pub(crate) fn check_structure(&self) -> Result<(), String> {
+        match self {
+            Self::Set { source, target } => {
+                match source {
+                    Some(SetSourceRecord::MaterialStream { stream, .. }) => {
+                        check_link_id(*stream, "Set source stream")?;
+                    }
+                    Some(SetSourceRecord::UnitDuty { unit }) => {
+                        check_link_id(*unit, "Set source unit")?;
+                    }
+                    None => {}
                 }
-                Some(SetSourceRecord::UnitDuty { unit }) => {
-                    check_link_id(*unit, "Set source unit")?;
+                if let Some(target) = target {
+                    check_link_id(target.unit, "Set target unit")?;
                 }
-                None => {}
             }
-            if let Some(target) = target {
-                check_link_id(target.unit, "Set target unit")?;
+            Self::Spreadsheet { cells } => {
+                for (address, cell) in cells {
+                    if let CellRecord::Material {
+                        stream: Some(id), ..
+                    }
+                    | CellRecord::Energy { stream: Some(id) } = cell
+                    {
+                        check_link_id(*id, "stream ID")
+                            .map_err(|e| format!("spreadsheet cell {address}: {e}"))?;
+                    }
+                }
             }
+            Self::VirtualStream {
+                inlets,
+                outlet_factors,
+                ..
+            } => {
+                count_in(*inlets, "inlets", 1..=MAX_VIRTUAL_STREAM_PORTS)?;
+                if !(1..=usize::from(MAX_VIRTUAL_STREAM_PORTS)).contains(&outlet_factors.len()) {
+                    return Err(format!(
+                        "outlets must be between 1 and {MAX_VIRTUAL_STREAM_PORTS}"
+                    ));
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -395,7 +415,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
 
     fn try_from(r: SimpleLogicalRecord) -> Result<Self, String> {
         use SimpleLogicalRecord as R;
-        r.check_set_ids()?;
+        r.check_structure()?;
         Ok(match r {
             R::ComponentSplitter { overhead_recovery } => {
                 Self::ComponentSplitter(ComponentSplitterSpec { overhead_recovery })
@@ -412,19 +432,11 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 inlets,
                 selected_inlet,
                 outlet_factors,
-            } => {
-                let inlets = count_in(inlets, "inlets", 1..=MAX_VIRTUAL_STREAM_PORTS)?;
-                if !(1..=usize::from(MAX_VIRTUAL_STREAM_PORTS)).contains(&outlet_factors.len()) {
-                    return Err(format!(
-                        "outlets must be between 1 and {MAX_VIRTUAL_STREAM_PORTS}"
-                    ));
-                }
-                Self::VirtualStream(VirtualStreamSpec {
-                    inlets,
-                    selected_inlet,
-                    outlet_factors,
-                })
-            }
+            } => Self::VirtualStream(VirtualStreamSpec {
+                inlets,
+                selected_inlet,
+                outlet_factors,
+            }),
             R::StreamCutter {} => Self::StreamCutter(Default::default()),
             R::Tank {
                 thermal,
@@ -456,9 +468,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                     let address = address
                         .parse::<CellAddress>()
                         .map_err(|e| format!("spreadsheet cell '{address}': {e}"))?;
-                    let cell = SpreadsheetCell::try_from(cell)
-                        .map_err(|e| format!("spreadsheet cell {address}: {e}"))?;
-                    if spec.cells.insert(address, cell).is_some() {
+                    if spec.cells.insert(address, cell.into()).is_some() {
                         return Err(format!("spreadsheet cell {address} appears twice"));
                     }
                 }

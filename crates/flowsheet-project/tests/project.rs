@@ -646,6 +646,105 @@ fn saving_replaces_the_file_atomically_and_failures_keep_the_original() {
 }
 
 #[test]
+fn invalid_logical_records_are_rejected_on_save_and_load() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{
+        MaterialCellProperty, SpreadsheetCell, SpreadsheetSpec, VirtualStreamSpec,
+    };
+    use serde_json::{Value, json};
+
+    let dir = scratch("logical-structure");
+    let path = dir.join("p.flowsheet.json");
+    let mut project = Project::new(demonstration(CubicVariantChoice::PengRobinson).package);
+    let sheet = project.flowsheet.add_unit(UnitKind::Spreadsheet);
+    let route = project.flowsheet.add_unit(UnitKind::VirtualStream);
+    let sheet_spec = |cell| {
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(SpreadsheetSpec {
+            cells: [("A1".parse().unwrap(), cell)].into(),
+        }))
+    };
+    project
+        .flowsheet
+        .try_set_spec(
+            sheet,
+            sheet_spec(SpreadsheetCell::Energy {
+                stream: Some(StreamId(50)),
+            }),
+        )
+        .unwrap();
+    project.save(&path).unwrap();
+    let original = std::fs::read_to_string(&path).unwrap();
+    let loaded = Project::from_json(&original).unwrap();
+    assert!(loaded.flowsheet.same_calculation_inputs(&project.flowsheet));
+    assert!(loaded.flowsheet.stream(StreamId(50)).is_none());
+    let file: Value = serde_json::from_str(&original).unwrap();
+
+    for (kind, spec, key, value, field) in [
+        (
+            sheet,
+            sheet_spec(SpreadsheetCell::Energy {
+                stream: Some(StreamId(0)),
+            }),
+            "cells",
+            json!({"A1": {"type": "energy", "stream": 0}}),
+            "spreadsheet cell A1: stream ID 0",
+        ),
+        (
+            sheet,
+            sheet_spec(SpreadsheetCell::Material {
+                stream: Some(StreamId(MAX_IDENTIFIER + 1)),
+                property: MaterialCellProperty::MolarFlow,
+            }),
+            "cells",
+            json!({"A1": {"type": "material", "stream": MAX_IDENTIFIER + 1, "property": "molar_flow_mol_s"}}),
+            "spreadsheet cell A1: stream ID",
+        ),
+        (
+            route,
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(VirtualStreamSpec {
+                outlet_factors: vec![],
+                ..VirtualStreamSpec::default()
+            })),
+            "outlet_factors",
+            json!([]),
+            "outlets must be between",
+        ),
+        (
+            route,
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(VirtualStreamSpec {
+                inlets: 13,
+                ..VirtualStreamSpec::default()
+            })),
+            "inlets",
+            json!(13),
+            "inlets 13 is outside 1..=12",
+        ),
+    ] {
+        let mut invalid = project.clone();
+        invalid.flowsheet.try_set_spec(kind, spec).unwrap();
+        let error = invalid.save(&path).unwrap_err();
+        assert!(
+            matches!(&error, ProjectError::Invalid(message) if message.contains(field)),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let mut invalid = file.clone();
+        let unit = invalid["units"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|u| u["id"] == json!(kind.0))
+            .unwrap();
+        unit["spec"]["unit"][key] = value;
+        let error = Project::from_json(&invalid.to_string()).unwrap_err();
+        assert!(error.to_string().contains(field), "{error}");
+    }
+    assert_eq!(directory_entries(&dir), vec!["p.flowsheet.json"]);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn non_finite_numbers_are_rejected_when_saving() {
     let base = demonstration(CubicVariantChoice::PengRobinson);
     let invalid = |p: &Project| matches!(p.to_json(), Err(ProjectError::Invalid(_)));

@@ -588,16 +588,18 @@ fn status_bar(ui: &mut Ui, ed: &mut Editor) {
     let fps = ed.fingerprints();
     let issues = ed.input_issues();
     let theme = Theme::from_visuals(ui.visuals());
-    let counts = ed.fs.units().fold([0usize; 4], |mut c, u| {
-        match ed.unit_status(u.id, &fps, &issues) {
-            ItemStatus::Solved => c[0] += 1,
-            ItemStatus::Warning => c[1] += 1,
-            ItemStatus::Failed => c[2] += 1,
-            ItemStatus::Stale => c[3] += 1,
-            _ => {}
-        }
-        c
-    });
+    let counts = ed
+        .unit_statuses(&fps, &issues)
+        .fold([0usize; 4], |mut c, (_, status)| {
+            match status {
+                ItemStatus::Solved => c[0] += 1,
+                ItemStatus::Warning => c[1] += 1,
+                ItemStatus::Failed => c[2] += 1,
+                ItemStatus::Stale => c[3] += 1,
+                _ => {}
+            }
+            c
+        });
     ui.horizontal(|ui| {
         match &ed.package {
             Some(p) => {

@@ -18,6 +18,7 @@ mod virtual_stream;
 pub(crate) use balance::audit;
 pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
 pub use component_splitter::ComponentSplitterSpec;
+pub(crate) use set::SetPlan;
 pub use set::{SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
 pub use tank::TankSpec;

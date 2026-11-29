@@ -267,7 +267,7 @@ impl Project {
                 return Err(non_finite(&format!("specification of {}", u.name)));
             }
             if let SpecRecord::SimpleLogical { unit } = spec {
-                unit.check_set_ids()
+                unit.check_structure()
                     .map_err(|e| ProjectError::Invalid(format!("unit {}: {e}", u.name)))?;
             }
         }
