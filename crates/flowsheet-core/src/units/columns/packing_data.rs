@@ -29,8 +29,11 @@
 //! 2a of Billet and Schultes (1999), with the pre-loading holdup equation.
 //! The reported pressure-drop gas-density range is 0.06–28 kg/m³; the
 //! separate loading/flooding data reach only 1.37 kg/m³. Capacity therefore
-//! remains the explicit Kister–Gill method unless a vendor rating is supplied.
+//! can instead use Kister–Gill, Stichlmair, or a vendor rating.
 //! Bravo–Rocha–Fair (structured packings) is not implemented.
+
+mod stichlmair;
+pub(super) use stichlmair::StichlmairBed;
 
 /// Standard acceleration of gravity, m/s².
 pub const GRAVITY_M_S2: f64 = 9.806_65;
@@ -226,6 +229,8 @@ pub enum PressureDropCorrelation {
     Robbins1991,
     /// Billet and Schultes (1999), random packings with tabulated constants.
     BilletSchultes1999,
+    /// Stichlmair, Bravo and Fair (1989), irrigated pressure drop through loading.
+    Stichlmair1989,
     /// Measured or vendor-rated total-bed pressure drop.
     VendorRating,
 }
@@ -236,6 +241,8 @@ pub enum FloodingCorrelation {
     /// Kister and Gill flood pressure-drop criterion.
     #[default]
     KisterGill,
+    /// Stichlmair, Bravo and Fair (1989), maximum of the irrigated branch.
+    Stichlmair1989,
     /// Measured or vendor-rated gas flow at flooding.
     VendorRating,
 }
@@ -379,6 +386,16 @@ pub fn billet_schultes_pressure_drop_pa_m(
     liquid: &FilmProperties,
     column_diameter_m: f64,
 ) -> Result<f64, String> {
+    billet_schultes_irrigated_hydraulics(packing, gas, liquid, column_diameter_m)
+        .map(|(drop, _)| drop)
+}
+
+pub(super) fn billet_schultes_irrigated_hydraulics(
+    packing: BilletSchultesData,
+    gas: &FilmProperties,
+    liquid: &FilmProperties,
+    column_diameter_m: f64,
+) -> Result<(f64, f64), String> {
     if gas.density_kg_m3 > BILLET_SCHULTES_MAX_GAS_DENSITY_KG_M3 {
         return Err(format!(
             "Billet–Schultes pressure-drop gas density {:.3} kg/m³ exceeds the reported data limit of {:.1} kg/m³",
@@ -417,7 +434,7 @@ pub fn billet_schultes_pressure_drop_pa_m(
         * (c1 * fr_l.sqrt()).exp();
     let drop = psi_l * a / (eps - h_l).powi(3) * f_v * f_v * wall_inverse / 2.0;
     if drop.is_finite() && drop >= 0.0 {
-        Ok(drop)
+        Ok((drop, h_l))
     } else {
         Err("Billet–Schultes pressure drop is nonfinite".into())
     }

@@ -36,7 +36,7 @@
 //! height but discretises it into segments instead of theoretical stages
 //! (`docs/a17-columns-packing.md`).
 
-use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional};
+use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional, check_value};
 
 /// Largest number of theoretical stages one packed section may resolve to.
 pub const MAX_PACKED_STAGES: u16 = 500;
@@ -299,6 +299,10 @@ pub struct RateBasedSpec {
     pub couple_pressure_drop: bool,
     /// When supplied, use the rated pressure drop and flooding capacity.
     pub specified_hydraulics: Option<SpecifiedPackedHydraulics>,
+    /// Optional rating target for the highest segment pressure drop per metre.
+    pub max_pressure_drop_pa_m: Option<f64>,
+    /// Optional rating target for the highest segment fraction of flood.
+    pub max_flooding_fraction: Option<f64>,
     /// Multiplier of the correlation's interfacial area (1 = as correlated).
     pub interfacial_area_factor: f64,
     /// Critical surface tension σc of the packing material, N/m (Onda 1968
@@ -333,6 +337,8 @@ impl Default for RateBasedSpec {
             film_model: Default::default(),
             couple_pressure_drop: false,
             specified_hydraulics: None,
+            max_pressure_drop_pa_m: None,
+            max_flooding_fraction: None,
             interfacial_area_factor: 1.0,
             critical_surface_tension_n_m: None,
             wetting_surface: Default::default(),
@@ -347,6 +353,28 @@ impl RateBasedSpec {
     pub fn issues(&self) -> Vec<SpecIssue> {
         let mut out = Vec::new();
         check_optional(&mut out, "column diameter", self.diameter_m, Sign::Positive);
+        if let Some(target) = self.max_pressure_drop_pa_m {
+            check_value(
+                &mut out,
+                "maximum pressure drop per metre",
+                target,
+                Sign::Positive,
+            );
+        }
+        if let Some(target) = self.max_flooding_fraction {
+            check_value(
+                &mut out,
+                "maximum fraction of flood",
+                target,
+                Sign::Positive,
+            );
+            if target > 1.0 && target.is_finite() {
+                out.push(SpecIssue {
+                    field: "maximum fraction of flood",
+                    problem: SpecProblem::OutOfRange,
+                });
+            }
+        }
         if self.pressure_drop_correlation
             == super::packing_data::PressureDropCorrelation::VendorRating
         {

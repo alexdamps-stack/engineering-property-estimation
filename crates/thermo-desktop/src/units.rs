@@ -18,6 +18,8 @@ pub enum Quantity {
     Pressure,
     /// Pressure difference, stored in Pa.
     PressureDrop,
+    /// Pressure drop per packed height, stored in Pa/m.
+    PressureGradient,
     /// Molar flow, stored in mol/s.
     MolarFlow,
     /// Heat duty, stored in W, positive into the unit.
@@ -90,6 +92,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::Si, Quantity::Temperature) => "K",
             (DisplayUnits::Si, Quantity::Pressure) => "Pa(a)",
             (DisplayUnits::Si, Quantity::PressureDrop) => "Pa",
+            (DisplayUnits::Si, Quantity::PressureGradient) => "Pa/m",
             (DisplayUnits::Si, Quantity::MolarFlow) => "mol/s",
             (DisplayUnits::Si, Quantity::Duty) => "W",
             (DisplayUnits::Si, Quantity::Fraction) => "–",
@@ -108,6 +111,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::Temperature) => "°C",
             (DisplayUnits::ProcessMetric, Quantity::Pressure) => "bar(a)",
             (DisplayUnits::ProcessMetric, Quantity::PressureDrop) => "bar",
+            (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => "mbar/m",
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => "kmol/h",
             (DisplayUnits::ProcessMetric, Quantity::Duty) => "kW",
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => "%",
@@ -127,6 +131,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => si * 3.6,
             (DisplayUnits::ProcessMetric, Quantity::Duty) => si / 1.0e3,
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => si * 100.0,
+            (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => si / 100.0,
             (DisplayUnits::ProcessMetric, Quantity::MassFlow | Quantity::VolumeFlow) => si * 3600.0,
             // kJ/kmol and kJ/(kmol K) equal J/mol and J/(mol K) numerically.
             (
@@ -157,6 +162,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => shown / 3.6,
             (DisplayUnits::ProcessMetric, Quantity::Duty) => shown * 1.0e3,
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => shown / 100.0,
+            (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => shown * 100.0,
             (DisplayUnits::ProcessMetric, Quantity::MassFlow | Quantity::VolumeFlow) => {
                 shown / 3600.0
             }
@@ -216,6 +222,7 @@ pub fn starting_value(q: Quantity) -> f64 {
         Quantity::MolarFlow => 1.0,
         Quantity::TemperatureDifference | Quantity::PressureDrop | Quantity::Duty => 0.0,
         Quantity::Fraction => 0.5,
+        Quantity::PressureGradient => 100.0,
         Quantity::Factor => 1.0,
         Quantity::MassFlow => 1.0,
         Quantity::VolumeFlow => 1e-3,

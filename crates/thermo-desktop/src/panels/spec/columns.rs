@@ -7,7 +7,7 @@ use flowsheet_core::units::columns::packing::{
     StageRounding,
 };
 use flowsheet_core::units::columns::packing_data::{
-    Packing, PressureDropCorrelation, WettingSurface,
+    FloodingCorrelation, Packing, PressureDropCorrelation, WettingSurface,
 };
 use flowsheet_core::units::columns::{
     BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget, CurveBasis,
@@ -18,7 +18,9 @@ use flowsheet_core::units::columns::{
 };
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
 
-use super::{choice, count_field, drawn_only_note, note_row, opt_field, value_field};
+use super::{
+    choice, count_field, drawn_only_note, note_row, opt_field, optional_field, value_field,
+};
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity};
 
 /// Form of a [`ColumnSpec`]. Feeds and side draws are numbered ports; a
@@ -855,12 +857,14 @@ fn rate_based_form(
     let pressure_models = [
         "Robbins (1991)",
         "Billet–Schultes (1999)",
+        "Stichlmair (1989)",
         "Vendor or measured rating",
     ];
     let current_pressure_model = match rate.pressure_drop_correlation {
         PressureDropCorrelation::Robbins1991 => 0,
         PressureDropCorrelation::BilletSchultes1999 => 1,
-        PressureDropCorrelation::VendorRating => 2,
+        PressureDropCorrelation::Stichlmair1989 => 2,
+        PressureDropCorrelation::VendorRating => 3,
     };
     if let Some(index) = choice(
         ui,
@@ -871,24 +875,30 @@ fn rate_based_form(
         rate.pressure_drop_correlation = match index {
             0 => PressureDropCorrelation::Robbins1991,
             1 => PressureDropCorrelation::BilletSchultes1999,
+            2 => PressureDropCorrelation::Stichlmair1989,
             _ => PressureDropCorrelation::VendorRating,
         };
         if rate.pressure_drop_correlation == PressureDropCorrelation::VendorRating {
             rate.specified_hydraulics.get_or_insert(Default::default());
         }
     }
-    let flood_models = ["Kister–Gill", "Vendor-rated capacity"];
+    let flood_models = [
+        "Kister–Gill",
+        "Stichlmair flood point (1989)",
+        "Vendor-rated capacity",
+    ];
     let current_flood_model = match rate.flooding_correlation {
-        flowsheet_core::units::columns::packing_data::FloodingCorrelation::KisterGill => 0,
-        flowsheet_core::units::columns::packing_data::FloodingCorrelation::VendorRating => 1,
+        FloodingCorrelation::KisterGill => 0,
+        FloodingCorrelation::Stichlmair1989 => 1,
+        FloodingCorrelation::VendorRating => 2,
     };
     if let Some(index) = choice(ui, "Flooding capacity", current_flood_model, &flood_models) {
-        rate.flooding_correlation = if index == 0 {
-            flowsheet_core::units::columns::packing_data::FloodingCorrelation::KisterGill
-        } else {
-            flowsheet_core::units::columns::packing_data::FloodingCorrelation::VendorRating
+        rate.flooding_correlation = match index {
+            0 => FloodingCorrelation::KisterGill,
+            1 => FloodingCorrelation::Stichlmair1989,
+            _ => FloodingCorrelation::VendorRating,
         };
-        if index == 1 {
+        if rate.flooding_correlation == FloodingCorrelation::VendorRating {
             rate.specified_hydraulics.get_or_insert(Default::default());
         }
     }
@@ -902,9 +912,7 @@ fn rate_based_form(
                 units,
             );
         }
-        if rate.flooding_correlation
-            == flowsheet_core::units::columns::packing_data::FloodingCorrelation::VendorRating
-        {
+        if rate.flooding_correlation == FloodingCorrelation::VendorRating {
             opt_field(
                 ui,
                 "Rated gas flow at flooding",
@@ -913,17 +921,49 @@ fn rate_based_form(
                 units,
             );
         }
-        note_row(
-            ui,
-            "Use ratings for this packing, pressure, and liquid load.",
-        );
+        if rate.pressure_drop_correlation == PressureDropCorrelation::VendorRating
+            || rate.flooding_correlation == FloodingCorrelation::VendorRating
+        {
+            note_row(
+                ui,
+                "Use ratings for this packing, pressure, and liquid load.",
+            );
+        }
     }
     if rate.pressure_drop_correlation == PressureDropCorrelation::BilletSchultes1999 {
         note_row(
             ui,
-            "Billet–Schultes Pall-ring data. The current pressure-drop holdup equation is pre-loading; flooding uses the separate Kister–Gill criterion.",
+            "Billet–Schultes pressure drop uses pre-loading holdup up to 70% of the selected flood capacity.",
         );
     }
+    if rate.pressure_drop_correlation == PressureDropCorrelation::Robbins1991
+        || rate.flooding_correlation == FloodingCorrelation::KisterGill
+    {
+        note_row(ui, "Robbins and Kister–Gill are limited to 3 bar absolute.");
+    } else if rate.pressure_drop_correlation == PressureDropCorrelation::Stichlmair1989
+        || rate.flooding_correlation == FloodingCorrelation::Stichlmair1989
+    {
+        note_row(
+            ui,
+            "Stichlmair covers the loading region. Liquid viscosity must be at or below 5 mPa·s.",
+        );
+    }
+    optional_field(
+        ui,
+        "Pressure-drop rating target",
+        &mut rate.max_pressure_drop_pa_m,
+        Quantity::PressureGradient,
+        units,
+        false,
+    );
+    optional_field(
+        ui,
+        "Flood fraction rating target",
+        &mut rate.max_flooding_fraction,
+        Quantity::Fraction,
+        units,
+        false,
+    );
     choice(ui, "Mass transfer", 0, &["Onda (1968)"]);
     choice(ui, "Film model", 0, &["Effective diffusivity"]);
     value_field(

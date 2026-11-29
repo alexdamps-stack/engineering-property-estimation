@@ -23,17 +23,20 @@ class DesktopUpdateTests(unittest.TestCase):
         shutil.copy2(UPDATER, self.repo / "scripts/update-local-app.py")
         for name in ("LICENSE", "Cargo.toml", "crates/example.rs", "packaging/windows/NOTICE.txt",
                      "packaging/windows/README.txt", "data/source-extracts/CoolProp-LICENSE.txt",
-                     "data/source-extracts/Cantera-License.txt", "data/source-extracts/thermo-LICENSE.txt"):
+                     "data/source-extracts/Cantera-License.txt", "data/source-extracts/thermo-LICENSE.txt",
+                     "data/source-extracts/gerg/LICENSE", "data/EOS-CG-2021-NOTICE.md"):
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("test input\n")
         (self.repo / "examples").mkdir()
+        self.target = root / "home/.cache/thermo-target"
         self.env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
-                        CARGO_TARGET_DIR=str(root / "build"))
-        for key in ("UPDATER_TEST_BUILD_FAILURE", "UPDATER_TEST_SELF_TEST_FAILURE", "UPDATER_TEST_EDIT"):
+                        HOME=str(root / "home"), CARGO_TARGET_DIR=str(self.target))
+        for key in ("UPDATER_TEST_BUILD_FAILURE", "UPDATER_TEST_SELF_TEST_FAILURE", "UPDATER_TEST_EDIT",
+                    "WSL_DISTRO_NAME", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG"):
             self.env.pop(key, None)
         self.tool(tools / "cargo", '''#!/usr/bin/env python3
-import json, os, pathlib, sys
+import json, os, pathlib, shutil, sys
 target = pathlib.Path(os.environ['CARGO_TARGET_DIR'])
 if sys.argv[1] == 'build':
     if os.environ.get('UPDATER_TEST_BUILD_FAILURE'): sys.exit(23)
@@ -42,8 +45,13 @@ if sys.argv[1] == 'build':
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.write_text("#!/usr/bin/env python3\\nimport json,os,pathlib,sys\\nif os.environ.get('UPDATER_TEST_SELF_TEST_FAILURE'): sys.exit(24)\\npathlib.Path(sys.argv[2]).write_text(json.dumps({'status':'passed'}))\\n")
     binary.chmod(0o755)
+    (target / 'build-profile.json').write_text(json.dumps([os.getenv('CARGO_INCREMENTAL'), os.getenv('CARGO_PROFILE_DEV_DEBUG')]))
 elif sys.argv[1] == 'metadata':
     print(json.dumps({'target_directory':str(target),'packages':[{'id':'app','name':'thermo-desktop','version':'test','license':'MIT','repository':None}],'resolve':{'nodes':[{'id':'app','deps':[]}]}}))
+elif sys.argv[1] == 'clean':
+    assert pathlib.Path(sys.argv[3]) == target
+    assert sys.argv[4:] == ['--config', 'build.build-dir=' + json.dumps(str(target))]
+    shutil.rmtree(target)
 ''')
         self.tool(tools / "rustc", "#!/bin/sh\necho 'host: x86_64-unknown-linux-gnu'\n")
         self.tool(tools / "strip", "#!/bin/sh\nexit 0\n")
@@ -57,10 +65,12 @@ elif sys.argv[1] == 'metadata':
         path.write_text(content)
         path.chmod(0o755)
 
-    def invoke(self, check=False):
+    def invoke(self, check=False, reclaim=False):
         command = ["python3", str(self.repo / "scripts/update-local-app.py"), "--app-dir", str(self.app)]
         if check:
             command.append("--check")
+        if reclaim:
+            command.append("--reclaim-space")
         return subprocess.run(command, cwd=self.repo, env=self.env, capture_output=True, text=True)
 
     def publish(self):
@@ -107,8 +117,27 @@ elif sys.argv[1] == 'metadata':
         previous = self.publish()
         (self.repo / "crates/example.rs").write_text("edited")
         self.env["UPDATER_TEST_SELF_TEST_FAILURE"] = "1"
-        self.assertEqual(self.invoke().returncode, 2)
+        self.assertEqual(self.invoke(reclaim=True).returncode, 2)
+        self.assertTrue(self.target.is_dir())
         self.assert_preserved(previous)
+
+    def test_reclaim_cleans_cache_and_preserves_published_releases(self):
+        previous = self.publish()
+        (self.repo / "crates/example.rs").write_text("edited")
+        result = self.invoke(reclaim=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Cleaned the desktop build cache", result.stdout)
+        self.assertFalse(self.target.exists())
+        self.assertTrue((previous[0] / "thermo-desktop").is_file())
+        self.assertEqual(self.invoke(check=True).returncode, 0)
+
+    def test_reclaim_build_uses_smaller_profile_and_keeps_custom_cache(self):
+        custom = self.target.parent / "custom"
+        self.env["CARGO_TARGET_DIR"] = str(custom)
+        result = self.invoke(reclaim=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((custom / "build-profile.json").read_text()), ["0", "0"])
+        self.assertEqual(self.invoke(check=True).returncode, 0)
 
     def test_sources_changing_during_build_are_not_published(self):
         previous = self.publish()

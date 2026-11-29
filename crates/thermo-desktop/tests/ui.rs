@@ -2114,6 +2114,10 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Segments");
     h.get_by_label("Pressure profile");
     h.get_by_label("Interfacial area factor");
+    h.get_by_label("Stichlmair (1989)").click();
+    h.run();
+    h.get_by_label("Stichlmair flood point (1989)").click();
+    h.run();
     h.get_by_label("Coupled bed pressure drop").click();
     h.run();
     h.get_by_label("Bed top pressure");
@@ -2133,6 +2137,8 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Pressure drop (coupled)");
     h.get_by_label("Segment 3 bottom pressure");
     h.get_by_label("Max. fraction of flood");
+    h.get_by_label("Bed drop / top pressure");
+    h.get_by_label("Segment 3 liquid holdup");
     h.get_by_label("Segment 3 T vapor / interface / liquid");
     h.get_by_label("Vendor or measured rating").click();
     h.run();

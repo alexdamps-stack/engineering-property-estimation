@@ -15,6 +15,7 @@ import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TARGET = Path.home().resolve() / ".cache/thermo-target"
 
 
 def run(command, **kwargs):
@@ -100,12 +101,20 @@ def write_notices(stage, metadata):
     (notices / "THIRD-PARTY-CRATES.txt").write_text("\n".join(lines) + "\n")
 
 
-def update(app, fingerprint):
+def cargo_path():
     cargo = shutil.which("cargo")
     if not cargo:
         cargo = str(Path.home() / ".cargo/bin/cargo")
         os.environ["PATH"] = str(Path(cargo).parent) + os.pathsep + os.environ.get("PATH", "")
-    os.environ.setdefault("CARGO_TARGET_DIR", str(Path.home() / ".cache/thermo-target"))
+    return cargo
+
+
+def update(app, fingerprint, reclaim_space):
+    cargo = cargo_path()
+    os.environ.setdefault("CARGO_TARGET_DIR", str(DEFAULT_TARGET))
+    if reclaim_space:
+        os.environ.setdefault("CARGO_INCREMENTAL", "0")
+        os.environ.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
     # Both commands run in ROOT, so rustup honors rust-toolchain.toml.
     run([cargo, "build", "-p", "thermo-desktop", "--bin", "thermo-desktop", "--locked"])
     rustc = str(Path(cargo).with_name("rustc")) if Path(cargo).is_absolute() else "rustc"
@@ -161,9 +170,41 @@ def update(app, fingerprint):
     print("Open windows keep their existing build. Reopen the desktop shortcut to use this update.")
 
 
+def reclaim_build_space(app):
+    """Clean the updater's generated output after the installation is current."""
+    target = Path(os.environ.get("CARGO_TARGET_DIR", str(DEFAULT_TARGET)))
+    try:
+        if (target.absolute() != DEFAULT_TARGET or target.resolve() != DEFAULT_TARGET
+                or app.resolve().is_relative_to(DEFAULT_TARGET)
+                or (app / "current").resolve().is_relative_to(DEFAULT_TARGET)):
+            print("Space reclamation skipped: build cache and installation paths are not separate default locations.",
+                  file=sys.stderr)
+            return
+        if target.exists():
+            run([cargo_path(), "clean", "--target-dir", str(target),
+                 "--config", f"build.build-dir={json.dumps(str(target))}"])
+            print(f"Cleaned the desktop build cache at {target}.", flush=True)
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f"Desktop app is current, but cache cleanup failed: {error}", file=sys.stderr)
+        return
+
+    if "WSL_DISTRO_NAME" in os.environ:
+        trim = ["fstrim", "-v", "/"]
+        if os.geteuid() != 0:
+            trim = ["sudo", "-n", *trim]
+        try:
+            run(trim)
+        except (OSError, subprocess.CalledProcessError):
+            print("WSL trim did not complete. Run sudo fstrim -v / in Ubuntu to retry.",
+                  file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Exit 1 if the installed app is stale")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="Exit 1 if the installed app is stale")
+    mode.add_argument("--reclaim-space", action="store_true",
+                      help="Use a smaller build and clean its default cache after verification")
     parser.add_argument("--app-dir", type=Path,
                         default=Path.home() / ".local/share/property-estimation-prototype")
     args = parser.parse_args()
@@ -179,7 +220,9 @@ def main():
         if is_current(app, fingerprint):
             print("Desktop app is already current.")
         else:
-            update(app, fingerprint)
+            update(app, fingerprint, args.reclaim_space)
+        if args.reclaim_space:
+            reclaim_build_space(app)
     return 0
 
 

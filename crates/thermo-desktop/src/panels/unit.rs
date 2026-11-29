@@ -697,6 +697,29 @@ fn rate_based_rows(
         "Max. fraction of flood".into(),
         format_quantity(units, Quantity::Fraction, rate.max_flooding_fraction),
     );
+    for (label, values, margin, quantity) in [
+        (
+            "Pressure-drop margin",
+            &rate.pressure_drops_pa_m,
+            rate.pressure_drop_margin_pa_m,
+            Quantity::PressureGradient,
+        ),
+        (
+            "Flood fraction margin",
+            &rate.flooding_fractions,
+            rate.flooding_margin,
+            Quantity::Fraction,
+        ),
+    ] {
+        if let Some(margin) = margin
+            && let Some((j, _)) = values.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
+        {
+            row(
+                format!("{label} (segment {})", j + 1),
+                format_quantity(units, quantity, margin),
+            );
+        }
+    }
     if rate.max_neglected_transport_fraction > 0.0 {
         row(
             "Largest neglected transport fraction".into(),
@@ -708,6 +731,10 @@ fn rate_based_rows(
         row(
             format!("Bed top {pressure_label}"),
             format_quantity(units, Quantity::Pressure, top),
+        );
+        row(
+            "Bed drop / top pressure".into(),
+            format_quantity(units, Quantity::Fraction, rate.pressure_drop_pa / top),
         );
     }
     for (j, t) in rate.liquid_temperatures_k.iter().enumerate() {
@@ -730,12 +757,22 @@ fn rate_based_rows(
         row(
             format!("Segment {} flood / ΔP per m / a_e", j + 1),
             format!(
-                "{} / {:.1} Pa/m / {:.1} m²/m³",
+                "{} / {} / {:.1} m²/m³",
                 format_quantity(units, Quantity::Fraction, rate.flooding_fractions[j]),
-                rate.pressure_drops_pa_m[j],
+                format_quantity(
+                    units,
+                    Quantity::PressureGradient,
+                    rate.pressure_drops_pa_m[j]
+                ),
                 rate.interfacial_area_m2_m3[j]
             ),
         );
+        if let Some(&holdup) = rate.liquid_holdup_fractions.get(j) {
+            row(
+                format!("Segment {} liquid holdup", j + 1),
+                format_quantity(units, Quantity::Fraction, holdup),
+            );
+        }
         row(
             format!("Segment {} transfer to liquid", j + 1),
             rate.fluxes_mol_s[j]

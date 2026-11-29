@@ -107,6 +107,7 @@ pub(crate) enum PressureDropCorrelationRecord {
     #[default]
     Robbins1991,
     BilletSchultes1999,
+    Stichlmair1989,
     VendorRating,
 }
 
@@ -115,6 +116,7 @@ impl From<PressureDropCorrelation> for PressureDropCorrelationRecord {
         match value {
             PressureDropCorrelation::Robbins1991 => Self::Robbins1991,
             PressureDropCorrelation::BilletSchultes1999 => Self::BilletSchultes1999,
+            PressureDropCorrelation::Stichlmair1989 => Self::Stichlmair1989,
             PressureDropCorrelation::VendorRating => Self::VendorRating,
         }
     }
@@ -125,6 +127,7 @@ impl From<PressureDropCorrelationRecord> for PressureDropCorrelation {
         match value {
             PressureDropCorrelationRecord::Robbins1991 => Self::Robbins1991,
             PressureDropCorrelationRecord::BilletSchultes1999 => Self::BilletSchultes1999,
+            PressureDropCorrelationRecord::Stichlmair1989 => Self::Stichlmair1989,
             PressureDropCorrelationRecord::VendorRating => Self::VendorRating,
         }
     }
@@ -135,6 +138,7 @@ impl From<PressureDropCorrelationRecord> for PressureDropCorrelation {
 pub(crate) enum FloodingCorrelationRecord {
     #[default]
     KisterGill,
+    Stichlmair1989,
     VendorRating,
 }
 
@@ -142,6 +146,7 @@ impl From<FloodingCorrelation> for FloodingCorrelationRecord {
     fn from(value: FloodingCorrelation) -> Self {
         match value {
             FloodingCorrelation::KisterGill => Self::KisterGill,
+            FloodingCorrelation::Stichlmair1989 => Self::Stichlmair1989,
             FloodingCorrelation::VendorRating => Self::VendorRating,
         }
     }
@@ -151,6 +156,7 @@ impl From<FloodingCorrelationRecord> for FloodingCorrelation {
     fn from(value: FloodingCorrelationRecord) -> Self {
         match value {
             FloodingCorrelationRecord::KisterGill => Self::KisterGill,
+            FloodingCorrelationRecord::Stichlmair1989 => Self::Stichlmair1989,
             FloodingCorrelationRecord::VendorRating => Self::VendorRating,
         }
     }
@@ -185,6 +191,10 @@ pub(crate) struct RateBasedRecord {
     couple_pressure_drop: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     specified_hydraulics: Option<SpecifiedPackedHydraulicsRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_pressure_drop_pa_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_flooding_fraction: Option<f64>,
     #[serde(default = "unit_factor", skip_serializing_if = "is_unit_factor")]
     interfacial_area_factor: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,6 +232,8 @@ impl From<&RateBasedSpec> for RateBasedRecord {
                 FilmModel::EffectiveDiffusivity => FilmModelRecord::EffectiveDiffusivity,
             },
             interfacial_area_factor: r.interfacial_area_factor,
+            max_pressure_drop_pa_m: r.max_pressure_drop_pa_m,
+            max_flooding_fraction: r.max_flooding_fraction,
             couple_pressure_drop: r.couple_pressure_drop,
             specified_hydraulics: r.specified_hydraulics.map(|rating| {
                 SpecifiedPackedHydraulicsRecord {
@@ -269,6 +281,8 @@ impl From<RateBasedRecord> for RateBasedSpec {
                 FilmModelRecord::EffectiveDiffusivity => FilmModel::EffectiveDiffusivity,
             },
             interfacial_area_factor: r.interfacial_area_factor,
+            max_pressure_drop_pa_m: r.max_pressure_drop_pa_m,
+            max_flooding_fraction: r.max_flooding_fraction,
             couple_pressure_drop: r.couple_pressure_drop
                 || (r.pressure_drop_correlation.is_none() && r.specified_hydraulics.is_some()),
             specified_hydraulics: r
@@ -290,6 +304,8 @@ impl RateBasedRecord {
         self.diameter_m
             .into_iter()
             .chain(self.critical_surface_tension_n_m)
+            .chain(self.max_pressure_drop_pa_m)
+            .chain(self.max_flooding_fraction)
             .chain([self.interfacial_area_factor])
             .chain(self.specified_hydraulics.into_iter().flat_map(|rating| {
                 [rating.pressure_drop_pa, rating.flood_gas_flow_kg_s]

@@ -6,13 +6,14 @@ for the equilibrium (HETP) path. Code:
 `crates/flowsheet-core/src/units/columns/{packing,packing_data,rate_based,absorber}.rs`
 and `crates/thermo-models/src/diffusivity.rs`.
 
-Status: the **adiabatic absorber / stripper** has a rate-based mode. Robbins
-pressure drop is limited to **3 bar absolute**. Billet–Schultes pressure drop
-and vendor ratings are available for coupled profiles up to the existing
-**20 bar absolute** Fuller diffusivity ceiling. Billet–Schultes currently
-uses its pre-loading holdup equation, limited to 70% of the selected flood
-capacity. Above 3 bar absolute, use a vendor or measured flood rating. The rigorous
-distillation column's packed bed is not yet rate-based (next step, below).
+The **adiabatic absorber / stripper** has a rate-based mode. Select
+**Stichlmair (1989)** for pressure drop and **Stichlmair flood point (1989)**
+for predictive hydraulics through the loading region. Both work with fixed
+or coupled bed pressure and the two metal Pall-ring sizes. Robbins pressure
+drop and Kister–Gill flood capacity are limited to **3 bar absolute**. The
+rate-based solver is capped at **20 bar absolute** by Fuller gas diffusivity,
+subject to the selected property package and hydraulic correlations. The
+rigorous distillation column still uses the HETP bed.
 
 ## Calculation mode
 
@@ -31,10 +32,12 @@ distillation column's packed bed is not yet rate-based (next step, below).
 | `packing` | library entry | see below |
 | `correlation` | mass-transfer correlation | `Onda1968` |
 | `film_model` | film model | `EffectiveDiffusivity` |
-| `pressure_drop_correlation` | Robbins (1991), Billet–Schultes (1999), or vendor rating | Robbins default; vendor mode requires total bed drop |
-| `flooding_correlation` | Kister–Gill capacity criterion or vendor-rated flood gas flow | Kister–Gill default; vendor mode requires rated flow |
+| `pressure_drop_correlation` | Robbins (1991), Billet–Schultes (1999), Stichlmair (1989), or vendor rating | Robbins default; vendor mode requires total bed drop |
+| `flooding_correlation` | Kister–Gill, Stichlmair flood point (1989), or vendor-rated flood gas flow | Kister–Gill default; vendor mode requires rated flow |
 | `couple_pressure_drop` | feed the selected calculated pressure profile back into the segment equations | opt-in, default false |
 | `specified_hydraulics` | pressure drop and flood flow supplied independently from measurements/vendor rating | opt-in; each field required only for its selected rating method |
+| `max_pressure_drop_pa_m` | rating target for peak segment pressure drop per metre | optional, positive |
+| `max_flooding_fraction` | rating target for peak segment fraction of flood | optional, greater than zero and at most 1 |
 | `interfacial_area_factor` | multiplier of the correlated area | 0 < f ≤ 1e6, default 1 |
 | `critical_surface_tension_n_m` | σc of the packing material (Onda wetted area), N/m | **required user input**, > 0 |
 | `wetting_surface` | packing surface class of the minimum-wetting rule | Perry's Table 14-16 classes, default bright metal |
@@ -69,6 +72,14 @@ also be fixed or coupled independently. Vendor pressure drop is distributed
 uniformly over the packed height; vendor flood flow is used only to calculate
 fraction of capacity. Each rating must represent the packing and operating
 conditions.
+
+Results include bed drop divided by top absolute pressure and, when a target
+is set, the target minus the largest segment value. Negative margins are
+reported as rating warnings. The targets leave the pressure update and
+actual flooding limit in effect. Stichlmair and Billet–Schultes report the
+liquid volume per unit bed volume used by their pressure-drop equations.
+Billet–Schultes reports its pre-loading estimate. Holdup is unavailable when
+the selected pressure-drop method supplies no holdup equation.
 
 ## Segment model
 
@@ -181,6 +192,12 @@ available; Onda is checked for implementation agreement only.
 
 Source: Perry's 8th ed. Table 14-13 for Onda and Robbins. Billet–Schultes
 uses separate Pall-ring data from Billet and Schultes (1999), Table 2a.
+Stichlmair hydraulics use their own geometry and friction coefficients.
+For 25 mm rings, Stichlmair et al. Table 1 gives 215 m²/m³, voidage 0.94,
+and coefficients 0.05, 1, 3. For 50 mm rings, the [University of Adelaide
+hot potassium carbonate study](https://digital.library.adelaide.edu.au/server/api/core/bitstreams/aa34a568-2e8d-4abe-8507-ba99e54d356e/content),
+Table 2.2.5, fits 2-inch Pall/Flexiring dry curves with 102 m²/m³, voidage
+0.96, and coefficients 15.98, −1.56, 2.54.
 Not included: ceramic Raschig rings (F_p 587 1/m exceeds the Kister–Gill
 limit of 60 1/ft) and structured packings (Bravo–Rocha–Fair geometry not
 verified).
@@ -198,13 +215,26 @@ gas density through 28 kg/m³, while loading/flooding tests cover only through
 pressure still respects the Fuller gas-diffusivity and property-package
 limits. [Billet and Schultes (1999)](https://doi.org/10.1205/026387699526520).
 
+Stichlmair uses the irrigated frictional pressure drop (eqs. 13–16) and the
+flooding turn (eqs. 17–18). The solver brackets the lower pressure-drop root
+before the turn. Flood capacity is the gas load at the turn for that
+segment's liquid load and phase properties. Liquid viscosity is limited to
+5 mPa·s, the approximate upper range stated for the holdup equation. The
+holdup correlation is primarily based on air/water data. The 20 bar solver
+ceiling describes computational availability; published evidence does not
+qualify hydraulic accuracy across that entire pressure range or for all
+fluid pairs. [Stichlmair, Bravo and Fair (1989)](https://doi.org/10.1016/0950-4214(89)80016-7).
+
 ## Explicit failures
 
 * column pressure above 3 bar absolute when using Robbins; F_p > 60 1/ft;
 * Billet–Schultes pre-loading estimate outside its implemented capacity range;
 * in coupled mode, bed bottom pressure above the selected model/property limit or the gas inlet
   pressure, or pressure profile nonconvergence;
-* flooding: a segment at or above the Kister–Gill flood pressure drop;
+* flooding: a segment at or above the selected flood capacity, or no
+  sub-flood root when using Stichlmair pressure drop;
+* Stichlmair holdup above its implemented liquid-viscosity limit or outside
+  the packing voidage;
 * liquid load below the minimum wetting rate;
 * transport properties unavailable through the package (#225 domain) —
   unless the component is listed as neglected and stays at or below 1 mol%;
@@ -242,6 +272,11 @@ the actual phase.
   `flowsheet-project/tests/rate_based_absorber.rs` compares every segment
   temperature, flow, composition, flux, area, flooding fraction and
   pressure drop, the outlets, balance closure and the project round trip.
+* Stichlmair's Appendix A provides an independent worked example for
+  irrigated pressure drop and flood velocity. The project test exercises
+  both metal Pall-ring sizes at 8 bar absolute and the 50 mm rings at
+  19.5 bar absolute, with coupled pressure, balance closure, and a project
+  round trip.
 * Limiting behaviour: with an area factor of 1e5 the nitrogen/CO2/water wash
   at 3 bar reproduces the equilibrium-stage absorber with one tray per
   segment; with factor 1 less CO2 is absorbed.
@@ -256,9 +291,12 @@ the actual phase.
 * A verified σc table (Onda et al. 1967) as library data; complete
   Billet–Schultes loading-region and dense-gas capacity validation; structured
   packings and Bravo–Rocha–Fair with verified geometry;
-  Maxwell–Stefan films;
-  complete predictive hydraulics above 3 bar. [Billet and Schultes (1999)]
-  (https://doi.org/10.1205/026387699526520)
+  Maxwell–Stefan films, further high-pressure hydraulic validation, and
+  additional pressure-drop methods such as GPDC. For GPDC-85, verify the
+  pressure-drop fit and ordinate against the original Norton chart in Ludwig,
+  Volume 2, Figure 9-21E. The HYSYS reference identifies that chart as the
+  fit source, while Tsai (2010), Eq. 7.12, expresses the fit using a capacity
+  parameter defined for a different GPDC chart in §3.6.4.
 * A dense-gas diffusion method, with a qualified reduced-state and mixture
   basis, to extend the transfer model beyond the existing Fuller envelope.
   [Takahashi's high-pressure diffusion chart](https://doi.org/10.1252/jcej.7.417)

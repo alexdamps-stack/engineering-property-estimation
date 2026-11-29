@@ -537,8 +537,15 @@ fn pressure_drop_and_flood_capacity_can_use_different_methods() {
     let mut rig = fixture_rig(&fixture["cases"][0]);
     rig.edit_rate(|rate| {
         rate.pressure_drop_correlation = PressureDropCorrelation::BilletSchultes1999;
-        rate.specified_hydraulics.as_mut().unwrap().pressure_drop_pa = None;
+        rate.max_pressure_drop_pa_m = Some(1.0);
+        rate.max_flooding_fraction = Some(0.70);
     });
+    let saved = rig.project.to_json().unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(
+        reopened.flowsheet.unit(rig.column).unwrap().spec,
+        rig.project.flowsheet.unit(rig.column).unwrap().spec
+    );
     let result = rig.solve().unwrap();
     let profile = result.units[&rig.column]
         .absorber
@@ -550,6 +557,33 @@ fn pressure_drop_and_flood_capacity_can_use_different_methods() {
     assert!(profile.pressure_drop_pa > 0.0);
     assert!(profile.pressure_drop_coupled);
     assert!(profile.max_flooding_fraction < 0.70);
+    assert_eq!(
+        profile.liquid_holdup_fractions.len(),
+        profile.pressure_drops_pa_m.len()
+    );
+    assert!(
+        profile
+            .liquid_holdup_fractions
+            .iter()
+            .all(|h| *h > 0.0 && *h < 0.96)
+    );
+    let max_drop = profile
+        .pressure_drops_pa_m
+        .iter()
+        .copied()
+        .fold(0.0, f64::max);
+    assert_eq!(profile.pressure_drop_margin_pa_m, Some(1.0 - max_drop));
+    assert_eq!(
+        profile.flooding_margin,
+        Some(0.70 - profile.max_flooding_fraction)
+    );
+    assert!(
+        (profile.estimated_boundary_pressures_pa.last().unwrap()
+            - profile.estimated_boundary_pressures_pa[0]
+            - profile.pressure_drop_pa)
+            .abs()
+            < 1e-6
+    );
     rig.edit_rate(|rate| rate.flooding_correlation = FloodingCorrelation::KisterGill);
     let error = rig.solve().unwrap_err();
     assert!(
@@ -576,7 +610,67 @@ fn pressure_drop_and_flood_capacity_can_use_different_methods() {
         .as_ref()
         .unwrap();
     assert!((profile.pressure_drop_pa - 100.0).abs() < 1e-8);
+    assert!(profile.liquid_holdup_fractions.is_empty());
     assert!(!profile.pressure_drop_coupled);
+}
+
+#[test]
+fn stichlmair_couples_pressure_and_predicts_capacity_above_three_bar() {
+    let fixture: Value = serde_json::from_str(SPECIFIED_FIXTURE).unwrap();
+    for (packing, top_pressure) in [
+        (Packing::MetalPallRing25, 8e5),
+        (Packing::MetalPallRing50, 8e5),
+        (Packing::MetalPallRing50, 1.95e6),
+    ] {
+        let mut case = fixture["cases"][0].clone();
+        case["pressure_Pa"] = Value::from(top_pressure);
+        case["gas"]["pressure_Pa"] = Value::from(top_pressure + 10_000.0);
+        case["liquid"]["pressure_Pa"] = Value::from(top_pressure + 10_000.0);
+        let mut rig = fixture_rig(&case);
+        rig.edit_rate(|rate| {
+            rate.packing = packing;
+            rate.pressure_drop_correlation = PressureDropCorrelation::Stichlmair1989;
+            rate.flooding_correlation = FloodingCorrelation::Stichlmair1989;
+            rate.specified_hydraulics = None;
+        });
+        assert!(rig.issue_fields().is_empty());
+        let saved = rig.project.to_json().unwrap();
+        rig.project = Project::from_json(&saved).unwrap();
+        let PackedCalculation::RateBased(rate) = rig.spec().calculation else {
+            panic!("expected a rate-based absorber");
+        };
+        assert_eq!(
+            rate.pressure_drop_correlation,
+            PressureDropCorrelation::Stichlmair1989
+        );
+        assert_eq!(
+            rate.flooding_correlation,
+            FloodingCorrelation::Stichlmair1989
+        );
+        let result = rig.solve().unwrap();
+        let unit = &result.units[&rig.column];
+        assert!(unit.max_scaled_component_residual.unwrap() < 1e-9);
+        assert!(unit.scaled_energy_residual.unwrap().abs() < 1e-9);
+        let profile = unit.absorber.as_ref().unwrap().rate_based.as_ref().unwrap();
+        assert!(profile.pressure_drop_coupled);
+        assert!(!profile.hydraulics_specified);
+        assert!(profile.pressure_drop_pa > 0.0);
+        assert_eq!(
+            profile.liquid_holdup_fractions.len(),
+            profile.pressure_drops_pa_m.len()
+        );
+        assert!(
+            profile
+                .liquid_holdup_fractions
+                .iter()
+                .all(|h| *h > 0.0 && *h < 0.96)
+        );
+        assert!((0.0..1.0).contains(&profile.max_flooding_fraction));
+        let bounds = &profile.estimated_boundary_pressures_pa;
+        assert_eq!(bounds[0], top_pressure);
+        assert!(bounds.windows(2).all(|p| p[0] < p[1]));
+        assert!((bounds.last().unwrap() - bounds[0] - profile.pressure_drop_pa).abs() < 1e-6);
+    }
 }
 
 #[test]

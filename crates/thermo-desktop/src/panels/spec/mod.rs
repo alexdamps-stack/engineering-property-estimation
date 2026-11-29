@@ -324,6 +324,17 @@ pub(super) fn opt_field(
     q: Quantity,
     u: DisplayUnits,
 ) {
+    optional_field(ui, label, value, q, u, true);
+}
+
+pub(super) fn optional_field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Option<f64>,
+    q: Quantity,
+    u: DisplayUnits,
+    required: bool,
+) {
     ui.label(label);
     ui.horizontal(|ui| match value {
         Some(si) => {
@@ -336,8 +347,10 @@ pub(super) fn opt_field(
             }
         }
         None => {
-            let warning = Theme::from_visuals(ui.visuals()).warning;
-            ui.label(RichText::new("required").italics().color(warning));
+            if required {
+                let warning = Theme::from_visuals(ui.visuals()).warning;
+                ui.label(RichText::new("required").italics().color(warning));
+            }
             if ui
                 .small_button("Enter value")
                 .on_hover_text("Enter a value (starts from standard conditions)")

@@ -522,6 +522,8 @@ pub struct RateBasedSegmentsProfile {
     pub interfacial_area_m2_m3: Vec<f64>,
     pub flooding_fractions: Vec<f64>,
     pub pressure_drops_pa_m: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub liquid_holdup_fractions: Vec<f64>,
     /// Whether the boundary pressures were used in the segment equations.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pressure_drop_coupled: bool,
@@ -533,6 +535,10 @@ pub struct RateBasedSegmentsProfile {
     pub estimated_boundary_pressures_pa: Vec<f64>,
     pub pressure_drop_pa: f64,
     pub max_flooding_fraction: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_drop_margin_pa_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flooding_margin: Option<f64>,
     pub max_neglected_transport_fraction: f64,
 }
 
@@ -553,11 +559,14 @@ impl From<&flowsheet_core::units::columns::RateBasedProfile> for RateBasedSegmen
             interfacial_area_m2_m3: r.interfacial_area_m2_m3.clone(),
             flooding_fractions: r.flooding_fractions.clone(),
             pressure_drops_pa_m: r.pressure_drops_pa_m.clone(),
+            liquid_holdup_fractions: r.liquid_holdup_fractions.clone(),
             pressure_drop_coupled: r.pressure_drop_coupled,
             hydraulics_specified: r.hydraulics_specified,
             estimated_boundary_pressures_pa: r.estimated_boundary_pressures_pa.clone(),
             pressure_drop_pa: r.pressure_drop_pa,
             max_flooding_fraction: r.max_flooding_fraction,
+            pressure_drop_margin_pa_m: r.pressure_drop_margin_pa_m,
+            flooding_margin: r.flooding_margin,
             max_neglected_transport_fraction: r.max_neglected_transport_fraction,
         }
     }

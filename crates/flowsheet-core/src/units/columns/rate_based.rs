@@ -77,6 +77,8 @@ pub struct RateBasedProfile {
     pub interfacial_area_m2_m3: Vec<f64>,
     pub flooding_fractions: Vec<f64>,
     pub pressure_drops_pa_m: Vec<f64>,
+    /// Volume of liquid per bed volume, when provided by the pressure-drop correlation.
+    pub liquid_holdup_fractions: Vec<f64>,
     /// Whether the boundary pressures were used in the segment equations.
     pub pressure_drop_coupled: bool,
     /// Whether hydraulic results use a supplied operating-point rating.
@@ -87,10 +89,20 @@ pub struct RateBasedProfile {
     /// Total bed pressure drop, Pa.
     pub pressure_drop_pa: f64,
     pub max_flooding_fraction: f64,
+    /// Target minus the largest segment pressure drop per metre, if specified.
+    pub pressure_drop_margin_pa_m: Option<f64>,
+    /// Target minus the largest segment flooding fraction, if specified.
+    pub flooding_margin: Option<f64>,
     /// Largest fraction of a component neglected in a phase's transport
     /// properties, 0 when none is neglected.
     pub max_neglected_transport_fraction: f64,
     pub iterations: usize,
+}
+
+struct BedHydraulics {
+    flooding: Vec<f64>,
+    drops_pa_m: Vec<f64>,
+    liquid_holdup_fractions: Vec<f64>,
 }
 
 /// Inputs shared by every segment.
@@ -815,13 +827,12 @@ impl RateColumn<'_, '_> {
         let mut pressure_updates = 0;
         loop {
             let (segments, props, _) = self.evaluate(&values, target)?;
-            let (flooding, drops) = self.hydraulics(&props)?;
+            let hydraulics = self.hydraulics(&props)?;
             if vendor_drop && self.spec.couple_pressure_drop {
                 return self.finish(
                     &segments,
                     &props,
-                    flooding,
-                    drops,
+                    hydraulics,
                     self.boundary_pressures_pa.clone(),
                     iterations,
                 );
@@ -830,12 +841,12 @@ impl RateColumn<'_, '_> {
             pressures.push(self.pressure);
             let dz = self.height_m / segments.len() as f64;
             let mut cumulative_drop = 0.0;
-            for drop_per_m in &drops {
+            for drop_per_m in &hydraulics.drops_pa_m {
                 cumulative_drop += drop_per_m * dz;
                 pressures.push(self.pressure + cumulative_drop);
             }
             if !self.spec.couple_pressure_drop {
-                return self.finish(&segments, &props, flooding, drops, pressures, iterations);
+                return self.finish(&segments, &props, hydraulics, pressures, iterations);
             }
             let bottom = *pressures.last().expect("bed boundary");
             // Keep trial pressures in the correlation's domain. A capped
@@ -858,8 +869,7 @@ impl RateColumn<'_, '_> {
                 return self.finish(
                     &segments,
                     &props,
-                    flooding,
-                    drops,
+                    hydraulics,
                     self.boundary_pressures_pa.clone(),
                     iterations,
                 );
@@ -879,49 +889,44 @@ impl RateColumn<'_, '_> {
         }
     }
 
-    fn hydraulics(&self, props: &[Props]) -> Result<(Vec<f64>, Vec<f64>), String> {
+    fn hydraulics(&self, props: &[Props]) -> Result<BedHydraulics, String> {
         let packing = self.packing();
         let mut flooding = Vec::with_capacity(props.len());
         let mut drops = Vec::with_capacity(props.len());
+        let mut liquid_holdup_fractions = Vec::new();
         for (j, pr) in props.iter().enumerate() {
-            let fraction = if self.spec.flooding_correlation
-                == pd::FloodingCorrelation::VendorRating
+            let annotate = |error| format!("rate-based segment {}: {error}", j + 1);
+            let stichlmair = if self.spec.flooding_correlation
+                == pd::FloodingCorrelation::Stichlmair1989
+                || self.spec.pressure_drop_correlation == PressureDropCorrelation::Stichlmair1989
             {
-                let rating = self
-                    .spec
-                    .specified_hydraulics
-                    .expect("flood rating checked");
-                let gas_flow = pr.gas_film.mass_flux_kg_m2_s * self.cross_section_m2();
-                gas_flow
-                    / rating
-                        .flood_gas_flow_kg_s
-                        .expect("checked gas flow at flooding")
+                Some(
+                    pd::StichlmairBed::new(self.spec.packing, pr.gas_film, &pr.liquid_film)
+                        .map_err(annotate)?,
+                )
             } else {
-                let p = self.boundary_pressures_pa[j].midpoint(self.boundary_pressures_pa[j + 1]);
-                pd::flooding_fraction(&packing, &pr.gas_film, &pr.liquid_film, p)?
+                None
             };
-            let drop_per_m = match self.spec.pressure_drop_correlation {
-                PressureDropCorrelation::Robbins1991 => pd::robbins_pressure_drop_pa_m(
-                    &packing,
-                    &pr.gas_film,
-                    &pr.liquid_film,
-                    self.boundary_pressures_pa[j].midpoint(self.boundary_pressures_pa[j + 1]),
-                )?,
-                PressureDropCorrelation::BilletSchultes1999 => {
-                    pd::billet_schultes_pressure_drop_pa_m(
-                        self.spec.packing.billet_schultes_data(),
-                        &pr.gas_film,
-                        &pr.liquid_film,
-                        self.spec.diameter_m.expect("diameter checked"),
-                    )?
+            let p = self.boundary_pressures_pa[j].midpoint(self.boundary_pressures_pa[j + 1]);
+            let fraction = match self.spec.flooding_correlation {
+                pd::FloodingCorrelation::KisterGill => {
+                    pd::flooding_fraction(&packing, &pr.gas_film, &pr.liquid_film, p)?
                 }
-                PressureDropCorrelation::VendorRating => {
-                    self.spec
+                pd::FloodingCorrelation::Stichlmair1989 => stichlmair
+                    .as_ref()
+                    .expect("Stichlmair bed initialized")
+                    .flooding_fraction()
+                    .map_err(annotate)?,
+                pd::FloodingCorrelation::VendorRating => {
+                    let rating = self
+                        .spec
                         .specified_hydraulics
-                        .expect("specified pressure drop rating checked")
-                        .pressure_drop_pa
-                        .expect("specified pressure drop checked")
-                        / self.height_m
+                        .expect("flood rating checked");
+                    let gas_flow = pr.gas_film.mass_flux_kg_m2_s * self.cross_section_m2();
+                    gas_flow
+                        / rating
+                            .flood_gas_flow_kg_s
+                            .expect("checked gas flow at flooding")
                 }
             };
             if !(fraction.is_finite() && fraction < 1.0) {
@@ -930,6 +935,37 @@ impl RateColumn<'_, '_> {
                     j + 1
                 ));
             }
+            let (drop_per_m, liquid_holdup) = match self.spec.pressure_drop_correlation {
+                PressureDropCorrelation::Robbins1991 => (
+                    pd::robbins_pressure_drop_pa_m(&packing, &pr.gas_film, &pr.liquid_film, p)?,
+                    None,
+                ),
+                PressureDropCorrelation::BilletSchultes1999 => {
+                    let (drop, holdup) = pd::billet_schultes_irrigated_hydraulics(
+                        self.spec.packing.billet_schultes_data(),
+                        &pr.gas_film,
+                        &pr.liquid_film,
+                        self.spec.diameter_m.expect("diameter checked"),
+                    )
+                    .map_err(annotate)?;
+                    (drop, Some(holdup))
+                }
+                PressureDropCorrelation::Stichlmair1989 => stichlmair
+                    .as_ref()
+                    .expect("Stichlmair bed initialized")
+                    .irrigated_hydraulics()
+                    .map(|(drop, holdup)| (drop, Some(holdup)))
+                    .map_err(annotate)?,
+                PressureDropCorrelation::VendorRating => (
+                    self.spec
+                        .specified_hydraulics
+                        .expect("specified pressure drop rating checked")
+                        .pressure_drop_pa
+                        .expect("specified pressure drop checked")
+                        / self.height_m,
+                    None,
+                ),
+            };
             if self.spec.pressure_drop_correlation == PressureDropCorrelation::BilletSchultes1999
                 && fraction > 0.70
             {
@@ -960,16 +996,20 @@ impl RateColumn<'_, '_> {
                 ));
             }
             drops.push(drop_per_m);
+            liquid_holdup_fractions.extend(liquid_holdup);
         }
-        Ok((flooding, drops))
+        Ok(BedHydraulics {
+            flooding,
+            drops_pa_m: drops,
+            liquid_holdup_fractions,
+        })
     }
 
     fn finish(
         &self,
         segments: &[Segment],
         props: &[Props],
-        flooding: Vec<f64>,
-        drops: Vec<f64>,
+        hydraulics: BedHydraulics,
         boundary_pressures: Vec<f64>,
         iterations: usize,
     ) -> Result<Solved, String> {
@@ -1038,12 +1078,37 @@ impl RateColumn<'_, '_> {
                 self.spec.gas_transport_neglected, self.spec.liquid_transport_neglected
             ));
         }
-        let pressure_drop_pa = self
+        let pressure_drop_pa =
+            if self.spec.pressure_drop_correlation == PressureDropCorrelation::VendorRating {
+                self.spec
+                    .specified_hydraulics
+                    .and_then(|rating| rating.pressure_drop_pa)
+                    .expect("specified drop checked")
+            } else {
+                hydraulics.drops_pa_m.iter().sum::<f64>() * dz
+            };
+        let max_flooding_fraction = hydraulics.flooding.iter().copied().fold(0.0, f64::max);
+        let max_drop = hydraulics.drops_pa_m.iter().copied().fold(0.0, f64::max);
+        let pressure_drop_margin_pa_m = self
             .spec
-            .specified_hydraulics
-            .and_then(|rating| rating.pressure_drop_pa)
-            .unwrap_or_else(|| drops.iter().sum::<f64>() * dz);
-        let max_flooding_fraction = flooding.iter().copied().fold(0.0, f64::max);
+            .max_pressure_drop_pa_m
+            .map(|target| target - max_drop);
+        let flooding_margin = self
+            .spec
+            .max_flooding_fraction
+            .map(|target| target - max_flooding_fraction);
+        if let Some(margin) = pressure_drop_margin_pa_m.filter(|margin| *margin < 0.0) {
+            warnings.push(format!(
+                "rate-based pressure drop exceeds the rating target by {:.1} Pa/m",
+                -margin
+            ));
+        }
+        if let Some(margin) = flooding_margin.filter(|margin| *margin < 0.0) {
+            warnings.push(format!(
+                "rate-based flood fraction exceeds the rating target by {:.2} percentage points",
+                -100.0 * margin
+            ));
+        }
         let profile = RateBasedProfile {
             packing: self.spec.packing,
             diameter_m: self.spec.diameter_m.expect("checked diameter"),
@@ -1057,13 +1122,16 @@ impl RateColumn<'_, '_> {
             liquid_mole_fractions: props.iter().map(|p| p.x.clone()).collect(),
             fluxes_mol_s: segments.iter().map(|s| s.flux.clone()).collect(),
             interfacial_area_m2_m3: props.iter().map(|p| p.area_m2_m3).collect(),
-            flooding_fractions: flooding,
-            pressure_drops_pa_m: drops,
+            flooding_fractions: hydraulics.flooding,
+            pressure_drops_pa_m: hydraulics.drops_pa_m,
+            liquid_holdup_fractions: hydraulics.liquid_holdup_fractions,
             pressure_drop_coupled: self.spec.couple_pressure_drop,
             hydraulics_specified,
             estimated_boundary_pressures_pa: boundary_pressures,
             pressure_drop_pa,
             max_flooding_fraction,
+            pressure_drop_margin_pa_m,
+            flooding_margin,
             max_neglected_transport_fraction: neglected,
             iterations,
         };
