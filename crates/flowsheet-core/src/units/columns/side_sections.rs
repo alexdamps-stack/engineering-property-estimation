@@ -21,7 +21,7 @@
 //!   `S = B + V_1 − F_steam`, so the stripper adds no flow unknown beyond its
 //!   stage vapor flows.
 
-use super::mesh::{self, TEMPERATURE_SCALE};
+use super::mesh::{self, BalanceScale, TEMPERATURE_SCALE};
 use super::stages::{ColumnEnds, Stage, StageCascade, StageFeed, StageProperties};
 use crate::units::CalcContext;
 use thermo_models::RootSelection;
@@ -199,8 +199,9 @@ impl StripperSection {
         properties: &[StageProperties],
         active: &[usize],
         flow: f64,
+        scale: BalanceScale,
     ) -> Result<Vec<f64>, String> {
-        let mut out = mesh::residuals(cascade, properties, self.ends(), active, flow)?;
+        let mut out = mesh::residuals(cascade, properties, self.ends(), active, flow, scale)?;
         let last = self.stages - 1;
         match self.bottom {
             Stripping::Steam(_) => {}

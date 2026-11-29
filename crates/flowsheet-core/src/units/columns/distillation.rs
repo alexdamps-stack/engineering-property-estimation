@@ -13,7 +13,7 @@
 use property_packages::SaturationKind;
 use thermo_types::{CalculationError, Phase};
 
-use super::mesh::{self, TEMPERATURE_SCALE};
+use super::mesh::{self, BalanceScale, TEMPERATURE_SCALE};
 use super::side_sections::{Cooling, SideSections, SideStripperProfile, Stripping};
 use super::stages::{
     ColumnEnds, Condenser, PlacedPackedSection, Stage, StageCascade, StageFeed, StageProperties,
@@ -863,7 +863,7 @@ impl Column<'_, '_> {
         }
     }
 
-    fn residual(&self, values: &[f64]) -> Result<Vec<f64>, String> {
+    fn residual(&self, values: &[f64], scale: BalanceScale) -> Result<Vec<f64>, String> {
         let Evaluated {
             decoded,
             properties,
@@ -877,6 +877,7 @@ impl Column<'_, '_> {
             ends,
             &self.active_components,
             self.flow,
+            scale,
         )?;
         for ((stripper, own), props) in self
             .sections
@@ -885,7 +886,13 @@ impl Column<'_, '_> {
             .zip(&decoded.strippers)
             .zip(&stripper_properties)
         {
-            out.extend(stripper.residuals(own, props, &self.active_components, self.flow)?);
+            out.extend(stripper.residuals(
+                own,
+                props,
+                &self.active_components,
+                self.flow,
+                scale,
+            )?);
         }
         if self.equations.is_empty() {
             return Ok(out);
@@ -923,7 +930,8 @@ impl Column<'_, '_> {
     /// Specification residuals of a column solved at fixed flows.
     fn spec_residuals(&self, profile: &[f64], flows: &[f64]) -> Result<Vec<f64>, String> {
         let values: Vec<f64> = profile.iter().chain(flows).copied().collect();
-        let r = self.residual(&values)?;
+        // The specification rows do not depend on the balance scaling.
+        let r = self.residual(&values, BalanceScale::Feed)?;
         Ok(r[r.len() - self.equations.len()..].to_vec())
     }
 
@@ -932,7 +940,7 @@ impl Column<'_, '_> {
         let (distillate, reflux) = self.flows(flows);
         let fixed = self.with_fixed_flows(distillate, reflux);
         fixed.decode(profile)?;
-        Ok(mesh::solve(profile.to_vec(), |v| fixed.residual(v))?.0)
+        Ok(mesh::solve(profile.to_vec(), |v, scale| fixed.residual(v, scale))?.0)
     }
 
     /// Outer Newton iteration on the free flows: every evaluation solves the
@@ -1377,7 +1385,7 @@ pub(super) fn calculate_sections(
                 .copied()
                 .chain(column.flow_variables(d_start, l_start))
                 .collect();
-            mesh::solve(start, |values| column.residual(values)).ok()
+            mesh::solve(start, |values, scale| column.residual(values, scale)).ok()
         })
         .flatten();
     let (solved, iterations) = match warm_solve {
@@ -1563,14 +1571,14 @@ fn column_solve(
     reflux: f64,
 ) -> Result<(Vec<f64>, usize), String> {
     if column.equations.is_empty() {
-        return mesh::solve(initial, |values| column.residual(values));
+        return mesh::solve(initial, |values, scale| column.residual(values, scale));
     }
     let flows = column.flow_variables(distillate, reflux);
     let (profile, flows) = column
         .converge_flows(initial, flows)
         .map_err(|e| format!("column specifications cannot be met: {e}"))?;
     let start: Vec<f64> = profile.into_iter().chain(flows).collect();
-    mesh::solve(start, |values| column.residual(values))
+    mesh::solve(start, |values, scale| column.residual(values, scale))
         .map_err(|e| format!("column specifications cannot be met: {e}"))
 }
 

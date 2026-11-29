@@ -15,6 +15,50 @@ const ENTHALPY_SCALE: f64 = 10_000.0;
 const MIN_VAPOR_LIQUID_VOLUME_RATIO: f64 = 1.05;
 const MAX_ITERATIONS: usize = 40;
 const RESIDUAL_TOLERANCE: f64 = 2e-11;
+/// Largest feed-scaled residual from which a first phase of [`solve`] that
+/// stopped short of its tolerance still hands its iterate to the
+/// component-scaled phase.
+/// It only selects a starting point; it is not a convergence criterion.
+const FINISH_START: f64 = 1e-6;
+
+/// Scaling of the stage component balances in [`residuals`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BalanceScale {
+    /// In minus out divided by the total feed: the trace rows are negligible
+    /// in the merit function, which drives the major components first.
+    Feed,
+    /// [`component_balance`]: each component relative to its own stage flow
+    /// (capped at the feed), the convergence criterion of the column.
+    Component,
+}
+
+/// Scaled component balance of one stage from the component flow entering
+/// (`entering`, feeds included) and leaving (`leaving`, draws included) the
+/// stage, mol/s, and the total column feed `flow`:
+/// `ln(entering/leaving)·(1 + leaving/flow)`.
+///
+/// Near closure the row is `(in − out)/s` with `s = out·F/(out + F)`, a
+/// smooth minimum of the component's own stage flow and the total feed. A
+/// component reaching the column only in traces (#276) has balance terms many
+/// orders of magnitude below the total feed: divided by the feed, its rows
+/// were below the tolerance whatever its profile, and so small that the
+/// Jacobian was singular or the Newton step lost the trace distribution.
+/// Scaled by its own flow the row is a relative balance, and in logarithmic
+/// form it is nearly linear in the logarithmic composition unknowns however
+/// far the trace profile is from closure. Because `s` never exceeds the feed,
+/// a converged row also satisfies the former feed-scaled criterion: the
+/// tolerance is only tightened.
+fn component_balance(entering: f64, leaving: f64, flow: f64) -> f64 {
+    let difference = entering - leaving;
+    let log_ratio = if difference.abs() <= 0.5 * leaving && leaving > 0.0 {
+        // Preserve the small imbalance even when both flows have large
+        // logarithms in magnitude.
+        (difference / leaving).ln_1p()
+    } else {
+        entering.ln() - leaving.ln()
+    };
+    log_ratio * (1.0 + leaving / flow)
+}
 
 /// Stage temperatures stay inside the package interval and the interval of the
 /// package's bubble/dew solver.
@@ -34,12 +78,21 @@ pub(super) fn temperature_range(ctx: &CalcContext<'_>) -> Result<[f64; 2], Strin
 }
 
 pub(super) fn active_components(z: &[f64]) -> Result<Vec<usize>, String> {
-    let active: Vec<_> = (0..z.len()).filter(|&i| z[i] > 0.0).collect();
+    let mut active: Vec<_> = (0..z.len()).filter(|&i| z[i] > 0.0).collect();
     if active.len() < 2 {
-        Err("column requires at least two components in the feed".into())
-    } else {
-        Ok(active)
+        return Err("column requires at least two components in the feed".into());
     }
+    // Total-flow closure supplies the reference component's balance. Make
+    // that component abundant so cancellation cannot hide a trace imbalance.
+    let reference = active
+        .iter()
+        .enumerate()
+        .max_by(|&(_, &a), &(_, &b)| z[a].total_cmp(&z[b]))
+        .map(|(position, _)| position)
+        .expect("checked active components");
+    let reference = active.remove(reference);
+    active.push(reference);
+    Ok(active)
 }
 
 pub(super) fn log_ratios(phase: &[f64], active: &[usize]) -> Vec<f64> {
@@ -117,12 +170,15 @@ pub(super) fn properties(
         .collect()
 }
 
+/// Stage MESH residuals: log equilibrium ratios, component balances scaled
+/// as `scale` selects, and internal energy balances divided by the feed.
 pub(super) fn residuals(
     cascade: &StageCascade,
     properties: &[StageProperties],
     ends: ColumnEnds,
     active: &[usize],
     flow: f64,
+    scale: BalanceScale,
 ) -> Result<Vec<f64>, String> {
     let balances = cascade.residuals(properties)?;
     let mut out = Vec::new();
@@ -143,11 +199,27 @@ pub(super) fn residuals(
         );
         // The total condenser inherits the incoming vapor's composition.
         if !total_condenser {
-            out.extend(
-                active[..active.len() - 1]
+            let above = j.checked_sub(1).map(|k| &cascade.stages[k]);
+            let below = cascade.stages.get(j + 1);
+            out.extend(active[..active.len() - 1].iter().map(|&i| {
+                if scale == BalanceScale::Feed {
+                    return balance.component_mol_s[i] / flow;
+                }
+                // The terms of `StageCascade::residuals`, summed separately
+                // so that a trace flow keeps its relative precision.
+                let fed: f64 = cascade
+                    .feeds
                     .iter()
-                    .map(|&i| balance.component_mol_s[i] / flow),
-            );
+                    .filter(|f| f.stage == j + 1)
+                    .map(|f| f.molar_flow_mol_s * f.z[i])
+                    .sum();
+                let entering = above.map_or(0.0, |a| a.liquid_mol_s * a.x[i])
+                    + below.map_or(0.0, |b| b.vapor_mol_s * b.y[i])
+                    + fed;
+                let leaving =
+                    stage.liquid_out_mol_s() * stage.x[i] + stage.vapor_out_mol_s() * stage.y[i];
+                component_balance(entering, leaving, flow)
+            }));
         }
         if !end_duty {
             out.push(balance.energy_w / flow / ENTHALPY_SCALE);
@@ -285,11 +357,118 @@ fn norm(values: &[f64]) -> f64 {
     values.iter().map(|x| x.abs()).fold(0.0, f64::max)
 }
 
-pub(super) fn solve(
+/// Finite-difference Jacobian of `residual` at `variables`, where it is `r`.
+/// Forward differences, or central differences when `central`; a side whose
+/// evaluation fails is replaced by the other one.
+fn jacobian(
+    variables: &[f64],
+    r: &[f64],
+    residual: &impl Fn(&[f64]) -> Result<Vec<f64>, String>,
+    central: bool,
+) -> Result<Vec<Vec<f64>>, String> {
+    let n = variables.len();
+    let mut jacobian = vec![vec![0.0; n]; n];
+    let mut trial = variables.to_vec();
+    let mut evaluate = |k: usize, value: f64| {
+        trial[k] = value;
+        let shifted = residual(&trial);
+        trial[k] = variables[k];
+        shifted.map(|shifted| (value, shifted))
+    };
+    for (k, &value) in variables.iter().enumerate() {
+        let h = 1e-6 * value.abs().max(1.0);
+        let upper = evaluate(k, value + h);
+        let lower = if central || upper.is_err() {
+            Some(evaluate(k, value - h))
+        } else {
+            None
+        };
+        let base = || (value, r.to_vec());
+        let ((high, r_high), (low, r_low)) = match (upper, lower) {
+            (Ok(upper), Some(Ok(lower))) => (upper, lower),
+            (Ok(upper), _) => (upper, base()),
+            (Err(_), Some(Ok(lower))) => (base(), lower),
+            (Err(e), None) | (Err(_), Some(Err(e))) => {
+                return Err(format!("column Jacobian: {e}"));
+            }
+        };
+        let delta = high - low;
+        for (row, (new, old)) in jacobian.iter_mut().zip(r_high.iter().zip(&r_low)) {
+            row[k] = (new - old) / delta;
+        }
+    }
+    Ok(jacobian)
+}
+
+/// Newton step `−J⁻¹ r`. With `equilibrate` every row is first divided by
+/// its largest entry, so that the singularity test of the elimination is
+/// relative to each equation rather than to the largest entry of the matrix.
+fn newton_step(mut jacobian: Vec<Vec<f64>>, r: &[f64], equilibrate: bool) -> Option<Vec<f64>> {
+    let mut rhs: Vec<f64> = r.iter().map(|v| -v).collect();
+    if equilibrate {
+        for (row, b) in jacobian.iter_mut().zip(&mut rhs) {
+            let scale = row.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            if !(scale.is_finite() && scale > 0.0) {
+                return None;
+            }
+            row.iter_mut().for_each(|v| *v /= scale);
+            *b /= scale;
+        }
+    }
+    solve_dense(jacobian, rhs)
+}
+
+/// Backtracking line search along `step`: the first trial with a smaller
+/// max-norm residual than `error`.
+fn line_search(
+    variables: &[f64],
+    step: &[f64],
+    error: f64,
+    residual: &impl Fn(&[f64]) -> Result<Vec<f64>, String>,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    (0..24).find_map(|backtrack| {
+        let scale = 0.5_f64.powi(backtrack);
+        let trial: Vec<f64> = variables
+            .iter()
+            .zip(step)
+            .map(|(value, delta)| value + scale * delta)
+            .collect();
+        residual(&trial)
+            .ok()
+            .filter(|rt| norm(rt) < error)
+            .map(|rt| (trial, rt))
+    })
+}
+
+/// A Newton iteration that stopped short of the tolerance.
+struct Stopped {
+    message: String,
+    /// The last accepted iterate, its max-norm residual and iteration count.
+    variables: Vec<f64>,
+    error: f64,
+    iterations: usize,
+}
+
+/// Damped Newton iteration from `variables`, where the residual is `r`, to
+/// [`RESIDUAL_TOLERANCE`] in the max norm. Each iteration uses a
+/// forward-difference Jacobian; when it is singular or its step finds no
+/// decrease, the iteration is repeated once with a central-difference
+/// Jacobian (second-order truncation error) and equilibrated rows before the
+/// iteration stops (#276). `label` names the residual in messages.
+fn newton(
     mut variables: Vec<f64>,
-    residual: impl Fn(&[f64]) -> Result<Vec<f64>, String>,
-) -> Result<(Vec<f64>, usize), String> {
-    let mut r = residual(&variables).map_err(|e| format!("column initialization: {e}"))?;
+    mut r: Vec<f64>,
+    residual: &impl Fn(&[f64]) -> Result<Vec<f64>, String>,
+    label: &str,
+) -> Result<(Vec<f64>, usize), Box<Stopped>> {
+    let stop = |message: String, variables: Vec<f64>, error: f64, iterations: usize| {
+        Box::new(Stopped {
+            message,
+            variables,
+            error,
+            iterations,
+        })
+    };
     for iteration in 0..=MAX_ITERATIONS {
         let error = norm(&r);
         if error <= RESIDUAL_TOLERANCE {
@@ -298,50 +477,67 @@ pub(super) fn solve(
         if iteration == MAX_ITERATIONS {
             break;
         }
-        let n = variables.len();
-        let mut jacobian = vec![vec![0.0; n]; n];
-        let mut trial = variables.clone();
-        for (k, &value) in variables.iter().enumerate() {
-            let h = 1e-6 * value.abs().max(1.0);
-            trial[k] = value + h;
-            let shifted = match residual(&trial) {
-                Ok(shifted) => shifted,
-                Err(_) => {
-                    trial[k] = value - h;
-                    residual(&trial).map_err(|e| format!("column Jacobian: {e}"))?
-                }
-            };
-            let delta = trial[k] - value;
-            for (row, (&new, old)) in jacobian.iter_mut().zip(shifted.iter().zip(&r)) {
-                row[k] = (new - old) / delta;
-            }
-            trial[k] = value;
-        }
-        let step = solve_dense(jacobian, r.iter().map(|v| -v).collect())
-            .ok_or("column MESH Jacobian is singular")?;
+        let mut failure = String::new();
         let mut accepted = None;
-        for backtrack in 0..24 {
-            let scale = 0.5_f64.powi(backtrack);
-            for ((trial, value), delta) in trial.iter_mut().zip(&variables).zip(&step) {
-                *trial = value + scale * delta;
-            }
-            if let Ok(rt) = residual(&trial)
-                && norm(&rt) < error
-            {
-                accepted = Some(rt);
+        for refined in [false, true] {
+            let jacobian = match jacobian(&variables, &r, residual, refined) {
+                Ok(jacobian) => jacobian,
+                Err(e) => return Err(stop(e, variables, error, iteration)),
+            };
+            let Some(step) = newton_step(jacobian, &r, refined) else {
+                failure = "column MESH Jacobian is singular".into();
+                continue;
+            };
+            accepted = line_search(&variables, &step, error, residual);
+            if accepted.is_some() {
                 break;
             }
+            failure = format!("column MESH line search stalled ({label} {error:.3e})");
         }
-        let Some(next) = accepted else {
-            return Err(format!(
-                "column MESH line search stalled (scaled residual {error:.3e})"
-            ));
+        let Some((trial, next)) = accepted else {
+            return Err(stop(failure, variables, error, iteration));
         };
         variables = trial;
         r = next;
     }
-    Err(format!(
-        "column MESH did not converge in {MAX_ITERATIONS} iterations (scaled residual {:.3e})",
-        norm(&r)
+    let error = norm(&r);
+    Err(stop(
+        format!(
+            "column MESH did not converge in {MAX_ITERATIONS} iterations ({label} {error:.3e})"
+        ),
+        variables,
+        error,
+        MAX_ITERATIONS,
     ))
+}
+
+/// Newton solve of the MESH residuals, `residual(values, scale)`, in two
+/// phases (#276).
+///
+/// The first phase solves with [`BalanceScale::Feed`] component balances,
+/// where trace components are negligible in the merit function and the
+/// major components converge first. The second phase continues from its
+/// solution with [`BalanceScale::Component`] balances until every component,
+/// trace components included, closes its own balance; this is the
+/// convergence criterion of the column. A first phase that stops short of its
+/// tolerance (a stalled line search, a singular Jacobian) at a residual below
+/// [`FINISH_START`] hands its iterate to the second phase, since the
+/// feed-scaled merit cannot resolve trace rows there. The iteration count is
+/// the total of both phases.
+pub(super) fn solve(
+    variables: Vec<f64>,
+    residual: impl Fn(&[f64], BalanceScale) -> Result<Vec<f64>, String>,
+) -> Result<(Vec<f64>, usize), String> {
+    let feed = |values: &[f64]| residual(values, BalanceScale::Feed);
+    let r = feed(&variables).map_err(|e| format!("column initialization: {e}"))?;
+    let (start, first) = match newton(variables, r, &feed, "scaled residual") {
+        Ok(solved) => solved,
+        Err(stopped) if stopped.error <= FINISH_START => (stopped.variables, stopped.iterations),
+        Err(stopped) => return Err(stopped.message),
+    };
+    let component = |values: &[f64]| residual(values, BalanceScale::Component);
+    let r = component(&start)?;
+    newton(start, r, &component, "component-scaled residual")
+        .map(|(solved, second)| (solved, first + second))
+        .map_err(|stopped| stopped.message)
 }
