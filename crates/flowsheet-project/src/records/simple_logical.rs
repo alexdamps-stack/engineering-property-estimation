@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
+    AuditDirection, AuditReference, AuditSource, BalanceSpec,
     ComponentSplitterSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MultiplierSpec,
     SelectorSpec, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, TankSpec,
     VirtualStreamSpec,
@@ -136,10 +137,75 @@ pub(crate) enum SimpleLogicalRecord {
         target: Option<SetTargetRecord>,
     },
     Spreadsheet {},
-    Balance {},
+    Balance {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<BalanceModeRecord>,
+    },
     RecycleBlock {},
     ControlBlock {},
     UserUnit {},
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum BalanceModeRecord {
+    Audit {
+        references: Vec<AuditReferenceRecord>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuditReferenceRecord {
+    source: AuditSourceRecord,
+    direction: AuditDirectionRecord,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AuditSourceRecord {
+    Material(u64),
+    Energy(u64),
+    UnitTerms(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AuditDirectionRecord {
+    In,
+    Out,
+}
+
+impl From<&AuditReference> for AuditReferenceRecord {
+    fn from(reference: &AuditReference) -> Self {
+        Self {
+            source: match reference.source {
+                AuditSource::Material(id) => AuditSourceRecord::Material(id.0),
+                AuditSource::Energy(id) => AuditSourceRecord::Energy(id.0),
+                AuditSource::UnitTerms(id) => AuditSourceRecord::UnitTerms(id.0),
+            },
+            direction: match reference.direction {
+                AuditDirection::In => AuditDirectionRecord::In,
+                AuditDirection::Out => AuditDirectionRecord::Out,
+            },
+        }
+    }
+}
+
+impl From<AuditReferenceRecord> for AuditReference {
+    fn from(record: AuditReferenceRecord) -> Self {
+        Self {
+            source: match record.source {
+                AuditSourceRecord::Material(id) => AuditSource::Material(StreamId(id)),
+                AuditSourceRecord::Energy(id) => AuditSource::Energy(StreamId(id)),
+                AuditSourceRecord::UnitTerms(id) => AuditSource::UnitTerms(UnitId(id)),
+            },
+            direction: match record.direction {
+                AuditDirectionRecord::In => AuditDirection::In,
+                AuditDirectionRecord::Out => AuditDirection::Out,
+            },
+        }
+    }
 }
 
 impl SimpleLogicalRecord {
@@ -221,7 +287,14 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                 }),
             },
             S::Spreadsheet(_) => Self::Spreadsheet {},
-            S::Balance(_) => Self::Balance {},
+            S::Balance(spec) => Self::Balance {
+                mode: match spec {
+                    BalanceSpec::Audit { references } => Some(BalanceModeRecord::Audit {
+                        references: references.iter().map(Into::into).collect(),
+                    }),
+                    BalanceSpec::Legacy => None,
+                },
+            },
             S::RecycleBlock(_) => Self::RecycleBlock {},
             S::ControlBlock(_) => Self::ControlBlock {},
             S::UserUnit(_) => Self::UserUnit {},
@@ -290,7 +363,12 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 }),
             }),
             R::Spreadsheet {} => Self::Spreadsheet(Default::default()),
-            R::Balance {} => Self::Balance(Default::default()),
+            R::Balance { mode } => Self::Balance(match mode {
+                Some(BalanceModeRecord::Audit { references }) => BalanceSpec::Audit {
+                    references: references.into_iter().map(Into::into).collect(),
+                },
+                None => BalanceSpec::Legacy,
+            }),
             R::RecycleBlock {} => Self::RecycleBlock(Default::default()),
             R::ControlBlock {} => Self::ControlBlock(Default::default()),
             R::UserUnit {} => Self::UserUnit(Default::default()),

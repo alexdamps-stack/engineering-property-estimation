@@ -333,6 +333,7 @@ impl Flowsheet {
                             max_scaled_residual: last,
                             tear_residuals: residuals,
                         });
+                        self.audit_balances(&mut report, package.component_ids().len(), progress)?;
                         return Ok(report);
                     }
                     Some(e) => balance_failure = Some(e),
@@ -404,7 +405,10 @@ impl Flowsheet {
         report: &mut Calculation,
         package: &dyn FlowsheetPackage,
     ) -> Result<Option<String>, SolveError> {
-        for u in self.units().filter(|u| !u.kind.is_boundary()) {
+        for u in self
+            .units()
+            .filter(|u| !u.kind.is_boundary() && u.kind != UnitKind::Balance)
+        {
             let ports = self.unit_ports(u);
             let stream = |s: &Option<StreamId>| {
                 s.map_or_else(crate::engine::empty, |s| report.streams[&s].clone())

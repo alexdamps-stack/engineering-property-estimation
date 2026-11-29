@@ -7,7 +7,7 @@ use crate::unit::{
     EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue, SpecProblem, Unit, UnitId,
     UnitKind, UnitSpec, ports_for,
 };
-use crate::units::simple_logical::{SetSource, SetSpec};
+use crate::units::simple_logical::{AuditSource, BalanceSpec, SetSource, SetSpec};
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
 /// the interoperable integer range for JSON readers using binary64 numbers.
@@ -169,6 +169,8 @@ pub enum DiagnosticKind {
     MissingSpecification(UnitId, Vec<&'static str>),
     /// A specified value is outside its admissible range.
     InvalidSpecification(UnitId, SpecIssue),
+    /// A Balance audit reference cannot be used.
+    InvalidBalanceReference(UnitId),
     /// A cycle requires the tear-stream solver rather than the acyclic API.
     RecycleUnsupported(Vec<UnitId>),
     /// The flowsheet contains no feed.
@@ -485,8 +487,8 @@ impl Flowsheet {
     /// every stream is reconnected through the same checks as [`Self::connect`].
     ///
     /// Identifiers must lie in `1..=`[`MAX_IDENTIFIER`]. Identifier counters
-    /// continue after the largest stored identifier (including dangling Set
-    /// references), and tag counters after
+    /// continue after the largest stored or referenced identifier (including dangling
+    /// Set and Balance references), and tag counters after
     /// the largest stored tag number of each series (numbers above
     /// [`MAX_IDENTIFIER`] count as user-chosen names), so new units never
     /// reuse a stored identifier or generated tag. The restored flowsheet
@@ -556,6 +558,21 @@ impl Flowsheet {
                     fs.next_unit = fs.next_unit.max(target.unit.0);
                 }
             }
+            if let Some(BalanceSpec::Audit { references }) = BalanceSpec::of(&unit.spec) {
+                for reference in references {
+                    match reference.source {
+                        AuditSource::Material(id) | AuditSource::Energy(id)
+                            if (1..=MAX_IDENTIFIER).contains(&id.0) =>
+                        {
+                            fs.next_stream = fs.next_stream.max(id.0);
+                        }
+                        AuditSource::UnitTerms(id) if (1..=MAX_IDENTIFIER).contains(&id.0) => {
+                            fs.next_unit = fs.next_unit.max(id.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
         fs.revision = 0;
         Ok(fs)
@@ -575,7 +592,8 @@ impl Flowsheet {
             .diagnostics
             .iter()
             .any(|d| d.kind == DiagnosticKind::InvalidSetLink(id));
-        Some(if open_port || invalid_spec || invalid_link {
+        let invalid_audit = BalanceSpec::of(&unit.spec).and_then(|s| s.reference_error(self)).is_some();
+        Some(if open_port || invalid_spec || invalid_link || invalid_audit {
             UnitStatus::Underspecified
         } else {
             UnitStatus::Ready
@@ -643,6 +661,14 @@ impl Flowsheet {
             out.push(Diagnostic { kind, message });
         }
         for unit in self.units.values() {
+            if let Some(message) =
+                BalanceSpec::of(&unit.spec).and_then(|spec| spec.reference_error(self))
+            {
+                out.push(Diagnostic {
+                    kind: DiagnosticKind::InvalidBalanceReference(unit.id),
+                    message: format!("{}: {message}.", unit.name),
+                });
+            }
             for (index, spec) in unit.ports().iter().enumerate() {
                 let port = PortRef::new(unit.id, index);
                 if spec.medium == PortMedium::Energy

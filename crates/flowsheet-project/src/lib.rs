@@ -49,7 +49,7 @@ pub use project::{
     write_atomically,
 };
 pub use results::{
-    AbsorberProfile, Currency, DistillationColumnEstimate, EnergyStreamResult,
+    AbsorberProfile, AuditResiduals, Currency, DistillationColumnEstimate, EnergyStreamResult,
     EngineeringDensityResult, LiquidExtractorProfile, MaterialExchangeResult, PhaseResult,
     ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionResult,
     RecycleResult, ResultSet, RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate,

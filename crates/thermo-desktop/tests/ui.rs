@@ -797,6 +797,60 @@ fn set_links_are_selected_and_solved_from_the_properties_panel() {
 }
 
 #[test]
+fn balance_audit_form_reports_residuals_and_missing_references() {
+    use flowsheet_core::units::simple_logical::{AuditDirection, BalanceSpec};
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let cooler = ed
+        .fs
+        .units()
+        .find(|u| u.kind == UnitKind::Cooler)
+        .unwrap()
+        .id;
+    let inlet = ed.fs.stream_at(PortRef::new(cooler, 0)).unwrap().id;
+    let outlet = ed.fs.stream_at(PortRef::new(cooler, 1)).unwrap().id;
+    ed.fs.rename_stream(inlet, "Audit inlet");
+    ed.fs.rename_stream(outlet, "Audit outlet");
+    let audit = ed.add_unit_at(UnitKind::Balance, egui::pos2(0.0, 260.0));
+    ed.selection = Some(Selection::Unit(audit));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    for name in ["Audit inlet (material", "Audit outlet (material"] {
+        h.get_by_label("Add reference").click();
+        h.run();
+        h.get_by_label_contains(name).click();
+        h.run();
+    }
+    h.get_all_by_label("Out").nth(1).unwrap().click();
+    h.run();
+    let unit = h.state().editor().fs.unit(audit).unwrap();
+    let Some(BalanceSpec::Audit { references }) = BalanceSpec::of(&unit.spec) else {
+        panic!("expected audit spec");
+    };
+    assert_eq!(references.len(), 2);
+    assert_eq!(references[1].direction, AuditDirection::Out);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Energy residual");
+    h.get_by_label("methane residual");
+    h.get_by_label("⚠ Balance audit failed to close within component and energy tolerances.");
+    assert_eq!(
+        statuses(&mut h)
+            .iter()
+            .find(|(name, _)| name.starts_with("BAL"))
+            .unwrap()
+            .1,
+        ItemStatus::Warning,
+    );
+    h.state_mut().editor_mut().fs.disconnect(outlet).unwrap();
+    h.run();
+    h.get_by_label(&format!(
+        "unavailable balance reference to material stream {outlet}"
+    ));
+}
+
+#[test]
 fn snapshot_demonstration_dark() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     check_snapshot(&mut h, "demonstration_dark");

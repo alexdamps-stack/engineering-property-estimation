@@ -3,7 +3,7 @@ use crate::reaction::{self, Chemistry, ReactionBalance, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
-use crate::units::simple_logical::SetSpec;
+use crate::units::simple_logical::{BalanceSpec, SetSpec, audit};
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
     CalculationStatus, Diagnostic, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
@@ -117,7 +117,7 @@ pub struct Balance {
     pub reaction: Option<ReactionBalance>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct UnitCalculation {
     /// External duty, positive into the unit; it enters the energy balance.
     pub duty_w: f64,
@@ -227,6 +227,7 @@ impl Flowsheet {
     /// Validates the full topology/specification set before returning a stable
     /// topological order. Multiple connections between two units are counted
     /// individually; branched/rejoined graphs are supported, recycles rejected.
+    /// Read-only Balance audits follow the process units.
     pub fn calculation_order(&self) -> Result<Vec<UnitId>, SolveError> {
         let diagnostics = self.diagnostics();
         if !diagnostics.is_empty() {
@@ -241,7 +242,13 @@ impl Flowsheet {
                 cancelled: false,
             });
         }
-        Ok(self.kahn_order(|_| true))
+        let mut order = self.kahn_order(|_| true);
+        order.sort_by_key(|id| {
+            self.unit(*id)
+                .is_some_and(|u| u.kind == UnitKind::Balance)
+                .then_some(*id)
+        });
+        Ok(order)
     }
 
     /// Kahn topological order over Set dependencies and streams accepted by
@@ -294,11 +301,13 @@ impl Flowsheet {
         &self,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
-        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let order = self.calculation_order()?;
         self.validate_inputs(package, feeds)?;
-        self.solve_pass(package, feeds, order, &BTreeMap::new(), progress)
+        let mut report = self.solve_pass(package, feeds, order, &BTreeMap::new(), &mut progress)?;
+        self.audit_balances(&mut report, package.component_ids().len(), progress)?;
+        Ok(report)
     }
 
     pub(crate) fn validate_inputs(
@@ -383,24 +392,28 @@ impl Flowsheet {
             feeds: feeds.clone(),
             package_identity: package.identity().clone(),
             linked_units: BTreeMap::new(),
-            order: order.clone(),
+            order: Vec::with_capacity(order.len()),
             streams: BTreeMap::new(),
             energy_streams: BTreeMap::new(),
             units: BTreeMap::new(),
             recycle: None,
         };
         let total = order.len();
-        for (completed, id) in order.into_iter().enumerate() {
+        for id in order {
+            let u = self.unit(id).expect("checked topology");
+            if u.kind == UnitKind::Balance {
+                continue;
+            }
             let step = SolveProgress {
                 iteration: 0,
-                completed,
+                completed: report.order.len(),
                 total,
                 unit: id,
             };
             if progress(step).is_break() {
                 return Err(SolveError::cancelled());
             }
-            let u = self.unit(id).expect("checked topology");
+            report.order.push(id);
             if let Some(SetSpec {
                 source: Some(source),
                 target: Some(target),
@@ -548,6 +561,40 @@ impl Flowsheet {
         }
         Ok(report)
     }
+
+    pub(crate) fn audit_balances(
+        &self,
+        report: &mut Calculation,
+        count: usize,
+        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<(), SolveError> {
+        let iteration = report.recycle.as_ref().map_or(0, |r| r.iterations);
+        let total = self.units().count();
+        for unit in self.units() {
+            let Some(BalanceSpec::Audit { references }) = BalanceSpec::of(&unit.spec) else {
+                continue;
+            };
+            if progress(SolveProgress {
+                iteration,
+                completed: report.order.len(),
+                total,
+                unit: unit.id,
+            })
+            .is_break()
+            {
+                return Err(SolveError::cancelled());
+            }
+            let result = audit(self, report, references, count).map_err(|message| SolveError {
+                unit: Some(unit.id),
+                message: format!("{}: {message}", unit.name),
+                diagnostics: vec![],
+                cancelled: false,
+            })?;
+            report.order.push(unit.id);
+            report.units.insert(unit.id, result);
+        }
+        Ok(())
+    }
 }
 
 /// One energy port of a unit with the stream attached to it, if any.
@@ -655,7 +702,8 @@ pub(crate) fn empty() -> MaterialStream {
 }
 
 const ZERO_FLOW_WARNING: &str = "Zero inlet flow: passed through as a zero-flow outlet without a thermodynamic state; no duty applied.";
-const SCALED_ENERGY_TOLERANCE: f64 = 2e-9;
+pub(crate) const COMPONENT_TOLERANCE: f64 = 1e-8;
+pub(crate) const SCALED_ENERGY_TOLERANCE: f64 = 2e-9;
 
 /// Empty paths propagate during recycle iteration. At a final state, require
 /// every explicit duty to be feasible with the material that is present.
@@ -1486,7 +1534,7 @@ pub(crate) fn balance(
         || !thermal_scale.is_finite()
         || !flow_scale.is_finite()
         || !scaled_energy.is_finite()
-        || max_scaled > 1e-8
+        || max_scaled > COMPONENT_TOLERANCE
         || scaled_energy.abs() > SCALED_ENERGY_TOLERANCE
     {
         return Err("component or energy balance failed (1e-8 relative component; 2e-9 scaled energy budget)".into());

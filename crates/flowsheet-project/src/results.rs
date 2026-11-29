@@ -269,14 +269,25 @@ pub struct UnitResult {
     pub rotating: Option<RotatingPerformance>,
     /// Engine warnings (for example a single-phase separator).
     pub warnings: Vec<String>,
-    /// Largest scaled component balance residual (internal units only).
+    /// Largest scaled component balance residual (internal units and audits).
     pub max_scaled_component_residual: Option<f64>,
-    /// Scaled energy balance residual (internal units only).
+    /// Scaled energy balance residual (internal units and audits).
     pub scaled_energy_residual: Option<f64>,
+    /// Unscaled residuals of a read-only Balance audit, in package order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_residuals: Option<AuditResiduals>,
     /// Reactors only (format 4): extents, generation and standard heat of
     /// reaction of the solved state. `None` for other units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<ReactionResult>,
+}
+
+/// Signed outlet-minus-inlet residuals of a Balance audit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditResiduals {
+    pub component_flows_mol_s: Vec<f64>,
+    pub energy_w: f64,
 }
 
 /// Reacting terms of a solved reactor.
@@ -975,6 +986,18 @@ impl ResultSet {
                             .balance
                             .as_ref()
                             .map(|b| b.scaled_energy_residual),
+                        audit_residuals: u
+                            .balance
+                            .as_ref()
+                            .filter(|_| {
+                                fs.unit(*id).is_some_and(|unit| {
+                                    unit.kind == flowsheet_core::UnitKind::Balance
+                                })
+                            })
+                            .map(|b| AuditResiduals {
+                                component_flows_mol_s: b.component_residuals_mol_s.clone(),
+                                energy_w: b.energy_residual_w,
+                            }),
                         reaction: u
                             .balance
                             .as_ref()
@@ -1142,6 +1165,9 @@ impl ResultSet {
                 || u.rotating.as_ref().is_some_and(|r| r.numbers().any(bad))
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
+                || u.audit_residuals.as_ref().is_some_and(|r| {
+                    bad(r.energy_w) || r.component_flows_mol_s.iter().any(|v| bad(*v))
+                })
                 || u.reaction.as_ref().is_some_and(|r| {
                     bad(r.standard_reaction_enthalpy_w)
                         || bad(r.mass_residual_kg_s)
@@ -1205,10 +1231,18 @@ impl ResultSet {
         None
     }
 
-    /// Describes the first stored composition or material exchange with a
+    /// Describes the first stored component array with a
     /// component count different from the package, if any.
     pub(crate) fn first_component_mismatch(&self, components: usize) -> Option<String> {
         for (id, u) in &self.units {
+            if let Some(r) = &u.audit_residuals
+                && r.component_flows_mol_s.len() != components
+            {
+                return Some(format!(
+                    "stored balance audit of unit {id} has {} residuals for {components} components",
+                    r.component_flows_mol_s.len(),
+                ));
+            }
             if let Some(r) = &u.reaction
                 && r.generation_mol_s.len() != components
             {

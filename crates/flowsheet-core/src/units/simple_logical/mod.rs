@@ -8,11 +8,14 @@
 //! Logical blocks (adjust, set, spreadsheet, control) have no material
 //! ports; the variable links they need are part of this group's design.
 
+mod balance;
 mod component_splitter;
 mod set;
 mod tank;
 mod virtual_stream;
 
+pub(crate) use balance::audit;
+pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
 pub use component_splitter::ComponentSplitterSpec;
 pub use set::{SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use tank::TankSpec;
@@ -57,7 +60,7 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
         UnitKind::Adjust => kind_info("Adjust", "ADJ", L, &[], &[], 212),
         UnitKind::Set => kind_info("Set", "SET", L, &[], &[], 213),
         UnitKind::Spreadsheet => kind_info("Spreadsheet", "SPRDSHT", L, &[], &[], 214),
-        UnitKind::Balance => kind_info("Balance", "BAL", L, &SINGLE, &[], 215),
+        UnitKind::Balance => kind_info("Balance", "BAL", L, &[], &[], 215),
         UnitKind::RecycleBlock => kind_info("Recycle", "RCY", L, &SINGLE, &[], 216),
         UnitKind::ControlBlock => kind_info("Control block", "CTL", L, &[], &[], 217),
         UnitKind::UserUnit => kind_info("User unit", "UOP", X, &SINGLE, &DUTY, 218),
@@ -73,11 +76,9 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         | UnitKind::Selector
         | UnitKind::VirtualStream
         | UnitKind::Set
-        | UnitKind::Tank => CalculationStatus::Calculated,
-        UnitKind::Balance => CalculationStatus::DrawnOnly(
-            "requires stream references and a solver for unknown balance variables",
-        ),
-        UnitKind::RecycleBlock => CalculationStatus::Calculated,
+        | UnitKind::Tank
+        | UnitKind::Balance
+        | UnitKind::RecycleBlock => CalculationStatus::Calculated,
         _ => DRAWN_ONLY,
     }
 }
@@ -154,10 +155,6 @@ pub struct AdjustSpec {}
 /// Spreadsheet specification (#214).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpreadsheetSpec {}
-
-/// Balance specification (#215).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct BalanceSpec {}
 
 /// Recycle block specification (#216). Placement on a loop selects its
 /// outlet as a tear for the network solver, using the default start and limits.
@@ -245,6 +242,14 @@ impl GroupSpec for SimpleLogicalSpec {
             SimpleLogicalSpec::Tank(s) => s.issues(),
             SimpleLogicalSpec::VirtualStream(s) => s.issues(),
             SimpleLogicalSpec::Set(s) => s.issues(),
+            SimpleLogicalSpec::Balance(BalanceSpec::Audit { references })
+                if references.is_empty() =>
+            {
+                vec![SpecIssue {
+                    field: "balance references",
+                    problem: SpecProblem::Missing,
+                }]
+            }
             _ => Vec::new(),
         }
     }
@@ -253,6 +258,7 @@ impl GroupSpec for SimpleLogicalSpec {
         match self {
             SimpleLogicalSpec::Selector(s) => numbered(PortSpec::inlet("in"), s.inlets).collect(),
             SimpleLogicalSpec::VirtualStream(s) => s.ports(),
+            SimpleLogicalSpec::Balance(BalanceSpec::Legacy) => SINGLE.to_vec(),
             _ => Vec::new(),
         }
     }

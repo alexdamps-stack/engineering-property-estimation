@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use flowsheet_core::units::simple_logical::{SetSource, SetSpec};
+use flowsheet_core::units::simple_logical::{AuditSource, BalanceSpec, SetSource, SetSpec};
 use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -126,9 +126,55 @@ impl Fingerprints {
                 units.insert(u.id, closure_fp(&inputs, pfp, u.id));
             }
         }
-        Self {
+        let mut fingerprints = Self {
             package: package_fp,
             units,
+        };
+        if package_fp.is_some() {
+            for u in fs.units() {
+                if let Some(BalanceSpec::Audit { references }) = BalanceSpec::of(&u.spec) {
+                    let mut h = Fnv::new();
+                    h.field("balance-audit-v1")
+                        .number(fingerprints.units[&u.id].0);
+                    for reference in references {
+                        match reference.source {
+                            AuditSource::Material(id) | AuditSource::Energy(id) => {
+                                fingerprints.hash_audit_stream(fs, id, &mut h);
+                            }
+                            AuditSource::UnitTerms(id) => {
+                                match fs.unit(id).filter(|u| BalanceSpec::of(&u.spec).is_none()) {
+                                    Some(unit) => {
+                                        h.field("unit").number(fingerprints.units[&id].0);
+                                        for (i, p) in unit.ports().iter().enumerate() {
+                                            if p.medium == PortMedium::Energy
+                                                && let Some(s) = fs.stream_at(PortRef::new(id, i))
+                                            {
+                                                fingerprints.hash_audit_stream(fs, s.id, &mut h);
+                                            }
+                                        }
+                                    }
+                                    None => {
+                                        h.field("missing-unit");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    fingerprints.units.insert(u.id, h.finish());
+                }
+            }
+        }
+        fingerprints
+    }
+
+    fn hash_audit_stream(&self, fs: &Flowsheet, id: StreamId, h: &mut Fnv) {
+        match self.stream(fs, id) {
+            Some(fp) => {
+                h.field("stream").number(id.0).number(fp.0);
+            }
+            None => {
+                h.field("missing-stream");
+            }
         }
     }
 

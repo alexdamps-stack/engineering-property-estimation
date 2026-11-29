@@ -6,7 +6,7 @@ use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
-use flowsheet_core::units::simple_logical::SetSpec;
+use flowsheet_core::units::simple_logical::{BalanceSpec, SetSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
 };
@@ -70,6 +70,11 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         });
     chemistry_form(ui, &mut spec, components, u);
     let issues = spec.issues();
+    if let Some(s @ BalanceSpec::Audit { .. }) = BalanceSpec::of(&spec)
+        && let Some(message) = s.reference_error(&ed.fs)
+    {
+        ui.colored_label(theme.error, message);
+    }
     if let Err(e) = ed.fs.try_set_spec(id, spec) {
         // For example fewer column feeds while the last one is connected.
         ed.status = Some(format!("Specification not changed: {e}."));
@@ -86,13 +91,14 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         feed_composition(ui, ed, id);
     }
 
-    if unit.kind != UnitKind::Set {
+    let ports = unit.ports();
+    if unit.kind != UnitKind::Set && (unit.kind != UnitKind::Balance || !ports.is_empty()) {
         ui.add_space(8.0);
         ui.strong("Connections");
         egui::Grid::new(("ports", id))
             .num_columns(2)
             .show(ui, |ui| {
-                for (i, port) in unit.ports().iter().enumerate() {
+                for (i, port) in ports.iter().enumerate() {
                     let label = match port.medium {
                         PortMedium::Material => port.label(),
                         PortMedium::Energy => format!("{port} (energy)"),
@@ -599,6 +605,24 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ui.label(value_text(stream_summary(sr, u), st));
                         ui.end_row();
                     }
+                }
+                if let Some(audit) = &r.audit_residuals {
+                    ui.label("Audit residuals");
+                    ui.label("Out minus In");
+                    ui.end_row();
+                    if !stale && let Some(package) = &ed.package {
+                        for (id, flow) in package.components.iter().zip(&audit.component_flows_mol_s) {
+                            ui.label(format!("{id} residual"));
+                            ui.label(format_quantity(u, Quantity::MolarFlow, *flow));
+                            ui.end_row();
+                        }
+                    }
+                    ui.label("Energy residual");
+                    ui.label(value_text(
+                        format_quantity(u, Quantity::Duty, audit.energy_w),
+                        stale,
+                    ));
+                    ui.end_row();
                 }
                 if let (Some(c), Some(e)) =
                     (r.max_scaled_component_residual, r.scaled_energy_residual)

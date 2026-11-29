@@ -224,7 +224,7 @@ The test compares pressures within 0.001 Pa and enthalpy changes within
 | Stream selector | #174 | calculated (legacy) | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original specification editor and ISO asset `s6-2103-valve-three-way-type-general` in saved projects. |
 | Tank | #178 | calculated | Adiabatic, specified outlet temperature, or signed duty, with a specified pressure drop. | Matched isenthalpic outlet reference, closure, failure and v4 reload checks in `flowsheet-project/tests/tank.rs`. | One inlet and one bulk outlet. Retains ISO asset `s1-x2063-tank-with-conical-roof-and-flat-bottom`. |
 | Set | #213 | calculated | Copy one scalar from a calculated stream property or unit duty into an unset specification of the same quantity. | Direct equality, balances, invalid links, cycles and v4 reload checks in `flowsheet-project/tests/set_links.rs`. | Logical `SET` block with no material or energy ports. |
-| Balance | #215 | drawn only | General envelope around selected existing streams. | Requires the prerequisites below. | The engine's unit balance checks remain available on all calculable units. |
+| Balance | #215 | calculated (partial) | Read-only audit with signed references to connected material and energy streams and optional unit process terms. | Closed and unclosed envelopes, calculated energy, external material exchange, recycle closure, project round trip and desktop form tests. | The logical block retains its existing `BAL` symbol because the ISO 10628 catalog has no balance-audit symbol. |
 | Recycle | #216 | calculated | Insert the Logical palette's Recycle block in a loop to select its material outlet as the tear. No fields to set. | A10 material and energy conservation case, mixed explicit/automatic tears, version 4 save and reload, and headless desktop wiring and solve. | Passes the inlet state and flow through with zero duty. Retains the existing `RCY` logical box (no ISO 10628 equivalent) and two material ports. |
 
 The network solver cuts every Recycle block outlet that lies on a directed
@@ -279,14 +279,32 @@ outlets and a zero-duty warning. Inventory, level and time-dependent
 operations are outside the steady-state model. Existing v4 tank records
 default to adiabatic operation and zero pressure drop.
 
-A Balance block can form an envelope around streams already connected
-elsewhere and solve for an unknown stream variable. An audit-only first
-step needs signed, non-consuming material and energy stream references
-and result fingerprints for those references. It would report residuals
-after recycle closure and account for heat duty and logical material exchange
-exactly once. Solving unknowns additionally needs degree-of-freedom and rank
-checks, explicit ownership of each calculated variable, and a reflash and
-atomic update path that works within recycle sequencing.
+Balance Audit evaluates an envelope after the process converges, including
+recycle closure. Select each crossing material or energy stream once and
+mark it In or Out. Energy follows its stream direction and retains the
+solved duty's sign. An audit has no physical ports; several audits can
+reference the same stream. For each unit inside the envelope, add its
+process terms as In when they are relevant. These terms include external
+material exchange and its enthalpy, component generation and the negative
+standard heat of reaction, and the net unit duty less duties already
+represented by connected energy streams. Reference energy streams
+separately where they cross the envelope. Internal transfers cancel within
+the envelope.
+
+Results show outlet-minus-inlet component residuals (mol/s) and energy
+residual (W). The component closure budget is 1e-8 relative to the sum of
+absolute component-flow contributions. The energy closure budget is 2e-9
+relative to the largest of absolute energy contributions summed, the
+summed material thermal scale, and 1 W. A mismatch raises a warning and
+retains the residuals and process results. Duplicate or unavailable
+references are input errors. Project format 4 stores the reference IDs,
+directions, and results. Referenced inputs can independently stale the audit.
+Older Balance blocks keep their original ports and connections on load.
+Disconnect those ports and choose **Switch to Audit** to configure an audit.
+
+Solve mode still needs explicit variable ownership, degree-of-freedom and
+rank checks, and a reflash and atomic update path compatible with recycle
+sequencing.
 [Aspen Plus User Guide, chapter 25](https://web.ist.utl.pt/ist11038/acad/Aspen/AspUserGuide10.pdf).
 
 ### Set links

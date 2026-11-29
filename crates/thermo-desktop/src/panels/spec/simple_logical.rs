@@ -2,12 +2,12 @@
 //! simple/logical work package.
 
 use eframe::egui::{ComboBox, Ui};
-use flowsheet_core::Flowsheet;
 use flowsheet_core::units::simple_logical::{
-    MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, SetSource, SetSpec, SetStreamProperty, SetTarget,
+    AuditDirection, AuditReference, AuditSource, BalanceSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, SetSource, SetSpec, SetStreamProperty, SetTarget,
     SetTargetField,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
+use flowsheet_core::{Flowsheet, PortMedium};
 
 use super::{
     count_field, drawn_only_note, note_row, opt_field, value_field, vessel_thermal_fields,
@@ -145,6 +145,7 @@ pub(super) fn form(
             "Place on a recycle loop to use the outlet stream as the tear. The block passes the inlet through unchanged.",
         ),
         SimpleLogicalSpec::Set(s) => set_form(ui, s, fs),
+        SimpleLogicalSpec::Balance(s) => balance_form(ui, s, fs),
         _ => {}
     }
     drawn_only_note(ui, kind);
@@ -252,5 +253,83 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
     note_row(
         ui,
         "Set copies the source value. Select the target's specification mode and leave its input blank.",
+    );
+}
+
+
+fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
+    let BalanceSpec::Audit { references } = spec else {
+        note_row(
+            ui,
+            "Disconnect the legacy Balance ports before switching to Audit mode.",
+        );
+        ui.label("Mode");
+        if ui.button("Switch to Audit").clicked() {
+            *spec = BalanceSpec::default();
+        }
+        ui.end_row();
+        return;
+    };
+    note_row(
+        ui,
+        "Audit reads converged results. Choose each crossing and its direction.",
+    );
+    let streams = fs.streams().filter_map(|s| {
+        let (source, medium) = match fs.stream_medium(s.id)? {
+            PortMedium::Material => (AuditSource::Material(s.id), "material"),
+            PortMedium::Energy => (AuditSource::Energy(s.id), "energy"),
+        };
+        Some((source, format!("{} ({medium}, {})", s.name, s.id)))
+    });
+    let terms = fs.units().filter_map(|u| {
+        let source = AuditSource::UnitTerms(u.id);
+        source
+            .is_available(fs)
+            .then(|| (source, format!("{} (process terms, {})", u.name, u.id)))
+    });
+    let choices: Vec<_> = streams.chain(terms).collect();
+    let mut remove = None;
+    for (i, reference) in references.iter_mut().enumerate() {
+        let label = choices
+            .iter()
+            .find(|(source, _)| *source == reference.source)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| format!("Unavailable {}", reference.source));
+        ui.label(label);
+        ui.push_id(i, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut reference.direction, AuditDirection::In, "In");
+                ui.selectable_value(&mut reference.direction, AuditDirection::Out, "Out");
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        });
+        ui.end_row();
+    }
+    if let Some(i) = remove {
+        references.remove(i);
+    }
+    let label = ui.label("Add reference");
+    ComboBox::from_id_salt("audit_source")
+        .selected_text("Choose a stream or unit")
+        .show_ui(ui, |ui| {
+            for (source, name) in choices {
+                if !references.iter().any(|r| r.source == source)
+                    && ui.selectable_label(false, name).clicked()
+                {
+                    references.push(AuditReference {
+                        source,
+                        direction: AuditDirection::In,
+                    });
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
+    note_row(
+        ui,
+        "Use process terms as In for equipment inside the envelope. They include unstreamed duty, material exchange and reaction generation.",
     );
 }
