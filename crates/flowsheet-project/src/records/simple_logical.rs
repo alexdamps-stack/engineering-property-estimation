@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use flowsheet_core::SeparatorThermal;
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    ComponentSplitterSpec, MAX_SELECTOR_INLETS, MultiplierSpec, SelectorSpec, TankSpec,
+    ComponentSplitterSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MultiplierSpec,
+    SelectorSpec, TankSpec, VirtualStreamSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,12 @@ pub(crate) enum SimpleLogicalRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selected_inlet: Option<u16>,
     },
+    VirtualStream {
+        inlets: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected_inlet: Option<u16>,
+        outlet_factors: Vec<f64>,
+    },
     StreamCutter {},
     Tank {
         #[serde(default = "adiabatic")]
@@ -63,6 +70,7 @@ impl SimpleLogicalRecord {
                 overhead_recovery.values().copied().collect()
             }
             Self::Multiplier { factor } => factor.iter().copied().collect(),
+            Self::VirtualStream { outlet_factors, .. } => outlet_factors.clone(),
             Self::Tank {
                 thermal,
                 pressure_drop_pa,
@@ -91,6 +99,11 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
             S::Selector(s) => Self::Selector {
                 inlets: s.inlets,
                 selected_inlet: s.selected_inlet,
+            },
+            S::VirtualStream(s) => Self::VirtualStream {
+                inlets: s.inlets,
+                selected_inlet: s.selected_inlet,
+                outlet_factors: s.outlet_factors.clone(),
             },
             S::StreamCutter(_) => Self::StreamCutter {},
             S::Tank(s) => Self::Tank {
@@ -129,6 +142,23 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 inlets: count_in(inlets, "inlets", 2..=MAX_SELECTOR_INLETS)?,
                 selected_inlet,
             }),
+            R::VirtualStream {
+                inlets,
+                selected_inlet,
+                outlet_factors,
+            } => {
+                let inlets = count_in(inlets, "inlets", 1..=MAX_VIRTUAL_STREAM_PORTS)?;
+                if !(1..=usize::from(MAX_VIRTUAL_STREAM_PORTS)).contains(&outlet_factors.len()) {
+                    return Err(format!(
+                        "outlets must be between 1 and {MAX_VIRTUAL_STREAM_PORTS}"
+                    ));
+                }
+                Self::VirtualStream(VirtualStreamSpec {
+                    inlets,
+                    selected_inlet,
+                    outlet_factors,
+                })
+            }
             R::StreamCutter {} => Self::StreamCutter(Default::default()),
             R::Tank {
                 thermal,

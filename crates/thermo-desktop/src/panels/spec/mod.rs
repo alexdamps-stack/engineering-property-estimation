@@ -365,9 +365,13 @@ pub(super) fn optional_field(
 
 /// A value that always has a default (for example a pressure drop of zero).
 fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: DisplayUnits) {
-    ui.label(label);
+    let label = ui.label(label);
     let mut shown = u.si_to_display(q, *si);
-    if ui.add(drag_value(&mut shown, q, u)).changed() {
+    if ui
+        .add(drag_value(&mut shown, q, u))
+        .labelled_by(label.id)
+        .changed()
+    {
         *si = u.display_to_si(q, shown);
     }
     ui.end_row();

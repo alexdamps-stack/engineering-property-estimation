@@ -67,7 +67,7 @@ kind_records! {
     Feed, Product, Mixer, Heater, Cooler, Valve, Separator, Splitter, HeatExchanger, Pump,
     Compressor, Expander,
     // Format version 4 (A17).
-    EnergySource, EnergySink, ComponentSplitter, Multiplier, Selector, StreamCutter,
+    EnergySource, EnergySink, ComponentSplitter, Multiplier, Selector, VirtualStream, StreamCutter,
     ThreePhaseSeparator, Decanter, Tank, AirCooler, FiredHeater, MultiStreamExchanger,
     MultistageCompressor, PipeSegment, ReliefValve, ShortcutColumn, DistillationColumn, Absorber,
     ThreePhaseColumn, LiquidExtractor, PetroleumFractionator, ConversionReactor, YieldReactor,

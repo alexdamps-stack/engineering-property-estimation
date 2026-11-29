@@ -2,8 +2,8 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::SimpleLogicalSpec;
-use flowsheet_core::units::simple_logical::{MultiplierSpec, SelectorSpec};
-use flowsheet_core::{PortRef, StreamId, UnitId, UnitKind, UnitSpec};
+use flowsheet_core::units::simple_logical::{MultiplierSpec, SelectorSpec, VirtualStreamSpec};
+use flowsheet_core::{PortRef, SpecChangeError, StreamId, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{
     CubicVariantChoice, Currency, PackageSelection, Project, ResultSet, SolveFailure, StreamResult,
     solve_project,
@@ -46,6 +46,14 @@ fn selector(inlets: u16, selected_inlet: Option<u16>) -> UnitSpec {
     UnitSpec::SimpleLogical(SimpleLogicalSpec::Selector(SelectorSpec {
         inlets,
         selected_inlet,
+    }))
+}
+
+fn virtual_stream(inlets: u16, selected_inlet: Option<u16>, outlet_factors: Vec<f64>) -> UnitSpec {
+    UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(VirtualStreamSpec {
+        inlets,
+        selected_inlet,
+        outlet_factors,
     }))
 }
 
@@ -273,13 +281,25 @@ fn original_v4_specs_and_invalid_logical_values_have_explicit_diagnostics() {
 
 #[test]
 fn final_recycle_closure_retains_the_multiplier_exchange() {
+    check_logical_recycle(UnitKind::Multiplier, multiplier(Some(2.0)));
+}
+
+#[test]
+fn final_recycle_closure_retains_the_virtual_stream_exchange() {
+    check_logical_recycle(
+        UnitKind::VirtualStream,
+        virtual_stream(1, Some(1), vec![2.0]),
+    );
+}
+
+fn check_logical_recycle(kind: UnitKind, spec: UnitSpec) {
     let mut project = project();
     let feed = feed(&mut project, 2.0, 330.0, [1.0, 0.0]);
     let mix = project.flowsheet.add_unit(UnitKind::Mixer);
-    let scale = project.flowsheet.add_unit(UnitKind::Multiplier);
+    let scale = project.flowsheet.add_unit(kind);
     let split = project.flowsheet.add_unit(UnitKind::Splitter);
     let product = project.flowsheet.add_unit(UnitKind::Product);
-    project.flowsheet.set_spec(scale, multiplier(Some(2.0)));
+    assert!(project.flowsheet.set_spec(scale, spec));
     project.flowsheet.set_spec(
         split,
         UnitSpec::Splitter {
@@ -305,4 +325,170 @@ fn final_recycle_closure_retains_the_multiplier_exchange() {
     );
     assert!(unit.max_scaled_component_residual.unwrap() <= 1e-8);
     assert!(unit.scaled_energy_residual.unwrap().abs() <= 2e-9);
+}
+
+#[test]
+fn virtual_stream_copies_source_state_and_accounts_for_all_boundaries() {
+    let mut project = project();
+    let other = feed(&mut project, 3.0, 360.0, [0.0, 1.0]);
+    let source = feed(&mut project, 2.0, 250.0, [0.75, 0.25]);
+    let block = project.flowsheet.add_unit(UnitKind::VirtualStream);
+    assert_eq!(
+        project.flowsheet.unit(block).unwrap().spec,
+        virtual_stream(1, Some(1), vec![1.0])
+    );
+    project
+        .flowsheet
+        .try_set_spec(block, virtual_stream(2, Some(2), vec![0.5, 2.5, 0.0]))
+        .unwrap();
+    let other = connect(&mut project, other, 0, block, 0);
+    let source = connect(&mut project, source, 0, block, 1);
+    let outlets = [2, 3, 4].map(|port| {
+        let product = project.flowsheet.add_unit(UnitKind::Product);
+        connect(&mut project, block, port, product, 0)
+    });
+
+    let result = solve(&project).unwrap();
+    let selected = &result.streams[&source];
+    assert_eq!(selected.state.as_ref().unwrap().phases.len(), 2);
+    let discarded = &result.streams[&other];
+    for (i, expected) in [1.0, 5.0, 0.0].into_iter().enumerate() {
+        let stream = &result.streams[&outlets[i]];
+        assert_eq!(stream.molar_flow_mol_s, expected);
+        if expected > 0.0 {
+            assert_eq!(stream.state, selected.state);
+        } else {
+            assert!(stream.state.is_none());
+        }
+    }
+    let unit = &result.units[&block];
+    let exchange = unit.material_exchange.as_ref().unwrap();
+    assert_eq!(unit.duty_w, 0.0);
+    assert_eq!(exchange.molar_flow_mol_s, 1.0);
+    assert_eq!(exchange.component_flows_mol_s, [3.0, -2.0]);
+    close(
+        exchange.enthalpy_flow_w,
+        2.0 * enthalpy_flow(selected) - enthalpy_flow(discarded),
+        1e-9,
+    );
+    assert!(unit.max_scaled_component_residual.unwrap() <= 1e-8);
+    assert!(unit.scaled_energy_residual.unwrap().abs() <= 2e-9);
+
+    project.results = Some(result);
+    let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert!(loaded.flowsheet.same_calculation_inputs(&project.flowsheet));
+    assert_eq!(loaded.results, project.results);
+    let result = solve(&loaded).unwrap();
+    assert_eq!(result.units[&block], loaded.results.unwrap().units[&block]);
+}
+
+#[test]
+fn virtual_stream_keeps_an_empty_selected_inlet_and_reports_discarded_flow() {
+    let mut project = project();
+    let other = feed(&mut project, 3.0, 360.0, [0.0, 1.0]);
+    let empty = feed(&mut project, 0.0, 270.0, [0.75, 0.25]);
+    let block = project.flowsheet.add_unit(UnitKind::VirtualStream);
+    assert!(project.flowsheet.set_spec(
+        block,
+        virtual_stream(2, Some(2), vec![f64::MAX, f64::MAX, 0.0]),
+    ));
+    let other = connect(&mut project, other, 0, block, 0);
+    let empty = connect(&mut project, empty, 0, block, 1);
+    let outlets = [2, 3, 4].map(|port| {
+        let product = project.flowsheet.add_unit(UnitKind::Product);
+        connect(&mut project, block, port, product, 0)
+    });
+    let result = solve(&project).unwrap();
+    for outlet in &outlets[..2] {
+        assert_eq!(result.streams[outlet].molar_flow_mol_s, 0.0);
+        assert_eq!(result.streams[outlet].state, result.streams[&empty].state);
+    }
+    assert_eq!(result.streams[&outlets[2]].molar_flow_mol_s, 0.0);
+    assert!(result.streams[&outlets[2]].state.is_none());
+    let exchange = result.units[&block].material_exchange.as_ref().unwrap();
+    assert_eq!(exchange.molar_flow_mol_s, -3.0);
+    assert_eq!(exchange.component_flows_mol_s, [0.0, -3.0]);
+    assert_eq!(
+        exchange.enthalpy_flow_w,
+        -enthalpy_flow(&result.streams[&other])
+    );
+}
+
+#[test]
+fn virtual_stream_resizes_by_port_identity_and_rejects_connected_port_removal() {
+    let mut project = project();
+    let source = feed(&mut project, 2.0, 330.0, [1.0, 0.0]);
+    let block = project.flowsheet.add_unit(UnitKind::VirtualStream);
+    let product = project.flowsheet.add_unit(UnitKind::Product);
+    let first_in = connect(&mut project, source, 0, block, 0);
+    let first_out = connect(&mut project, block, 1, product, 0);
+    project
+        .flowsheet
+        .try_set_spec(block, virtual_stream(12, Some(1), vec![1.0; 12]))
+        .unwrap();
+    let ports = project.flowsheet.unit(block).unwrap().ports();
+    for i in 1..=12 {
+        assert_eq!(ports[i - 1].label(), format!("in {i}"));
+        assert_eq!(ports[i + 11].label(), format!("out {i}"));
+    }
+    let last_source = feed(&mut project, 2.0, 330.0, [0.0, 1.0]);
+    let last_in = connect(&mut project, last_source, 0, block, 11);
+    let last_product = project.flowsheet.add_unit(UnitKind::Product);
+    let last_out = connect(&mut project, block, 23, last_product, 0);
+    let fs = &mut project.flowsheet;
+    assert_eq!(fs.stream(first_in).unwrap().to, PortRef::new(block, 0));
+    assert_eq!(fs.stream(first_out).unwrap().from, PortRef::new(block, 12));
+    assert!(matches!(
+        fs.try_set_spec(block, virtual_stream(11, Some(1), vec![1.0; 12])),
+        Err(SpecChangeError::ConnectedPortRemoved(p)) if p == PortRef::new(block, 11)
+    ));
+    assert!(matches!(
+        fs.try_set_spec(block, virtual_stream(12, Some(1), vec![1.0; 11])),
+        Err(SpecChangeError::ConnectedPortRemoved(p)) if p == PortRef::new(block, 23)
+    ));
+    assert_eq!(fs.unit(block).unwrap().ports(), ports);
+    assert_eq!(fs.stream(first_out).unwrap().from, PortRef::new(block, 12));
+    fs.disconnect(last_in);
+    fs.disconnect(last_out);
+    fs.try_set_spec(block, virtual_stream(1, Some(1), vec![1.0]))
+        .unwrap();
+    assert_eq!(fs.stream(first_in).unwrap().to, PortRef::new(block, 0));
+    assert_eq!(fs.stream(first_out).unwrap().from, PortRef::new(block, 1));
+}
+
+#[test]
+fn virtual_stream_validates_source_factors_port_counts_and_connections() {
+    let mut project = project();
+    let source = feed(&mut project, 2.0, 330.0, [1.0, 0.0]);
+    let block = project.flowsheet.add_unit(UnitKind::VirtualStream);
+    let product = project.flowsheet.add_unit(UnitKind::Product);
+    connect(&mut project, source, 0, block, 0);
+    connect(&mut project, block, 1, product, 0);
+
+    for (spec, field) in [
+        (virtual_stream(1, None, vec![1.0]), "source inlet"),
+        (virtual_stream(1, Some(2), vec![1.0]), "source inlet"),
+        (virtual_stream(1, Some(1), vec![-1.0]), "outlet flow factor"),
+        (
+            virtual_stream(1, Some(1), vec![f64::NAN]),
+            "outlet flow factor",
+        ),
+        (
+            virtual_stream(1, Some(1), vec![f64::MAX]),
+            "nonfinite extensive",
+        ),
+        (virtual_stream(13, Some(1), vec![1.0]), "inlets"),
+        (virtual_stream(1, Some(1), vec![1.0; 13]), "outlets"),
+    ] {
+        project.flowsheet.try_set_spec(block, spec).unwrap();
+        let error = solve(&project).unwrap_err().message;
+        assert!(error.contains(field), "{error}");
+    }
+
+    project
+        .flowsheet
+        .try_set_spec(block, virtual_stream(2, Some(2), vec![1.0, 1.0]))
+        .unwrap();
+    let error = solve(&project).unwrap_err().message;
+    assert!(error.contains("in 2") && error.contains("out 2"), "{error}");
 }

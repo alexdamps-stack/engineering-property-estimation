@@ -219,8 +219,9 @@ The test compares pressures within 0.001 Pa and enthalpy changes within
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
 |---|---|---|---|---|---|
 | Component splitter | #172 | calculated | Overhead recovery from 0 to 1 for each package component. Bottoms receives the remainder. | Analytic component split, empty outlet, signed duty and failure cases through `flowsheet-project/tests/component_splitter.rs`. Desktop form exercised headlessly. | The isothermal, zero-pressure-drop mode reuses the cubic TP flash at each flowing outlet. It calculates the net duty and can report it on its optional energy inlet. Recoveries are stored by component ID in project format 4. |
-| Stream multiplier | #173 | calculated | Finite flow factor ≥ 0. Factor 2 doubles the stream into one outlet. | Analytic flow and enthalpy accounting in `flowsheet-project/tests/logical_streams.rs`. | Logical block with one inlet and one outlet. |
-| Stream selector | #174 | calculated | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Retains ISO asset `s6-2103-valve-three-way-type-general`. |
+| Virtual Stream | #173, #174 | calculated | Choose the source from 1–12 numbered material inlets. Set 1–12 numbered outlets with an independent finite, nonnegative flow factor for each. Defaults to inlet 1 and outlet 1 at factor 1. | State copying, signed boundary accounting, resizing and round trips in `flowsheet-project/tests/logical_streams.rs`. Desktop form exercised headlessly. | Logical box in Mixing/splitting, with required material ports on both sides. |
+| Stream multiplier | #173 | calculated (legacy) | One finite, nonnegative flow factor. | Analytic flow and enthalpy accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original one-inlet, one-outlet layout and specification editor in saved projects. |
+| Stream selector | #174 | calculated (legacy) | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original specification editor and ISO asset `s6-2103-valve-three-way-type-general` in saved projects. |
 | Tank | #178 | calculated | Adiabatic, specified outlet temperature, or signed duty, with a specified pressure drop. | Matched isenthalpic outlet reference, closure, failure and v4 reload checks in `flowsheet-project/tests/tank.rs`. | One inlet and one bulk outlet. Retains ISO asset `s1-x2063-tank-with-conical-roof-and-flat-bottom`. |
 | Balance | #215 | drawn only | General envelope around selected existing streams. | Requires the prerequisites below. | The engine's unit balance checks remain available on all calculable units. |
 | Recycle | #216 | calculated | Insert the Logical palette's Recycle block in a loop to select its material outlet as the tear. No fields to set. | A10 material and energy conservation case, mixed explicit/automatic tears, version 4 save and reload, and headless desktop wiring and solve. | Passes the inlet state and flow through with zero duty. Retains the existing `RCY` logical box (no ISO 10628 equivalent) and two material ports. |
@@ -239,7 +240,19 @@ An empty outlet has no thermodynamic state. Adiabatic and prescribed-duty
 splitting would require a separate outlet-temperature solve. The existing
 palette drawing retains ISO reference asset `s3-x2616-impact-separator`.
 
-The multiplier and selector can exchange material with the modeled boundary.
+Virtual Stream replaces the multiplier and selector for new placements. Connect
+every configured port. Each positive factor scales the selected inlet's molar flow
+and copies its thermodynamic state without a flash. A factor of zero produces an
+empty outlet without a state. Selecting a zero-flow inlet gives zero flow at every
+outlet, even when another inlet has flow. The signed material exchange is the sum
+of the outlet flows minus all inlet flows, calculated for total moles, each
+component and stream enthalpy at the respective states. Heat duty is zero.
+Numbered connections survive resizing by port identity. To remove a connected
+port, disconnect it first. If the desktop inlet count removes the source,
+choose a new source before solving. Growing the outlet count starts each new
+factor at 1.
+
+The legacy multiplier and selector can exchange material with the modeled boundary.
 The multiplier's external material is the inlet scaled by `factor − 1` at its existing state.
 The selector forwards its chosen inlet as-is, including zero flow, and records
 the other inlets as external outflow. Each unselected inlet carries its own
@@ -249,9 +262,10 @@ flows and their carried enthalpy, with positive flow into the flowsheet.
 The same component and energy closure checks include these terms in both
 acyclic solves and final recycle closure.
 
-Both specifications and the optional result field are stored in project format
-4. Older records preserve their ports and load with the factor or selection
-unset. Specify the missing value before solving. The engine revision marks
+Virtual Stream, the legacy specifications and the optional exchange result are
+stored in project format 4. Existing multiplier and selector records retain
+their ports and stored settings. If the record omits the legacy factor or
+selection, enter the missing value before solving. The engine revision marks
 results from older balance rules stale.
 
 The steady-state tank carries the inlet flow and overall composition to a

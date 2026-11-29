@@ -702,7 +702,10 @@ fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCat
         .filter(|&category| category != PaletteCategory::Solids)
     {
         let open = palette_open_by_default(category) != toggled.contains(&category);
-        let kinds: Vec<UnitKind> = category.kinds().collect();
+        let kinds: Vec<UnitKind> = category
+            .kinds()
+            .filter(|kind| !matches!(kind, UnitKind::Multiplier | UnitKind::Selector))
+            .collect();
         let calculated = kinds.iter().filter(|k| k.calculation_planned()).count();
         let response = egui::CollapsingHeader::new(category.label())
             .id_salt(("palette", category))

@@ -14,7 +14,7 @@ use flowsheet_project::{
 
 use crate::solve::{PackageCache, SolveJob, SolveOutcome};
 use crate::units::DisplayUnits;
-use crate::view::{Viewport, block_rect};
+use crate::view::{Viewport, unit_block_rect};
 
 /// The selected canvas element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,7 +344,7 @@ impl Editor {
     pub fn content_bounds(&self) -> Option<Rect> {
         self.fs
             .units()
-            .filter_map(|u| Some(block_rect(u.kind, *self.layout.get(&u.id)?)))
+            .filter_map(|u| Some(unit_block_rect(u, *self.layout.get(&u.id)?)))
             .reduce(|a, b| a.union(b))
     }
 

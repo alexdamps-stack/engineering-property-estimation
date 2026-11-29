@@ -14,8 +14,8 @@ use flowsheet_core::{PortDirection, PortMedium, PortRef, StreamId, UnitId, UnitK
 use crate::editor::{Drag, Editor, ItemStatus, Selection};
 use crate::symbols::{Theme, arrowhead, draw_unit};
 use crate::view::{
-    SNAP, block_rect, distance_to_polyline, place_tag, snap, stream_route_into, unit_port_exit,
-    unit_port_pos,
+    SNAP, distance_to_polyline, place_tag, snap, stream_route_into, unit_block_rect,
+    unit_port_exit, unit_port_pos,
 };
 
 const PORT_HIT_RADIUS: f32 = 9.0;
@@ -151,7 +151,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
             let Some(&center) = ed.layout.get(&u.id) else {
                 continue;
             };
-            let world = block_rect(u.kind, center);
+            let world = unit_block_rect(u, center);
             let r = Rect::from_min_max(
                 ed.viewport.to_screen(canvas, world.min),
                 ed.viewport.to_screen(canvas, world.max),
@@ -200,7 +200,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
         let Some(&center) = ed.layout.get(&unit.id) else {
             continue;
         };
-        let world = block_rect(unit.kind, center);
+        let world = unit_block_rect(unit, center);
         let r = Rect::from_min_max(
             ed.viewport.to_screen(canvas, world.min),
             ed.viewport.to_screen(canvas, world.max),
@@ -631,11 +631,15 @@ fn pending_route(ed: &Editor, canvas: Rect, from: PortRef, pointer: Pos2) -> Opt
 
 fn port_at(ed: &Editor, canvas: Rect, p: Pos2) -> Option<PortRef> {
     ed.fs.units().find_map(|unit| {
-        (0..unit.ports().len()).find_map(|i| {
-            let port = PortRef::new(unit.id, i);
-            let (pos, _) = port_world(ed, port)?;
-            (ed.viewport.to_screen(canvas, pos).distance(p) <= PORT_HIT_RADIUS).then_some(port)
-        })
+        (0..unit.ports().len())
+            .filter_map(|i| {
+                let port = PortRef::new(unit.id, i);
+                let (pos, _) = port_world(ed, port)?;
+                let distance = ed.viewport.to_screen(canvas, pos).distance(p);
+                (distance <= PORT_HIT_RADIUS).then_some((distance, port))
+            })
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, port)| port)
     })
 }
 
@@ -646,7 +650,7 @@ fn unit_at(ed: &Editor, canvas: Rect, p: Pos2) -> Option<UnitId> {
     let units: Vec<_> = ed.fs.units().collect();
     units.into_iter().rev().find_map(|unit| {
         let center = *ed.layout.get(&unit.id)?;
-        block_rect(unit.kind, center)
+        unit_block_rect(unit, center)
             .expand(tolerance)
             .contains(world)
             .then_some(unit.id)

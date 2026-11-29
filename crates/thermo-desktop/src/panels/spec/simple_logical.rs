@@ -2,10 +2,12 @@
 //! simple/logical work package.
 
 use eframe::egui::{ComboBox, Ui};
-use flowsheet_core::units::simple_logical::MAX_SELECTOR_INLETS;
+use flowsheet_core::units::simple_logical::{MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS};
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 
-use super::{count_field, drawn_only_note, note_row, opt_field, vessel_thermal_fields};
+use super::{
+    count_field, drawn_only_note, note_row, opt_field, value_field, vessel_thermal_fields,
+};
 use crate::units::{DisplayUnits, Quantity};
 
 /// Form of a [`SimpleLogicalSpec`].
@@ -85,6 +87,45 @@ pub(super) fn form(
             note_row(
                 ui,
                 "Forwards the selected inlet. Results show the material and enthalpy removed with the other inlets.",
+            );
+        }
+        SimpleLogicalSpec::VirtualStream(s) => {
+            if count_field(ui, "Inlets", &mut s.inlets, 1..=MAX_VIRTUAL_STREAM_PORTS)
+                && s.selected_inlet.is_some_and(|n| n > s.inlets)
+            {
+                s.selected_inlet = None;
+            }
+            let label = ui.label("Source inlet");
+            ComboBox::from_id_salt("source_inlet")
+                .selected_text(
+                    s.selected_inlet
+                        .map_or_else(|| "Choose an inlet".into(), |n| format!("Inlet {n}")),
+                )
+                .show_ui(ui, |ui| {
+                    for n in 1..=s.inlets.min(MAX_VIRTUAL_STREAM_PORTS) {
+                        ui.selectable_value(&mut s.selected_inlet, Some(n), format!("Inlet {n}"));
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            ui.end_row();
+
+            let mut outlets = s.outlet_factors.len() as u16;
+            if count_field(ui, "Outlets", &mut outlets, 1..=MAX_VIRTUAL_STREAM_PORTS) {
+                s.outlet_factors.resize(usize::from(outlets), 1.0);
+            }
+            for (i, factor) in s.outlet_factors.iter_mut().enumerate() {
+                value_field(
+                    ui,
+                    &format!("Outlet {} flow factor", i + 1),
+                    factor,
+                    Quantity::Factor,
+                    u,
+                );
+            }
+            note_row(
+                ui,
+                "Each outlet copies the source state and scales its flow. Results show the net material and enthalpy added or removed.",
             );
         }
         SimpleLogicalSpec::Tank(s) => {

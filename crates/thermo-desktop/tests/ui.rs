@@ -556,7 +556,7 @@ fn component_splitter_recovery_is_edited_from_the_properties_panel() {
 fn logical_stream_specs_and_exchange_use_the_properties_panel() {
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::{MultiplierSpec, SelectorSpec};
-    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection, Project};
 
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
@@ -591,6 +591,8 @@ fn logical_stream_specs_and_exchange_use_the_properties_panel() {
             .connect(PortRef::new(from, out), PortRef::new(to, inlet))
             .unwrap();
     }
+    let project = ed.to_project().unwrap();
+    ed.load_project(Project::from_json(&project.to_json().unwrap()).unwrap());
     ed.selection = Some(Selection::Unit(scale));
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Enter value").click();
@@ -621,6 +623,102 @@ fn logical_stream_specs_and_exchange_use_the_properties_panel() {
     let r = h.state().editor().results.as_ref().unwrap();
     let exchange = r.units[&select].material_exchange.as_ref().unwrap();
     assert_eq!(exchange.component_flows_mol_s, [-2.0]);
+}
+
+#[test]
+fn virtual_stream_palette_form_and_results() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::VirtualStreamSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "single-component UI test",
+    ));
+    let first = ed.add_unit_at(UnitKind::Feed, egui::pos2(-180.0, -50.0));
+    let second = ed.add_unit_at(UnitKind::Feed, egui::pos2(-180.0, 50.0));
+    let first_product = ed.add_unit_at(UnitKind::Product, egui::pos2(180.0, -50.0));
+    let second_product = ed.add_unit_at(UnitKind::Product, egui::pos2(180.0, 50.0));
+    for (id, n) in [(first, 2.0), (second, 3.0)] {
+        ed.fs.set_spec(
+            id,
+            UnitSpec::Feed {
+                temperature_k: Some(330.0),
+                pressure_pa: Some(2e6),
+                molar_flow_mol_s: Some(n),
+            },
+        );
+        ed.feeds.insert(id, vec![1.0]);
+    }
+
+    let mut h = harness(app, egui::Theme::Dark);
+    assert!(h.query_by_label("Stream multiplier").is_none());
+    assert!(h.query_by_label("Stream selector").is_none());
+    h.get_by_label("Virtual Stream").click();
+    h.run();
+    let block = unit_of_kind(&h, UnitKind::VirtualStream);
+    let set_number = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_label(label).click();
+        h.run();
+        h.event(Event::Text(value.to_owned()));
+        key(h, Key::Enter);
+        h.run();
+    };
+    let select_second_inlet = |h: &mut Harness<FlowsheetApp>| {
+        h.get_by_label("Source inlet").click();
+        h.run();
+        h.get_by_label("Inlet 2").click();
+        h.run();
+    };
+    set_number(&mut h, "Inlets", "2");
+    set_number(&mut h, "Outlets", "2");
+    set_number(&mut h, "Outlet 2 flow factor", "2.5");
+    select_second_inlet(&mut h);
+    set_number(&mut h, "Inlets", "1");
+    assert!(matches!(
+        &h.state().editor().fs.unit(block).unwrap().spec,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(VirtualStreamSpec {
+            inlets: 1,
+            selected_inlet: None,
+            ..
+        }))
+    ));
+    set_number(&mut h, "Inlets", "2");
+    select_second_inlet(&mut h);
+    let spec = UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(VirtualStreamSpec {
+        inlets: 2,
+        selected_inlet: Some(2),
+        outlet_factors: vec![1.0, 2.5],
+    }));
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(ed.fs.unit(block).unwrap().spec, spec);
+    let streams = [
+        (first, 0, block, 0),
+        (second, 0, block, 1),
+        (block, 2, first_product, 0),
+        (block, 3, second_product, 0),
+    ]
+    .map(|(from, a, to, b)| {
+        ed.fs
+            .connect(PortRef::new(from, a), PortRef::new(to, b))
+            .unwrap()
+    });
+    h.run();
+    set_number(&mut h, "Outlets", "1");
+    assert_eq!(h.state().editor().fs.unit(block).unwrap().spec, spec);
+
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("External material (+ into unit)");
+    h.get_by_label("Enthalpy carried by material");
+    let result = h.state().editor().results.as_ref().unwrap();
+    let exchange = result.units[&block].material_exchange.as_ref().unwrap();
+    assert_eq!(exchange.component_flows_mol_s, [5.5]);
+    assert_eq!(result.streams[&streams[2]].molar_flow_mol_s, 3.0);
+    assert_eq!(result.streams[&streams[3]].molar_flow_mol_s, 7.5);
 }
 
 #[test]
@@ -655,7 +753,8 @@ fn every_palette_entry_places_its_unit_kind() {
     let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
     let available = UnitKind::ALL
         .into_iter()
-        .filter(|kind| kind.category() != PaletteCategory::Solids);
+        .filter(|kind| kind.category() != PaletteCategory::Solids)
+        .filter(|kind| !matches!(kind, UnitKind::Multiplier | UnitKind::Selector));
     for kind in available.clone() {
         // Only the kind's palette category is expanded, so it is in view.
         for category in PaletteCategory::ALL {

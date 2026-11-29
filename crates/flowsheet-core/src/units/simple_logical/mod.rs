@@ -1,5 +1,5 @@
 //! Simple and logical group: component splitter (#172), multiplier /
-//! duplicator (#173), selector (#174), stream cutter (#175), tank (#178),
+//! duplicator (#173), selector (#174), Virtual Stream, stream cutter (#175), tank (#178),
 //! adjust (#212), set (#213), spreadsheet / calculator (#214), balance
 //! (#215), recycle block (#216), control blocks (#217) and user / CAPE-OPEN
 //! unit (#218).
@@ -10,9 +10,11 @@
 
 mod component_splitter;
 mod tank;
+mod virtual_stream;
 
 pub use component_splitter::ComponentSplitterSpec;
 pub use tank::TankSpec;
+pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
 
 use super::{CalcContext, DRAWN_ONLY, GroupSpec, UnitInputs, UnitOutput, kind_info, numbered};
 use crate::engine::{MaterialExchange, MaterialStream, empty};
@@ -40,6 +42,14 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
         UnitKind::ComponentSplitter => kind_info("Component splitter", "X", M, &SPLIT, &DUTY, 172),
         UnitKind::Multiplier => kind_info("Stream multiplier", "MULT", M, &SINGLE, &[], 173),
         UnitKind::Selector => kind_info("Stream selector", "SEL", M, &SELECTED, &[], 174),
+        UnitKind::VirtualStream => KindInfo {
+            label: "Virtual Stream",
+            tag_series: "VS",
+            category: M,
+            ports: &[],
+            energy_ports: &[],
+            issue: None,
+        },
         UnitKind::StreamCutter => kind_info("Stream cutter", "CUT", M, &SINGLE, &[], 175),
         UnitKind::Tank => kind_info("Tank", "TK", S, &SINGLE, &DUTY, 178),
         UnitKind::Adjust => kind_info("Adjust", "ADJ", L, &[], &[], 212),
@@ -59,6 +69,7 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         UnitKind::ComponentSplitter
         | UnitKind::Multiplier
         | UnitKind::Selector
+        | UnitKind::VirtualStream
         | UnitKind::Tank => CalculationStatus::Calculated,
         UnitKind::Balance => CalculationStatus::DrawnOnly(
             "requires stream references and a solver for unknown balance variables",
@@ -77,6 +88,8 @@ pub enum SimpleLogicalSpec {
     Multiplier(MultiplierSpec),
     /// Stream selector (#174).
     Selector(SelectorSpec),
+    /// Source selection and independently scaled material copies.
+    VirtualStream(VirtualStreamSpec),
     /// Stream cutter (#175).
     StreamCutter(StreamCutterSpec),
     /// Tank (#178).
@@ -167,6 +180,7 @@ pub(crate) fn default_spec(kind: UnitKind) -> SimpleLogicalSpec {
         UnitKind::ComponentSplitter => S::ComponentSplitter(Default::default()),
         UnitKind::Multiplier => S::Multiplier(Default::default()),
         UnitKind::Selector => S::Selector(Default::default()),
+        UnitKind::VirtualStream => S::VirtualStream(Default::default()),
         UnitKind::StreamCutter => S::StreamCutter(Default::default()),
         UnitKind::Tank => S::Tank(Default::default()),
         UnitKind::Adjust => S::Adjust(Default::default()),
@@ -187,6 +201,7 @@ impl GroupSpec for SimpleLogicalSpec {
             S::ComponentSplitter(_) => UnitKind::ComponentSplitter,
             S::Multiplier(_) => UnitKind::Multiplier,
             S::Selector(_) => UnitKind::Selector,
+            S::VirtualStream(_) => UnitKind::VirtualStream,
             S::StreamCutter(_) => UnitKind::StreamCutter,
             S::Tank(_) => UnitKind::Tank,
             S::Adjust(_) => UnitKind::Adjust,
@@ -229,6 +244,7 @@ impl GroupSpec for SimpleLogicalSpec {
                 issues
             }
             SimpleLogicalSpec::Tank(s) => s.issues(),
+            SimpleLogicalSpec::VirtualStream(s) => s.issues(),
             _ => Vec::new(),
         }
     }
@@ -236,6 +252,7 @@ impl GroupSpec for SimpleLogicalSpec {
     fn variable_ports(&self) -> Vec<PortSpec> {
         match self {
             SimpleLogicalSpec::Selector(s) => numbered(PortSpec::inlet("in"), s.inlets).collect(),
+            SimpleLogicalSpec::VirtualStream(s) => s.ports(),
             _ => Vec::new(),
         }
     }
@@ -253,6 +270,7 @@ pub(crate) fn calculate(
             component_splitter::calculate(s, &inputs.material[0], ctx)
         }
         SimpleLogicalSpec::Tank(s) => tank::calculate(s, &inputs.material[0], ctx),
+        SimpleLogicalSpec::VirtualStream(s) => s.calculate(inputs.material, ctx.component_count()),
         SimpleLogicalSpec::Multiplier(s) => {
             let factor = s.factor.ok_or("missing flow factor")?;
             let inlet = &inputs.material[0];

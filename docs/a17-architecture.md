@@ -18,7 +18,7 @@ own files and touches the shared files only at the hook points below.
 |---|---|---|---|---|
 | rotating | pump, compressor, expander (A14), multistage compressor #182; PS flash | `rotating.rs` | `rotating.rs` | `rotating.rs` |
 | heat_transport | air cooler #179, fired heater #180, multi-stream exchanger #181, pipe segment #183, relief valve #184 | `heat_transport.rs` | `heat_transport.rs` | `heat_transport.rs` |
-| simple_logical | component splitter #172, multiplier #173, selector #174, stream cutter #175, tank #178, adjust #212, set #213, spreadsheet #214, balance #215, recycle #216, control blocks #217, user unit #218 | `simple_logical.rs` | `simple_logical.rs` | `simple_logical.rs` |
+| simple_logical | component splitter #172, Virtual Stream and legacy multiplier #173 and selector #174, stream cutter #175, tank #178, adjust #212, set #213, spreadsheet #214, balance #215, recycle #216, control blocks #217, user unit #218 | `simple_logical.rs` | `simple_logical.rs` | `simple_logical.rs` |
 | reactors | #191–#197, reaction sets, formation properties | `reactors.rs` | `reactors.rs` | `reactors.rs` |
 | columns | #185, #186, #187, #190 | `columns.rs` | `columns.rs` | `columns.rs` |
 | multiphase | VLLE flash, #176, #177, later #188, #189 | `multiphase.rs` | `multiphase.rs` | `multiphase.rs` |
@@ -150,7 +150,7 @@ energy port puts `duty_w` through it (negated for an outlet). The pipe adds its
 outlet-minus-inlet gravitational energy flow to the energy residual through
 `potential_energy_change_w`, separately from external duty.
 
-The multiplier and selector supply `material_exchange` for their additional
+Virtual Stream and the legacy multiplier and selector supply `material_exchange` for their additional
 flowsheet boundary. The engine subtracts its signed component and enthalpy
 flows from the outlet-minus-inlet residuals. Positive flow enters the unit.
 The result preserves the boundary contribution separately from heat duty.
@@ -165,7 +165,7 @@ The result preserves the boundary contribution separately from heat duty.
   `PortRef.port` indexes this list. Fixed indices therefore never change, and
   projects from format versions 1–3 keep their material port indices.
 - Variable groups (column feeds and side draws, multi-stream exchanger
-  passes, selector inlets) come from the specification.
+  passes, Virtual Stream inlets and outlets, selector inlets) come from the specification.
   `Flowsheet::try_set_spec` keeps each connected stream on the port with the
   same identity (`PortSpec::same_port`) and re-indexes it; a change that
   would remove a connected port returns `SpecChangeError::ConnectedPortRemoved`
@@ -245,9 +245,13 @@ are shown in grey with the reason and sub-issue in the hover text, in the
 specification form, and as a warning message; a solve stops in preflight at
 the first of them (`"<kind> is drawn only; … (#nnn)"`).
 
+Virtual Stream appears in Mixing/splitting for new placements. The legacy
+multiplier and selector stay registered for loading, editing and solving
+existing projects.
+
 Symbols come from `docs/design-reference/iso-10628` (`symbols.rs::TRACED`,
 attribution CC BY-SA 4.0 kept in each embedded SVG). Logical blocks (adjust,
-set, spreadsheet, balance, recycle, control, user unit, multiplier) have no
+set, spreadsheet, balance, recycle, control, user unit, Virtual Stream, multiplier) have no
 ISO 10628 symbol and are labelled boxes (`fallback_code`); feed, product,
 splitter and the energy boundaries keep project drawings. New symbols start
 with `reviewed_ports: false`: their nozzles sit on the block edge until the
