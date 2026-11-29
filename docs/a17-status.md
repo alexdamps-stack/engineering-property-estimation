@@ -60,7 +60,7 @@ driving a compressor). The machines call the package PS flash (`FlowsheetPackage
 | Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive process duty, a fixed terminal approach, or effective UA for rating. Assign pressure drop, ambient air temperature, dry-air mass flow, and optional nonnegative fan power. | Analytical countercurrent effectiveness, sensible-air and fan energy balances, TP/PH agreement, terminal feasibility and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
 | Fired heater | #180 | calculated | Specify process outlet temperature, nonnegative process duty, or duty from an energy stream, with an assigned pressure drop. | Reverse of the independent process cooler reference for PR and PR-BM, plus sign, connection and zero-flow checks. | Duty-only model with one material inlet and one outlet. ISO asset `s2-2533-furnace`. |
 | Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on all but one pass. The last degree of freedom closes the heat balance. Optionally check the minimum approach through full-span heat-duty zones. | Independent dilute-gas heat-capacity integral, propane saturation plateaus, heat closure, and fixed-approach solve and v4 reload checks. | Full-span countercurrent feasibility for a prescribed duty distribution. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
-| Pipe segment | #183 | calculated (partial) | Assign length, inside diameter, Darcy friction factor and signed elevation change. Use a qualified package engineering liquid density or supply a constant reference density. | Analytic Darcy–Weisbach and energy cases for uphill, horizontal and downhill flow, plus phase and input failures and v4 reload. | Adiabatic full-bore single-liquid model. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
+| Pipe segment | #183 | calculated (partial) | Choose incompressible liquid or low-Mach compressible gas. Assign length, inside diameter, Darcy friction factor and signed elevation change. An optional reference density applies to liquid flow. | Independent pressure and energy cases for both modes, phase and domain failures, and v4 reload. | Adiabatic full-bore, single-phase models. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
 
 The air cooler and fired heater carry the process molar flow and overall composition through one
 equilibrium outlet. Assigned outlet temperature uses TP and derives process duty
@@ -247,26 +247,29 @@ other thermal settings before solving.
 
 ### Pipe segment
 
-This model applies to steady forward flow through a full, circular pipe of
+Both flow models apply to steady forward flow through a full, circular pipe of
 constant inside diameter and uniform grade. Enter the Darcy friction factor
 for the operating conditions. Length and diameter must be positive, the factor
 must be nonnegative, and the magnitude of the elevation change cannot exceed
-the pipe length. Positive elevation change raises the outlet.
+the pipe length. Positive elevation change raises the outlet. Both models
+preserve molar flow and overall composition. The energy balance counts
+$\dot m g\Delta z$ separately. The optional legacy heat port reports zero to
+a calculated energy source. The pipe rejects a nonzero heat specification.
+A stopped pipe has an empty outlet and zero duty.
+
+#### Incompressible liquid
 
 For mass flow $\dot m$, bore area $A = \pi D^2/4$, and constant density $\rho$,
 the mean velocity is $u = \dot m/(\rho A)$. Darcy–Weisbach gives the friction
 loss $f_D(L/D)\rho u^2/2$. The outlet absolute pressure is the inlet pressure
 less this loss and the signed hydrostatic term $\rho g \Delta z$, with
 $g=9.80665$ m/s². A downhill pipe can gain pressure. The outlet pressure must
-stay positive. The flow and overall mole fractions are carried through.
+stay positive.
 
 With no heat transfer or shaft work and equal inlet and outlet velocities,
 the target molar enthalpy is $h_{out}=h_{in}-M g\Delta z$, where $M$ is the
 mixture molar mass. The package PH flash determines the outlet state.
-Friction dissipates mechanical energy within the stream. The energy balance
-counts the elevation term separately as $\dot m g\Delta z$, and external duty
-is zero. The optional legacy heat port reports zero to a calculated energy
-source. A stopped pipe has an empty outlet and zero duty.
+Friction dissipates mechanical energy within the stream.
 
 The hydraulic density comes from the package's engineering liquid density at
 the inlet when the reference density is blank. Both endpoints must then be
@@ -279,12 +282,7 @@ the incompressible approximation. The package retains its own volume and
 caloric model for equilibrium.
 
 The endpoint checks use the phase states returned by the selected package.
-The model assumes liquid flow throughout the segment. Local high points,
-changing bore, fittings, heat transfer, compressible or multiphase flow,
-independent liquid–liquid stability checks, friction-factor prediction, and
-transient behavior are outside this model. Earlier format 4 records retain
-their unit and port identities and load with length, diameter and friction
-factor unset and elevation change zero.
+The liquid model assumes liquid flow throughout the segment.
 
 The test in `flowsheet-project/tests/heat_transport.rs` compares a 1 kg/s
 water flow to an independent Darcy–Weisbach calculation for a 100 m pipe,
@@ -292,6 +290,58 @@ water flow to an independent Darcy–Weisbach calculation for a 100 m pipe,
 is 6243.905239 Pa and a 12 m rise adds 117326.7606 Pa of hydrostatic head.
 The test compares pressures within 0.001 Pa and enthalpy changes within
 0.00002 J/mol, and checks the engine's component and energy tolerances.
+
+#### Low-Mach compressible gas
+
+The gas mode uses the steady one-dimensional momentum equation with
+Darcy–Weisbach wall friction and gravity. With $G=\dot m/A$ and axial distance
+$x$, neglecting convective acceleration gives
+
+$$\frac{dp}{dx}=-\frac{f_D G^2}{2D\rho(p,h)}-\rho(p,h)g\frac{\Delta z}{L}.$$
+
+With negligible change in kinetic energy, the steady-flow adiabatic energy
+balance gives $h(x)=h_{in}-M g\Delta z\,x/L$ on a molar basis. Density varies
+along the pipe. The selected package supplies it from PH at each integration
+stage and at the outlet. The implementation integrates $p/p_{in}$ versus
+$x/L$ with adaptive Dormand–Prince 5(4), local relative tolerance $10^{-8}$,
+absolute tolerance $10^{-10}$ and a limit of 256 step attempts. A segment
+reports a failure if it cannot reach the outlet within those bounds.
+[Chapman et al., U.S. DOE report 861668, Appendix A, eq. (A.2.2)](https://www.osti.gov/servlets/purl/861668),
+[BCcampus steady-flow energy equation, §5.2](https://pressbooks.bccampus.ca/thermo1/chapter/5-2-steady-flow-and-transient-flow/).
+
+Every sampled state must have positive absolute pressure and one phase labeled
+vapor, with finite positive density and speed of sound. The method requires
+$u/a\leq 0.2$ and $0.8\leq Z\leq 1.2$.
+These are conservative limits for the reduced momentum and energy balances.
+The solver fails on condensation or other phase labels including supercritical.
+The package enforces its computational pressure limits and the pipe checks
+the configured flash temperature interval. An invalid flash or a state
+flagged as extrapolated fails the solve. The phase checks use the labels
+returned by the selected package at numerical sample points. For packages
+that evaluate only a homogeneous gas branch, the result inherits that
+limitation. Global phase stability and continuous phase boundaries remain
+outside the scope of these checks. Cubic PR and NRTL-IG vapor cases are
+covered by tests.
+
+The ideal-gas tests use steam at 430 K and 200 kPa, 25 mol/s and 0.1 m bore.
+With $L=60$ m and $f_D=0.02$, the horizontal pressure-squared solution gives
+179356.801254 Pa. For frictionless rises and falls of 1000 m, the independent
+references integrate water's NASA7 heat capacity for the enthalpy change and
+use constant ideal-gas entropy to obtain 190300.782761 and 210069.999724 Pa,
+respectively. These references verify the reduced equations within 0.02 Pa
+and the tests also check temperature, component flow and energy closure.
+
+#### Project compatibility and remaining scope
+
+Existing v4 pipe records use the liquid mode and retain geometry, reference
+density, results and port identities. Earlier palette-only records load with
+length, diameter and friction factor unset and elevation change zero. The gas
+mode adds an explicit `flow_model: "low_mach_gas"` discriminator in v4. In the
+desktop, selecting gas clears the liquid-only reference density.
+
+Multiphase flow, fittings and other local losses, heat transfer, kinetic energy
+and choking models, friction-factor prediction, changing bore or grade, and
+transient behavior remain outside the supported scope.
 
 ## Simple and logical
 

@@ -19,7 +19,7 @@ pub use multi_stream_exchanger::{
     ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, ExchangerZonePinch,
     MAX_PASSES, MultiStreamExchangerSpec,
 };
-pub use pipe_segment::PipeSegmentSpec;
+pub use pipe_segment::{PipeFlowModel, PipeSegmentSpec};
 
 const SINGLE: [PortSpec; 2] = [PortSpec::inlet("in"), PortSpec::outlet("out")];
 

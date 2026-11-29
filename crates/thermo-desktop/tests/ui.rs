@@ -1560,6 +1560,72 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
 }
 
 #[test]
+fn pipe_segment_switches_to_the_gas_model_and_solves() {
+    use flowsheet_core::units::HeatTransportSpec;
+    use flowsheet_core::units::heat_transport::{PipeFlowModel, PipeSegmentSpec};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "single-component gas pipe UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 150.0));
+    let pipe = ed.add_unit_at(UnitKind::PipeSegment, egui::pos2(210.0, 150.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(360.0, 150.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(320.0),
+            pressure_pa: Some(2e6),
+            molar_flow_mol_s: Some(90.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(pipe, 0))
+        .unwrap();
+    let outlet = ed
+        .fs
+        .connect(PortRef::new(pipe, 1), PortRef::new(product, 0))
+        .unwrap();
+    let spec = PipeSegmentSpec {
+        flow_model: PipeFlowModel::IncompressibleLiquid {
+            reference_density_kg_m3: Some(997.0),
+        },
+        length_m: Some(60.0),
+        inside_diameter_m: Some(0.1),
+        darcy_friction_factor: Some(0.02),
+        elevation_change_m: 0.0,
+    };
+    ed.fs.set_spec(
+        pipe,
+        UnitSpec::HeatTransport(HeatTransportSpec::PipeSegment(spec.clone())),
+    );
+    ed.selection = Some(Selection::Unit(pipe));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Reference density");
+    h.get_by_label("Low-Mach compressible gas").click();
+    h.run();
+    assert!(h.query_by_label("Reference density").is_none());
+    assert_eq!(
+        h.state().editor().fs.unit(pipe).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+            flow_model: PipeFlowModel::LowMachGas,
+            ..spec
+        })),
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Net pressure drop (inlet − outlet)");
+    let result = h.state().editor().results.as_ref().unwrap();
+    assert!(result.streams[&outlet].state.as_ref().unwrap().pressure_pa < 2e6);
+}
+
+#[test]
 fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() {
     use flowsheet_core::ExchangerSpec;
     use flowsheet_core::units::HeatTransportSpec;

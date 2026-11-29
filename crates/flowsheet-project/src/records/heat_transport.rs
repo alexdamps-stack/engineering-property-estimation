@@ -6,7 +6,8 @@ use flowsheet_core::ThermalSpec;
 use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerSpec, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec,
-    ExchangerPassThermal, FiredHeaterSpec, MAX_PASSES, MultiStreamExchangerSpec, PipeSegmentSpec,
+    ExchangerPassThermal, FiredHeaterSpec, MAX_PASSES, MultiStreamExchangerSpec, PipeFlowModel,
+    PipeSegmentSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,21 @@ pub(crate) enum AirCoolerThermalRecord {
     ColdEndApproachK(Option<f64>),
     HotEndApproachK(Option<f64>),
     UaWPerK(Option<f64>),
+}
+
+/// The absent discriminator in a legacy v4 record means incompressible liquid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PipeFlowModelRecord {
+    #[default]
+    IncompressibleLiquid,
+    LowMachGas,
+}
+
+impl PipeFlowModelRecord {
+    fn is_liquid(&self) -> bool {
+        *self == Self::IncompressibleLiquid
+    }
 }
 
 /// Heat-transport specification, tagged by unit kind.
@@ -71,6 +87,8 @@ pub(crate) enum HeatTransportRecord {
         check_internal_zones: bool,
     },
     PipeSegment {
+        #[serde(default, skip_serializing_if = "PipeFlowModelRecord::is_liquid")]
+        flow_model: PipeFlowModelRecord,
         #[serde(default)]
         length_m: Option<f64>,
         #[serde(default)]
@@ -225,6 +243,7 @@ impl HeatTransportRecord {
                 darcy_friction_factor,
                 elevation_change_m,
                 reference_density_kg_m3,
+                ..
             } => [
                 *length_m,
                 *inside_diameter_m,
@@ -276,13 +295,25 @@ impl From<&HeatTransportSpec> for HeatTransportRecord {
                 minimum_approach_k: x.minimum_approach_k,
                 check_internal_zones: x.check_internal_zones,
             },
-            HeatTransportSpec::PipeSegment(s) => Self::PipeSegment {
-                length_m: s.length_m,
-                inside_diameter_m: s.inside_diameter_m,
-                darcy_friction_factor: s.darcy_friction_factor,
-                elevation_change_m: s.elevation_change_m,
-                reference_density_kg_m3: s.reference_density_kg_m3,
-            },
+            HeatTransportSpec::PipeSegment(s) => {
+                let (flow_model, reference_density_kg_m3) = match s.flow_model {
+                    PipeFlowModel::IncompressibleLiquid {
+                        reference_density_kg_m3,
+                    } => (
+                        PipeFlowModelRecord::IncompressibleLiquid,
+                        reference_density_kg_m3,
+                    ),
+                    PipeFlowModel::LowMachGas => (PipeFlowModelRecord::LowMachGas, None),
+                };
+                Self::PipeSegment {
+                    flow_model,
+                    length_m: s.length_m,
+                    inside_diameter_m: s.inside_diameter_m,
+                    darcy_friction_factor: s.darcy_friction_factor,
+                    elevation_change_m: s.elevation_change_m,
+                    reference_density_kg_m3,
+                }
+            }
             HeatTransportSpec::ReliefValve(_) => Self::ReliefValve {},
         }
     }
@@ -358,17 +389,30 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                 })
             }
             HeatTransportRecord::PipeSegment {
+                flow_model,
                 length_m,
                 inside_diameter_m,
                 darcy_friction_factor,
                 elevation_change_m,
                 reference_density_kg_m3,
             } => Self::PipeSegment(PipeSegmentSpec {
+                flow_model: match flow_model {
+                    PipeFlowModelRecord::IncompressibleLiquid => {
+                        PipeFlowModel::IncompressibleLiquid {
+                            reference_density_kg_m3,
+                        }
+                    }
+                    PipeFlowModelRecord::LowMachGas if reference_density_kg_m3.is_none() => {
+                        PipeFlowModel::LowMachGas
+                    }
+                    PipeFlowModelRecord::LowMachGas => {
+                        return Err("gas pipe cannot specify a liquid reference density".into());
+                    }
+                },
                 length_m,
                 inside_diameter_m,
                 darcy_friction_factor,
                 elevation_change_m,
-                reference_density_kg_m3,
             }),
             HeatTransportRecord::ReliefValve {} => Self::ReliefValve(Default::default()),
         })

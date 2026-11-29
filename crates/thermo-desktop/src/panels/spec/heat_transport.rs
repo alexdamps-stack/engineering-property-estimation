@@ -4,7 +4,7 @@
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
-    MultiStreamExchangerSpec, PipeSegmentSpec,
+    MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec,
 };
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
@@ -134,9 +134,20 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
 }
 
 fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
+    let current = usize::from(spec.flow_model == PipeFlowModel::LowMachGas);
+    match choice(
+        ui,
+        "Flow model",
+        current,
+        &["Incompressible liquid", "Low-Mach compressible gas"],
+    ) {
+        Some(0) => spec.flow_model = PipeFlowModel::default(),
+        Some(_) => spec.flow_model = PipeFlowModel::LowMachGas,
+        None => {}
+    }
     note_row(
         ui,
-        "Adiabatic, full pipe with one incompressible liquid phase.",
+        "Adiabatic, constant-diameter pipe at uniform grade. Enter the Darcy factor for the operating flow.",
     );
     opt_field(ui, "Pipe length", &mut spec.length_m, Quantity::Length, u);
     opt_field(
@@ -160,18 +171,28 @@ fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
         Quantity::ElevationChange,
         u,
     );
-    optional_field(
-        ui,
-        "Reference density",
-        &mut spec.reference_density_kg_m3,
-        Quantity::Density,
-        u,
-        false,
-    );
-    note_row(
-        ui,
-        "With reference density unset, the pipe uses the package’s engineering liquid density.",
-    );
+    match &mut spec.flow_model {
+        PipeFlowModel::IncompressibleLiquid {
+            reference_density_kg_m3,
+        } => {
+            optional_field(
+                ui,
+                "Reference density",
+                reference_density_kg_m3,
+                Quantity::Density,
+                u,
+                false,
+            );
+            note_row(
+                ui,
+                "With reference density unset, the pipe uses the package’s engineering liquid density.",
+            );
+        }
+        PipeFlowModel::LowMachGas => note_row(
+            ui,
+            "Uses package vapor density and speed of sound. Requires one vapor phase, Mach ≤ 0.2 and Z between 0.8 and 1.2. Neglects acceleration and kinetic energy changes.",
+        ),
+    }
 }
 
 fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: DisplayUnits) {
