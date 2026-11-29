@@ -3,6 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use flowsheet_core::UnitSpec;
+use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::simple_logical::SpreadsheetCell;
 use flowsheet_core::units::simple_logical::{AuditSource, BalanceSpec, SetSource, SetSpec};
 use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -260,6 +263,31 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
             h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
         }
         upstream.push(producer);
+    }
+    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &u.spec {
+        for (address, cell) in &spec.cells {
+            let medium = match cell {
+                SpreadsheetCell::Formula(_) => continue,
+                SpreadsheetCell::Material { .. } => PortMedium::Material,
+                SpreadsheetCell::Energy { .. } => PortMedium::Energy,
+            };
+            let Some(stream) = cell
+                .stream()
+                .and_then(|id| fs.stream(id))
+                .filter(|stream| fs.stream_medium(stream.id) == Some(medium))
+            else {
+                continue;
+            };
+            h.field("spreadsheet-stream")
+                .field(&address.to_string())
+                .number(stream.from.unit.0)
+                .number(stream.from.port as u64);
+            upstream.push(stream.from.unit);
+            if medium == PortMedium::Energy {
+                h.number(stream.to.unit.0).number(stream.to.port as u64);
+                upstream.push(stream.to.unit);
+            }
+        }
     }
     InputNode {
         fingerprint: h.finish(),

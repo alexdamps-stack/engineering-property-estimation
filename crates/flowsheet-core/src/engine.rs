@@ -2,7 +2,9 @@
 use crate::reaction::{self, Chemistry, ReactionBalance, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
+use crate::units::SimpleLogicalSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
+use crate::units::simple_logical::SpreadsheetResults;
 use crate::units::simple_logical::{BalanceSpec, SetSpec, audit};
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
@@ -137,6 +139,8 @@ pub struct UnitCalculation {
     pub three_phase_column: Option<units::multiphase::ThreePhaseColumnResult>,
     /// Stages, isentropic states and shaft power of a rotating machine.
     pub rotating: Option<units::rotating::RotatingResult>,
+    /// Report-only cells evaluated from the final solved streams.
+    pub spreadsheet: Option<SpreadsheetResults>,
     /// Additional flowsheet boundary contribution from material and its enthalpy.
     pub material_exchange: Option<MaterialExchange>,
     pub balance: Option<Balance>,
@@ -163,6 +167,18 @@ pub struct Calculation {
 impl Calculation {
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
         &self.linked_units.get(&unit.id).unwrap_or(unit).spec
+    }
+
+    pub(crate) fn evaluate_spreadsheets(&mut self) {
+        for u in self.topology.units() {
+            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &u.spec {
+                let values = spec.evaluate(self);
+                self.units
+                    .get_mut(&u.id)
+                    .expect("solved spreadsheet")
+                    .spreadsheet = Some(values);
+            }
+        }
     }
 
     /// Whether this result still answers the given inputs. Only solve-relevant
@@ -307,6 +323,7 @@ impl Flowsheet {
         self.validate_inputs(package, feeds)?;
         let mut report = self.solve_pass(package, feeds, order, &BTreeMap::new(), &mut progress)?;
         self.audit_balances(&mut report, package.component_ids().len(), progress)?;
+        report.evaluate_spreadsheets();
         Ok(report)
     }
 
@@ -514,7 +531,7 @@ impl Flowsheet {
                 .map(|_| Chemistry::of(package))
                 .transpose()
                 .map_err(|e| fail(id, e.to_string()))?;
-            let balance = if u.kind.is_boundary() {
+            let balance = if u.kind.is_boundary() || u.kind == UnitKind::Spreadsheet {
                 None
             } else {
                 Some(
@@ -553,6 +570,7 @@ impl Flowsheet {
                     liquid_extractor,
                     three_phase_column,
                     rotating,
+                    spreadsheet: None,
                     material_exchange,
                     balance,
                     warnings,

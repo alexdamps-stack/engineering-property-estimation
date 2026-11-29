@@ -267,6 +267,9 @@ pub struct UnitResult {
     /// (A14, #182; added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotating: Option<RotatingPerformance>,
+    /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
     /// Engine warnings (for example a single-phase separator).
     pub warnings: Vec<String>,
     /// Largest scaled component balance residual (internal units and audits).
@@ -977,6 +980,17 @@ impl ResultSet {
                         liquid_extractor: u.liquid_extractor.as_ref().map(Into::into),
                         three_phase_column: u.three_phase_column.as_ref().map(Into::into),
                         rotating: u.rotating.as_ref().map(Into::into),
+                        spreadsheet: u.spreadsheet.as_ref().map(|cells| {
+                            cells
+                                .iter()
+                                .map(|(address, result)| {
+                                    (
+                                        address.to_string(),
+                                        result.map_err(|error| error.to_string()),
+                                    )
+                                })
+                                .collect()
+                        }),
                         warnings: u.warnings.clone(),
                         max_scaled_component_residual: u
                             .balance
@@ -1127,6 +1141,11 @@ impl ResultSet {
         for (id, u) in &self.units {
             if bad(u.duty_w)
                 || opt(u.transferred_duty_w)
+                || u.spreadsheet.as_ref().is_some_and(|cells| {
+                    cells
+                        .values()
+                        .any(|result| result.as_ref().is_ok_and(|&v| bad(v)))
+                })
                 || u.material_exchange.as_ref().is_some_and(|x| {
                     bad(x.molar_flow_mol_s)
                         || bad(x.enthalpy_flow_w)

@@ -343,6 +343,45 @@ fn palette_click_places_and_selects_a_unit() {
 }
 
 #[test]
+fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut()
+        .new_project(PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinson,
+            vec!["methane".into()],
+            "spreadsheet form test",
+        ));
+    for category in PaletteCategory::ALL {
+        app.set_palette_category_open(category, category == PaletteCategory::Logical);
+    }
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Spreadsheet").click();
+    h.run();
+    let sheet = unit_of_kind(&h, UnitKind::Spreadsheet);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(sheet)));
+
+    for (cell, expression) in [("A1", "=2 * (3 + 4)"), ("B1", "=A1 / 0")] {
+        h.get_by_label("Add cell").click();
+        h.run();
+        h.get_by_label(cell).click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, cell)
+            .click();
+        h.run();
+        h.event(Event::Text(expression.into()));
+        h.run();
+    }
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    assert_eq!(statuses(&mut h)[0].1, ItemStatus::Warning);
+    h.get_by_label("1.40000000e1");
+    h.get_by_label("Division by zero");
+}
+
+#[test]
 fn dragging_from_outlet_to_inlet_creates_a_stream() {
     let mut h = harness(
         two_units(UnitKind::Feed, UnitKind::Product),

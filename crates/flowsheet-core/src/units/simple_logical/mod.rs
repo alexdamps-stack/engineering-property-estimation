@@ -11,6 +11,7 @@
 mod balance;
 mod component_splitter;
 mod set;
+mod spreadsheet;
 mod tank;
 mod virtual_stream;
 
@@ -18,6 +19,7 @@ pub(crate) use balance::audit;
 pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
 pub use component_splitter::ComponentSplitterSpec;
 pub use set::{SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
+pub use spreadsheet::*;
 pub use tank::TankSpec;
 pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
 
@@ -74,6 +76,7 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         UnitKind::ComponentSplitter
         | UnitKind::Multiplier
         | UnitKind::Selector
+        | UnitKind::Spreadsheet
         | UnitKind::VirtualStream
         | UnitKind::Set
         | UnitKind::Tank
@@ -151,10 +154,6 @@ pub struct StreamCutterSpec {}
 /// Adjust specification (#212).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AdjustSpec {}
-
-/// Spreadsheet specification (#214).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SpreadsheetSpec {}
 
 /// Recycle block specification (#216). Placement on a loop selects its
 /// outlet as a tear for the network solver, using the default start and limits.
@@ -279,6 +278,8 @@ pub(crate) fn calculate(
         SimpleLogicalSpec::VirtualStream(s) => s.calculate(inputs.material, ctx.component_count()),
         // Its dependency and specification write are handled by the engine.
         SimpleLogicalSpec::Set(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),
+        // The report-only cell calculation runs once solved streams are available.
+        SimpleLogicalSpec::Spreadsheet(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),
         SimpleLogicalSpec::Multiplier(s) => {
             let factor = s.factor.ok_or("missing flow factor")?;
             let inlet = &inputs.material[0];

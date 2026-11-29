@@ -8,6 +8,7 @@ use crate::unit::{
     UnitKind, UnitSpec, ports_for,
 };
 use crate::units::simple_logical::{AuditSource, BalanceSpec, SetSource, SetSpec};
+use crate::units::{SimpleLogicalSpec, simple_logical::SpreadsheetCell};
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
 /// the interoperable integer range for JSON readers using binary64 numbers.
@@ -173,7 +174,7 @@ pub enum DiagnosticKind {
     InvalidBalanceReference(UnitId),
     /// A cycle requires the tear-stream solver rather than the acyclic API.
     RecycleUnsupported(Vec<UnitId>),
-    /// The flowsheet contains no feed.
+    /// A process flowsheet requires a material feed.
     NoFeed,
     /// Both ends of an energy stream determine its duty (#171).
     EnergyOverspecified(StreamId),
@@ -487,8 +488,8 @@ impl Flowsheet {
     /// every stream is reconnected through the same checks as [`Self::connect`].
     ///
     /// Identifiers must lie in `1..=`[`MAX_IDENTIFIER`]. Identifier counters
-    /// continue after the largest stored or referenced identifier (including dangling
-    /// Set and Balance references), and tag counters after
+    /// continue after the largest stored identifier, including dangling references in Set,
+    /// Balance and Spreadsheet specs. Tag counters continue after
     /// the largest stored tag number of each series (numbers above
     /// [`MAX_IDENTIFIER`] count as user-chosen names), so new units never
     /// reuse a stored identifier or generated tag. The restored flowsheet
@@ -511,6 +512,19 @@ impl Flowsheet {
                 return Err(RestoreError::SpecKindMismatch(unit.id));
             }
             fs.next_unit = fs.next_unit.max(unit.id.0);
+            // A deleted stream must stay unresolved after saving and
+            // reopening the project, even if new streams are connected.
+            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &unit.spec
+                && let Some(id) = spec
+                    .cells
+                    .values()
+                    .filter_map(SpreadsheetCell::stream)
+                    .map(|id| id.0)
+                    .filter(|&id| id <= MAX_IDENTIFIER)
+                    .max()
+            {
+                fs.next_stream = fs.next_stream.max(id);
+            }
             let series = unit.kind.tag_series();
             let in_series = series_sizes.entry(series).or_insert(0);
             *in_series += 1;
@@ -592,12 +606,16 @@ impl Flowsheet {
             .diagnostics
             .iter()
             .any(|d| d.kind == DiagnosticKind::InvalidSetLink(id));
-        let invalid_audit = BalanceSpec::of(&unit.spec).and_then(|s| s.reference_error(self)).is_some();
-        Some(if open_port || invalid_spec || invalid_link || invalid_audit {
-            UnitStatus::Underspecified
-        } else {
-            UnitStatus::Ready
-        })
+        let invalid_audit = BalanceSpec::of(&unit.spec)
+            .and_then(|s| s.reference_error(self))
+            .is_some();
+        Some(
+            if open_port || invalid_spec || invalid_link || invalid_audit {
+                UnitStatus::Underspecified
+            } else {
+                UnitStatus::Ready
+            },
+        )
     }
 
     fn checked_port(&self, port: PortRef) -> Result<PortSpec, ConnectError> {
@@ -696,7 +714,10 @@ impl Flowsheet {
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         let plan = self.set_plan();
-        if !self.units.values().any(|u| u.kind == UnitKind::Feed) {
+        let has_feed = self.units.values().any(|u| u.kind == UnitKind::Feed);
+        let spreadsheets_only =
+            !self.units.is_empty() && self.units.values().all(|u| u.kind == UnitKind::Spreadsheet);
+        if !has_feed && !spreadsheets_only {
             out.push(Diagnostic {
                 kind: DiagnosticKind::NoFeed,
                 message: "The flowsheet has no feed.".into(),

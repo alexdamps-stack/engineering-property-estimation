@@ -3,8 +3,8 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
-    AuditDirection, AuditReference, AuditSource, BalanceSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, SetSource, SetSpec, SetStreamProperty, SetTarget,
-    SetTargetField,
+    AuditDirection, AuditReference, AuditSource, BalanceSpec, MAX_SELECTOR_INLETS,
+    MAX_VIRTUAL_STREAM_PORTS, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{Flowsheet, PortMedium};
@@ -255,7 +255,6 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
         "Set copies the source value. Select the target's specification mode and leave its input blank.",
     );
 }
-
 
 fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
     let BalanceSpec::Audit { references } = spec else {

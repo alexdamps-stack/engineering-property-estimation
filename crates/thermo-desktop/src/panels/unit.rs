@@ -3,9 +3,11 @@
 
 use eframe::egui::{self, DragValue, RichText, Ui};
 use flowsheet_core::units::HeatTransportSpec;
+use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
+use flowsheet_core::units::simple_logical::CellAddress;
 use flowsheet_core::units::simple_logical::{BalanceSpec, SetSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
@@ -15,7 +17,7 @@ use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use super::presentation::stream_summary;
 use super::reaction::chemistry_form;
-use super::spec::spec_form;
+use super::spec::{spec_form, spreadsheet};
 use super::{status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
@@ -51,23 +53,29 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         .package
         .as_ref()
         .map_or(&[][..], |p| p.components.as_slice());
-    egui::Grid::new(("spec", id))
-        .num_columns(2)
-        .spacing([8.0, 6.0])
-        .show(ui, |ui| {
-            spec_form(ui, unit.kind, &mut spec, u, components, &ed.fs);
-            for writer in ed.fs.units() {
-                if let Some(target) = SetSpec::of(&writer.spec).and_then(|s| s.target)
-                    && target.unit == id
-                {
-                    ui.label(format!("Linked {}", target.field.label()));
-                    if ui.link(&writer.name).clicked() {
-                        ed.selection = Some(Selection::Unit(writer.id));
-                    }
-                    ui.end_row();
-                }
-            }
+    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &mut spec {
+        ui.push_id(("spreadsheet", id), |ui| {
+            spreadsheet::form(ui, spec, &ed.fs)
         });
+    } else {
+        egui::Grid::new(("spec", id))
+            .num_columns(2)
+            .spacing([8.0, 6.0])
+            .show(ui, |ui| {
+                spec_form(ui, unit.kind, &mut spec, u, components, &ed.fs);
+                for writer in ed.fs.units() {
+                    if let Some(target) = SetSpec::of(&writer.spec).and_then(|s| s.target)
+                        && target.unit == id
+                    {
+                        ui.label(format!("Linked {}", target.field.label()));
+                        if ui.link(&writer.name).clicked() {
+                            ed.selection = Some(Selection::Unit(writer.id));
+                        }
+                        ui.end_row();
+                    }
+                }
+            });
+    }
     chemistry_form(ui, &mut spec, components, u);
     let issues = spec.issues();
     if let Some(s @ BalanceSpec::Audit { .. }) = BalanceSpec::of(&spec)
@@ -92,7 +100,9 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     }
 
     let ports = unit.ports();
-    if unit.kind != UnitKind::Set && (unit.kind != UnitKind::Balance || !ports.is_empty()) {
+    if !matches!(unit.kind, UnitKind::Set | UnitKind::Spreadsheet)
+        && (unit.kind != UnitKind::Balance || !ports.is_empty())
+    {
         ui.add_space(8.0);
         ui.strong("Connections");
         egui::Grid::new(("ports", id))
@@ -227,6 +237,24 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             return;
         };
         let stale = status == ItemStatus::Stale;
+        if let Some(cells) = &r.spreadsheet {
+            if cells.is_empty() {
+                ui.label("No cells configured.");
+            }
+            egui::Grid::new(("spreadsheet_results", id)).num_columns(2).show(ui, |ui| {
+                for address in CellAddress::all().map(|cell| cell.to_string()) {
+                    let Some(result) = cells.get(&address) else { continue };
+                    ui.label(address);
+                    match result {
+                        Ok(value) => ui.label(value_text(format!("{value:.8e}"), stale)),
+                        Err(error) if stale => ui.label(value_text(error.clone(), true)),
+                        Err(error) => ui.colored_label(theme.error, error),
+                    };
+                    ui.end_row();
+                }
+            });
+            return;
+        }
         egui::Grid::new(("unit_results", id))
             .num_columns(2)
             .show(ui, |ui| {

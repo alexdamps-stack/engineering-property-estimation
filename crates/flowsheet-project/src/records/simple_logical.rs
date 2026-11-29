@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    AuditDirection, AuditReference, AuditSource, BalanceSpec,
-    ComponentSplitterSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MultiplierSpec,
-    SelectorSpec, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, TankSpec,
-    VirtualStreamSpec,
+    AuditDirection, AuditReference, AuditSource, BalanceSpec, CellAddress, ComponentSplitterSpec,
+    MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty, MultiplierSpec,
+    SelectorSpec, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
+    SpreadsheetCell, SpreadsheetSpec, TankSpec, VirtualStreamSpec,
 };
 use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
@@ -136,7 +136,10 @@ pub(crate) enum SimpleLogicalRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<SetTargetRecord>,
     },
-    Spreadsheet {},
+    Spreadsheet {
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        cells: BTreeMap<String, CellRecord>,
+    },
     Balance {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<BalanceModeRecord>,
@@ -192,6 +195,55 @@ impl From<&AuditReference> for AuditReferenceRecord {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CellRecord {
+    Formula {
+        expression: String,
+    },
+    Material {
+        stream: Option<u64>,
+        property: MaterialPropertyRecord,
+    },
+    Energy {
+        stream: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MaterialPropertyRecord {
+    MolarFlowMolS,
+    MassFlowKgS,
+    TemperatureK,
+    PressurePa,
+    MolarEnthalpyJMol,
+}
+
+impl From<&SpreadsheetCell> for CellRecord {
+    fn from(cell: &SpreadsheetCell) -> Self {
+        use MaterialCellProperty as P;
+        match cell {
+            SpreadsheetCell::Formula(expression) => Self::Formula {
+                expression: expression.clone(),
+            },
+            SpreadsheetCell::Material { stream, property } => Self::Material {
+                stream: stream.map(|id| id.0),
+                property: match property {
+                    P::MolarFlow => MaterialPropertyRecord::MolarFlowMolS,
+                    P::MassFlow => MaterialPropertyRecord::MassFlowKgS,
+                    P::Temperature => MaterialPropertyRecord::TemperatureK,
+                    P::Pressure => MaterialPropertyRecord::PressurePa,
+                    P::MolarEnthalpy => MaterialPropertyRecord::MolarEnthalpyJMol,
+                },
+            },
+            SpreadsheetCell::Energy { stream } => Self::Energy {
+                stream: stream.map(|id| id.0),
+            },
+        }
+    }
+}
+
 impl From<AuditReferenceRecord> for AuditReference {
     fn from(record: AuditReferenceRecord) -> Self {
         Self {
@@ -205,6 +257,36 @@ impl From<AuditReferenceRecord> for AuditReference {
                 AuditDirectionRecord::Out => AuditDirection::Out,
             },
         }
+    }
+}
+
+impl TryFrom<CellRecord> for SpreadsheetCell {
+    type Error = String;
+
+    fn try_from(cell: CellRecord) -> Result<Self, String> {
+        use MaterialPropertyRecord as P;
+        let stream_id = |id: Option<u64>| match id {
+            Some(id) if !(1..=MAX_IDENTIFIER).contains(&id) => {
+                Err(format!("invalid stream ID {id}"))
+            }
+            _ => Ok(id.map(StreamId)),
+        };
+        Ok(match cell {
+            CellRecord::Formula { expression } => Self::Formula(expression),
+            CellRecord::Material { stream, property } => Self::Material {
+                stream: stream_id(stream)?,
+                property: match property {
+                    P::MolarFlowMolS => MaterialCellProperty::MolarFlow,
+                    P::MassFlowKgS => MaterialCellProperty::MassFlow,
+                    P::TemperatureK => MaterialCellProperty::Temperature,
+                    P::PressurePa => MaterialCellProperty::Pressure,
+                    P::MolarEnthalpyJMol => MaterialCellProperty::MolarEnthalpy,
+                },
+            },
+            CellRecord::Energy { stream } => Self::Energy {
+                stream: stream_id(stream)?,
+            },
+        })
     }
 }
 
@@ -286,7 +368,13 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                     field: t.field,
                 }),
             },
-            S::Spreadsheet(_) => Self::Spreadsheet {},
+            S::Spreadsheet(s) => Self::Spreadsheet {
+                cells: s
+                    .cells
+                    .iter()
+                    .map(|(address, cell)| (address.to_string(), cell.into()))
+                    .collect(),
+            },
             S::Balance(spec) => Self::Balance {
                 mode: match spec {
                     BalanceSpec::Audit { references } => Some(BalanceModeRecord::Audit {
@@ -362,7 +450,20 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                     field: t.field,
                 }),
             }),
-            R::Spreadsheet {} => Self::Spreadsheet(Default::default()),
+            R::Spreadsheet { cells } => {
+                let mut spec = SpreadsheetSpec::default();
+                for (address, cell) in cells {
+                    let address = address
+                        .parse::<CellAddress>()
+                        .map_err(|e| format!("spreadsheet cell '{address}': {e}"))?;
+                    let cell = SpreadsheetCell::try_from(cell)
+                        .map_err(|e| format!("spreadsheet cell {address}: {e}"))?;
+                    if spec.cells.insert(address, cell).is_some() {
+                        return Err(format!("spreadsheet cell {address} appears twice"));
+                    }
+                }
+                Self::Spreadsheet(spec)
+            }
             R::Balance { mode } => Self::Balance(match mode {
                 Some(BalanceModeRecord::Audit { references }) => BalanceSpec::Audit {
                     references: references.into_iter().map(Into::into).collect(),

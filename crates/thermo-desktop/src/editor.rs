@@ -537,8 +537,19 @@ impl Editor {
             return ItemStatus::Ready;
         };
         match results.unit_currency(id, fps) {
-            Currency::Current if results.units[&id].warnings.is_empty() => ItemStatus::Solved,
-            Currency::Current => ItemStatus::Warning,
+            Currency::Current => {
+                let unit = &results.units[&id];
+                if unit.warnings.is_empty()
+                    && unit
+                        .spreadsheet
+                        .as_ref()
+                        .is_none_or(|cells| cells.values().all(Result::is_ok))
+                {
+                    ItemStatus::Solved
+                } else {
+                    ItemStatus::Warning
+                }
+            }
             Currency::Stale => ItemStatus::Stale,
             Currency::Missing => ItemStatus::Ready,
         }

@@ -21,6 +21,7 @@ mod reactors;
 mod rotating;
 mod simple_logical;
 mod solids;
+pub(super) mod spreadsheet;
 
 /// Specification form; mutually exclusive choices use radio buttons
 /// (proposal section 3).
