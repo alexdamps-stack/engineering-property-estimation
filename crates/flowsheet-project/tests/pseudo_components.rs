@@ -128,6 +128,36 @@ fn pseudo_component_selections_fail_explicitly() {
     let srk = ok.with_model(PackageChoice::SoaveRedlichKwong, KIJ_SOURCE);
     assert_eq!(srk.pseudo_components, ok.pseudo_components);
     assert!(srk.build().is_ok());
+    for cubic in [
+        PackageChoice::PengRobinson,
+        PackageChoice::PengRobinsonBostonMathias,
+        PackageChoice::SoaveRedlichKwong,
+    ] {
+        assert!(cubic.supports_pseudo_components());
+        assert_eq!(ok.model_change_refusal(cubic), None, "{cubic:?}");
+    }
+    // A model change to a package without pseudo-components is refused with
+    // a reason, and an unchecked change keeps them so the build fails
+    // explicitly instead of dropping them (#238).
+    for other in [
+        PackageChoice::Gerg2008,
+        PackageChoice::EosCg2021,
+        PackageChoice::NrtlIdealGas,
+    ] {
+        assert!(!other.supports_pseudo_components());
+        let reason = ok.model_change_refusal(other).expect("refused");
+        assert!(reason.contains("pseudo-components"), "{reason}");
+        assert!(reason.contains("pseudo:kero-1"), "{reason}");
+        let unchecked = ok.with_model(other, KIJ_SOURCE);
+        assert_eq!(unchecked.pseudo_components, ok.pseudo_components);
+        assert!(
+            unchecked
+                .build()
+                .unwrap_err()
+                .to_string()
+                .contains("pseudo")
+        );
+    }
     // Non-cubic packages refuse pseudo-components.
     let mut gerg = ok.clone();
     gerg.variant = PackageChoice::Gerg2008;

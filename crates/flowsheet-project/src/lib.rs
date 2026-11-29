@@ -56,6 +56,7 @@ pub use results::{
     SideStripperResult, StageLiquidSplitProfile, StateResult, StreamResult,
     ThreePhaseColumnProfile, TransportResult, UnitResult,
 };
+pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
 pub use time::format_utc;
 
 /// Revision of the flowsheet engine numerics recorded in result provenance.
