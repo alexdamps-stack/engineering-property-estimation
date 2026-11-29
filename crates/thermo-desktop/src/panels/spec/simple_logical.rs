@@ -3,12 +3,13 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
-    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec, MAX_SELECTOR_INLETS,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec, CutterDestination, MAX_SELECTOR_INLETS,
     MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget,
     SetTargetField, SpreadsheetSpec,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{Flowsheet, PortMedium};
+use flowsheet_project::{PackageChoice, PackageSelection};
 
 use super::{
     choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet, value_field,
@@ -21,10 +22,11 @@ pub(super) fn form(
     ui: &mut Ui,
     spec: &mut SimpleLogicalSpec,
     u: DisplayUnits,
-    components: &[String],
+    package: Option<&PackageSelection>,
     fs: &Flowsheet,
 ) {
     let kind = spec.kind();
+    let components = package.map_or(&[][..], |p| p.components.as_slice());
     match spec {
         SimpleLogicalSpec::ComponentSplitter(s) => {
             note_row(
@@ -134,6 +136,48 @@ pub(super) fn form(
                 ui,
                 "Each outlet copies the source state and scales its flow. Results show the net material and enthalpy added or removed.",
             );
+        }
+        SimpleLogicalSpec::StreamCutter(s) => {
+            let choices = match package.map(|p| p.variant) {
+                Some(PackageChoice::PengRobinson) => Some(["Project (PR)", "Alternate (PR-BM)"]),
+                Some(PackageChoice::PengRobinsonBostonMathias) => {
+                    Some(["Project (PR-BM)", "Alternate (PR)"])
+                }
+                _ => None,
+            };
+            if let Some([project, alternate]) =
+                choices.filter(|_| package.is_some_and(|p| p.pseudo_components.is_empty()))
+            {
+                let text = match s.destination {
+                    Some(CutterDestination::Project) => project,
+                    Some(CutterDestination::Alternate) => alternate,
+                    None => "Choose a destination",
+                };
+                let label = ui.label("Destination package");
+                ComboBox::from_id_salt("cutter_destination")
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut s.destination,
+                            Some(CutterDestination::Project),
+                            project,
+                        );
+                        ui.selectable_value(
+                            &mut s.destination,
+                            Some(CutterDestination::Alternate),
+                            alternate,
+                        );
+                    })
+                    .response
+                    .labelled_by(label.id);
+                ui.end_row();
+                note_row(
+                    ui,
+                    "Recalculates equilibrium at the inlet pressure and enthalpy. Material outlets carry the destination package downstream.",
+                );
+            } else {
+                note_row(ui, "Requires PR or PR-BM with database components.");
+            }
         }
         SimpleLogicalSpec::Tank(s) => {
             vessel_thermal_fields(ui, &mut s.thermal, &mut s.pressure_drop_pa, u);

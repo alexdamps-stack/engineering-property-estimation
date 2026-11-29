@@ -860,6 +860,61 @@ fn logical_stream_specs_and_exchange_use_the_properties_panel() {
 }
 
 #[test]
+fn stream_cutter_palette_destination_and_solve() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{CutterDestination, StreamCutterSpec};
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["methane".into()],
+        "single-component cutter UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-180.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(180.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(410.0),
+            pressure_pa: Some(4e6),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Stream cutter").scroll_to_me();
+    h.run();
+    h.get_by_label("Stream cutter").click();
+    h.run();
+    let cutter = unit_of_kind(&h, UnitKind::StreamCutter);
+    h.get_by_label("Destination package").click();
+    h.run();
+    h.get_by_label("Alternate (PR-BM)").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.fs.unit(cutter).unwrap().spec,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination: Some(CutterDestination::Alternate)
+        }),)
+    );
+    ed.connect(PortRef::new(feed, 0), PortRef::new(cutter, 0))
+        .unwrap();
+    let outlet = ed
+        .connect(PortRef::new(cutter, 1), PortRef::new(product, 0))
+        .unwrap();
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let results = h.state().editor().results.as_ref().unwrap();
+    assert_ne!(
+        results.streams[&outlet].provenance.as_ref().unwrap().model,
+        results.provenance.model
+    );
+}
+
+#[test]
 fn virtual_stream_palette_form_and_results() {
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::VirtualStreamSpec;

@@ -64,7 +64,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
             .num_columns(2)
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
-                spec_form(ui, unit.kind, &mut spec, u, components, &ed.fs);
+                spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
                 for writer in ed.fs.units() {
                     for (_, target) in
                         SetSpec::writes(writer).filter(|(_, target)| target.unit == id)
@@ -243,6 +243,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             return;
         };
         let stale = status == ItemStatus::Stale;
+        if let Some(p) = &r.provenance {
+            ui.label(value_text(format!("Model {} ({})", p.model, p.model_version), stale));
+        }
         if let Some(solution) = r.balance_solve {
             egui::Grid::new(("balance_solve_results", id)).num_columns(2).show(ui, |ui| {
                 for (label, value) in [

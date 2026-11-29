@@ -1,0 +1,80 @@
+{
+    "julia": "1.11.7",
+    "tolerances": {
+        "temperature_K": 2.0e-6,
+        "enthalpy_J_per_mol": 2.0e-5,
+        "vapor_fraction": 2.0e-8
+    },
+    "input_sha256": {
+        "validation/julia/Manifest.toml": "74244a901d7585cf0b6f243c906d546c40dcca3018503062a8716bd1deed16b0",
+        "data/source-extracts/components.provisional.json": "072cc688e5b7bd782df43da63426cb542247c3064ba9a7f65d50308b9472b147",
+        "validation/julia/generate.jl": "ac1f892ef781773cb008d345651ddbe01986c53d6b0b3f27051dbfa2926241f3",
+        "validation/julia/generate_stream_cutter.jl": "153723eb96dfdb89c083e5737c9a9cdbbc45a5da156ee9d583f2deb30644cd46"
+    },
+    "cases": [
+        {
+            "inlet_T": 410,
+            "destination": "PR-BM",
+            "outlet_vapor_fraction": null,
+            "id": "gas-pr-to-bm",
+            "composition": [
+                0.75,
+                0.25
+            ],
+            "downstream_h": 7155.021210925657,
+            "outlet_T": 410.12350454216374,
+            "components": [
+                "methane",
+                "propane"
+            ],
+            "outlet_phase_count": 1,
+            "source": "PR",
+            "downstream_T": 450,
+            "molar_enthalpy": 4768.000614451236,
+            "p": 4000000,
+            "kij": [
+                [
+                    0,
+                    0.01
+                ],
+                [
+                    0.01,
+                    0.0
+                ]
+            ]
+        },
+        {
+            "inlet_T": 250,
+            "destination": "PR",
+            "outlet_vapor_fraction": 0.3978108340971702,
+            "id": "split-bm-to-pr",
+            "composition": [
+                0.5,
+                0.5
+            ],
+            "downstream_h": 6577.648359954205,
+            "outlet_T": 249.86657832620938,
+            "components": [
+                "methane",
+                "propane"
+            ],
+            "outlet_phase_count": 2,
+            "source": "PR-BM",
+            "downstream_T": 420,
+            "molar_enthalpy": -11860.371255890766,
+            "p": 3000000,
+            "kij": [
+                [
+                    0,
+                    0.01
+                ],
+                [
+                    0.01,
+                    0.0
+                ]
+            ]
+        }
+    ],
+    "schema": "stream-cutter-v1",
+    "clapeyron": "0.6.30"
+}

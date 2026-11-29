@@ -1,5 +1,6 @@
 //! Explicit tear streams and bounded direct substitution for cyclic networks.
 use crate::engine::{empty, molar_thermal_scale, validate_empty_thermal_spec};
+use crate::units::simple_logical::PackageRegions;
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, ExchangerSpec, FeedCompositions, Flowsheet,
     MaterialStream, PortMedium, PortRef, SeparatorThermal, SolveError, SolveProgress, Stream,
@@ -224,7 +225,8 @@ impl Flowsheet {
             return self.solve_acyclic(package, feeds, progress);
         }
         let order = self.tear_order(&ids)?;
-        self.validate_inputs(package, feeds)?;
+        let regions = PackageRegions::single(package);
+        self.validate_inputs(&regions, feeds)?;
         let mut guesses = BTreeMap::new();
         let mut seed_feeds = BTreeMap::new();
         for &id in &ids {
@@ -271,7 +273,7 @@ impl Flowsheet {
                 let (seed_order, ready) =
                     linked_feed_seed_pass(&order, &upstream, &linked, &guesses)?;
                 let initial =
-                    self.solve_pass(package, feeds, seed_order, &guesses, &mut progress)?;
+                    self.solve_pass(&regions, feeds, seed_order, &guesses, &mut progress)?;
                 for id in ready {
                     let feed = linked.remove(&id).expect("ready linked feed");
                     let feed_unit = self.unit(feed).expect("feed unit");
@@ -428,7 +430,8 @@ impl Flowsheet {
         if guesses.is_empty() {
             return self.solve_acyclic(package, feeds, progress);
         }
-        self.validate_inputs(package, feeds)?;
+        let regions = PackageRegions::single(package);
+        self.validate_inputs(&regions, feeds)?;
         let mut tears = BTreeMap::new();
         for (&id, guess) in guesses {
             if progress(SolveProgress {
@@ -466,7 +469,7 @@ impl Flowsheet {
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
         for iteration in 1..=options.maximum_iterations {
-            let mut report = self.solve_pass(package, feeds, order.clone(), &tears, |mut p| {
+            let mut report = self.solve_pass(&regions, feeds, order.clone(), &tears, |mut p| {
                 p.iteration = iteration;
                 progress(p)
             })?;

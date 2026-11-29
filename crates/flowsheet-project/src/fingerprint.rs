@@ -6,11 +6,11 @@ use std::fmt;
 use flowsheet_core::units::simple_logical::{
     AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CellAddress, SetSource, SetSpec, SpreadsheetCell, SpreadsheetSpec,
 };
-use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
+use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId, UnitKind};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::records::{CellRecord, KindRecord, SpecRecord};
-use crate::{FeedFractions, PackageSelection, Provenance};
+use crate::{FeedFractions, PackageSelection, PreparedPackage, Provenance};
 
 /// 64-bit FNV-1a digest of a canonical input description. It detects
 /// changes; it is not a cryptographic hash. Stored as 16 hex digits.
@@ -88,7 +88,29 @@ pub struct Fingerprints {
 impl Fingerprints {
     /// Computes fingerprints for the given inputs.
     pub fn compute(fs: &Flowsheet, feeds: &FeedFractions, package: &PackageSelection) -> Self {
-        Self::compute_with(fs, feeds, Self::package(package))
+        Self::compute_prepared(fs, feeds, package.prepare().ok().as_ref())
+    }
+
+    /// Fingerprints using a previously prepared project package. Each cutter
+    /// also depends on the alternate package's model and data provenance.
+    pub fn compute_prepared(
+        fs: &Flowsheet,
+        feeds: &FeedFractions,
+        package: Option<&PreparedPackage>,
+    ) -> Self {
+        let alternate_fp = if fs.units().any(|u| u.kind == UnitKind::StreamCutter) {
+            package
+                .and_then(|p| p.cutter_alternate().ok())
+                .map(PreparedPackage::fingerprint)
+        } else {
+            None
+        };
+        Self::compute_with_alternate(
+            fs,
+            feeds,
+            package.map(PreparedPackage::fingerprint),
+            alternate_fp,
+        )
     }
 
     /// Fingerprint of a package selection together with the provenance of
@@ -102,11 +124,21 @@ impl Fingerprints {
             .map(|prov| package_fingerprint(package, &prov))
     }
 
-    /// [`Self::compute`] with a precomputed [`Self::package`] fingerprint.
+    /// Computes local input fingerprints with a precomputed package digest.
+    /// For a project with cutters, use [`Self::compute_prepared`] to include both packages.
     pub fn compute_with(
         fs: &Flowsheet,
         feeds: &FeedFractions,
         package_fp: Option<Fingerprint>,
+    ) -> Self {
+        Self::compute_with_alternate(fs, feeds, package_fp, None)
+    }
+
+    fn compute_with_alternate(
+        fs: &Flowsheet,
+        feeds: &FeedFractions,
+        package_fp: Option<Fingerprint>,
+        alternate_fp: Option<Fingerprint>,
     ) -> Self {
         let mut units = BTreeMap::new();
         if let Some(pfp) = package_fp {
@@ -115,7 +147,7 @@ impl Fingerprints {
             // repeatedly serialize the same specifications and compositions.
             let mut inputs: BTreeMap<_, _> = fs
                 .units()
-                .map(|u| (u.id, local_inputs(fs, feeds, u.id)))
+                .map(|u| (u.id, local_inputs(fs, feeds, u.id, alternate_fp)))
                 .collect();
             for u in fs.units() {
                 for (_, target) in SetSpec::writes(u) {
@@ -223,13 +255,23 @@ struct InputNode {
     upstream: Vec<UnitId>,
 }
 
-fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode {
+fn local_inputs(
+    fs: &Flowsheet,
+    feeds: &FeedFractions,
+    id: UnitId,
+    alternate_fp: Option<Fingerprint>,
+) -> InputNode {
     let u = fs.unit(id).expect("unit");
     let mut h = Fnv::new();
     h.number(id.0)
         .field(&serde_json::to_string(&KindRecord::from(u.kind)).expect("kind"))
         .field(&serde_json::to_string(&SpecRecord::from(&u.spec)).expect("spec"))
         .field(&serde_json::to_string(&feeds.get(&id)).expect("feed"));
+    if u.kind == UnitKind::StreamCutter
+        && let Some(fp) = alternate_fp
+    {
+        h.field("stream-cutter-v1").number(fp.0);
+    }
     let mut upstream = vec![];
     for (i, port) in u.ports().iter().enumerate() {
         if port.direction != PortDirection::Inlet {

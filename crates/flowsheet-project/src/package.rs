@@ -1,6 +1,6 @@
 //! Property package selection stored in a project.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use property_packages::{
     CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage, NrtlPackage,
@@ -95,7 +95,8 @@ impl PackageChoice {
     }
 }
 
-/// One immutable package choice for the whole flowsheet.
+/// The project package and component roster. Stream cutters can assign
+/// a compatible alternate model downstream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageSelection {
@@ -337,6 +338,7 @@ impl PackageSelection {
             package,
             provenance,
             fingerprint,
+            cutter_alternate: Arc::new(OnceLock::new()),
         })
     }
 
@@ -518,9 +520,34 @@ pub struct PreparedPackage {
     package: Arc<dyn FlowsheetPackage>,
     provenance: Provenance,
     fingerprint: Fingerprint,
+    cutter_alternate: Arc<OnceLock<Result<Self, ProjectError>>>,
 }
 
 impl PreparedPackage {
+    /// The other PR variant, with the same components, interactions, and PH
+    /// interval. Construct it only for projects that contain a stream cutter.
+    pub(crate) fn cutter_alternate(&self) -> Result<&Self, ProjectError> {
+        self.cutter_alternate
+            .get_or_init(|| {
+                use PackageChoice::{PengRobinson, PengRobinsonBostonMathias};
+                let variant = match self.selection.variant {
+                    PengRobinson => PengRobinsonBostonMathias,
+                    PengRobinsonBostonMathias => PengRobinson,
+                    _ => return Err(cutter_package_error()),
+                };
+                if self.package.stream_cutter_basis().is_none() {
+                    return Err(cutter_package_error());
+                }
+                PackageSelection {
+                    variant,
+                    ..self.selection.clone()
+                }
+                .prepare()
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     /// The selection this package was built from.
     pub fn selection(&self) -> &PackageSelection {
         &self.selection
@@ -541,6 +568,12 @@ impl PreparedPackage {
     pub fn fingerprint(&self) -> Fingerprint {
         self.fingerprint
     }
+}
+
+fn cutter_package_error() -> ProjectError {
+    ProjectError::Package(
+        "stream cutters require PR or PR-BM with canonical database components".into(),
+    )
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
 };
+use flowsheet_project::PackageSelection;
 
 use crate::symbols::Theme;
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, starting_value};
@@ -32,9 +33,10 @@ pub(super) fn spec_form(
     kind: UnitKind,
     spec: &mut UnitSpec,
     u: DisplayUnits,
-    components: &[String],
+    package: Option<&PackageSelection>,
     fs: &Flowsheet,
 ) {
+    let components = package.map_or(&[][..], |p| p.components.as_slice());
     match spec {
         UnitSpec::Product | UnitSpec::EnergySink => {
             ui.label(RichText::new("No specification.").weak());
@@ -60,7 +62,7 @@ pub(super) fn spec_form(
         }
         UnitSpec::Rotating(s) => rotating::form(ui, s, u),
         UnitSpec::HeatTransport(s) => heat_transport::form(ui, s, u),
-        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, components, fs),
+        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, package, fs),
         UnitSpec::ConversionReactor { .. }
         | UnitSpec::YieldReactor { .. }
         | UnitSpec::EquilibriumReactor { .. }

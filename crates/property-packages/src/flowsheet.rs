@@ -1,7 +1,9 @@
 use std::{fmt::Debug, sync::Arc};
 
 use thermo_data::Component;
-use thermo_models::{ACTIVITY_TEMPERATURE_RANGE_K, ActivityModel, GergModel, RootSelection};
+use thermo_models::{
+    ACTIVITY_TEMPERATURE_RANGE_K, ActivityModel, CubicModel, CubicVariant, GergModel, RootSelection,
+};
 use thermo_solvers::{
     ActivityFlashPhase, ActivityOptions, ActivitySaturation, GergPhFlashOptions,
     QUALIFIED_DRY_COMPONENTS, SaturationOptions, activity_bubble_pressure,
@@ -11,8 +13,8 @@ use thermo_solvers::{
     gerg_tp_flash, liquid_stability,
 };
 use thermo_types::{
-    CalculationError, Diagnostic, DiagnosticSeverity, MOLAR_GAS_CONSTANT, Phase, Pressure,
-    Temperature,
+    CalculationError, CaloricReference, Diagnostic, DiagnosticSeverity, MOLAR_GAS_CONSTANT, Phase,
+    Pressure, Temperature,
 };
 
 use crate::{
@@ -41,6 +43,12 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError>;
+
+    /// Opt-in to the PR/PR-BM stream cutter. The component IDs must refer to
+    /// the canonical embedded records, and TP/PH must use this caloric basis.
+    fn stream_cutter_basis(&self) -> Option<(CubicVariant, CaloricReference)> {
+        None
+    }
 
     /// Access for legacy unit models that depend on cubic-specific operations.
     /// No unit uses it; new code must call package operations instead.
@@ -612,6 +620,15 @@ impl FlowsheetPackage for CubicPackage {
 
     fn component_ids(&self) -> Vec<&str> {
         self.model().component_ids()
+    }
+
+    fn stream_cutter_basis(&self) -> Option<(CubicVariant, CaloricReference)> {
+        let variant = self.model().variant();
+        (matches!(
+            variant,
+            CubicVariant::PengRobinson | CubicVariant::PengRobinsonBostonMathias
+        ) && !self.model().components().iter().any(Component::is_pseudo))
+        .then(|| (variant, CubicModel::caloric_reference()))
     }
 
     fn temperature_interval(&self) -> [f64; 2] {

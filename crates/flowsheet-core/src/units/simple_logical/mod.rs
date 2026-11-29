@@ -14,6 +14,7 @@ mod balance_solve;
 mod component_splitter;
 mod set;
 mod spreadsheet;
+mod stream_cutter;
 mod tank;
 mod user_unit;
 mod virtual_stream;
@@ -26,6 +27,8 @@ pub use component_splitter::ComponentSplitterSpec;
 pub(crate) use set::LinkPlan;
 pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
+pub(crate) use stream_cutter::PackageRegions;
+pub use stream_cutter::{CutterDestination, StreamCutterSpec};
 pub use tank::TankSpec;
 pub use user_unit::{CalculatorSpec, CustomThermal, CustomUnitSpec, UserUnitSpec};
 pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
@@ -86,6 +89,7 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         | UnitKind::Spreadsheet
         | UnitKind::VirtualStream
         | UnitKind::Adjust
+        | UnitKind::StreamCutter
         | UnitKind::Set
         | UnitKind::Tank
         | UnitKind::Balance
@@ -156,9 +160,6 @@ impl Default for SelectorSpec {
     }
 }
 
-/// Stream cutter specification (#175).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct StreamCutterSpec {}
 
 /// Recycle block specification (#216). Placement on a loop selects its
 /// outlet as a tear for the network solver, using the default start and limits.
@@ -240,6 +241,10 @@ impl GroupSpec for SimpleLogicalSpec {
                 issues
             }
             SimpleLogicalSpec::Tank(s) => s.issues(),
+            SimpleLogicalSpec::StreamCutter(s) if s.destination.is_none() => vec![SpecIssue {
+                field: "destination package",
+                problem: SpecProblem::Missing,
+            }],
             SimpleLogicalSpec::VirtualStream(s) => s.issues(),
             SimpleLogicalSpec::Adjust(s) => s.issues(),
             SimpleLogicalSpec::Set(s) => s.issues(),
@@ -285,6 +290,7 @@ pub(crate) fn calculate(
         SimpleLogicalSpec::UserUnit(UserUnitSpec::Calculator(_)) => {
             Ok(UnitOutput::new(vec![], 0.0, vec![]))
         }
+        SimpleLogicalSpec::StreamCutter(_) => stream_cutter::calculate(&inputs.material[0], ctx),
         SimpleLogicalSpec::VirtualStream(s) => s.calculate(inputs.material, ctx.component_count()),
         // Its dependency and specification write are handled by the engine.
         SimpleLogicalSpec::Set(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),

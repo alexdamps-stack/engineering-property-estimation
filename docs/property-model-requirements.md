@@ -35,8 +35,10 @@ planned capabilities are tracked in #230 (#224–#229).
    extrapolates silently. Unsupported operations return
    `CalculationError::UnsupportedCapability`. States outside the domain return
    `OutsideValidityDomain`. Missing data returns `MissingParameter`.
-4. **One package per flowsheet** until #175 (stream cutter) defines how two
-   packages exchange streams and reference states.
+4. **One default package per flowsheet.** The [stream cutter](stream-cutter.md)
+   can assign the alternate PR variant to a downstream region when both use
+   the same embedded components and caloric reference. Each new package pair
+   needs an explicit component and caloric compatibility contract.
 
 ## 2. The package interface
 

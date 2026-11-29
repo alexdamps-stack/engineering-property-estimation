@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::Context;
 use flowsheet_project::{
-    Fingerprint, Fingerprints, PackageSelection, PreparedPackage, Project, Provenance, ResultSet,
-    SolveFailure, solve_project,
+    Fingerprints, PackageSelection, PreparedPackage, Project, Provenance, ResultSet, SolveFailure,
+    solve_project,
 };
 
 /// The built package for one selection, rebuilt only when the selection changes.
@@ -20,18 +20,15 @@ pub(crate) struct PackageCache {
 
 pub(crate) struct CachedPackage {
     pub built: Result<PreparedPackage, String>,
-    pub fingerprint: Option<Fingerprint>,
     pub provenance: Option<Provenance>,
 }
 
 impl PackageCache {
     pub(crate) fn get(&mut self, selection: &PackageSelection) -> &CachedPackage {
         if self.entry.as_ref().is_none_or(|(s, _)| s != selection) {
-            // One model build per selection; provenance and fingerprint
-            // come from the prepared package.
+            // Prepared packages cache model construction and provenance.
             let built = selection.prepare().map_err(|e| e.to_string());
             let cached = CachedPackage {
-                fingerprint: built.as_ref().ok().map(PreparedPackage::fingerprint),
                 provenance: built.as_ref().ok().map(|p| p.provenance().clone()),
                 built,
             };

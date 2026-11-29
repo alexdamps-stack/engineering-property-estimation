@@ -552,11 +552,11 @@ impl Editor {
         {
             return c.fingerprints.clone();
         }
-        let package_fp = match &self.package {
-            Some(p) => self.package_cache.get(p).fingerprint,
+        let package = match &self.package {
+            Some(p) => self.package_cache.get(p).built.as_ref().ok(),
             None => None,
         };
-        let fingerprints = Fingerprints::compute_with(&self.fs, &self.feeds, package_fp);
+        let fingerprints = Fingerprints::compute_prepared(&self.fs, &self.feeds, package);
         self.fingerprint_cache = Some(FingerprintCache {
             revision: self.fs.revision(),
             package: self.package.clone(),

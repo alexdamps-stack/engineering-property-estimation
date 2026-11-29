@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec, CalculatorSpec, CellAddress,
-    ComponentSplitterSpec, CustomThermal, CustomUnitSpec, MAX_SELECTOR_INLETS,
+    ComponentSplitterSpec, CustomThermal, CustomUnitSpec, CutterDestination, MAX_SELECTOR_INLETS,
     MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty, MultiplierSpec, SelectorSpec, SetQuantity,
     SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell,
-    SpreadsheetSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
+    SpreadsheetSpec, StreamCutterSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
 };
 use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,13 @@ fn default_inlets() -> u16 {
 
 fn adiabatic() -> ThermalRecord {
     ThermalRecord::Adiabatic
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CutterDestinationRecord {
+    Project,
+    Alternate,
 }
 
 fn check_link_id(value: u64, field: &str) -> Result<(), String> {
@@ -203,7 +210,10 @@ pub(crate) enum SimpleLogicalRecord {
         selected_inlet: Option<u16>,
         outlet_factors: Vec<f64>,
     },
-    StreamCutter {},
+    StreamCutter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<CutterDestinationRecord>,
+    },
     Tank {
         #[serde(default = "adiabatic")]
         thermal: ThermalRecord,
@@ -632,7 +642,12 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                 selected_inlet: s.selected_inlet,
                 outlet_factors: s.outlet_factors.clone(),
             },
-            S::StreamCutter(_) => Self::StreamCutter {},
+            S::StreamCutter(s) => Self::StreamCutter {
+                destination: s.destination.map(|destination| match destination {
+                    CutterDestination::Project => CutterDestinationRecord::Project,
+                    CutterDestination::Alternate => CutterDestinationRecord::Alternate,
+                }),
+            },
             S::Tank(s) => Self::Tank {
                 thermal: match s.thermal {
                     SeparatorThermal::Adiabatic => ThermalRecord::Adiabatic,
@@ -734,7 +749,12 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                 selected_inlet,
                 outlet_factors,
             }),
-            R::StreamCutter {} => Self::StreamCutter(Default::default()),
+            R::StreamCutter { destination } => Self::StreamCutter(StreamCutterSpec {
+                destination: destination.map(|destination| match destination {
+                    CutterDestinationRecord::Project => CutterDestination::Project,
+                    CutterDestinationRecord::Alternate => CutterDestination::Alternate,
+                }),
+            }),
             R::Tank {
                 thermal,
                 pressure_drop_pa,

@@ -87,7 +87,7 @@ pub struct SolveFailure {
 pub struct Project {
     /// Topology and unit specifications.
     pub flowsheet: Flowsheet,
-    /// Property package selection for every stream.
+    /// Default property package and component roster for the project.
     pub package: PackageSelection,
     /// Feed mole fractions in package order.
     pub feeds: FeedFractions,
@@ -638,8 +638,8 @@ pub(crate) fn feed_compositions(
 /// (same variant, components, interactions, source and PH interval);
 /// otherwise the solve fails without calculating, because the results would
 /// be stamped with the project's selection but computed with another one.
-/// Nothing is built here, so reusing one prepared package per selection
-/// avoids rebuilding the model on every solve.
+/// Reuse the prepared package across solves. The alternate package is
+/// prepared on first use if the project contains a stream cutter.
 ///
 /// The returned results carry the fingerprints of exactly the solved inputs.
 /// A failure returns no results; the caller keeps any earlier results, whose
@@ -668,19 +668,37 @@ pub fn solve_project(
             .join("\n"),
         cancelled: false,
     })?;
-    let fingerprints = Fingerprints::compute_with(
-        &project.flowsheet,
-        &project.feeds,
-        Some(package.fingerprint()),
-    );
-    let calc = project
+    let cutter = project
         .flowsheet
-        .solve_network_with_progress(package.package(), &feeds, progress)
-        .map_err(|e| SolveFailure {
-            unit: e.unit,
-            message: e.message,
-            cancelled: e.cancelled,
-        })?;
+        .units()
+        .find(|u| u.kind == UnitKind::StreamCutter);
+    let alternate = cutter
+        .map(|u| {
+            package.cutter_alternate().map_err(|e| SolveFailure {
+                unit: Some(u.id),
+                message: format!("{}: {e}", u.name),
+                cancelled: false,
+            })
+        })
+        .transpose()?;
+    let fingerprints =
+        Fingerprints::compute_prepared(&project.flowsheet, &project.feeds, Some(package));
+    let calc = match alternate {
+        Some(alternate) => project.flowsheet.solve_with_stream_cutters(
+            package.package(),
+            alternate.package(),
+            &feeds,
+            progress,
+        ),
+        None => project
+            .flowsheet
+            .solve_network_with_progress(package.package(), &feeds, progress),
+    }
+    .map_err(|e| SolveFailure {
+        unit: e.unit,
+        message: e.message,
+        cancelled: e.cancelled,
+    })?;
     let mut results = ResultSet::from_calculation(
         &calc,
         &project.flowsheet,
@@ -688,6 +706,10 @@ pub fn solve_project(
         package.provenance().clone(),
         solved_at_unix_s,
     );
-    results.attach_engineering_liquid_densities(&calc, package.package());
+    if let Some(alternate) = alternate {
+        results.attach_cutter_results(&calc, &project.flowsheet, package, alternate);
+    } else {
+        results.attach_engineering_liquid_densities(&calc, package.package());
+    }
     Ok(results)
 }

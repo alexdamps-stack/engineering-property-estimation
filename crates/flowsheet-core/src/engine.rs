@@ -4,7 +4,7 @@ use crate::reactors;
 use crate::units::MultiphaseSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
 use crate::units::simple_logical::{
-    AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
+    AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
 };
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
@@ -160,6 +160,8 @@ pub struct Calculation {
     topology: Flowsheet,
     feeds: FeedCompositions,
     package_identity: std::sync::Arc<()>,
+    alternate_package_identity: Option<std::sync::Arc<()>>,
+    alternate_units: BTreeSet<UnitId>,
     linked_units: BTreeMap<UnitId, Unit>,
     pub order: Vec<UnitId>,
     pub streams: BTreeMap<StreamId, MaterialStream>,
@@ -190,6 +192,12 @@ impl Calculation {
         self.units.insert(id, result);
     }
 
+    /// The package used for this unit's calculation and material outlets.
+    /// At a cutter, this identifies the destination package.
+    pub fn unit_uses_alternate_package(&self, id: UnitId) -> bool {
+        self.alternate_units.contains(&id)
+    }
+
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
         &self.linked_units.get(&unit.id).unwrap_or(unit).spec
     }
@@ -215,9 +223,25 @@ impl Calculation {
         feeds: &FeedCompositions,
         package: &dyn FlowsheetPackage,
     ) -> bool {
+        self.is_current_with_packages(flowsheet, feeds, package, None)
+    }
+
+    /// Currency check including the alternate package for a cutter solve.
+    pub fn is_current_with_packages(
+        &self,
+        flowsheet: &Flowsheet,
+        feeds: &FeedCompositions,
+        package: &dyn FlowsheetPackage,
+        alternate: Option<&dyn FlowsheetPackage>,
+    ) -> bool {
         self.topology.same_calculation_inputs(flowsheet)
             && self.feeds == *feeds
             && std::sync::Arc::ptr_eq(&self.package_identity, package.identity())
+            && match (&self.alternate_package_identity, alternate) {
+                (None, None) => true,
+                (Some(id), Some(alternate)) => std::sync::Arc::ptr_eq(id, alternate.identity()),
+                _ => false,
+            }
     }
 }
 
@@ -359,7 +383,7 @@ impl Flowsheet {
 
     pub(crate) fn solve_outer(
         &self,
-        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
         mut solve: impl FnMut(
             &Flowsheet,
             &mut dyn FnMut(SolveProgress) -> ControlFlow<()>,
@@ -379,16 +403,54 @@ impl Flowsheet {
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let order = self.calculation_order()?;
-        self.validate_inputs(package, feeds)?;
-        let mut report = self.solve_pass(package, feeds, order, &BTreeMap::new(), &mut progress)?;
-        self.audit_balances(&mut report, package.component_ids().len(), progress)?;
+        self.solve_order(&PackageRegions::single(package), feeds, order, progress)
+    }
+
+    /// Solves an acyclic flowsheet with an explicit PR/PR-BM package pair.
+    /// Feeds use the project package. Material connections carry the source
+    /// unit's package, and only a configured stream cutter can change it.
+    pub fn solve_with_stream_cutters(
+        &self,
+        project: &dyn FlowsheetPackage,
+        alternate: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        if self.find_cycle().is_some() {
+            return Err(SolveError {
+                unit: self
+                    .units()
+                    .find(|u| u.kind == UnitKind::StreamCutter)
+                    .map(|u| u.id),
+                message: "Projects with stream cutters require an acyclic flowsheet.".into(),
+                diagnostics: vec![],
+                cancelled: false,
+            });
+        }
+        self.solve_outer(progress, |trial, progress| {
+            let order = trial.calculation_order()?;
+            let regions = PackageRegions::assign(trial, &order, project, alternate)?;
+            trial.solve_order(&regions, feeds, order, progress)
+        })
+    }
+
+    fn solve_order(
+        &self,
+        regions: &PackageRegions<'_>,
+        feeds: &FeedCompositions,
+        order: Vec<UnitId>,
+        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        self.validate_inputs(regions, feeds)?;
+        let mut report = self.solve_pass(regions, feeds, order, &BTreeMap::new(), &mut progress)?;
+        self.audit_balances(&mut report, regions.project.component_ids().len(), progress)?;
         report.evaluate_spreadsheets();
         Ok(report)
     }
 
     pub(crate) fn validate_inputs(
         &self,
-        package: &dyn FlowsheetPackage,
+        regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
     ) -> Result<(), SolveError> {
         let fail = |id: UnitId, message: String| SolveError {
@@ -399,6 +461,13 @@ impl Flowsheet {
         };
         // Complete preflight before invoking any property calculation.
         for u in self.units() {
+            if u.kind == UnitKind::StreamCutter && regions.alternate.is_none() {
+                return Err(fail(
+                    u.id,
+                    "stream cutters require an acyclic solve with both property packages".into(),
+                ));
+            }
+            let package = regions.for_unit(u.id);
             if let CalculationStatus::DrawnOnly(reason) = u.kind.calculation_status() {
                 let issue = u
                     .kind
@@ -451,7 +520,7 @@ impl Flowsheet {
     /// reuse the same inputs and do not repeat it.
     pub(crate) fn solve_pass(
         &self,
-        package: &dyn FlowsheetPackage,
+        regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
         order: Vec<UnitId>,
         tears: &BTreeMap<StreamId, MaterialStream>,
@@ -466,7 +535,9 @@ impl Flowsheet {
         let mut report = Calculation {
             topology: self.clone(),
             feeds: feeds.clone(),
-            package_identity: package.identity().clone(),
+            package_identity: regions.project.identity().clone(),
+            alternate_package_identity: regions.alternate.map(|p| p.identity().clone()),
+            alternate_units: regions.alternate_units.clone(),
             linked_units: BTreeMap::new(),
             order: Vec::with_capacity(order.len()),
             streams: BTreeMap::new(),
@@ -537,6 +608,7 @@ impl Flowsheet {
                 material: &inlets,
                 energy: &energy_in,
             };
+            let package = regions.for_unit(id);
             let ctx = CalcContext::new(package, feeds.get(&id));
             let UnitOutput {
                 outlets,

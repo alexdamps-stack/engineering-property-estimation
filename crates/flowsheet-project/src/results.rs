@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::units::heat_transport::ExchangerZonePinch;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
+use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
 
-use crate::{Fingerprint, Fingerprints, Provenance};
+use crate::{Fingerprint, Fingerprints, PreparedPackage, Provenance};
 
 /// Whether a stored result belongs to the current inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +216,9 @@ pub struct StateResult {
 pub struct StreamResult {
     /// Fingerprint of the source unit and outlet port when calculated.
     pub fingerprint: Fingerprint,
+    /// Alternate package provenance, if this stream was produced in its region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
     /// Total molar flow, mol/s.
     pub molar_flow_mol_s: f64,
     /// Total mass flow, kg/s.
@@ -236,6 +240,9 @@ pub struct StreamResult {
 pub struct UnitResult {
     /// Fingerprint of the unit inputs when calculated.
     pub fingerprint: Fingerprint,
+    /// Alternate package provenance. For a cutter, this is the destination package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
     /// External duty, W, positive into the unit. It enters the energy
     /// balance and is zero for heat exchangers.
     pub duty_w: f64,
@@ -1023,6 +1030,7 @@ impl ResultSet {
                 Some((
                     *id,
                     UnitResult {
+                        provenance: None,
                         fingerprint: *fingerprints.units.get(id)?,
                         duty_w: u.duty_w,
                         transferred_duty_w: u.transferred_duty_w,
@@ -1137,7 +1145,50 @@ impl ResultSet {
     pub fn attach_engineering_liquid_densities(
         &mut self,
         calc: &Calculation,
-        package: &dyn property_packages::FlowsheetPackage,
+        package: &dyn FlowsheetPackage,
+    ) {
+        self.attach_liquid_densities(calc, |_| package);
+    }
+
+    pub(crate) fn attach_cutter_results(
+        &mut self,
+        calc: &Calculation,
+        fs: &Flowsheet,
+        project: &PreparedPackage,
+        alternate: &PreparedPackage,
+    ) {
+        let reference_id =
+            |p: &PreparedPackage| p.package().stream_cutter_basis().map(|(_, r)| r.identifier);
+        self.provenance.caloric_reference = reference_id(project);
+        let mut provenance = alternate.provenance().clone();
+        provenance.caloric_reference = reference_id(alternate);
+        for (id, unit) in &mut self.units {
+            if calc.unit_uses_alternate_package(*id) {
+                unit.provenance = Some(provenance.clone());
+            }
+        }
+        let is_alternate = |id| {
+            fs.stream(id)
+                .is_some_and(|s| calc.unit_uses_alternate_package(s.from.unit))
+        };
+        for (id, stream) in &mut self.streams {
+            if is_alternate(*id) {
+                stream.provenance = Some(provenance.clone());
+            }
+        }
+        self.attach_liquid_densities(calc, |id| {
+            if is_alternate(id) {
+                alternate.package()
+            } else {
+                project.package()
+            }
+        });
+    }
+
+    fn attach_liquid_densities<'a>(
+        &mut self,
+        calc: &Calculation,
+        package_for: impl Fn(StreamId) -> &'a dyn FlowsheetPackage,
     ) {
         for (id, stream) in &calc.streams {
             let (Some(result), Some(state)) = (self.streams.get_mut(id), &stream.state) else {
@@ -1146,6 +1197,7 @@ impl ResultSet {
             let Some(stored) = result.state.as_mut() else {
                 continue;
             };
+            let package = package_for(*id);
             let densities =
                 flowsheet_core::liquid_volume::phase_engineering_densities(package, state);
             let phases = state
@@ -1476,6 +1528,7 @@ fn stream_result(s: &MaterialStream, fingerprint: Fingerprint) -> StreamResult {
     });
     StreamResult {
         fingerprint,
+        provenance: None,
         molar_flow_mol_s: s.molar_flow_mol_s,
         mass_flow_kg_s: s.mass_flow_kg_s(),
         engineering_liquid_volume_flow_m3_s: None,
