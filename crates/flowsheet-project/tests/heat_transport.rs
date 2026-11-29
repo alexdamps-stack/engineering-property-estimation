@@ -231,6 +231,75 @@ fn air_cooler_fixed_approaches_round_trip_and_keep_fan_heat_separate() {
 }
 
 #[test]
+fn air_cooler_ua_round_trip_closes_heat_at_both_terminals() {
+    let mut line = ProcessLine::air(25.0);
+    let mut spec = AirCoolerSpec {
+        thermal: AirCoolerThermal::Ua(Some(900.0)),
+        pressure_drop_pa: 20_000.0,
+        ambient_temperature_k: Some(300.0),
+        air_mass_flow_kg_s: Some(1.0),
+        fan_power_w: 502.5,
+    };
+    line.set(HeatTransportSpec::AirCooler(spec.clone()));
+    line.reopen();
+    let result = line.solve().unwrap();
+    line.check_balances(&result);
+    let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
+    assert_eq!(outlet.pressure_pa, 1_980_000.0);
+    let duty = result.units[&line.unit].duty_w;
+    let air_out = spec.pre_fan_air_outlet_temperature_k(duty).unwrap();
+    let discharge = spec.air_outlet_temperature_k(duty).unwrap();
+    let hot_gap = 360.0 - air_out;
+    let cold_gap = outlet.temperature_k - 300.0;
+    assert!(duty < 0.0 && hot_gap > 0.0 && cold_gap > 0.0);
+    let lmtd = (hot_gap - cold_gap) / (hot_gap / cold_gap).ln();
+    assert!((duty + 900.0 * lmtd).abs() < 1e-8 * duty.abs());
+    assert!((1005.0 * (discharge - 300.0) + duty - 502.5).abs() < 1e-8);
+    assert_eq!(result.energy_streams[&line.energy].duty_w, 502.5);
+    line.project.results = Some(result);
+    line.reopen();
+    assert_eq!(
+        line.project.results.take().unwrap().units[&line.unit].duty_w,
+        duty
+    );
+
+    // Even a fan that raises discharge above the process inlet leaves the
+    // exchanger duty and pre-fan terminal unchanged.
+    let mut high_fan = spec.clone();
+    high_fan.fan_power_w = 100_500.0;
+    line.set(HeatTransportSpec::AirCooler(high_fan.clone()));
+    let result = line.solve().unwrap();
+    assert_eq!(result.units[&line.unit].duty_w, duty);
+    assert!(high_fan.air_outlet_temperature_k(duty).unwrap() > 360.0);
+
+    // Valid zero conductance keeps the pressure drop and fan load.
+    spec.thermal = AirCoolerThermal::Ua(Some(0.0));
+    line.set(HeatTransportSpec::AirCooler(spec.clone()));
+    let result = line.solve().unwrap();
+    line.check_balances(&result);
+    assert_eq!(result.units[&line.unit].duty_w, 0.0);
+    assert_eq!(result.energy_streams[&line.energy].duty_w, 502.5);
+
+    // Positive UA with hot ambient would require reverse heat transfer.
+    spec.thermal = AirCoolerThermal::Ua(Some(900.0));
+    let mut hot_ambient = spec.clone();
+    hot_ambient.ambient_temperature_k = Some(361.0);
+    line.set(HeatTransportSpec::AirCooler(hot_ambient));
+    assert_eq!(line.solve().unwrap_err().unit, Some(line.unit));
+
+    // Validate the added record payload the same way as other thermal modes.
+    for ua in [None, Some(-1.0)] {
+        spec.thermal = AirCoolerThermal::Ua(ua);
+        line.set(HeatTransportSpec::AirCooler(spec.clone()));
+        line.reopen();
+        assert!(line.solve().unwrap_err().message.contains("effective UA"));
+    }
+    spec.thermal = AirCoolerThermal::Ua(Some(f64::INFINITY));
+    line.set(HeatTransportSpec::AirCooler(spec));
+    assert!(line.project.to_json().is_err());
+}
+
+#[test]
 fn legacy_exchanger_fixed_approaches_round_trip_and_close_both_passes() {
     let mut project = Project::new(PackageSelection::zero_interactions(
         CubicVariantChoice::PengRobinson,

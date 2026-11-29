@@ -24,6 +24,8 @@ pub enum Quantity {
     MolarFlow,
     /// Heat duty, stored in W, positive into the unit.
     Duty,
+    /// Overall heat-transfer conductance, stored in W/K.
+    ThermalConductance,
     /// Dimensionless fraction from 0 to 1 (split fraction, efficiency).
     Fraction,
     /// Dimensionless scale factor.
@@ -97,6 +99,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::Si, Quantity::PressureGradient) => "Pa/m",
             (DisplayUnits::Si, Quantity::MolarFlow) => "mol/s",
             (DisplayUnits::Si, Quantity::Duty) => "W",
+            (DisplayUnits::Si, Quantity::ThermalConductance) => "W/K",
             (DisplayUnits::Si, Quantity::Fraction) => "–",
             (_, Quantity::Factor) => "×",
             (DisplayUnits::Si, Quantity::MassFlow) => "kg/s",
@@ -116,6 +119,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => "mbar/m",
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => "kmol/h",
             (DisplayUnits::ProcessMetric, Quantity::Duty) => "kW",
+            (DisplayUnits::ProcessMetric, Quantity::ThermalConductance) => "kW/K",
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => "%",
             (DisplayUnits::ProcessMetric, Quantity::MassFlow) => "kg/h",
             (DisplayUnits::ProcessMetric, Quantity::MolarEnthalpy) => "kJ/kmol",
@@ -131,7 +135,9 @@ impl DisplayUnitsExt for DisplayUnits {
                 si / 1.0e5
             }
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => si * 3.6,
-            (DisplayUnits::ProcessMetric, Quantity::Duty) => si / 1.0e3,
+            (DisplayUnits::ProcessMetric, Quantity::Duty | Quantity::ThermalConductance) => {
+                si / 1.0e3
+            }
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => si * 100.0,
             (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => si / 100.0,
             (DisplayUnits::ProcessMetric, Quantity::MassFlow | Quantity::VolumeFlow) => si * 3600.0,
@@ -163,7 +169,9 @@ impl DisplayUnitsExt for DisplayUnits {
                 shown * 1.0e5
             }
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => shown / 3.6,
-            (DisplayUnits::ProcessMetric, Quantity::Duty) => shown * 1.0e3,
+            (DisplayUnits::ProcessMetric, Quantity::Duty | Quantity::ThermalConductance) => {
+                shown * 1.0e3
+            }
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => shown / 100.0,
             (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => shown * 100.0,
             (DisplayUnits::ProcessMetric, Quantity::MassFlow | Quantity::VolumeFlow) => {
@@ -191,9 +199,13 @@ impl DisplayUnitsExt for DisplayUnits {
     fn drag_speed(self, q: Quantity) -> f64 {
         match (self, q) {
             (DisplayUnits::Si, Quantity::Fraction) => 0.001,
-            (DisplayUnits::Si, Quantity::Pressure | Quantity::PressureDrop | Quantity::Duty) => {
-                100.0
-            }
+            (
+                DisplayUnits::Si,
+                Quantity::Pressure
+                | Quantity::PressureDrop
+                | Quantity::Duty
+                | Quantity::ThermalConductance,
+            ) => 100.0,
             (_, Quantity::MolarFlow) | (DisplayUnits::ProcessMetric, Quantity::PressureDrop) => {
                 0.01
             }
@@ -239,6 +251,7 @@ pub fn starting_value(q: Quantity) -> f64 {
         Quantity::Volume | Quantity::Length => 1.0,
         Quantity::Time => 60.0,
         Quantity::HeatTransferCoefficient => 100.0,
+        Quantity::ThermalConductance => 1_000.0,
     }
 }
 
@@ -285,7 +298,7 @@ pub fn format_quantity(u: DisplayUnits, q: Quantity, si: f64) -> String {
 mod tests {
     use super::*;
 
-    const ALL_Q: [Quantity; 11] = [
+    const ALL_Q: [Quantity; 12] = [
         Quantity::MassFlow,
         Quantity::MolarEnthalpy,
         Quantity::MolarEntropy,
@@ -297,6 +310,7 @@ mod tests {
         Quantity::PressureDrop,
         Quantity::MolarFlow,
         Quantity::Duty,
+        Quantity::ThermalConductance,
     ];
 
     #[test]
@@ -319,6 +333,9 @@ mod tests {
         assert!((m.si_to_display(Quantity::Pressure, 101_325.0) - 1.01325).abs() < 1e-12);
         assert!((m.si_to_display(Quantity::MolarFlow, 1.0) - 3.6).abs() < 1e-12);
         assert!((m.si_to_display(Quantity::Duty, -2500.0) + 2.5).abs() < 1e-12);
+        assert_eq!(m.si_to_display(Quantity::ThermalConductance, 2_500.0), 2.5);
+        assert_eq!(m.symbol(Quantity::ThermalConductance), "kW/K");
+        assert_eq!(DisplayUnits::Si.symbol(Quantity::ThermalConductance), "W/K");
         // A pressure difference has no offset and no absolute marker.
         assert_eq!(m.si_to_display(Quantity::PressureDrop, 0.0), 0.0);
         assert_eq!(m.symbol(Quantity::PressureDrop), "bar");

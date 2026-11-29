@@ -31,6 +31,7 @@ pub(crate) enum AirCoolerThermalRecord {
     DutyW(Option<f64>),
     ColdEndApproachK(Option<f64>),
     HotEndApproachK(Option<f64>),
+    UaWPerK(Option<f64>),
 }
 
 /// Heat-transport specification, tagged by unit kind.
@@ -177,7 +178,8 @@ impl HeatTransportRecord {
                     AirCoolerThermalRecord::OutletTemperatureK(v)
                     | AirCoolerThermalRecord::DutyW(v)
                     | AirCoolerThermalRecord::ColdEndApproachK(v)
-                    | AirCoolerThermalRecord::HotEndApproachK(v) => v,
+                    | AirCoolerThermalRecord::HotEndApproachK(v)
+                    | AirCoolerThermalRecord::UaWPerK(v) => v,
                 },
                 Some(*pressure_drop_pa),
                 *ambient_temperature_k,
@@ -247,6 +249,7 @@ impl From<&HeatTransportSpec> for HeatTransportRecord {
                     AirCoolerThermal::HotEndApproach(dt) => {
                         AirCoolerThermalRecord::HotEndApproachK(dt)
                     }
+                    AirCoolerThermal::Ua(ua) => AirCoolerThermalRecord::UaWPerK(ua),
                 },
                 pressure_drop_pa: s.pressure_drop_pa,
                 ambient_temperature_k: s.ambient_temperature_k,
@@ -301,6 +304,7 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                     AirCoolerThermalRecord::HotEndApproachK(dt) => {
                         AirCoolerThermal::HotEndApproach(dt)
                     }
+                    AirCoolerThermalRecord::UaWPerK(ua) => AirCoolerThermal::Ua(ua),
                 },
                 pressure_drop_pa,
                 ambient_temperature_k,

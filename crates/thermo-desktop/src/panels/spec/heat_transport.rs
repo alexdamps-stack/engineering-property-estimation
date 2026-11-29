@@ -24,6 +24,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
                 AirCoolerThermal::Duty(_) => 1,
                 AirCoolerThermal::HotEndApproach(_) => 2,
                 AirCoolerThermal::ColdEndApproach(_) => 3,
+                AirCoolerThermal::Ua(_) => 4,
             };
             match choice(
                 ui,
@@ -34,12 +35,14 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
                     "Duty",
                     "Fixed hot-end approach",
                     "Fixed cold-end approach",
+                    "UA rating",
                 ],
             ) {
                 Some(0) => s.thermal = AirCoolerThermal::OutletTemperature(None),
                 Some(1) => s.thermal = AirCoolerThermal::Duty(None),
                 Some(2) => s.thermal = AirCoolerThermal::HotEndApproach(None),
-                Some(_) => s.thermal = AirCoolerThermal::ColdEndApproach(None),
+                Some(3) => s.thermal = AirCoolerThermal::ColdEndApproach(None),
+                Some(_) => s.thermal = AirCoolerThermal::Ua(None),
                 None => {}
             }
             match &mut s.thermal {
@@ -73,6 +76,13 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
                     note_row(
                         ui,
                         "Sets the process outlet and solves duty and air discharge.",
+                    );
+                }
+                AirCoolerThermal::Ua(ua) => {
+                    opt_field(ui, "Effective UA", ua, Quantity::ThermalConductance, u);
+                    note_row(
+                        ui,
+                        "Uses countercurrent terminal temperature differences. Include any flow-arrangement correction in the effective UA.",
                     );
                 }
             }

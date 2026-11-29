@@ -303,12 +303,36 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         false,
                     ));
                     ui.end_row();
-                    if matches!(s.thermal, AirCoolerThermal::HotEndApproach(_) | AirCoolerThermal::ColdEndApproach(_))
+                    if matches!(
+                        s.thermal,
+                        AirCoolerThermal::HotEndApproach(_)
+                            | AirCoolerThermal::ColdEndApproach(_)
+                            | AirCoolerThermal::Ua(_)
+                    )
                         && let Some(pre_fan) = s.pre_fan_air_outlet_temperature_k(r.duty_w)
                     {
                         ui.label("Pre-fan air outlet temperature");
                         ui.label(value_text(format_quantity(u, Quantity::Temperature, pre_fan), false));
                         ui.end_row();
+                        if matches!(s.thermal, AirCoolerThermal::Ua(_)) {
+                            let hot_gap = temperature(0).map(|t| t - pre_fan);
+                            let cold_gap = temperature(1)
+                                .zip(s.ambient_temperature_k)
+                                .map(|(hot, cold)| hot - cold);
+                            for (label, delta) in [
+                                ("Achieved hot-end approach", hot_gap),
+                                ("Achieved cold-end approach", cold_gap),
+                            ] {
+                                if let Some(delta) = delta {
+                                    ui.label(label);
+                                    ui.label(value_text(
+                                        format_quantity(u, Quantity::TemperatureDifference, delta),
+                                        false,
+                                    ));
+                                    ui.end_row();
+                                }
+                            }
+                        }
                     }
                     ui.label("Fan power");
                     ui.label(value_text(

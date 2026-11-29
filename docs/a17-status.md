@@ -57,7 +57,7 @@ driving a compressor). The machines call the package PS flash (`FlowsheetPackage
 
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
 |---|---|---|---|---|---|
-| Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive process duty, or a fixed terminal approach. Assign pressure drop, ambient air temperature, dry-air mass flow, and optional nonnegative fan power. | Analytic sensible-air and fan energy balance, TP/PH agreement, approach targets and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
+| Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive process duty, a fixed terminal approach, or effective UA for rating. Assign pressure drop, ambient air temperature, dry-air mass flow, and optional nonnegative fan power. | Analytical countercurrent effectiveness, sensible-air and fan energy balances, TP/PH agreement, terminal feasibility and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
 | Fired heater | #180 | calculated | Specify process outlet temperature, nonnegative process duty, or duty from an energy stream, with an assigned pressure drop. | Reverse of the independent process cooler reference for PR and PR-BM, plus sign, connection and zero-flow checks. | Duty-only model with one material inlet and one outlet. ISO asset `s2-2533-furnace`. |
 | Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on all but one pass. The last degree of freedom closes the heat balance. | Independent dilute-gas heat-capacity integral, endpoint feasibility and closure tests, and fixed-approach solve and v4 reload checks. | Full-span countercurrent core with two checked terminals. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
 | Pipe segment | #183 | calculated (partial) | Assign length, inside diameter, Darcy friction factor and signed elevation change. Use a qualified package engineering liquid density or supply a constant reference density. | Analytic Darcy–Weisbach and energy cases for uphill, horizontal and downhill flow, plus phase and input failures and v4 reload. | Adiabatic full-bore single-liquid model. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
@@ -70,12 +70,12 @@ and process enthalpy balances using the signed process duty.
 
 The air cooler models a dry, near-atmospheric air stream with constant
 \(c_p = 1005\) J/(kg K). The air-side flow is imposed. Positive heat rejection
-requires the process inlet to be warmer than ambient. The model accepts zero
-terminal approach at either end. The process outlet must be at least as warm
+requires the process inlet to be warmer than ambient. The specified-duty,
+outlet-temperature and fixed-approach modes accept zero terminal approach at
+either end. The process outlet must be at least as warm
 as the air inlet, and the air leaving the exchanger must be at most as warm
-as the process inlet. Sizing or predicting operating duty
-from fan speed would require exchanger conductance, geometry and fan curves.
-Humidity and evaporative cooling are outside the model.
+as the process inlet. Equipment sizing, fan-speed prediction, humidity, and
+evaporative cooling are outside the model.
 [WMO dry-air heat capacity, summarized in Table 1](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=929976).
 
 The process duty \(Q\) is negative for heat rejection. Fan power \(W_f\) is
@@ -122,6 +122,45 @@ predictive performance require further equipment models.
 The results show the achieved approach and solved duty. Version 4 records
 store the terminal choice and difference in kelvins. Earlier records keep
 their thermal choice and connection identities.
+
+### Dry-air UA rating
+
+UA rating takes a finite, nonnegative effective overall conductance in W/K.
+The effective UA uses a countercurrent log-mean temperature difference (LMTD)
+basis. For a real crossflow bundle, supply a conductance that already includes
+the flow-arrangement correction at the operating point. The model treats it as
+constant during the solve.
+
+For heat rejection \(q=-Q>0\), the air-side heat-capacity rate is
+\(C_a=\dot m_a c_p\) and the air outlet before fan heat is
+\(T_{a,\mathrm{in}}+q/C_a\). The process outlet is the equilibrium PH state
+at the specified outlet pressure and molar enthalpy
+\(h_{p,\mathrm{in}}-q/\dot n_p\). The solver bounds \(q\) by the air-side
+terminal and the process enthalpy at the lower feasible temperature, then
+solves \(q=UA_{\mathrm{eff}}\,\mathrm{LMTD}\). It requires both
+\(T_{p,\mathrm{in}}-T_{a,\mathrm{out}}\) and
+\(T_{p,\mathrm{out}}-T_{a,\mathrm{in}}\) to be strictly positive. The
+desktop shows both approaches and both the pre-fan and discharge air
+temperatures. Zero UA gives zero process duty with the assigned pressure drop.
+A stopped process retains the empty outlet and zero process duty. Fan power
+remains independent in both cases.
+
+The terminal LMTD is a lumped approximation. The property package supplies
+equilibrium enthalpy and can represent phase change within its flash domain.
+The rating does not resolve internal pinches, separate phase zones, detailed
+pressure profiles, fin or tube geometry, or changes in conductance with flow
+or fouling. Rating fails if the package cannot evaluate the required states or
+if no duty closes the equation with positive terminal differences within the
+package domain and numerical resolution.
+
+The independent constant-heat-capacity reference uses the closed-form
+countercurrent effectiveness–NTU relation, including its equal-capacity limit.
+At 420 K process inlet, 300 K air inlet, 2,010 W/K on both sides and 2,010 W/K
+effective UA, it gives 120,600 W of heat rejection and 360 K at both outlets
+before fan heat. The test also covers unequal capacity rates with each side
+limiting, and checks the process and fan-inclusive air balances. The rating
+option is an additive `ua_w_per_k` thermal choice in project format 4. Earlier
+records keep their existing thermal choice or load with the same unset default.
 
 ### Multi-stream exchanger
 

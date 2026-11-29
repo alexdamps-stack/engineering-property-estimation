@@ -1269,6 +1269,26 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.run();
     h.get_by_label("Achieved hot-end approach");
     h.get_by_label("Transferred duty (hot to cold)");
+
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(cooler));
+    h.run();
+    h.get_by_label("UA rating").click();
+    h.run();
+    h.get_by_label("Effective UA");
+    h.get_by_label("Enter value").click();
+    h.run();
+    assert!(matches!(
+        h.state().editor().fs.unit(cooler).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(AirCoolerSpec {
+            thermal: AirCoolerThermal::Ua(Some(1_000.0)),
+            ..
+        }))
+    ));
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Pre-fan air outlet temperature");
+    h.get_by_label("Achieved hot-end approach");
+    h.get_by_label("Achieved cold-end approach");
 }
 
 #[test]
