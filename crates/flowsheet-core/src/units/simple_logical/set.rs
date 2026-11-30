@@ -427,11 +427,11 @@ impl LinkPlan {
 
 impl Flowsheet {
     pub(crate) fn link_plan(&self) -> LinkPlan {
-        let mut plan = SetPlan::default();
+        let mut plan = LinkPlan::default();
         for unit in self.link_units() {
             for (source, target) in SetSpec::writes(unit) {
                 let Some(source) = source else { continue };
-                let validate = || {
+                let validate = || -> Result<_, String> {
                     let producers = source.dependencies(self)?;
                     self.link_target(target, Some(source), &plan)?;
                     Ok(producers)

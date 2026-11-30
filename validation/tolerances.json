@@ -631,6 +631,17 @@
       },
       "domain": "70 PR/PR-BM bubble/dew points beyond the dry A13 set (#227): pure water, methanol, 1-butanol, ethane and CO2 up to 0.95 Tc; methanol/water with a sampled bubble envelope; water-bearing natural, flue and syngas dew points with aqueous or hydrocarbon incipient liquids; kerosene pseudo-components; 6 three-phase bubble points of propane/water and methane/propane/water; 200-600 K, 1 kPa-20 MPa; docs/a13-status.md",
       "rationale": "Unchanged A13 budgets declared in the generator before any comparison, extended with the same composition, volume and phase-fraction budgets to the second liquid of a three-phase bubble point; references refined to 256 bits, so the budgets are implementation agreement, not physical accuracy."
+    },
+    {
+      "fixture": "validation/fixtures/stream-cutter-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "temperature_K": 2e-06,
+        "enthalpy_J_per_mol": 2e-05,
+        "vapor_fraction": 2e-08
+      },
+      "domain": "Single-phase PR-to-PR-BM and two-phase PR-BM-to-PR cases with matched component order, interactions and ideal caloric basis; docs/stream-cutter.md",
+      "rationale": "Preserves the comparison budgets in the independent Clapeyron stream-cutter fixture for destination-package temperature, enthalpy and vapor fraction."
     }
   ],
   "deferred": [
