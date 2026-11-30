@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "inline_g_fins": {
+    "source": "McIlwain (2003), Tables 3.8 and 4.1, equations 3.21, 3.23 and 3.24",
+    "url": "https://doi.org/10.48730/sp7e-8g56",
+    "conditions": "Air near 20 °C and atmospheric pressure at the bundle inlet. Saturated steam at the tube inlet. Reported heat balance within 5%.",
+    "geometry": {
+      "tube_rows": 6,
+      "tubes_per_row": 8,
+      "tube_length_m": 0.465,
+      "tube_od_m": 0.0256,
+      "tube_id_m": 0.021,
+      "fin_root_diameter_m": 0.0256,
+      "fin_tip_diameter_m": 0.0572,
+      "mean_fin_thickness_m": 0.000247,
+      "transverse_pitch_m": 0.06,
+      "longitudinal_pitch_m": 0.06,
+      "tube_material": "carbon steel",
+      "fin_material": "aluminium"
+    },
+    "observation_columns": [
+      "face_velocity_m_s", "re_max", "re_uncertainty", "bundle_f_per_row",
+      "f_uncertainty", "colburn_j", "j_uncertainty"
+    ],
+    "bundles": [
+      {
+        "bundle_id": 1,
+        "fins_per_m": 433,
+        "published_exterior_area_m2": 41.75,
+        "observations": [
+          [1.57, 4630, 275.21, 1.109, 0.1358, 0.00383, 0.000111],
+          [3.39, 9849, 147.21, 0.678, 0.0241, 0.00292, 0.000032],
+          [4.30, 12540, 131.64, 0.585, 0.0263, 0.00255, 0.000062]
+        ]
+      },
+      {
+        "bundle_id": 4,
+        "fins_per_m": 236,
+        "published_exterior_area_m2": 23.57,
+        "observations": [
+          [1.78, 4787, 248.68, 0.580, 0.0709, 0.0049, 0.000108],
+          [3.56, 10075, 140.65, 0.423, 0.0155, 0.0039, 0.000053],
+          [4.55, 12764, 132.63, 0.401, 0.0119, 0.0038, 0.000089]
+        ]
+      }
+    ]
+  },
+  "wavy_slit_fins": {
+    "source": "Santosa et al. (2017), Figure 1 and Table 1, gas cooler A",
+    "url": "https://bura.brunel.ac.uk/handle/2438/14097",
+    "geometry": {
+      "tube_rows": 3,
+      "circuits": 4,
+      "face_length_m": 1.6,
+      "face_width_m": 0.8128,
+      "core_depth_m": 0.066,
+      "tube_od_m": 0.008,
+      "fin_thickness_m": 0.00016,
+      "fin_air_gap_m": 0.00212,
+      "fin_material": "aluminium"
+    },
+    "process_fluid": "carbon dioxide",
+    "observation_columns": [
+      "test_number", "air_velocity_m_s", "air_inlet_c", "process_inlet_bar_g",
+      "process_inlet_c", "process_mass_flow_kg_s", "air_outlet_c", "process_outlet_c",
+      "air_pressure_drop_pa", "heat_rejection_kw", "heat_rejection_uncertainty_kw"
+    ],
+    "observations": [
+      [1, 1.7, 32.2, 82.8, 102.9, 0.041, 36.2, 32.3, 24.1, 9.4, 0.60],
+      [3, 2.0, 31.8, 81.4, 99.7, 0.039, 35.0, 31.8, 33.0, 8.9, 0.57],
+      [5, 2.4, 32.4, 85.4, 107.7, 0.038, 35.1, 32.8, 39.5, 9.0, 0.58]
+    ]
+  }
+}

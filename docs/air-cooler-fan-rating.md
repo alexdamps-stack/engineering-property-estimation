@@ -66,6 +66,11 @@ recirculation effects are outside this model.
 [ESDU 86022 summary](https://www.esdu.com/cgi-bin/ps.pl?p=esdu_86022a&t=doc)
 [Lindqvist and Næss, Table 1 and Figures 8–11](https://doi.org/10.1016/j.applthermaleng.2018.07.060)
 
+The [published finned-bundle reference data](../validation/heat-transport/README.md)
+include paired measurements for inline G-finned tubes and a wavy slit-fin
+coil, verify the inline exterior-area calculation, and identify the
+remaining evidence needed for a coupled geometry rating.
+
 ## Independent analytical reference
 
 The test uses synthetic data to verify the equations. At 300 K and 86,115 Pa,
