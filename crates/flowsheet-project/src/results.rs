@@ -491,7 +491,10 @@ pub struct DistillationColumnEstimate {
 pub struct ProductCurveEstimate {
     /// Outlet port label or `total distillate` for a combined curve specification.
     pub product: String,
-    /// Mole fraction left out of the pseudo-component curve.
+    /// Light ends weighted by their 60 °F saturated-liquid molar volume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub light_end_liquid_equivalent: bool,
+    /// Mole fraction left out of the selected curve basis.
     pub excluded_mole_fraction: f64,
     /// `[volume %, K]` TBP points.
     pub tbp_k: Vec<[f64; 2]>,
@@ -511,6 +514,7 @@ impl From<&flowsheet_core::units::columns::ProductCurve> for ProductCurveEstimat
     fn from(c: &flowsheet_core::units::columns::ProductCurve) -> Self {
         Self {
             product: c.product.clone(),
+            light_end_liquid_equivalent: c.light_end_liquid_equivalent,
             excluded_mole_fraction: c.excluded_mole_fraction,
             tbp_k: c.tbp_k.iter().map(|&(v, t)| [v, t]).collect(),
             d86_k: c.d86_k.iter().map(|&(v, t)| [v, t]).collect(),

@@ -199,6 +199,18 @@ fn petroleum_form(
 ) {
     count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS);
     count_field(ui, "Side products", &mut s.side_draws, 0..=MAX_COLUMN_PORTS);
+    ui.label("Product curve basis");
+    ui.checkbox(
+        &mut s.include_light_ends,
+        "Include ethane and propane in TBP",
+    );
+    ui.end_row();
+    if s.include_light_ends {
+        note_row(
+            ui,
+            "Uses saturated liquid equivalents at 60 °F. D86 is unavailable on this basis.",
+        );
+    }
     s.feed_stages.truncate(usize::from(s.feeds));
     s.products.truncate(usize::from(s.side_draws));
     s.side_strippers.truncate(usize::from(s.side_draws));
@@ -598,8 +610,7 @@ fn cut_point_form(
     note_row(
         ui,
         "The solver adjusts the indicated molar flow until the curve meets the cut point. \
-         Curves use characterised pseudo-components. D86 is converted from TBP and is \
-         available through 95 vol%.",
+         On the pseudo-component basis, D86 is converted from TBP through 95 vol%.",
     );
 }
 

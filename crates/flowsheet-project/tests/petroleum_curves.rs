@@ -52,14 +52,14 @@ fn case(id: &str) -> Value {
 }
 
 fn selection(case: &Value) -> PackageSelection {
-    let database = if case["water"].as_bool().unwrap() {
-        vec!["water".to_owned()]
-    } else {
-        Vec::new()
-    };
-    let pseudo = case["components"]
-        .as_array()
-        .unwrap()
+    let components = case["components"].as_array().unwrap();
+    let database = components
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .filter(|id| !id.starts_with("pseudo:"))
+        .map(str::to_owned)
+        .collect();
+    let pseudo = components
         .iter()
         .filter(|c| c["id"].as_str().unwrap().starts_with("pseudo:"))
         .map(|c| {
@@ -88,6 +88,7 @@ fn spec_for(case: &Value) -> PetroleumFractionatorSpec {
     let draws = case["draws"].as_array().unwrap();
     PetroleumFractionatorSpec {
         side_draws: u16::try_from(draws.len()).unwrap(),
+        include_light_ends: false,
         feeds: 1,
         feed_stages: vec![count(&case["feeds"][0]["stage"])],
         products: draws
@@ -347,6 +348,119 @@ fn assert_reference_column(rig: &Rig, result: &ResultSet, base: &Value) {
             within(*x, z, "composition");
         }
     }
+}
+
+#[test]
+fn petroleum_light_end_tbp_is_opt_in_and_round_trips() {
+    let mut base = case("crude-two-draws-reboiled-PR");
+    let mut spec = spec_for(&base);
+    spec.condenser = DistillationCondenser::PartialVapor;
+    let components = base["components"].as_array_mut().unwrap();
+    components.splice(0..0, [json!({"id": "ethane"}), json!({"id": "propane"})]);
+    let count = components.len();
+    base["kij"] = json!(vec![vec![0.0; count]; count]);
+    base["feeds"][0]["z"] = json!(
+        [0.015, 0.025]
+            .into_iter()
+            .chain(
+                numbers(&base["feeds"][0]["z"])
+                    .into_iter()
+                    .map(|z| 0.96 * z)
+            )
+            .collect::<Vec<_>>()
+    );
+    let mut rig = Rig::new(&base, spec.clone());
+    let legacy = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+
+    spec.include_light_ends = true;
+    rig.set(spec.clone());
+    let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    let column = result.units[&rig.column]
+        .distillation_column
+        .as_ref()
+        .unwrap();
+    let legacy_column = legacy.units[&rig.column]
+        .distillation_column
+        .as_ref()
+        .unwrap();
+    let overhead = &column.product_curves[0];
+    assert_eq!(overhead.product, "overhead");
+    assert!(overhead.light_end_liquid_equivalent);
+    assert!(overhead.d86_k.is_empty());
+    assert_eq!(overhead.excluded_mole_fraction, 0.0);
+    assert!(legacy_column.product_curves[0].excluded_mole_fraction > 0.01);
+    assert!(!legacy_column.product_curves[0].d86_k.is_empty());
+    assert!(overhead.tbp_k[0][1] < legacy_column.product_curves[0].tbp_k[0][1]);
+    assert_eq!(
+        column.stage_temperatures_k,
+        legacy_column.stage_temperatures_k
+    );
+    assert_eq!(column.reboiler_duty_w, legacy_column.reboiler_duty_w);
+
+    // The same combined basis is used inside the outer cut-point solver.
+    // Start from the reflux flow of the fixed-rate reference column.
+    let cut = CutPoint {
+        basis: CurveBasis::Tbp,
+        volume_percent: 50.0,
+        temperature_k: Some(overhead.tbp_k[3][1]),
+        estimate_mol_s: column.reflux_mol_s,
+    };
+    let mut cut_spec = spec.clone();
+    cut_spec.top = FractionatorTop::DistillateCutPoint(cut);
+    rig.set(cut_spec);
+    let cut_result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    assert_cut(&cut_result, rig.column, "overhead", cut);
+    rig.set(spec);
+
+    rig.project.results = Some(result);
+    let saved = rig.project.to_json().unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(reopened.to_json().unwrap(), saved);
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)) =
+        &reopened.flowsheet.unit(rig.column).unwrap().spec
+    else {
+        panic!("expected a fractionator")
+    };
+    assert!(spec.include_light_ends);
+    assert!(
+        reopened.results.unwrap().units[&rig.column]
+            .distillation_column
+            .as_ref()
+            .unwrap()
+            .product_curves[0]
+            .light_end_liquid_equivalent
+    );
+}
+
+#[test]
+fn petroleum_light_end_tbp_refuses_unqualified_inputs_and_d86() {
+    let dry = case("crude-two-draws-reboiled-PR");
+    let mut spec = spec_for(&dry);
+    spec.include_light_ends = true;
+    let mut rig = Rig::new(&dry, spec.clone());
+    assert!(rig.error().contains("needs ethane or propane in an inlet"));
+
+    spec.top = FractionatorTop::DistillateCutPoint(reference_cut(
+        "crude-two-draws-reboiled-PR",
+        "overhead",
+        CurveBasis::AstmD86,
+        95.0,
+    ));
+    rig.set(spec);
+    let error = rig.solve().unwrap_err().message;
+    assert!(
+        error.contains("ASTM D86 with the light-end liquid-equivalent curve basis"),
+        "{error}"
+    );
+
+    let wet = case("crude-steam-stripped-PR");
+    let mut spec = spec_for(&wet);
+    spec.include_light_ends = true;
+    let rig = Rig::new(&wet, spec);
+    assert!(
+        rig.error()
+            .contains("no calibrated liquid-equivalent data for water")
+    );
 }
 
 #[test]

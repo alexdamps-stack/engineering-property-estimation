@@ -79,9 +79,26 @@ composition. 0 % and 100 % are the lower end of the lightest and the upper
 end of the heaviest component present. This is the inverse of the assay
 cutting: a product made of equal-temperature cuts in their assay proportions
 returns the assay curve at every cut boundary (unit test). Curves are on a
-**pseudo-component basis**: database components (water from steam, light
-ends) have no boiling-point or standard-density data in the package, are left
-out, and their mole fraction is reported with the curve.
+**pseudo-component basis** by default. Database components are left out, and
+their mole fraction is reported with the curve.
+
+**Ethane and propane.** The optional **Include ethane and propane in TBP**
+setting adds each pure light end as a step at its normal boiling point. The
+step occupies its share of the product's additive liquid-equivalent volume,
+using `x / ρ` with the pure saturated-liquid molar density at 60 °F and each
+fluid's saturation pressure. The remaining volume follows the original
+pseudo cut intervals, rescaled over the remaining volume percent. At a step
+boundary the curve returns the temperature of the lower-boiling component.
+[NIST source records](../data/source-extracts/petroleum-light-ends.md)
+
+At least one inlet must carry ethane or propane and every flowing component
+must have curve data. Methane, water and other unqualified database components
+fail explicitly on this basis. A light end's boiling point must lie below
+the low end of the pseudo-component intervals. The setting applies to TBP
+results, cut points and gaps. A target on a pure-component step can have zero
+sensitivity to the adjusted flow. The existing solver reports singular
+sensitivities or unmet targets. The legacy assay and the standard-volume
+side-product specification use their original definitions.
 
 **ASTM D86.** D86 = (TBP/a)^(1/b) (°R), the exact inverse of the API
 (Riazi–Daubert) correlation TBP = a·D86^b already used for assay input
@@ -93,9 +110,14 @@ linear in volume percent; above 95 vol% it is not defined. The correlation was
 developed for whole fractions; for narrow cuts the converted D86 points need
 not increase with volume and are reported as calculated.
 
-**Results.** Every product with pseudo-components (overhead, bottoms, side
-draws, liquid distillate) reports TBP and D86 temperatures at 5, 10, 30, 50,
-70, 90 and 95 vol% in `DistillationColumnResult::product_curves`, saved as
+The D86 conversion is available on the pseudo-component basis. D86 results
+are shown as unavailable and D86 specifications are rejected when the
+light-end liquid-equivalent basis is selected. Applying the correlation to
+the combined basis needs calibration against measured light-end blends.
+
+**Results.** Every product with characterised material reports TBP and, on
+the pseudo-component basis, D86 temperatures at 5, 10, 30, 50, 70, 90 and
+95 vol% in `DistillationColumnResult::product_curves`, saved as
 `distillation_column.product_curves` behind format version 4 (results
 saved before it load with no curves) and shown in the desktop results.
 
@@ -309,6 +331,12 @@ reverses the two side-port assignments and solves both overlaps together
 with a bottoms cut point. A split-condenser test uses the combined TBP 95%
 point calculated analytically from the two fixed-rate outlet compositions.
 
+`validation/columns/generate-petroleum-light-end-reference.mjs` calculates
+an independent liquid-equivalent TBP curve from the NIST reference inputs
+and two synthetic equal-volume pseudo cuts. The Rust regression checks both
+temperature steps, the rescaled tail and the 0% and 100% limits. A project
+regression checks opt-in, persistence, cut-point routing and unavailable D86.
+
 This is implementation agreement for the stated equilibrium-stage model, not
 accuracy against plant data or a commercial simulator.
 
@@ -364,6 +392,10 @@ side product number such as `{"side_draw": 2}`.
                           "difference_k": -25.0, "estimate_mol_s": 15.0}}}
 ```
 
+Format version 4 stores the opt-in as `include_light_ends: true` on the unit
+and `light_end_liquid_equivalent: true` on each reported product curve. D86
+points are then empty. Earlier saves use the default pseudo-component basis.
+
 Pump-arounds and side strippers are two further optional lists behind format
 version 4 (no bump), omitted when empty, so every earlier fractionator record
 loads without them and is written back unchanged:
@@ -396,9 +428,10 @@ omitted when empty.
   specifications.
 - **Further curve specifications.** Gap/overlap is driven by a side-product
   draw rate. Using reflux or reboiler degrees of freedom to control a gap
-  or overlap remains open. Including light ends in curves requires database
-  boiling-point data and a liquid-volume reference for components that are
-  gaseous at 60 °F and atmospheric pressure.
+  or overlap remains open. Extending the light-end basis to other components
+  needs qualified curve inputs and, for methane above its critical
+  temperature at 60 °F, a separately defined volume convention. Light-end
+  D86 needs calibration against measured curves for the intended liquid products.
 - **Three-phase condenser / free-water decant**, needed for realistic steam
   stripping with a cold reflux drum. The separate [three-phase distillation
   column](a17-multiphase-three-phase-column.md) has a total condenser and

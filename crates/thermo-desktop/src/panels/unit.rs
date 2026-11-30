@@ -789,7 +789,15 @@ fn product_curve_rows(
     curves: &[flowsheet_project::ProductCurveEstimate],
 ) {
     for curve in curves {
-        for (name, points) in [("TBP", &curve.tbp_k), ("D86", &curve.d86_k)] {
+        let tbp = if curve.light_end_liquid_equivalent {
+            "TBP (light-end liquid equivalent)"
+        } else {
+            "TBP"
+        };
+        for (name, points) in [(tbp, &curve.tbp_k), ("D86", &curve.d86_k)] {
+            if points.is_empty() {
+                continue;
+            }
             let percents: Vec<String> = points.iter().map(|p| format!("{}", p[0])).collect();
             ui.label(format!(
                 "{} {name} {} vol%",
@@ -801,6 +809,14 @@ fn product_curve_rows(
                 .map(|p| format_quantity(units, Quantity::Temperature, p[1]))
                 .collect();
             ui.label(value_text(values.join(" / "), stale));
+            ui.end_row();
+        }
+        if curve.light_end_liquid_equivalent {
+            ui.label(format!("{} D86", curve.product));
+            ui.label(value_text(
+                "Unavailable on the light-end basis".to_owned(),
+                stale,
+            ));
             ui.end_row();
         }
         if curve.excluded_mole_fraction > 0.0 {

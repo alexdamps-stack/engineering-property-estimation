@@ -3343,6 +3343,21 @@ fn petroleum_fractionator_form_offers_side_product_curve_specs() {
     assert_eq!(rate(&h), DrawRate::GapOverlap(GapOverlap::default()));
     h.get_by_label("Product 1 comparison product");
     h.get_by_label("Product 1 gap / overlap");
+
+    let light_end_option = "Include ethane and propane in TBP";
+    h.get_by_label(light_end_option).scroll_to_me();
+    h.run();
+    h.get_by_label(light_end_option).click_accesskit();
+    h.run();
+    let unit = h.state().editor().fs.unit(column).unwrap();
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)) = &unit.spec else {
+        panic!("{:?}", unit.spec)
+    };
+    assert!(spec.include_light_ends);
+    assert_eq!(
+        spec.products[0].rate,
+        DrawRate::GapOverlap(GapOverlap::default())
+    );
 }
 
 #[test]

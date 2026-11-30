@@ -5,9 +5,8 @@
 //! [`thermo_data::TbpCurve`] from the normal boiling points and standard
 //! liquid volumes (60 °F) of the package's pseudo-components; ASTM D86 follows
 //! by the inverse API (Riazi–Daubert) conversion. The curves are on a
-//! pseudo-component basis: database components (water from stripping steam,
-//! light ends) have no boiling-point characterisation in the package and are
-//! left out, and their mole fraction is reported with the curve.
+//! pseudo-component basis by default. The optional TBP liquid-equivalent
+//! basis places calibrated pure light ends before the unchanged pseudo cuts.
 //!
 //! A product may be specified by a cut point, the TBP or D86 temperature at
 //! a liquid volume percent, or by its signed 5–95% gap to another product.
@@ -23,7 +22,9 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use thermo_data::{CurveComponent, D86_MAX_VOLUME_PERCENT, REPORTED_VOLUME_PERCENTS, TbpCurve};
+use thermo_data::{
+    CurveComponent, D86_MAX_VOLUME_PERCENT, REPORTED_VOLUME_PERCENTS, TbpCurve, petroleum_light_end,
+};
 
 use super::petroleum::{
     DrawRate, FractionatorBottom, FractionatorTop, PetroleumFractionatorSpec, standard_volumes,
@@ -55,12 +56,16 @@ pub enum CurveBasis {
 }
 
 impl CurveBasis {
-    fn temperature(self, curve: &TbpCurve, volume_percent: f64) -> Result<f64, String> {
+    fn temperature(self, curve: &ProductTbp, volume_percent: f64) -> Result<f64, String> {
         match self {
             Self::Tbp => curve.temperature_at(volume_percent),
-            Self::AstmD86 => curve.d86_temperature_at(volume_percent),
+            Self::AstmD86 => curve
+                .pseudo
+                .as_ref()
+                .expect("D86 requires the pseudo-component basis")
+                .d86_temperature_at(volume_percent)
+                .map_err(|e| e.to_string()),
         }
-        .map_err(|e| e.to_string())
     }
 
     fn label(self) -> &'static str {
@@ -68,6 +73,23 @@ impl CurveBasis {
             Self::Tbp => "TBP",
             Self::AstmD86 => "D86",
         }
+    }
+}
+
+pub(super) fn check_light_end_specs(spec: &PetroleumFractionatorSpec, issues: &mut Vec<SpecIssue>) {
+    let d86 = |basis| basis == CurveBasis::AstmD86;
+    if matches!(spec.top, FractionatorTop::DistillateCutPoint(cut) if d86(cut.basis))
+        || matches!(spec.bottom, FractionatorBottom::ReboilerCutPoint(cut) if d86(cut.basis))
+        || (0..usize::from(spec.side_draws)).any(|k| match spec.product(k).rate {
+            DrawRate::CutPoint(cut) => d86(cut.basis),
+            DrawRate::GapOverlap(gap) => d86(gap.basis),
+            _ => false,
+        })
+    {
+        issues.push(SpecIssue {
+            field: "ASTM D86 with the light-end liquid-equivalent curve basis",
+            problem: SpecProblem::NotAvailableForKind,
+        });
     }
 }
 
@@ -305,8 +327,9 @@ pub struct ProductCurve {
     /// Outlet port label (`overhead`, `bottoms`, `side draw k`,
     /// `liquid distillate`) or `total distillate` for a combined curve specification.
     pub product: String,
-    /// Mole fraction of the product without a boiling-point
-    /// characterisation (database components), left out of the curve.
+    /// Whether the TBP curve uses saturated-liquid equivalents for light ends.
+    pub light_end_liquid_equivalent: bool,
+    /// Mole fraction of the product left out of the selected curve basis.
     pub excluded_mole_fraction: f64,
     /// `(volume %, K)` TBP points.
     pub tbp_k: Vec<(f64, f64)>,
@@ -314,19 +337,58 @@ pub struct ProductCurve {
     pub d86_k: Vec<(f64, f64)>,
 }
 
-/// Normal boiling point and standard liquid molar volume (m³/mol) of each
-/// package component; `None` for a component that is not a pseudo-component.
-struct CurveData(Vec<Option<(f64, f64)>>);
+/// Normal boiling temperatures and reference molar volumes in package order.
+pub(super) struct CurveData {
+    pseudo: Vec<Option<(f64, f64)>>,
+    /// Empty on the pseudo-component basis.
+    light: Vec<Option<(f64, f64)>>,
+}
+
+/// Pure light ends occupy steps at their normal boiling points. Only the
+/// remaining volume is distributed over the pseudo-components' intervals.
+struct ProductTbp {
+    pseudo: Option<TbpCurve>,
+    pseudo_volume: f64,
+    light: Vec<(f64, f64)>,
+}
+
+impl ProductTbp {
+    fn temperature_at(&self, percent: f64) -> Result<f64, String> {
+        let mut pseudo_percent = percent;
+        if !self.light.is_empty() && (percent < 100.0 || self.pseudo.is_none()) {
+            let light_volume: f64 = self.light.iter().map(|&(_, volume)| volume).sum();
+            let mut remaining = percent / 100.0 * (self.pseudo_volume + light_volume);
+            for &(temperature, volume) in &self.light {
+                if remaining <= volume {
+                    return Ok(temperature);
+                }
+                remaining -= volume;
+            }
+            if self.pseudo.is_none() {
+                return Ok(self.light.last().expect("light ends present").0);
+            }
+            pseudo_percent = (100.0 * remaining / self.pseudo_volume).min(100.0);
+        }
+        self.pseudo
+            .as_ref()
+            .expect("curve has positive characterised volume")
+            .temperature_at(pseudo_percent)
+            .map_err(|e| e.to_string())
+    }
+}
 
 impl CurveData {
-    fn new(ctx: &CalcContext<'_>) -> Result<Self, String> {
+    pub(super) fn new(
+        spec: &PetroleumFractionatorSpec,
+        ctx: &CalcContext<'_>,
+    ) -> Result<Self, String> {
         let volumes = standard_volumes(ctx)?;
         let components = ctx
             .package()
             .formation_components()
             .map_err(|e| e.to_string())?;
-        Ok(Self(
-            components
+        Ok(Self {
+            pseudo: components
                 .iter()
                 .zip(volumes)
                 .map(|(c, v)| {
@@ -335,38 +397,123 @@ impl CurveData {
                         .map(|(p, v)| (p.input.normal_boiling_point_k, v))
                 })
                 .collect(),
-        ))
+            light: if spec.include_light_ends {
+                components
+                    .iter()
+                    .map(|c| {
+                        petroleum_light_end(c.cas()).map(|data| {
+                            (
+                                data.normal_boiling_point_k,
+                                data.saturated_liquid_molar_density_mol_m3.recip(),
+                            )
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        })
     }
 
-    /// The pseudo-component TBP curve of a composition and the excluded mole
-    /// fraction; `None` without pseudo-components.
-    fn curve(&self, x: &[f64]) -> Result<Option<(TbpCurve, f64)>, String> {
-        let mut excluded = 0.0;
-        let mut present = false;
-        let mut components = Vec::new();
-        for (data, x) in self.0.iter().zip(x) {
-            match data {
-                Some((tb, v)) => {
-                    present |= *x > 0.0;
-                    components.push(CurveComponent {
-                        normal_boiling_point_k: *tb,
-                        liquid_volume: x.max(0.0) * v,
-                    });
+    pub(super) fn validate_light_end_inlets(
+        &self,
+        inlets: &[MaterialStream],
+        ids: &[&str],
+    ) -> Result<(), String> {
+        let unit: Vec<f64> = self.pseudo.iter().map(|d| f64::from(d.is_some())).collect();
+        let (_, pseudo) = self.pseudo_curve(&unit)?;
+        let pseudo_start = match pseudo {
+            Some(curve) => curve.temperature_at(0.0).map_err(|e| e.to_string())?,
+            None => return Err("petroleum fractionator needs characterised pseudo-components; the selected package has none".into()),
+        };
+        let mut light_present = false;
+        for inlet in inlets.iter().filter(|s| s.molar_flow_mol_s > 0.0) {
+            let Some(state) = &inlet.state else { continue };
+            for (i, &z) in state.mole_fractions.iter().enumerate() {
+                if z <= 0.0 || self.pseudo[i].is_some() {
+                    continue;
                 }
-                None => excluded += x,
+                let Some((boiling_point, _)) = self.light[i] else {
+                    return Err(format!(
+                        "petroleum fractionator light-end TBP basis has no calibrated liquid-equivalent data for {}",
+                        ids[i]
+                    ));
+                };
+                if boiling_point >= pseudo_start {
+                    return Err(format!(
+                        "petroleum fractionator light-end TBP basis requires {} to boil below the first pseudo-component interval ({pseudo_start:.2} K)",
+                        ids[i]
+                    ));
+                }
+                light_present = true;
             }
         }
-        if !present {
-            return Ok(None);
+        if !light_present {
+            return Err(
+                "petroleum fractionator light-end TBP basis needs ethane or propane in an inlet"
+                    .into(),
+            );
         }
-        TbpCurve::from_components(&components)
-            .map(|c| Some((c, excluded)))
-            .map_err(|e| e.to_string())
+        Ok(())
     }
 
-    /// TBP range of the pseudo-components, K.
+    fn pseudo_curve(&self, x: &[f64]) -> Result<(f64, Option<TbpCurve>), String> {
+        let components: Vec<_> = self
+            .pseudo
+            .iter()
+            .zip(x)
+            .filter_map(|(data, x)| {
+                let (tb, v) = (*data)?;
+                Some(CurveComponent {
+                    normal_boiling_point_k: tb,
+                    liquid_volume: x.max(0.0) * v,
+                })
+            })
+            .collect();
+        let volume = components.iter().map(|c| c.liquid_volume).sum();
+        let curve = if volume > 0.0 {
+            Some(TbpCurve::from_components(&components).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        Ok((volume, curve))
+    }
+
+    /// TBP curve and excluded mole fraction of the chosen basis.
+    fn curve(&self, x: &[f64]) -> Result<Option<(ProductTbp, f64)>, String> {
+        let (pseudo_volume, pseudo) = self.pseudo_curve(x)?;
+        let mut excluded = 0.0;
+        let mut light = Vec::new();
+        for (i, &fraction) in x
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.pseudo[*i].is_none())
+        {
+            if let Some(&(tb, v)) = self.light.get(i).and_then(Option::as_ref) {
+                if fraction > 0.0 {
+                    light.push((tb, fraction * v));
+                }
+            } else {
+                excluded += fraction;
+            }
+        }
+        if pseudo.is_none() && light.is_empty() {
+            return Ok(None);
+        }
+        light.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(Some((
+            ProductTbp {
+                pseudo,
+                pseudo_volume,
+                light,
+            },
+            excluded,
+        )))
+    }
+
+    /// Conservative TBP range of the components with curve data, K.
     fn range(&self) -> Result<(f64, f64), String> {
-        let unit: Vec<f64> = self.0.iter().map(|d| f64::from(d.is_some())).collect();
+        let unit = vec![1.0; self.pseudo.len()];
         let (curve, _) = self.curve(&unit)?.expect("checked pseudo-components");
         Ok((
             curve.temperature_at(0.0).unwrap(),
@@ -390,14 +537,13 @@ fn product_labels(spec: &PetroleumFractionatorSpec) -> Vec<String> {
         .collect()
 }
 
-/// TBP and D86 points of every product with pseudo-components; a product
+/// TBP and, on the pseudo-component basis, D86 points of each product. A product
 /// whose curve cannot be formed is reported as a warning.
 pub(super) fn product_curves(
     spec: &PetroleumFractionatorSpec,
     output: &mut UnitOutput,
-    ctx: &CalcContext<'_>,
-) -> Result<Vec<ProductCurve>, String> {
-    let data = CurveData::new(ctx)?;
+    data: &CurveData,
+) -> Vec<ProductCurve> {
     let mut curves = Vec::new();
     let needs_total = matches!(spec.top, FractionatorTop::DistillateCutPoint(_))
         || (0..usize::from(spec.side_draws)).any(|k| {
@@ -436,14 +582,17 @@ pub(super) fn product_curves(
             let mut tbp = Vec::new();
             let mut d86 = Vec::new();
             for v in REPORTED_VOLUME_PERCENTS {
-                tbp.push((v, curve.temperature_at(v).map_err(|e| e.to_string())?));
-                d86.push((v, curve.d86_temperature_at(v).map_err(|e| e.to_string())?));
+                tbp.push((v, curve.temperature_at(v)?));
+                if !spec.include_light_ends {
+                    d86.push((v, CurveBasis::AstmD86.temperature(&curve, v)?));
+                }
             }
             Ok(Some((tbp, d86, excluded)))
         });
         match points {
             Ok(Some((tbp_k, d86_k, excluded_mole_fraction))) => curves.push(ProductCurve {
                 product: label,
+                light_end_liquid_equivalent: spec.include_light_ends,
                 excluded_mole_fraction,
                 tbp_k,
                 d86_k,
@@ -454,7 +603,7 @@ pub(super) fn product_curves(
                 .push(format!("{label} distillation curve is not reported: {e}")),
         }
     }
-    Ok(curves)
+    curves
 }
 
 /// Solves a column calculation at the trial molar flows.
@@ -492,9 +641,9 @@ impl CurveTarget {
     ) -> Result<f64, String> {
         let temperature = |product: CutProduct, basis: CurveBasis, percent, kind| {
             let z = product.composition(spec, outlets);
-            let (curve, _) = data
-                .curve(&z)?
-                .ok_or_else(|| format!("{product} carries no pseudo-component for its {kind}"))?;
+            let (curve, _) = data.curve(&z)?.ok_or_else(|| {
+                format!("{product} carries no component on the selected curve basis for its {kind}")
+            })?;
             basis.temperature(&curve, percent)
         };
         match self {
@@ -534,6 +683,7 @@ pub(super) fn solve(
     spec: &PetroleumFractionatorSpec,
     inlets: &[MaterialStream],
     ctx: &CalcContext<'_>,
+    data: &CurveData,
     rates: Rates,
 ) -> Result<(UnitOutput, DistillationColumnResult), String> {
     let draws = usize::from(spec.side_draws);
@@ -587,22 +737,31 @@ pub(super) fn solve(
             spec.top,
             FractionatorTop::Column(TopSpecification::DistillateRate(_))
         );
-    let data = CurveData::new(ctx)?;
-    if data.0.iter().all(Option::is_none) {
+    if data.pseudo.iter().all(Option::is_none) {
         return Err(
             "petroleum fractionator needs characterised pseudo-components; the selected package has none"
                 .into(),
         );
     }
     let (low, high) = data.range()?;
+    let span = if spec.include_light_ends {
+        "light-end liquid-equivalent TBP curve"
+    } else {
+        "pseudo-components' TBP curve"
+    };
     let mut targets = Vec::new();
     for &(product, measurement) in &specifications {
         let target = match measurement {
             CurveTarget::CutPoint(cut) => {
                 let target = cut.temperature_k.expect("checked cut-point temperature");
-                if cut.basis == CurveBasis::Tbp && !(low < target && target < high) {
+                let attainable = if spec.include_light_ends {
+                    (low..=high).contains(&target)
+                } else {
+                    low < target && target < high
+                };
+                if cut.basis == CurveBasis::Tbp && !attainable {
                     return Err(format!(
-                        "petroleum fractionator {product} cut point {target} K is not attainable: the pseudo-components' TBP curve spans {low:.2} to {high:.2} K"
+                        "petroleum fractionator {product} cut point {target} K is not attainable: the {span} spans {low:.2} to {high:.2} K"
                     ));
                 }
                 target
@@ -611,7 +770,7 @@ pub(super) fn solve(
                 let target = gap.difference_k.expect("checked gap/overlap difference");
                 if gap.basis == CurveBasis::Tbp && target.abs() > high - low {
                     return Err(format!(
-                        "petroleum fractionator {} target {target} K is not attainable: the pseudo-components' TBP curve spans {low:.2} to {high:.2} K",
+                        "petroleum fractionator {} target {target} K is not attainable: the {span} spans {low:.2} to {high:.2} K",
                         measurement.label(product)
                     ));
                 }
@@ -704,7 +863,7 @@ pub(super) fn solve(
                 .iter()
                 .zip(&targets)
                 .map(|(&(product, measurement), target)| {
-                    Ok(measurement.measure(product, &data, spec, &solved.0.outlets)? - target)
+                    Ok(measurement.measure(product, data, spec, &solved.0.outlets)? - target)
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             Ok((residuals, solved))
@@ -898,6 +1057,48 @@ fn solve_linear(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn petroleum_light_end_curve_matches_analytical_steps_and_pseudo_tail() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../validation/columns/petroleum-light-end-v1.json"
+        ))
+        .unwrap();
+        let light = |cas| {
+            let data = petroleum_light_end(cas).unwrap();
+            Some((
+                data.normal_boiling_point_k,
+                data.saturated_liquid_molar_density_mol_m3.recip(),
+            ))
+        };
+        // Package order intentionally puts propane before ethane, and the
+        // warmer pseudo-component before the cooler one.
+        let data = CurveData {
+            pseudo: vec![None, Some((400.0, 0.00015)), None, Some((360.0, 0.00015))],
+            light: vec![light("74-98-6"), None, light("74-84-0"), None],
+        };
+        let (curve, excluded) = data.curve(&[0.30, 0.25, 0.20, 0.25]).unwrap().unwrap();
+        assert_eq!(excluded, 0.0);
+        for point in reference["tbp"].as_array().unwrap() {
+            let percent = point[0].as_f64().unwrap();
+            let expected = point[1].as_f64().unwrap();
+            let actual = curve.temperature_at(percent).unwrap();
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "{percent} vol%: {actual} vs {expected}"
+            );
+        }
+        for (step, below, above) in [
+            ("firstStep", 184.568588, 231.036248),
+            ("secondStep", 231.036248, 340.0),
+        ] {
+            let percent = reference[step].as_f64().unwrap();
+            assert_eq!(curve.temperature_at(percent - 1e-7).unwrap(), below);
+            assert!((curve.temperature_at(percent + 1e-7).unwrap() - above).abs() < 1e-6);
+        }
+        let (propane, _) = data.curve(&[1.0, 0.0, 0.0, 0.0]).unwrap().unwrap();
+        assert_eq!(propane.temperature_at(100.0).unwrap(), 231.036248);
+    }
 
     #[test]
     fn cut_point_issues_follow_the_basis() {

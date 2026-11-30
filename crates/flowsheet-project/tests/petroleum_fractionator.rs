@@ -88,6 +88,7 @@ fn spec_for(case: &Value) -> PetroleumFractionatorSpec {
     let draws = case["draws"].as_array().unwrap();
     PetroleumFractionatorSpec {
         side_draws: u16::try_from(draws.len()).unwrap(),
+        include_light_ends: false,
         feeds: u16::try_from(case["feeds"].as_array().unwrap().len()).unwrap(),
         feed_stages: case["feeds"]
             .as_array()

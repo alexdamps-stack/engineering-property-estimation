@@ -230,6 +230,8 @@ pub struct PetroleumFractionatorSpec {
     pub top: FractionatorTop,
     /// Reboiler with its specification, or stripping steam.
     pub bottom: FractionatorBottom,
+    /// Include ethane and propane in a liquid-equivalent TBP curve.
+    pub include_light_ends: bool,
     /// Pump-arounds, at most [`MAX_COLUMN_PORTS`].
     pub pump_arounds: Vec<PumpAround>,
     /// Side strippers, at most one per side product.
@@ -250,6 +252,7 @@ impl Default for PetroleumFractionatorSpec {
             condenser: DistillationCondenser::Total,
             top: TopSpecification::default().into(),
             bottom: FractionatorBottom::default(),
+            include_light_ends: false,
             pump_arounds: Vec::new(),
             side_strippers: Vec::new(),
         }
@@ -401,6 +404,9 @@ impl PetroleumFractionatorSpec {
             }
         }
         self.section_issues(&mut issues);
+        if self.include_light_ends {
+            petroleum_curves::check_light_end_specs(self, &mut issues);
+        }
         issues
     }
 
@@ -633,8 +639,13 @@ pub(super) fn calculate(
             issue.field, issue.problem
         ));
     }
-    let (mut output, mut result) = petroleum_curves::solve(spec, inlets, ctx, calculate_rates)?;
-    result.product_curves = petroleum_curves::product_curves(spec, &mut output, ctx)?;
+    let data = petroleum_curves::CurveData::new(spec, ctx)?;
+    if spec.include_light_ends {
+        data.validate_light_end_inlets(inlets, &ctx.component_ids())?;
+    }
+    let (mut output, mut result) =
+        petroleum_curves::solve(spec, inlets, ctx, &data, calculate_rates)?;
+    result.product_curves = petroleum_curves::product_curves(spec, &mut output, &data);
     Ok((output, result))
 }
 

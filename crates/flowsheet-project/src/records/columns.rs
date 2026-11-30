@@ -1148,6 +1148,8 @@ pub(crate) enum ColumnRecord {
         /// Stripping steam instead of a reboiler; no bottom specification.
         #[serde(default, skip_serializing_if = "is_false")]
         stripping_steam: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_light_ends: bool,
         /// Pump-arounds; added behind format version 4 after the first
         /// fractionator records, absent means none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1352,6 +1354,7 @@ impl From<&ColumnSpec> for ColumnRecord {
                 };
                 Self::PetroleumFractionator {
                     side_draws: x.side_draws,
+                    include_light_ends: x.include_light_ends,
                     feeds: x.feeds,
                     feed_stages: x.feed_stages.clone(),
                     products: x.products.iter().map(|&p| p.into()).collect(),
@@ -1486,6 +1489,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
             }),
             ColumnRecord::PetroleumFractionator {
                 side_draws,
+                include_light_ends,
                 feeds,
                 feed_stages,
                 products,
@@ -1545,6 +1549,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 };
                 Self::PetroleumFractionator(PetroleumFractionatorSpec {
                     side_draws: count_in(side_draws, "side_draws", 0..=MAX_COLUMN_PORTS)?,
+                    include_light_ends,
                     feeds: count_in(feeds, "feeds", 1..=MAX_COLUMN_PORTS)?,
                     feed_stages,
                     products: products.into_iter().map(Into::into).collect(),
