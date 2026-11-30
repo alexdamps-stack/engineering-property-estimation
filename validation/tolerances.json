@@ -642,6 +642,13 @@
       },
       "domain": "Single-phase PR-to-PR-BM and two-phase PR-BM-to-PR cases with matched component order, interactions and ideal caloric basis; docs/stream-cutter.md",
       "rationale": "Preserves the comparison budgets in the independent Clapeyron stream-cutter fixture for destination-package temperature, enthalpy and vapor fraction."
+    },
+    {
+      "fixture": "validation/fixtures/petroleum-decant-v1.json",
+      "budget_key": null,
+      "budget_source": "crates/flowsheet-project/tests/multiphase_separator.rs::petroleum_decant_pr_reference_checks_cold_split_disappearance_and_duty",
+      "domain": "PR water and one n-decane surrogate cut at 101325 Pa, cooled from 500 K to 298.15 K at wet and undersaturated feed compositions; docs/petroleum-decant-qualification.md",
+      "rationale": "The regression reuses the existing VLLE fixture budgets for implementation agreement in phase amounts, composition, density and enthalpy. These comparisons do not qualify cold-drum mutual solubility or a coupled condenser."
     }
   ],
   "deferred": [
