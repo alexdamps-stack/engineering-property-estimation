@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Id, Key, KeyboardShortcut, Modifiers, Panel, RichText, ScrollArea, Sense, Stroke, Ui,
-    ViewportCommand, vec2,
+    self, Id, Key, KeyboardShortcut, Modifiers, Panel, Response, RichText, ScrollArea, Sense,
+    Stroke, Ui, ViewportCommand, accesskit::Role, vec2,
 };
 use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
 use flowsheet_project::{CubicVariantChoice, PackageChoice, PackageSelection, format_utc};
@@ -17,6 +17,7 @@ use crate::canvas;
 use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, SolveBlocker};
 use crate::inventory_control;
+use crate::menu_bar::{self, Menu};
 use crate::panels::{self, BottomTab};
 use crate::symbols::{Theme, draw_unit, icon_rect};
 use crate::units::{DisplayUnits, DisplayUnitsExt};
@@ -313,7 +314,7 @@ impl eframe::App for FlowsheetApp {
             .resizable(true)
             .default_size(320.0)
             .show(ui, |ui| open_dialog = panels::properties(ui, ed));
-        // Let Units or Model consume Escape before it can cancel a solve.
+        // Let the menu bar, Units or Model consume Escape before it can cancel a solve.
         if cancel_solve_on_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ed.cancel_solve();
         }
@@ -348,61 +349,62 @@ impl eframe::App for FlowsheetApp {
 
 impl FlowsheetApp {
     fn menu_bar(&mut self, ui: &mut Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("New project…  (Ctrl+N)").clicked() {
+        menu_bar::show(ui, !self.dialog_open(), |ui, menu| match menu {
+            Menu::File => {
+                if menu_bar::command(ui, "New project…  (Ctrl+N)") {
                     self.request(Pending::NewProject);
                 }
-                if ui.button("Open…  (Ctrl+O)").clicked() {
+                if menu_bar::command(ui, "Open…  (Ctrl+O)") {
                     self.request(Pending::Open);
                 }
-                if ui.button("Save  (Ctrl+S)").clicked() {
+                if menu_bar::command(ui, "Save  (Ctrl+S)") {
                     self.save(false);
                 }
-                if ui.button("Save as…  (Ctrl+Shift+S)").clicked() {
+                if menu_bar::command(ui, "Save as…  (Ctrl+Shift+S)") {
                     self.save(true);
                 }
                 ui.separator();
-                if ui.button("Load demonstration").clicked() {
+                if menu_bar::command(ui, "Load demonstration") {
                     self.request(Pending::Demonstration);
                 }
-                if ui.button("Load recycle demonstration").clicked() {
+                if menu_bar::command(ui, "Load recycle demonstration") {
                     self.request(Pending::RecycleDemonstration);
                 }
                 ui.separator();
-                if ui.button("Exit").clicked() {
+                if menu_bar::command(ui, "Exit") {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
-            });
-            ui.menu_button("Flowsheet", |ui| {
-                solve_button(ui, &mut self.editor, "Solve  (F5)");
-                if ui
-                    .add_enabled(self.editor.is_solving(), egui::Button::new("Cancel  (Esc)"))
-                    .clicked()
-                {
+            }
+            Menu::Flowsheet => {
+                let solve = solve_button(ui, &mut self.editor, "Solve  (F5)");
+                if menu_bar::item(ui, &solve, Role::MenuItem) {
+                    self.editor.start_solve(Some(ui.ctx().clone()));
+                }
+                let cancel =
+                    ui.add_enabled(self.editor.is_solving(), egui::Button::new("Cancel  (Esc)"));
+                if menu_bar::item(ui, &cancel, Role::MenuItem) {
                     self.editor.cancel_solve();
                 }
-                ui.checkbox(&mut self.editor.auto_solve, "Auto-solve after edits");
-                if ui
-                    .add_enabled(
-                        self.editor.package.is_some(),
-                        egui::Button::new("PI inventory study…"),
-                    )
-                    .clicked()
-                {
+                let auto = ui.checkbox(&mut self.editor.auto_solve, "Auto-solve after edits");
+                menu_bar::item(ui, &auto, Role::MenuItemCheckBox);
+                let inventory = ui.add_enabled(
+                    self.editor.package.is_some(),
+                    egui::Button::new("PI inventory study…"),
+                );
+                if menu_bar::item(ui, &inventory, Role::MenuItem) {
                     self.inventory_control_open = true;
                 }
-            });
-            ui.menu_button("View", |ui| {
-                if ui.button("Fit view").clicked() {
+            }
+            Menu::View => {
+                if menu_bar::command(ui, "Fit view") {
                     self.editor.fit_requested = true;
                 }
-                if ui.button("Copy stream table (tab-separated)").clicked() {
+                if menu_bar::command(ui, "Copy stream table (tab-separated)") {
                     let tsv = panels::stream_table_tsv(&mut self.editor);
                     ui.ctx().copy_text(tsv);
                     self.editor.status = Some("Stream table copied as tab-separated text.".into());
                 }
-            });
+            }
         });
     }
 
@@ -438,7 +440,9 @@ impl FlowsheetApp {
             }
             ui.separator();
             let ed = &mut self.editor;
-            solve_button(ui, ed, "Solve (F5)");
+            if solve_button(ui, ed, "Solve (F5)").clicked() {
+                ed.start_solve(Some(ui.ctx().clone()));
+            }
             if ui
                 .add_enabled(ed.is_solving(), egui::Button::new("Cancel"))
                 .on_hover_text("Stop the calculation; results stay as they were (Esc)")
@@ -598,16 +602,13 @@ impl FlowsheetApp {
     }
 }
 
-fn solve_button(ui: &mut Ui, ed: &mut Editor, label: &str) {
+fn solve_button(ui: &mut Ui, ed: &mut Editor, label: &str) -> Response {
     let blocker = ed.solve_blocker();
     let solve = ui.add_enabled(blocker.is_none(), egui::Button::new(label));
-    let solve = match blocker {
+    match blocker {
         Some(SolveBlocker::Running) => solve.on_disabled_hover_text("A calculation is running."),
         Some(SolveBlocker::Prerequisite(reason)) => solve.on_disabled_hover_text(reason),
         None => solve.on_hover_text("Calculate the flowsheet in the background"),
-    };
-    if solve.clicked() {
-        ed.start_solve(Some(ui.ctx().clone()));
     }
 }
 
