@@ -479,9 +479,12 @@ fn menu_pointer_and_keyboard_can_be_used_together() {
     );
 }
 
-fn dropdown_has_focus(h: &Harness<FlowsheetApp>, label: &str) -> bool {
+fn dropdown_trigger<'a>(h: &'a Harness<FlowsheetApp>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
-        .is_focused()
+}
+
+fn dropdown_has_focus(h: &Harness<FlowsheetApp>, label: &str) -> bool {
+    dropdown_trigger(h, label).is_focused()
 }
 
 fn tab_to_dropdown(h: &mut Harness<FlowsheetApp>, label: &str) {
@@ -492,6 +495,80 @@ fn tab_to_dropdown(h: &mut Harness<FlowsheetApp>, label: &str) {
         key(h, Key::Tab);
     }
     panic!("Tab did not reach {label}");
+}
+
+#[test]
+fn dropdowns_expose_current_values_expansion_and_selection() {
+    use egui::accesskit::{Action, ActionRequest, HasPopup, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    for (label, initial, alternative) in
+        [("Units:", "Process metric", "SI"), ("Model", "PR-BM", "PR")]
+    {
+        let send_action = |h: &mut Harness<FlowsheetApp>, action| {
+            let node = dropdown_trigger(h, label).accesskit_node();
+            assert!(node.data().supports_action(action));
+            let (target_node, target_tree) = node.locate();
+            h.event(Event::AccessKitActionRequest(ActionRequest {
+                action,
+                target_node,
+                target_tree,
+                data: None,
+            }));
+            h.run();
+        };
+        let check_trigger = |h: &Harness<FlowsheetApp>, value: &str, expanded: bool| {
+            let node = dropdown_trigger(h, label).accesskit_node();
+            assert_eq!(node.data().value(), Some(value));
+            assert_eq!(node.has_popup(), Some(HasPopup::Listbox));
+            assert_eq!(node.data().is_expanded(), Some(expanded));
+            #[cfg(target_os = "linux")]
+            assert_eq!(
+                node.description().as_deref(),
+                Some(
+                    format!(
+                        "{value}. {}.",
+                        if expanded { "Expanded" } else { "Collapsed" }
+                    )
+                    .as_str()
+                )
+            );
+        };
+        let check_selection = |h: &Harness<FlowsheetApp>, current, other| {
+            let node = dropdown_trigger(h, label).accesskit_node();
+            let list = node.controls().next().expect("controlled list");
+            assert_eq!(list.role(), Role::ListBox);
+            assert_eq!(
+                h.get_by_role_and_label(Role::ListBoxOption, current)
+                    .accesskit_node()
+                    .is_selected(),
+                Some(true)
+            );
+            assert_eq!(
+                h.get_by_role_and_label(Role::ListBoxOption, other)
+                    .accesskit_node()
+                    .is_selected(),
+                Some(false)
+            );
+        };
+
+        check_trigger(&h, initial, false);
+        send_action(&mut h, Action::Expand);
+        check_trigger(&h, initial, true);
+        check_selection(&h, initial, alternative);
+        h.get_by_role_and_label(Role::ListBoxOption, alternative)
+            .click_accesskit();
+        h.run();
+        check_trigger(&h, alternative, false);
+        assert!(dropdown_has_focus(&h, label));
+
+        send_action(&mut h, Action::Expand);
+        check_selection(&h, alternative, initial);
+        send_action(&mut h, Action::Collapse);
+        check_trigger(&h, alternative, false);
+        assert!(dropdown_has_focus(&h, label));
+    }
 }
 
 #[test]
@@ -3013,15 +3090,51 @@ fn model_dropdown_commits_and_cancels_from_the_keyboard() {
 
     key(&mut h, Key::Enter);
     assert!(h.get_by_label("SRK").is_focused());
-    // The remaining packages after SRK cannot use this project's pseudo-components.
+    // The remaining packages after SRK can receive focus to explain their refusal.
     key(&mut h, Key::ArrowDown);
-    assert!(h.get_by_label("PR-BM").is_focused());
+    assert!(h.get_by_label("GERG-2008").is_focused());
     key(&mut h, Key::Escape);
     assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
     assert!(h.query_by_label("PR-BM").is_none());
     assert!(dropdown_has_focus(&h, "Model"));
     key(&mut h, Key::Tab);
     assert_eq!(h.ctx.memory(|m| m.focused()), Some(next));
+}
+
+#[test]
+fn unavailable_model_reasons_are_available_before_pointer_hover() {
+    use egui::accesskit::{Action, Role};
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::PackageChoice;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let package = h.state().editor().package.clone().unwrap();
+    tab_to_dropdown(&mut h, "Model");
+    key(&mut h, Key::Enter);
+    for model in PackageChoice::ALL {
+        if let Some(reason) = package.model_change_refusal(model) {
+            let option = h.get_by_role_and_label(Role::ListBoxOption, model.label());
+            let node = option.accesskit_node();
+            assert!(node.is_disabled());
+            assert!(!node.data().supports_action(Action::Click));
+            assert_eq!(node.description().as_deref(), Some(reason.as_str()));
+        }
+    }
+
+    key(&mut h, Key::ArrowUp);
+    assert!(h.get_by_label("NRTL-IG").is_focused());
+    let reason = package
+        .model_change_refusal(PackageChoice::NrtlIdealGas)
+        .unwrap();
+    h.get_by_role_and_label(Role::Label, &reason);
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label("NRTL-IG").is_focused());
+    key(&mut h, Key::Escape);
+    assert!(dropdown_has_focus(&h, "Model"));
+    assert_eq!(
+        h.state().editor().package.as_ref().unwrap().variant,
+        package.variant
+    );
 }
 
 /// #238: the project panel shows the stored pseudo-component inputs, keeps
