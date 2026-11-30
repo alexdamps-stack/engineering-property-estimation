@@ -437,7 +437,8 @@ omitted when empty.
   column](a17-multiphase-three-phase-column.md) has a total condenser and
   decanter. A fractionator decant would need a coupled liquid split, reflux
   and water-product balances, and support for the fractionator's side sections
-  and steam bottom.
+  and steam bottom. The [cold-drum qualification case](petroleum-decant-qualification.md)
+  documents a water/cut property-model limitation before that integration.
 - Tray efficiencies, overflash and heater (furnace)
   specifications, refinery correlations beyond the pseudo-component
   characterisation (for example cold properties, RVP, flash point).
