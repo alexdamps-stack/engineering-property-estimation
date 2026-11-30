@@ -587,7 +587,7 @@ mod tests {
         assert!((air.volume_flow_m3_s.unwrap() - 7.519_213_730_733).abs() < 1e-11);
         assert!((air.air_mass_flow_kg_s - 7.519_213_730_733).abs() < 1e-11);
         assert!((air.fan_total_pressure_pa.unwrap() - 176.683_047_276_393).abs() < 1e-9);
-        assert!((air.fan_power_w - 2_214.195_991_780_710).abs() < 1e-8);
+        assert!((air.fan_power_w - 2_214.195_991_780_71).abs() < 1e-8);
         let result = calculate(&spec, &inlet, &ctx).unwrap();
         assert!((result.duty_w + 112_976.321_779_549).abs() < 0.002);
         let outlet = result.outlets[0].state.as_ref().unwrap();
