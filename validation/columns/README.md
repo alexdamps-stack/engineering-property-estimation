@@ -314,7 +314,8 @@ drop and capacity are case inputs.
 
 [Metal Pall-ring hydraulic measurements](pall-ring-hydraulics-v1.md) give
 an experimental comparison against the production pressure-drop and
-flood-capacity correlations, with a standalone `rustc --test` fixture.
+flood-capacity correlations. The `pall_ring_hydraulics` unit tests run in the
+hosted `cargo test --workspace --locked` job.
 
 ```sh
 python -I validation/columns/generate-rate-based-references.py --output /tmp/rate-based-candidate.json

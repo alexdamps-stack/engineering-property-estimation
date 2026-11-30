@@ -109,18 +109,51 @@ properties as inputs.
 
 ## Coverage still needed
 
-- Obtain a wet pressure-drop sweep and a measured hydraulic flood in the
-  same test series above 3 bar for an identified 25 or 50 mm metal Pall
-  ring and distributor. Include low gas load, loading and adjacent
-  stable and flooded runs at known liquid loads, phase properties and
-  pressure tap and head corrections. The 11.6 bar chart supplies a
-  flood point only. The 6.89 and 11.4 bar pressure-drop curves in the
-  Raschig brochure are for Super-Ring No. 2, and the brochure reports a
-  plant capacity limit. The FRI No. 0.3 report has both measured drops
-  and floods at those pressures for its own geometry. The same-packing
-  Billet run sheets or an independently rated vendor series would close
-  this gap. [Raschig brochure, Fig. 2](https://raschig-usa.com/wp-content/uploads/2020/pdf/Fractionation%20Res%20Ins%20RSR%20Test%20Results%20w%20TM.pdf#page=4)
-  [FRI Super-Ring No. 0.3 report](https://raschig-usa.com/wp-content/uploads/2020/pdf/RASCHIG%20SUPER-RING%200_3%20-%20FRI%20Test%20Results.pdf)
+- A matched wet pressure-drop sweep and flood series above 3 bar for
+  the supported 25 or 50 mm metal Pall rings remains unavailable in the
+  public sources reviewed. The 11.6 bar flood citation leads to Billet,
+  *Recent Investigations of Metal Pall Rings*, Chem. Eng. Prog. 63(9),
+  53–65 (1967). Maćkowiak's pressure-drop compilation covers 13–1016 mbar
+  for the metal Pall-ring row of Table 4-4b, with data including Billet's
+  *Industrielle Destillation* (1973). The 11.6 bar point appears in the
+  separate flood chart. Maćkowiak (2018), Table 4, reports stage
+  density for the 50 mm rings at 11.4 bar, without a hydraulic sweep.
+  [Maćkowiak (2010), Fig. 2-4b and Table 4-4b](https://ndl.ethernet.edu.et/bitstream/123456789/23765/1/190.pdf)
+  [Maćkowiak (2018), Table 4](https://www.aidic.it/cet/18/69/133.pdf)
+- Cai and King, FRI, *Report of Raschig Super-Ring No. 0.3 Test*, April
+  1, 2009, gives a matched pressurized campaign for that packing. The
+  isobutane/n-butane tests use a 4 ft ID column, 8 ft bed and DT-S
+  distributor. Table IV at 11.4 bar and Table V at 6.9 bar contain
+  run-level loads, densities and pressure drops. In the SI Table IV,
+  low-load run 23507 (p. 104) gives 1.16 mbar/m at a below-bed vapor rate
+  of 2.587 kg/s, and flood run 23528 (p. 108) gives 16.26 mbar/m at
+  8.324 kg/s. The summary reports total-reflux flood factors \(C_s\)
+  of 0.063 and 0.066 m/s at 11.4 and 6.9 bar, respectively. A benchmark
+  using these runs needs Super-Ring No. 0.3 hydraulic constants and an
+  explicit pressure measurement basis. The Raschig brochure's 6.89 and
+  11.4 bar curves refer to a separate Super-Ring No. 2 geometry and the
+  brochure reports a plant capacity limit for those tests.
+  [FRI report, pp. 1–5 and SI Tables IV–V](https://raschig-usa.com/wp-content/uploads/2020/pdf/RASCHIG%20SUPER-RING%200_3%20-%20FRI%20Test%20Results.pdf)
+  [Raschig Super-Ring No. 2 brochure, Fig. 2](https://raschig-usa.com/wp-content/uploads/2020/pdf/Fractionation%20Res%20Ins%20RSR%20Test%20Results%20w%20TM.pdf#page=4)
+- Krehenwinkel and Knapp (1987), Chem. Eng. Technol. 10(1), 231–242,
+  report pressure-drop and flood experiments up to 100 bar. The original
+  run-level tables could not be verified. Maćkowiak (2010), Fig. 4-27 and
+  Table 4-4e, identify 112 pressure-drop points at 5–30 bar for 15 mm
+  polypropylene Pall rings in methanol/nitrogen. The plotted pressure-drop
+  deviations do not give the row-level phase loads needed for this test.
+  [Krehenwinkel and Knapp (1987)](https://doi.org/10.1002/ceat.270100128)
+  [Maćkowiak (2010), Fig. 4-27 and Table 4-4e](https://ndl.ethernet.edu.et/bitstream/123456789/23765/1/190.pdf)
+
+The data needed to close the hydraulic gap are a same-packing sweep at
+known liquid loads through stable, loading and flooded gas rates, with
+phase properties, distributor and bed geometry, a flood criterion and
+the pressure tap and vapor-head basis. The 11.6 bar Billet run sheets or
+a matched independently rated vendor series remain leads. The current
+measurements do not qualify the predictive methods for pressurized service.
+[Cai and Resetarits (2011), FRI pressure-drop measurement methods](https://doi.org/10.1016/S1004-9541(11)60056-6)
+
+### Other development dependencies
+
 - Dense-gas mixture diffusion needs a documented mapping from local
   \(T,p,\mathbf{y}\) to the correction's reduced variables, composition
   rules for pair or mixture coefficients, and a low-pressure limit check.
@@ -160,17 +193,18 @@ properties as inputs.
 
 ## Reproduction
 
-The fixture stores readings independently of the predictions and calls
-the production Rust hydraulic functions directly. The comparison prints
-deviations for review and checks the high-pressure method guards. Run it
-from the repository root with a configured Rust linker.
+The `flowsheet-core` library tests store readings independently of the
+predictions and call the production hydraulic functions directly. The
+comparison prints deviations for review and checks the high-pressure
+method guards. The hosted Linux and Windows workspace jobs include both
+tests in `cargo test --workspace --locked`. This targeted command shows the
+comparison tables when run from the repository root.
 
 ```sh
-rustc --edition=2024 --test validation/columns/pall-ring-hydraulics-v1.rs -o /tmp/pall-ring-hydraulics-v1
-/tmp/pall-ring-hydraulics-v1 --nocapture --test-threads=1
+cargo test -p flowsheet-core --lib --locked pall_ring_hydraulics -- --show-output
 ```
 
-The fixture compiled with Windows rustc 1.99.1. Windows Code Integrity
-blocked execution of the unsigned test binary. The numerical tables
-were calculated separately from the merged equations with Python,
-solving the Stichlmair turning condition in liquid holdup.
+The documented numerical tables were calculated from the merged equations
+with Python, solving the Stichlmair turning condition in liquid holdup.
+The tests print differences against those published measurements without
+setting a new model accuracy tolerance.
