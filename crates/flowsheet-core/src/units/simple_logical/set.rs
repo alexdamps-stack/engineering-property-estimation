@@ -179,7 +179,10 @@ impl SetSource {
     pub(crate) fn read(self, report: &Calculation) -> Result<f64, String> {
         match self {
             Self::SpreadsheetCell { sheet, cell, .. } => {
-                let unit = report.topology().unit(sheet).expect("checked spreadsheet");
+                let unit = report
+                    .saved_topology()
+                    .unit(sheet)
+                    .expect("checked spreadsheet");
                 let spec = SpreadsheetSpec::for_report(&unit.spec).expect("checked cell source");
                 spec.evaluate_cell(cell, report)
                     .map_err(|e| format!("{} {cell}: {e}", unit.name))

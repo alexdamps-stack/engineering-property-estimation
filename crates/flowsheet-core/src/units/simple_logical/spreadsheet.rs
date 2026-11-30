@@ -282,7 +282,7 @@ impl SpreadsheetSpec {
 
     pub(crate) fn evaluate(&self, solved: &Calculation) -> SpreadsheetResults {
         self.evaluate_with(
-            Some(solved.topology()),
+            Some(solved.saved_topology()),
             Some(solved),
             None,
             self.cells.keys().copied(),
@@ -299,7 +299,7 @@ impl SpreadsheetSpec {
         solved: &Calculation,
     ) -> Result<f64, CellError> {
         self.evaluate_with(
-            Some(solved.topology()),
+            Some(solved.saved_topology()),
             Some(solved),
             None,
             self.dependencies(address).iter().copied(),

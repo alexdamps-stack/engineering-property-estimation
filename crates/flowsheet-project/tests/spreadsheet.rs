@@ -2,8 +2,9 @@ use std::ops::ControlFlow;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    CellAddress, MaterialCellProperty, MultiplierSpec, SetQuantity, SetSource, SetSpec, SetTarget,
-    SetTargetField, SpreadsheetCell, SpreadsheetSpec,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec,
+    CellAddress, MaterialCellProperty, MultiplierSpec, SetQuantity, SetSource, SetSpec,
+    SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
 };
 use flowsheet_core::{
     DiagnosticKind, EnergySourceDuty, PortRef, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
@@ -552,6 +553,134 @@ fn spreadsheet_export_owns_one_unset_field_and_tracks_only_its_dependencies() {
 
     assign(&mut project, observation.clone(), "42");
     assert!(project.flowsheet.diagnostics().iter().any(|d| matches!(&d.kind, DiagnosticKind::SetCycle(cycle) if cycle.contains(&feed) && cycle.contains(&set))));
+}
+
+#[test]
+fn saved_spreadsheet_input_stays_unset_during_adjust_and_balance_trials() {
+    let mut project = project();
+    let (source, source_out, source_input) = add_follower(&mut project);
+    let (follower, follower_out, follower_input) = add_follower(&mut project);
+    let (reference, reference_out, _) = add_follower(&mut project);
+    project
+        .flowsheet
+        .set_spec(source, feed_spec(300.0, Some(6.0)));
+    project
+        .flowsheet
+        .set_spec(reference, feed_spec(300.0, Some(7.0)));
+    let sheet = project.flowsheet.add_unit(UnitKind::Spreadsheet);
+    set_cells(
+        &mut project,
+        sheet,
+        &[
+            ("A1", SpreadsheetCell::Specification(Some(source_input))),
+            ("A2", material(source_out, MaterialCellProperty::MolarFlow)),
+        ],
+    );
+    let set = writer(
+        &mut project,
+        sheet,
+        "A1",
+        SetQuantity::MolarFlow,
+        follower_input,
+    );
+    project.results = Some(solve(&project));
+    let saved = project.to_json().unwrap();
+
+    for (kind, spec) in [
+        (
+            UnitKind::Adjust,
+            SimpleLogicalSpec::Adjust(AdjustSpec {
+                measurement: Some(SetSource::MaterialStream {
+                    stream: source_out,
+                    property: SetStreamProperty::MolarFlow,
+                }),
+                adjustable: Some(source_input),
+                lower_bound: Some(1.0),
+                upper_bound: Some(9.0),
+                setpoint: Some(7.0),
+                tolerance: Some(1e-9),
+            }),
+        ),
+        (
+            UnitKind::Balance,
+            SimpleLogicalSpec::Balance(BalanceSpec::SolveTotalMolarFlow(BalanceSolveSpec {
+                adjustable: Some(source_input),
+                references: vec![
+                    AuditReference {
+                        source: AuditSource::Material(reference_out),
+                        direction: AuditDirection::In,
+                    },
+                    AuditReference {
+                        source: AuditSource::Material(source_out),
+                        direction: AuditDirection::Out,
+                    },
+                ],
+                lower_bound_mol_s: Some(1.0),
+                upper_bound_mol_s: Some(9.0),
+                tolerance_mol_s: Some(1e-9),
+            })),
+        ),
+    ] {
+        let mut loaded = Project::from_json(&saved).unwrap();
+        let old = loaded.results.as_ref().unwrap();
+        assert_eq!(old.streams[&follower_out].molar_flow_mol_s, 6.0);
+        assert_eq!(
+            old.stream_currency(&loaded.flowsheet, follower_out, &loaded.fingerprints()),
+            Currency::Current
+        );
+
+        loaded.flowsheet.set_spec(source, feed_spec(300.0, None));
+        let outer = loaded.flowsheet.add_unit(kind);
+        assert!(
+            loaded
+                .flowsheet
+                .set_spec(outer, UnitSpec::SimpleLogical(spec))
+        );
+        let mut loaded = Project::from_json(&loaded.to_json().unwrap()).unwrap();
+        let old = loaded.results.as_ref().unwrap();
+        let fingerprints = loaded.fingerprints();
+        for id in [sheet, set, follower] {
+            assert_eq!(old.unit_currency(id, &fingerprints), Currency::Stale);
+        }
+        assert_eq!(
+            old.stream_currency(&loaded.flowsheet, follower_out, &fingerprints),
+            Currency::Stale
+        );
+        assert_eq!(
+            old.stream_currency(&loaded.flowsheet, reference_out, &fingerprints),
+            Currency::Current
+        );
+
+        let package = loaded.package.prepare().unwrap();
+        let failure =
+            solve_project(&loaded, &package, |_| ControlFlow::Continue(()), 0).unwrap_err();
+        let message = format!("molar flow on {source} has no fixed input value");
+        assert_eq!(failure.unit, Some(outer));
+        assert!(
+            failure.message.contains("A1") && failure.message.contains(&message),
+            "{}",
+            failure.message
+        );
+
+        // Export the solved stream instead. The outer solve can now feed B,
+        // and the report-only Process input cell still shows an unset value.
+        loaded.flowsheet.remove_unit(set).unwrap();
+        writer(
+            &mut loaded,
+            sheet,
+            "A2",
+            SetQuantity::MolarFlow,
+            follower_input,
+        );
+        let report = solve(&loaded);
+        let source_flow = report.streams[&source_out].molar_flow_mol_s;
+        assert!((source_flow - 7.0).abs() <= 1e-9);
+        assert_eq!(report.streams[&follower_out].molar_flow_mol_s, source_flow);
+        assert_eq!(
+            report.units[&sheet].spreadsheet.as_ref().unwrap()["A1"],
+            Err(message)
+        );
+    }
 }
 
 #[test]

@@ -210,19 +210,20 @@ impl Flowsheet {
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         self.solve_outer(progress, |trial, progress| {
-            trial.solve_automatic_tears(package, feeds, progress)
+            trial.solve_automatic_tears(self, package, feeds, progress)
         })
     }
 
     fn solve_automatic_tears(
         &self,
+        saved: &Flowsheet,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let ids = self.automatic_tears();
         if ids.is_empty() {
-            return self.solve_acyclic(package, feeds, progress);
+            return self.solve_acyclic(saved, package, feeds, progress);
         }
         let order = self.tear_order(&ids)?;
         let regions = PackageRegions::single(package);
@@ -273,7 +274,7 @@ impl Flowsheet {
                 let (seed_order, ready) =
                     linked_feed_seed_pass(&order, &upstream, &linked, &guesses)?;
                 let initial =
-                    self.solve_pass(&regions, feeds, seed_order, &guesses, &mut progress)?;
+                    self.solve_pass(saved, &regions, feeds, seed_order, &guesses, &mut progress)?;
                 for id in ready {
                     let feed = linked.remove(&id).expect("ready linked feed");
                     let feed_unit = self.unit(feed).expect("feed unit");
@@ -290,6 +291,7 @@ impl Flowsheet {
             }
         }
         self.solve_with_tears(
+            saved,
             package,
             feeds,
             &guesses,
@@ -396,12 +398,13 @@ impl Flowsheet {
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         self.solve_outer(progress, |trial, progress| {
-            trial.solve_with_tears(package, feeds, guesses, options, progress)
+            trial.solve_with_tears(self, package, feeds, guesses, options, progress)
         })
     }
 
     fn solve_with_tears(
         &self,
+        saved: &Flowsheet,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
         guesses: &BTreeMap<StreamId, MaterialStream>,
@@ -428,7 +431,7 @@ impl Flowsheet {
             )));
         }
         if guesses.is_empty() {
-            return self.solve_acyclic(package, feeds, progress);
+            return self.solve_acyclic(saved, package, feeds, progress);
         }
         let regions = PackageRegions::single(package);
         self.validate_inputs(&regions, feeds)?;
@@ -469,10 +472,11 @@ impl Flowsheet {
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
         for iteration in 1..=options.maximum_iterations {
-            let mut report = self.solve_pass(&regions, feeds, order.clone(), &tears, |mut p| {
-                p.iteration = iteration;
-                progress(p)
-            })?;
+            let mut report =
+                self.solve_pass(saved, &regions, feeds, order.clone(), &tears, |mut p| {
+                    p.iteration = iteration;
+                    progress(p)
+                })?;
             let residuals: BTreeMap<_, _> = tears
                 .iter()
                 .map(|(&id, old)| {

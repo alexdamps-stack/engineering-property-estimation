@@ -172,7 +172,6 @@ impl Flowsheet {
             let residual = measured - setpoint;
             let accepted = (residual.abs() <= tolerance).then(|| {
                 report.finish_outer(
-                    self,
                     unit.id,
                     trial.unit(target.id).expect("trial target"),
                     UnitCalculation {

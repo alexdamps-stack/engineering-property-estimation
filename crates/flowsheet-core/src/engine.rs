@@ -160,7 +160,7 @@ pub struct UnitCalculation {
 /// Inputs and package identity are retained to detect obsolete results.
 #[derive(Debug, Clone)]
 pub struct Calculation {
-    topology: Flowsheet,
+    saved_topology: Flowsheet,
     feeds: FeedCompositions,
     package_identity: std::sync::Arc<()>,
     alternate_package_identity: Option<std::sync::Arc<()>>,
@@ -176,18 +176,11 @@ pub struct Calculation {
 }
 
 impl Calculation {
-    pub(crate) fn topology(&self) -> &Flowsheet {
-        &self.topology
+    pub(crate) fn saved_topology(&self) -> &Flowsheet {
+        &self.saved_topology
     }
 
-    pub(crate) fn finish_outer(
-        &mut self,
-        original: &Flowsheet,
-        id: UnitId,
-        target: &Unit,
-        result: UnitCalculation,
-    ) {
-        self.topology = original.clone();
+    pub(crate) fn finish_outer(&mut self, id: UnitId, target: &Unit, result: UnitCalculation) {
         self.linked_units
             .entry(target.id)
             .or_insert_with(|| target.clone());
@@ -206,7 +199,7 @@ impl Calculation {
     }
 
     pub(crate) fn evaluate_spreadsheets(&mut self) {
-        for u in self.topology.units() {
+        for u in self.saved_topology.units() {
             if let Some(spec) = SpreadsheetSpec::for_report(&u.spec) {
                 let values = spec.evaluate(self);
                 self.units
@@ -237,7 +230,7 @@ impl Calculation {
         package: &dyn FlowsheetPackage,
         alternate: Option<&dyn FlowsheetPackage>,
     ) -> bool {
-        self.topology.same_calculation_inputs(flowsheet)
+        self.saved_topology.same_calculation_inputs(flowsheet)
             && self.feeds == *feeds
             && std::sync::Arc::ptr_eq(&self.package_identity, package.identity())
             && match (&self.alternate_package_identity, alternate) {
@@ -380,7 +373,7 @@ impl Flowsheet {
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         self.solve_outer(progress, |trial, progress| {
-            trial.solve_acyclic(package, feeds, progress)
+            trial.solve_acyclic(self, package, feeds, progress)
         })
     }
 
@@ -401,12 +394,19 @@ impl Flowsheet {
 
     pub(crate) fn solve_acyclic(
         &self,
+        saved: &Flowsheet,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let order = self.calculation_order()?;
-        self.solve_order(&PackageRegions::single(package), feeds, order, progress)
+        self.solve_order(
+            saved,
+            &PackageRegions::single(package),
+            feeds,
+            order,
+            progress,
+        )
     }
 
     /// Solves an acyclic flowsheet with an explicit PR/PR-BM package pair.
@@ -433,19 +433,27 @@ impl Flowsheet {
         self.solve_outer(progress, |trial, progress| {
             let order = trial.calculation_order()?;
             let regions = PackageRegions::assign(trial, &order, project, alternate)?;
-            trial.solve_order(&regions, feeds, order, progress)
+            trial.solve_order(self, &regions, feeds, order, progress)
         })
     }
 
     fn solve_order(
         &self,
+        saved: &Flowsheet,
         regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
         order: Vec<UnitId>,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         self.validate_inputs(regions, feeds)?;
-        let mut report = self.solve_pass(regions, feeds, order, &BTreeMap::new(), &mut progress)?;
+        let mut report = self.solve_pass(
+            saved,
+            regions,
+            feeds,
+            order,
+            &BTreeMap::new(),
+            &mut progress,
+        )?;
         self.audit_balances(&mut report, regions.project.component_ids().len(), progress)?;
         report.evaluate_spreadsheets();
         Ok(report)
@@ -521,8 +529,10 @@ impl Flowsheet {
     /// One sequential pass over `order`. Callers must have run
     /// [`Self::validate_inputs`] once for these inputs; recycle iterations
     /// reuse the same inputs and do not repeat it.
+    /// Spreadsheet specification cells read `saved`, even during an outer trial.
     pub(crate) fn solve_pass(
         &self,
+        saved: &Flowsheet,
         regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
         order: Vec<UnitId>,
@@ -536,7 +546,7 @@ impl Flowsheet {
             cancelled: false,
         };
         let mut report = Calculation {
-            topology: self.clone(),
+            saved_topology: saved.clone(),
             feeds: feeds.clone(),
             package_identity: regions.project.identity().clone(),
             alternate_package_identity: regions.alternate.map(|p| p.identity().clone()),

@@ -379,7 +379,9 @@ fn hash_sheet_binding(
                 h.field("fixed").number(value.to_bits());
             }
             Some(None) => {
-                h.field("unset");
+                // Older reports could read a temporary Adjust or Balance trial value.
+                // Change this marker to stale those snapshots and their dependents.
+                h.field("unset-fixed-input");
             }
             None => {
                 h.field("unavailable");

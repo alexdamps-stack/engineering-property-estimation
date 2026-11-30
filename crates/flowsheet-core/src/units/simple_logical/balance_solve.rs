@@ -298,7 +298,6 @@ impl Flowsheet {
         let mut effective_target = target.clone();
         effective_target.spec = target_spec;
         report.finish_outer(
-            self,
             unit.id,
             &effective_target,
             UnitCalculation {
