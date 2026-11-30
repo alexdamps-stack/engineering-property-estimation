@@ -218,14 +218,13 @@ Newton of the column solves it as a whole.
   each stripper's stage temperatures, draw, vapor return and reboiler duty
   (`DistillationColumnResult::pump_around_duties_w`, `side_strippers`).
 
-**General coupled columns.** The coupling is general in the solver: any
-cascade whose top vapor returns to, and whose liquid feed is drawn from,
-main-column stages fits the same block structure. It is exposed only as
-side strippers of the fractionator. A general MultiFrac-style interface
-(several columns with arbitrary interconnecting liquid and vapor streams,
-a column's condenser or reboiler feeding another, crude/vacuum or preflash
-trains) is not implemented: it needs a column-network specification and
-cascades with their own condensers and reboilers.
+**General coupled columns.** The simultaneous MESH calculation supports side
+strippers with a liquid feed from and vapor return to the main column. The
+[dry two-column benchmark](petroleum-column-coupling.md) connects two complete
+fractionators through the existing flowsheet recycle and compares their
+results against a simultaneous reference. A monolithic MultiFrac-style
+interface needs a column-network specification, independently specified end
+stages and general intercolumn material or energy residuals.
 
 ## Ports
 
@@ -415,12 +414,10 @@ omitted when empty.
 
 ## Not yet modelled
 
-- **General multi-column coupling.** Side strippers are solved with the main
-  column; other coupled columns (MultiFrac/SCFrac networks, crude/vacuum or
-  preflash trains, a column's condenser or reboiler feeding another) are not
-  (see [General coupled columns](#pump-arounds-and-side-strippers)). A
-  general network needs explicit intercolumn material or energy links and
-  specification counting across the linked columns. Side strippers have no
+- **General multi-column coupling.** A monolithic MultiFrac/SCFrac section
+  network and coupled condenser/reboiler duties remain open. Standalone
+  columns can use the [flowsheet tear benchmark](petroleum-column-coupling.md).
+  Side strippers have no
   pressure of their own (they run at the draw-stage
   pressure), no condenser and no efficiencies; pump-arounds return liquid
   only (no partial vaporisation on return is checked for a duty
