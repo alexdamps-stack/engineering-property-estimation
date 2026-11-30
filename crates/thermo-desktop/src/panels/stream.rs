@@ -242,7 +242,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
         egui::Grid::new(("energy_stream_results", id))
             .num_columns(2)
             .show(ui, |ui| {
-                ui.label("Duty (+ from → to)");
+                ui.label("Duty (positive along stream)");
                 ui.label(value_text(
                     format_quantity(u, Quantity::Duty, r.duty_w),
                     status == ItemStatus::Stale,
