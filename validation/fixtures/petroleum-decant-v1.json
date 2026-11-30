@@ -1,0 +1,76 @@
+{
+    "cases": [
+        {
+            "heat_removed_j_mol": 103293.91421354096,
+            "feed": [
+                0.1,
+                0.9
+            ],
+            "inlet": {
+                "composition": [
+                    0.1,
+                    0.9
+                ],
+                "mass_density_kg_m3": 3.315286455888408,
+                "enthalpy_j_mol": 54140.41911140292,
+                "fraction": 1
+            },
+            "id": "wet",
+            "liquids": [
+                {
+                    "composition": [
+                        0.0003553378615407125,
+                        0.9996446621384593
+                    ],
+                    "mass_density_kg_m3": 663.6829874608133,
+                    "enthalpy_j_mol": -49533.60754183952,
+                    "fraction": 0.9003199177542773
+                },
+                {
+                    "composition": [
+                        1,
+                        2.0077912319970986e-39
+                    ],
+                    "mass_density_kg_m3": 848.6398107652215,
+                    "enthalpy_j_mol": -45720.28364464948,
+                    "fraction": 0.0996800822457227
+                }
+            ]
+        },
+        {
+            "heat_removed_j_mol": 108893.28023112961,
+            "feed": [
+                3.553378615407125e-5,
+                0.9999644662138459
+            ],
+            "inlet": {
+                "composition": [
+                    3.553378615407125e-5,
+                    0.9999644662138459
+                ],
+                "mass_density_kg_m3": 3.6583541588060946,
+                "enthalpy_j_mol": 59346.447142306846,
+                "fraction": 1
+            },
+            "id": "undersaturated",
+            "liquids": [
+                {
+                    "composition": [
+                        3.553378615407125e-5,
+                        0.9999644662138459
+                    ],
+                    "mass_density_kg_m3": 663.6988834963502,
+                    "enthalpy_j_mol": -49546.833088822765,
+                    "fraction": 1
+                }
+            ]
+        }
+    ],
+    "cut_source_sha256": "f84acb673281d4b7ecd7888ea4292f2b36b04be4fea9633dc99ad768c407eace",
+    "condenser_temperature_K": 298.15,
+    "inlet_temperature_K": 500,
+    "generator_sha256": "1429f7b14734be4181f0d64a284b21071d2f2fbf223969afff47758e9de0f8ad",
+    "schema": "a17-petroleum-decant-pr-reference-v1",
+    "pressure_Pa": 101325,
+    "kij": 0.5
+}

@@ -15,6 +15,9 @@ pub use distillation_curves::*;
 mod pseudo;
 pub use pseudo::*;
 
+mod petroleum_light_ends;
+pub use petroleum_light_ends::{PetroleumLightEnd, petroleum_light_end};
+
 use serde::Deserialize;
 use thermo_types::{
     CalculationError, ComponentId, DataMetadata, InputError, MOLAR_GAS_CONSTANT as R, MolarMass,

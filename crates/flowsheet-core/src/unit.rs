@@ -392,7 +392,7 @@ pub enum UnitKind {
     RecycleBlock,
     /// Control blocks: PID, ratio, surge, transfer function (#217).
     ControlBlock,
-    /// User / CAPE-OPEN unit operation (#218).
+    /// Native Custom Unit or Calculator (#218).
     UserUnit,
 }
 
@@ -2027,6 +2027,9 @@ impl Unit {
 /// Every port of a unit of `kind` with specification `spec`, in port-index
 /// order (see [`Unit::ports`]).
 pub fn ports_for(kind: UnitKind, spec: &UnitSpec) -> Vec<PortSpec> {
+    if kind == UnitKind::UserUnit && units::simple_logical::CalculatorSpec::of(spec).is_some() {
+        return vec![];
+    }
     let mut ports = kind.ports().to_vec();
     ports.extend_from_slice(kind.energy_ports());
     ports.extend(spec.variable_ports());

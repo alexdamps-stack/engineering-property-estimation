@@ -1,4 +1,4 @@
-//! Read-only envelope evaluation over the final process calculation.
+//! Signed envelopes over the converged process calculation.
 
 use std::collections::BTreeSet;
 
@@ -13,6 +13,8 @@ use crate::{
 pub enum BalanceSpec {
     /// Read-only signed references to solved results.
     Audit { references: Vec<AuditReference> },
+    /// Close the signed total molar flow across a material-stream envelope.
+    SolveTotalMolarFlow(super::BalanceSolveSpec),
     /// Old drawing-only block with an inlet and outlet, retained on reload.
     Legacy,
 }
@@ -56,7 +58,7 @@ impl AuditSource {
             Self::Material(id) => fs.stream_medium(id) == Some(PortMedium::Material),
             Self::Energy(id) => fs.stream_medium(id) == Some(PortMedium::Energy),
             Self::UnitTerms(id) => fs.unit(id).is_some_and(|u| {
-                u.kind != UnitKind::Balance
+                !matches!(u.kind, UnitKind::Balance | UnitKind::Adjust)
                     && !u.kind.is_boundary()
                     && u.kind.calculation_status() == crate::CalculationStatus::Calculated
             }),
@@ -89,13 +91,29 @@ impl BalanceSpec {
         }
     }
 
+    /// Signed envelope references, if this is a configured mode.
+    pub fn references(&self) -> &[AuditReference] {
+        match self {
+            Self::Audit { references } => references,
+            Self::SolveTotalMolarFlow(solve) => &solve.references,
+            Self::Legacy => &[],
+        }
+    }
+
     /// First invalid reference or the configuration needed for a legacy block.
     pub fn reference_error(&self, fs: &Flowsheet) -> Option<String> {
-        let Self::Audit { references } = self else {
+        if matches!(self, Self::Legacy) {
             return Some("disconnect the legacy ports and switch to Audit mode".into());
-        };
+        }
         let mut seen = BTreeSet::new();
-        for r in references {
+        for r in self.references() {
+            if matches!(self, Self::SolveTotalMolarFlow(_))
+                && !matches!(r.source, AuditSource::Material(_))
+            {
+                return Some(
+                    "Total molar flow solve supports only material stream references".into(),
+                );
+            }
             if !seen.insert(r.source) {
                 return Some(format!("duplicate balance reference to {}", r.source));
             }

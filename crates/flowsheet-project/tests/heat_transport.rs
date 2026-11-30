@@ -2,7 +2,8 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::heat_transport::{
-    AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec, PipeSegmentSpec,
+    AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec,
+    PipeFlowModel, PipeSegmentSpec,
 };
 use flowsheet_core::units::simple_logical::{
     AuditDirection::{In, Out},
@@ -16,6 +17,7 @@ use flowsheet_project::{
     CubicVariantChoice, PackageChoice, PackageSelection, Project, ResultSet, SolveFailure,
     solve_project,
 };
+use property_packages::SaturationKind;
 use serde_json::{Value, json};
 
 struct ProcessLine {
@@ -121,6 +123,76 @@ impl ProcessLine {
     }
 }
 
+fn specified_air(flow: f64, power: f64) -> AirCoolerAirSide {
+    AirCoolerAirSide::Specified {
+        air_mass_flow_kg_s: Some(flow),
+        fan_power_w: power,
+    }
+}
+
+#[test]
+fn air_cooler_rated_fan_round_trips_and_reports_shaft_work() {
+    let mut line = ProcessLine::air(25.0);
+    let mut rating = AirCoolerFanRating {
+        ambient_pressure_pa: Some(86_115.0),
+        reference_density_kg_m3: Some(1.2),
+        low_flow_m3_s: Some(4.0),
+        low_flow_total_pressure_pa: Some(300.0),
+        high_flow_m3_s: Some(12.0),
+        high_flow_total_pressure_pa: Some(100.0),
+        reference_flow_area_m2: Some(0.8),
+        total_loss_coefficient: Some(4.0),
+        total_efficiency: Some(0.6),
+    };
+    let mut spec = AirCoolerSpec {
+        ambient_temperature_k: Some(300.0),
+        thermal: AirCoolerThermal::Ua(Some(900.0)),
+        air_side: AirCoolerAirSide::FanRating(Box::new(rating.clone())),
+        ..Default::default()
+    };
+    line.set(HeatTransportSpec::AirCooler(spec.clone()));
+    line.reopen();
+    assert_eq!(
+        line.project.flowsheet.unit(line.unit).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(spec.clone()))
+    );
+    let rated = line.solve().unwrap();
+    line.check_balances(&rated);
+    let fan_power = rated.energy_streams[&line.energy].duty_w;
+    assert!((fan_power - 2_214.195_991_780_71).abs() < 1e-8);
+
+    let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
+    assert_eq!(saved["format_version"], 4);
+    let unit = saved["units"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|u| u["kind"] == "air_cooler")
+        .unwrap();
+    assert_eq!(
+        unit["spec"]["unit"]["fan_rating"]["reference_flow_area_m2"],
+        0.8
+    );
+    unit["spec"]["unit"]["air_mass_flow_kg_s"] = json!(5.0);
+    assert!(
+        Project::from_json(&saved.to_string())
+            .unwrap_err()
+            .to_string()
+            .contains("conflicts")
+    );
+
+    spec.air_side = specified_air(7.519_213_730_733_139, fan_power);
+    line.set(HeatTransportSpec::AirCooler(spec.clone()));
+    assert!(!line.project.to_json().unwrap().contains("fan_rating"));
+    let specified = line.solve().unwrap();
+    assert!((rated.units[&line.unit].duty_w - specified.units[&line.unit].duty_w).abs() < 1e-6);
+
+    rating.total_efficiency = Some(f64::NAN);
+    spec.air_side = AirCoolerAirSide::FanRating(Box::new(rating));
+    line.set(HeatTransportSpec::AirCooler(spec));
+    assert!(line.project.to_json().is_err());
+}
+
 #[test]
 fn air_cooler_keeps_process_duty_and_fan_work_separate() {
     let mut line = ProcessLine::air(25.0);
@@ -128,8 +200,7 @@ fn air_cooler_keeps_process_duty_and_fan_work_separate() {
         thermal: AirCoolerThermal::OutletTemperature(Some(320.0)),
         pressure_drop_pa: 20_000.0,
         ambient_temperature_k: Some(300.0),
-        air_mass_flow_kg_s: Some(5.0),
-        fan_power_w: 250.0,
+        air_side: specified_air(5.0, 250.0),
     };
     line.set(HeatTransportSpec::AirCooler(spec.clone()));
     line.reopen();
@@ -169,10 +240,10 @@ fn air_cooler_keeps_process_duty_and_fan_work_separate() {
     line.set(HeatTransportSpec::AirCooler(spec.clone()));
     assert_eq!(line.solve().unwrap_err().unit, Some(line.unit));
     spec.thermal = AirCoolerThermal::OutletTemperature(Some(320.0));
-    spec.air_mass_flow_kg_s = Some(0.001);
+    spec.air_side = specified_air(0.001, 250.0);
     line.set(HeatTransportSpec::AirCooler(spec.clone()));
     assert_eq!(line.solve().unwrap_err().unit, Some(line.unit));
-    spec.fan_power_w = f64::INFINITY;
+    spec.air_side = specified_air(0.001, f64::INFINITY);
     line.set(HeatTransportSpec::AirCooler(spec));
     assert!(line.project.to_json().is_err());
 }
@@ -183,8 +254,7 @@ fn air_cooler_fixed_approaches_round_trip_and_keep_fan_heat_separate() {
     let base = AirCoolerSpec {
         pressure_drop_pa: 20_000.0,
         ambient_temperature_k: Some(300.0),
-        air_mass_flow_kg_s: Some(1.0),
-        fan_power_w: 502.5,
+        air_side: specified_air(1.0, 502.5),
         ..Default::default()
     };
     for thermal in [
@@ -241,8 +311,7 @@ fn air_cooler_ua_round_trip_closes_heat_at_both_terminals() {
         thermal: AirCoolerThermal::Ua(Some(900.0)),
         pressure_drop_pa: 20_000.0,
         ambient_temperature_k: Some(300.0),
-        air_mass_flow_kg_s: Some(1.0),
-        fan_power_w: 502.5,
+        air_side: specified_air(1.0, 502.5),
     };
     line.set(HeatTransportSpec::AirCooler(spec.clone()));
     line.reopen();
@@ -270,7 +339,7 @@ fn air_cooler_ua_round_trip_closes_heat_at_both_terminals() {
     // Even a fan that raises discharge above the process inlet leaves the
     // exchanger duty and pre-fan terminal unchanged.
     let mut high_fan = spec.clone();
-    high_fan.fan_power_w = 100_500.0;
+    high_fan.air_side = specified_air(1.0, 100_500.0);
     line.set(HeatTransportSpec::AirCooler(high_fan.clone()));
     let result = line.solve().unwrap();
     assert_eq!(result.units[&line.unit].duty_w, duty);
@@ -391,8 +460,7 @@ fn zero_process_flow_has_no_process_duty_but_fan_can_run() {
     line.set(HeatTransportSpec::AirCooler(AirCoolerSpec {
         thermal: AirCoolerThermal::OutletTemperature(Some(320.0)),
         ambient_temperature_k: Some(300.0),
-        air_mass_flow_kg_s: Some(1.0),
-        fan_power_w: 502.5,
+        air_side: specified_air(1.0, 502.5),
         ..Default::default()
     }));
     let result = line.solve().unwrap();
@@ -516,11 +584,13 @@ fn pipe_line(component: &str, t: f64, p: f64, n: f64) -> ProcessLine {
 
 fn pipe_spec() -> PipeSegmentSpec {
     PipeSegmentSpec {
+        flow_model: PipeFlowModel::IncompressibleLiquid {
+            reference_density_kg_m3: Some(997.0),
+        },
         length_m: Some(100.0),
         inside_diameter_m: Some(0.05),
         darcy_friction_factor: Some(0.024),
         elevation_change_m: 12.0,
-        reference_density_kg_m3: Some(997.0),
     }
 }
 
@@ -559,6 +629,11 @@ fn pipe_matches_analytic_cases_and_reloads_specs_and_results() {
             elevation_change_m: elevation,
             ..pipe_spec()
         }));
+        // A configured liquid pipe still saves in the legacy v4 record shape.
+        let saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
+        let spec = pipe_record(&saved);
+        assert!(spec.get("flow_model").is_none());
+        assert_eq!(spec["reference_density_kg_m3"], 997.0);
         line.reopen();
         let result = line.solve().unwrap();
         line.check_balances(&result);
@@ -593,7 +668,7 @@ fn pipe_uses_package_engineering_density_when_reference_is_unset() {
     let mut line = pipe_line("propane", 260.0, 3e6, 2.0);
     line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
         darcy_friction_factor: Some(0.0),
-        reference_density_kg_m3: None,
+        flow_model: PipeFlowModel::default(),
         ..pipe_spec()
     }));
     let result = line.solve().unwrap();
@@ -617,7 +692,7 @@ fn pipe_accepts_reference_density_for_a_package_without_engineering_density() {
     line.project.package =
         PackageSelection::default_for(PackageChoice::NrtlIdealGas, vec!["water".into()], "");
     line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
-        reference_density_kg_m3: None,
+        flow_model: PipeFlowModel::default(),
         ..pipe_spec()
     }));
     let error = line.solve().unwrap_err();
@@ -658,7 +733,9 @@ fn pipe_rejects_invalid_geometry_and_out_of_domain_states() {
         ),
         (
             PipeSegmentSpec {
-                reference_density_kg_m3: Some(-1.0),
+                flow_model: PipeFlowModel::IncompressibleLiquid {
+                    reference_density_kg_m3: Some(-1.0),
+                },
                 ..pipe_spec()
             },
             "reference density",
@@ -691,7 +768,9 @@ fn pipe_rejects_invalid_geometry_and_out_of_domain_states() {
         length_m: Some(200.0),
         darcy_friction_factor: Some(0.0),
         elevation_change_m: 200.0,
-        reference_density_kg_m3: Some(500.0),
+        flow_model: PipeFlowModel::IncompressibleLiquid {
+            reference_density_kg_m3: Some(500.0),
+        },
         ..pipe_spec()
     }));
     let error = flashing.solve().unwrap_err();
@@ -707,7 +786,9 @@ fn pipe_rejects_invalid_geometry_and_out_of_domain_states() {
         length_m: Some(490.0),
         darcy_friction_factor: Some(0.0),
         elevation_change_m: 490.0,
-        reference_density_kg_m3: Some(500.0),
+        flow_model: PipeFlowModel::IncompressibleLiquid {
+            reference_density_kg_m3: Some(500.0),
+        },
         ..pipe_spec()
     }));
     let error = variable_density.solve().unwrap_err();
@@ -722,4 +803,432 @@ fn pipe_with_zero_flow_has_no_outlet_state_or_duty() {
     line.check_balances(&result);
     assert!(result.streams[&line.outlet].state.is_none());
     assert_eq!(result.units[&line.unit].duty_w, 0.0);
+}
+
+fn pipe_record(project: &Value) -> &Value {
+    &project["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|unit| unit["kind"] == "pipe_segment")
+        .unwrap()["spec"]["unit"]
+}
+
+fn gas_spec() -> PipeSegmentSpec {
+    PipeSegmentSpec {
+        flow_model: PipeFlowModel::LowMachGas,
+        length_m: Some(60.0),
+        inside_diameter_m: Some(0.1),
+        darcy_friction_factor: Some(0.02),
+        elevation_change_m: 0.0,
+    }
+}
+
+fn steam_pipe(t: f64, n: f64) -> ProcessLine {
+    ProcessLine::new(
+        UnitKind::PipeSegment,
+        PackageSelection::default_for(PackageChoice::NrtlIdealGas, vec!["water".into()], ""),
+        vec![1.0],
+        t,
+        200_000.0,
+        n,
+    )
+}
+
+#[test]
+fn gas_pipe_matches_ideal_gas_pressure_and_elevation_references() {
+    let mut line = steam_pipe(430.0, 25.0);
+    // Horizontal: p_out² = p_in² - (f_D L/D) G² R T/M (DOE 861668, eq. A.2.16).
+    // Frictionless grade: h(T_out) - h(T_in) = -M g dz and s_out = s_in.
+    // The two grade references independently integrate the source NASA7 cp/R
+    // for water to get T_out from enthalpy and p_out/p_in from entropy.
+    for (spec, expected_p, expected_t, expected_dh) in [
+        (gas_spec(), 179_356.801_254, 430.0, 0.0),
+        (
+            PipeSegmentSpec {
+                elevation_change_m: 1_000.0,
+                length_m: Some(1_000.0),
+                darcy_friction_factor: Some(0.0),
+                ..gas_spec()
+            },
+            190_300.782_761,
+            424.879_973,
+            -176.669_427_932,
+        ),
+        (
+            PipeSegmentSpec {
+                elevation_change_m: -1_000.0,
+                length_m: Some(1_000.0),
+                darcy_friction_factor: Some(0.0),
+                ..gas_spec()
+            },
+            210_069.999_724,
+            435.113_153,
+            176.669_427_932,
+        ),
+    ] {
+        line.set(HeatTransportSpec::PipeSegment(spec));
+        let saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
+        assert_eq!(pipe_record(&saved)["flow_model"], "low_mach_gas");
+        line.reopen();
+        let result = line.solve().unwrap();
+        line.check_balances(&result);
+        let inlet = result.streams[&line.inlet].state.as_ref().unwrap();
+        let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
+        assert!((outlet.pressure_pa - expected_p).abs() < 0.02, "{outlet:?}");
+        assert!(
+            (outlet.temperature_k - expected_t).abs() < 2e-5,
+            "{outlet:?}"
+        );
+        assert!((outlet.enthalpy_j_mol - inlet.enthalpy_j_mol - expected_dh).abs() < 1e-4);
+        assert_eq!(outlet.phases[0].label, "vapor");
+        assert_eq!(result.units[&line.unit].duty_w, 0.0);
+        assert_eq!(result.energy_streams[&line.energy].duty_w, 0.0);
+        line.project.results = Some(result);
+        line.reopen();
+    }
+}
+
+#[test]
+fn gas_pipe_uses_cubic_vapor_properties() {
+    let mut line = pipe_line("methane", 320.0, 2e6, 90.0);
+    line.set(HeatTransportSpec::PipeSegment(gas_spec()));
+    let result = line.solve().unwrap();
+    line.check_balances(&result);
+    let inlet = result.streams[&line.inlet].state.as_ref().unwrap();
+    let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
+    assert!(outlet.pressure_pa < inlet.pressure_pa);
+    assert!(outlet.temperature_k < inlet.temperature_k);
+    assert!((outlet.enthalpy_j_mol - inlet.enthalpy_j_mol).abs() < 1e-4);
+}
+
+#[test]
+fn gas_pipe_rejects_inlets_outside_its_vapor_domain() {
+    for (mut line, diagnostic) in [
+        (steam_pipe(300.0, 1.0), "inlet must be a single vapor phase"),
+        (
+            pipe_line("methane", 320.0, 6e6, 1.0),
+            "inlet must be a single vapor phase",
+        ),
+        (
+            pipe_line("propane", 360.0, 2.5e6, 1.0),
+            "inlet requires vapor compressibility Z between 0.8 and 1.2",
+        ),
+        (steam_pipe(430.0, 60.0), "inlet exceeds the Mach 0.2 limit"),
+    ] {
+        line.set(HeatTransportSpec::PipeSegment(gas_spec()));
+        let error = line.solve().unwrap_err();
+        assert_eq!(error.unit, Some(line.unit));
+        assert!(error.message.contains(diagnostic), "{error:?}");
+    }
+}
+
+#[test]
+fn gas_pipe_rejects_downstream_speed_phase_and_flash_limits() {
+    let mut fast = steam_pipe(430.0, 25.0);
+    fast.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+        length_m: Some(400.0),
+        ..gas_spec()
+    }));
+    let error = fast.solve().unwrap_err();
+    assert!(
+        error.message.contains("exceeds the Mach 0.2 limit"),
+        "{error:?}"
+    );
+    assert!(
+        error.message.contains("Last rejected state: gas pipe at"),
+        "{error:?}"
+    );
+
+    let mut condensing = steam_pipe(394.0, 10.0);
+    condensing.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+        length_m: Some(1_500.0),
+        elevation_change_m: 1_500.0,
+        darcy_friction_factor: Some(0.0),
+        ..gas_spec()
+    }));
+    let error = condensing.solve().unwrap_err();
+    // At the dew boundary the package may lose its single-phase PH bracket
+    // before it can return a two-phase state.
+    assert_eq!(error.unit, Some(condensing.unit));
+    assert!(
+        error.message.contains("must be a single vapor phase")
+            || error
+                .message
+                .contains("PH single-phase temperature not bracketed"),
+        "{error:?}"
+    );
+    assert!(
+        error.message.contains("Last rejected state: gas pipe at"),
+        "{error:?}"
+    );
+
+    let mut outside = steam_pipe(449.0, 10.0);
+    outside.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+        length_m: Some(1_000.0),
+        elevation_change_m: -1_000.0,
+        darcy_friction_factor: Some(0.0),
+        ..gas_spec()
+    }));
+    let error = outside.solve().unwrap_err();
+    assert!(
+        error.message.contains("Last rejected state: gas pipe at")
+            && error.message.contains("PH flash"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn gas_pipe_preserves_empty_flow_and_adiabatic_port_rules() {
+    let mut line = steam_pipe(430.0, 0.0);
+    line.set(HeatTransportSpec::PipeSegment(gas_spec()));
+    let result = line.solve().unwrap();
+    line.check_balances(&result);
+    assert!(result.streams[&line.outlet].state.is_none());
+    assert_eq!(result.energy_streams[&line.energy].duty_w, 0.0);
+
+    line.source(EnergySourceDuty::Specified(Some(100.0)));
+    let error = line.solve().unwrap_err();
+    assert!(error.message.contains("determine its duty"), "{error:?}");
+}
+
+#[test]
+fn variable_density_pipe_records_reject_liquid_reference_density() {
+    let mut line = steam_pipe(430.0, 25.0);
+    for spec in [gas_spec(), homogeneous_spec()] {
+        line.set(HeatTransportSpec::PipeSegment(spec));
+        let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
+        let unit = saved["units"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|unit| unit["kind"] == "pipe_segment")
+            .unwrap();
+        unit["spec"]["unit"]["reference_density_kg_m3"] = json!(997.0);
+        let error = Project::from_json(&saved.to_string()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot specify a liquid reference density")
+        );
+    }
+}
+
+fn wet_steam_pipe(quality: f64, flow: f64) -> ProcessLine {
+    let mut line = ProcessLine::new(
+        UnitKind::PipeSegment,
+        PackageSelection::default_for(PackageChoice::NrtlIdealGas, vec!["water".into()], ""),
+        vec![1.0],
+        430.0,
+        100_000.0,
+        flow,
+    );
+    // At saturation, temperature and pressure do not specify pure-fluid
+    // quality. Set it through a cooler duty upstream of the pipe.
+    let prepared = line.project.package.prepare().unwrap();
+    let package = prepared.package();
+    let feed = package.tp(&[1.0], 430.0, 100_000.0).unwrap();
+    let sat = package
+        .saturation_temperature(&[1.0], 100_000.0, SaturationKind::Bubble)
+        .unwrap();
+    let target_h = sat.liquid.enthalpy + quality * (sat.vapor.enthalpy - sat.liquid.enthalpy);
+    let fs = &mut line.project.flowsheet;
+    let inlet = fs.disconnect(line.inlet).unwrap();
+    let cooler = fs.add_unit(UnitKind::Cooler);
+    fs.set_spec(
+        cooler,
+        UnitSpec::HeatExchange {
+            thermal: ThermalSpec::Duty(Some(flow * (target_h - feed.enthalpy()))),
+            pressure_drop_pa: 0.0,
+        },
+    );
+    fs.connect(inlet.from, PortRef::new(cooler, 0)).unwrap();
+    line.inlet = fs.connect(PortRef::new(cooler, 1), inlet.to).unwrap();
+    line
+}
+
+fn homogeneous_spec() -> PipeSegmentSpec {
+    PipeSegmentSpec {
+        flow_model: PipeFlowModel::HomogeneousVaporLiquid,
+        length_m: Some(20.0),
+        inside_diameter_m: Some(0.1),
+        darcy_friction_factor: Some(0.02),
+        elevation_change_m: 0.0,
+    }
+}
+
+#[test]
+fn homogeneous_pipe_matches_short_steam_table_references_and_reloads() {
+    let mut line = wet_steam_pipe(0.2, 6.0);
+    // NISTIR 5078 table 2 at 100 kPa (v_l=0.00104315, v_v=1.6939 m³/kg):
+    // at 20% mass quality v=0.33961452 m³/kg.
+    // The short-segment constant-inlet-properties reference gives
+    // f(L/D)G²v/2 = 128.653154 Pa and g(10 m)/v = 288.758266 Pa.
+    // The 7 Pa allowance covers the NRTL-IG ideal steam volume and
+    // the small variation of pressure, quality and properties along the pipe.
+    for (rise, pressure) in [
+        (0.0, 99_871.346_846),
+        (10.0, 99_582.588_580),
+        (-10.0, 100_160.105_112),
+    ] {
+        line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+            elevation_change_m: rise,
+            ..homogeneous_spec()
+        }));
+        let saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
+        assert_eq!(
+            pipe_record(&saved)["flow_model"],
+            "homogeneous_vapor_liquid"
+        );
+        line.reopen();
+        let result = line.solve().unwrap();
+        line.check_balances(&result);
+        let inlet = result.streams[&line.inlet].state.as_ref().unwrap();
+        let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
+        assert_eq!(outlet.phases.len(), 2);
+        assert!((outlet.pressure_pa - pressure).abs() < 7.0, "{outlet:?}");
+        assert!(
+            (outlet.enthalpy_j_mol - inlet.enthalpy_j_mol + 0.018_015_268 * 9.806_65 * rise).abs()
+                < 1e-6
+        );
+        assert_eq!(result.units[&line.unit].duty_w, 0.0);
+        assert_eq!(result.energy_streams[&line.energy].duty_w, 0.0);
+        line.project.results = Some(result);
+        line.reopen();
+    }
+}
+
+#[test]
+fn homogeneous_pipe_carries_trace_vapor_and_trace_liquid() {
+    for quality in [0.0001, 0.9999] {
+        let mut line = wet_steam_pipe(quality, 2.0);
+        line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+            length_m: Some(1.0),
+            ..homogeneous_spec()
+        }));
+        let result = line.solve().unwrap();
+        line.check_balances(&result);
+        let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
+        assert_eq!(outlet.phases.len(), 2);
+        let vapor = outlet
+            .phases
+            .iter()
+            .find(|phase| phase.label == "vapor")
+            .unwrap();
+        assert!((vapor.fraction - quality).abs() < 2e-5, "{outlet:?}");
+        assert!(outlet.pressure_pa < 100_000.0);
+    }
+}
+
+#[test]
+fn homogeneous_pipe_matches_binary_mixture_pressure_integral() {
+    let composition = [0.5, 0.5];
+    let selection = PackageSelection::default_for(
+        PackageChoice::NrtlIdealGas,
+        vec!["water".into(), "methanol".into()],
+        "",
+    );
+    let prepared = selection.prepare().unwrap();
+    let package = prepared.package();
+    let inlet_pressure = 100_000.0;
+    let saturation_t = |kind| {
+        package
+            .saturation_temperature(&composition, inlet_pressure, kind)
+            .unwrap()
+            .temperature_k
+    };
+    let t = saturation_t(SaturationKind::Bubble).midpoint(saturation_t(SaturationKind::Dew));
+    let mut line = ProcessLine::new(
+        UnitKind::PipeSegment,
+        selection,
+        composition.to_vec(),
+        t,
+        inlet_pressure,
+        5.0,
+    );
+    line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+        length_m: Some(60.0),
+        ..homogeneous_spec()
+    }));
+    let result = line.solve().unwrap();
+    line.check_balances(&result);
+    let inlet = result.streams[&line.inlet].state.as_ref().unwrap();
+    let outlet = result.streams[&line.outlet].state.as_ref().unwrap();
+    assert_eq!(inlet.phases.len(), 2);
+    assert_eq!(outlet.phases.len(), 2);
+    assert!(outlet.pressure_pa < inlet_pressure);
+
+    // Independently integrate the horizontal momentum balance in pressure
+    // coordinates at fixed enthalpy. Convert phase compositions to masses
+    // using component molar masses, then use the mass-quality mixing rule.
+    let molar_mass = |z: &[f64]| z[0] * 0.018_015_268 + z[1] * 0.032_042_16;
+    let mixture_mass = molar_mass(&composition);
+    let density = |p| {
+        let flash = package.ph(&composition, p, inlet.enthalpy_j_mol).unwrap();
+        let v = flash
+            .phases
+            .iter()
+            .map(|phase| {
+                let mass_fraction =
+                    phase.phase_fraction * molar_mass(&phase.composition) / mixture_mass;
+                mass_fraction / phase.state.mass_density
+            })
+            .sum::<f64>();
+        v.recip()
+    };
+    let dp = (inlet_pressure - outlet.pressure_pa) / 8.0;
+    let integrated_density = [1.0, 4.0, 2.0, 4.0, 2.0, 4.0, 2.0, 4.0, 1.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, weight)| weight * density(outlet.pressure_pa + i as f64 * dp))
+        .sum::<f64>()
+        * (dp / 3.0);
+    let mass_flux = 5.0 * mixture_mass / (std::f64::consts::PI * 0.05_f64.powi(2));
+    let reference = 0.02 * (60.0 / 0.1) * mass_flux.powi(2) / 2.0;
+    assert!((integrated_density / reference - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn homogeneous_pipe_rejects_phase_boundaries_and_large_inertia() {
+    let cases: [(_, _, &[_]); 3] = [
+        (
+            steam_pipe(430.0, 2.0),
+            20.0,
+            &["inlet requires one vapor and one liquid phase"],
+        ),
+        (
+            wet_steam_pipe(0.999, 10.0),
+            100.0,
+            &[
+                "Last rejected state: vapor–liquid pipe at",
+                "Phase appearance and disappearance",
+            ],
+        ),
+        (
+            wet_steam_pipe(0.8, 60.0),
+            20.0,
+            &["inlet exceeds the 0.04 homogeneous inertia limit"],
+        ),
+    ];
+    for (mut line, length, diagnostics) in cases {
+        line.set(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+            length_m: Some(length),
+            ..homogeneous_spec()
+        }));
+        let error = line.solve().unwrap_err();
+        assert_eq!(error.unit, Some(line.unit));
+        for &diagnostic in diagnostics {
+            assert!(error.message.contains(diagnostic), "{error:?}");
+        }
+    }
+}
+
+#[test]
+fn homogeneous_pipe_passes_a_zero_flow_without_fabricating_phases() {
+    let mut line = steam_pipe(430.0, 0.0);
+    line.set(HeatTransportSpec::PipeSegment(homogeneous_spec()));
+    let result = line.solve().unwrap();
+    line.check_balances(&result);
+    assert!(result.streams[&line.outlet].state.is_none());
+    assert_eq!(result.energy_streams[&line.energy].duty_w, 0.0);
 }

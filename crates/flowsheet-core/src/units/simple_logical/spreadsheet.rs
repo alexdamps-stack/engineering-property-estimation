@@ -1,13 +1,19 @@
-//! Bounded arithmetic and read-only stream bindings for Spreadsheet (#214).
+//! Bounded arithmetic and typed input bindings for Spreadsheet (#214).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use crate::{Calculation, StreamId};
+use crate::{
+    Calculation, EnergyRole, Flowsheet, MaterialStream, PortMedium, StreamId, UnitId, UnitSpec,
+};
 
-const COLUMNS: u8 = 8;
-const ROWS: u8 = 16;
+use super::{CalculatorSpec, SetQuantity, SetTarget, SimpleLogicalSpec};
+
+pub const SPREADSHEET_COLUMNS: usize = 8;
+pub const SPREADSHEET_ROWS: usize = 16;
+const COLUMNS: u8 = SPREADSHEET_COLUMNS as u8;
+const ROWS: u8 = SPREADSHEET_ROWS as u8;
 pub const MAX_FORMULA_BYTES: usize = 512;
 const MAX_NESTING: usize = 32;
 
@@ -18,6 +24,12 @@ pub struct CellAddress(u8);
 impl CellAddress {
     pub fn all() -> impl Iterator<Item = Self> {
         (0..COLUMNS * ROWS).map(Self)
+    }
+
+    /// Address of a zero-based row and column.
+    pub fn at(row: usize, column: usize) -> Option<Self> {
+        (row < SPREADSHEET_ROWS && column < SPREADSHEET_COLUMNS)
+            .then(|| Self((row * SPREADSHEET_COLUMNS + column) as u8))
     }
 }
 
@@ -75,11 +87,26 @@ impl MaterialCellProperty {
             Self::MolarEnthalpy => "Molar enthalpy (J/mol)",
         }
     }
+
+    fn read(self, stream: &MaterialStream, missing_state: CellError) -> Result<f64, CellError> {
+        let state = || stream.state.as_ref().ok_or(missing_state);
+        finite(match self {
+            Self::MolarFlow => stream.molar_flow_mol_s,
+            Self::MassFlow => stream.mass_flow_kg_s(),
+            Self::Temperature => state()?.temperature_k,
+            Self::Pressure => state()?.pressure_pa,
+            Self::MolarEnthalpy => state()?.enthalpy(),
+        })
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SpreadsheetCell {
     Formula(String),
+    Number(f64),
+    Text(String),
+    /// A fixed, saved input in its current specification mode.
+    Specification(Option<SetTarget>),
     Material {
         stream: Option<StreamId>,
         property: MaterialCellProperty,
@@ -93,14 +120,51 @@ pub enum SpreadsheetCell {
 impl SpreadsheetCell {
     pub fn stream(&self) -> Option<StreamId> {
         match self {
-            Self::Formula(_) => None,
+            Self::Formula(_) | Self::Number(_) | Self::Text(_) | Self::Specification(_) => None,
             Self::Material { stream, .. } | Self::Energy { stream } => *stream,
+        }
+    }
+
+    /// Units already known from the cell's binding.
+    pub fn quantity(&self) -> Option<SetQuantity> {
+        use MaterialCellProperty as P;
+        match self {
+            Self::Specification(Some(input)) => Some(input.field.quantity()),
+            Self::Material { property, .. } => Some(match property {
+                P::MolarFlow => SetQuantity::MolarFlow,
+                P::MassFlow => SetQuantity::MassFlow,
+                P::Temperature => SetQuantity::Temperature,
+                P::Pressure => SetQuantity::Pressure,
+                P::MolarEnthalpy => SetQuantity::MolarEnthalpy,
+            }),
+            Self::Energy { .. } => Some(SetQuantity::Power),
+            _ => None,
+        }
+    }
+
+    /// Process unit that determines a bound stream value.
+    pub fn producer(&self, fs: &Flowsheet) -> Option<UnitId> {
+        let stream = fs.stream(self.stream()?)?;
+        match (self, fs.stream_medium(stream.id)?) {
+            (Self::Material { .. }, PortMedium::Material) => Some(stream.from.unit),
+            (Self::Energy { .. }, PortMedium::Energy) => {
+                let source = fs.unit(stream.from.unit)?;
+                let port = source.ports().get(stream.from.port).copied()?;
+                Some(
+                    if source.spec.energy_role(&port) == EnergyRole::Determines {
+                        source.id
+                    } else {
+                        stream.to.unit
+                    },
+                )
+            }
+            _ => None,
         }
     }
 }
 
-/// Cell inputs are persisted. All bindings read SI values from one solved flowsheet.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Cell inputs are persisted. Bindings use SI values.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpreadsheetSpec {
     pub cells: BTreeMap<CellAddress, SpreadsheetCell>,
 }
@@ -121,6 +185,11 @@ pub enum CellError {
     Unbound,
     UnavailableStream(StreamId),
     MissingState(StreamId),
+    MissingInletState,
+    TextCell(CellAddress),
+    ChooseSpecification,
+    UnavailableSpecification(SetTarget),
+    UnsetSpecification(SetTarget),
 }
 
 impl fmt::Display for CellError {
@@ -140,6 +209,25 @@ impl fmt::Display for CellError {
                 write!(f, "No solved stream of this type for {stream}")
             }
             Self::MissingState(stream) => write!(f, "Stream {stream} has no thermodynamic state"),
+            Self::MissingInletState => f.write_str("The material inlet has no thermodynamic state"),
+            Self::TextCell(cell) => write!(f, "Cell {cell} contains text"),
+            Self::ChooseSpecification => f.write_str("Choose a process input"),
+            Self::UnavailableSpecification(input) => {
+                write!(
+                    f,
+                    "{} on {} is unavailable",
+                    input.field.label(),
+                    input.unit
+                )
+            }
+            Self::UnsetSpecification(input) => {
+                write!(
+                    f,
+                    "{} on {} has no fixed input value",
+                    input.field.label(),
+                    input.unit
+                )
+            }
         }
     }
 }
@@ -147,31 +235,121 @@ impl fmt::Display for CellError {
 impl std::error::Error for CellError {}
 
 impl SpreadsheetSpec {
+    pub fn of(spec: &UnitSpec) -> Option<&Self> {
+        match spec {
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) => Some(spec),
+            _ => None,
+        }
+    }
+
+    /// Cells that can show solved values or supply a typed process write.
+    pub fn for_report(spec: &UnitSpec) -> Option<&Self> {
+        Self::of(spec).or_else(|| CalculatorSpec::of(spec).map(|calculator| &calculator.sheet))
+    }
+
+    /// Cell inputs reachable from a selected output, including the output itself.
+    pub fn dependencies(&self, root: CellAddress) -> BTreeSet<CellAddress> {
+        let mut cells = BTreeSet::new();
+        let mut pending = vec![root];
+        while let Some(address) = pending.pop() {
+            if cells.insert(address)
+                && let Some(SpreadsheetCell::Formula(text)) = self.cells.get(&address)
+                && let Ok(ops) = Parser::parse(text)
+            {
+                pending.extend(ops.into_iter().filter_map(|op| match op {
+                    Op::Cell(cell) => Some(cell),
+                    _ => None,
+                }));
+            }
+        }
+        cells
+    }
+
+    pub fn uses_streams(&self) -> bool {
+        self.cells.values().any(|cell| {
+            matches!(
+                cell,
+                SpreadsheetCell::Material { .. } | SpreadsheetCell::Energy { .. }
+            )
+        })
+    }
+
+    /// Live values for formulas and saved inputs before a process solve.
+    /// Stream bindings return unavailable until solved values are supplied.
+    pub fn preview(&self, fs: &Flowsheet) -> SpreadsheetResults {
+        self.evaluate_with(Some(fs), None, None, self.cells.keys().copied())
+    }
+
     pub(crate) fn evaluate(&self, solved: &Calculation) -> SpreadsheetResults {
-        let formulas: BTreeMap<_, _> = self
-            .cells
-            .iter()
-            .filter_map(|(&address, cell)| match cell {
-                SpreadsheetCell::Formula(text) => Some((address, Parser::parse(text))),
+        self.evaluate_with(
+            Some(solved.saved_topology()),
+            Some(solved),
+            None,
+            self.cells.keys().copied(),
+        )
+    }
+
+    pub(super) fn evaluate_inlet(&self, inlet: &MaterialStream) -> SpreadsheetResults {
+        self.evaluate_with(None, None, Some(inlet), self.cells.keys().copied())
+    }
+
+    pub(crate) fn evaluate_cell(
+        &self,
+        address: CellAddress,
+        solved: &Calculation,
+    ) -> Result<f64, CellError> {
+        self.evaluate_with(
+            Some(solved.saved_topology()),
+            Some(solved),
+            None,
+            self.dependencies(address).iter().copied(),
+        )
+        .remove(&address)
+        .unwrap_or(Err(CellError::MissingCell(address)))
+    }
+
+    fn evaluate_with(
+        &self,
+        fs: Option<&Flowsheet>,
+        solved: Option<&Calculation>,
+        inlet: Option<&MaterialStream>,
+        addresses: impl Iterator<Item = CellAddress> + Clone,
+    ) -> SpreadsheetResults {
+        let formulas: BTreeMap<_, _> = addresses
+            .clone()
+            .filter_map(|address| match self.cells.get(&address) {
+                Some(SpreadsheetCell::Formula(text)) => Some((address, Parser::parse(text))),
                 _ => None,
             })
             .collect();
         let mut evaluator = Evaluator {
             spec: self,
+            fs,
             solved,
+            inlet,
             formulas: &formulas,
             results: cycles(&formulas),
         };
-        for &address in self.cells.keys() {
-            evaluator.cell(address);
+        for address in addresses {
+            if self.has_numeric_input(address) {
+                evaluator.cell(address);
+            }
         }
         evaluator.results
+    }
+
+    fn has_numeric_input(&self, address: CellAddress) -> bool {
+        self.cells
+            .get(&address)
+            .is_some_and(|cell| !matches!(cell, SpreadsheetCell::Text(_)))
     }
 }
 
 struct Evaluator<'a> {
     spec: &'a SpreadsheetSpec,
-    solved: &'a Calculation,
+    fs: Option<&'a Flowsheet>,
+    solved: Option<&'a Calculation>,
+    inlet: Option<&'a MaterialStream>,
     formulas: &'a BTreeMap<CellAddress, Result<Vec<Op>, CellError>>,
     results: SpreadsheetResults,
 }
@@ -186,13 +364,29 @@ impl Evaluator<'_> {
                 Ok(instructions) => self.formula(instructions),
                 Err(error) => Err(*error),
             },
+            SpreadsheetCell::Number(value) => finite(*value),
+            SpreadsheetCell::Text(_) => unreachable!("text is outside numeric evaluation"),
+            SpreadsheetCell::Specification(input) => {
+                let read = || {
+                    let input = input.ok_or(CellError::ChooseSpecification)?;
+                    let value = self
+                        .fs
+                        .and_then(|fs| fs.unit(input.unit))
+                        .and_then(|unit| input.field.input(&unit.spec));
+                    finite(
+                        value
+                            .ok_or(CellError::UnavailableSpecification(input))?
+                            .ok_or(CellError::UnsetSpecification(input))?,
+                    )
+                };
+                read()
+            }
             SpreadsheetCell::Material { stream, property } => self.material(*stream, *property),
             SpreadsheetCell::Energy { stream } => stream
                 .ok_or(CellError::Unbound)
                 .and_then(|id| {
                     self.solved
-                        .energy_streams
-                        .get(&id)
+                        .and_then(|solved| solved.energy_streams.get(&id))
                         .ok_or(CellError::UnavailableStream(id))
                 })
                 .and_then(|stream| finite(stream.duty_w)),
@@ -203,12 +397,18 @@ impl Evaluator<'_> {
     fn formula(&mut self, instructions: &[Op]) -> Result<f64, CellError> {
         for &op in instructions {
             if let Op::Cell(address) = op
-                && self.spec.cells.contains_key(&address)
+                && self.spec.has_numeric_input(address)
             {
                 self.cell(address);
             }
         }
         run(instructions, |address| {
+            if matches!(
+                self.spec.cells.get(&address),
+                Some(SpreadsheetCell::Text(_))
+            ) {
+                return Err(CellError::TextCell(address));
+            }
             self.results
                 .get(&address)
                 .ok_or(CellError::MissingCell(address))?
@@ -221,20 +421,15 @@ impl Evaluator<'_> {
         id: Option<StreamId>,
         property: MaterialCellProperty,
     ) -> Result<f64, CellError> {
+        if let (None, Some(inlet)) = (id, self.inlet) {
+            return property.read(inlet, CellError::MissingInletState);
+        }
         let id = id.ok_or(CellError::Unbound)?;
         let stream = self
             .solved
-            .streams
-            .get(&id)
+            .and_then(|solved| solved.streams.get(&id))
             .ok_or(CellError::UnavailableStream(id))?;
-        let state = || stream.state.as_ref().ok_or(CellError::MissingState(id));
-        finite(match property {
-            MaterialCellProperty::MolarFlow => stream.molar_flow_mol_s,
-            MaterialCellProperty::MassFlow => stream.mass_flow_kg_s(),
-            MaterialCellProperty::Temperature => state()?.temperature_k,
-            MaterialCellProperty::Pressure => state()?.pressure_pa,
-            MaterialCellProperty::MolarEnthalpy => state()?.enthalpy(),
-        })
+        property.read(stream, CellError::MissingState(id))
     }
 }
 

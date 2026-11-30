@@ -170,6 +170,7 @@ fn reference_spec() -> MultiStreamExchangerSpec {
         passes,
         // The limiting pair is pass 3 inlet (420 K) and pass 4 outlet (375 K).
         minimum_approach_k: 45.0,
+        check_internal_zones: true,
     }
 }
 
@@ -226,6 +227,15 @@ fn four_pass_exchanger_matches_independent_dilute_gas_reference() {
     }
 
     let unit = &result.units[&line.exchanger];
+    let pinch = unit.exchanger_zone_pinch.unwrap();
+    assert_eq!((pinch.hot_pass, pinch.cold_pass), (3, 4));
+    assert_eq!(pinch.duty_fraction, 1.0);
+    close(
+        pinch.temperature_difference_k,
+        45.0,
+        1e-9,
+        "minimum zone gap",
+    );
     let carried = unit.transferred_duty_w.unwrap();
     assert!(result.energy_streams.is_empty());
     assert_eq!(unit.duty_w, 0.0);
@@ -385,6 +395,7 @@ fn explicit_zero_duty_bypasses_empty_pass_but_checks_flowing_zero_duty_pass() {
     assert!(empty.state.is_none());
     let unit = &result.units[&line.exchanger];
     assert_eq!(unit.transferred_duty_w, Some(0.0));
+    assert!(unit.exchanger_zone_pinch.is_none());
     assert!(
         unit.warnings
             .iter()

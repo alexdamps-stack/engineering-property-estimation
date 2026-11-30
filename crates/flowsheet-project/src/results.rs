@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use flowsheet_core::units::heat_transport::ExchangerZonePinch;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
+use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
 
-use crate::{Fingerprint, Fingerprints, Provenance};
+use crate::{Fingerprint, Fingerprints, PreparedPackage, Provenance};
 
 /// Whether a stored result belongs to the current inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +216,9 @@ pub struct StateResult {
 pub struct StreamResult {
     /// Fingerprint of the source unit and outlet port when calculated.
     pub fingerprint: Fingerprint,
+    /// Alternate package provenance, if this stream was produced in its region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
     /// Total molar flow, mol/s.
     pub molar_flow_mol_s: f64,
     /// Total mass flow, kg/s.
@@ -235,6 +240,9 @@ pub struct StreamResult {
 pub struct UnitResult {
     /// Fingerprint of the unit inputs when calculated.
     pub fingerprint: Fingerprint,
+    /// Alternate package provenance. For a cutter, this is the destination package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
     /// External duty, W, positive into the unit. It enters the energy
     /// balance and is zero for heat exchangers.
     pub duty_w: f64,
@@ -245,6 +253,9 @@ pub struct UnitResult {
     /// read from format version 1 or 2 files, which did not store it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred_duty_w: Option<f64>,
+    /// Full-span zone pinch of a multi-stream exchanger, when calculated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchanger_zone_pinch: Option<ExchangerZonePinchResult>,
     /// Material and enthalpy crossing the modeled flowsheet boundary at this unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_exchange: Option<MaterialExchangeResult>,
@@ -267,9 +278,18 @@ pub struct UnitResult {
     /// (A14, #182; added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotating: Option<RotatingPerformance>,
+    /// Ideal nozzle estimate for a prescribed choked-gas relief case (#184).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relief_valve: Option<ReliefNozzleEstimate>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
+    /// Final bounded design-specification solution (#212).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjust: Option<AdjustSolution>,
+    /// Final total molar-flow solution from Balance (#215).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_solve: Option<BalanceSolution>,
     /// Engine warnings (for example a single-phase separator).
     pub warnings: Vec<String>,
     /// Largest scaled component balance residual (internal units and audits).
@@ -283,6 +303,55 @@ pub struct UnitResult {
     /// reaction of the solved state. `None` for other units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<ReactionResult>,
+}
+
+/// Values from the accepted Adjust trial.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustSolution {
+    /// Adjusted input in its quantity's SI units.
+    pub input: f64,
+    /// Measured value in its quantity's SI units.
+    pub measured: f64,
+    /// Measured value minus setpoint, in SI units.
+    pub residual: f64,
+    /// Number of full flowsheet trials.
+    pub evaluations: usize,
+}
+
+/// Values from the accepted Balance trial.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BalanceSolution {
+    /// Effective feed molar flow, in mol/s.
+    pub input_mol_s: f64,
+    /// Signed outlet-minus-inlet total molar-flow residual, in mol/s.
+    pub residual_mol_s: f64,
+    /// Number of full flowsheet trials including the rank probe.
+    pub evaluations: usize,
+}
+
+/// Minimum separation of the full-span zone profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExchangerZonePinchResult {
+    pub temperature_difference_k: f64,
+    /// Fraction of total duty from the cold end (0) to the hot end (1).
+    pub duty_fraction: f64,
+    /// One-based pass numbers.
+    pub hot_pass: u16,
+    pub cold_pass: u16,
+}
+
+impl From<ExchangerZonePinch> for ExchangerZonePinchResult {
+    fn from(pinch: ExchangerZonePinch) -> Self {
+        Self {
+            temperature_difference_k: pinch.temperature_difference_k,
+            duty_fraction: pinch.duty_fraction,
+            hot_pass: pinch.hot_pass,
+            cold_pass: pinch.cold_pass,
+        }
+    }
 }
 
 /// Signed outlet-minus-inlet residuals of a Balance audit.
@@ -420,9 +489,12 @@ pub struct DistillationColumnEstimate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProductCurveEstimate {
-    /// Outlet port label or `total distillate` for a combined cut-point curve.
+    /// Outlet port label or `total distillate` for a combined curve specification.
     pub product: String,
-    /// Mole fraction left out of the pseudo-component curve.
+    /// Light ends weighted by their 60 °F saturated-liquid molar volume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub light_end_liquid_equivalent: bool,
+    /// Mole fraction left out of the selected curve basis.
     pub excluded_mole_fraction: f64,
     /// `[volume %, K]` TBP points.
     pub tbp_k: Vec<[f64; 2]>,
@@ -442,6 +514,7 @@ impl From<&flowsheet_core::units::columns::ProductCurve> for ProductCurveEstimat
     fn from(c: &flowsheet_core::units::columns::ProductCurve) -> Self {
         Self {
             product: c.product.clone(),
+            light_end_liquid_equivalent: c.light_end_liquid_equivalent,
             excluded_mole_fraction: c.excluded_mole_fraction,
             tbp_k: c.tbp_k.iter().map(|&(v, t)| [v, t]).collect(),
             d86_k: c.d86_k.iter().map(|&(v, t)| [v, t]).collect(),
@@ -750,6 +823,16 @@ impl From<&flowsheet_core::units::multiphase::LiquidExtractorResult> for LiquidE
     }
 }
 
+/// Saved ideal nozzle estimate for the specified relief load.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReliefNozzleEstimate {
+    /// Ideal sonic throat area in m².
+    pub ideal_throat_area_m2: f64,
+    /// Maximum absolute back pressure for ideal choking, Pa.
+    pub critical_back_pressure_pa: f64,
+}
+
 /// Saved isentropic-efficiency stage of a rotating machine. Powers are W,
 /// positive into the fluid (negative for an expander).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -964,9 +1047,11 @@ impl ResultSet {
                 Some((
                     *id,
                     UnitResult {
+                        provenance: None,
                         fingerprint: *fingerprints.units.get(id)?,
                         duty_w: u.duty_w,
                         transferred_duty_w: u.transferred_duty_w,
+                        exchanger_zone_pinch: u.exchanger_zone_pinch.map(Into::into),
                         material_exchange: u.material_exchange.as_ref().map(|x| {
                             MaterialExchangeResult {
                                 molar_flow_mol_s: x.molar_flow_mol_s,
@@ -980,6 +1065,10 @@ impl ResultSet {
                         liquid_extractor: u.liquid_extractor.as_ref().map(Into::into),
                         three_phase_column: u.three_phase_column.as_ref().map(Into::into),
                         rotating: u.rotating.as_ref().map(Into::into),
+                        relief_valve: u.relief_valve.map(|r| ReliefNozzleEstimate {
+                            ideal_throat_area_m2: r.ideal_throat_area_m2,
+                            critical_back_pressure_pa: r.critical_back_pressure_pa,
+                        }),
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -990,6 +1079,17 @@ impl ResultSet {
                                     )
                                 })
                                 .collect()
+                        }),
+                        adjust: u.adjust.map(|r| AdjustSolution {
+                            input: r.input,
+                            measured: r.measured,
+                            residual: r.residual,
+                            evaluations: r.evaluations,
+                        }),
+                        balance_solve: u.balance_solve.map(|r| BalanceSolution {
+                            input_mol_s: r.input_mol_s,
+                            residual_mol_s: r.residual_mol_s,
+                            evaluations: r.evaluations,
                         }),
                         warnings: u.warnings.clone(),
                         max_scaled_component_residual: u
@@ -1066,7 +1166,50 @@ impl ResultSet {
     pub fn attach_engineering_liquid_densities(
         &mut self,
         calc: &Calculation,
-        package: &dyn property_packages::FlowsheetPackage,
+        package: &dyn FlowsheetPackage,
+    ) {
+        self.attach_liquid_densities(calc, |_| package);
+    }
+
+    pub(crate) fn attach_cutter_results(
+        &mut self,
+        calc: &Calculation,
+        fs: &Flowsheet,
+        project: &PreparedPackage,
+        alternate: &PreparedPackage,
+    ) {
+        let reference_id =
+            |p: &PreparedPackage| p.package().stream_cutter_basis().map(|(_, r)| r.identifier);
+        self.provenance.caloric_reference = reference_id(project);
+        let mut provenance = alternate.provenance().clone();
+        provenance.caloric_reference = reference_id(alternate);
+        for (id, unit) in &mut self.units {
+            if calc.unit_uses_alternate_package(*id) {
+                unit.provenance = Some(provenance.clone());
+            }
+        }
+        let is_alternate = |id| {
+            fs.stream(id)
+                .is_some_and(|s| calc.unit_uses_alternate_package(s.from.unit))
+        };
+        for (id, stream) in &mut self.streams {
+            if is_alternate(*id) {
+                stream.provenance = Some(provenance.clone());
+            }
+        }
+        self.attach_liquid_densities(calc, |id| {
+            if is_alternate(id) {
+                alternate.package()
+            } else {
+                project.package()
+            }
+        });
+    }
+
+    fn attach_liquid_densities<'a>(
+        &mut self,
+        calc: &Calculation,
+        package_for: impl Fn(StreamId) -> &'a dyn FlowsheetPackage,
     ) {
         for (id, stream) in &calc.streams {
             let (Some(result), Some(state)) = (self.streams.get_mut(id), &stream.state) else {
@@ -1075,6 +1218,7 @@ impl ResultSet {
             let Some(stored) = result.state.as_mut() else {
                 continue;
             };
+            let package = package_for(*id);
             let densities =
                 flowsheet_core::liquid_volume::phase_engineering_densities(package, state);
             let phases = state
@@ -1141,6 +1285,12 @@ impl ResultSet {
         for (id, u) in &self.units {
             if bad(u.duty_w)
                 || opt(u.transferred_duty_w)
+                || u.adjust
+                    .is_some_and(|r| [r.input, r.measured, r.residual].into_iter().any(bad))
+                || u.balance_solve
+                    .is_some_and(|r| bad(r.input_mol_s) || bad(r.residual_mol_s))
+                || u.exchanger_zone_pinch
+                    .is_some_and(|p| bad(p.temperature_difference_k) || bad(p.duty_fraction))
                 || u.spreadsheet.as_ref().is_some_and(|cells| {
                     cells
                         .values()
@@ -1182,6 +1332,9 @@ impl ResultSet {
                     .as_ref()
                     .is_some_and(|r| r.numbers().any(bad))
                 || u.rotating.as_ref().is_some_and(|r| r.numbers().any(bad))
+                || u.relief_valve.is_some_and(|r| {
+                    bad(r.ideal_throat_area_m2) || bad(r.critical_back_pressure_pa)
+                })
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
                 || u.audit_residuals.as_ref().is_some_and(|r| {
@@ -1399,6 +1552,7 @@ fn stream_result(s: &MaterialStream, fingerprint: Fingerprint) -> StreamResult {
     });
     StreamResult {
         fingerprint,
+        provenance: None,
         molar_flow_mol_s: s.molar_flow_mol_s,
         mass_flow_kg_s: s.mass_flow_kg_s(),
         engineering_liquid_volume_flow_m3_s: None,

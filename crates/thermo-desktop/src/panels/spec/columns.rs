@@ -12,9 +12,10 @@ use flowsheet_core::units::columns::packing_data::{
 use flowsheet_core::units::columns::{
     BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget, CurveBasis,
     CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate, FractionatorBottom,
-    FractionatorTop, MAX_COLUMN_PORTS, MAX_COLUMN_STAGES, MAX_DISTILLATION_INTERNAL_STAGES,
-    PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
-    ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom, TopSpecification,
+    FractionatorTop, GapOverlap, GapProduct, MAX_COLUMN_PORTS, MAX_COLUMN_STAGES,
+    MAX_DISTILLATION_INTERNAL_STAGES, PetroleumFractionatorSpec, PumpAround, PumpAroundCooling,
+    ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom,
+    TopSpecification,
 };
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
 
@@ -198,6 +199,18 @@ fn petroleum_form(
 ) {
     count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS);
     count_field(ui, "Side products", &mut s.side_draws, 0..=MAX_COLUMN_PORTS);
+    ui.label("Product curve basis");
+    ui.checkbox(
+        &mut s.include_light_ends,
+        "Include ethane and propane in TBP",
+    );
+    ui.end_row();
+    if s.include_light_ends {
+        note_row(
+            ui,
+            "Uses saturated liquid equivalents at 60 °F. D86 is unavailable on this basis.",
+        );
+    }
     s.feed_stages.truncate(usize::from(s.feeds));
     s.products.truncate(usize::from(s.side_draws));
     s.side_strippers.truncate(usize::from(s.side_draws));
@@ -313,6 +326,7 @@ fn petroleum_form(
                 DrawRate::Molar(_) => 0,
                 DrawRate::StandardLiquidVolume(_) => 1,
                 DrawRate::CutPoint(_) => 2,
+                DrawRate::GapOverlap(_) => 3,
             };
             match choice(
                 ui,
@@ -322,11 +336,13 @@ fn petroleum_form(
                     "Molar flow",
                     "Standard liquid volume (60 °F)",
                     "Cut point (TBP / D86)",
+                    "5–95% gap / overlap (TBP / D86)",
                 ],
             ) {
                 Some(0) => product.rate = DrawRate::Molar(None),
                 Some(1) => product.rate = DrawRate::StandardLiquidVolume(None),
-                Some(_) => product.rate = DrawRate::CutPoint(CutPoint::default()),
+                Some(2) => product.rate = DrawRate::CutPoint(CutPoint::default()),
+                Some(_) => product.rate = DrawRate::GapOverlap(GapOverlap::default()),
                 None => {}
             }
             match &mut product.rate {
@@ -351,6 +367,7 @@ fn petroleum_form(
                     cut,
                     units,
                 ),
+                DrawRate::GapOverlap(gap) => gap_overlap_form(ui, s.side_draws, i, gap, units),
             }
         });
         if product != original {
@@ -593,8 +610,74 @@ fn cut_point_form(
     note_row(
         ui,
         "The solver adjusts the indicated molar flow until the curve meets the cut point. \
-         Curves use characterised pseudo-components. D86 is converted from TBP and is \
-         available through 95 vol%.",
+         On the pseudo-component basis, D86 is converted from TBP through 95 vol%.",
+    );
+}
+
+fn gap_overlap_form(
+    ui: &mut Ui,
+    side_draws: u16,
+    draw: usize,
+    gap: &mut GapOverlap,
+    units: DisplayUnits,
+) {
+    let product = format!("Product {}", draw + 1);
+    let current = (gap.basis == CurveBasis::AstmD86) as usize;
+    if let Some(basis) = choice(
+        ui,
+        &format!("{product} curve"),
+        current,
+        &["TBP", "ASTM D86 (from TBP)"],
+    ) {
+        gap.basis = [CurveBasis::Tbp, CurveBasis::AstmD86][basis];
+    }
+    let comparison = ui.label(format!("{product} comparison product"));
+    let selected = match gap.other_product {
+        GapProduct::Distillate => "Total distillate".to_owned(),
+        GapProduct::Bottoms => "Bottoms".to_owned(),
+        GapProduct::SideDraw(k) => format!("Side draw {k}"),
+    };
+    ComboBox::from_id_salt("gap comparison product")
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(
+                &mut gap.other_product,
+                GapProduct::Distillate,
+                "Total distillate",
+            );
+            ui.selectable_value(&mut gap.other_product, GapProduct::Bottoms, "Bottoms");
+            for k in 1..=side_draws.min(MAX_COLUMN_PORTS) {
+                if usize::from(k) != draw + 1 {
+                    ui.selectable_value(
+                        &mut gap.other_product,
+                        GapProduct::SideDraw(k),
+                        format!("Side draw {k}"),
+                    );
+                }
+            }
+        })
+        .response
+        .labelled_by(comparison.id);
+    ui.end_row();
+    opt_field(
+        ui,
+        &format!("{product} gap / overlap"),
+        &mut gap.difference_k,
+        Quantity::TemperatureDifference,
+        units,
+    );
+    optional_field(
+        ui,
+        &format!("{product} flow estimate"),
+        &mut gap.estimate_mol_s,
+        Quantity::MolarFlow,
+        units,
+        false,
+    );
+    note_row(
+        ui,
+        "Enter the heavier product’s 5 vol% temperature minus the lighter product’s 95 vol% temperature. \
+         Order follows draw stage. Negative values specify an overlap.",
     );
 }
 

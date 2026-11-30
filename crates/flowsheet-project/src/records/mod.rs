@@ -32,7 +32,7 @@ pub(crate) use heat_transport::HeatTransportRecord;
 pub(crate) use multiphase::MultiphaseRecord;
 pub(crate) use reactors::ReactorRecord;
 pub(crate) use rotating::RotatingRecord;
-pub(crate) use simple_logical::SimpleLogicalRecord;
+pub(crate) use simple_logical::{CellRecord, SimpleLogicalRecord};
 pub(crate) use solids::SolidsRecord;
 
 /// Generates [`KindRecord`] with conversions from and to [`UnitKind`]; the

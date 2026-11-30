@@ -57,10 +57,11 @@ driving a compressor). The machines call the package PS flash (`FlowsheetPackage
 
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
 |---|---|---|---|---|---|
-| Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive process duty, a fixed terminal approach, or effective UA for rating. Assign pressure drop, ambient air temperature, dry-air mass flow, and optional nonnegative fan power. | Analytical countercurrent effectiveness, sensible-air and fan energy balances, TP/PH agreement, terminal feasibility and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
+| Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive duty, fixed terminal approach, or effective UA. Choose specified airflow and power or [fixed-speed fan curve rating](air-cooler-fan-rating.md) with a calibrated air-path resistance. | Analytical pressure intersection and countercurrent effectiveness, sensible-air and fan energy balances, TP/PH agreement, terminal feasibility and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
 | Fired heater | #180 | calculated | Specify process outlet temperature, nonnegative process duty, or duty from an energy stream, with an assigned pressure drop. | Reverse of the independent process cooler reference for PR and PR-BM, plus sign, connection and zero-flow checks. | Duty-only model with one material inlet and one outlet. ISO asset `s2-2533-furnace`. |
-| Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on all but one pass. The last degree of freedom closes the heat balance. | Independent dilute-gas heat-capacity integral, endpoint feasibility and closure tests, and fixed-approach solve and v4 reload checks. | Full-span countercurrent core with two checked terminals. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
-| Pipe segment | #183 | calculated (partial) | Assign length, inside diameter, Darcy friction factor and signed elevation change. Use a qualified package engineering liquid density or supply a constant reference density. | Analytic Darcy–Weisbach and energy cases for uphill, horizontal and downhill flow, plus phase and input failures and v4 reload. | Adiabatic full-bore single-liquid model. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
+| Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on all but one pass. The last degree of freedom closes the heat balance. Optionally check the minimum approach through full-span heat-duty zones. | Independent dilute-gas heat-capacity integral, propane saturation plateaus, heat closure, and fixed-approach solve and v4 reload checks. | Full-span countercurrent feasibility for a prescribed duty distribution. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
+| Pipe segment | #183 | calculated (partial) | Choose incompressible liquid, low-Mach compressible gas, or homogeneous vapor–liquid flow. Assign length, inside diameter, Darcy friction factor and signed elevation change. An optional reference density applies to liquid flow. | Independent pressure and energy cases, phase and domain failures, and v4 reload. | Adiabatic full-bore flow. The vapor–liquid mode requires equal phase velocities and both phases throughout. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
+| Relief valve | #184 | calculated (partial) | Opt in to a choked ideal-gas case with a prescribed inlet relief load, absolute back pressure and constant `cp/cv`. | NASA Glenn closed-form reference, NACA sonic ratios, and project tests for balances, rejection cases and v4 persistence. | Ideal sonic throat-area estimate only. [Relief valve basis](a17-relief-valve.md) |
 
 The air cooler and fired heater carry the process molar flow and overall composition through one
 equilibrium outlet. Assigned outlet temperature uses TP and derives process duty
@@ -69,7 +70,8 @@ loss must leave positive absolute outlet pressure. The engine closes component
 and process enthalpy balances using the signed process duty.
 
 The air cooler models a dry, near-atmospheric air stream with constant
-\(c_p = 1005\) J/(kg K). The air-side flow is imposed. Positive heat rejection
+\(c_p = 1005\) J/(kg K). Airflow is specified or calculated from the supplied
+fan curve and calibrated air-path resistance. Positive heat rejection
 requires the process inlet to be warmer than ambient. The specified-duty,
 outlet-temperature and fixed-approach modes accept zero terminal approach at
 either end. The process outlet must be at least as warm
@@ -79,8 +81,8 @@ evaporative cooling are outside the model.
 [WMO dry-air heat capacity, summarized in Table 1](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=929976).
 
 The process duty \(Q\) is negative for heat rejection. Fan power \(W_f\) is
-assigned independently and dissipates into the air downstream of the
-exchanger. The discharge air gains \(-Q + W_f\). Fan power stays outside
+specified or calculated as shaft work and credited to the discharge air after
+the exchanger terminals. The discharge air gains \(-Q + W_f\). Fan power stays outside
 the process enthalpy balance, and a calculated energy source connected to
 the existing fan power port reports only \(W_f\). A stopped process has an
 empty outlet and zero process duty, with independent fan operation.
@@ -94,7 +96,8 @@ flue gas, emissions and furnace design require additional models.
 
 Existing version 4 records retain their kinds and port identities. Old
 records load with the outlet temperature unset and zero pressure drop.
-The air cooler also requires assigned ambient temperature and airflow.
+Earlier air cooler records use specified airflow and fan power. The rated
+mode adds a `fan_rating` object to version 4.
 
 ### Fixed approach in the two-stream exchanger and air cooler
 
@@ -105,12 +108,12 @@ Each setting replaces the outlet-temperature or duty specification.
 | Unit | Fixed hot end | Fixed cold end |
 |---|---|---|
 | Two-stream exchanger | Hot inlet temperature minus cold outlet temperature. The cold outlet setpoint and pressure give duty by TP. PH at the hot outlet pressure closes the hot stream. | Hot outlet temperature minus cold inlet temperature. The hot outlet setpoint and pressure give duty by TP. PH at the cold outlet pressure closes the cold stream. |
-| Air cooler | Process inlet temperature minus air outlet temperature before fan heat. The required rise from ambient determines process duty using the assigned dry-air heat-capacity rate. PH determines the process outlet. | Process outlet temperature minus ambient air inlet temperature. TP determines the process outlet and duty. The dry-air balance gives the air outlet before fan heat. |
+| Air cooler | Process inlet temperature minus air outlet temperature before fan heat. The required rise from ambient determines process duty using the dry-air heat-capacity rate. PH determines the process outlet. | Process outlet temperature minus ambient air inlet temperature. TP determines the process outlet and duty. The dry-air balance gives the air outlet before fan heat. |
 
-The two-stream exchanger still takes both pressure drops as inputs. The air
-cooler still takes its process pressure drop, ambient air temperature, dry-air
-mass flow and optional fan power. Fan power raises the discharge temperature
-after the hot-end reference point and reports on the existing fan port.
+The two-stream exchanger takes both pressure drops as inputs. The air cooler
+takes its process pressure drop, ambient air temperature, and either air-side
+specification. Fan power raises the discharge temperature after the hot-end
+reference point and reports on the fan port.
 
 Fixed approach needs flowing process streams on both sides of the two-stream
 exchanger and flowing process fluid through the air cooler. The solver rejects
@@ -187,18 +190,58 @@ pass absorbs the remaining duty. Several independent fixed approaches can
 reference known inlets. They cannot also prescribe duty or outlet temperature
 on those passes.
 
-The separate **Minimum terminal approach** is a feasibility bound. For
+The separate **Minimum approach** is a feasibility bound. For
 every flowing hot/cold pair the engine checks both $T_{h,out}-T_{c,in}$
 and $T_{h,in}-T_{c,out}$ against it within $10^{-9}$ K. A zero-flow pass
 requires explicitly zero duty and produces an empty outlet. It does not take
 part in terminal comparisons or provide a reference for a fixed approach.
 A zero-flow balancing pass cannot determine an outlet state.
 
-Passing the terminal checks establishes endpoint feasibility for the
-full-span core. Interior pinch, intermediate entries and exits, detailed
-pressure profiles, UA, area, and plate-fin rating require a zone or
-composite-curve model with heat-transfer and hydraulic data.
-[Simulation and Design Methods for Multiphase Multistream Heat Exchangers](https://skoge.folk.ntnu.no/prost/proceedings/dycops-cab-2016/proceedings/media/papers/0172.pdf).
+**Full-span zones** also checks the minimum approach inside the exchanger.
+The pass outlet calculations above supply the terminal states for the
+analysis. Divide the total heat transfer into 32 equal duty intervals,
+ordered from the cold end (hot outlets and cold inlets) to the hot end
+(hot inlets and cold outlets). For fraction $f$ in that direction,
+interpolate each pass's molar enthalpy and pressure between its two
+terminal values and obtain temperature by PH equilibrium. In each
+interval every pass exchanges $1/32$ of its signed total duty. The
+endpoint heat balance therefore closes each modeled zone to the same
+relative accuracy. Flowing zero-duty passes still participate in the
+approach check.
+
+Temperature is piecewise linear between calculated planes. The lowest hot
+temperature minus the highest cold temperature at each plane gives the
+limiting pair there. Each pair's difference is linear within a zone, so
+its modeled minimum occurs at a boundary. The interior comparison allows
+$10^{-6}$ K of PH temperature noise. The result reports the smallest
+gap, pass numbers and the fraction of duty from the cold end. An approach
+violation or failed interior flash fails the solve with pass and location
+context. If either side has no flowing pass, there is no pinch result.
+
+This is a bounded feasibility check under an assumed proportional duty
+allocation and linear pressure variation in the duty coordinate. A different
+heat allocation can change the minimum approach. The check can capture phase
+change at sampled states, and a feature narrower than the mesh can escape
+detection. With zero transferred duty, the normalized coordinate still
+interpolates pressure. Physical position, area and local conductance require
+geometry and a heat-transfer model. The remaining A15/A17 scope includes
+solving for heat allocation, phase-zone refinement, intermediate pass entries
+and exits, pressure profiles from hydraulics, and UA, area and plate-fin rating.
+See the
+[A15 specification goal](development-plan.md) and
+[Watson and Barton, Simulation and Design Methods for Multiphase Multistream Heat Exchangers](https://skoge.folk.ntnu.no/prost/proceedings/dycops-cab-2016/proceedings/media/papers/0172.pdf).
+
+Tests check a feasible four-pass case against independently integrated
+dilute-gas heat capacities. Pure propane at unequal isobaric pressures
+provides an interior pinch and a temperature-crossing case while both
+terminal gaps exceed 10 K. Where the condensing and boiling plateaus
+overlap, the difference between the saturation temperatures determines
+the approach. The test compares the feasible interior minimum to the
+[NIST Chemistry WebBook Antoine correlation](https://webbook.nist.gov/cgi/cbook.cgi?ID=C74986&Mask=4&Type=ANTOINE).
+
+Version 4 saves the optional zone setting and calculated pinch. Existing
+projects open with terminal checks and no stored pinch. The disabled
+setting uses the existing serialized specification and fingerprint.
 
 Legacy v4 exchanger records keep their count, numbering and connections.
 They load with zero drops and minimum approach, one hot pass first, cold
@@ -207,26 +250,29 @@ other thermal settings before solving.
 
 ### Pipe segment
 
-This model applies to steady forward flow through a full, circular pipe of
+The flow models apply to steady forward flow through a full, circular pipe of
 constant inside diameter and uniform grade. Enter the Darcy friction factor
 for the operating conditions. Length and diameter must be positive, the factor
 must be nonnegative, and the magnitude of the elevation change cannot exceed
-the pipe length. Positive elevation change raises the outlet.
+the pipe length. Positive elevation change raises the outlet. All models
+preserve molar flow and overall composition. The energy balance counts
+$\dot m g\Delta z$ separately. The optional legacy heat port reports zero to
+a calculated energy source. The pipe rejects a nonzero heat specification.
+A stopped pipe has an empty outlet and zero duty.
+
+#### Incompressible liquid
 
 For mass flow $\dot m$, bore area $A = \pi D^2/4$, and constant density $\rho$,
 the mean velocity is $u = \dot m/(\rho A)$. Darcy–Weisbach gives the friction
 loss $f_D(L/D)\rho u^2/2$. The outlet absolute pressure is the inlet pressure
 less this loss and the signed hydrostatic term $\rho g \Delta z$, with
 $g=9.80665$ m/s². A downhill pipe can gain pressure. The outlet pressure must
-stay positive. The flow and overall mole fractions are carried through.
+stay positive.
 
 With no heat transfer or shaft work and equal inlet and outlet velocities,
 the target molar enthalpy is $h_{out}=h_{in}-M g\Delta z$, where $M$ is the
 mixture molar mass. The package PH flash determines the outlet state.
-Friction dissipates mechanical energy within the stream. The energy balance
-counts the elevation term separately as $\dot m g\Delta z$, and external duty
-is zero. The optional legacy heat port reports zero to a calculated energy
-source. A stopped pipe has an empty outlet and zero duty.
+Friction dissipates mechanical energy within the stream.
 
 The hydraulic density comes from the package's engineering liquid density at
 the inlet when the reference density is blank. Both endpoints must then be
@@ -239,12 +285,7 @@ the incompressible approximation. The package retains its own volume and
 caloric model for equilibrium.
 
 The endpoint checks use the phase states returned by the selected package.
-The model assumes liquid flow throughout the segment. Local high points,
-changing bore, fittings, heat transfer, compressible or multiphase flow,
-independent liquid–liquid stability checks, friction-factor prediction, and
-transient behavior are outside this model. Earlier format 4 records retain
-their unit and port identities and load with length, diameter and friction
-factor unset and elevation change zero.
+The liquid model assumes liquid flow throughout the segment.
 
 The test in `flowsheet-project/tests/heat_transport.rs` compares a 1 kg/s
 water flow to an independent Darcy–Weisbach calculation for a 100 m pipe,
@@ -252,6 +293,108 @@ water flow to an independent Darcy–Weisbach calculation for a 100 m pipe,
 is 6243.905239 Pa and a 12 m rise adds 117326.7606 Pa of hydrostatic head.
 The test compares pressures within 0.001 Pa and enthalpy changes within
 0.00002 J/mol, and checks the engine's component and energy tolerances.
+
+#### Low-Mach compressible gas
+
+The gas mode uses the steady one-dimensional momentum equation with
+Darcy–Weisbach wall friction and gravity. With $G=\dot m/A$ and axial distance
+$x$, neglecting convective acceleration gives
+
+$$\frac{dp}{dx}=-\frac{f_D G^2}{2D\rho(p,h)}-\rho(p,h)g\frac{\Delta z}{L}.$$
+
+With negligible change in kinetic energy, the steady-flow adiabatic energy
+balance gives $h(x)=h_{in}-M g\Delta z\,x/L$ on a molar basis. Density varies
+along the pipe. The selected package supplies it from PH at each integration
+stage and at the outlet. The implementation integrates $p/p_{in}$ versus
+$x/L$ with adaptive Dormand–Prince 5(4), local relative tolerance $10^{-8}$,
+absolute tolerance $10^{-10}$ and a limit of 256 step attempts. A segment
+reports a failure if it cannot reach the outlet within those bounds.
+[Chapman et al., U.S. DOE report 861668, Appendix A, eq. (A.2.2)](https://www.osti.gov/servlets/purl/861668),
+[BCcampus steady-flow energy equation, §5.2](https://pressbooks.bccampus.ca/thermo1/chapter/5-2-steady-flow-and-transient-flow/).
+
+Every sampled state must have positive absolute pressure and one phase labeled
+vapor, with finite positive density and speed of sound. The method requires
+$u/a\leq 0.2$ and $0.8\leq Z\leq 1.2$.
+These are conservative limits for the reduced momentum and energy balances.
+The solver fails on condensation or other phase labels including supercritical.
+The package enforces its computational pressure limits and the pipe checks
+the configured flash temperature interval. An invalid flash or a state
+flagged as extrapolated fails the solve. The phase checks use the labels
+returned by the selected package at numerical sample points. For packages
+that evaluate only a homogeneous gas branch, the result inherits that
+limitation. Global phase stability and continuous phase boundaries remain
+outside the scope of these checks. Cubic PR and NRTL-IG vapor cases are
+covered by tests.
+
+The ideal-gas tests use steam at 430 K and 200 kPa, 25 mol/s and 0.1 m bore.
+With $L=60$ m and $f_D=0.02$, the horizontal pressure-squared solution gives
+179356.801254 Pa. For frictionless rises and falls of 1000 m, the independent
+references integrate water's NASA7 heat capacity for the enthalpy change and
+use constant ideal-gas entropy to obtain 190300.782761 and 210069.999724 Pa,
+respectively. These references verify the reduced equations within 0.02 Pa
+and the tests also check temperature, component flow and energy closure.
+
+#### Homogeneous vapor–liquid flow
+
+Choose this mode when both phases can be represented by a common velocity and
+local thermodynamic equilibrium. Use an effective two-phase Darcy friction
+factor for those conditions. The model applies the reduced momentum equation
+above with the homogeneous density. The mixture specific volume is
+$v=1/\rho=(1-q)/\rho_l+q/\rho_v$, where $q$ is **mass** vapor quality.
+The package provides the phase mole amounts, compositions and volumes. The
+pipe divides their total volume by their total mass so that different phase
+molar masses are accounted for. The PH flash updates phase amounts and
+densities as pressure and elevation change. The same adiabatic molar enthalpy
+relation closes the energy balance. [Lee, Devahdhanush and Mudawar (2017),
+eqs. (17) and (20), with the Fanning factor converted to Darcy](https://engineering.purdue.edu/mudawar/files/articles-all/2017/2017-09.pdf).
+
+At each integration sample the package must return one vapor and one denser
+liquid with positive amounts and volumes, within the flash interval and
+without an extrapolation flag. The method also tests a centered PH stencil
+with pressure perturbations of $10^{-5}p$ and molar enthalpy perturbations
+of $10^{-5}RT$. With $v_m$ the mixture molar volume and $h$ molar enthalpy,
+it requires $(\partial v/\partial p)_h + v_m(\partial v/\partial h)_p < 0$
+and $G^2(|(\partial v/\partial p)_h| + |v_m(\partial v/\partial h)_p|)\leq
+0.04$. These checks bound the local coefficients of the neglected
+$G^2\,dv/dx$ momentum term and the kinetic energy change. The sum of
+derivatives before taking absolute values is $(\partial v/\partial p)_s$,
+so the bound also limits the local equilibrium Mach number to 0.2.
+It is a numerical applicability screen for the reduced equations, with no
+flow-pattern or critical-flow prediction. A phase boundary that interrupts
+PH or removes a phase at a sample or stencil point fails with a diagnostic.
+The model can carry small nonzero amounts of either phase as long as those
+checks pass. Use the phase checks as samples of the calculated path.
+
+The independent short-segment test uses the NIST saturation volumes at
+100 kPa, $v_l=0.00104315$ and $v_v=1.6939$ m³/kg. At 20% mass quality,
+6 mol/s of water, a 0.1 m bore, 20 m length and a Darcy factor of 0.02,
+the constant-inlet-volume approximation gives a friction loss of
+128.653154 Pa and signed elevation head of ±288.758266 Pa for ±10 m.
+The test compares the three outlet pressures within 7 Pa to allow for
+the ideal-gas vapor volume and property changes along the short segment.
+It also checks component and energy closure, gas and liquid traces at
+0.01% mass, and failure at dryout and excessive inertia.
+[NISTIR 5078, Table 2](https://www.nist.gov/system/files/documents/srd/NISTIR5078-Tab2.pdf).
+
+A horizontal methanol–water case independently integrates density over
+pressure at constant enthalpy. The pressure integral must equal
+$f_D(L/D)G^2/2$ within a relative tolerance of $10^{-5}$. The reference
+computes mass quality from the returned phase compositions and component
+molar masses.
+
+#### Project compatibility and remaining scope
+
+Existing v4 pipe records use the liquid mode and retain geometry, reference
+density, results and port identities. Earlier palette-only records load with
+length, diameter and friction factor unset and elevation change zero. The
+v4 discriminators for the variable-density modes are `low_mach_gas` and
+`homogeneous_vapor_liquid`. Selecting either mode clears the liquid-only
+reference density.
+
+Slip, separated or unqualified flow patterns, phase appearance or
+disappearance, three-phase flow, fittings and other local losses, heat
+transfer, kinetic energy and choking models, friction-factor prediction,
+changing bore or grade, and transient behavior remain outside this scope.
 
 ## Simple and logical
 
@@ -261,11 +404,15 @@ The test compares pressures within 0.001 Pa and enthalpy changes within
 | Virtual Stream | #173, #174 | calculated | Choose the source from 1–12 numbered material inlets. Set 1–12 numbered outlets with an independent finite, nonnegative flow factor for each. Defaults to inlet 1 and outlet 1 at factor 1. | State copying, signed boundary accounting, resizing and round trips in `flowsheet-project/tests/logical_streams.rs`. Desktop form exercised headlessly. | Logical box in Mixing/splitting, with required material ports on both sides. |
 | Stream multiplier | #173 | calculated (legacy) | One finite, nonnegative flow factor. | Analytic flow and enthalpy accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original one-inlet, one-outlet layout and specification editor in saved projects. |
 | Stream selector | #174 | calculated (legacy) | Choose one of 2–12 connected inlets by its one-based port number. | Analytic forwarding and boundary accounting in `flowsheet-project/tests/logical_streams.rs`. | Keeps its original specification editor and ISO asset `s6-2103-valve-three-way-type-general` in saved projects. |
+| Stream cutter | #175 | calculated (partial) | Choose the project or alternate PR variant as the destination package. | Independent Clapeyron TP-to-PH cases in `validation/fixtures/stream-cutter-v1.json`, with solver and format 4 checks in `flowsheet-project/tests/stream_cutter.rs`. | Acyclic PR/PR-BM regions on a shared component roster and caloric basis. See [domain and limits](stream-cutter.md). |
 | Tank | #178 | calculated | Adiabatic, specified outlet temperature, or signed duty, with a specified pressure drop. | Matched isenthalpic outlet reference, closure, failure and v4 reload checks in `flowsheet-project/tests/tank.rs`. | One inlet and one bulk outlet. Retains ISO asset `s1-x2063-tank-with-conical-roof-and-flat-bottom`. |
+| Adjust | #212 | calculated | Vary one unset unit input within finite bounds to meet a specified measured value. | Analytical splitter and recycle cases, failure and reload checks in `flowsheet-project/tests/adjust.rs`. | Logical `ADJ` block with no material or energy ports. |
 | Set | #213 | calculated | Copy one scalar from a calculated stream property or unit duty into an unset specification of the same quantity. | Direct equality, balances, invalid links, cycles and v4 reload checks in `flowsheet-project/tests/set_links.rs`. | Logical `SET` block with no material or energy ports. |
-| Spreadsheet | #214 | calculated | Cells contain an arithmetic expression or read a solved material or energy stream value. | Analytic formulas, stream bindings, errors, recycle closure, and reload in `flowsheet-project/tests/spreadsheet.rs`. | Portless logical block with the existing `f(x)` symbol. |
-| Balance | #215 | calculated (partial) | Read-only audit with signed references to connected material and energy streams and optional unit process terms. | Closed and unclosed envelopes, calculated energy, external material exchange, recycle closure, project round trip and desktop form tests. | The logical block retains its existing `BAL` symbol because the ISO 10628 catalog has no balance-audit symbol. |
+| Spreadsheet | #214 | calculated | Imports literal CSV cells and typed process inputs, reads solved streams, evaluates formulas, and exports values to CSV or process inputs through Set. | CSV round trips, formulas, writer validation, recycle closure, and reload in `flowsheet-project/tests/spreadsheet.rs`. | Portless logical block with the existing `f(x)` symbol. |
+| User unit | #218 | calculated in Custom Unit or Calculator mode | Map local inlet values and formulas to a material outlet state, or use a portless Calculator to write selected process specifications. | Component and energy closure, typed writes, conflicts, ordering, failure and format-4 reload cases in `flowsheet-project/tests/user_unit.rs`. | [Native mode configuration and limits](a17-user-unit.md). |
+| Balance | #215 | calculated (partial) | Audit of signed material, energy and process terms, or bounded solve of one feed molar flow against one total molar-flow equation. | Audit envelopes and energy accounting in `balance_audit.rs`. Analytical splitter and recycle closures, failure paths and v4 persistence in `balance_solve.rs`. Desktop form and results tests in `thermo-desktop/tests/ui.rs`. | The logical block retains its existing `BAL` symbol because the ISO 10628 catalog has no balance-audit symbol. |
 | Recycle | #216 | calculated | Insert the Logical palette's Recycle block in a loop to select its material outlet as the tear. No fields to set. | A10 material and energy conservation case, mixed explicit/automatic tears, version 4 save and reload, and headless desktop wiring and solve. | Passes the inlet state and flow through with zero duty. Retains the existing `RCY` logical box (no ISO 10628 equivalent) and two material ports. |
+| Control block | #217 | drawn only (palette) | The Flowsheet menu runs a separate PI inventory study with a typed inventory setpoint and bounded inlet command. | Analytic PI inventory and unforced drain cases, checkpoint replay and desktop interaction tests. | [PI inventory study and remaining flowsheet prerequisites](a17-dynamic-controls.md). |
 
 The network solver cuts every Recycle block outlet that lies on a directed
 cycle before selecting automatic tears for the remaining cycles. Outside a
@@ -304,18 +451,51 @@ the left. The sheet has 128 addresses (A1:H16), a 512-byte limit per formula,
 and a 32-level limit on nested parentheses and unary signs. Arithmetic uses
 binary64 scalars with no automatic unit conversion.
 
+Choose **Process input** in the cell editor to read a fixed input in SI units.
+The available fields are the Set scalar fields in each unit's selected mode.
+The binding follows later edits to that input. Clearing the input, changing
+its mode, or deleting the unit produces a cell diagnostic. Stream bindings
+read the solved process state, which reflects any Set writes.
+
 Material bindings read molar flow (mol/s), mass flow (kg/s), temperature (K),
 absolute pressure (Pa), or molar enthalpy (J/mol). Energy bindings read signed
-duty (W), positive into the stream destination. Select **Solve** to evaluate
-the sheet against the final process results, including converged recycle
-streams. Empty streams can report zero flow. State properties require a
-thermodynamic state. Invalid expressions, empty references, circular
-references, zero divisors, non-finite values and unavailable bindings appear
-in the Results section alongside independent successful cells. A cell error
-leaves the solved process results available. Read-only bindings preserve the
-process calculation order.
-Project format 4 stores cells and their optional result snapshot. A legacy
-Spreadsheet block opens with an empty sheet.
+duty (W), positive into the stream destination. The Results section previews
+formulas, numbers and fixed inputs as you edit. Select **Solve** to update
+stream-bound cells from the final process results, including converged
+recycle streams. Empty streams can report zero flow. State properties need a
+thermodynamic state. Cell errors appear alongside independent results.
+
+Select **Replace cells from CSV…** to load a headerless UTF-8 grid starting at
+A1. The file may have a UTF-8 BOM and LF or CRLF record endings. Within a
+quoted field, commas and line breaks are literal and doubled quotes encode a
+quote. Unquoted empty fields leave cells empty, unquoted finite decimals
+create numbers, and quoted fields create text. Other unquoted strings also
+create text, including strings starting with `=`. Enter an expression in
+**Formula** mode to evaluate it. An empty file clears the sheet. CSV is
+limited to 256 KiB and A1:H16. The entire file must parse before cells change.
+
+Select **Export values to CSV…** to write the occupied rectangle as UTF-8
+with CRLF record endings. Formula and binding results are exported as
+values, and errors are exported as quoted `Error:` text. Solve before
+exporting a sheet with stream bindings. Export quotes all text and prefixes
+an apostrophe when it starts with an apostrophe, tab or line break, or the
+first non-space character is `=`, `+`, `-` or `@`. Import removes that marker
+from quoted fields, so those text values round trip.
+
+Select **Export cell via Set** for a numeric cell, then choose its output
+quantity in SI units and a compatible process target. Direct input and
+stream bindings supply their own quantity. Formulas and numbers require an
+explicit output quantity. A target's mode must support the field and its
+saved value must be blank. Each field can have one Set writer. Set copies the
+value during calculation and validates it against the target specification.
+The saved target remains blank. A connected Set reads the selected cell's
+dependencies on each calculation pass. Links that create process dependency
+cycles are rejected. A cell error in an exported dependency fails that Set
+calculation, while errors in other cells leave process results available.
+Read-only bindings preserve the process calculation order.
+
+Project format 4 stores cells, Set links and the optional result snapshot.
+A legacy Spreadsheet block opens with an empty sheet.
 
 The legacy multiplier and selector can exchange material with the modeled boundary.
 The multiplier's external material is the inlet scaled by `factor − 1` at its existing state.
@@ -367,10 +547,80 @@ directions, and results. Referenced inputs can independently stale the audit.
 Older Balance blocks keep their original ports and connections on load.
 Disconnect those ports and choose **Switch to Audit** to configure an audit.
 
-Solve mode still needs explicit variable ownership, degree-of-freedom and
-rank checks, and a reflash and atomic update path compatible with recycle
-sequencing.
 [Aspen Plus User Guide, chapter 25](https://web.ist.utl.pt/ist11038/acad/Aspen/AspUserGuide10.pdf).
+
+### Balance total molar flow solve
+
+Choose **Solve total molar flow**, select one Feed whose molar flow is blank,
+and enter increasing, finite flow bounds with a nonnegative lower bound.
+Mark at least one distinct material stream **In** and one **Out**. The
+equation is the sum of outlet molar flows minus the sum of inlet molar flows.
+Enter a strictly positive absolute tolerance for that residual. The editor
+uses the project's display units and the project stores values in mol/s.
+
+Balance owns exactly one typed input and one equation, giving one variable
+minus one equation and zero degrees of freedom before checking rank.
+The other unit inputs must be specified normally or supplied by valid Set
+links. A fixed value or another logical writer cannot own the selected
+feed flow. A flowsheet can contain one outer solve block, either Balance
+solve or Adjust, alongside any number of read-only Balance audits.
+Composition, component-flow and energy equations, non-feed variables, and
+coupled solves are outside this mode. Energy streams and unit terms remain
+available in Audit mode.
+
+Use a continuous operating range on one process branch. Each trial
+recalculates the process and closes any recycle before reading the signed
+crossings. The endpoints must bracket zero or one must meet the tolerance.
+Both endpoints and a probe near the accepted point must show a nonzero
+numerical response. The scalar rank check compares the change in residual,
+scaled by the larger total inlet or outlet flow, with the change in input
+as a fraction of bound width. It requires a normalized secant magnitude
+above 1e-7 and a scaled response above 128 machine epsilons. The local
+probe moves 0.1% of the bound width toward the farther endpoint. An
+identically closed envelope has rank zero and cannot determine a feed flow.
+
+The solver uses at most 66 bracket trials and one rank probe. An
+infeasible bracket, rank deficiency, inner solve failure, cancellation,
+precision exhaustion, or exceeding the trial limit returns a failure
+without publishing a partial calculation. Success publishes the converged
+process results from the accepted trial, the effective feed flow, the
+signed residual and the number of trials. The authored Feed input stays
+blank. Changing the equation, its reference inputs or the feed conditions
+stales dependent results. Project format 4 stores the tagged solve mode and
+its optional result. Existing audit and legacy records load as before.
+
+### Adjust design specification
+
+Add one Adjust from **Logical**. Choose a measurement, its setpoint and an
+absolute tolerance. Choose the adjustable input and set its inclusive lower
+and upper bounds. The bounds use the input's units. The setpoint and tolerance
+use the measured quantity's units, with a difference unit for temperature or
+pressure tolerance. Calculations and project records use SI.
+
+Adjust shares the typed references in the Set table below. The measurement and
+input can have different dimensions. For example, vary the splitter fraction
+to reach a product molar flow. Set the unit's specification mode first and
+leave the adjustable input blank. Each input can have one writer. Set can own
+a different input, including another field on the same unit.
+
+The solver evaluates the lower bound first, then the upper bound if needed.
+An endpoint within the tolerance is accepted. Otherwise the endpoint
+measurements must straddle the setpoint and the solver bisects the bracket.
+Each trial runs the full process solve and converges any recycle before
+reading the measurement. Cancellation, inner failure, an unavailable
+measurement, a missing bracket, and failure to meet the tolerance at floating
+point precision or within 66 trials all prevent publication of a trial result.
+Choose bounds over a continuous operating range where the inner model can
+solve. The method does not search unbracketed roots or choose among multiple
+solutions. Recycle accuracy can limit the attainable outer tolerance.
+
+The accepted result records the adjusted input, measured value, signed
+residual and trial count. Adjust adds no material, energy, or process terms to
+the flowsheet. Trial inputs are temporary. Format 4 stores the specification
+and optional result. Earlier format 4 placeholders load with an empty
+specification, and deleted references stay unresolved until edited.
+The palette uses the existing logical `ADJ` box. The ISO 10628-2 catalog has
+no portless design-specification symbol.
 
 ### Set links
 
@@ -434,7 +684,7 @@ bed, yielding the outlet phase flows and the stage temperature profile.
 |---|---|---|---|---|---|
 | Rigorous distillation column | #186 | calculated (partial) | Condenser pressure plus condenser drop and a per-stage or whole-column drop; total, partial-vapor or partial vapor-and-liquid condenser; top specification (reflux ratio, reflux rate, distillate rate, condenser duty, distillate mole fraction or recovery) and bottom specification (distillate fraction, bottoms rate, reboiler duty, boilup ratio, bottoms mole fraction or recovery); 1–24 ideal trays or one HETP bed; numbered feeds, liquid and vapor side draws. | `distillation-v1.json` (PR/PR-BM ethane/propane), `extended-v1.json` (PR methanol/water at 1 atm, PR propane/methanol to 430 K) and `specs-v1.json` (partial condensers, vapor draw, pressure drop, reboiler duty, purity/boilup, condenser duty/recovery) from independent teqp/Cantera/SciPy generators; `flowsheet-project/tests/{distillation_column,columns_domain,column_specifications}.rs`. NRTL-IG methanol/water and GERG-2008 behaviour tests; liquid–liquid split, unsupported-package and infeasible-specification failures; headless desktop form test. | Any package component; package bubble/dew domain. Stage liquid–liquid check with the package VLLE flash. No tray efficiency, side heaters, subcooling or stage-temperature specifications. Specification fields added behind format version 4. |
 | Absorber / stripper | #187, #241 | calculated (partial) | Column pressure; 1–24 ideal trays or one HETP bed; or (#241) a **rate-based** packed bed (up to the 20 bar absolute transport ceiling with supported hydraulics): packed height, diameter, metal Pall rings 25/50 mm (Perry's Table 14-13), Onda 1968 mass transfer with a user σc, effective-diffusivity two-film model, 1–24 segments, interfacial-area factor, optional trace-component transport basis. | `absorber-v1.json` (PR/PR-BM ethane/propane) and the methane/CO2/methanol-solvent case of `extended-v1.json`; `flowsheet-project/tests/{absorber,columns_domain}.rs`, NRTL-IG behaviour test. Rate-based: `rate-based-v1.json` (PR/PR-BM nitrogen/methanol/water scrubbing at 2–2.5 bar, segment profiles and hydraulics; published worked examples of Fuller, Wilke–Chang and Robbins) from the independent generator, large-area limit against the equilibrium stages, pressure, flooding, wetting and transport failures, round trip and legacy reload (`flowsheet-project/tests/rate_based_absorber.rs`). | Any package component; stage temperatures in the package bubble/dew interval, pressure bounded by the package's TP/PH operations. Same liquid–liquid check. Rate-based: [a17-columns-rate-based.md](a17-columns-rate-based.md); needs package transport properties, engineering liquid density and Fuller/Wilke–Chang data (eight transport components, gas ≤ 2 MPa); fixed or coupled pressure, with Robbins, pre-loading Billet–Schultes, Stichlmair, or vendor pressure drop and independent flood capacity. Structured packing, Maxwell–Stefan films, and the rate-based distillation bed remain open. |
-| Petroleum fractionator | #190 | calculated (partial) | One main column composed on the rigorous MESH solve: numbered feeds carrying characterised pseudo-components, total / partial-vapor / partial vapor-and-liquid condenser, the distillation top specifications or a total-distillate cut point, a reboiler (with a distillation bottom specification or a bottoms cut point) or stripping steam to an adiabatic bottom stage, liquid side products by molar flow, standard liquid volume flow at 60 °F (M/(SG ρw)) or a TBP / ASTM D86 cut point (temperature at a vol%, outer Broyden iteration on trial molar flows), pressure profile, 1–24 trays or one HETP bed; pump-arounds (draw stage → return stage at or above it, molar circulation, return temperature or duty, `pump-around duty k` energy outlets) and side strippers on side products (1–24 stages at the draw-stage pressure, steam or reboiler with duty or boilup ratio, vapor returned to a chosen stage, bottoms = product), solved simultaneously with the main column in one Newton system. TBP and D86 5/10/30/50/70/90/95 % points of every product in the results and the desktop (pseudo-component basis; D86 by the inverse API Riazi–Daubert method). | `petroleum-v1.json` from the independent teqp/NumPy/SciPy generator (8-cut crude-like TBP curve; two molar draws with reboiler; two volume draws plus a molar draw with partial condenser and pressure drop; steam-stripped with water kij = 0.5 approximation); `flowsheet-project/tests/petroleum_fractionator.rs` (reference agreement, balance closure, infeasible draws, missing characterisation, unsupported packages, round trip, drawn-only legacy record); `petroleum-v2.json` from the independent network-MESH generator (two pump-arounds by return temperature and duty; two reboiled strippers by duty and boilup ratio with a volume-specified stripped product; steam stripper plus pump-around on a steam-stripped column) and `petroleum_side_sections.rs` (reference agreement incl. stripper profiles and all duties, balance closure, infeasible pump-around and stripper failures, nonconvergence, ports, records and results round trip, older records).; `petroleum-curves-v1.json` from the standard-library generator (synthetic curves, every reference product's curves, E3.1 read backwards, a TBP 95 % + D86 50 % cut-point case on the two-draw column); `flowsheet-project/tests/petroleum_curves.rs` and `thermo-data/tests/distillation_curves.rs` (curves, side and end cut points recover the independent columns, split-distillate TBP median, invalid or conflicting specifications, round trip, results without curves). | [a17-columns-petroleum.md](a17-columns-petroleum.md). **Not yet modelled:** gap/overlap specifications and light ends in the curves (database components have no boiling point or standard density data), three-phase condenser with free-water decant (realistic steam stripping with a cold drum fails as a condenser liquid split), general MultiFrac/SCFrac multi-column coupling beyond side strippers (the solver block structure allows it; no column-network interface exists), furnace/overflash specifications and refinery correlations beyond the pseudo-component characterisation. Pseudo-components exist in the cubic packages only (250–600 K). Fields added behind format version 4. |
+| Petroleum fractionator | #190 | calculated (partial) | One main column composed on the rigorous MESH solve: numbered feeds carrying characterised pseudo-components, total / partial-vapor / partial vapor-and-liquid condenser, the distillation top specifications or a total-distillate cut point, a reboiler (with a distillation bottom specification or a bottoms cut point) or stripping steam to an adiabatic bottom stage, liquid side products by molar flow, standard liquid volume flow at 60 °F (M/(SG ρw)) or a TBP / ASTM D86 cut point (temperature at a vol%) or signed 5–95% TBP / D86 gap/overlap with another product (outer Broyden iteration on trial molar flows), pressure profile, 1–24 trays or one HETP bed; pump-arounds (draw stage → return stage at or above it, molar circulation, return temperature or duty, `pump-around duty k` energy outlets) and side strippers on side products (1–24 stages at the draw-stage pressure, steam or reboiler with duty or boilup ratio, vapor returned to a chosen stage, bottoms = product), solved simultaneously with the main column in one Newton system. TBP and D86 5/10/30/50/70/90/95 % points of every product in the results and the desktop (default pseudo-component basis; D86 by inverse Riazi–Daubert, with optional ethane/propane TBP on a 60 °F saturated-liquid-equivalent basis). | `petroleum-v1.json` from the independent teqp/NumPy/SciPy generator (8-cut crude-like TBP curve; two molar draws with reboiler; two volume draws plus a molar draw with partial condenser and pressure drop; steam-stripped with water kij = 0.5 approximation); `flowsheet-project/tests/petroleum_fractionator.rs` (reference agreement, balance closure, infeasible draws, missing characterisation, unsupported packages, round trip, drawn-only legacy record); `petroleum-v2.json` from the independent network-MESH generator (two pump-arounds by return temperature and duty; two reboiled strippers by duty and boilup ratio with a volume-specified stripped product; steam stripper plus pump-around on a steam-stripped column) and `petroleum_side_sections.rs` (reference agreement incl. stripper profiles and all duties, balance closure, infeasible pump-around and stripper failures, nonconvergence, ports, records and results round trip, older records).; `petroleum-curves-v1.json` from the standard-library generator (synthetic curves, every reference product's curves, E3.1 read backwards, a TBP 95 % + D86 50 % cut-point case on the two-draw column); `flowsheet-project/tests/petroleum_curves.rs` and `thermo-data/tests/distillation_curves.rs` (curves, side and end cut points recover the independent columns, combined split-distillate curves, gap/overlap targets from independent curve fixtures, invalid or conflicting specifications, round trip, results without curves). | [a17-columns-petroleum.md](a17-columns-petroleum.md). **Not yet modelled:** gap/overlap controlled by reflux or reboiler degrees of freedom, D86 calibration for light-end blends and liquid-equivalent TBP for unqualified species, three-phase condenser with free-water decant (realistic steam stripping with a cold drum fails as a condenser liquid split), monolithic MultiFrac/SCFrac and heat-integrated section networks (see the [dry two-column recycle benchmark](petroleum-column-coupling.md)), furnace/overflash specifications and refinery correlations beyond the pseudo-component characterisation. Pseudo-components exist in the cubic packages only (250–600 K). Fields added behind format version 4. |
 
 ### Shortcut column
 

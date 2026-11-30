@@ -1,4 +1,4 @@
-//! Petroleum fractionator product curves and cut-point specifications (#190)
+//! Petroleum fractionator product curves, cut points and gap/overlap specs (#190)
 //! against the independent references of `petroleum-curves-v1.json` (Python
 //! standard library on the teqp columns of `petroleum-v1.json`); explicit
 //! failures; persistence and results saved before the curves.
@@ -8,8 +8,8 @@ use std::ops::ControlFlow;
 use flowsheet_core::units::ColumnSpec;
 use flowsheet_core::units::columns::{
     BottomSpecification, CUT_POINT_TOLERANCE_K, ColumnInternals, ColumnPressureDrop, CurveBasis,
-    CutPoint, DistillationCondenser, DrawRate, FractionatorBottom, FractionatorTop,
-    PetroleumFractionatorSpec, SideProduct, TopSpecification,
+    CutPoint, DistillationCondenser, DrawRate, FractionatorBottom, FractionatorTop, GapOverlap,
+    GapProduct, PetroleumFractionatorSpec, SideProduct, TopSpecification,
 };
 use flowsheet_core::{EnergySourceDuty, PortRef, StreamId, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{
@@ -52,14 +52,14 @@ fn case(id: &str) -> Value {
 }
 
 fn selection(case: &Value) -> PackageSelection {
-    let database = if case["water"].as_bool().unwrap() {
-        vec!["water".to_owned()]
-    } else {
-        Vec::new()
-    };
-    let pseudo = case["components"]
-        .as_array()
-        .unwrap()
+    let components = case["components"].as_array().unwrap();
+    let database = components
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .filter(|id| !id.starts_with("pseudo:"))
+        .map(str::to_owned)
+        .collect();
+    let pseudo = components
         .iter()
         .filter(|c| c["id"].as_str().unwrap().starts_with("pseudo:"))
         .map(|c| {
@@ -88,6 +88,7 @@ fn spec_for(case: &Value) -> PetroleumFractionatorSpec {
     let draws = case["draws"].as_array().unwrap();
     PetroleumFractionatorSpec {
         side_draws: u16::try_from(draws.len()).unwrap(),
+        include_light_ends: false,
         feeds: 1,
         feed_stages: vec![count(&case["feeds"][0]["stage"])],
         products: draws
@@ -267,22 +268,31 @@ fn reference_cut(id: &str, product: &str, basis: CurveBasis, volume_percent: f64
 }
 
 fn assert_cut(result: &ResultSet, column: UnitId, label: &str, cut: CutPoint) {
+    let point = reported_temperature(result, column, label, cut.basis, cut.volume_percent);
+    assert!(
+        (point - cut.temperature_k.unwrap()).abs() <= CUT_POINT_TOLERANCE_K,
+        "{label}: {point} K"
+    );
+}
+
+fn reported_temperature(
+    result: &ResultSet,
+    column: UnitId,
+    label: &str,
+    basis: CurveBasis,
+    volume_percent: f64,
+) -> f64 {
     let column = result.units[&column].distillation_column.as_ref().unwrap();
     let curve = column
         .product_curves
         .iter()
         .find(|c| c.product == label)
         .unwrap();
-    let points = match cut.basis {
+    let points = match basis {
         CurveBasis::Tbp => &curve.tbp_k,
         CurveBasis::AstmD86 => &curve.d86_k,
     };
-    let point = points.iter().find(|p| p[0] == cut.volume_percent).unwrap();
-    assert!(
-        (point[1] - cut.temperature_k.unwrap()).abs() <= CUT_POINT_TOLERANCE_K,
-        "{label}: {} K",
-        point[1]
-    );
+    points.iter().find(|p| p[0] == volume_percent).unwrap()[1]
 }
 
 fn assert_reference_column(rig: &Rig, result: &ResultSet, base: &Value) {
@@ -338,6 +348,304 @@ fn assert_reference_column(rig: &Rig, result: &ResultSet, base: &Value) {
             within(*x, z, "composition");
         }
     }
+}
+
+#[test]
+fn petroleum_light_end_tbp_is_opt_in_and_round_trips() {
+    // Isolate the curve-basis and persistence checks in a short column with
+    // two nearby cuts. Adding light ends to the ten-tray, eight-cut fixture
+    // can make its MESH Jacobian singular even with the legacy curve basis.
+    let crude = case("crude-two-draws-reboiled-PR");
+    let base = json!({
+        "components": [
+            {"id": "ethane"}, {"id": "propane"},
+            crude["components"][0], crude["components"][1]
+        ],
+        "kij": vec![vec![0.0; 4]; 4],
+        "kij_note": "Synthetic zero-kij case for testing the curve basis",
+        "feeds": [{
+            "stage": 2, "temperature_K": 400.0, "pressure_Pa": 750_000.0,
+            "molar_flow_mol_s": 100.0, "z": [0.03, 0.06, 0.50, 0.41]
+        }],
+        "draws": [],
+        "internal_stages": 1,
+        "pressure_Pa": 750_000.0,
+        "condenser_pressure_drop_Pa": 0.0,
+        "stage_pressure_drop_Pa": 0.0,
+        "condenser": "partial_vapor",
+        "top": {"reflux_ratio": 1.2},
+        "bottom": {"distillate_fraction": 0.35}
+    });
+    let mut spec = spec_for(&base);
+    let mut rig = Rig::new(&base, spec.clone());
+    let legacy = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+
+    spec.include_light_ends = true;
+    rig.set(spec.clone());
+    let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    let column = result.units[&rig.column]
+        .distillation_column
+        .as_ref()
+        .unwrap();
+    let legacy_column = legacy.units[&rig.column]
+        .distillation_column
+        .as_ref()
+        .unwrap();
+    let overhead = &column.product_curves[0];
+    assert_eq!(overhead.product, "overhead");
+    assert!(overhead.light_end_liquid_equivalent);
+    assert!(overhead.d86_k.is_empty());
+    assert_eq!(overhead.excluded_mole_fraction, 0.0);
+    assert!(legacy_column.product_curves[0].excluded_mole_fraction > 0.01);
+    assert!(!legacy_column.product_curves[0].d86_k.is_empty());
+    assert!(overhead.tbp_k[0][1] < legacy_column.product_curves[0].tbp_k[0][1]);
+    assert_eq!(
+        column.stage_temperatures_k,
+        legacy_column.stage_temperatures_k
+    );
+    assert_eq!(column.reboiler_duty_w, legacy_column.reboiler_duty_w);
+
+    // The same combined basis is used inside the outer cut-point solver.
+    // Start from the reflux flow of the fixed-rate reference column.
+    let cut = CutPoint {
+        basis: CurveBasis::Tbp,
+        volume_percent: 50.0,
+        temperature_k: Some(overhead.tbp_k[3][1]),
+        estimate_mol_s: column.reflux_mol_s,
+    };
+    let mut cut_spec = spec.clone();
+    cut_spec.top = FractionatorTop::DistillateCutPoint(cut);
+    rig.set(cut_spec);
+    let cut_result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    assert_cut(&cut_result, rig.column, "overhead", cut);
+    rig.set(spec);
+
+    rig.project.results = Some(result);
+    let saved = rig.project.to_json().unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(reopened.to_json().unwrap(), saved);
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)) =
+        &reopened.flowsheet.unit(rig.column).unwrap().spec
+    else {
+        panic!("expected a fractionator")
+    };
+    assert!(spec.include_light_ends);
+    assert!(
+        reopened.results.unwrap().units[&rig.column]
+            .distillation_column
+            .as_ref()
+            .unwrap()
+            .product_curves[0]
+            .light_end_liquid_equivalent
+    );
+}
+
+#[test]
+fn petroleum_light_end_tbp_refuses_unqualified_inputs_and_d86() {
+    let dry = case("crude-two-draws-reboiled-PR");
+    let mut spec = spec_for(&dry);
+    spec.include_light_ends = true;
+    let mut rig = Rig::new(&dry, spec.clone());
+    assert!(rig.error().contains("needs ethane or propane in an inlet"));
+
+    spec.top = FractionatorTop::DistillateCutPoint(reference_cut(
+        "crude-two-draws-reboiled-PR",
+        "overhead",
+        CurveBasis::AstmD86,
+        95.0,
+    ));
+    rig.set(spec);
+    let error = rig.solve().unwrap_err().message;
+    assert!(
+        error.contains("ASTM D86 with the light-end liquid-equivalent curve basis"),
+        "{error}"
+    );
+
+    let wet = case("crude-steam-stripped-PR");
+    let mut spec = spec_for(&wet);
+    spec.include_light_ends = true;
+    let rig = Rig::new(&wet, spec);
+    assert!(
+        rig.error()
+            .contains("no calibrated liquid-equivalent data for water")
+    );
+}
+
+#[test]
+fn gap_overlaps_recover_the_independent_column_with_an_end_cut() {
+    let id = "crude-two-draws-reboiled-PR";
+    let base = case(id);
+    let mut spec = spec_for(&base);
+    // Store the deeper product first, to distinguish stage order from port order.
+    spec.products.swap(0, 1);
+    let mut reference = base.clone();
+    reference["outlets"].as_array_mut().unwrap().swap(2, 3);
+    let bottom = reference_cut(id, "bottoms", CurveBasis::AstmD86, 50.0);
+    spec.bottom = FractionatorBottom::ReboilerCutPoint(CutPoint {
+        estimate_mol_s: Some(39.5),
+        ..bottom
+    });
+    // Targets read from independently generated fixture curves at the reference
+    // products' pseudo-component compositions.
+    let targets = [
+        (
+            "side draw 1",
+            "side draw 2",
+            CurveBasis::AstmD86,
+            GapProduct::SideDraw(2),
+            15.2,
+        ),
+        (
+            "overhead",
+            "side draw 1",
+            CurveBasis::Tbp,
+            GapProduct::Distillate,
+            14.8,
+        ),
+    ];
+    let mut differences = Vec::new();
+    for (draw, (lighter, heavier, basis, other_product, estimate)) in
+        targets.into_iter().enumerate()
+    {
+        let difference = reference_cut(id, heavier, basis, 5.0)
+            .temperature_k
+            .unwrap()
+            - reference_cut(id, lighter, basis, 95.0)
+                .temperature_k
+                .unwrap();
+        assert!(difference < 0.0);
+        differences.push(difference);
+        spec.products[draw].rate = DrawRate::GapOverlap(GapOverlap {
+            basis,
+            other_product,
+            difference_k: Some(difference),
+            estimate_mol_s: Some(estimate),
+        });
+    }
+    let mut rig = Rig::new(&base, spec);
+    let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    assert_reference_column(&rig, &result, &reference);
+    assert_cut(&result, rig.column, "bottoms", bottom);
+    for ((lighter, heavier, basis), expected) in [
+        ("side draw 2", "side draw 1", CurveBasis::AstmD86),
+        ("overhead", "side draw 2", CurveBasis::Tbp),
+    ]
+    .into_iter()
+    .zip(&differences)
+    {
+        let temperature =
+            |label, percent| reported_temperature(&result, rig.column, label, basis, percent);
+        let actual = temperature(heavier, 5.0) - temperature(lighter, 95.0);
+        assert!(
+            (actual - expected).abs() <= CUT_POINT_TOLERANCE_K,
+            "{actual} vs {expected}"
+        );
+    }
+
+    rig.project.results = Some(result);
+    let saved = rig.project.to_json().unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(reopened.to_json().unwrap(), saved);
+    let value: Value = serde_json::from_str(&saved).unwrap();
+    let record = value["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["kind"] == "petroleum_fractionator")
+        .unwrap();
+    assert_eq!(
+        record["spec"]["unit"]["products"][0]["rate"],
+        json!({"gap_overlap": {
+            "basis": "astm_d86", "other_product": {"side_draw": 2},
+            "difference_k": differences[0], "estimate_mol_s": 15.2,
+        }})
+    );
+}
+
+#[test]
+fn invalid_gap_overlap_specifications_fail_explicitly() {
+    let base = case("crude-two-draws-reboiled-PR");
+    let mut spec = spec_for(&base);
+    let valid = GapOverlap {
+        difference_k: Some(-20.0),
+        ..GapOverlap::default()
+    };
+    let mut rig = Rig::new(&base, spec.clone());
+    for (gap, field) in [
+        (
+            GapOverlap {
+                other_product: GapProduct::SideDraw(1),
+                ..valid
+            },
+            "comparison product",
+        ),
+        (
+            GapOverlap {
+                other_product: GapProduct::SideDraw(3),
+                ..valid
+            },
+            "comparison product",
+        ),
+        (
+            GapOverlap {
+                difference_k: None,
+                ..valid
+            },
+            "temperature difference",
+        ),
+        (
+            GapOverlap {
+                difference_k: Some(f64::INFINITY),
+                ..valid
+            },
+            "temperature difference",
+        ),
+        (
+            GapOverlap {
+                estimate_mol_s: Some(0.0),
+                ..valid
+            },
+            "flow estimate",
+        ),
+    ] {
+        spec.products[0].rate = DrawRate::GapOverlap(gap);
+        rig.set(spec.clone());
+        let message = rig.solve().unwrap_err().message;
+        assert!(
+            message.contains(&format!("side-product gap/overlap {field}")),
+            "{message}"
+        );
+    }
+
+    spec.products[0].rate = DrawRate::GapOverlap(GapOverlap {
+        other_product: GapProduct::SideDraw(2),
+        ..valid
+    });
+    spec.products[1].rate = DrawRate::GapOverlap(GapOverlap {
+        other_product: GapProduct::SideDraw(1),
+        ..valid
+    });
+    rig.set(spec.clone());
+    let message = rig.solve().unwrap_err().message;
+    assert!(
+        message.contains("side-product gap/overlap comparison product")
+            && message.contains("duplicate"),
+        "{message}"
+    );
+
+    spec.products[0].rate = DrawRate::Molar(Some(15.0));
+    spec.products[1].rate = DrawRate::GapOverlap(GapOverlap {
+        other_product: GapProduct::Bottoms,
+        difference_k: Some(300.0),
+        ..valid
+    });
+    rig.set(spec);
+    let message = rig.error();
+    assert!(
+        message.contains("side draw 2 to bottoms TBP gap/overlap target 300")
+            && message.contains("is not attainable"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -423,7 +731,7 @@ fn distillate_cut_on_a_steam_bottom_recovers_the_independent_partial_column() {
 }
 
 #[test]
-fn split_distillate_cut_uses_both_outlets_at_a_fixed_liquid_rate() {
+fn split_distillate_curve_specs_use_both_outlets_at_a_fixed_liquid_rate() {
     let base = case("crude-volume-draws-partial-pressure-drop-PR");
     let mut spec = spec_for(&base);
     spec.condenser = DistillationCondenser::PartialVaporLiquid {
@@ -438,7 +746,7 @@ fn split_distillate_cut_uses_both_outlets_at_a_fixed_liquid_rate() {
             + liquid.molar_flow_mol_s * liquid.state.as_ref().unwrap().mole_fractions[i]
     };
     // Independent TBP interpolation for the equal-width cuts in this assay.
-    // At the median, fill whole intervals and then the needed share of the last one.
+    // Fill whole intervals and then the needed share of the last one.
     let components = base["components"].as_array().unwrap();
     let volumes: Vec<_> = components
         .iter()
@@ -447,17 +755,23 @@ fn split_distillate_cut_uses_both_outlets_at_a_fixed_liquid_rate() {
         .collect();
     let tb0 = number(&components[0]["normal_boiling_point_K"]);
     let width = number(&components[1]["normal_boiling_point_K"]) - tb0;
-    let median = 0.5 * volumes.iter().sum::<f64>();
-    let (i, upper_volume) = volumes
-        .iter()
-        .scan(0.0, |sum, v| {
-            *sum += v;
-            Some(*sum)
-        })
-        .enumerate()
-        .find(|(_, upper)| *upper >= median)
-        .unwrap();
-    let target = tb0 + width * (i as f64 + 0.5 - (upper_volume - median) / volumes[i]);
+    let tbp = |fraction: f64| {
+        let target = fraction * volumes.iter().sum::<f64>();
+        let (i, upper_volume) = volumes
+            .iter()
+            .scan(0.0, |sum, v| {
+                *sum += v;
+                Some(*sum)
+            })
+            .enumerate()
+            .find(|(_, upper)| *upper >= target)
+            .unwrap();
+        tb0 + width * (i as f64 + 0.5 - (upper_volume - target) / volumes[i])
+    };
+    let target = tbp(0.5);
+    let gap_target =
+        reported_temperature(&reference, rig.column, "side draw 2", CurveBasis::Tbp, 5.0)
+            - tbp(0.95);
     let top = CutPoint {
         basis: CurveBasis::Tbp,
         volume_percent: 50.0,
@@ -465,7 +779,7 @@ fn split_distillate_cut_uses_both_outlets_at_a_fixed_liquid_rate() {
         estimate_mol_s: Some(70.0),
     };
     spec.top = FractionatorTop::DistillateCutPoint(top);
-    rig.set(spec);
+    rig.set(spec.clone());
     let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
     assert_cut(&result, rig.column, "total distillate", top);
     let column = result.units[&rig.column]
@@ -487,6 +801,21 @@ fn split_distillate_cut_uses_both_outlets_at_a_fixed_liquid_rate() {
     assert!((column.reflux_mol_s.unwrap() - 75.0).abs() < 2e-5);
     assert!((result.streams[&rig.products[0]].molar_flow_mol_s - 20.0).abs() < 1e-10);
     assert!((result.streams[rig.products.last().unwrap()].molar_flow_mol_s - 5.0).abs() < 1e-10);
+
+    // Exercise the combined reporting path when the gap is the only spec that
+    // uses total distillate. Keep the two volume-specified side products.
+    spec.top = spec_for(&base).top;
+    spec.products[1].rate = DrawRate::GapOverlap(GapOverlap {
+        difference_k: Some(gap_target),
+        estimate_mol_s: Some(10.0),
+        ..GapOverlap::default()
+    });
+    rig.set(spec);
+    let result = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
+    let temperature =
+        |label, percent| reported_temperature(&result, rig.column, label, CurveBasis::Tbp, percent);
+    let actual = temperature("side draw 2", 5.0) - temperature("total distillate", 95.0);
+    assert!((actual - gap_target).abs() <= CUT_POINT_TOLERANCE_K);
 }
 
 #[test]

@@ -19,7 +19,7 @@
 //! (`docs/a17-columns-petroleum.md`).
 
 use super::distillation::{self, BottomEnd, ColumnOptions};
-use super::petroleum_curves::{self, CutPoint};
+use super::petroleum_curves::{self, CutPoint, GapOverlap};
 use super::side_sections::{Cooling, PumpAroundLoop, SideSections, StripperSection, Stripping};
 use super::stages::StageFeed;
 use super::{
@@ -53,6 +53,9 @@ pub enum DrawRate {
     /// TBP or ASTM D86 temperature at a liquid volume percent; the molar
     /// flow is found by an outer iteration (`petroleum_curves`).
     CutPoint(CutPoint),
+    /// Signed 5–95% gap to another product; the outer iteration varies this
+    /// side product's molar flow.
+    GapOverlap(GapOverlap),
 }
 
 impl Default for DrawRate {
@@ -227,6 +230,8 @@ pub struct PetroleumFractionatorSpec {
     pub top: FractionatorTop,
     /// Reboiler with its specification, or stripping steam.
     pub bottom: FractionatorBottom,
+    /// Include ethane and propane in a liquid-equivalent TBP curve.
+    pub include_light_ends: bool,
     /// Pump-arounds, at most [`MAX_COLUMN_PORTS`].
     pub pump_arounds: Vec<PumpAround>,
     /// Side strippers, at most one per side product.
@@ -247,6 +252,7 @@ impl Default for PetroleumFractionatorSpec {
             condenser: DistillationCondenser::Total,
             top: TopSpecification::default().into(),
             bottom: FractionatorBottom::default(),
+            include_light_ends: false,
             pump_arounds: Vec::new(),
             side_strippers: Vec::new(),
         }
@@ -324,9 +330,12 @@ impl PetroleumFractionatorSpec {
                         molar_flow_mol_s: match (molar, product.rate) {
                             (Some(flows), _) => Some(flows[k]),
                             (None, DrawRate::Molar(v)) => v,
-                            (None, DrawRate::StandardLiquidVolume(_) | DrawRate::CutPoint(_)) => {
-                                Some(1.0)
-                            }
+                            (
+                                None,
+                                DrawRate::StandardLiquidVolume(_)
+                                | DrawRate::CutPoint(_)
+                                | DrawRate::GapOverlap(_),
+                            ) => Some(1.0),
                         },
                     }
                 })
@@ -390,10 +399,14 @@ impl PetroleumFractionatorSpec {
                 DrawRate::CutPoint(cut) => {
                     cut.issues(&mut issues, petroleum_curves::CutProduct::SideDraw(k))
                 }
+                DrawRate::GapOverlap(gap) => gap.issues(&mut issues, self, k),
                 DrawRate::Molar(_) => {}
             }
         }
         self.section_issues(&mut issues);
+        if self.include_light_ends {
+            petroleum_curves::check_light_end_specs(self, &mut issues);
+        }
         issues
     }
 
@@ -626,8 +639,13 @@ pub(super) fn calculate(
             issue.field, issue.problem
         ));
     }
-    let (mut output, mut result) = petroleum_curves::solve(spec, inlets, ctx, calculate_rates)?;
-    result.product_curves = petroleum_curves::product_curves(spec, &mut output, ctx)?;
+    let data = petroleum_curves::CurveData::new(spec, ctx)?;
+    if spec.include_light_ends {
+        data.validate_light_end_inlets(inlets, &ctx.component_ids())?;
+    }
+    let (mut output, mut result) =
+        petroleum_curves::solve(spec, inlets, ctx, &data, calculate_rates)?;
+    result.product_curves = petroleum_curves::product_curves(spec, &mut output, &data);
     Ok((output, result))
 }
 
@@ -673,7 +691,7 @@ fn calculate_rates(
     let draws = usize::from(spec.side_draws);
     let targets: Vec<Option<f64>> = (0..draws)
         .map(|k| match spec.product(k).rate {
-            DrawRate::Molar(_) | DrawRate::CutPoint(_) => None,
+            DrawRate::Molar(_) | DrawRate::CutPoint(_) | DrawRate::GapOverlap(_) => None,
             DrawRate::StandardLiquidVolume(v) => v,
         })
         .collect();
@@ -722,7 +740,9 @@ fn calculate_rates(
                 target.expect("checked side-product volume") / feed_volume
             }
             (DrawRate::Molar(v), _) => v.expect("checked side-product flow"),
-            (DrawRate::CutPoint(_), _) => unreachable!("cut points are solved at molar flows"),
+            (DrawRate::CutPoint(_) | DrawRate::GapOverlap(_), _) => {
+                unreachable!("curve specifications are solved at molar flows")
+            }
         })
         .collect();
     for _ in 0..VOLUME_ITERATIONS {

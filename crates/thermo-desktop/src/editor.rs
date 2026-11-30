@@ -2,16 +2,20 @@
 //! results and their currency, plus GUI-only layout, viewport and selection.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{Pos2, Rect, Vec2, pos2};
-use flowsheet_core::{Flowsheet, PortRef, StreamId, UnitId, UnitKind, UnitStatus};
+use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::simple_logical::SpreadsheetSpec;
+use flowsheet_core::{Flowsheet, PortRef, StreamId, UnitId, UnitKind, UnitSpec, UnitStatus};
 use flowsheet_project::{
     CubicVariantChoice, Currency, FeedFractions, Fingerprint, Fingerprints, InputIssue,
-    PackageSelection, Project, ResultSet, write_atomically,
+    InventoryControlStudy, PackageSelection, Project, ResultSet, export_spreadsheet_csv,
+    read_spreadsheet_csv, write_atomically,
 };
 
+use crate::inventory_control::InventoryControlSession;
 use crate::solve::{PackageCache, SolveJob, SolveOutcome};
 use crate::units::DisplayUnits;
 use crate::view::{Viewport, unit_block_rect};
@@ -77,6 +81,7 @@ struct ModifiedCache {
     layout: HashMap<UnitId, Pos2>,
     units: DisplayUnits,
     results: Option<ResultSet>,
+    inventory_control: Option<InventoryControlStudy>,
     modified: bool,
 }
 
@@ -88,6 +93,7 @@ impl ModifiedCache {
             && self.feeds == ed.feeds
             && self.layout == ed.layout
             && self.results == ed.results
+            && self.inventory_control == ed.inventory_control
     }
 }
 
@@ -108,6 +114,9 @@ pub struct Editor {
     pub feeds: FeedFractions,
     /// Most recent successful results (check currency before showing them).
     pub results: Option<ResultSet>,
+    /// Saved PI study inputs and committed step count.
+    pub inventory_control: Option<InventoryControlStudy>,
+    pub(crate) inventory_control_session: InventoryControlSession,
     /// Most recent failed solve, if it happened after the last success.
     pub failure: Option<Failure>,
     /// Recalculate automatically after each completed edit.
@@ -147,6 +156,8 @@ impl Default for Editor {
             package: None,
             feeds: FeedFractions::new(),
             results: None,
+            inventory_control: None,
+            inventory_control_session: InventoryControlSession::default(),
             failure: None,
             auto_solve: false,
             path: None,
@@ -393,6 +404,7 @@ impl Editor {
         self.package = Some(project.package);
         self.feeds = project.feeds;
         self.results = project.results;
+        self.inventory_control = project.inventory_control;
         self.units = project.display_units;
         self.fit_requested = true;
     }
@@ -411,6 +423,7 @@ impl Editor {
                 .collect(),
             display_units: self.units,
             results: self.results.clone(),
+            inventory_control: self.inventory_control,
         })
     }
 
@@ -450,6 +463,60 @@ impl Editor {
         Ok(())
     }
 
+    /// Replaces one sheet after the entire CSV has been read and validated.
+    pub fn import_spreadsheet_csv(&mut self, id: UnitId, path: &Path) -> Result<(), String> {
+        let spec = read_spreadsheet_csv(path).map_err(|e| format!("CSV import failed: {e}"))?;
+        let count = spec.cells.len();
+        self.fs
+            .try_set_spec(
+                id,
+                UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)),
+            )
+            .map_err(|e| format!("CSV import failed: {e}"))?;
+        self.status = Some(format!("Imported {count} cells from {}.", path.display()));
+        Ok(())
+    }
+
+    pub(crate) fn current_spreadsheet_values(
+        &self,
+        id: UnitId,
+        fps: &Fingerprints,
+    ) -> Option<&BTreeMap<String, Result<f64, String>>> {
+        let results = self.results.as_ref()?;
+        if results.unit_currency(id, fps) != Currency::Current {
+            return None;
+        }
+        results.units.get(&id)?.spreadsheet.as_ref()
+    }
+
+    /// Writes the sheet's current values without changing project inputs.
+    pub fn export_spreadsheet_csv(&mut self, id: UnitId, path: &Path) -> Result<(), String> {
+        let fps = self.fingerprints();
+        let spec = self
+            .fs
+            .unit(id)
+            .and_then(|unit| SpreadsheetSpec::of(&unit.spec))
+            .ok_or("Choose a spreadsheet before exporting.")?;
+        let preview;
+        let values = if let Some(values) = self.current_spreadsheet_values(id, &fps) {
+            values
+        } else if spec.uses_streams() {
+            return Err("Solve to update the spreadsheet's stream values before exporting.".into());
+        } else {
+            preview = spec
+                .preview(&self.fs)
+                .into_iter()
+                .map(|(cell, result)| (cell.to_string(), result.map_err(|e| e.to_string())))
+                .collect();
+            &preview
+        };
+        let csv =
+            export_spreadsheet_csv(spec, values).map_err(|e| format!("CSV export failed: {e}"))?;
+        write_atomically(path, csv.as_bytes()).map_err(|e| format!("CSV export failed: {e}"))?;
+        self.status = Some(format!("Exported spreadsheet to {}.", path.display()));
+        Ok(())
+    }
+
     /// Records the serialized project at the last save or open and drops the
     /// cached modified state.
     pub(crate) fn set_saved(&mut self, saved: Option<String>) {
@@ -480,6 +547,7 @@ impl Editor {
             layout: self.layout.clone(),
             units: self.units,
             results: self.results.clone(),
+            inventory_control: self.inventory_control,
             modified,
         });
         modified
@@ -495,11 +563,11 @@ impl Editor {
         {
             return c.fingerprints.clone();
         }
-        let package_fp = match &self.package {
-            Some(p) => self.package_cache.get(p).fingerprint,
+        let package = match &self.package {
+            Some(p) => self.package_cache.get(p).built.as_ref().ok(),
             None => None,
         };
-        let fingerprints = Fingerprints::compute_with(&self.fs, &self.feeds, package_fp);
+        let fingerprints = Fingerprints::compute_prepared(&self.fs, &self.feeds, package);
         self.fingerprint_cache = Some(FingerprintCache {
             revision: self.fs.revision(),
             package: self.package.clone(),

@@ -40,6 +40,8 @@ pub enum Quantity {
     Density,
     /// Volume, stored in m³.
     Volume,
+    /// Area, stored in m².
+    Area,
     /// Volumetric flow, stored in m³/s.
     VolumeFlow,
     /// Length, stored in m.
@@ -107,6 +109,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::Si, Quantity::MolarEntropy) => "J/(mol K)",
             (_, Quantity::Density) => "kg/m³",
             (_, Quantity::Volume) => "m³",
+            (_, Quantity::Area) => "m²",
             (DisplayUnits::Si, Quantity::VolumeFlow) => "m³/s",
             (DisplayUnits::ProcessMetric, Quantity::VolumeFlow) => "m³/h",
             (_, Quantity::Length | Quantity::ElevationChange) => "m",
@@ -153,6 +156,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (
                 DisplayUnits::ProcessMetric,
                 Quantity::Volume
+                | Quantity::Area
                 | Quantity::Length
                 | Quantity::ElevationChange
                 | Quantity::Time
@@ -188,6 +192,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (
                 DisplayUnits::ProcessMetric,
                 Quantity::Volume
+                | Quantity::Area
                 | Quantity::Length
                 | Quantity::ElevationChange
                 | Quantity::Time
@@ -248,7 +253,7 @@ pub fn starting_value(q: Quantity) -> f64 {
         Quantity::MassFlow => 1.0,
         Quantity::VolumeFlow => 1e-3,
         Quantity::MolarEnthalpy | Quantity::MolarEntropy | Quantity::Density => 0.0,
-        Quantity::Volume | Quantity::Length => 1.0,
+        Quantity::Volume | Quantity::Area | Quantity::Length => 1.0,
         Quantity::Time => 60.0,
         Quantity::HeatTransferCoefficient => 100.0,
         Quantity::ThermalConductance => 1_000.0,

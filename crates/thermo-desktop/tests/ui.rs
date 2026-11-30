@@ -30,6 +30,47 @@ use thermo_desktop::view::{port_exit, port_pos, stream_route};
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
 
 #[test]
+fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    h.get_by_label("Flowsheet").click();
+    h.run();
+    h.get_by_label("PI inventory study…").click();
+    h.run();
+    h.get_by_label("Add PI inventory example").click();
+    h.run();
+    h.get_by_label("Committed steps: 0 / 20");
+    h.get_by_label("Step once").click();
+    h.run();
+    h.get_by_label("Committed steps: 1 / 20");
+
+    let path = std::env::temp_dir().join(format!(
+        "thermo-pi-study-ui-{}.flowsheet.json",
+        std::process::id()
+    ));
+    h.state_mut().editor_mut().save_to(&path).unwrap();
+    h.get_by_label("Step once").click();
+    h.run();
+    assert!(h.state().editor().is_modified());
+    h.state_mut().editor_mut().open_path(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    h.run();
+    h.get_by_label("Committed steps: 1 / 20");
+    assert!(!h.state().editor().is_modified());
+
+    h.get_by_label("Step once").click();
+    h.run();
+    h.get_by_label("Committed steps: 2 / 20");
+    let run = h
+        .state()
+        .editor()
+        .inventory_control
+        .unwrap()
+        .resume()
+        .unwrap();
+    assert!((run.history()[2].inventory.mol() - 34.375).abs() < 2e-13);
+}
+
+#[test]
 fn desktop_recycle_block_places_connects_solves_and_reloads() {
     let mut h = harness(
         FlowsheetApp::with_recycle_demonstration(),
@@ -382,6 +423,344 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
 }
 
 #[test]
+fn user_unit_mode_editor_configures_and_solves_a_portless_calculator() {
+    use flowsheet_core::units::simple_logical::CalculatorSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "calculator mode UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(500_000.0),
+            molar_flow_mol_s: None,
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    let tag = ed.fs.unit(feed).unwrap().name.clone();
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 0.0));
+    let stream = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(150.0, 100.0));
+    ed.selection = Some(Selection::Unit(unit));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Operating mode").click();
+    h.run();
+    h.get_by_label("Custom Unit").click();
+    h.run();
+    h.get_by_label("Output mappings");
+    h.get_by_label("Inlet values and formulas");
+    assert_eq!(h.state().editor().fs.unit(unit).unwrap().ports().len(), 3);
+    h.get_by_label("Operating mode").click();
+    h.run();
+    h.get_by_label("Calculator").click();
+    h.run();
+    assert!(h.state().editor().fs.unit(unit).unwrap().ports().is_empty());
+
+    h.get_by_label("Add cell").click();
+    h.run();
+    h.get_by_label("A1").click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "A1")
+        .click();
+    h.run();
+    h.event(Event::Text("=2 * 3".into()));
+    h.run();
+    h.get_by_label("Write A1 to process spec").click();
+    h.run();
+    h.get_by_label(&format!("{tag} · molar flow · Molar flow (mol/s)"))
+        .click();
+    h.run();
+    let calc = CalculatorSpec::of(&h.state().editor().fs.unit(unit).unwrap().spec).unwrap();
+    assert_eq!(calc.outputs[&"A1".parse().unwrap()].unit, feed);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let results = h.state().editor().results.as_ref().unwrap();
+    assert_eq!(results.streams[&stream].molar_flow_mol_s, 6.0);
+}
+
+#[test]
+fn desktop_custom_unit_configures_connects_solves_and_reloads() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{
+        CustomThermal, CustomUnitSpec, MaterialCellProperty, SpreadsheetCell, SpreadsheetSpec,
+        UserUnitSpec,
+    };
+    use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into(), "ethane".into()],
+        "Custom Unit UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 160.0));
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(390.0, 160.0));
+    let energy = ed.add_unit_at(UnitKind::EnergySource, egui::pos2(210.0, 40.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(320.0),
+            pressure_pa: Some(500_000.0),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![0.6, 0.4]);
+    ed.selection = Some(Selection::Unit(unit));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    for (role, label) in [
+        (Role::ComboBox, "Operating mode"),
+        (Role::Button, "Custom Unit"),
+        (Role::ComboBox, "Add cell"),
+        (Role::Button, "A1"),
+        (Role::ComboBox, "A1 input type"),
+        (Role::Button, "Inlet value"),
+        (Role::ComboBox, "A1 material property"),
+        (Role::Button, "Temperature (K)"),
+        (Role::ComboBox, "Add cell"),
+        (Role::Button, "B1"),
+        (Role::ComboBox, "Thermal specification"),
+        (Role::Button, "Outlet temperature"),
+        (Role::ComboBox, "Outlet temperature (K)"),
+        (Role::Button, "B1"),
+        (Role::TextInput, "B1"),
+    ] {
+        h.get_by_role_and_label(role, label).scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(role, label).click();
+        h.run();
+    }
+    h.event(Event::Text("=A1 + 30".into()));
+    h.run();
+    let a1 = "A1".parse().unwrap();
+    let b1 = "B1".parse().unwrap();
+    let expected = UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::Custom(
+        CustomUnitSpec {
+            sheet: SpreadsheetSpec {
+                cells: [
+                    (
+                        a1,
+                        SpreadsheetCell::Material {
+                            stream: None,
+                            property: MaterialCellProperty::Temperature,
+                        },
+                    ),
+                    (b1, SpreadsheetCell::Formula("=A1 + 30".into())),
+                ]
+                .into(),
+            },
+            thermal: CustomThermal::OutletTemperature(Some(b1)),
+            ..CustomUnitSpec::default()
+        },
+    )));
+    assert_eq!(h.state().editor().fs.unit(unit).unwrap().spec, expected);
+
+    h.get_by_label("Fit view").click();
+    h.run();
+    let connections = [
+        (PortRef::new(feed, 0), PortRef::new(unit, 0)),
+        (PortRef::new(unit, 1), PortRef::new(product, 0)),
+        (PortRef::new(energy, 0), PortRef::new(unit, 2)),
+    ];
+    let [inlet, outlet, duty] = connections.map(|(from, to)| {
+        let (start, end) = (nozzle(&h, from), nozzle(&h, to));
+        drag(&mut h, start, end);
+        let ed = h.state().editor();
+        let stream = ed.fs.stream_at(to).expect("canvas connection");
+        assert_eq!((stream.from, stream.to), (from, to));
+        stream.id
+    });
+    let check_result = |h: &mut Harness<FlowsheetApp>| {
+        let ed = h.state_mut().editor_mut();
+        let fingerprints = ed.fingerprints();
+        let results = ed.results.as_ref().expect("Custom Unit solve results");
+        assert_eq!(
+            results.unit_currency(unit, &fingerprints),
+            Currency::Current
+        );
+        let input = results.streams[&inlet].state.as_ref().unwrap();
+        let output = &results.streams[&outlet];
+        let state = output.state.as_ref().unwrap();
+        assert_eq!(state.temperature_k, 350.0);
+        assert_eq!(state.pressure_pa, input.pressure_pa);
+        assert_eq!(state.mole_fractions, input.mole_fractions);
+        assert_eq!(output.molar_flow_mol_s, 2.0);
+        let q = results.units[&unit].duty_w;
+        assert!(q > 0.0);
+        assert!((q - 2.0 * (state.enthalpy_j_mol - input.enthalpy_j_mol)).abs() < 1e-6);
+        assert_eq!(results.energy_streams[&duty].duty_w, q);
+    };
+
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    check_result(&mut h);
+    let path = std::env::temp_dir().join(format!(
+        "thermo-custom-unit-ui-{}.flowsheet.json",
+        std::process::id()
+    ));
+    let ed = h.state_mut().editor_mut();
+    ed.save_to(&path).unwrap();
+    let opened = ed.open_path(&path);
+    std::fs::remove_file(&path).unwrap();
+    opened.unwrap();
+    assert_eq!(ed.fs.unit(unit).unwrap().spec, expected);
+    for ((from, to), id) in connections.into_iter().zip([inlet, outlet, duty]) {
+        let stream = ed.fs.stream(id).unwrap();
+        assert_eq!((stream.from, stream.to), (from, to));
+    }
+    h.run();
+    check_result(&mut h);
+    h.state_mut().editor_mut().results = None;
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    check_result(&mut h);
+}
+
+#[test]
+fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{
+        MaterialCellProperty, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
+    };
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "spreadsheet I/O UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(2e6),
+            molar_flow_mol_s: None,
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    let feed_tag = ed.fs.unit(feed).unwrap().name.clone();
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 0.0));
+    let stream = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    let sheet = ed.add_unit_at(UnitKind::Spreadsheet, egui::pos2(140.0, 80.0));
+
+    // The path methods are the file-dialog callbacks; the harness opens no native dialogs.
+    let input = std::env::temp_dir().join(format!("thermo-sheet-input-{}.csv", std::process::id()));
+    let output =
+        std::env::temp_dir().join(format!("thermo-sheet-result-{}.csv", std::process::id()));
+    std::fs::write(&input, "0.01").unwrap();
+    ed.import_spreadsheet_csv(sheet, &input).unwrap();
+    let original = ed.fs.unit(sheet).unwrap().spec.clone();
+    let revision = ed.fs.revision();
+    std::fs::write(&input, "3,\"broken").unwrap();
+    assert!(
+        ed.import_spreadsheet_csv(sheet, &input)
+            .unwrap_err()
+            .contains("column 2")
+    );
+    assert_eq!(ed.fs.revision(), revision);
+    assert_eq!(ed.fs.unit(sheet).unwrap().spec, original);
+    std::fs::remove_file(&input).unwrap();
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Replace cells from CSV…");
+    h.get_by_label("Export values to CSV…");
+    for cell in ["B1", "C1"] {
+        h.get_by_label("Add cell").click();
+        h.run();
+        h.get_by_label(cell).click();
+        h.run();
+    }
+    h.get_by_label("B1 input type").click();
+    h.run();
+    h.get_by_label("Process input").click();
+    h.run();
+    h.get_by_label("B1 fixed process input").click();
+    h.run();
+    h.get_by_label(&format!("{feed_tag} · temperature")).click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "C1")
+        .click();
+    h.run();
+    h.event(Event::Text("=A1 * B1".into()));
+    h.run();
+    h.get_by_label("3.00000000e0");
+
+    h.get_by_label("Export cell via Set").click();
+    h.run();
+    h.get_by_label("Export C1").click();
+    h.run();
+    let writer = unit_of_kind(&h, UnitKind::Set);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(writer)));
+    h.get_by_label("Output units").click();
+    h.run();
+    h.get_by_label("Molar flow (mol/s)").click();
+    h.run();
+    h.get_by_label("Target").click();
+    h.run();
+    h.get_by_label(&format!("{feed_tag} · molar flow")).click();
+    h.run();
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.results.as_ref().unwrap().streams[&stream].molar_flow_mol_s,
+        3.0
+    );
+    assert_eq!(
+        SetTargetField::MolarFlow.input(&ed.fs.unit(feed).unwrap().spec),
+        Some(None)
+    );
+    ed.export_spreadsheet_csv(sheet, &output).unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), b"0.01,300,3\r\n");
+
+    let mut spec = SpreadsheetSpec::of(&ed.fs.unit(sheet).unwrap().spec)
+        .unwrap()
+        .clone();
+    spec.cells.insert(
+        "D1".parse().unwrap(),
+        SpreadsheetCell::Material {
+            stream: Some(stream),
+            property: MaterialCellProperty::MolarFlow,
+        },
+    );
+    ed.fs.set_spec(
+        sheet,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)),
+    );
+    assert!(
+        ed.export_spreadsheet_csv(sheet, &output)
+            .unwrap_err()
+            .contains("Solve to update")
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), b"0.01,300,3\r\n");
+    std::fs::remove_file(output).unwrap();
+}
+
+#[test]
 fn dragging_from_outlet_to_inlet_creates_a_stream() {
     let mut h = harness(
         two_units(UnitKind::Feed, UnitKind::Product),
@@ -665,6 +1044,61 @@ fn logical_stream_specs_and_exchange_use_the_properties_panel() {
 }
 
 #[test]
+fn stream_cutter_palette_destination_and_solve() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{CutterDestination, StreamCutterSpec};
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["methane".into()],
+        "single-component cutter UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-180.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(180.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(410.0),
+            pressure_pa: Some(4e6),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Stream cutter").scroll_to_me();
+    h.run();
+    h.get_by_label("Stream cutter").click();
+    h.run();
+    let cutter = unit_of_kind(&h, UnitKind::StreamCutter);
+    h.get_by_label("Destination package").click();
+    h.run();
+    h.get_by_label("Alternate (PR-BM)").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.fs.unit(cutter).unwrap().spec,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination: Some(CutterDestination::Alternate)
+        }),)
+    );
+    ed.connect(PortRef::new(feed, 0), PortRef::new(cutter, 0))
+        .unwrap();
+    let outlet = ed
+        .connect(PortRef::new(cutter, 1), PortRef::new(product, 0))
+        .unwrap();
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let results = h.state().editor().results.as_ref().unwrap();
+    assert_ne!(
+        results.streams[&outlet].provenance.as_ref().unwrap().model,
+        results.provenance.model
+    );
+}
+
+#[test]
 fn virtual_stream_palette_form_and_results() {
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::VirtualStreamSpec;
@@ -836,6 +1270,91 @@ fn set_links_are_selected_and_solved_from_the_properties_panel() {
 }
 
 #[test]
+fn adjust_links_bounds_and_tolerance_are_editable_and_solve_from_the_panel() {
+    use flowsheet_core::units::simple_logical::AdjustSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    for category in PaletteCategory::ALL {
+        app.set_palette_category_open(category, category == PaletteCategory::Logical);
+    }
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "pure methane Adjust UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: None,
+            pressure_pa: Some(2e6),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 0.0));
+    let stream = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    ed.fs.rename_stream(stream, "Measured temperature");
+    let feed_name = ed.fs.unit(feed).unwrap().name.clone();
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Adjust").scroll_to_me();
+    h.run();
+    h.get_by_label("Adjust").click();
+    h.run();
+    let block = unit_of_kind(&h, UnitKind::Adjust);
+    h.get_by_label("Measurement").click();
+    h.run();
+    h.get_by_label("Measured temperature").click();
+    h.run();
+    h.get_by_label("Adjustable input").click();
+    h.run();
+    h.get_by_label(&format!("{feed_name} · temperature"))
+        .click();
+    h.run();
+    for (label, value) in [
+        ("Setpoint", "50"),
+        ("Absolute tolerance", "0.01"),
+        ("Lower bound", "30"),
+        ("Upper bound", "70"),
+    ] {
+        h.get_all_by_label("Enter value").next().unwrap().click();
+        h.run();
+        h.get_by_label(label).click();
+        h.run();
+        h.event(Event::Text(value.into()));
+        key(&mut h, Key::Enter);
+        h.run();
+    }
+    let ed = h.state().editor();
+    let spec = AdjustSpec::of(&ed.fs.unit(block).unwrap().spec).unwrap();
+    assert_eq!(spec.setpoint, Some(323.15));
+    assert_eq!(spec.tolerance, Some(0.01));
+    assert_eq!(spec.lower_bound, Some(303.15));
+    assert_eq!(spec.upper_bound, Some(343.15));
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Adjusted input");
+    h.get_by_label("Setpoint residual");
+    let ed = h.state().editor();
+    let r = ed.results.as_ref().unwrap().units[&block].adjust.unwrap();
+    assert!((r.input - 323.15).abs() <= 0.01);
+    assert!(r.residual.abs() <= 0.01);
+    assert!(matches!(
+        ed.fs.unit(feed).unwrap().spec,
+        UnitSpec::Feed {
+            temperature_k: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn balance_audit_form_reports_residuals_and_missing_references() {
     use flowsheet_core::units::simple_logical::{AuditDirection, BalanceSpec};
 
@@ -887,6 +1406,90 @@ fn balance_audit_form_reports_residuals_and_missing_references() {
     h.get_by_label(&format!(
         "unavailable balance reference to material stream {outlet}"
     ));
+}
+
+#[test]
+fn balance_total_molar_flow_is_editable_solved_and_saved_from_desktop() {
+    use flowsheet_core::units::simple_logical::BalanceSolveSpec;
+    use flowsheet_project::{CubicVariantChoice, DisplayUnitSet, PackageSelection, Project};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Balance desktop test",
+    ));
+    ed.units = DisplayUnitSet::Si;
+    let mut add_feed = |y, flow, stream_name| {
+        let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, y));
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(320.0),
+                pressure_pa: Some(5e5),
+                molar_flow_mol_s: flow,
+            },
+        );
+        ed.feeds.insert(feed, vec![1.0]);
+        let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, y));
+        let stream = ed
+            .fs
+            .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+        ed.fs.rename_stream(stream, stream_name);
+        feed
+    };
+    let feed = add_feed(0.0, None, "Flow to solve");
+    add_feed(140.0, Some(5.0), "Known crossing");
+    let feed_name = ed.fs.unit(feed).unwrap().name.clone();
+    let block = ed.add_unit_at(UnitKind::Balance, egui::pos2(0.0, 280.0));
+    ed.selection = Some(Selection::Unit(block));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Solve total molar flow").click();
+    h.run();
+    h.get_by_label("Adjustable feed").click();
+    h.run();
+    h.get_by_label(&format!("{feed_name} · molar flow")).click();
+    h.run();
+    for (label, value) in [
+        ("Lower flow bound", "1"),
+        ("Upper flow bound", "9"),
+        ("Absolute flow tolerance", "0.000001"),
+    ] {
+        h.get_all_by_label("Enter value").next().unwrap().click();
+        h.run();
+        h.get_by_label(label).click();
+        h.run();
+        h.event(Event::Text(value.into()));
+        key(&mut h, Key::Enter);
+        h.run();
+    }
+    for name in ["Known crossing (material", "Flow to solve (material"] {
+        h.get_by_label("Add reference").click();
+        h.run();
+        h.get_by_label_contains(name).click();
+        h.run();
+    }
+    h.get_all_by_label("Out").nth(1).unwrap().click();
+    h.run();
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Solved feed molar flow");
+    h.get_by_label("Total molar flow residual");
+    let desktop_project = h.state().editor().to_project().unwrap();
+    let reloaded = Project::from_json(&desktop_project.to_json().unwrap()).unwrap();
+    let spec = BalanceSolveSpec::of(&reloaded.flowsheet.unit(block).unwrap().spec).unwrap();
+    assert_eq!(spec.adjustable.unwrap().unit, feed);
+    assert_eq!(spec.lower_bound_mol_s, Some(1.0));
+    assert_eq!(spec.upper_bound_mol_s, Some(9.0));
+    assert_eq!(spec.tolerance_mol_s, Some(1e-6));
+    let solved = reloaded.results.as_ref().unwrap().units[&block]
+        .balance_solve
+        .unwrap();
+    assert_eq!(solved.input_mol_s, 5.0);
+    assert_eq!(solved.residual_mol_s, 0.0);
 }
 
 #[test]
@@ -1114,7 +1717,7 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
 #[test]
 fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     use flowsheet_core::units::HeatTransportSpec;
-    use flowsheet_core::units::heat_transport::{AirCoolerSpec, FiredHeaterSpec};
+    use flowsheet_core::units::heat_transport::{AirCoolerAirSide, AirCoolerSpec, FiredHeaterSpec};
     use flowsheet_core::{EnergySourceDuty, ThermalSpec};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
@@ -1149,8 +1752,10 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
         cooler,
         UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(AirCoolerSpec {
             ambient_temperature_k: Some(280.0),
-            air_mass_flow_kg_s: Some(2.0),
-            fan_power_w: 75.0,
+            air_side: AirCoolerAirSide::Specified {
+                air_mass_flow_kg_s: Some(2.0),
+                fan_power_w: 75.0,
+            },
             ..Default::default()
         })),
     );
@@ -1196,10 +1801,153 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
 }
 
 #[test]
+fn pipe_segment_switches_to_the_gas_model_and_solves() {
+    use flowsheet_core::units::HeatTransportSpec;
+    use flowsheet_core::units::heat_transport::{PipeFlowModel, PipeSegmentSpec};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "single-component gas pipe UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 150.0));
+    let pipe = ed.add_unit_at(UnitKind::PipeSegment, egui::pos2(210.0, 150.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(360.0, 150.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(320.0),
+            pressure_pa: Some(2e6),
+            molar_flow_mol_s: Some(90.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(pipe, 0))
+        .unwrap();
+    let outlet = ed
+        .fs
+        .connect(PortRef::new(pipe, 1), PortRef::new(product, 0))
+        .unwrap();
+    let spec = PipeSegmentSpec {
+        flow_model: PipeFlowModel::IncompressibleLiquid {
+            reference_density_kg_m3: Some(997.0),
+        },
+        length_m: Some(60.0),
+        inside_diameter_m: Some(0.1),
+        darcy_friction_factor: Some(0.02),
+        elevation_change_m: 0.0,
+    };
+    ed.fs.set_spec(
+        pipe,
+        UnitSpec::HeatTransport(HeatTransportSpec::PipeSegment(spec.clone())),
+    );
+    ed.selection = Some(Selection::Unit(pipe));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Reference density");
+    h.get_by_label("Low-Mach compressible gas").click();
+    h.run();
+    assert!(h.query_by_label("Reference density").is_none());
+    assert_eq!(
+        h.state().editor().fs.unit(pipe).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+            flow_model: PipeFlowModel::LowMachGas,
+            ..spec
+        })),
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Net pressure drop (inlet − outlet)");
+    let result = h.state().editor().results.as_ref().unwrap();
+    assert!(result.streams[&outlet].state.as_ref().unwrap().pressure_pa < 2e6);
+
+    h.get_by_label("Homogeneous vapor–liquid").click();
+    h.run();
+    assert!(h.query_by_label("Reference density").is_none());
+    assert_eq!(
+        h.state().editor().fs.unit(pipe).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::PipeSegment(PipeSegmentSpec {
+            flow_model: PipeFlowModel::HomogeneousVaporLiquid,
+            ..spec
+        })),
+    );
+}
+
+#[test]
+fn relief_valve_inspector_enables_the_ideal_basis_and_shows_the_nozzle_estimate() {
+    use flowsheet_core::units::HeatTransportSpec;
+    use flowsheet_core::units::heat_transport::ReliefValveSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["nitrogen".into()],
+        "prescribed relief case form test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(40.0, 150.0));
+    let relief = ed.add_unit_at(UnitKind::ReliefValve, egui::pos2(220.0, 150.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(420.0, 150.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(300_000.0),
+            molar_flow_mol_s: Some(100.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(relief, 0))
+        .unwrap();
+    ed.fs
+        .connect(PortRef::new(relief, 1), PortRef::new(product, 0))
+        .unwrap();
+    ed.selection = Some(Selection::Unit(relief));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Choked ideal gas").click();
+    h.run();
+    h.get_by_label("Back pressure");
+    h.get_by_label("Gas cp/cv");
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.fs.unit(relief).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::ReliefValve(
+            ReliefValveSpec::ChokedIdealGas {
+                back_pressure_pa: None,
+                heat_capacity_ratio: None,
+            }
+        ))
+    );
+    ed.fs.set_spec(
+        relief,
+        UnitSpec::HeatTransport(HeatTransportSpec::ReliefValve(
+            ReliefValveSpec::ChokedIdealGas {
+                back_pressure_pa: Some(101_325.0),
+                heat_capacity_ratio: Some(1.4),
+            },
+        )),
+    );
+    h.run();
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Ideal sonic throat area");
+    h.get_by_label("Ideal choking limit (back pressure)");
+}
+
+#[test]
 fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() {
     use flowsheet_core::ExchangerSpec;
     use flowsheet_core::units::HeatTransportSpec;
-    use flowsheet_core::units::heat_transport::{AirCoolerSpec, AirCoolerThermal};
+    use flowsheet_core::units::heat_transport::{
+        AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal,
+    };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
     let mut app = FlowsheetApp::default();
@@ -1228,8 +1976,10 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     }
     let mut air_spec = AirCoolerSpec {
         ambient_temperature_k: Some(295.0),
-        air_mass_flow_kg_s: Some(4.0),
-        fan_power_w: 500.0,
+        air_side: AirCoolerAirSide::Specified {
+            air_mass_flow_kg_s: Some(4.0),
+            fan_power_w: 500.0,
+        },
         ..Default::default()
     };
     ed.fs.set_spec(
@@ -1255,7 +2005,11 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
         .unwrap();
     ed.selection = Some(Selection::Unit(exchanger));
 
-    let mut h = harness(app, egui::Theme::Dark);
+    let mut h = Harness::builder()
+        .with_size(vec2(WINDOW.x, 1200.0))
+        .with_theme(egui::Theme::Dark)
+        .build_eframe(move |_cc| app);
+    h.run();
     h.get_by_label("Fixed hot-end approach").click();
     h.run();
     h.get_by_label("Hot inlet − cold outlet");
@@ -1328,10 +2082,42 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.get_by_label("Pre-fan air outlet temperature");
     h.get_by_label("Achieved hot-end approach");
     h.get_by_label("Achieved cold-end approach");
+
+    h.get_by_label("Fan curve rating").click();
+    h.run();
+    h.get_by_label("Ambient air pressure");
+    h.get_by_label("Air-path reference flow area");
+    let UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(mut spec)) =
+        h.state().editor().fs.unit(cooler).unwrap().spec.clone()
+    else {
+        panic!("expected air cooler specification");
+    };
+    assert!(matches!(spec.air_side, AirCoolerAirSide::FanRating(_)));
+    spec.air_side = AirCoolerAirSide::FanRating(Box::new(AirCoolerFanRating {
+        ambient_pressure_pa: Some(86_115.0),
+        reference_density_kg_m3: Some(1.2),
+        low_flow_m3_s: Some(4.0),
+        low_flow_total_pressure_pa: Some(300.0),
+        high_flow_m3_s: Some(12.0),
+        high_flow_total_pressure_pa: Some(100.0),
+        reference_flow_area_m2: Some(0.8),
+        total_loss_coefficient: Some(4.0),
+        total_efficiency: Some(0.6),
+    }));
+    h.state_mut().editor_mut().fs.set_spec(
+        cooler,
+        UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(spec)),
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Rated air volume flow");
+    h.get_by_label("Rated dry-air mass flow");
+    h.get_by_label("Fan total pressure rise");
+    h.get_by_label("Fan shaft power");
 }
 
 #[test]
-fn multi_stream_exchanger_solves_a_fixed_terminal_approach_from_properties() {
+fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_properties() {
     use flowsheet_core::units::HeatTransportSpec;
     use flowsheet_core::units::heat_transport::{ExchangerPassThermal, MultiStreamExchangerSpec};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
@@ -1390,6 +2176,9 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_from_properties() {
         reference_pass: 1,
         approach_k: Some(0.0),
     };
+    h.get_by_label("Full-span zones").click();
+    h.run();
+    spec.check_internal_zones = true;
     assert_eq!(
         h.state().editor().fs.unit(exchanger).unwrap().spec,
         UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(spec)),
@@ -1401,6 +2190,9 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_from_properties() {
     h.get_by_label("Pass 1 duty (+ into fluid)");
     h.get_by_label("Pass 2 duty (+ into fluid)");
     h.get_by_label("Pass 2 terminal approach");
+    h.get_by_label("Minimum zone approach");
+    h.get_by_label("Zone pinch location");
+    h.get_by_label("Hot pass 1, cold pass 2 at 100.00% duty from the cold end");
     let result = h.state().editor().results.as_ref().unwrap();
     assert!(result.units[&exchanger].transferred_duty_w.unwrap() > 0.0);
     assert_eq!(
@@ -2474,7 +3266,11 @@ fn petroleum_fractionator_form_offers_steam_and_volume_products() {
     h.get_by_label("Side products");
     h.get_by_label("Product 1 molar flow");
     h.get_by_label("Product 2 volume flow");
-    h.get_by_label("Stripping steam (no reboiler)").click();
+    h.get_by_label("Stripping steam (no reboiler)")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("Stripping steam (no reboiler)")
+        .click_accesskit();
     h.run();
     let unit = h.state().editor().fs.unit(column).unwrap();
     let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(s)) = &unit.spec else {
@@ -2486,10 +3282,10 @@ fn petroleum_fractionator_form_offers_steam_and_volume_products() {
 }
 
 #[test]
-fn petroleum_fractionator_form_offers_cut_point_products() {
+fn petroleum_fractionator_form_offers_side_product_curve_specs() {
     use flowsheet_core::units::{
         ColumnSpec,
-        columns::{CurveBasis, CutPoint, DrawRate, PetroleumFractionatorSpec},
+        columns::{CurveBasis, CutPoint, DrawRate, GapOverlap, PetroleumFractionatorSpec},
     };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
@@ -2538,6 +3334,30 @@ fn petroleum_fractionator_form_offers_cut_point_products() {
     assert_eq!(cut.basis, CurveBasis::AstmD86);
     assert_eq!(cut.volume_percent, 95.0);
     assert_eq!(cut.temperature_k, None);
+
+    let gap_option = "5–95% gap / overlap (TBP / D86)";
+    h.get_by_label(gap_option).scroll_to_me();
+    h.run();
+    h.get_by_label(gap_option).click_accesskit();
+    h.run();
+    assert_eq!(rate(&h), DrawRate::GapOverlap(GapOverlap::default()));
+    h.get_by_label("Product 1 comparison product");
+    h.get_by_label("Product 1 gap / overlap");
+
+    let light_end_option = "Include ethane and propane in TBP";
+    h.get_by_label(light_end_option).scroll_to_me();
+    h.run();
+    h.get_by_label(light_end_option).click_accesskit();
+    h.run();
+    let unit = h.state().editor().fs.unit(column).unwrap();
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)) = &unit.spec else {
+        panic!("{:?}", unit.spec)
+    };
+    assert!(spec.include_light_ends);
+    assert_eq!(
+        spec.products[0].rate,
+        DrawRate::GapOverlap(GapOverlap::default())
+    );
 }
 
 #[test]
@@ -2639,23 +3459,21 @@ fn petroleum_fractionator_form_edits_pump_arounds_and_side_strippers() {
         )
         .unwrap();
     ed.selection = Some(Selection::Unit(column));
-    // A tall window, so the side-section fields below the column form are
-    // on screen and can be clicked.
-    let mut h = Harness::builder()
-        .with_size(vec2(WINDOW.x, 3200.0))
-        .with_theme(egui::Theme::Dark)
-        .build_eframe(move |_cc| app);
-    h.run();
+    let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Pump-arounds");
     h.get_by_label("Pump-around 1 draw stage");
     h.get_by_label("Pump-around 1 return temperature");
     h.get_by_label("Side strippers");
     h.get_by_label("Stripper 1 stages");
     h.get_by_label("Stripper 1 vapor return stage");
-    h.get_by_label("Reboiler (boilup ratio)").click();
+    h.get_by_label("Reboiler (boilup ratio)").scroll_to_me();
+    h.run();
+    h.get_by_label("Reboiler (boilup ratio)").click_accesskit();
     h.run();
     h.get_by_label("Stripper 1 boilup ratio");
-    h.get_by_label("Duty removed").click();
+    h.get_by_label("Duty removed").scroll_to_me();
+    h.run();
+    h.get_by_label("Duty removed").click_accesskit();
     h.run();
     h.get_by_label("Pump-around 1 duty (removed)");
     let unit = h.state().editor().fs.unit(column).unwrap();

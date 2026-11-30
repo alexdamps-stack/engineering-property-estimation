@@ -15,6 +15,7 @@ use flowsheet_project::{CubicVariantChoice, PackageChoice, PackageSelection, for
 
 use crate::canvas;
 use crate::editor::{Editor, ItemStatus};
+use crate::inventory_control;
 use crate::panels::{self, BottomTab};
 use crate::symbols::{Theme, draw_unit, icon_rect};
 use crate::units::{DisplayUnits, DisplayUnitsExt};
@@ -112,6 +113,7 @@ pub struct FlowsheetApp {
     new_project: Option<NewProjectDialog>,
     confirm: Option<Pending>,
     allow_close: bool,
+    inventory_control_open: bool,
     title: String,
     /// Palette categories toggled away from [`palette_open_by_default`].
     palette_toggled: BTreeSet<PaletteCategory>,
@@ -313,6 +315,13 @@ impl eframe::App for FlowsheetApp {
 
         self.new_project_window(&ctx);
         self.confirm_window(&ctx);
+        if self.inventory_control_open
+            && !self.dialog_open()
+            && !self.allow_close
+            && !ctx.input(|i| i.viewport().close_requested())
+        {
+            inventory_control::show(&ctx, &mut self.inventory_control_open, &mut self.editor);
+        }
 
         if self.allow_close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -367,6 +376,15 @@ impl FlowsheetApp {
                     self.editor.cancel_solve();
                 }
                 ui.checkbox(&mut self.editor.auto_solve, "Auto-solve after edits");
+                if ui
+                    .add_enabled(
+                        self.editor.package.is_some(),
+                        egui::Button::new("PI inventory study…"),
+                    )
+                    .clicked()
+                {
+                    self.inventory_control_open = true;
+                }
             });
             ui.menu_button("View", |ui| {
                 if ui.button("Fit view").clicked() {

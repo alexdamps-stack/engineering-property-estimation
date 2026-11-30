@@ -36,7 +36,7 @@ A material stream holds:
 | Properties | Molar enthalpy and entropy, molar mass, mass flow, per-phase density, Z, and further properties the package supports |
 | Provenance | Property package, model and data versions, calculation status, solver diagnostics |
 
-Energy streams (#171, A17) carry a duty in W, positive in the stream direction, that is, into the destination unit; unit duties keep the convention "positive into the unit" (section 2.3). An energy stream connects energy ports only and is determined by exactly one end: an energy source (specified, or reporting the duty its unit calculates), a heater or cooler that calculates its duty, or a heater set to take its duty from the stream. Details: [A17 architecture](a17-architecture.md), section 7. One property package applies to the whole flowsheet initially; mixing packages between streams is deferred, because it needs explicit conversion rules.
+Energy streams (#171, A17) carry a duty in W, positive in the stream direction, that is, into the destination unit; unit duties keep the convention "positive into the unit" (section 2.3). An energy stream connects energy ports only and is determined by exactly one end: an energy source (specified, or reporting the duty its unit calculates), a heater or cooler that calculates its duty, or a heater set to take its duty from the stream. Details: [A17 architecture](a17-architecture.md), section 7. Feeds use the default property package. A [stream cutter](stream-cutter.md) can switch a downstream region between PR and PR-BM on an acyclic flowsheet.
 
 ### 2.3 Unit operations and specifications — *implemented (A8)*
 
@@ -49,7 +49,7 @@ Each unit has material and optional energy ports, with variable ports where the 
 | Mixer | 2 in (`in 1`, `in 2`), 1 out | Outlet pressure: lowest inlet pressure, or a value not above it | Lowest inlet pressure; adiabatic | Sum of flowing inlet flows and enthalpies, then PH flash |
 | Heater / cooler | 1 in, 1 out | One of: outlet T or duty (W, positive into the unit); plus pressure drop | Outlet T; pressure drop 0 | TP or PH flash; duty reported |
 | Valve | 1 in, 1 out | One of: outlet pressure or pressure drop | Outlet pressure | Isenthalpic PH flash |
-| Pipe segment (A17, #183) | 1 in, 1 out | Length, inside diameter, Darcy friction factor, elevation change, optional reference density | Level pipe, package engineering liquid density | Adiabatic single-liquid Darcy–Weisbach pressure loss, signed elevation head, and PH flash. [Pipe model](a17-status.md#pipe-segment) |
+| Pipe segment (A17, #183) | 1 in, 1 out, optional heat port reports zero | Flow model, length, inside diameter, Darcy friction factor, elevation change, optional liquid reference density | Incompressible liquid, level pipe, package engineering liquid density | Adiabatic single-liquid, low-Mach single-vapor, or homogeneous vapor–liquid flow with Darcy–Weisbach friction, signed elevation head, and package PH states. [Pipe models](a17-status.md#pipe-segment) |
 | Two-phase separator | 1 in, 2 out (`vapor`, `liquid`) | Adiabatic, or one of outlet T / duty; plus pressure drop | Adiabatic, pressure drop 0 | Flash at outlet conditions; if single phase, the absent outlet carries zero flow, no state and a warning |
 | Splitter | 1 in, 2 out (`out 1`, `out 2`) | Fraction of the inlet flow to `out 1`, 0 to 1 | — | Inlet state copied to both outlets |
 | Virtual Stream (A17, #173 and #174) | 1–12 numbered inlets and 1–12 numbered outlets | Source inlet and a nonnegative flow factor per outlet | 1 inlet, 1 outlet, source inlet 1, factor 1 | Copies the source state without a flash. Reports the signed excess or deficit of material and enthalpy across all ports. |
@@ -89,6 +89,10 @@ Empty streams can pass through thermal units with a warning. A final result requ
 Project files use JSON with a top-level `format_version`. Writers use version 4, and readers accept versions 1 through 4. Version 4 adds energy connections and A17 units, including the reactor specifications and result records. Projects declaring versions 1 through 3 cannot contain A17 unit kinds. A project stores the components, property package selection, units, streams, specifications, canvas layout, and display settings. Results include their engine, model, and data provenance. Results with incompatible provenance are shown as stale until recalculated.
 
 Reading and writing support up to 64 MiB, 10,000 units, and 20,000 streams. New identifiers stay within the range of integers that JSON readers can exchange exactly. Duplicate layout entries and stored compositions that have the wrong number of components are rejected. Both the editor and the project API save through an atomic replacement of the destination file.
+
+The optional PI inventory study stores its settings and committed step count in
+the project. Open it from the **Flowsheet** menu to run or resume it.
+[PI inventory study](a17-dynamic-controls.md)
 
 ## 3. Main window
 

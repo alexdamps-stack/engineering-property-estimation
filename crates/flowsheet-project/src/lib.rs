@@ -27,11 +27,13 @@ mod acceptance;
 mod demonstration;
 mod error;
 mod fingerprint;
+mod inventory_control;
 mod package;
 mod project;
 mod reactor_records;
 mod records;
 mod results;
+mod spreadsheet_csv;
 mod time;
 
 pub use acceptance::{AcceptanceReport, run_acceptance};
@@ -40,6 +42,10 @@ pub use demonstration::{
 };
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
+pub use inventory_control::{
+    InletCommand, InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
+    InventorySample, MAX_INVENTORY_CONTROL_STEPS,
+};
 pub use package::{
     CubicVariantChoice, PackageChoice, PackageSelection, PreparedPackage, Provenance,
 };
@@ -49,13 +55,15 @@ pub use project::{
     write_atomically,
 };
 pub use results::{
-    AbsorberProfile, AuditResiduals, Currency, DistillationColumnEstimate, EnergyStreamResult,
-    EngineeringDensityResult, LiquidExtractorProfile, MaterialExchangeResult, PhaseResult,
+    AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, Currency,
+    DistillationColumnEstimate, EnergyStreamResult, EngineeringDensityResult,
+    ExchangerZonePinchResult, LiquidExtractorProfile, MaterialExchangeResult, PhaseResult,
     ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionResult,
-    RecycleResult, ResultSet, RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate,
-    SideStripperResult, StageLiquidSplitProfile, StateResult, StreamResult,
+    RecycleResult, ReliefNozzleEstimate, ResultSet, RotatingPerformance, RotatingStageResult,
+    ShortcutColumnEstimate, SideStripperResult, StageLiquidSplitProfile, StateResult, StreamResult,
     ThreePhaseColumnProfile, TransportResult, UnitResult,
 };
+pub use spreadsheet_csv::{export_spreadsheet_csv, parse_spreadsheet_csv, read_spreadsheet_csv};
 pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
 pub use time::format_utc;
 
@@ -65,4 +73,4 @@ pub use time::format_utc;
 /// It also names the stream transport-property methods and data (#225),
 /// `thermo_models::TRANSPORT_MODEL_VERSION` and
 /// `thermo_data::TRANSPORT_DATA_VERSION`, which stored phase results carry.
-pub const ENGINE_REVISION: &str = "flowsheet-core a17-integrated-v9; transport-v1 2026-11-24.1";
+pub const ENGINE_REVISION: &str = "flowsheet-core a17-integrated-v10; transport-v1 2026-11-24.1";

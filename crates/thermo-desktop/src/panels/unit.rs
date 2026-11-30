@@ -2,13 +2,11 @@
 //! and results.
 
 use eframe::egui::{self, DragValue, RichText, Ui};
-use flowsheet_core::units::HeatTransportSpec;
-use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
-use flowsheet_core::units::simple_logical::CellAddress;
-use flowsheet_core::units::simple_logical::{BalanceSpec, SetSpec};
+use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
+use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
 };
@@ -17,7 +15,10 @@ use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use super::presentation::stream_summary;
 use super::reaction::chemistry_form;
-use super::spec::{spec_form, spreadsheet};
+use super::spec::{
+    adjustable_quantity, difference_quantity, measurement_quantity, spec_form, spreadsheet,
+    user_unit,
+};
 use super::{status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
@@ -47,25 +48,27 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
 
     ui.add_space(8.0);
     ui.strong("Specification");
+    if unit.kind == UnitKind::Spreadsheet {
+        ui.push_id(("spreadsheet", id), |ui| spreadsheet::panel(ui, ed, id));
+        return;
+    }
     let mut spec = unit.spec.clone();
     let u = ed.units;
     let components = ed
         .package
         .as_ref()
         .map_or(&[][..], |p| p.components.as_slice());
-    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &mut spec {
-        ui.push_id(("spreadsheet", id), |ui| {
-            spreadsheet::form(ui, spec, &ed.fs)
-        });
+    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
+        ui.push_id(("user_unit", id), |ui| user_unit::form(ui, spec, &ed.fs));
     } else {
         egui::Grid::new(("spec", id))
             .num_columns(2)
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
-                spec_form(ui, unit.kind, &mut spec, u, components, &ed.fs);
+                spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
                 for writer in ed.fs.units() {
-                    if let Some(target) = SetSpec::of(&writer.spec).and_then(|s| s.target)
-                        && target.unit == id
+                    for (_, target) in
+                        SetSpec::writes(writer).filter(|(_, target)| target.unit == id)
                     {
                         ui.label(format!("Linked {}", target.field.label()));
                         if ui.link(&writer.name).clicked() {
@@ -78,7 +81,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     }
     chemistry_form(ui, &mut spec, components, u);
     let issues = spec.issues();
-    if let Some(s @ BalanceSpec::Audit { .. }) = BalanceSpec::of(&spec)
+    if let Some(s) = BalanceSpec::of(&spec).filter(|s| !matches!(s, BalanceSpec::Legacy))
         && let Some(message) = s.reference_error(&ed.fs)
     {
         ui.colored_label(theme.error, message);
@@ -100,8 +103,8 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     }
 
     let ports = unit.ports();
-    if !matches!(unit.kind, UnitKind::Set | UnitKind::Spreadsheet)
-        && (unit.kind != UnitKind::Balance || !ports.is_empty())
+    if !matches!(unit.kind, UnitKind::Set | UnitKind::Adjust)
+        && (!matches!(unit.kind, UnitKind::Balance | UnitKind::UserUnit) || !ports.is_empty())
     {
         ui.add_space(8.0);
         ui.strong("Connections");
@@ -133,7 +136,11 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
             });
     }
 
-    unit_results(ui, ed, id, status, &fps);
+    if let Some(calculator) = CalculatorSpec::of(&unit.spec) {
+        spreadsheet::show_values(ui, ed, id, &calculator.sheet);
+    } else {
+        unit_results(ui, ed, id, status, &fps);
+    }
     ui.add_space(12.0);
     if ui.button("Delete unit").clicked() {
         ed.delete_selection();
@@ -237,21 +244,43 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             return;
         };
         let stale = status == ItemStatus::Stale;
-        if let Some(cells) = &r.spreadsheet {
-            if cells.is_empty() {
-                ui.label("No cells configured.");
-            }
-            egui::Grid::new(("spreadsheet_results", id)).num_columns(2).show(ui, |ui| {
-                for address in CellAddress::all().map(|cell| cell.to_string()) {
-                    let Some(result) = cells.get(&address) else { continue };
-                    ui.label(address);
-                    match result {
-                        Ok(value) => ui.label(value_text(format!("{value:.8e}"), stale)),
-                        Err(error) if stale => ui.label(value_text(error.clone(), true)),
-                        Err(error) => ui.colored_label(theme.error, error),
-                    };
+        if let Some(p) = &r.provenance {
+            ui.label(value_text(format!("Model {} ({})", p.model, p.model_version), stale));
+        }
+        if let Some(solution) = r.balance_solve {
+            egui::Grid::new(("balance_solve_results", id)).num_columns(2).show(ui, |ui| {
+                for (label, value) in [
+                    ("Solved feed molar flow", solution.input_mol_s),
+                    ("Total molar flow residual", solution.residual_mol_s),
+                ] {
+                    ui.label(label);
+                    ui.label(value_text(format_quantity(u, Quantity::MolarFlow, value), stale));
                     ui.end_row();
                 }
+                ui.label("Flowsheet trials");
+                ui.label(value_text(solution.evaluations.to_string(), stale));
+                ui.end_row();
+            });
+            return;
+        }
+        if let Some(adjust) = r.adjust {
+            let spec = unit.and_then(|unit| AdjustSpec::of(&unit.spec)).filter(|_| !stale);
+            let input = spec.and_then(|s| s.adjustable).map(|t| adjustable_quantity(t.field));
+            let measurement = spec.and_then(|s| s.measurement).and_then(measurement_quantity);
+            egui::Grid::new(("adjust_results", id)).num_columns(2).show(ui, |ui| {
+                for (label, value, q) in [
+                    ("Adjusted input", adjust.input, input),
+                    ("Measured value", adjust.measured, measurement),
+                    ("Setpoint residual", adjust.residual, measurement.map(difference_quantity)),
+                ] {
+                    ui.label(label);
+                    let text = q.map_or_else(|| format!("{value:.8e} SI"), |q| format_quantity(u, q, value));
+                    ui.label(value_text(text, stale));
+                    ui.end_row();
+                }
+                ui.label("Flowsheet trials");
+                ui.label(value_text(adjust.evaluations.to_string(), stale));
+                ui.end_row();
             });
             return;
         }
@@ -319,11 +348,23 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 if let Some(m) = &r.rotating {
                     rotating_rows(ui, u, stale, m);
                 }
+                if let Some(relief) = &r.relief_valve {
+                    ui.label("Ideal sonic throat area");
+                    ui.label(value_text(format!("{:.6e} m²", relief.ideal_throat_area_m2), stale));
+                    ui.end_row();
+                    ui.label("Ideal choking limit (back pressure)");
+                    ui.label(value_text(
+                        format_quantity(u, Quantity::Pressure, relief.critical_back_pressure_pa),
+                        stale,
+                    ));
+                    ui.end_row();
+                }
                 // These quantities combine the solved duty with the current specification.
                 if !stale
                     && let Some(UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(s))) =
                         unit.map(|x| &x.spec)
-                    && let Some(t) = s.air_outlet_temperature_k(r.duty_w)
+                    && let Ok(air) = s.air_operating_point()
+                    && let Some(t) = air.air_outlet_temperature_k(r.duty_w)
                 {
                     ui.label("Air discharge temperature");
                     ui.label(value_text(
@@ -337,7 +378,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             | AirCoolerThermal::ColdEndApproach(_)
                             | AirCoolerThermal::Ua(_)
                     )
-                        && let Some(pre_fan) = s.pre_fan_air_outlet_temperature_k(r.duty_w)
+                        && let Some(pre_fan) = air.pre_fan_air_outlet_temperature_k(r.duty_w)
                     {
                         ui.label("Pre-fan air outlet temperature");
                         ui.label(value_text(format_quantity(u, Quantity::Temperature, pre_fan), false));
@@ -362,12 +403,27 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             }
                         }
                     }
+                    if let (Some(volume_flow), Some(total_pressure)) =
+                        (air.volume_flow_m3_s, air.fan_total_pressure_pa)
+                    {
+                        for (label, quantity, value) in [
+                            ("Rated air volume flow", Quantity::VolumeFlow, volume_flow),
+                            ("Rated dry-air mass flow", Quantity::MassFlow, air.air_mass_flow_kg_s),
+                            ("Fan total pressure rise", Quantity::PressureDrop, total_pressure),
+                            ("Fan shaft power", Quantity::Duty, air.fan_power_w),
+                        ] {
+                            ui.label(label);
+                            ui.label(value_text(format_quantity(u, quantity, value), false));
+                            ui.end_row();
+                        }
+                    } else {
                     ui.label("Fan power");
                     ui.label(value_text(
-                        format_quantity(u, Quantity::Duty, s.fan_power_w),
+                        format_quantity(u, Quantity::Duty, air.fan_power_w),
                         false,
                     ));
                     ui.end_row();
+                    }
                 }
                 if matches!(kind, Some(UnitKind::HeatExchanger | UnitKind::MultiStreamExchanger)) {
                     // An exchanger reports internal transfer and has zero external duty.
@@ -407,6 +463,30 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     && let Some(UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(s))) =
                         unit.map(|x| &x.spec)
                 {
+                    if s.check_internal_zones {
+                        ui.label("Minimum zone approach");
+                        if let Some(pinch) = r.exchanger_zone_pinch {
+                            ui.label(value_text(
+                                format_quantity(
+                                    u,
+                                    Quantity::TemperatureDifference,
+                                    pinch.temperature_difference_k,
+                                ),
+                                false,
+                            ));
+                            ui.end_row();
+                            ui.label("Zone pinch location");
+                            ui.label(format!(
+                                "Hot pass {}, cold pass {} at {:.2}% duty from the cold end",
+                                pinch.hot_pass,
+                                pinch.cold_pass,
+                                100.0 * pinch.duty_fraction,
+                            ));
+                        } else {
+                            ui.label(RichText::new("No flowing hot/cold pair").weak());
+                        }
+                        ui.end_row();
+                    }
                     for (i, pass) in s.passes.iter().enumerate() {
                         let (Some(inlet), Some(outlet)) = (stream(i * 2), stream(i * 2 + 1)) else {
                             continue;
@@ -709,7 +789,15 @@ fn product_curve_rows(
     curves: &[flowsheet_project::ProductCurveEstimate],
 ) {
     for curve in curves {
-        for (name, points) in [("TBP", &curve.tbp_k), ("D86", &curve.d86_k)] {
+        let tbp = if curve.light_end_liquid_equivalent {
+            "TBP (light-end liquid equivalent)"
+        } else {
+            "TBP"
+        };
+        for (name, points) in [(tbp, &curve.tbp_k), ("D86", &curve.d86_k)] {
+            if points.is_empty() {
+                continue;
+            }
             let percents: Vec<String> = points.iter().map(|p| format!("{}", p[0])).collect();
             ui.label(format!(
                 "{} {name} {} vol%",
@@ -721,6 +809,14 @@ fn product_curve_rows(
                 .map(|p| format_quantity(units, Quantity::Temperature, p[1]))
                 .collect();
             ui.label(value_text(values.join(" / "), stale));
+            ui.end_row();
+        }
+        if curve.light_end_liquid_equivalent {
+            ui.label(format!("{} D86", curve.product));
+            ui.label(value_text(
+                "Unavailable on the light-end basis".to_owned(),
+                stale,
+            ));
             ui.end_row();
         }
         if curve.excluded_mole_fraction > 0.0 {

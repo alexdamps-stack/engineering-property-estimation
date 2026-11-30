@@ -15,7 +15,9 @@ use thermo_types::{
 };
 
 use crate::records::{KindRecord, SpecRecord};
-use crate::{Fingerprints, PackageSelection, PreparedPackage, ProjectError, ResultSet};
+use crate::{
+    Fingerprints, InventoryControlStudy, PackageSelection, PreparedPackage, ProjectError, ResultSet,
+};
 
 /// Project file format version written by this program.
 ///
@@ -87,7 +89,7 @@ pub struct SolveFailure {
 pub struct Project {
     /// Topology and unit specifications.
     pub flowsheet: Flowsheet,
-    /// Property package selection for every stream.
+    /// Default property package and component roster for the project.
     pub package: PackageSelection,
     /// Feed mole fractions in package order.
     pub feeds: FeedFractions,
@@ -97,6 +99,8 @@ pub struct Project {
     pub display_units: DisplayUnitSet,
     /// Most recent successful results, if any. Check currency before use.
     pub results: Option<ResultSet>,
+    /// An isolated dynamic study and its committed cursor, if configured.
+    pub inventory_control: Option<InventoryControlStudy>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,6 +161,8 @@ struct ProjectFile {
     layout: Vec<LayoutRecord>,
     display: DisplayRecord,
     results: Option<ResultSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory_control: Option<InventoryControlStudy>,
 }
 
 impl Project {
@@ -169,6 +175,7 @@ impl Project {
             layout: BTreeMap::new(),
             display_units: DisplayUnitSet::default(),
             results: None,
+            inventory_control: None,
         }
     }
 
@@ -241,6 +248,7 @@ impl Project {
                 unit_set: self.display_units,
             },
             results,
+            inventory_control: self.inventory_control,
         };
         let mut text =
             serde_json::to_string_pretty(&file).map_err(|e| ProjectError::Format(e.to_string()))?;
@@ -254,6 +262,9 @@ impl Project {
     /// Check that input numbers and reference IDs can be exchanged as JSON.
     /// Results are checked in [`Self::to_json`] after obsolete entries are dropped.
     fn check_serializable_inputs(&self) -> Result<(), ProjectError> {
+        if let Some(study) = self.inventory_control {
+            study.resume().map_err(invalid_inventory_control)?;
+        }
         let p = &self.package;
         if p.kij.iter().flatten().any(|v| !v.is_finite()) {
             return Err(non_finite("package interaction matrix"));
@@ -314,6 +325,14 @@ impl Project {
         let value = migrate(value, version)?;
         let mut file: ProjectFile =
             serde_json::from_value(value).map_err(|e| ProjectError::Format(e.to_string()))?;
+        if let Some(study) = file.inventory_control {
+            if version < 4 {
+                return Err(invalid_inventory_control(
+                    "requires project format version 4 or later",
+                ));
+            }
+            study.resume().map_err(invalid_inventory_control)?;
+        }
         check_topology_size(file.units.len(), file.streams.len())?;
         // Fails clearly for, e.g., an empty component list or a kij matrix
         // of the wrong size, which the editor would otherwise index.
@@ -402,6 +421,7 @@ impl Project {
             layout,
             display_units: file.display.unit_set,
             results: file.results,
+            inventory_control: file.inventory_control,
         })
     }
 
@@ -476,6 +496,10 @@ fn too_large() -> ProjectError {
         "the project file exceeds the {} MiB limit",
         MAX_PROJECT_FILE_BYTES / (1024 * 1024)
     ))
+}
+
+fn invalid_inventory_control(message: impl std::fmt::Display) -> ProjectError {
+    ProjectError::Invalid(format!("PI inventory study: {message}"))
 }
 
 fn check_topology_size(units: usize, streams: usize) -> Result<(), ProjectError> {
@@ -638,8 +662,8 @@ pub(crate) fn feed_compositions(
 /// (same variant, components, interactions, source and PH interval);
 /// otherwise the solve fails without calculating, because the results would
 /// be stamped with the project's selection but computed with another one.
-/// Nothing is built here, so reusing one prepared package per selection
-/// avoids rebuilding the model on every solve.
+/// Reuse the prepared package across solves. The alternate package is
+/// prepared on first use if the project contains a stream cutter.
 ///
 /// The returned results carry the fingerprints of exactly the solved inputs.
 /// A failure returns no results; the caller keeps any earlier results, whose
@@ -668,19 +692,37 @@ pub fn solve_project(
             .join("\n"),
         cancelled: false,
     })?;
-    let fingerprints = Fingerprints::compute_with(
-        &project.flowsheet,
-        &project.feeds,
-        Some(package.fingerprint()),
-    );
-    let calc = project
+    let cutter = project
         .flowsheet
-        .solve_network_with_progress(package.package(), &feeds, progress)
-        .map_err(|e| SolveFailure {
-            unit: e.unit,
-            message: e.message,
-            cancelled: e.cancelled,
-        })?;
+        .units()
+        .find(|u| u.kind == UnitKind::StreamCutter);
+    let alternate = cutter
+        .map(|u| {
+            package.cutter_alternate().map_err(|e| SolveFailure {
+                unit: Some(u.id),
+                message: format!("{}: {e}", u.name),
+                cancelled: false,
+            })
+        })
+        .transpose()?;
+    let fingerprints =
+        Fingerprints::compute_prepared(&project.flowsheet, &project.feeds, Some(package));
+    let calc = match alternate {
+        Some(alternate) => project.flowsheet.solve_with_stream_cutters(
+            package.package(),
+            alternate.package(),
+            &feeds,
+            progress,
+        ),
+        None => project
+            .flowsheet
+            .solve_network_with_progress(package.package(), &feeds, progress),
+    }
+    .map_err(|e| SolveFailure {
+        unit: e.unit,
+        message: e.message,
+        cancelled: e.cancelled,
+    })?;
     let mut results = ResultSet::from_calculation(
         &calc,
         &project.flowsheet,
@@ -688,6 +730,10 @@ pub fn solve_project(
         package.provenance().clone(),
         solved_at_unix_s,
     );
-    results.attach_engineering_liquid_densities(&calc, package.package());
+    if let Some(alternate) = alternate {
+        results.attach_cutter_results(&calc, &project.flowsheet, package, alternate);
+    } else {
+        results.attach_engineering_liquid_densities(&calc, package.package());
+    }
     Ok(results)
 }

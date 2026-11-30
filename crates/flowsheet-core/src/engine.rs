@@ -2,10 +2,11 @@
 use crate::reaction::{self, Chemistry, ReactionBalance, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
-use crate::units::SimpleLogicalSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
-use crate::units::simple_logical::SpreadsheetResults;
-use crate::units::simple_logical::{BalanceSpec, SetSpec, audit};
+use crate::units::simple_logical::{
+    AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec,
+    SpreadsheetResults, SpreadsheetSpec, audit,
+};
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
     CalculationStatus, Diagnostic, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
@@ -127,6 +128,8 @@ pub struct UnitCalculation {
     /// heat exchanger, W. `None` for other units. It is not an external duty
     /// and does not enter the energy balance.
     pub transferred_duty_w: Option<f64>,
+    /// Minimum approach in the multi-stream exchanger zone model.
+    pub exchanger_zone_pinch: Option<units::heat_transport::ExchangerZonePinch>,
     /// Design estimates for a shortcut distillation column.
     pub shortcut_column: Option<units::columns::ShortcutColumnResult>,
     /// Solved profile and duties for a rigorous distillation column.
@@ -139,8 +142,14 @@ pub struct UnitCalculation {
     pub three_phase_column: Option<units::multiphase::ThreePhaseColumnResult>,
     /// Stages, isentropic states and shaft power of a rotating machine.
     pub rotating: Option<units::rotating::RotatingResult>,
+    /// Ideal choked-gas nozzle estimate for a prescribed relief case (#184).
+    pub relief_valve: Option<units::heat_transport::ReliefValveEstimate>,
     /// Report-only cells evaluated from the final solved streams.
     pub spreadsheet: Option<SpreadsheetResults>,
+    /// Final bounded design-specification solve.
+    pub adjust: Option<AdjustResult>,
+    /// Final signed total molar-flow closure from Balance solve mode.
+    pub balance_solve: Option<BalanceSolveResult>,
     /// Additional flowsheet boundary contribution from material and its enthalpy.
     pub material_exchange: Option<MaterialExchange>,
     pub balance: Option<Balance>,
@@ -151,9 +160,11 @@ pub struct UnitCalculation {
 /// Inputs and package identity are retained to detect obsolete results.
 #[derive(Debug, Clone)]
 pub struct Calculation {
-    topology: Flowsheet,
+    saved_topology: Flowsheet,
     feeds: FeedCompositions,
     package_identity: std::sync::Arc<()>,
+    alternate_package_identity: Option<std::sync::Arc<()>>,
+    alternate_units: BTreeSet<UnitId>,
     linked_units: BTreeMap<UnitId, Unit>,
     pub order: Vec<UnitId>,
     pub streams: BTreeMap<StreamId, MaterialStream>,
@@ -165,13 +176,31 @@ pub struct Calculation {
 }
 
 impl Calculation {
+    pub(crate) fn saved_topology(&self) -> &Flowsheet {
+        &self.saved_topology
+    }
+
+    pub(crate) fn finish_outer(&mut self, id: UnitId, target: &Unit, result: UnitCalculation) {
+        self.linked_units
+            .entry(target.id)
+            .or_insert_with(|| target.clone());
+        self.order.push(id);
+        self.units.insert(id, result);
+    }
+
+    /// The package used for this unit's calculation and material outlets.
+    /// At a cutter, this identifies the destination package.
+    pub fn unit_uses_alternate_package(&self, id: UnitId) -> bool {
+        self.alternate_units.contains(&id)
+    }
+
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
         &self.linked_units.get(&unit.id).unwrap_or(unit).spec
     }
 
     pub(crate) fn evaluate_spreadsheets(&mut self) {
-        for u in self.topology.units() {
-            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &u.spec {
+        for u in self.saved_topology.units() {
+            if let Some(spec) = SpreadsheetSpec::for_report(&u.spec) {
                 let values = spec.evaluate(self);
                 self.units
                     .get_mut(&u.id)
@@ -190,9 +219,25 @@ impl Calculation {
         feeds: &FeedCompositions,
         package: &dyn FlowsheetPackage,
     ) -> bool {
-        self.topology.same_calculation_inputs(flowsheet)
+        self.is_current_with_packages(flowsheet, feeds, package, None)
+    }
+
+    /// Currency check including the alternate package for a cutter solve.
+    pub fn is_current_with_packages(
+        &self,
+        flowsheet: &Flowsheet,
+        feeds: &FeedCompositions,
+        package: &dyn FlowsheetPackage,
+        alternate: Option<&dyn FlowsheetPackage>,
+    ) -> bool {
+        self.saved_topology.same_calculation_inputs(flowsheet)
             && self.feeds == *feeds
             && std::sync::Arc::ptr_eq(&self.package_identity, package.identity())
+            && match (&self.alternate_package_identity, alternate) {
+                (None, None) => true,
+                (Some(id), Some(alternate)) => std::sync::Arc::ptr_eq(id, alternate.identity()),
+                _ => false,
+            }
     }
 }
 
@@ -221,6 +266,19 @@ pub struct SolveProgress {
 }
 
 impl SolveError {
+    pub(crate) fn preflight(diagnostics: Vec<Diagnostic>) -> Self {
+        Self {
+            unit: None,
+            message: diagnostics
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            diagnostics,
+            cancelled: false,
+        }
+    }
+
     /// The error returned when the progress callback stops a solve.
     pub(crate) fn cancelled() -> Self {
         Self {
@@ -243,31 +301,26 @@ impl Flowsheet {
     /// Validates the full topology/specification set before returning a stable
     /// topological order. Multiple connections between two units are counted
     /// individually; branched/rejoined graphs are supported, recycles rejected.
-    /// Read-only Balance audits follow the process units.
+    /// Balance audits and the outer solve result follow the process units.
     pub fn calculation_order(&self) -> Result<Vec<UnitId>, SolveError> {
         let diagnostics = self.diagnostics();
         if !diagnostics.is_empty() {
-            return Err(SolveError {
-                unit: None,
-                message: diagnostics
-                    .iter()
-                    .map(|d| d.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                diagnostics,
-                cancelled: false,
-            });
+            return Err(SolveError::preflight(diagnostics));
         }
         let mut order = self.kahn_order(|_| true);
-        order.sort_by_key(|id| {
-            self.unit(*id)
-                .is_some_and(|u| u.kind == UnitKind::Balance)
-                .then_some(*id)
+        order.sort_by_key(|&id| {
+            let unit = self.unit(id).expect("ordered unit");
+            match unit.kind {
+                UnitKind::Adjust => (2, Some(id)),
+                UnitKind::Balance if BalanceSolveSpec::of(&unit.spec).is_some() => (2, Some(id)),
+                UnitKind::Balance => (1, Some(id)),
+                _ => (0, None),
+            }
         });
         Ok(order)
     }
 
-    /// Kahn topological order over Set dependencies and streams accepted by
+    /// Kahn topological order over specification writes and streams accepted by
     /// `keep`, ties broken by unit identifier. A short order indicates a cycle.
     pub(crate) fn kahn_order(&self, keep: impl Fn(&Stream) -> bool) -> Vec<UnitId> {
         let mut incoming: BTreeMap<_, usize> = self.units().map(|u| (u.id, 0)).collect();
@@ -276,7 +329,7 @@ impl Flowsheet {
             .streams()
             .filter(|s| keep(s))
             .map(|s| (s.from.unit, s.to.unit))
-            .chain(self.set_plan().edges)
+            .chain(self.link_plan().edges)
         {
             *incoming.get_mut(&to).expect("checked topology") += 1;
             successors.entry(from).or_default().push(to);
@@ -317,19 +370,98 @@ impl Flowsheet {
         &self,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        self.solve_outer(progress, |trial, progress| {
+            trial.solve_acyclic(self, package, feeds, progress)
+        })
+    }
+
+    pub(crate) fn solve_outer(
+        &self,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+        mut solve: impl FnMut(
+            &Flowsheet,
+            &mut dyn FnMut(SolveProgress) -> ControlFlow<()>,
+        ) -> Result<Calculation, SolveError>,
+    ) -> Result<Calculation, SolveError> {
+        match self.outer_units().next() {
+            Some(unit) if unit.kind == UnitKind::Adjust => self.solve_adjust(unit, progress, solve),
+            Some(unit) => self.solve_balance(unit, progress, solve),
+            None => solve(self, &mut progress),
+        }
+    }
+
+    pub(crate) fn solve_acyclic(
+        &self,
+        saved: &Flowsheet,
+        package: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let order = self.calculation_order()?;
-        self.validate_inputs(package, feeds)?;
-        let mut report = self.solve_pass(package, feeds, order, &BTreeMap::new(), &mut progress)?;
-        self.audit_balances(&mut report, package.component_ids().len(), progress)?;
+        self.solve_order(
+            saved,
+            &PackageRegions::single(package),
+            feeds,
+            order,
+            progress,
+        )
+    }
+
+    /// Solves an acyclic flowsheet with an explicit PR/PR-BM package pair.
+    /// Feeds use the project package. Material connections carry the source
+    /// unit's package, and only a configured stream cutter can change it.
+    pub fn solve_with_stream_cutters(
+        &self,
+        project: &dyn FlowsheetPackage,
+        alternate: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        if self.find_cycle().is_some() {
+            return Err(SolveError {
+                unit: self
+                    .units()
+                    .find(|u| u.kind == UnitKind::StreamCutter)
+                    .map(|u| u.id),
+                message: "Projects with stream cutters require an acyclic flowsheet.".into(),
+                diagnostics: vec![],
+                cancelled: false,
+            });
+        }
+        self.solve_outer(progress, |trial, progress| {
+            let order = trial.calculation_order()?;
+            let regions = PackageRegions::assign(trial, &order, project, alternate)?;
+            trial.solve_order(self, &regions, feeds, order, progress)
+        })
+    }
+
+    fn solve_order(
+        &self,
+        saved: &Flowsheet,
+        regions: &PackageRegions<'_>,
+        feeds: &FeedCompositions,
+        order: Vec<UnitId>,
+        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        self.validate_inputs(regions, feeds)?;
+        let mut report = self.solve_pass(
+            saved,
+            regions,
+            feeds,
+            order,
+            &BTreeMap::new(),
+            &mut progress,
+        )?;
+        self.audit_balances(&mut report, regions.project.component_ids().len(), progress)?;
         report.evaluate_spreadsheets();
         Ok(report)
     }
 
     pub(crate) fn validate_inputs(
         &self,
-        package: &dyn FlowsheetPackage,
+        regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
     ) -> Result<(), SolveError> {
         let fail = |id: UnitId, message: String| SolveError {
@@ -340,6 +472,13 @@ impl Flowsheet {
         };
         // Complete preflight before invoking any property calculation.
         for u in self.units() {
+            if u.kind == UnitKind::StreamCutter && regions.alternate.is_none() {
+                return Err(fail(
+                    u.id,
+                    "stream cutters require an acyclic solve with both property packages".into(),
+                ));
+            }
+            let package = regions.for_unit(u.id);
             if let CalculationStatus::DrawnOnly(reason) = u.kind.calculation_status() {
                 let issue = u
                     .kind
@@ -390,9 +529,11 @@ impl Flowsheet {
     /// One sequential pass over `order`. Callers must have run
     /// [`Self::validate_inputs`] once for these inputs; recycle iterations
     /// reuse the same inputs and do not repeat it.
+    /// Spreadsheet specification cells read `saved`, even during an outer trial.
     pub(crate) fn solve_pass(
         &self,
-        package: &dyn FlowsheetPackage,
+        saved: &Flowsheet,
+        regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
         order: Vec<UnitId>,
         tears: &BTreeMap<StreamId, MaterialStream>,
@@ -405,9 +546,11 @@ impl Flowsheet {
             cancelled: false,
         };
         let mut report = Calculation {
-            topology: self.clone(),
+            saved_topology: saved.clone(),
             feeds: feeds.clone(),
-            package_identity: package.identity().clone(),
+            package_identity: regions.project.identity().clone(),
+            alternate_package_identity: regions.alternate.map(|p| p.identity().clone()),
+            alternate_units: regions.alternate_units.clone(),
             linked_units: BTreeMap::new(),
             order: Vec::with_capacity(order.len()),
             streams: BTreeMap::new(),
@@ -431,20 +574,18 @@ impl Flowsheet {
                 return Err(SolveError::cancelled());
             }
             report.order.push(id);
-            if let Some(SetSpec {
-                source: Some(source),
-                target: Some(target),
-            }) = SetSpec::of(&u.spec)
-            {
+            for (source, target) in SetSpec::writes(u) {
+                let Some(source) = source else { continue };
                 let value = source.read(&report).map_err(|e| fail(id, e))?;
-                let linked = report
-                    .linked_units
-                    .entry(target.unit)
-                    .or_insert_with(|| self.unit(target.unit).expect("checked Set target").clone());
+                let linked = report.linked_units.entry(target.unit).or_insert_with(|| {
+                    self.unit(target.unit)
+                        .expect("checked write target")
+                        .clone()
+                });
                 *target
                     .field
                     .slot(&mut linked.spec)
-                    .expect("checked Set field") = Some(value);
+                    .expect("checked writable field") = Some(value);
                 if let Some(issue) = linked
                     .issues()
                     .into_iter()
@@ -480,18 +621,21 @@ impl Flowsheet {
                 material: &inlets,
                 energy: &energy_in,
             };
+            let package = regions.for_unit(id);
             let ctx = CalcContext::new(package, feeds.get(&id));
             let UnitOutput {
                 outlets,
                 duty_w,
                 potential_energy_change_w,
                 transferred_duty_w,
+                exchanger_zone_pinch,
                 shortcut_column,
                 distillation_column,
                 absorber,
                 liquid_extractor,
                 three_phase_column,
                 rotating,
+                relief_valve,
                 material_exchange,
                 warnings,
                 reaction,
@@ -531,7 +675,7 @@ impl Flowsheet {
                 .map(|_| Chemistry::of(package))
                 .transpose()
                 .map_err(|e| fail(id, e.to_string()))?;
-            let balance = if u.kind.is_boundary() || u.kind == UnitKind::Spreadsheet {
+            let balance = if u.kind.is_boundary() || SpreadsheetSpec::for_report(spec).is_some() {
                 None
             } else {
                 Some(
@@ -564,13 +708,17 @@ impl Flowsheet {
                 UnitCalculation {
                     duty_w,
                     transferred_duty_w,
+                    exchanger_zone_pinch,
                     shortcut_column,
                     distillation_column,
                     absorber,
                     liquid_extractor,
                     three_phase_column,
                     rotating,
+                    relief_valve,
                     spreadsheet: None,
+                    adjust: None,
+                    balance_solve: None,
                     material_exchange,
                     balance,
                     warnings,
@@ -844,7 +992,7 @@ fn calculate_unit(
         }
         UnitSpec::Rotating(s) => return units::rotating::calculate(kind, s, unit_inputs, ctx),
         UnitSpec::HeatTransport(s) => {
-            return units::heat_transport::calculate(kind, s, unit_inputs, ctx);
+            return units::heat_transport::calculate(s, unit_inputs, ctx);
         }
         UnitSpec::SimpleLogical(s) => {
             return units::simple_logical::calculate(kind, s, unit_inputs, ctx);
@@ -1117,12 +1265,14 @@ fn calculate_unit(
                 duty_w: 0.0,
                 potential_energy_change_w: 0.0,
                 transferred_duty_w: Some(0.0),
+                exchanger_zone_pinch: None,
                 shortcut_column: None,
                 distillation_column: None,
                 absorber: None,
                 liquid_extractor: None,
                 three_phase_column: None,
                 rotating: None,
+                relief_valve: None,
                 material_exchange: None,
                 energy: Vec::new(),
                 warnings: vec![
@@ -1212,12 +1362,14 @@ fn calculate_unit(
                 duty_w: 0.0,
                 potential_energy_change_w: 0.0,
                 transferred_duty_w: Some(q),
+                exchanger_zone_pinch: None,
                 shortcut_column: None,
                 distillation_column: None,
                 absorber: None,
                 liquid_extractor: None,
                 three_phase_column: None,
                 rotating: None,
+                relief_valve: None,
                 material_exchange: None,
                 energy: Vec::new(),
                 warnings: vec![],

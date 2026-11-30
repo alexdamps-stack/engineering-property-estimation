@@ -3,23 +3,27 @@
 //!
 //! Owned by the heat-transport work package (`docs/a17-architecture.md`).
 
-use super::{CalcContext, DRAWN_ONLY, GroupSpec, UnitInputs, UnitOutput, kind_info, numbered};
+use super::{CalcContext, GroupSpec, UnitInputs, UnitOutput, kind_info, numbered};
 use crate::unit::{
     CalculationStatus, KindInfo, PaletteCategory, PortSpec, SpecIssue, ThermalSpec, UnitKind,
 };
 
 mod air_cooler;
+mod air_cooler_fan;
 mod fired_heater;
 mod multi_stream_exchanger;
 mod pipe_segment;
+mod relief_valve;
 
-pub use air_cooler::{AirCoolerSpec, AirCoolerThermal};
+pub use air_cooler::{AirCoolerAirSide, AirCoolerOperatingPoint, AirCoolerSpec, AirCoolerThermal};
+pub use air_cooler_fan::AirCoolerFanRating;
 pub use fired_heater::FiredHeaterSpec;
 pub use multi_stream_exchanger::{
-    ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
-    MultiStreamExchangerSpec,
+    ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, ExchangerZonePinch,
+    MAX_PASSES, MultiStreamExchangerSpec,
 };
-pub use pipe_segment::PipeSegmentSpec;
+pub use pipe_segment::{PipeFlowModel, PipeSegmentSpec};
+pub use relief_valve::{ReliefValveEstimate, ReliefValveSpec};
 
 const SINGLE: [PortSpec; 2] = [PortSpec::inlet("in"), PortSpec::outlet("out")];
 
@@ -43,14 +47,8 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
 }
 
 /// Calculation status of a heat-transport kind.
-pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
-    match kind {
-        UnitKind::AirCooler
-        | UnitKind::FiredHeater
-        | UnitKind::MultiStreamExchanger
-        | UnitKind::PipeSegment => CalculationStatus::Calculated,
-        _ => DRAWN_ONLY,
-    }
+pub(crate) fn status(_kind: UnitKind) -> CalculationStatus {
+    CalculationStatus::Calculated
 }
 
 /// Specifications of the heat-transport kinds.
@@ -67,10 +65,6 @@ pub enum HeatTransportSpec {
     /// Relief valve (#184).
     ReliefValve(ReliefValveSpec),
 }
-
-/// Relief valve specification (#184).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ReliefValveSpec {}
 
 /// Default specification of a heat-transport kind.
 pub(crate) fn default_spec(kind: UnitKind) -> HeatTransportSpec {
@@ -103,7 +97,7 @@ impl GroupSpec for HeatTransportSpec {
             HeatTransportSpec::FiredHeater(s) => s.issues(),
             HeatTransportSpec::MultiStreamExchanger(s) => s.issues(),
             HeatTransportSpec::PipeSegment(s) => s.issues(),
-            _ => Vec::new(),
+            HeatTransportSpec::ReliefValve(s) => s.issues(),
         }
     }
 
@@ -128,7 +122,6 @@ impl GroupSpec for HeatTransportSpec {
 
 /// Calculates a heat-transport unit.
 pub(crate) fn calculate(
-    kind: UnitKind,
     spec: &HeatTransportSpec,
     inputs: &UnitInputs,
     ctx: &CalcContext,
@@ -144,7 +137,7 @@ pub(crate) fn calculate(
         HeatTransportSpec::PipeSegment(s) => {
             pipe_segment::calculate(s, &inputs.material[0], inputs.energy, ctx)
         }
-        _ => Err(super::not_implemented(kind)),
+        HeatTransportSpec::ReliefValve(s) => relief_valve::calculate(*s, &inputs.material[0], ctx),
     }
 }
 

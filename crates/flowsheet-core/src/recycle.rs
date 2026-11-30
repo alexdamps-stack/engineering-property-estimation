@@ -1,5 +1,6 @@
 //! Explicit tear streams and bounded direct substitution for cyclic networks.
 use crate::engine::{empty, molar_thermal_scale, validate_empty_thermal_spec};
+use crate::units::simple_logical::PackageRegions;
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, ExchangerSpec, FeedCompositions, Flowsheet,
     MaterialStream, PortMedium, PortRef, SeparatorThermal, SolveError, SolveProgress, Stream,
@@ -206,14 +207,27 @@ impl Flowsheet {
         &self,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        self.solve_outer(progress, |trial, progress| {
+            trial.solve_automatic_tears(self, package, feeds, progress)
+        })
+    }
+
+    fn solve_automatic_tears(
+        &self,
+        saved: &Flowsheet,
+        package: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let ids = self.automatic_tears();
         if ids.is_empty() {
-            return self.solve_with_progress(package, feeds, progress);
+            return self.solve_acyclic(saved, package, feeds, progress);
         }
         let order = self.tear_order(&ids)?;
-        self.validate_inputs(package, feeds)?;
+        let regions = PackageRegions::single(package);
+        self.validate_inputs(&regions, feeds)?;
         let mut guesses = BTreeMap::new();
         let mut seed_feeds = BTreeMap::new();
         for &id in &ids {
@@ -260,7 +274,7 @@ impl Flowsheet {
                 let (seed_order, ready) =
                     linked_feed_seed_pass(&order, &upstream, &linked, &guesses)?;
                 let initial =
-                    self.solve_pass(package, feeds, seed_order, &guesses, &mut progress)?;
+                    self.solve_pass(saved, &regions, feeds, seed_order, &guesses, &mut progress)?;
                 for id in ready {
                     let feed = linked.remove(&id).expect("ready linked feed");
                     let feed_unit = self.unit(feed).expect("feed unit");
@@ -276,7 +290,8 @@ impl Flowsheet {
                 }
             }
         }
-        self.solve_recycles(
+        self.solve_with_tears(
+            saved,
             package,
             feeds,
             &guesses,
@@ -361,7 +376,7 @@ impl Flowsheet {
                 tears.contains(&stream.id).then_some(stream.id),
             ));
         }
-        for (from, to) in self.set_plan().edges {
+        for (from, to) in self.link_plan().edges {
             upstream.entry(to).or_default().push((from, None));
         }
         upstream
@@ -376,6 +391,20 @@ impl Flowsheet {
     /// iteration exhaustion returns no partially current calculation.
     pub fn solve_recycles(
         &self,
+        package: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
+        guesses: &BTreeMap<StreamId, MaterialStream>,
+        options: RecycleOptions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        self.solve_outer(progress, |trial, progress| {
+            trial.solve_with_tears(self, package, feeds, guesses, options, progress)
+        })
+    }
+
+    fn solve_with_tears(
+        &self,
+        saved: &Flowsheet,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
         guesses: &BTreeMap<StreamId, MaterialStream>,
@@ -402,9 +431,10 @@ impl Flowsheet {
             )));
         }
         if guesses.is_empty() {
-            return self.solve_with_progress(package, feeds, progress);
+            return self.solve_acyclic(saved, package, feeds, progress);
         }
-        self.validate_inputs(package, feeds)?;
+        let regions = PackageRegions::single(package);
+        self.validate_inputs(&regions, feeds)?;
         let mut tears = BTreeMap::new();
         for (&id, guess) in guesses {
             if progress(SolveProgress {
@@ -442,10 +472,11 @@ impl Flowsheet {
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
         for iteration in 1..=options.maximum_iterations {
-            let mut report = self.solve_pass(package, feeds, order.clone(), &tears, |mut p| {
-                p.iteration = iteration;
-                progress(p)
-            })?;
+            let mut report =
+                self.solve_pass(saved, &regions, feeds, order.clone(), &tears, |mut p| {
+                    p.iteration = iteration;
+                    progress(p)
+                })?;
             let residuals: BTreeMap<_, _> = tears
                 .iter()
                 .map(|(&id, old)| {
@@ -510,15 +541,7 @@ impl Flowsheet {
     fn tear_order(&self, tears: &BTreeSet<StreamId>) -> Result<Vec<crate::UnitId>, SolveError> {
         let diagnostics = self.recycle_diagnostics();
         if !diagnostics.is_empty() {
-            return Err(SolveError {
-                message: diagnostics
-                    .iter()
-                    .map(|d| d.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                diagnostics,
-                ..error("")
-            });
+            return Err(SolveError::preflight(diagnostics));
         }
         if let Some(id) = tears.iter().find(|id| self.stream(**id).is_none()) {
             return Err(error(format!("Unknown tear stream {id}")));
@@ -538,7 +561,9 @@ impl Flowsheet {
         package: &dyn FlowsheetPackage,
     ) -> Result<Option<String>, SolveError> {
         for u in self.units().filter(|u| {
-            !u.kind.is_boundary() && !matches!(u.kind, UnitKind::Balance | UnitKind::Spreadsheet)
+            !u.kind.is_boundary()
+                && u.kind != UnitKind::Balance
+                && crate::units::simple_logical::SpreadsheetSpec::for_report(&u.spec).is_none()
         }) {
             let ports = self.unit_ports(u);
             let stream = |s: &Option<StreamId>| {

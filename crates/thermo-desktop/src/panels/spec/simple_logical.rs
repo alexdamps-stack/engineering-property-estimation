@@ -3,14 +3,17 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
-    AuditDirection, AuditReference, AuditSource, BalanceSpec, MAX_SELECTOR_INLETS,
-    MAX_VIRTUAL_STREAM_PORTS, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec,
+    CutterDestination, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource,
+    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetSpec,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{Flowsheet, PortMedium};
+use flowsheet_project::{PackageChoice, PackageSelection};
 
 use super::{
-    count_field, drawn_only_note, note_row, opt_field, value_field, vessel_thermal_fields,
+    choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet, value_field,
+    vessel_thermal_fields,
 };
 use crate::units::{DisplayUnits, Quantity};
 
@@ -19,10 +22,11 @@ pub(super) fn form(
     ui: &mut Ui,
     spec: &mut SimpleLogicalSpec,
     u: DisplayUnits,
-    components: &[String],
+    package: Option<&PackageSelection>,
     fs: &Flowsheet,
 ) {
     let kind = spec.kind();
+    let components = package.map_or(&[][..], |p| p.components.as_slice());
     match spec {
         SimpleLogicalSpec::ComponentSplitter(s) => {
             note_row(
@@ -133,6 +137,48 @@ pub(super) fn form(
                 "Each outlet copies the source state and scales its flow. Results show the net material and enthalpy added or removed.",
             );
         }
+        SimpleLogicalSpec::StreamCutter(s) => {
+            let choices = match package.map(|p| p.variant) {
+                Some(PackageChoice::PengRobinson) => Some(["Project (PR)", "Alternate (PR-BM)"]),
+                Some(PackageChoice::PengRobinsonBostonMathias) => {
+                    Some(["Project (PR-BM)", "Alternate (PR)"])
+                }
+                _ => None,
+            };
+            if let Some([project, alternate]) =
+                choices.filter(|_| package.is_some_and(|p| p.pseudo_components.is_empty()))
+            {
+                let text = match s.destination {
+                    Some(CutterDestination::Project) => project,
+                    Some(CutterDestination::Alternate) => alternate,
+                    None => "Choose a destination",
+                };
+                let label = ui.label("Destination package");
+                ComboBox::from_id_salt("cutter_destination")
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut s.destination,
+                            Some(CutterDestination::Project),
+                            project,
+                        );
+                        ui.selectable_value(
+                            &mut s.destination,
+                            Some(CutterDestination::Alternate),
+                            alternate,
+                        );
+                    })
+                    .response
+                    .labelled_by(label.id);
+                ui.end_row();
+                note_row(
+                    ui,
+                    "Recalculates equilibrium at the inlet pressure and enthalpy. Material outlets carry the destination package downstream.",
+                );
+            } else {
+                note_row(ui, "Requires PR or PR-BM with database components.");
+            }
+        }
         SimpleLogicalSpec::Tank(s) => {
             vessel_thermal_fields(ui, &mut s.thermal, &mut s.pressure_drop_pa, u);
             note_row(
@@ -145,15 +191,127 @@ pub(super) fn form(
             "Place on a recycle loop to use the outlet stream as the tear. The block passes the inlet through unchanged.",
         ),
         SimpleLogicalSpec::Set(s) => set_form(ui, s, fs),
-        SimpleLogicalSpec::Balance(s) => balance_form(ui, s, fs),
+        SimpleLogicalSpec::Adjust(s) => adjust_form(ui, s, fs, u),
+        SimpleLogicalSpec::Balance(s) => balance_form(ui, s, fs, u),
         _ => {}
     }
     drawn_only_note(ui, kind);
 }
 
 fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
-    let source_name = match spec.source {
-        None => "Choose a source".into(),
+    source_picker(ui, "Source", "Choose a source", &mut spec.source, fs, true);
+    spreadsheet_source_picker(ui, &mut spec.source, fs);
+    target_picker(
+        ui,
+        "Target",
+        "Choose a target",
+        &mut spec.target,
+        spec.source,
+        fs,
+        &SetTargetField::ALL,
+    );
+    note_row(
+        ui,
+        "Set copies the source value. Select the target's specification mode and leave its input blank.",
+    );
+}
+
+fn adjust_form(ui: &mut Ui, spec: &mut AdjustSpec, fs: &Flowsheet, u: DisplayUnits) {
+    let previous = spec.measurement.and_then(measurement_quantity);
+    source_picker(
+        ui,
+        "Measurement",
+        "Choose a measurement",
+        &mut spec.measurement,
+        fs,
+        false,
+    );
+    if let Some(q) = spec.measurement.and_then(measurement_quantity) {
+        if previous.is_some_and(|old| old != q) {
+            spec.setpoint = None;
+            spec.tolerance = None;
+        }
+        opt_field(ui, "Setpoint", &mut spec.setpoint, q, u);
+        opt_field(
+            ui,
+            "Absolute tolerance",
+            &mut spec.tolerance,
+            difference_quantity(q),
+            u,
+        );
+    } else if previous.is_some() {
+        spec.setpoint = None;
+        spec.tolerance = None;
+    }
+
+    let previous = spec.adjustable.map(|t| adjustable_quantity(t.field));
+    target_picker(
+        ui,
+        "Adjustable input",
+        "Choose an input",
+        &mut spec.adjustable,
+        None,
+        fs,
+        &SetTargetField::ALL,
+    );
+    if let Some(q) = spec.adjustable.map(|t| adjustable_quantity(t.field)) {
+        if previous.is_some_and(|old| old != q) {
+            spec.lower_bound = None;
+            spec.upper_bound = None;
+        }
+        opt_field(ui, "Lower bound", &mut spec.lower_bound, q, u);
+        opt_field(ui, "Upper bound", &mut spec.upper_bound, q, u);
+    } else if previous.is_some() {
+        spec.lower_bound = None;
+        spec.upper_bound = None;
+    }
+    note_row(
+        ui,
+        "Leave the adjustable input blank on its unit. The endpoint measurements must bracket the setpoint or meet the tolerance.",
+    );
+}
+
+pub(in crate::panels) fn measurement_quantity(source: SetSource) -> Option<Quantity> {
+    Some(match source {
+        SetSource::UnitDuty(_) => Quantity::Duty,
+        SetSource::MaterialStream { property, .. } => match property {
+            SetStreamProperty::Temperature => Quantity::Temperature,
+            SetStreamProperty::Pressure => Quantity::Pressure,
+            SetStreamProperty::MolarFlow => Quantity::MolarFlow,
+            SetStreamProperty::VaporFraction => Quantity::Fraction,
+        },
+        SetSource::SpreadsheetCell { .. } => return None,
+    })
+}
+
+pub(in crate::panels) fn adjustable_quantity(field: SetTargetField) -> Quantity {
+    match field {
+        SetTargetField::Temperature | SetTargetField::OutletTemperature => Quantity::Temperature,
+        SetTargetField::Pressure | SetTargetField::OutletPressure => Quantity::Pressure,
+        SetTargetField::MolarFlow => Quantity::MolarFlow,
+        SetTargetField::Duty => Quantity::Duty,
+        SetTargetField::SplitFraction => Quantity::Fraction,
+    }
+}
+
+pub(in crate::panels) fn difference_quantity(q: Quantity) -> Quantity {
+    match q {
+        Quantity::Temperature => Quantity::TemperatureDifference,
+        Quantity::Pressure => Quantity::PressureDrop,
+        _ => q,
+    }
+}
+
+fn source_picker(
+    ui: &mut Ui,
+    label: &str,
+    placeholder: &str,
+    source: &mut Option<SetSource>,
+    fs: &Flowsheet,
+    allow_spreadsheet: bool,
+) {
+    let source_name = match *source {
+        None => placeholder.into(),
         Some(SetSource::MaterialStream { stream, .. }) => fs
             .stream(stream)
             .map_or_else(|| format!("{stream} (missing)"), |s| s.name.clone()),
@@ -161,19 +319,23 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
             || format!("{unit} (missing)"),
             |u| format!("{} · duty", u.name),
         ),
+        Some(SetSource::SpreadsheetCell { sheet, .. }) => fs.unit(sheet).map_or_else(
+            || format!("{sheet} (missing)"),
+            |unit| format!("{} · Spreadsheet", unit.name),
+        ),
     };
-    let label = ui.label("Source");
+    let label = ui.label(label);
     ComboBox::from_id_salt("set_source")
         .selected_text(source_name)
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut spec.source, None, "Choose a source");
-            let property = match spec.source {
+            ui.selectable_value(source, None, placeholder);
+            let property = match *source {
                 Some(SetSource::MaterialStream { property, .. }) => property,
                 _ => SetStreamProperty::Temperature,
             };
             for stream in fs.material_streams() {
                 ui.selectable_value(
-                    &mut spec.source,
+                    source,
                     Some(SetSource::MaterialStream {
                         stream: stream.id,
                         property,
@@ -182,13 +344,18 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
                 );
             }
             for unit in fs.units() {
-                let source = SetSource::UnitDuty(unit.id);
-                if source.producer(fs).is_some() {
-                    ui.selectable_value(
-                        &mut spec.source,
-                        Some(source),
-                        format!("{} · duty", unit.name),
-                    );
+                let duty = SetSource::UnitDuty(unit.id);
+                if duty.producer(fs).is_some() {
+                    ui.selectable_value(source, Some(duty), format!("{} · duty", unit.name));
+                }
+                if allow_spreadsheet
+                    && let Some(sheet) = SpreadsheetSpec::of(&unit.spec)
+                    && let Some(choice) = sheet.cells.iter().find_map(|(&cell, input)| spreadsheet::set_source(unit.id, cell, input))
+                {
+                    let selected = matches!(*source, Some(SetSource::SpreadsheetCell { sheet, .. }) if sheet == unit.id);
+                    if ui.selectable_label(selected, format!("{} · Spreadsheet", unit.name)).clicked() && !selected {
+                        *source = Some(choice);
+                    }
                 }
             }
         })
@@ -196,7 +363,7 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
         .labelled_by(label.id);
     ui.end_row();
 
-    if let Some(SetSource::MaterialStream { property, .. }) = &mut spec.source {
+    if let Some(SetSource::MaterialStream { property, .. }) = source {
         let label = ui.label("Property");
         ComboBox::from_id_salt("set_property")
             .selected_text(property.label())
@@ -209,9 +376,64 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
             .labelled_by(label.id);
         ui.end_row();
     }
+}
 
-    let target_name = spec.target.map_or_else(
-        || "Choose a target".into(),
+fn spreadsheet_source_picker(ui: &mut Ui, selected: &mut Option<SetSource>, fs: &Flowsheet) {
+    if let Some(mut source @ SetSource::SpreadsheetCell { sheet, cell, .. }) = *selected
+        && let Some(sheet_spec) = fs
+            .unit(sheet)
+            .and_then(|unit| SpreadsheetSpec::of(&unit.spec))
+    {
+        let label = ui.label("Spreadsheet cell");
+        ComboBox::from_id_salt("set_sheet_cell")
+            .selected_text(cell.to_string())
+            .show_ui(ui, |ui| {
+                for (&address, input) in &sheet_spec.cells {
+                    if let Some(choice) = spreadsheet::set_source(sheet, address, input)
+                        && ui
+                            .selectable_label(address == cell, address.to_string())
+                            .clicked()
+                        && address != cell
+                    {
+                        source = choice;
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+
+        if let SetSource::SpreadsheetCell { cell, quantity, .. } = &mut source {
+            let bound = sheet_spec.cells.get(cell).and_then(|cell| cell.quantity());
+            let label = ui.label("Output units");
+            ComboBox::from_id_salt("set_sheet_quantity")
+                .selected_text(quantity.map_or("Choose SI units", SetQuantity::label))
+                .show_ui(ui, |ui| {
+                    for option in SetQuantity::WRITABLE {
+                        if bound.is_none_or(|bound| bound == option) {
+                            ui.selectable_value(quantity, Some(option), option.label());
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            ui.end_row();
+        }
+        *selected = Some(source);
+    }
+}
+
+fn target_picker(
+    ui: &mut Ui,
+    label: &str,
+    placeholder: &str,
+    target: &mut Option<SetTarget>,
+    compatible_with: Option<SetSource>,
+    fs: &Flowsheet,
+    fields: &[SetTargetField],
+) {
+    let target_name = target.map_or_else(
+        || placeholder.into(),
         |target| {
             let name = fs
                 .unit(target.unit)
@@ -219,28 +441,25 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
             format!("{name} · {}", target.field.label())
         },
     );
-    let label = ui.label("Target");
+    let label = ui.label(label);
     ComboBox::from_id_salt("set_target")
         .selected_text(target_name)
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut spec.target, None, "Choose a target");
+            ui.selectable_value(target, None, placeholder);
             for unit in fs.units() {
-                for field in SetTargetField::ALL {
-                    if spec
-                        .source
-                        .is_some_and(|source| !source.is_compatible(field))
-                    {
+                for &field in fields {
+                    if compatible_with.is_some_and(|source| !source.is_compatible(field)) {
                         continue;
                     }
                     if let Some(value) = field.input(&unit.spec) {
-                        let target = SetTarget {
+                        let input = SetTarget {
                             unit: unit.id,
                             field,
                         };
                         let fixed = if value.is_some() { " (fixed)" } else { "" };
                         ui.selectable_value(
-                            &mut spec.target,
-                            Some(target),
+                            target,
+                            Some(input),
                             format!("{} · {}{fixed}", unit.name, field.label()),
                         );
                     }
@@ -250,14 +469,10 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
         .response
         .labelled_by(label.id);
     ui.end_row();
-    note_row(
-        ui,
-        "Set copies the source value. Select the target's specification mode and leave its input blank.",
-    );
 }
 
-fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
-    let BalanceSpec::Audit { references } = spec else {
+fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet, u: DisplayUnits) {
+    if matches!(spec, BalanceSpec::Legacy) {
         note_row(
             ui,
             "Disconnect the legacy Balance ports before switching to Audit mode.",
@@ -268,19 +483,61 @@ fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
         }
         ui.end_row();
         return;
+    }
+    let current = matches!(spec, BalanceSpec::SolveTotalMolarFlow(_)) as usize;
+    if let Some(mode) = choice(ui, "Mode", current, &["Audit", "Solve total molar flow"]) {
+        let references = spec.references().to_vec();
+        *spec = if mode == 0 {
+            BalanceSpec::Audit { references }
+        } else {
+            BalanceSpec::SolveTotalMolarFlow(BalanceSolveSpec {
+                references,
+                ..Default::default()
+            })
+        };
+    }
+    let (references, material_only) = match spec {
+        BalanceSpec::Audit { references } => {
+            note_row(
+                ui,
+                "Audit reads converged results. Choose each crossing and its direction.",
+            );
+            (references, false)
+        }
+        BalanceSpec::SolveTotalMolarFlow(s) => {
+            target_picker(
+                ui,
+                "Adjustable feed",
+                "Choose a feed",
+                &mut s.adjustable,
+                None,
+                fs,
+                &[SetTargetField::MolarFlow],
+            );
+            for (label, value) in [
+                ("Lower flow bound", &mut s.lower_bound_mol_s),
+                ("Upper flow bound", &mut s.upper_bound_mol_s),
+                ("Absolute flow tolerance", &mut s.tolerance_mol_s),
+            ] {
+                opt_field(ui, label, value, Quantity::MolarFlow, u);
+            }
+            note_row(
+                ui,
+                "Leave the feed molar flow blank. The solver matches total inlet and outlet molar flow across the selected streams.",
+            );
+            (&mut s.references, true)
+        }
+        BalanceSpec::Legacy => unreachable!(),
     };
-    note_row(
-        ui,
-        "Audit reads converged results. Choose each crossing and its direction.",
-    );
     let streams = fs.streams().filter_map(|s| {
         let (source, medium) = match fs.stream_medium(s.id)? {
             PortMedium::Material => (AuditSource::Material(s.id), "material"),
+            PortMedium::Energy if material_only => return None,
             PortMedium::Energy => (AuditSource::Energy(s.id), "energy"),
         };
         Some((source, format!("{} ({medium}, {})", s.name, s.id)))
     });
-    let terms = fs.units().filter_map(|u| {
+    let terms = fs.units().filter(|_| !material_only).filter_map(|u| {
         let source = AuditSource::UnitTerms(u.id);
         source
             .is_available(fs)
@@ -311,7 +568,11 @@ fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
     }
     let label = ui.label("Add reference");
     ComboBox::from_id_salt("audit_source")
-        .selected_text("Choose a stream or unit")
+        .selected_text(if material_only {
+            "Choose a material stream"
+        } else {
+            "Choose a stream or unit"
+        })
         .show_ui(ui, |ui| {
             for (source, name) in choices {
                 if !references.iter().any(|r| r.source == source)
@@ -327,8 +588,10 @@ fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet) {
         .response
         .labelled_by(label.id);
     ui.end_row();
-    note_row(
-        ui,
-        "Use process terms as In for equipment inside the envelope. They include unstreamed duty, material exchange, elevation work and reaction generation.",
-    );
+    if !material_only {
+        note_row(
+            ui,
+            "Use process terms as In for equipment inside the envelope. They include unstreamed duty, material exchange, elevation work and reaction generation.",
+        );
+    }
 }

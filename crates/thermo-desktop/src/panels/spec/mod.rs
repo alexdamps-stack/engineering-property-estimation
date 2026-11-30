@@ -10,6 +10,7 @@ use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
 };
+use flowsheet_project::PackageSelection;
 
 use crate::symbols::Theme;
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, starting_value};
@@ -22,6 +23,8 @@ mod rotating;
 mod simple_logical;
 mod solids;
 pub(super) mod spreadsheet;
+pub(super) mod user_unit;
+pub(super) use simple_logical::{adjustable_quantity, difference_quantity, measurement_quantity};
 
 /// Specification form; mutually exclusive choices use radio buttons
 /// (proposal section 3).
@@ -30,9 +33,10 @@ pub(super) fn spec_form(
     kind: UnitKind,
     spec: &mut UnitSpec,
     u: DisplayUnits,
-    components: &[String],
+    package: Option<&PackageSelection>,
     fs: &Flowsheet,
 ) {
+    let components = package.map_or(&[][..], |p| p.components.as_slice());
     match spec {
         UnitSpec::Product | UnitSpec::EnergySink => {
             ui.label(RichText::new("No specification.").weak());
@@ -58,7 +62,7 @@ pub(super) fn spec_form(
         }
         UnitSpec::Rotating(s) => rotating::form(ui, s, u),
         UnitSpec::HeatTransport(s) => heat_transport::form(ui, s, u),
-        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, components, fs),
+        UnitSpec::SimpleLogical(s) => simple_logical::form(ui, s, u, package, fs),
         UnitSpec::ConversionReactor { .. }
         | UnitSpec::YieldReactor { .. }
         | UnitSpec::EquilibriumReactor { .. }
@@ -337,11 +341,15 @@ pub(super) fn optional_field(
     u: DisplayUnits,
     required: bool,
 ) {
-    ui.label(label);
+    let label = ui.label(label);
     ui.horizontal(|ui| match value {
         Some(si) => {
             let mut shown = u.si_to_display(q, *si);
-            if ui.add(drag_value(&mut shown, q, u)).changed() {
+            if ui
+                .add(drag_value(&mut shown, q, u))
+                .labelled_by(label.id)
+                .changed()
+            {
                 *si = u.display_to_si(q, shown);
             }
             if ui.small_button("×").on_hover_text("Clear").clicked() {

@@ -18,6 +18,7 @@
 //! the revision counter), the feed compositions and immutable package identity,
 //! so results from an older or independently edited project are not current.
 
+pub mod dynamics;
 mod engine;
 mod flowsheet;
 pub mod liquid_volume;

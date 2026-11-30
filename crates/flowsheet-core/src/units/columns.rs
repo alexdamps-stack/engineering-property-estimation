@@ -28,7 +28,9 @@ pub use petroleum::{
     DrawRate, FractionatorBottom, FractionatorTop, PetroleumFractionatorSpec, PumpAround,
     PumpAroundCooling, SideProduct, SideStripper, SideStripperBottom, WATER_DENSITY_60F_KG_M3,
 };
-pub use petroleum_curves::{CUT_POINT_TOLERANCE_K, CurveBasis, CutPoint, ProductCurve};
+pub use petroleum_curves::{
+    CUT_POINT_TOLERANCE_K, CurveBasis, CutPoint, GapOverlap, GapProduct, ProductCurve,
+};
 pub use shortcut::{ShortcutColumnResult, ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
 pub use side_sections::SideStripperProfile;
 

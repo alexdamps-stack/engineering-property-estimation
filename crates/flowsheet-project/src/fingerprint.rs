@@ -3,15 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use flowsheet_core::UnitSpec;
-use flowsheet_core::units::SimpleLogicalSpec;
-use flowsheet_core::units::simple_logical::SpreadsheetCell;
-use flowsheet_core::units::simple_logical::{AuditSource, BalanceSpec, SetSource, SetSpec};
-use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId};
+use flowsheet_core::units::simple_logical::{
+    AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CellAddress, SetSource, SetSpec,
+    SpreadsheetCell, SpreadsheetSpec,
+};
+use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId, UnitKind};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::records::{KindRecord, SpecRecord};
-use crate::{FeedFractions, PackageSelection, Provenance};
+use crate::records::{CellRecord, KindRecord, SpecRecord};
+use crate::{FeedFractions, PackageSelection, PreparedPackage, Provenance};
 
 /// 64-bit FNV-1a digest of a canonical input description. It detects
 /// changes; it is not a cryptographic hash. Stored as 16 hex digits.
@@ -89,7 +89,29 @@ pub struct Fingerprints {
 impl Fingerprints {
     /// Computes fingerprints for the given inputs.
     pub fn compute(fs: &Flowsheet, feeds: &FeedFractions, package: &PackageSelection) -> Self {
-        Self::compute_with(fs, feeds, Self::package(package))
+        Self::compute_prepared(fs, feeds, package.prepare().ok().as_ref())
+    }
+
+    /// Fingerprints using a previously prepared project package. Each cutter
+    /// also depends on the alternate package's model and data provenance.
+    pub fn compute_prepared(
+        fs: &Flowsheet,
+        feeds: &FeedFractions,
+        package: Option<&PreparedPackage>,
+    ) -> Self {
+        let alternate_fp = if fs.units().any(|u| u.kind == UnitKind::StreamCutter) {
+            package
+                .and_then(|p| p.cutter_alternate().ok())
+                .map(PreparedPackage::fingerprint)
+        } else {
+            None
+        };
+        Self::compute_with_alternate(
+            fs,
+            feeds,
+            package.map(PreparedPackage::fingerprint),
+            alternate_fp,
+        )
     }
 
     /// Fingerprint of a package selection together with the provenance of
@@ -103,11 +125,21 @@ impl Fingerprints {
             .map(|prov| package_fingerprint(package, &prov))
     }
 
-    /// [`Self::compute`] with a precomputed [`Self::package`] fingerprint.
+    /// Computes local input fingerprints with a precomputed package digest.
+    /// For a project with cutters, use [`Self::compute_prepared`] to include both packages.
     pub fn compute_with(
         fs: &Flowsheet,
         feeds: &FeedFractions,
         package_fp: Option<Fingerprint>,
+    ) -> Self {
+        Self::compute_with_alternate(fs, feeds, package_fp, None)
+    }
+
+    fn compute_with_alternate(
+        fs: &Flowsheet,
+        feeds: &FeedFractions,
+        package_fp: Option<Fingerprint>,
+        alternate_fp: Option<Fingerprint>,
     ) -> Self {
         let mut units = BTreeMap::new();
         if let Some(pfp) = package_fp {
@@ -116,13 +148,13 @@ impl Fingerprints {
             // repeatedly serialize the same specifications and compositions.
             let mut inputs: BTreeMap<_, _> = fs
                 .units()
-                .map(|u| (u.id, local_inputs(fs, feeds, u.id)))
+                .map(|u| (u.id, local_inputs(fs, feeds, u.id, alternate_fp)))
                 .collect();
             for u in fs.units() {
-                if let Some(target) = SetSpec::of(&u.spec).and_then(|s| s.target)
-                    && let Some(node) = inputs.get_mut(&target.unit)
-                {
-                    node.upstream.push(u.id);
+                for (_, target) in SetSpec::writes(u) {
+                    if let Some(node) = inputs.get_mut(&target.unit) {
+                        node.upstream.push(u.id);
+                    }
                 }
             }
             for u in fs.units() {
@@ -224,13 +256,23 @@ struct InputNode {
     upstream: Vec<UnitId>,
 }
 
-fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode {
+fn local_inputs(
+    fs: &Flowsheet,
+    feeds: &FeedFractions,
+    id: UnitId,
+    alternate_fp: Option<Fingerprint>,
+) -> InputNode {
     let u = fs.unit(id).expect("unit");
     let mut h = Fnv::new();
     h.number(id.0)
         .field(&serde_json::to_string(&KindRecord::from(u.kind)).expect("kind"))
         .field(&serde_json::to_string(&SpecRecord::from(&u.spec)).expect("spec"))
         .field(&serde_json::to_string(&feeds.get(&id)).expect("feed"));
+    if u.kind == UnitKind::StreamCutter
+        && let Some(fp) = alternate_fp
+    {
+        h.field("stream-cutter-v1").number(fp.0);
+    }
     let mut upstream = vec![];
     for (i, port) in u.ports().iter().enumerate() {
         if port.direction != PortDirection::Inlet {
@@ -255,44 +297,117 @@ fn local_inputs(fs: &Flowsheet, feeds: &FeedFractions, id: UnitId) -> InputNode 
             }
         }
     }
-    if let Some(source) = SetSpec::of(&u.spec).and_then(|s| s.source)
-        && let Some(producer) = source.producer(fs)
-    {
-        h.field("set source").number(producer.0);
-        if let SetSource::MaterialStream { stream, .. } = source {
-            h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
-        }
-        upstream.push(producer);
-    }
-    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) = &u.spec {
-        for (address, cell) in &spec.cells {
-            let medium = match cell {
-                SpreadsheetCell::Formula(_) => continue,
-                SpreadsheetCell::Material { .. } => PortMedium::Material,
-                SpreadsheetCell::Energy { .. } => PortMedium::Energy,
-            };
-            let Some(stream) = cell
-                .stream()
-                .and_then(|id| fs.stream(id))
-                .filter(|stream| fs.stream_medium(stream.id) == Some(medium))
-            else {
-                continue;
-            };
-            h.field("spreadsheet-stream")
-                .field(&address.to_string())
-                .number(stream.from.unit.0)
-                .number(stream.from.port as u64);
-            upstream.push(stream.from.unit);
-            if medium == PortMedium::Energy {
-                h.number(stream.to.unit.0).number(stream.to.port as u64);
-                upstream.push(stream.to.unit);
+    if let Some(source) = SetSpec::of(&u.spec).and_then(|s| s.source) {
+        if let SetSource::SpreadsheetCell { sheet, cell, .. } = source {
+            if let Some(spec) = fs
+                .unit(sheet)
+                .and_then(|u| SpreadsheetSpec::for_report(&u.spec))
+            {
+                h.field("set spreadsheet source");
+                for address in spec.dependencies(cell) {
+                    h.field(&address.to_string());
+                    if let Some(cell) = spec.cells.get(&address) {
+                        h.field(&serde_json::to_string(&CellRecord::from(cell)).expect("cell"));
+                        hash_sheet_binding(fs, address, cell, false, &mut h, &mut upstream);
+                    } else {
+                        h.field("empty");
+                    }
+                }
             }
+        } else if let Some(producer) = source.producer(fs) {
+            h.field("set source").number(producer.0);
+            if let SetSource::MaterialStream { stream, .. } = source {
+                h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
+            }
+            upstream.push(producer);
+        }
+    }
+    if let Some(adjust) = AdjustSpec::of(&u.spec) {
+        if let Some(source) = adjust.measurement
+            && let Some(producer) = source.producer(fs)
+        {
+            h.field("adjust measurement").number(producer.0);
+            if let SetSource::MaterialStream { stream, .. } = source {
+                h.number(fs.stream(stream).expect("resolved stream").from.port as u64);
+            }
+            upstream.push(producer);
+        }
+        if let Some(target) = adjust.adjustable.filter(|t| fs.unit(t.unit).is_some()) {
+            upstream.push(target.unit);
+        }
+    }
+    if let Some(balance) = BalanceSolveSpec::of(&u.spec) {
+        for reference in &balance.references {
+            if let AuditSource::Material(id) = reference.source
+                && fs.stream_medium(id) == Some(PortMedium::Material)
+                && let Some(stream) = fs.stream(id)
+            {
+                h.field("balance crossing")
+                    .number(id.0)
+                    .number(stream.from.unit.0)
+                    .number(stream.from.port as u64);
+                upstream.push(stream.from.unit);
+            }
+        }
+        if let Some(target) = balance.adjustable.filter(|t| fs.unit(t.unit).is_some()) {
+            upstream.push(target.unit);
+        }
+    }
+    if let Some(spec) = SpreadsheetSpec::for_report(&u.spec) {
+        for (&address, cell) in &spec.cells {
+            hash_sheet_binding(fs, address, cell, true, &mut h, &mut upstream);
         }
     }
     InputNode {
         fingerprint: h.finish(),
         upstream,
     }
+}
+
+fn hash_sheet_binding(
+    fs: &Flowsheet,
+    address: CellAddress,
+    cell: &SpreadsheetCell,
+    report: bool,
+    h: &mut Fnv,
+    upstream: &mut Vec<UnitId>,
+) {
+    if let SpreadsheetCell::Specification(Some(input)) = cell {
+        h.field("spreadsheet-input").field(&address.to_string());
+        match fs.unit(input.unit).and_then(|u| input.field.input(&u.spec)) {
+            Some(Some(value)) => {
+                h.field("fixed").number(value.to_bits());
+            }
+            Some(None) => {
+                // Older reports could read a temporary Adjust or Balance trial value.
+                // Change this marker to stale those snapshots and their dependents.
+                h.field("unset-fixed-input");
+            }
+            None => {
+                h.field("unavailable");
+            }
+        }
+    }
+    let Some(producer) = cell.producer(fs) else {
+        return;
+    };
+    let stream = fs
+        .stream(cell.stream().expect("stream cell"))
+        .expect("checked stream");
+    h.field("spreadsheet-stream")
+        .field(&address.to_string())
+        .number(stream.from.unit.0)
+        .number(stream.from.port as u64);
+    if matches!(cell, SpreadsheetCell::Energy { .. }) {
+        h.number(stream.to.unit.0).number(stream.to.port as u64);
+        if report {
+            // Retain the existing read-only energy-cell fingerprint.
+            upstream.extend([stream.from.unit, stream.to.unit]);
+            return;
+        }
+        h.number(producer.0);
+    }
+    upstream.push(producer);
 }
 
 fn closure_fp(

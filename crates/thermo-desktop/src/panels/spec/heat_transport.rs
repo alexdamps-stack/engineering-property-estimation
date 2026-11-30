@@ -3,8 +3,9 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::heat_transport::{
-    AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
-    MultiStreamExchangerSpec, PipeSegmentSpec,
+    AirCoolerAirSide, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec,
+    ExchangerPassThermal, MAX_PASSES, MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec,
+    ReliefValveSpec,
 };
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
@@ -100,18 +101,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
                 Quantity::Temperature,
                 u,
             );
-            opt_field(
-                ui,
-                "Dry-air mass flow",
-                &mut s.air_mass_flow_kg_s,
-                Quantity::MassFlow,
-                u,
-            );
-            value_field(ui, "Fan power (≥ 0)", &mut s.fan_power_w, Quantity::Duty, u);
-            note_row(
-                ui,
-                "Fan power warms the discharge air. A calculated energy source can report it.",
-            );
+            air_side_fields(ui, &mut s.air_side, u);
         }
         HeatTransportSpec::FiredHeater(s) => {
             process_thermal_fields(
@@ -128,15 +118,154 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
         }
         HeatTransportSpec::MultiStreamExchanger(s) => multi_stream_form(ui, s, u),
         HeatTransportSpec::PipeSegment(s) => pipe_form(ui, s, u),
-        HeatTransportSpec::ReliefValve(_) => {}
+        HeatTransportSpec::ReliefValve(s) => relief_form(ui, s, u),
     }
     drawn_only_note(ui, kind);
 }
 
-fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
+fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: DisplayUnits) {
+    let current = usize::from(matches!(air_side, AirCoolerAirSide::FanRating(_)));
+    match choice(
+        ui,
+        "Air side",
+        current,
+        &["Specified airflow", "Fan curve rating"],
+    ) {
+        Some(0) => *air_side = AirCoolerAirSide::default(),
+        Some(_) => *air_side = AirCoolerAirSide::FanRating(Box::default()),
+        None => {}
+    }
+    match air_side {
+        AirCoolerAirSide::Specified {
+            air_mass_flow_kg_s,
+            fan_power_w,
+        } => {
+            opt_field(
+                ui,
+                "Dry-air mass flow",
+                air_mass_flow_kg_s,
+                Quantity::MassFlow,
+                u,
+            );
+            value_field(ui, "Fan power (≥ 0)", fan_power_w, Quantity::Duty, u);
+        }
+        AirCoolerAirSide::FanRating(rating) => {
+            for (label, value, quantity) in [
+                (
+                    "Ambient air pressure",
+                    &mut rating.ambient_pressure_pa,
+                    Quantity::Pressure,
+                ),
+                (
+                    "Fan curve reference density",
+                    &mut rating.reference_density_kg_m3,
+                    Quantity::Density,
+                ),
+                (
+                    "Lower fan airflow",
+                    &mut rating.low_flow_m3_s,
+                    Quantity::VolumeFlow,
+                ),
+                (
+                    "Total pressure rise at lower flow",
+                    &mut rating.low_flow_total_pressure_pa,
+                    Quantity::PressureDrop,
+                ),
+                (
+                    "Upper fan airflow",
+                    &mut rating.high_flow_m3_s,
+                    Quantity::VolumeFlow,
+                ),
+                (
+                    "Total pressure rise at upper flow",
+                    &mut rating.high_flow_total_pressure_pa,
+                    Quantity::PressureDrop,
+                ),
+                (
+                    "Air-path reference flow area",
+                    &mut rating.reference_flow_area_m2,
+                    Quantity::Area,
+                ),
+                (
+                    "Air-path total loss coefficient",
+                    &mut rating.total_loss_coefficient,
+                    Quantity::Factor,
+                ),
+                (
+                    "Fan total efficiency",
+                    &mut rating.total_efficiency,
+                    Quantity::Fraction,
+                ),
+            ] {
+                opt_field(ui, label, value, quantity, u);
+            }
+            note_row(
+                ui,
+                "Use two points on a stable descending curve at one speed. Match the flow area to the calibrated loss coefficient for the full air path, including exit loss.",
+            );
+        }
+    }
     note_row(
         ui,
-        "Adiabatic, full pipe with one incompressible liquid phase.",
+        "Fan power warms the discharge air. A calculated energy source can report it.",
+    );
+}
+
+fn relief_form(ui: &mut Ui, spec: &mut ReliefValveSpec, u: DisplayUnits) {
+    let current = matches!(spec, ReliefValveSpec::ChokedIdealGas { .. }) as usize;
+    match choice(
+        ui,
+        "Sizing basis",
+        current,
+        &["Drawing only", "Choked ideal gas"],
+    ) {
+        Some(0) => *spec = ReliefValveSpec::DrawingOnly,
+        Some(_) => {
+            *spec = ReliefValveSpec::ChokedIdealGas {
+                back_pressure_pa: None,
+                heat_capacity_ratio: None,
+            };
+        }
+        None => {}
+    }
+    if let ReliefValveSpec::ChokedIdealGas {
+        back_pressure_pa,
+        heat_capacity_ratio,
+    } = spec
+    {
+        opt_field(ui, "Back pressure", back_pressure_pa, Quantity::Pressure, u);
+        opt_field(ui, "Gas cp/cv", heat_capacity_ratio, Quantity::Factor, u);
+        note_row(
+            ui,
+            "Supply the relief load, stagnation temperature and absolute stagnation pressure on the inlet. This basis assumes dry gas and constant cp/cv through the expansion.",
+        );
+    }
+}
+
+fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
+    let current = match spec.flow_model {
+        PipeFlowModel::IncompressibleLiquid { .. } => 0,
+        PipeFlowModel::LowMachGas => 1,
+        PipeFlowModel::HomogeneousVaporLiquid => 2,
+    };
+    match choice(
+        ui,
+        "Flow model",
+        current,
+        &[
+            "Incompressible liquid",
+            "Low-Mach compressible gas",
+            "Homogeneous vapor–liquid",
+        ],
+    ) {
+        Some(0) => spec.flow_model = PipeFlowModel::default(),
+        Some(1) => spec.flow_model = PipeFlowModel::LowMachGas,
+        Some(_) => spec.flow_model = PipeFlowModel::HomogeneousVaporLiquid,
+        None => {}
+    }
+    note_row(
+        ui,
+        "Adiabatic, constant-diameter pipe at uniform grade. Enter the Darcy factor for the operating flow.",
     );
     opt_field(ui, "Pipe length", &mut spec.length_m, Quantity::Length, u);
     opt_field(
@@ -160,18 +289,32 @@ fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
         Quantity::ElevationChange,
         u,
     );
-    optional_field(
-        ui,
-        "Reference density",
-        &mut spec.reference_density_kg_m3,
-        Quantity::Density,
-        u,
-        false,
-    );
-    note_row(
-        ui,
-        "With reference density unset, the pipe uses the package’s engineering liquid density.",
-    );
+    match &mut spec.flow_model {
+        PipeFlowModel::IncompressibleLiquid {
+            reference_density_kg_m3,
+        } => {
+            optional_field(
+                ui,
+                "Reference density",
+                reference_density_kg_m3,
+                Quantity::Density,
+                u,
+                false,
+            );
+            note_row(
+                ui,
+                "With reference density unset, the pipe uses the package’s engineering liquid density.",
+            );
+        }
+        PipeFlowModel::LowMachGas => note_row(
+            ui,
+            "Uses package vapor density and speed of sound. Requires one vapor phase, Mach ≤ 0.2 and Z between 0.8 and 1.2. Neglects acceleration and kinetic energy changes.",
+        ),
+        PipeFlowModel::HomogeneousVaporLiquid => note_row(
+            ui,
+            "Requires one vapor and one liquid phase throughout, with equal phase velocities and negligible acceleration. Enter the effective two-phase Darcy factor.",
+        ),
+    }
 }
 
 fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: DisplayUnits) {
@@ -191,19 +334,29 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
     }
     note_row(
         ui,
-        "Countercurrent flow. Each inlet goes to the outlet with the same number.",
+        "Countercurrent flow. Numbered inlets feed matching outlets. Assign one pass to heat balance.",
     );
+    if let Some(pick) = choice(
+        ui,
+        "Approach check",
+        usize::from(spec.check_internal_zones),
+        &["Terminals", "Full-span zones"],
+    ) {
+        spec.check_internal_zones = pick == 1;
+    }
     value_field(
         ui,
-        "Minimum terminal approach",
+        "Minimum approach",
         &mut spec.minimum_approach_k,
         Quantity::TemperatureDifference,
         u,
     );
-    note_row(
-        ui,
-        "Assign one pass to heat balance. Approach checks cover the two ends of the exchanger.",
-    );
+    if spec.check_internal_zones {
+        note_row(
+            ui,
+            "Each zone uses the same fraction of each pass duty. The check uses equilibrium temperatures at zone boundaries.",
+        );
+    }
 
     for i in 0..spec.passes.len() {
         let number = i + 1;

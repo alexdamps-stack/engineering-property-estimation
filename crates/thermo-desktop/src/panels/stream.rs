@@ -153,7 +153,7 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
         }
         ui.collapsing("Diagnostics and provenance", |ui| {
             if let Some(results) = &ed.results {
-                let p = &results.provenance;
+                let p = r.provenance.as_ref().unwrap_or(&results.provenance);
                 if let Some(r) = &results.recycle {
                     ui.label(format!(
                         "Recycle: {} iterations, max scaled residual {:.2e}",
@@ -165,6 +165,9 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                 }
                 ui.label(format!("Model {} ({})", p.model, p.model_version));
                 ui.label(format!("Data {} ({})", p.data, p.data_version));
+                if let Some(reference) = &p.caloric_reference {
+                    ui.label(format!("Caloric reference {reference}"));
+                }
                 ui.label(format!(
                     "{} · solved {}",
                     p.engine,
@@ -239,7 +242,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
         egui::Grid::new(("energy_stream_results", id))
             .num_columns(2)
             .show(ui, |ui| {
-                ui.label("Duty (+ from → to)");
+                ui.label("Duty (positive along stream)");
                 ui.label(value_text(
                     format_quantity(u, Quantity::Duty, r.duty_w),
                     status == ItemStatus::Stale,

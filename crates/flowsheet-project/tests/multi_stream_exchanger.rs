@@ -1,4 +1,4 @@
-//! Fixed terminal approaches, v4 records and normal project solving for #181.
+//! Fixed approaches, full-span zones and v4 project records for #181.
 
 use std::ops::ControlFlow;
 
@@ -6,7 +6,7 @@ use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{ExchangerPassThermal, MultiStreamExchangerSpec};
 use flowsheet_core::{PortRef, StreamId, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{
-    CubicVariantChoice, PackageSelection, Project, ResultSet, SolveFailure, solve_project,
+    CubicVariantChoice, Currency, PackageSelection, Project, ResultSet, SolveFailure, solve_project,
 };
 use serde_json::{Value, json};
 
@@ -99,15 +99,41 @@ fn fixed_spec() -> MultiStreamExchangerSpec {
 }
 
 #[test]
-fn fixed_approaches_reach_both_terminals_and_balance_after_v4_reload() {
+fn fixed_approaches_and_zone_pinch_survive_v4_reload() {
     let mut line = ExchangerProject::new();
-    line.set(fixed_spec());
+    let mut spec = fixed_spec();
+    line.set(spec.clone());
+    let legacy = line.solve().unwrap();
+    assert!(legacy.units[&line.exchanger].exchanger_zone_pinch.is_none());
+    line.project.results = Some(legacy.clone());
+    let saved = line.project.to_json().unwrap();
+    assert!(!saved.contains("check_internal_zones"));
+    assert!(!saved.contains("exchanger_zone_pinch"));
+    line.reopen();
+    assert_eq!(
+        legacy.unit_currency(line.exchanger, &line.project.fingerprints()),
+        Currency::Current
+    );
+
+    spec.check_internal_zones = true;
+    line.set(spec);
+    assert_eq!(
+        legacy.unit_currency(line.exchanger, &line.project.fingerprints()),
+        Currency::Stale
+    );
+    assert!(
+        line.project
+            .to_json()
+            .unwrap()
+            .contains("check_internal_zones")
+    );
     line.reopen();
     let results = line.solve().unwrap();
     let mut duties = [0.0; 3];
     for (k, duty) in duties.iter_mut().enumerate() {
         let inlet = &results.streams[&line.inlets[k]];
         let outlet = &results.streams[&line.outlets[k]];
+        assert_eq!(outlet.state, legacy.streams[&line.outlets[k]].state);
         assert_eq!(inlet.molar_flow_mol_s, outlet.molar_flow_mol_s);
         let a = inlet.state.as_ref().unwrap();
         let b = outlet.state.as_ref().unwrap();
@@ -131,13 +157,22 @@ fn fixed_approaches_reach_both_terminals_and_balance_after_v4_reload() {
     assert!((unit.transferred_duty_w.unwrap() + duties[0]).abs() <= 1e-5);
     assert!(unit.max_scaled_component_residual.unwrap() <= 1e-8);
     assert!(unit.scaled_energy_residual.unwrap().abs() <= 2e-9);
+    let pinch = unit.exchanger_zone_pinch.unwrap();
+    assert!(pinch.temperature_difference_k >= 5.0);
     line.project.results = Some(results);
     line.reopen();
-    assert!(
-        line.project.results.unwrap().units[&line.exchanger]
-            .transferred_duty_w
-            .unwrap()
-            > 0.0
+    let stored = line.project.results.as_ref().unwrap();
+    assert_eq!(
+        stored.unit_currency(line.exchanger, &line.project.fingerprints()),
+        Currency::Current
+    );
+    assert_eq!(
+        stored.units[&line.exchanger].exchanger_zone_pinch,
+        Some(pinch)
+    );
+    assert_eq!(
+        line.solve().unwrap().units[&line.exchanger].exchanger_zone_pinch,
+        Some(pinch)
     );
 }
 

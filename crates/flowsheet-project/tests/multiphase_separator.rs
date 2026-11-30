@@ -8,8 +8,13 @@ use flowsheet_project::{
     PackageChoice, PackageSelection, Project, ResultSet, SolveFailure, solve_project,
 };
 use serde_json::{Value, json};
+use thermo_data::PseudoComponentInput;
 
 const FIXTURE: &str = include_str!("../../../validation/fixtures/vlle-v1.json");
+const PETROLEUM_DECANT: &str =
+    include_str!("../../../validation/fixtures/petroleum-decant-v1.json");
+const PSEUDO_COMPONENTS: &str =
+    include_str!("../../../validation/fixtures/pseudo-components-v1.json");
 const FLOW: f64 = 5.0;
 
 struct VesselLine {
@@ -178,6 +183,105 @@ fn nrtl() -> PackageSelection {
         vec!["water".into(), "1-butanol".into()],
         "",
     )
+}
+
+#[test]
+fn petroleum_decant_pr_reference_checks_cold_split_disappearance_and_duty() {
+    let fixture: Value = serde_json::from_str(PETROLEUM_DECANT).unwrap();
+    let cuts: Value = serde_json::from_str(PSEUDO_COMPONENTS).unwrap();
+    let cut = cuts["species"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "pseudo:surrogate-n-decane")
+        .unwrap();
+    let number = |object: &Value, key: &str| object[key].as_f64().unwrap();
+    let kij = number(&fixture, "kij");
+    let package = PackageSelection::with_pseudo_components(
+        PackageChoice::PengRobinson,
+        vec!["water".into()],
+        vec![PseudoComponentInput::new(
+            cut["id"].as_str().unwrap(),
+            number(cut, "normal_boiling_point_K"),
+            number(cut, "specific_gravity_60F"),
+        )],
+        vec![vec![0.0, kij], vec![kij, 0.0]],
+        "Explicit water/pseudo-component approximation from petroleum-v1, for implementation comparison",
+    );
+    let cold = number(&fixture, "condenser_temperature_K");
+    let hot = number(&fixture, "inlet_temperature_K");
+    let p = number(&fixture, "pressure_Pa");
+    let tolerances: Value = serde_json::from_str::<Value>(FIXTURE).unwrap()["tolerances"].clone();
+    for case in fixture["cases"].as_array().unwrap() {
+        let mut line = VesselLine::new(
+            UnitKind::Decanter,
+            package.clone(),
+            numbers(&case["feed"]),
+            hot,
+            p,
+            FLOW,
+        );
+        line.set(SeparatorThermal::OutletTemperature(Some(cold)), 0.0);
+        let result = line
+            .solve()
+            .unwrap_or_else(|e| panic!("{}: {}", case["id"], e.message));
+        line.check_balance(&result);
+        let inlet = result.streams[&line.inlet].state.as_ref().unwrap();
+        close(
+            inlet.enthalpy_j_mol,
+            number(&case["inlet"], "enthalpy_j_mol"),
+            &tolerances["h"],
+        );
+        close(
+            -result.energy_streams[&line.duty].duty_w / FLOW,
+            number(case, "heat_removed_j_mol"),
+            &tolerances["h"],
+        );
+        let liquids = case["liquids"].as_array().unwrap();
+        for (k, stream) in line.outlets.iter().enumerate() {
+            let outlet = &result.streams[stream];
+            let Some(expected) = liquids.get(k) else {
+                assert_eq!(outlet.molar_flow_mol_s, 0.0);
+                assert!(outlet.state.is_none());
+                continue;
+            };
+            close(
+                outlet.molar_flow_mol_s / FLOW,
+                number(expected, "fraction"),
+                &tolerances["fraction"],
+            );
+            let state = outlet.state.as_ref().unwrap();
+            assert_eq!(state.temperature_k, cold);
+            assert_eq!(state.pressure_pa, p);
+            for (&actual, expected) in state
+                .mole_fractions
+                .iter()
+                .zip(numbers(&expected["composition"]))
+            {
+                close(actual, expected, &tolerances["composition"]);
+            }
+            assert_eq!(state.phases.len(), 1);
+            close(
+                state.phases[0].density_kg_m3,
+                number(expected, "mass_density_kg_m3"),
+                &tolerances["mass_density"],
+            );
+            close(
+                state.enthalpy_j_mol,
+                number(expected, "enthalpy_j_mol"),
+                &tolerances["h"],
+            );
+        }
+
+        line.project.results = Some(result);
+        let saved = line.project.to_json().unwrap();
+        assert_eq!(
+            Project::from_json(&saved).unwrap().to_json().unwrap(),
+            saved
+        );
+        line.set(SeparatorThermal::OutletTemperature(Some(hot)), 0.0);
+        line.fails_with("vapor forms in the decanter");
+    }
 }
 
 #[test]

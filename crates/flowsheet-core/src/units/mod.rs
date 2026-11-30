@@ -89,6 +89,8 @@ pub struct UnitOutput {
     pub potential_energy_change_w: f64,
     /// Heat moved internally between sides of an exchanger, W.
     pub transferred_duty_w: Option<f64>,
+    /// Minimum approach in the multi-stream exchanger zone model.
+    pub exchanger_zone_pinch: Option<heat_transport::ExchangerZonePinch>,
     /// Design estimates for a shortcut distillation column.
     pub shortcut_column: Option<columns::ShortcutColumnResult>,
     /// Stage temperatures and duties of a rigorous distillation column.
@@ -101,6 +103,8 @@ pub struct UnitOutput {
     pub three_phase_column: Option<multiphase::ThreePhaseColumnResult>,
     /// Stages, isentropic states and power of a rotating machine.
     pub rotating: Option<rotating::RotatingResult>,
+    /// Ideal choked-gas nozzle estimate for a prescribed relief case (#184).
+    pub relief_valve: Option<heat_transport::ReliefValveEstimate>,
     /// Material crossing the flowsheet boundary at this unit.
     pub material_exchange: Option<MaterialExchange>,
     /// Species generation and formation-enthalpy terms for reacting units.
@@ -123,12 +127,14 @@ impl UnitOutput {
             duty_w,
             potential_energy_change_w: 0.0,
             transferred_duty_w: None,
+            exchanger_zone_pinch: None,
             shortcut_column: None,
             distillation_column: None,
             absorber: None,
             liquid_extractor: None,
             three_phase_column: None,
             rotating: None,
+            relief_valve: None,
             material_exchange: None,
             reaction: None,
             warnings,

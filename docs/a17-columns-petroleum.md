@@ -53,10 +53,10 @@ the project results and the desktop panel show them unchanged.
   a converged column, until the molar flow changes by less than 1e-11
   relative (at most 30 passes). Every component that can reach a draw must
   then be a pseudo-component; database components (water, light ends) have
-  no specific gravity and fail explicitly. A side product may instead be
-  specified by a **cut point** (next section).
+  no specific gravity and fail explicitly. A side product can also use a
+  **cut point** or **gap/overlap** specification.
 
-## Distillation curves and cut-point specifications
+## Distillation curves and product specifications
 
 Code: `crates/thermo-data/src/distillation_curves.rs` (pure functions) and
 `crates/flowsheet-core/src/units/columns/petroleum_curves.rs` (results and
@@ -79,9 +79,26 @@ composition. 0 % and 100 % are the lower end of the lightest and the upper
 end of the heaviest component present. This is the inverse of the assay
 cutting: a product made of equal-temperature cuts in their assay proportions
 returns the assay curve at every cut boundary (unit test). Curves are on a
-**pseudo-component basis**: database components (water from steam, light
-ends) have no boiling-point or standard-density data in the package, are left
-out, and their mole fraction is reported with the curve.
+**pseudo-component basis** by default. Database components are left out, and
+their mole fraction is reported with the curve.
+
+**Ethane and propane.** The optional **Include ethane and propane in TBP**
+setting adds each pure light end as a step at its normal boiling point. The
+step occupies its share of the product's additive liquid-equivalent volume,
+using `x / ρ` with the pure saturated-liquid molar density at 60 °F and each
+fluid's saturation pressure. The remaining volume follows the original
+pseudo cut intervals, rescaled over the remaining volume percent. At a step
+boundary the curve returns the temperature of the lower-boiling component.
+[NIST source records](../data/source-extracts/petroleum-light-ends.md)
+
+At least one inlet must carry ethane or propane and every flowing component
+must have curve data. Methane, water and other unqualified database components
+fail explicitly on this basis. A light end's boiling point must lie below
+the low end of the pseudo-component intervals. The setting applies to TBP
+results, cut points and gaps. A target on a pure-component step can have zero
+sensitivity to the adjusted flow. The existing solver reports singular
+sensitivities or unmet targets. The legacy assay and the standard-volume
+side-product specification use their original definitions.
 
 **ASTM D86.** D86 = (TBP/a)^(1/b) (°R), the exact inverse of the API
 (Riazi–Daubert) correlation TBP = a·D86^b already used for assay input
@@ -93,9 +110,14 @@ linear in volume percent; above 95 vol% it is not defined. The correlation was
 developed for whole fractions; for narrow cuts the converted D86 points need
 not increase with volume and are reported as calculated.
 
-**Results.** Every product with pseudo-components (overhead, bottoms, side
-draws, liquid distillate) reports TBP and D86 temperatures at 5, 10, 30, 50,
-70, 90 and 95 vol% in `DistillationColumnResult::product_curves`, saved as
+The D86 conversion is available on the pseudo-component basis. D86 results
+are shown as unavailable and D86 specifications are rejected when the
+light-end liquid-equivalent basis is selected. Applying the correlation to
+the combined basis needs calibration against measured light-end blends.
+
+**Results.** Every product with characterised material reports TBP and, on
+the pseudo-component basis, D86 temperatures at 5, 10, 30, 50, 70, 90 and
+95 vol% in `DistillationColumnResult::product_curves`, saved as
 `distillation_column.product_curves` behind format version 4 (results
 saved before it load with no curves) and shown in the desktop results.
 
@@ -109,14 +131,29 @@ points. For a partial vapor-and-liquid condenser, the distillate cut uses
 the molar-flow-weighted composition of both outlets. The results add a
 `total distillate` curve alongside the two outlet curves in this case.
 
+**Gap/overlap specifications.** Select **5–95% gap / overlap (TBP / D86)**
+as a side-product rate and choose total distillate, bottoms, or a different
+side product as the comparison. The target in K is the heavier product's
+temperature at 5 vol% minus the lighter product's temperature at 95 vol%,
+with the same curve basis for both points. A positive value is a gap,
+a negative value is an overlap, and zero means the two points coincide.
+Distillate is first, side products follow draw-stage order, and bottoms
+is last. The products need distinct stages, and a pair can have only one
+specification per basis. A stripped side product uses the stripper bottoms.
+For a split condenser the total distillate combines both outlets, and the
+results include the combined curve. The specification replaces one side
+product's flow specification and may be combined with cut points and other
+draw-rate specifications.
+
 The outer Broyden iteration varies the logarithms of the reflux flow for a
 distillate cut, the bottoms flow for a bottoms cut, and the side-product flow
-for a side cut. When a fixed total distillate rate is paired with a bottoms
-cut, the material balance sets the bottoms flow and the iteration varies
-reflux instead. The optional starting estimate is in mol/s of the flow being
-varied. By default reflux starts at twice the specified distillate flow, or
-60% of the main feed when that flow is free. The bottoms estimate starts at
-half the main feed remaining after estimated side draws and any fixed liquid
+for a side cut point or gap/overlap. When a fixed total distillate rate is
+paired with a bottoms cut, the material balance sets the bottoms flow and
+the iteration varies reflux instead. The optional starting estimate is in
+mol/s of the flow being varied. By default reflux starts at twice the
+specified distillate flow, or 60% of the main feed when that flow is free.
+The bottoms estimate starts at half the main feed remaining after estimated
+side draws and any fixed liquid
 distillate. A side draw starts at the main feed divided by
 `2 × (number of side products + 1)`.
 
@@ -181,14 +218,13 @@ Newton of the column solves it as a whole.
   each stripper's stage temperatures, draw, vapor return and reboiler duty
   (`DistillationColumnResult::pump_around_duties_w`, `side_strippers`).
 
-**General coupled columns.** The coupling is general in the solver: any
-cascade whose top vapor returns to, and whose liquid feed is drawn from,
-main-column stages fits the same block structure. It is exposed only as
-side strippers of the fractionator. A general MultiFrac-style interface
-(several columns with arbitrary interconnecting liquid and vapor streams,
-a column's condenser or reboiler feeding another, crude/vacuum or preflash
-trains) is not implemented: it needs a column-network specification and
-cascades with their own condensers and reboilers.
+**General coupled columns.** The simultaneous MESH calculation supports side
+strippers with a liquid feed from and vapor return to the main column. The
+[dry two-column benchmark](petroleum-column-coupling.md) connects two complete
+fractionators through the existing flowsheet recycle and compares their
+results against a simultaneous reference. A monolithic MultiFrac-style
+interface needs a column-network specification, independently specified end
+stages and general intercolumn material or energy residuals.
 
 ## Ports
 
@@ -288,6 +324,18 @@ the end-cut records and conflicts on load. An analytical TBP median from
 the two outlet flow compositions checks the combined curve of a split
 distillate in a column with standard-volume side draws.
 
+The gap/overlap regression sets a TBP overlap with the distillate and a D86
+overlap between side products from the same independent curve fixtures. It
+reverses the two side-port assignments and solves both overlaps together
+with a bottoms cut point. A split-condenser test uses the combined TBP 95%
+point calculated analytically from the two fixed-rate outlet compositions.
+
+`validation/columns/generate-petroleum-light-end-reference.mjs` calculates
+an independent liquid-equivalent TBP curve from the NIST reference inputs
+and two synthetic equal-volume pseudo cuts. The Rust regression checks both
+temperature steps, the rescaled tail and the 0% and 100% limits. A project
+regression checks opt-in, persistence, cut-point routing and unavailable D86.
+
 This is implementation agreement for the stated equilibrium-stage model, not
 accuracy against plant data or a commercial simulator.
 
@@ -334,6 +382,19 @@ are omitted unless selected. The reader rejects a cut point alongside
 another specification for the same end, including stripping steam with a
 bottoms cut point.
 
+A side-product gap/overlap uses the same version and rate field as the side
+cut point. The comparison is `"distillate"`, `"bottoms"`, or a one-based
+side product number such as `{"side_draw": 2}`.
+
+```json
+{"rate": {"gap_overlap": {"basis": "astm_d86", "other_product": {"side_draw": 2},
+                          "difference_k": -25.0, "estimate_mol_s": 15.0}}}
+```
+
+Format version 4 stores the opt-in as `include_light_ends: true` on the unit
+and `light_end_liquid_equivalent: true` on each reported product curve. D86
+points are then empty. Earlier saves use the default pseudo-component basis.
+
 Pump-arounds and side strippers are two further optional lists behind format
 version 4 (no bump), omitted when empty, so every earlier fractionator record
 loads without them and is written back unchanged:
@@ -353,20 +414,28 @@ omitted when empty.
 
 ## Not yet modelled
 
-- **General multi-column coupling.** Side strippers are solved with the main
-  column; other coupled columns (MultiFrac/SCFrac networks, crude/vacuum or
-  preflash trains, a column's condenser or reboiler feeding another) are not
-  (see [General coupled columns](#pump-arounds-and-side-strippers)). Side
-  strippers have no pressure of their own (they run at the draw-stage
+- **General multi-column coupling.** A monolithic MultiFrac/SCFrac section
+  network and coupled condenser/reboiler duties remain open. Standalone
+  columns can use the [flowsheet tear benchmark](petroleum-column-coupling.md).
+  Side strippers have no
+  pressure of their own (they run at the draw-stage
   pressure), no condenser and no efficiencies; pump-arounds return liquid
   only (no partial vaporisation on return is checked for a duty
   specification) and have no temperature-drop or return-flow-ratio
   specifications.
-- **Further curve specifications.** 5–95% gap and overlap specifications
-  between products, and light ends in the curves (database components lack
-  boiling-point and standard-density data).
+- **Further curve specifications.** Gap/overlap is driven by a side-product
+  draw rate. Using reflux or reboiler degrees of freedom to control a gap
+  or overlap remains open. Extending the light-end basis to other components
+  needs qualified curve inputs and, for methane above its critical
+  temperature at 60 °F, a separately defined volume convention. Light-end
+  D86 needs calibration against measured curves for the intended liquid products.
 - **Three-phase condenser / free-water decant**, needed for realistic steam
-  stripping with a cold reflux drum.
+  stripping with a cold reflux drum. The separate [three-phase distillation
+  column](a17-multiphase-three-phase-column.md) has a total condenser and
+  decanter. A fractionator decant would need a coupled liquid split, reflux
+  and water-product balances, and support for the fractionator's side sections
+  and steam bottom. The [cold-drum qualification case](petroleum-decant-qualification.md)
+  documents a water/cut property-model limitation before that integration.
 - Tray efficiencies, overflash and heater (furnace)
   specifications, refinery correlations beyond the pseudo-component
   characterisation (for example cold properties, RVP, flash point).

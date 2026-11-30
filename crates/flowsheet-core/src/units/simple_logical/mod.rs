@@ -1,27 +1,36 @@
 //! Simple and logical group: component splitter (#172), multiplier /
 //! duplicator (#173), selector (#174), Virtual Stream, stream cutter (#175), tank (#178),
 //! adjust (#212), set (#213), spreadsheet / calculator (#214), balance
-//! (#215), recycle block (#216), control blocks (#217) and user / CAPE-OPEN
-//! unit (#218).
+//! (#215), recycle block (#216), control blocks (#217) and native User unit
+//! modes (#218).
 //!
 //! Owned by the simple/logical work package (`docs/a17-architecture.md`).
 //! Logical blocks (adjust, set, spreadsheet, control) have no material
 //! ports; the variable links they need are part of this group's design.
 
+mod adjust;
 mod balance;
+mod balance_solve;
 mod component_splitter;
 mod set;
 mod spreadsheet;
+mod stream_cutter;
 mod tank;
+mod user_unit;
 mod virtual_stream;
 
+pub use adjust::{AdjustResult, AdjustSpec};
 pub(crate) use balance::audit;
 pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
+pub use balance_solve::{BalanceSolveResult, BalanceSolveSpec};
 pub use component_splitter::ComponentSplitterSpec;
-pub(crate) use set::SetPlan;
-pub use set::{SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
+pub(crate) use set::LinkPlan;
+pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
+pub(crate) use stream_cutter::PackageRegions;
+pub use stream_cutter::{CutterDestination, StreamCutterSpec};
 pub use tank::TankSpec;
+pub use user_unit::{CalculatorSpec, CustomThermal, CustomUnitSpec, UserUnitSpec};
 pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
 
 use super::{CalcContext, DRAWN_ONLY, GroupSpec, UnitInputs, UnitOutput, kind_info, numbered};
@@ -79,9 +88,12 @@ pub(crate) fn status(kind: UnitKind) -> CalculationStatus {
         | UnitKind::Selector
         | UnitKind::Spreadsheet
         | UnitKind::VirtualStream
+        | UnitKind::Adjust
+        | UnitKind::StreamCutter
         | UnitKind::Set
         | UnitKind::Tank
         | UnitKind::Balance
+        | UnitKind::UserUnit
         | UnitKind::RecycleBlock => CalculationStatus::Calculated,
         _ => DRAWN_ONLY,
     }
@@ -114,7 +126,7 @@ pub enum SimpleLogicalSpec {
     RecycleBlock(RecycleBlockSpec),
     /// Control block (#217).
     ControlBlock(ControlBlockSpec),
-    /// User / CAPE-OPEN unit (#218).
+    /// Custom Unit or Calculator (#218).
     UserUnit(UserUnitSpec),
 }
 
@@ -148,14 +160,6 @@ impl Default for SelectorSpec {
     }
 }
 
-/// Stream cutter specification (#175).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct StreamCutterSpec {}
-
-/// Adjust specification (#212).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct AdjustSpec {}
-
 /// Recycle block specification (#216). Placement on a loop selects its
 /// outlet as a tear for the network solver, using the default start and limits.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -164,10 +168,6 @@ pub struct RecycleBlockSpec {}
 /// Control block specification (#217).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlBlockSpec {}
-
-/// User / CAPE-OPEN unit specification (#218).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct UserUnitSpec {}
 
 /// Default specification of a simple/logical kind.
 pub(crate) fn default_spec(kind: UnitKind) -> SimpleLogicalSpec {
@@ -240,8 +240,14 @@ impl GroupSpec for SimpleLogicalSpec {
                 issues
             }
             SimpleLogicalSpec::Tank(s) => s.issues(),
+            SimpleLogicalSpec::StreamCutter(s) if s.destination.is_none() => vec![SpecIssue {
+                field: "destination package",
+                problem: SpecProblem::Missing,
+            }],
             SimpleLogicalSpec::VirtualStream(s) => s.issues(),
+            SimpleLogicalSpec::Adjust(s) => s.issues(),
             SimpleLogicalSpec::Set(s) => s.issues(),
+            SimpleLogicalSpec::UserUnit(s) => s.issues(),
             SimpleLogicalSpec::Balance(BalanceSpec::Audit { references })
                 if references.is_empty() =>
             {
@@ -250,6 +256,7 @@ impl GroupSpec for SimpleLogicalSpec {
                     problem: SpecProblem::Missing,
                 }]
             }
+            SimpleLogicalSpec::Balance(BalanceSpec::SolveTotalMolarFlow(s)) => s.issues(),
             _ => Vec::new(),
         }
     }
@@ -276,6 +283,13 @@ pub(crate) fn calculate(
             component_splitter::calculate(s, &inputs.material[0], ctx)
         }
         SimpleLogicalSpec::Tank(s) => tank::calculate(s, &inputs.material[0], ctx),
+        SimpleLogicalSpec::UserUnit(UserUnitSpec::Custom(s)) => {
+            s.calculate(&inputs.material[0], ctx)
+        }
+        SimpleLogicalSpec::UserUnit(UserUnitSpec::Calculator(_)) => {
+            Ok(UnitOutput::new(vec![], 0.0, vec![]))
+        }
+        SimpleLogicalSpec::StreamCutter(_) => stream_cutter::calculate(&inputs.material[0], ctx),
         SimpleLogicalSpec::VirtualStream(s) => s.calculate(inputs.material, ctx.component_count()),
         // Its dependency and specification write are handled by the engine.
         SimpleLogicalSpec::Set(_) => Ok(UnitOutput::new(vec![], 0.0, vec![])),

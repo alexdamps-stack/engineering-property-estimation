@@ -4,6 +4,9 @@ use crate::engine::{MaterialStream, empty};
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional, check_value};
 use crate::units::{CalcContext, UnitOutput};
 
+mod zones;
+pub use zones::ExchangerZonePinch;
+
 /// Largest number of passes of a multi-stream exchanger.
 pub const MAX_PASSES: u16 = 12;
 const TERMINAL_TOLERANCE_K: f64 = 1e-9;
@@ -59,14 +62,15 @@ pub struct ExchangerPassSpec {
 /// Adiabatic exchanger with 2 to [`MAX_PASSES`] independent material passes.
 /// Each numbered inlet feeds its matching outlet without mixing.
 /// The minimum approach applies at both terminals of the shared countercurrent
-/// core. Interior temperature profiles, pinch analysis, and rating are outside
-/// the model.
+/// core, with an optional internal zone check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MultiStreamExchangerSpec {
     /// Pass specifications in port order.
     pub passes: Vec<ExchangerPassSpec>,
-    /// Minimum permitted hot-minus-cold terminal temperature difference in K.
+    /// Minimum permitted hot-minus-cold temperature difference in K.
     pub minimum_approach_k: f64,
+    /// Apply the same bound to the balanced full-span zone profiles.
+    pub check_internal_zones: bool,
 }
 
 impl Default for MultiStreamExchangerSpec {
@@ -97,6 +101,7 @@ impl MultiStreamExchangerSpec {
         Self {
             passes,
             minimum_approach_k: 0.0,
+            check_internal_zones: false,
         }
     }
 
@@ -234,8 +239,14 @@ pub(super) fn calculate(
     }
 
     check_terminals(spec, inlets, &outlets)?;
+    let zone_pinch = if spec.check_internal_zones {
+        zones::check(spec, inlets, &outlets, ctx)?
+    } else {
+        None
+    };
     let mut result = UnitOutput::new(outlets, 0.0, warnings);
     result.transferred_duty_w = Some(transferred_duty);
+    result.exchanger_zone_pinch = zone_pinch;
     Ok(result)
 }
 
@@ -400,6 +411,24 @@ mod tests {
     use thermo_models::{CubicModel, CubicVariant};
     use thermo_types::{ComponentId, Composition, CompositionBasis, NormalizationPolicy};
 
+    fn pure_fluid(component: &str) -> CubicPackage {
+        let composition = Composition::new(
+            CompositionBasis::Mole,
+            vec![(ComponentId::new(component).unwrap(), 1.0)],
+            NormalizationPolicy::RequireUnitSum,
+        )
+        .unwrap();
+        let model = CubicModel::new(
+            &ComponentDatabase::embedded().unwrap(),
+            &composition,
+            CubicVariant::PengRobinson,
+            vec![vec![0.0]],
+            component,
+        )
+        .unwrap();
+        CubicPackage::new(model, Default::default())
+    }
+
     #[test]
     fn defaults_report_missing_temperature_by_pass_number() {
         let spec = MultiStreamExchangerSpec::default();
@@ -434,21 +463,7 @@ mod tests {
         use ExchangerPassDirection::{Cold, Hot};
         use ExchangerPassThermal::{Balance, Duty};
 
-        let composition = Composition::new(
-            CompositionBasis::Mole,
-            vec![(ComponentId::new("methane").unwrap(), 1.0)],
-            NormalizationPolicy::RequireUnitSum,
-        )
-        .unwrap();
-        let model = CubicModel::new(
-            &ComponentDatabase::embedded().unwrap(),
-            &composition,
-            CubicVariant::PengRobinson,
-            vec![vec![0.0]],
-            "pure methane",
-        )
-        .unwrap();
-        let package = CubicPackage::new(model, Default::default());
+        let package = pure_fluid("methane");
         let ctx = CalcContext::new(&package, None);
         let mut inlets = [300.0, 350.0, 305.0, 325.0].map(|t| MaterialStream {
             molar_flow_mol_s: 1.0,
@@ -468,10 +483,14 @@ mod tests {
             })
             .to_vec(),
             minimum_approach_k: 20.0,
+            check_internal_zones: true,
         };
         let result = calculate(&spec, &inlets, &ctx).unwrap();
         assert_eq!(result.duty_w, 0.0);
         assert_eq!(result.transferred_duty_w, Some(0.0));
+        let pinch = result.exchanger_zone_pinch.unwrap();
+        assert_eq!((pinch.hot_pass, pinch.cold_pass), (4, 3));
+        assert_eq!(pinch.temperature_difference_k, 20.0);
 
         spec.minimum_approach_k = 21.0;
         let error = calculate(&spec, &inlets, &ctx).unwrap_err();
@@ -482,11 +501,76 @@ mod tests {
         let result = calculate(&spec, &inlets, &ctx).unwrap();
         assert!(result.outlets[3].state.is_none());
         assert!(result.warnings[0].contains("pass 4"));
+        assert_eq!(result.exchanger_zone_pinch.unwrap().hot_pass, 2);
 
         inlets[1].molar_flow_mol_s = 0.0;
         assert_eq!(
             calculate(&spec, &inlets, &ctx).unwrap().transferred_duty_w,
             Some(0.0)
         );
+    }
+
+    #[test]
+    fn propane_plateaus_limit_internal_approach_despite_feasible_terminals() {
+        use ExchangerPassThermal::{Balance, OutletTemperature};
+
+        let propane = pure_fluid("propane");
+        let ctx = CalcContext::new(&propane, None);
+        // Helgeson and Sage's Antoine correlation (NIST Chemistry WebBook,
+        // https://webbook.nist.gov/cgi/cbook.cgi?ID=C74986&Mask=4&Type=ANTOINE).
+        // Simultaneous condensation and evaporation give a gap equal to the
+        // difference between these independently estimated saturation points.
+        let saturation_k = |bar: f64| 1149.36 / (4.53678 - bar.log10()) - 24.906;
+        for hot_bar in [6.0, 12.0] {
+            let inlets =
+                [(345.0, hot_bar), (245.0, 10.0)].map(|(temperature, bar)| MaterialStream {
+                    molar_flow_mol_s: 1.0,
+                    state: Some(ctx.tp(&[1.0], temperature, bar * 1e5).unwrap()),
+                });
+            let mut spec = MultiStreamExchangerSpec::with_pass_count(2);
+            spec.passes[0].thermal = Balance;
+            spec.passes[1].thermal = OutletTemperature(Some(330.0));
+            spec.minimum_approach_k = 10.0;
+            let terminals = calculate(&spec, &inlets, &ctx).unwrap();
+            assert!(terminals.exchanger_zone_pinch.is_none());
+            let hot_out = terminals.outlets[0].state.as_ref().unwrap().temperature_k;
+            assert!(hot_out - 245.0 > 10.0, "{hot_out}");
+            assert_eq!(terminals.duty_w, 0.0);
+            let net_w: f64 = terminals
+                .outlets
+                .iter()
+                .zip(&inlets)
+                .map(|(outlet, inlet)| outlet.enthalpy_flow_w() - inlet.enthalpy_flow_w())
+                .sum();
+            assert!(net_w.abs() < 1e-5, "{net_w}");
+
+            spec.check_internal_zones = true;
+            let error = calculate(&spec, &inlets, &ctx).unwrap_err();
+            assert!(
+                error.contains("minimum internal zone approach of 10 K"),
+                "{error}"
+            );
+            spec.minimum_approach_k = 0.0;
+            let outcome = calculate(&spec, &inlets, &ctx);
+            if hot_bar < 10.0 {
+                let error = outcome.unwrap_err();
+                assert!(error.contains("hot pass 1 and cold pass 2"), "{error}");
+                assert!(
+                    error.contains("minimum internal zone approach of 0 K: -"),
+                    "{error}"
+                );
+            } else {
+                let result = outcome.unwrap();
+                let pinch = result.exchanger_zone_pinch.unwrap();
+                assert_eq!((pinch.hot_pass, pinch.cold_pass), (1, 2));
+                assert!((0.0..1.0).contains(&pinch.duty_fraction) && pinch.duty_fraction > 0.0);
+                let expected = saturation_k(hot_bar) - saturation_k(10.0);
+                assert!(
+                    (pinch.temperature_difference_k - expected).abs() < 0.5,
+                    "{pinch:?}"
+                );
+                assert_eq!(result.transferred_duty_w, terminals.transferred_duty_w);
+            }
+        }
     }
 }

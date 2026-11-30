@@ -1,21 +1,48 @@
-//! Typed scalar dependencies of the steady-state Set block.
+//! Typed scalar links and shared input ownership for Set and Adjust.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, Flowsheet, PressureSpec, SeparatorThermal, SpecIssue,
-    SpecProblem, StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
+    SpecProblem, StreamId, ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
 };
 
-use super::SimpleLogicalSpec;
+use super::{
+    AdjustSpec, BalanceSolveSpec, CalculatorSpec, CellAddress, SimpleLogicalSpec, SpreadsheetCell,
+    SpreadsheetSpec,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dimension {
+pub enum SetQuantity {
     Temperature,
     Pressure,
     MolarFlow,
     Fraction,
     Power,
+    MassFlow,
+    MolarEnthalpy,
+}
+
+impl SetQuantity {
+    pub const WRITABLE: [Self; 5] = [
+        Self::Temperature,
+        Self::Pressure,
+        Self::MolarFlow,
+        Self::Fraction,
+        Self::Power,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Temperature => "Temperature (K)",
+            Self::Pressure => "Absolute pressure (Pa)",
+            Self::MolarFlow => "Molar flow (mol/s)",
+            Self::Fraction => "Fraction (0–1)",
+            Self::Power => "Duty (W)",
+            Self::MassFlow => "Mass flow (kg/s)",
+            Self::MolarEnthalpy => "Molar enthalpy (J/mol)",
+        }
+    }
 }
 
 /// A scalar read from a calculated material stream.
@@ -50,12 +77,12 @@ impl SetStreamProperty {
         }
     }
 
-    fn dimension(self) -> Dimension {
+    fn quantity(self) -> SetQuantity {
         match self {
-            Self::Temperature => Dimension::Temperature,
-            Self::Pressure => Dimension::Pressure,
-            Self::MolarFlow => Dimension::MolarFlow,
-            Self::VaporFraction => Dimension::Fraction,
+            Self::Temperature => SetQuantity::Temperature,
+            Self::Pressure => SetQuantity::Pressure,
+            Self::MolarFlow => SetQuantity::MolarFlow,
+            Self::VaporFraction => SetQuantity::Fraction,
         }
     }
 }
@@ -70,10 +97,17 @@ pub enum SetSource {
     },
     /// Heater, cooler or separator duty in W, positive into the source unit.
     UnitDuty(UnitId),
+    /// A cell result expressed in the declared SI quantity.
+    SpreadsheetCell {
+        sheet: UnitId,
+        cell: CellAddress,
+        quantity: Option<SetQuantity>,
+    },
 }
 
 impl SetSource {
-    /// The unit whose calculation produces the value, if the reference is valid.
+    /// The process producer of a stream or duty source. Spreadsheet sources
+    /// can depend on multiple producers through their cell references.
     pub fn producer(self, flowsheet: &Flowsheet) -> Option<UnitId> {
         match self {
             Self::MaterialStream { stream, .. } => (flowsheet.stream_medium(stream)
@@ -86,20 +120,73 @@ impl SetSource {
                 )
                 .then_some(id)
             }),
+            Self::SpreadsheetCell { .. } => None,
         }
     }
 
     /// Whether the source and target use the same physical quantity.
     pub fn is_compatible(self, field: SetTargetField) -> bool {
-        let dimension = match self {
-            Self::MaterialStream { property, .. } => property.dimension(),
-            Self::UnitDuty(_) => Dimension::Power,
+        let quantity = match self {
+            Self::MaterialStream { property, .. } => property.quantity(),
+            Self::UnitDuty(_) => SetQuantity::Power,
+            Self::SpreadsheetCell { quantity, .. } => return quantity == Some(field.quantity()),
         };
-        dimension == field.dimension()
+        quantity == field.quantity()
+    }
+
+    fn dependencies(self, fs: &Flowsheet) -> Result<BTreeSet<UnitId>, String> {
+        let Self::SpreadsheetCell {
+            sheet,
+            cell,
+            quantity,
+        } = self
+        else {
+            return self
+                .producer(fs)
+                .map(|id| BTreeSet::from([id]))
+                .ok_or_else(|| "source is missing or unsupported".into());
+        };
+        let unit = fs
+            .unit(sheet)
+            .ok_or_else(|| format!("source spreadsheet {sheet} is missing"))?;
+        let spec = SpreadsheetSpec::for_report(&unit.spec)
+            .ok_or_else(|| format!("{} does not contain calculation cells", unit.name))?;
+        let address = format!("{} {cell}", unit.name);
+        let input = spec
+            .cells
+            .get(&cell)
+            .ok_or_else(|| format!("{address} is empty"))?;
+        if matches!(input, SpreadsheetCell::Text(_)) {
+            return Err(format!("{address} contains text"));
+        }
+        let quantity = quantity.ok_or_else(|| format!("choose the SI quantity of {address}"))?;
+        if let Some(bound) = input.quantity()
+            && bound != quantity
+        {
+            return Err(format!(
+                "{address} uses {}, but the link declares {}",
+                bound.label(),
+                quantity.label()
+            ));
+        }
+        Ok(spec
+            .dependencies(cell)
+            .into_iter()
+            .filter_map(|cell| spec.cells.get(&cell)?.producer(fs))
+            .collect())
     }
 
     pub(crate) fn read(self, report: &Calculation) -> Result<f64, String> {
         match self {
+            Self::SpreadsheetCell { sheet, cell, .. } => {
+                let unit = report
+                    .saved_topology()
+                    .unit(sheet)
+                    .expect("checked spreadsheet");
+                let spec = SpreadsheetSpec::for_report(&unit.spec).expect("checked cell source");
+                spec.evaluate_cell(cell, report)
+                    .map_err(|e| format!("{} {cell}: {e}", unit.name))
+            }
             Self::UnitDuty(unit) => report
                 .units
                 .get(&unit)
@@ -174,13 +261,13 @@ impl SetTargetField {
         }
     }
 
-    fn dimension(self) -> Dimension {
+    pub fn quantity(self) -> SetQuantity {
         match self {
-            Self::Temperature | Self::OutletTemperature => Dimension::Temperature,
-            Self::Pressure | Self::OutletPressure => Dimension::Pressure,
-            Self::MolarFlow => Dimension::MolarFlow,
-            Self::Duty => Dimension::Power,
-            Self::SplitFraction => Dimension::Fraction,
+            Self::Temperature | Self::OutletTemperature => SetQuantity::Temperature,
+            Self::Pressure | Self::OutletPressure => SetQuantity::Pressure,
+            Self::MolarFlow => SetQuantity::MolarFlow,
+            Self::Duty => SetQuantity::Power,
+            Self::SplitFraction => SetQuantity::Fraction,
         }
     }
 
@@ -245,7 +332,7 @@ impl SetTargetField {
     }
 }
 
-/// A unit input filled by Set during calculation.
+/// A unit input filled by a logical writer during calculation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SetTarget {
     /// Unit that owns the specification.
@@ -272,6 +359,29 @@ impl SetSpec {
         }
     }
 
+    /// Specification writes declared by logical units. Outer solves have no direct
+    /// source because they supply their input through repeated solves.
+    pub fn writes(unit: &Unit) -> impl Iterator<Item = (Option<SetSource>, SetTarget)> + '_ {
+        let set =
+            Self::of(&unit.spec).and_then(|spec| spec.target.map(|target| (spec.source, target)));
+        let outer = AdjustSpec::of(&unit.spec)
+            .and_then(|spec| spec.adjustable)
+            .or_else(|| BalanceSolveSpec::of(&unit.spec).and_then(|spec| spec.adjustable))
+            .map(|target| (None, target));
+        let calculator = CalculatorSpec::of(&unit.spec)
+            .into_iter()
+            .flat_map(|spec| &spec.outputs)
+            .map(move |(&cell, &target)| {
+                let source = SetSource::SpreadsheetCell {
+                    sheet: unit.id,
+                    cell,
+                    quantity: Some(target.field.quantity()),
+                };
+                (Some(source), target)
+            });
+        set.into_iter().chain(calculator).chain(outer)
+    }
+
     pub(super) fn issues(&self) -> Vec<SpecIssue> {
         [
             ("source link", self.source.is_none()),
@@ -289,14 +399,26 @@ impl SetSpec {
 
 /// Validated links and the diagnostics for any rejected link.
 #[derive(Default)]
-pub(crate) struct SetPlan {
+pub(crate) struct LinkPlan {
     pub(crate) edges: Vec<(UnitId, UnitId)>,
     pub(crate) writers: BTreeMap<SetTarget, UnitId>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) invalid_units: BTreeSet<UnitId>,
 }
 
-impl SetPlan {
+impl LinkPlan {
+    fn invalid_outer(&mut self, unit: &crate::Unit, message: String) {
+        self.invalid_units.insert(unit.id);
+        self.diagnostics.push(Diagnostic {
+            kind: if unit.kind == UnitKind::Adjust {
+                DiagnosticKind::InvalidAdjustLink(unit.id)
+            } else {
+                DiagnosticKind::InvalidBalanceSolve(unit.id)
+            },
+            message: format!("{}: {message}.", unit.name),
+        });
+    }
+
     pub(crate) fn supplies(&self, unit: UnitId, issue: &SpecIssue) -> bool {
         issue.problem == SpecProblem::Missing
             && SetTargetField::ALL.into_iter().any(|field| {
@@ -307,74 +429,166 @@ impl SetPlan {
 }
 
 impl Flowsheet {
-    pub(crate) fn set_plan(&self) -> SetPlan {
-        let mut plan = SetPlan::default();
-        for unit in self.set_units() {
-            let Some(SetSpec {
-                source: Some(source),
-                target: Some(target),
-            }) = SetSpec::of(&unit.spec)
-            else {
-                continue;
-            };
-            let validate = || {
-                let producer = source
-                    .producer(self)
-                    .ok_or("source is missing or unsupported")?;
-                let to = self.unit(target.unit).ok_or("target unit is missing")?;
-                match target.field.input(&to.spec) {
-                    None => {
-                        return Err(
-                            "target field is unavailable in the selected specification mode".into(),
-                        );
+    pub(crate) fn link_plan(&self) -> LinkPlan {
+        let mut plan = LinkPlan::default();
+        for unit in self.link_units() {
+            for (source, target) in SetSpec::writes(unit) {
+                let Some(source) = source else { continue };
+                let validate = || -> Result<_, String> {
+                    let producers = source.dependencies(self)?;
+                    self.link_target(target, Some(source), &plan)?;
+                    Ok(producers)
+                };
+                match validate() {
+                    Ok(producers) => {
+                        plan.edges
+                            .extend(producers.into_iter().map(|producer| (producer, unit.id)));
+                        plan.edges.push((unit.id, target.unit));
+                        plan.writers.insert(target, unit.id);
                     }
-                    Some(Some(_)) => {
-                        return Err(format!(
-                            "clear the fixed {} on {} before linking it",
-                            target.field.label(),
-                            to.name
-                        ));
+                    Err(message) => {
+                        plan.invalid_units.insert(unit.id);
+                        plan.diagnostics.push(Diagnostic {
+                            kind: DiagnosticKind::InvalidSetLink(unit.id),
+                            message: format!("{}: {message}.", unit.name),
+                        });
                     }
-                    Some(None) => {}
                 }
-                if !source.is_compatible(target.field) {
-                    return Err(format!(
-                        "source quantity is incompatible with {} on {}",
-                        target.field.label(),
-                        to.name
-                    ));
+            }
+        }
+        let mut outer = self.outer_units();
+        if let Some(unit) = outer.next() {
+            if let Some(second) = outer.next() {
+                let blocks = [unit, second].into_iter().chain(outer).collect::<Vec<_>>();
+                let message = if blocks.iter().all(|u| u.kind == UnitKind::Adjust) {
+                    "only one Adjust per flowsheet is supported"
+                } else {
+                    "only one outer solve per flowsheet is supported (Balance solve or Adjust)"
+                };
+                for block in blocks {
+                    plan.invalid_outer(block, message.into());
                 }
-                if let Some(writer) = plan.writers.get(target) {
-                    return Err(format!(
-                        "{} on {} already has a Set writer ({})",
-                        target.field.label(),
-                        to.name,
-                        self.unit(*writer).expect("writer").name
-                    ));
-                }
-                Ok(producer)
-            };
-            match validate() {
-                Ok(producer) => {
-                    plan.edges
-                        .extend([(producer, unit.id), (unit.id, target.unit)]);
-                    plan.writers.insert(*target, unit.id);
-                }
-                Err(message) => {
-                    plan.invalid_units.insert(unit.id);
-                    plan.diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::InvalidSetLink(unit.id),
-                        message: format!("{}: {message}.", unit.name),
-                    });
+            } else {
+                let target = if let Some(spec) = BalanceSolveSpec::of(&unit.spec) {
+                    spec.adjustable
+                        .map(|target| self.balance_target(target, &plan))
+                } else {
+                    self.adjust_target(unit, &plan)
+                };
+                if let Some(target) = target {
+                    match target {
+                        Ok(target) => {
+                            plan.writers.insert(target, unit.id);
+                        }
+                        Err(message) => plan.invalid_outer(unit, message),
+                    }
                 }
             }
         }
         plan
     }
 
-    // Find a strongly connected component containing a Set. Material-only
-    // recycles remain the responsibility of the tear-stream solver.
-    pub(crate) fn set_cycle(&self, plan: &SetPlan) -> Option<Vec<UnitId>> {
+    fn balance_target(&self, target: SetTarget, plan: &LinkPlan) -> Result<SetTarget, String> {
+        if target.field != SetTargetField::MolarFlow
+            || self
+                .unit(target.unit)
+                .is_some_and(|u| u.kind != UnitKind::Feed)
+        {
+            return Err(
+                "total molar flow solve supports only an unset feed molar-flow input".into(),
+            );
+        }
+        self.link_target(target, None, plan)?;
+        Ok(target)
+    }
+
+    fn adjust_target(
+        &self,
+        unit: &crate::Unit,
+        plan: &LinkPlan,
+    ) -> Option<Result<SetTarget, String>> {
+        let spec = AdjustSpec::of(&unit.spec)?;
+        let source = spec.measurement?;
+        let target = spec.adjustable?;
+        Some((|| {
+            source
+                .producer(self)
+                .ok_or("measurement is missing or unsupported")?;
+            let to = self.link_target(target, None, plan)?;
+            let mut bounded = to.clone();
+            let field = target.field.label();
+            for (label, bound) in [
+                ("lower bound", spec.lower_bound),
+                ("upper bound", spec.upper_bound),
+            ] {
+                if let Some(bound) = bound.filter(|v| v.is_finite()) {
+                    *target
+                        .field
+                        .slot(&mut bounded.spec)
+                        .expect("checked Adjust field") = Some(bound);
+                    if let Some(issue) = bounded
+                        .issues()
+                        .into_iter()
+                        .find(|issue| issue.field == field)
+                    {
+                        return Err(format!(
+                            "{label} for {field} on {} {}",
+                            to.name, issue.problem
+                        ));
+                    }
+                }
+            }
+            Ok(target)
+        })())
+    }
+
+    fn link_target(
+        &self,
+        target: SetTarget,
+        compatible_with: Option<SetSource>,
+        plan: &LinkPlan,
+    ) -> Result<&crate::Unit, String> {
+        let to = self.unit(target.unit).ok_or("target unit is missing")?;
+        let field = target.field.label();
+        match target.field.input(&to.spec) {
+            None => {
+                return Err(
+                    "target field is unavailable in the selected specification mode".into(),
+                );
+            }
+            Some(Some(_)) => {
+                return Err(format!(
+                    "clear the fixed {field} on {} before linking it",
+                    to.name
+                ));
+            }
+            Some(None) => {}
+        }
+        if compatible_with.is_some_and(|source| !source.is_compatible(target.field)) {
+            return Err(format!(
+                "source quantity is incompatible with {field} on {}",
+                to.name
+            ));
+        }
+        if let Some(writer) = plan.writers.get(&target) {
+            let writer = self.unit(*writer).expect("writer");
+            return Err(format!(
+                "{field} on {} already has a {} writer ({})",
+                to.name,
+                if writer.kind == UnitKind::UserUnit {
+                    "Calculator"
+                } else {
+                    writer.kind.label()
+                },
+                writer.name
+            ));
+        }
+        Ok(to)
+    }
+
+    // Find a strongly connected component containing a specification writer.
+    // Material-only recycles remain the responsibility of the tear-stream solver.
+    pub(crate) fn set_cycle(&self, plan: &LinkPlan) -> Option<Vec<UnitId>> {
         if plan.edges.is_empty() {
             return None;
         }
@@ -418,9 +632,11 @@ impl Flowsheet {
                 }
             }
             if component.len() > 1
-                && component
-                    .iter()
-                    .any(|&id| self.unit(id).expect("unit").kind == UnitKind::Set)
+                && component.iter().any(|&id| {
+                    SetSpec::writes(self.unit(id).expect("unit"))
+                        .next()
+                        .is_some()
+                })
             {
                 return Some(component);
             }

@@ -32,6 +32,8 @@
 //! can instead use Kister–Gill, Stichlmair, or a vendor rating.
 //! Bravo–Rocha–Fair (structured packings) is not implemented.
 
+#[cfg(test)]
+mod pall_ring_hydraulics;
 mod stichlmair;
 pub(super) use stichlmair::StichlmairBed;
 

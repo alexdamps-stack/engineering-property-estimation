@@ -1,0 +1,11 @@
+{
+  "case_id": "ideal_choked_nitrogen",
+  "molar_mass_kg_mol": 0.02801348,
+  "inlet_pressure_pa": 300000,
+  "inlet_temperature_k": 300,
+  "molar_flow_mol_s": 100,
+  "back_pressure_pa": 101325,
+  "heat_capacity_ratio": 1.4,
+  "ideal_throat_area_m2": 0.004069300079248836,
+  "critical_back_pressure_pa": 158484.53631515225
+}
