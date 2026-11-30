@@ -449,6 +449,149 @@ fn user_unit_mode_editor_configures_and_solves_a_portless_calculator() {
 }
 
 #[test]
+fn desktop_custom_unit_configures_connects_solves_and_reloads() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{
+        CustomThermal, CustomUnitSpec, MaterialCellProperty, SpreadsheetCell, SpreadsheetSpec,
+        UserUnitSpec,
+    };
+    use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into(), "ethane".into()],
+        "Custom Unit UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 160.0));
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(390.0, 160.0));
+    let energy = ed.add_unit_at(UnitKind::EnergySource, egui::pos2(210.0, 40.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(320.0),
+            pressure_pa: Some(500_000.0),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![0.6, 0.4]);
+    ed.selection = Some(Selection::Unit(unit));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    for (role, label) in [
+        (Role::ComboBox, "Operating mode"),
+        (Role::Button, "Custom Unit"),
+        (Role::ComboBox, "Add cell"),
+        (Role::Button, "A1"),
+        (Role::ComboBox, "A1 input type"),
+        (Role::Button, "Inlet value"),
+        (Role::ComboBox, "A1 material property"),
+        (Role::Button, "Temperature (K)"),
+        (Role::ComboBox, "Add cell"),
+        (Role::Button, "B1"),
+        (Role::ComboBox, "Thermal specification"),
+        (Role::Button, "Outlet temperature"),
+        (Role::ComboBox, "Outlet temperature (K)"),
+        (Role::Button, "B1"),
+        (Role::TextInput, "B1"),
+    ] {
+        h.get_by_role_and_label(role, label).scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(role, label).click();
+        h.run();
+    }
+    h.event(Event::Text("=A1 + 30".into()));
+    h.run();
+    let a1 = "A1".parse().unwrap();
+    let b1 = "B1".parse().unwrap();
+    let expected = UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::Custom(
+        CustomUnitSpec {
+            sheet: SpreadsheetSpec {
+                cells: [
+                    (
+                        a1,
+                        SpreadsheetCell::Material {
+                            stream: None,
+                            property: MaterialCellProperty::Temperature,
+                        },
+                    ),
+                    (b1, SpreadsheetCell::Formula("=A1 + 30".into())),
+                ]
+                .into(),
+            },
+            thermal: CustomThermal::OutletTemperature(Some(b1)),
+            ..CustomUnitSpec::default()
+        },
+    )));
+    assert_eq!(h.state().editor().fs.unit(unit).unwrap().spec, expected);
+
+    h.get_by_label("Fit view").click();
+    h.run();
+    let connections = [
+        (PortRef::new(feed, 0), PortRef::new(unit, 0)),
+        (PortRef::new(unit, 1), PortRef::new(product, 0)),
+        (PortRef::new(energy, 0), PortRef::new(unit, 2)),
+    ];
+    let [inlet, outlet, duty] = connections.map(|(from, to)| {
+        let (start, end) = (nozzle(&h, from), nozzle(&h, to));
+        drag(&mut h, start, end);
+        let ed = h.state().editor();
+        let stream = ed.fs.stream_at(to).expect("canvas connection");
+        assert_eq!((stream.from, stream.to), (from, to));
+        stream.id
+    });
+    let check_result = |h: &mut Harness<FlowsheetApp>| {
+        let ed = h.state_mut().editor_mut();
+        let fingerprints = ed.fingerprints();
+        let results = ed.results.as_ref().expect("Custom Unit solve results");
+        assert_eq!(
+            results.unit_currency(unit, &fingerprints),
+            Currency::Current
+        );
+        let input = results.streams[&inlet].state.as_ref().unwrap();
+        let output = &results.streams[&outlet];
+        let state = output.state.as_ref().unwrap();
+        assert_eq!(state.temperature_k, 350.0);
+        assert_eq!(state.pressure_pa, input.pressure_pa);
+        assert_eq!(state.mole_fractions, input.mole_fractions);
+        assert_eq!(output.molar_flow_mol_s, 2.0);
+        let q = results.units[&unit].duty_w;
+        assert!(q > 0.0);
+        assert!((q - 2.0 * (state.enthalpy_j_mol - input.enthalpy_j_mol)).abs() < 1e-6);
+        assert_eq!(results.energy_streams[&duty].duty_w, q);
+    };
+
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    check_result(&mut h);
+    let path = std::env::temp_dir().join(format!(
+        "thermo-custom-unit-ui-{}.flowsheet.json",
+        std::process::id()
+    ));
+    let ed = h.state_mut().editor_mut();
+    ed.save_to(&path).unwrap();
+    let opened = ed.open_path(&path);
+    std::fs::remove_file(&path).unwrap();
+    opened.unwrap();
+    assert_eq!(ed.fs.unit(unit).unwrap().spec, expected);
+    for ((from, to), id) in connections.into_iter().zip([inlet, outlet, duty]) {
+        let stream = ed.fs.stream(id).unwrap();
+        assert_eq!((stream.from, stream.to), (from, to));
+    }
+    h.run();
+    check_result(&mut h);
+    h.state_mut().editor_mut().results = None;
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    check_result(&mut h);
+}
+
+#[test]
 fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::{
