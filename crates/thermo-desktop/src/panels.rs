@@ -6,7 +6,7 @@
 
 use eframe::egui::{Color32, RichText, ScrollArea, Ui};
 
-use crate::editor::{Editor, ItemStatus, Selection};
+use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
 
 mod messages;
@@ -91,31 +91,48 @@ pub fn properties(ui: &mut Ui, ed: &mut Editor) -> bool {
 /// Bottom panel with messages and the stream table.
 pub fn bottom_panel(ui: &mut Ui, ed: &mut Editor, tab: &mut BottomTab) {
     let items = messages_of(ed);
-    ui.horizontal(|ui| {
-        ui.selectable_value(
-            tab,
-            BottomTab::Messages,
-            format!("Messages ({})", items.len()),
-        );
-        ui.selectable_value(tab, BottomTab::StreamTable, "Stream table");
-        if *tab == BottomTab::StreamTable
-            && ui
-                .small_button("Copy")
-                .on_hover_text("Copy the stream table as tab-separated text for spreadsheets")
-                .clicked()
-        {
-            let tsv = stream_table_tsv(ed);
-            ui.ctx().copy_text(tsv);
-            ed.status = Some("Stream table copied as tab-separated text.".into());
-        }
-        if let Some(status) = &ed.status {
-            ui.separator();
-            ui.colored_label(Theme::from_visuals(ui.visuals()).warning, status);
-            if ui.small_button("×").clicked() {
-                ed.status = None;
+    let messages_tab = ui
+        .horizontal(|ui| {
+            let messages_tab = ui.selectable_value(
+                tab,
+                BottomTab::Messages,
+                format!("Messages ({})", items.len()),
+            );
+            ui.selectable_value(tab, BottomTab::StreamTable, "Stream table");
+            if *tab == BottomTab::StreamTable
+                && ui
+                    .small_button("Copy")
+                    .on_hover_text("Copy the stream table as tab-separated text for spreadsheets")
+                    .clicked()
+            {
+                let tsv = stream_table_tsv(ed);
+                ui.ctx().copy_text(tsv);
+                ed.status = Some("Stream table copied as tab-separated text.".into());
             }
-        }
-    });
+            if let Some(status) = &ed.status {
+                ui.separator();
+                ui.colored_label(Theme::from_visuals(ui.visuals()).warning, status);
+                if ui.small_button("×").clicked() {
+                    ed.status = None;
+                }
+            }
+            messages_tab
+        })
+        .inner;
+    if *tab == BottomTab::StreamTable
+        && let Some(SolveBlocker::Prerequisite(reason)) = ed.solve_blocker()
+    {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                Theme::from_visuals(ui.visuals()).warning,
+                format!("Solve unavailable. {reason}"),
+            );
+            if ui.link("Show Messages").clicked() {
+                *tab = BottomTab::Messages;
+                messages_tab.request_focus();
+            }
+        });
+    }
     ui.separator();
     match tab {
         BottomTab::Messages => messages(ui, ed, items),

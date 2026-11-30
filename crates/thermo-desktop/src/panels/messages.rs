@@ -57,6 +57,13 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             text: format!("Solve failed: {}", f.message),
         });
     }
+    if let Some(reason) = ed.package_solve_blocker() {
+        out.push(Message {
+            unit: None,
+            status: ItemStatus::Underspecified,
+            text: reason,
+        });
+    }
     for d in ed.fs.recycle_diagnostics() {
         let unit = match d.kind {
             DiagnosticKind::UnconnectedPort(p) => Some(p.unit),

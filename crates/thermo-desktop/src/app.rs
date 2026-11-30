@@ -14,7 +14,7 @@ use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
 use flowsheet_project::{CubicVariantChoice, PackageChoice, PackageSelection, format_utc};
 
 use crate::canvas;
-use crate::editor::{Editor, ItemStatus};
+use crate::editor::{Editor, ItemStatus, SolveBlocker};
 use crate::inventory_control;
 use crate::panels::{self, BottomTab};
 use crate::symbols::{Theme, draw_unit, icon_rect};
@@ -368,9 +368,7 @@ impl FlowsheetApp {
                 }
             });
             ui.menu_button("Flowsheet", |ui| {
-                if ui.button("Solve  (F5)").clicked() {
-                    self.editor.start_solve(Some(ui.ctx().clone()));
-                }
+                solve_button(ui, &mut self.editor, "Solve  (F5)");
                 if ui
                     .add_enabled(self.editor.is_solving(), egui::Button::new("Cancel  (Esc)"))
                     .clicked()
@@ -433,18 +431,7 @@ impl FlowsheetApp {
             }
             ui.separator();
             let ed = &mut self.editor;
-            let blocker = ed.solve_blocker();
-            let solve = ui.add_enabled(
-                blocker.is_none() && !ed.is_solving(),
-                egui::Button::new("Solve (F5)"),
-            );
-            let solve = match &blocker {
-                Some(reason) => solve.on_disabled_hover_text(reason),
-                None => solve.on_hover_text("Calculate the flowsheet in the background"),
-            };
-            if solve.clicked() {
-                ed.start_solve(Some(ui.ctx().clone()));
-            }
+            solve_button(ui, ed, "Solve (F5)");
             if ui
                 .add_enabled(ed.is_solving(), egui::Button::new("Cancel"))
                 .on_hover_text("Stop the calculation; results stay as they were (Esc)")
@@ -601,6 +588,19 @@ impl FlowsheetApp {
             None if response.should_close() => self.confirm = None,
             None => {}
         }
+    }
+}
+
+fn solve_button(ui: &mut Ui, ed: &mut Editor, label: &str) {
+    let blocker = ed.solve_blocker();
+    let solve = ui.add_enabled(blocker.is_none(), egui::Button::new(label));
+    let solve = match blocker {
+        Some(SolveBlocker::Running) => solve.on_disabled_hover_text("A calculation is running."),
+        Some(SolveBlocker::Prerequisite(reason)) => solve.on_disabled_hover_text(reason),
+        None => solve.on_hover_text("Calculate the flowsheet in the background"),
+    };
+    if solve.clicked() {
+        ed.start_solve(Some(ui.ctx().clone()));
     }
 }
 

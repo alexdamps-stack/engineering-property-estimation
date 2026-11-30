@@ -2447,6 +2447,85 @@ fn statuses(h: &mut Harness<FlowsheetApp>) -> Vec<(String, ItemStatus)> {
         .collect()
 }
 
+#[test]
+fn solve_availability_matches_across_toolbar_menu_and_f5() {
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut()
+        .new_project(PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinsonBostonMathias,
+            vec!["methane".into()],
+            "solve availability UI test",
+        ));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Stream table").click();
+    h.run();
+    assert!(h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
+    h.get_by_label("Flowsheet").click();
+    h.run();
+    assert!(h.get_by_label("Solve  (F5)").accesskit_node().is_disabled());
+    key(&mut h, Key::Escape);
+
+    let canvas = h.state().editor().canvas_rect.center();
+    click_at(&mut h, canvas);
+    assert!(!h.ctx.egui_wants_keyboard_input());
+    key(&mut h, Key::F5);
+    let ed = h.state().editor();
+    assert!(!ed.is_solving());
+    assert!(ed.results.is_none());
+    assert!(ed.failure.is_none());
+    h.get_by_label("Solve unavailable. The flowsheet has no feed.");
+
+    // Reach the diagnostic from Stream table using only Tab and Enter.
+    for _ in 0..50 {
+        if h.get_by_label("Show Messages").is_focused() {
+            break;
+        }
+        key(&mut h, Key::Tab);
+    }
+    assert!(h.get_by_label("Show Messages").is_focused());
+    key(&mut h, Key::Enter);
+    h.get_by_label("! The flowsheet has no feed.");
+    assert!(h.get_by_label("Messages (1)").is_focused());
+
+    let ed = h.state_mut().editor_mut();
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(40.0, 100.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(220.0, 100.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(1e6),
+            molar_flow_mol_s: Some(1.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    ed.connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    h.run();
+    assert!(h.query_by_label_contains("has no feed").is_none());
+    assert!(!h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
+    h.get_by_label("Flowsheet").click();
+    h.run();
+    assert!(!h.get_by_label("Solve  (F5)").accesskit_node().is_disabled());
+    h.get_by_label("Solve  (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    assert!(h.state_mut().editor_mut().results.take().is_some());
+
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    assert!(h.state_mut().editor_mut().results.take().is_some());
+
+    click_at(&mut h, canvas);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    assert!(h.state().editor().results.is_some());
+}
+
 /// Proposal section 4.1, steps 5–7, driven through the interface: solve,
 /// change the valve pressure (downstream turns stale), solve again, save,
 /// reopen and find the results current.

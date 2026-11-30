@@ -27,6 +27,15 @@ pub enum Selection {
     Stream(StreamId),
 }
 
+/// Why the Solve command is unavailable.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SolveBlocker {
+    /// A calculation is already running.
+    Running,
+    /// A project prerequisite needs attention.
+    Prerequisite(String),
+}
+
 /// An in-progress pointer drag on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Drag {
@@ -683,8 +692,7 @@ impl Editor {
                 .count()
     }
 
-    /// Why a solve cannot start now, if it cannot.
-    pub fn solve_blocker(&mut self) -> Option<String> {
+    pub(crate) fn package_solve_blocker(&mut self) -> Option<String> {
         let Some(package) = &self.package else {
             return Some(
                 "Create a project first: choose components and a package (File > New project)."
@@ -694,16 +702,35 @@ impl Editor {
         if let Err(e) = &self.package_cache.get(package).built {
             return Some(format!("The property package cannot be built: {e}"));
         }
-        let open = self.fs.recycle_diagnostics().len() + self.input_issues().len();
-        (open > 0)
-            .then(|| format!("{open} open item(s) must be resolved before solving; see Messages."))
+        None
+    }
+
+    /// Why a solve cannot start now, if it cannot.
+    pub fn solve_blocker(&mut self) -> Option<SolveBlocker> {
+        if self.is_solving() {
+            return Some(SolveBlocker::Running);
+        }
+        self.package_solve_blocker()
+            .or_else(|| {
+                self.fs
+                    .recycle_diagnostics()
+                    .into_iter()
+                    .next()
+                    .map(|diagnostic| diagnostic.message)
+            })
+            .or_else(|| {
+                self.input_issues()
+                    .into_iter()
+                    .next()
+                    .map(|issue| issue.message)
+            })
+            .map(SolveBlocker::Prerequisite)
     }
 
     /// Starts a background solve of the current inputs. Without `repaint`
     /// the caller must poll [`Self::poll_solve`] (tests do this).
     pub fn start_solve(&mut self, repaint: Option<eframe::egui::Context>) {
-        if let Some(reason) = self.solve_blocker() {
-            self.status = Some(reason);
+        if self.solve_blocker().is_some() {
             return;
         }
         let Some(project) = self.to_project() else {
@@ -713,9 +740,6 @@ impl Editor {
             Ok(p) => p.clone(),
             Err(_) => return,
         };
-        if let Some(job) = self.job.take() {
-            job.cancel();
-        }
         let inputs = self.fingerprints();
         self.last_attempt = Some(inputs.combined());
         self.job = Some(SolveJob::spawn(project, package, inputs, repaint));
@@ -795,7 +819,7 @@ impl Editor {
             return;
         }
         let combined = self.fingerprints().combined();
-        if self.last_attempt == Some(combined) || self.solve_blocker().is_some() {
+        if self.last_attempt == Some(combined) {
             return;
         }
         self.start_solve(repaint);
@@ -1060,6 +1084,34 @@ mod tests {
         ed.wait_for_solve();
         assert!(ed.results.is_none());
         assert!(ed.failure.is_none());
+    }
+
+    #[test]
+    fn a_second_solve_request_keeps_the_running_job() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        ed.start_solve(None);
+        assert_eq!(ed.solve_blocker(), Some(SolveBlocker::Running));
+        let first_attempt = ed.last_attempt.unwrap();
+
+        let valve = ed
+            .fs
+            .units()
+            .find(|u| u.kind == UnitKind::Valve)
+            .unwrap()
+            .id;
+        ed.fs.set_spec(
+            valve,
+            UnitSpec::Valve {
+                pressure: flowsheet_core::PressureSpec::OutletPressure(Some(2.0e6)),
+            },
+        );
+        assert_ne!(ed.fingerprints().combined(), first_attempt);
+        ed.start_solve(None);
+        assert_eq!(ed.last_attempt, Some(first_attempt));
+        ed.wait_for_solve();
+        assert!(ed.results.is_some());
+        assert_eq!(ed.solve_blocker(), None);
     }
 
     #[test]
