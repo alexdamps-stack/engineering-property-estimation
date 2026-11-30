@@ -247,6 +247,7 @@ pub(super) fn calculate(
     let mut outlets = vec![empty(); inlets.len()];
     let mut warnings = Vec::new();
     let mut net_duty = 0.0;
+    let mut fixed = allocation::DutySum::default();
     let mut transferred_duty = 0.0;
     for i in order {
         let pass = spec.passes[i];
@@ -258,7 +259,12 @@ pub(super) fn calculate(
                 i + 1
             ));
         }
-        net_duty += duty;
+        if balance.is_none() {
+            fixed.add(duty);
+            net_duty = fixed.total();
+        } else {
+            net_duty += duty;
+        }
         if pass.direction == ExchangerPassDirection::Hot {
             transferred_duty -= duty;
         }
@@ -272,7 +278,7 @@ pub(super) fn calculate(
     }
 
     if balance.is_none() {
-        for (i, outlet, duty) in allocation::solve(spec, inlets, -net_duty, ctx)
+        for (i, outlet, duty) in allocation::solve(spec, inlets, fixed, ctx)
             .map_err(|error| format!("automatic duty allocation: {error}"))?
         {
             if spec.passes[i].direction == ExchangerPassDirection::Hot {
@@ -560,22 +566,30 @@ mod tests {
     }
 
     #[test]
-    fn automatic_duty_accepts_zero_and_full_terminal_capacity() {
+    fn automatic_duty_accepts_zero_and_rounds_to_full_terminal_capacity() {
         use ExchangerPassThermal::{AutomaticDuty, OutletTemperature};
 
         let methane = pure_fluid("methane");
         let ctx = CalcContext::new(&methane, None);
-        let inlets = [(400.0, 2.0), (300.0, 1.0), (300.0, 1.0)].map(|(t, flow)| MaterialStream {
-            molar_flow_mol_s: flow,
-            state: Some(ctx.tp(&[1.0], t, 100_000.0).unwrap()),
-        });
+        let mut inlets =
+            [(400.0, 2.0), (300.0, 1.0), (300.0, 1.0)].map(|(t, flow)| MaterialStream {
+                molar_flow_mol_s: flow,
+                state: Some(ctx.tp(&[1.0], t, 100_000.0).unwrap()),
+            });
         let mut spec = MultiStreamExchangerSpec::default();
         spec.passes[1].thermal = AutomaticDuty;
         spec.passes[2].thermal = AutomaticDuty;
 
-        // Identical compositions and pressures give exactly matched enthalpy
-        // changes at full temperature exchange.
-        for (hot_out, cold_out, gap) in [(400.0, 300.0, 100.0), (300.0, 400.0, 0.0)] {
+        // At 2 mol/s hot flow the enthalpy changes match exactly at full
+        // exchange. Also approach this limit from one representable flow
+        // above and below, where the solution should reuse the terminal TP.
+        for (hot_flow, hot_out, cold_out, gap) in [
+            (2.0, 400.0, 300.0, 100.0),
+            (2.0, 300.0, 400.0, 0.0),
+            (2.0_f64.next_down(), 300.0, 400.0, 0.0),
+            (2.0_f64.next_up(), 300.0, 400.0, 0.0),
+        ] {
+            inlets[0].molar_flow_mol_s = hot_flow;
             spec.passes[0].thermal = OutletTemperature(Some(hot_out));
             let result = calculate(&spec, &inlets, &ctx).unwrap();
             for outlet in &result.outlets[1..] {
@@ -588,7 +602,15 @@ mod tests {
                     .temperature_difference_k,
                 gap
             );
+            crate::engine::balance(&inlets, &result.outlets, result.duty_w, 0.0, None, 1, None)
+                .unwrap();
         }
+
+        // A five-epsilon relative overload exceeds the combined four-epsilon
+        // roundoff allowance for the requested and terminal duties.
+        inlets[0].molar_flow_mol_s = 2.0 + 10.0 * f64::EPSILON;
+        let error = calculate(&spec, &inlets, &ctx).unwrap_err();
+        assert!(error.contains("total terminal duty capacity"), "{error}");
     }
 
     #[test]

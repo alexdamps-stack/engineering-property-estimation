@@ -216,7 +216,11 @@ $Q_i = f C_i$ with $f = -Q_{\rm fixed}/\sum C_i$. Each pass must have
 capacity in its declared direction or zero capacity, and the required
 fraction must be in $[0,1]$. A zero remainder gives zero automatic duty.
 The outlet calculation uses PH for partial utilization and the limiting
-TP state for full utilization.
+TP state for full utilization. Compensated summation preserves small
+remainders when fixed duties cancel. The allocation snaps to zero or full
+capacity within a roundoff bound of twice machine epsilon times the sum
+of the absolute duties being compared. The usual heat balance and
+approach checks still apply.
 
 Automatic duty requires a flowing opposite-direction pass and always checks
 both terminals and the full-span zones. The package must support TP at the

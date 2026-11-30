@@ -8,10 +8,39 @@ use super::{
     MaterialStream, MultiStreamExchangerSpec, calculate_pass,
 };
 
+#[derive(Default)]
+pub(super) struct DutySum {
+    sum: f64,
+    correction: f64,
+    roundoff_w: f64,
+}
+
+impl DutySum {
+    pub(super) fn add(&mut self, duty_w: f64) {
+        let next = self.sum + duty_w;
+        // Neumaier summation retains the low bits even when the new duty is
+        // larger than the running sum or cancels it.
+        self.correction += if self.sum.abs() >= duty_w.abs() {
+            (self.sum - next) + duty_w
+        } else {
+            (duty_w - next) + self.sum
+        };
+        self.sum = next;
+        // Scale by the magnitudes before cancellation. Two machine epsilons
+        // per term allow for the difference and product that form a duty
+        // and the compensated total, well within the engine's balance budget.
+        self.roundoff_w += (2.0 * f64::EPSILON) * duty_w.abs();
+    }
+
+    pub(super) fn total(&self) -> f64 {
+        self.sum + self.correction
+    }
+}
+
 pub(super) fn solve(
     spec: &MultiStreamExchangerSpec,
     inlets: &[MaterialStream],
-    required_w: f64,
+    fixed: DutySum,
     ctx: &CalcContext,
 ) -> Result<Vec<(usize, MaterialStream, f64)>, String> {
     let automatic = spec
@@ -25,6 +54,10 @@ pub(super) fn solve(
         .ok_or("requires automatic passes")?
         .1
         .direction;
+    let mut required_w = -fixed.total();
+    if required_w.abs() <= fixed.roundoff_w {
+        required_w = 0.0;
+    }
     if !direction.allows_duty(required_w) {
         return Err(format!(
             "remaining signed duty {required_w} W has the wrong sign for automatic {direction:?} passes"
@@ -58,6 +91,7 @@ pub(super) fn solve(
         OutletTemperature(Some(limit_k))
     };
     let mut limits = Vec::new();
+    let mut capacity = DutySum::default();
     for (i, &pass) in automatic {
         let inlet = &inlets[i];
         if inlet.molar_flow_mol_s <= 0.0 || !inlet.molar_flow_mol_s.is_finite() {
@@ -80,21 +114,24 @@ pub(super) fn solve(
                 format!("pass {} terminal capacity at {limit_k} K: {error}", i + 1)
             }
         })?;
+        capacity.add(duty);
         limits.push((i, outlet, duty));
     }
 
-    let capacity_w = limits.iter().map(|(_, _, duty)| duty).sum::<f64>();
+    let capacity_w = capacity.total();
     if !capacity_w.is_finite() {
         return Err("total terminal duty capacity is nonfinite".into());
     }
-    if required_w.abs() > capacity_w.abs() {
+    let excess_w = required_w.abs() - capacity_w.abs();
+    let roundoff_w = fixed.roundoff_w + capacity.roundoff_w;
+    if excess_w > roundoff_w {
         return Err(format!(
-            "requires {:.6} W but the automatic passes have only {:.6} W of total terminal duty capacity",
+            "requires {:.6} W but the automatic passes have only {:.6} W of total terminal duty capacity (short by {excess_w:.3e} W)",
             required_w.abs(),
             capacity_w.abs(),
         ));
     }
-    if required_w == capacity_w {
+    if excess_w >= -roundoff_w {
         // Includes the zero-duty case. At full utilization reuse the exact
         // terminal TP states, avoiding a PH round trip at the approach bound.
         return Ok(limits);

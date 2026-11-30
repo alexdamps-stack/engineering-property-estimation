@@ -340,6 +340,45 @@ fn rejects_automatic_duty_outside_terminal_capacity_or_direction() {
 }
 
 #[test]
+fn automatic_duty_tolerates_roundoff_after_fixed_duty_cancellation() {
+    let feeds = [1, 0, 2, 3, 1, 3].map(|i| REFERENCE_FEEDS[i]);
+    let tiny = 2.0_f64.powi(-44);
+    let mut spec = MultiStreamExchangerSpec::with_pass_count(feeds.len().try_into().unwrap());
+    for (pass, (direction, thermal)) in spec.passes.iter_mut().zip([
+        (Cold, Duty(Some(2_000.0))),
+        (Hot, Duty(Some(-tiny))),
+        (Hot, Duty(Some(-2_000.0))),
+        (Cold, Duty(Some(tiny))),
+        (Cold, AutomaticDuty),
+        (Cold, AutomaticDuty),
+    ]) {
+        pass.direction = direction;
+        pass.thermal = thermal;
+    }
+
+    // Naive summation of the first case produces +2^-44 W, implying a
+    // spurious cooling load on the automatic cold passes. The second case
+    // has a nonzero remainder within 2 * EPSILON * 4000 W of zero.
+    for extra in [0.0, 2.0_f64.powi(-41)] {
+        spec.passes[3].thermal = Duty(Some(tiny + extra));
+        let line = ExchangerLine::new(spec.clone(), &feeds);
+        let result = line.solve().unwrap();
+        for &(input, output) in &line.streams[4..] {
+            assert_eq!(
+                result.streams[&input].enthalpy_flow_w(),
+                result.streams[&output].enthalpy_flow_w(),
+            );
+        }
+        assert!(result.units[&line.exchanger].exchanger_zone_pinch.is_some());
+    }
+    // 2^-39 W is just outside the allowance. Naive summation rounds this
+    // case down by 2^-44 W, which would incorrectly put it inside.
+    spec.passes[1].thermal = Duty(Some(-3.0 * tiny));
+    spec.passes[3].thermal = Duty(Some(3.0 * tiny + 2.0_f64.powi(-39)));
+    ExchangerLine::new(spec, &feeds).failure("wrong sign");
+}
+
+#[test]
 fn automatic_duty_requires_multiple_passes_on_one_side_in_place_of_balance() {
     for (index, thermal, direction) in [
         (1, Duty(Some(0.0)), Cold),
