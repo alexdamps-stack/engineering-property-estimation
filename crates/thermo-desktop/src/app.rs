@@ -219,6 +219,11 @@ impl FlowsheetApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        // Leave keyboard input available to the active dialog.
+        if self.dialog_open() {
+            return;
+        }
+
         let shortcut = |m, k| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
         if shortcut(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
             self.save(true);
@@ -228,18 +233,15 @@ impl FlowsheetApp {
         if shortcut(Modifiers::COMMAND, Key::O) {
             self.request(Pending::Open);
         }
-        if shortcut(Modifiers::COMMAND, Key::N) {
+        if !self.dialog_open() && shortcut(Modifiers::COMMAND, Key::N) {
             self.request(Pending::NewProject);
         }
-        if !ctx.egui_wants_keyboard_input() {
+        // Open and New can show a dialog in this frame.
+        if !self.dialog_open() && !ctx.egui_wants_keyboard_input() {
             if ctx.input(|i| i.key_pressed(Key::F5)) {
                 self.editor.start_solve(Some(ctx.clone()));
             }
-            // Esc closes an open dialog; it must not also cancel the solve.
-            if !self.dialog_open()
-                && self.editor.is_solving()
-                && ctx.input(|i| i.key_pressed(Key::Escape))
-            {
+            if self.editor.is_solving() && ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.editor.cancel_solve();
             }
         }
