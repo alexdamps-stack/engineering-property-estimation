@@ -14,6 +14,7 @@
 pub mod app;
 pub mod canvas;
 pub mod editor;
+mod inventory_control;
 pub mod panels;
 mod solve;
 pub mod symbols;

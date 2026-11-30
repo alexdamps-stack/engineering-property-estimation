@@ -27,6 +27,7 @@ mod acceptance;
 mod demonstration;
 mod error;
 mod fingerprint;
+mod inventory_control;
 mod package;
 mod project;
 mod reactor_records;
@@ -41,6 +42,10 @@ pub use demonstration::{
 };
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
+pub use inventory_control::{
+    InletCommand, InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
+    InventorySample, MAX_INVENTORY_CONTROL_STEPS,
+};
 pub use package::{
     CubicVariantChoice, PackageChoice, PackageSelection, PreparedPackage, Provenance,
 };

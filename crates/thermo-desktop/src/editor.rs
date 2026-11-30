@@ -11,10 +11,11 @@ use flowsheet_core::units::simple_logical::SpreadsheetSpec;
 use flowsheet_core::{Flowsheet, PortRef, StreamId, UnitId, UnitKind, UnitSpec, UnitStatus};
 use flowsheet_project::{
     CubicVariantChoice, Currency, FeedFractions, Fingerprint, Fingerprints, InputIssue,
-    PackageSelection, Project, ResultSet, export_spreadsheet_csv, read_spreadsheet_csv,
-    write_atomically,
+    InventoryControlStudy, PackageSelection, Project, ResultSet, export_spreadsheet_csv,
+    read_spreadsheet_csv, write_atomically,
 };
 
+use crate::inventory_control::InventoryControlSession;
 use crate::solve::{PackageCache, SolveJob, SolveOutcome};
 use crate::units::DisplayUnits;
 use crate::view::{Viewport, unit_block_rect};
@@ -80,6 +81,7 @@ struct ModifiedCache {
     layout: HashMap<UnitId, Pos2>,
     units: DisplayUnits,
     results: Option<ResultSet>,
+    inventory_control: Option<InventoryControlStudy>,
     modified: bool,
 }
 
@@ -91,6 +93,7 @@ impl ModifiedCache {
             && self.feeds == ed.feeds
             && self.layout == ed.layout
             && self.results == ed.results
+            && self.inventory_control == ed.inventory_control
     }
 }
 
@@ -111,6 +114,9 @@ pub struct Editor {
     pub feeds: FeedFractions,
     /// Most recent successful results (check currency before showing them).
     pub results: Option<ResultSet>,
+    /// Saved PI study inputs and committed step count.
+    pub inventory_control: Option<InventoryControlStudy>,
+    pub(crate) inventory_control_session: InventoryControlSession,
     /// Most recent failed solve, if it happened after the last success.
     pub failure: Option<Failure>,
     /// Recalculate automatically after each completed edit.
@@ -150,6 +156,8 @@ impl Default for Editor {
             package: None,
             feeds: FeedFractions::new(),
             results: None,
+            inventory_control: None,
+            inventory_control_session: InventoryControlSession::default(),
             failure: None,
             auto_solve: false,
             path: None,
@@ -396,6 +404,7 @@ impl Editor {
         self.package = Some(project.package);
         self.feeds = project.feeds;
         self.results = project.results;
+        self.inventory_control = project.inventory_control;
         self.units = project.display_units;
         self.fit_requested = true;
     }
@@ -414,6 +423,7 @@ impl Editor {
                 .collect(),
             display_units: self.units,
             results: self.results.clone(),
+            inventory_control: self.inventory_control,
         })
     }
 
@@ -537,6 +547,7 @@ impl Editor {
             layout: self.layout.clone(),
             units: self.units,
             results: self.results.clone(),
+            inventory_control: self.inventory_control,
             modified,
         });
         modified

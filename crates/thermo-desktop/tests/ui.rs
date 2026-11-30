@@ -30,6 +30,47 @@ use thermo_desktop::view::{port_exit, port_pos, stream_route};
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
 
 #[test]
+fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    h.get_by_label("Flowsheet").click();
+    h.run();
+    h.get_by_label("PI inventory study…").click();
+    h.run();
+    h.get_by_label("Add PI inventory example").click();
+    h.run();
+    h.get_by_label("Committed steps: 0 / 20");
+    h.get_by_label("Step once").click();
+    h.run();
+    h.get_by_label("Committed steps: 1 / 20");
+
+    let path = std::env::temp_dir().join(format!(
+        "thermo-pi-study-ui-{}.flowsheet.json",
+        std::process::id()
+    ));
+    h.state_mut().editor_mut().save_to(&path).unwrap();
+    h.get_by_label("Step once").click();
+    h.run();
+    assert!(h.state().editor().is_modified());
+    h.state_mut().editor_mut().open_path(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    h.run();
+    h.get_by_label("Committed steps: 1 / 20");
+    assert!(!h.state().editor().is_modified());
+
+    h.get_by_label("Step once").click();
+    h.run();
+    h.get_by_label("Committed steps: 2 / 20");
+    let run = h
+        .state()
+        .editor()
+        .inventory_control
+        .unwrap()
+        .resume()
+        .unwrap();
+    assert!((run.history()[2].inventory.mol() - 34.375).abs() < 2e-13);
+}
+
+#[test]
 fn desktop_recycle_block_places_connects_solves_and_reloads() {
     let mut h = harness(
         FlowsheetApp::with_recycle_demonstration(),

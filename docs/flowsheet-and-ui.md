@@ -90,6 +90,10 @@ Project files use JSON with a top-level `format_version`. Writers use version 4,
 
 Reading and writing support up to 64 MiB, 10,000 units, and 20,000 streams. New identifiers stay within the range of integers that JSON readers can exchange exactly. Duplicate layout entries and stored compositions that have the wrong number of components are rejected. Both the editor and the project API save through an atomic replacement of the destination file.
 
+The optional PI inventory study stores its settings and committed step count in
+the project. Open it from the **Flowsheet** menu to run or resume it.
+[PI inventory study](a17-dynamic-controls.md)
+
 ## 3. Main window
 
 ```

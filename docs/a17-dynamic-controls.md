@@ -1,8 +1,33 @@
-# Dynamic control groundwork for A17
+# Dynamic control study for A17
 
 `flowsheet_core::dynamics` provides fixed-step execution for caller-supplied
-models and a sampled proportional-integral (PI) controller. The Control block
-in the project and desktop palette remains drawn only. [Issue #217](https://github.com/alexdamps-stack/engineering-property-estimation/issues/217)
+models and a sampled proportional-integral (PI) controller. The desktop PI
+inventory study uses both to run an isolated single-component material balance.
+[Issue #217](https://github.com/alexdamps-stack/engineering-property-estimation/issues/217)
+
+## Run and save the study
+
+Open a project or load the demonstration. Choose **Flowsheet → PI inventory
+study…**, then **Add PI inventory example**. **Step once** commits one sample.
+**Run study** advances in batches of up to four steps. **Pause study** or closing
+the study window stops advancement at a committed boundary. The table shows
+time, inventory and the percentage of full inlet flow held over the interval
+ending at that time. Changing the setpoint or choosing **Reset study** starts
+the trajectory again at time zero.
+
+Save the project normally to keep the study configuration and the committed
+step count. Reopen the study window after loading the project to view the
+reconstructed trajectory and resume from that step. The optional format-4
+`inventory_control` record uses the model identifier `inventory_pi_v1`. The
+loader validates the configuration and replays at most 1,000 steps to the
+saved boundary. The record stores the definition and integer cursor for
+replay, which can differ at rounding level across platforms. Project files
+without a study load with the study dialog empty. Files carrying the new
+record require a build with PI study support.
+
+F5 and auto-solve use the existing steady-state calculation. The study reads
+and writes its own state and cursor. Changes to the study leave steady-state
+result fingerprints current.
 
 ## Existing execution seams
 
@@ -68,9 +93,31 @@ samples give the following values.
 | 1–2 | 0.4375 | 0.34375 | 0.1875 |
 | 2–3 | 0.4296875 | 0.38671875 | 0.2265625 |
 
+## Inventory model and reference cases
+
+The fixed signal bindings carry `InventoryMol` for the measurement and setpoint
+and `InletCommand` for the bounded actuator fraction. A configured full-scale
+inventory `N_scale` in mol defines normalization. The initial inventory and
+setpoint must be between zero and `N_scale`. The controller starts with zero
+integral. With residence time `τ > 0` seconds, the inlet is `u * N_scale / τ`
+and the linear drain is `N / τ`, both in mol/s. The local material balance is
+`dN/dt = (u * N_scale - N) / τ`. The model assumes constant temperature and
+one well-mixed inventory.
+
+Solving that balance with `u` held constant over a step gives
+`N_next = N_scale * u + (N - N_scale * u) * exp(-dt / τ)`. The default study
+uses `N_scale = 100 mol`, `τ = 1 / ln(2) s`, `dt = 1 s` and a `50 mol`
+setpoint. Its first three calculated inventories are the fraction-scale
+reference values above multiplied by `100 mol`, yielding `25`, `34.375`
+and `38.671875 mol`. The held inlet fractions are `0.5`, `0.4375` and
+`0.4296875`. For a second case with `80 mol` initially, zero setpoint and
+zero actuator bias, the controller saturates at zero with zero integral.
+The unforced balance then gives `80 * 2^(-t)` mol, or `40`, `20` and `10 mol`
+at the end of the first three steps.
+
 ## Prerequisites for flowsheet integration
 
-1. Define typed signal references for measurements, setpoints and actuator
+1. Define project-wide references for measurements, setpoints and actuator
    writes, including units, normalization and direction. Keep signal routing
    distinct from material flow and energy duty. Validate actuator bounds,
    missing inputs and competing writers, including conflicts with `Set`.
@@ -81,12 +128,11 @@ samples give the following values.
    inventories (mol), energy inventory (J), flow and pressure closure, and
    accumulation-aware mass and energy residuals. Validate phase, inventory and
    actuator feasibility at initialization and after each accepted step.
-3. Define versioned dynamic specifications, initialization, checkpoint and
-   result provenance tied to project inputs and property-package identity.
-   Preserve existing version-4 control placeholders on load. Expose dynamic
-   run progress, cancellation and time series through a dedicated project and
-   desktop path. The logical palette needs explicit signal bindings and output
-   limits before any block becomes available for calculation.
+3. Define versioned specifications, initialization, checkpoints and result
+   provenance for dynamic flowsheets with stream and package dependencies.
+   Resolve graph-wide signals and multi-unit failure attribution before
+   wiring palette controls into a dynamic run. The legacy Control block stays
+   drawn only. The isolated inventory study uses the Flowsheet menu.
 
 | Block | Additional work before enabling it |
 |---|---|
