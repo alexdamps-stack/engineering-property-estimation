@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec, CalculatorSpec, CellAddress,
-    ComponentSplitterSpec, CustomThermal, CustomUnitSpec, CutterDestination, MAX_SELECTOR_INLETS,
-    MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty, MultiplierSpec, SelectorSpec, SetQuantity,
-    SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell,
-    SpreadsheetSpec, StreamCutterSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec,
+    CalculatorSpec, CellAddress, ComponentSplitterSpec, CustomThermal, CustomUnitSpec,
+    CutterDestination, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty,
+    MultiplierSpec, SelectorSpec, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget,
+    SetTargetField, SpreadsheetCell, SpreadsheetSpec, StreamCutterSpec, TankSpec, UserUnitSpec,
+    VirtualStreamSpec,
 };
 use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};

@@ -3,8 +3,9 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::heat_transport::{
-    AirCoolerAirSide, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, MAX_PASSES,
-    MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec, ReliefValveSpec,
+    AirCoolerAirSide, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec,
+    ExchangerPassThermal, MAX_PASSES, MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec,
+    ReliefValveSpec,
 };
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 

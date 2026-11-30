@@ -7,7 +7,10 @@ use crate::{
     SpecProblem, StreamId, ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
 };
 
-use super::{AdjustSpec, BalanceSolveSpec, CalculatorSpec, CellAddress, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec};
+use super::{
+    AdjustSpec, BalanceSolveSpec, CalculatorSpec, CellAddress, SimpleLogicalSpec, SpreadsheetCell,
+    SpreadsheetSpec,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetQuantity {
@@ -391,16 +394,6 @@ impl SetSpec {
     }
 }
 
-impl SetTarget {
-    /// Returns the input referenced by a logical writer.
-    pub fn written_by(spec: &UnitSpec) -> Option<Self> {
-        SetSpec::of(spec)
-            .and_then(|s| s.target)
-            .or_else(|| AdjustSpec::of(spec).and_then(|s| s.adjustable))
-            .or_else(|| BalanceSolveSpec::of(spec).and_then(|s| s.adjustable))
-    }
-}
-
 /// Validated links and the diagnostics for any rejected link.
 #[derive(Default)]
 pub(crate) struct LinkPlan {
@@ -578,7 +571,13 @@ impl Flowsheet {
             let writer = self.unit(*writer).expect("writer");
             return Err(format!(
                 "{field} on {} already has a {} writer ({})",
-                to.name, if writer.kind == UnitKind::UserUnit { "Calculator" } else { writer.kind.label() }, writer.name
+                to.name,
+                if writer.kind == UnitKind::UserUnit {
+                    "Calculator"
+                } else {
+                    writer.kind.label()
+                },
+                writer.name
             ));
         }
         Ok(to)

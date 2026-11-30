@@ -160,7 +160,6 @@ impl Default for SelectorSpec {
     }
 }
 
-
 /// Recycle block specification (#216). Placement on a loop selects its
 /// outlet as a tear for the network solver, using the default start and limits.
 #[derive(Debug, Clone, Default, PartialEq)]

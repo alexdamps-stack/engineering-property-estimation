@@ -16,7 +16,8 @@ use thermo_types::COMPOSITION_SUM_TOLERANCE;
 use super::presentation::stream_summary;
 use super::reaction::chemistry_form;
 use super::spec::{
-    adjustable_quantity, difference_quantity, measurement_quantity, spec_form, spreadsheet, user_unit,
+    adjustable_quantity, difference_quantity, measurement_quantity, spec_form, spreadsheet,
+    user_unit,
 };
 use super::{status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};

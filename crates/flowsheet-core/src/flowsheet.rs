@@ -8,7 +8,8 @@ use crate::unit::{
     UnitKind, UnitSpec, ports_for,
 };
 use crate::units::simple_logical::{
-    AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CalculatorSpec, LinkPlan, SetSource, SetSpec, SpreadsheetCell, SpreadsheetSpec,
+    AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CalculatorSpec, LinkPlan, SetSource,
+    SetSpec, SpreadsheetCell, SpreadsheetSpec,
 };
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of

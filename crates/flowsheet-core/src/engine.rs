@@ -4,7 +4,8 @@ use crate::reactors;
 use crate::units::MultiphaseSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
 use crate::units::simple_logical::{
-    AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec, SpreadsheetResults, SpreadsheetSpec, audit,
+    AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec,
+    SpreadsheetResults, SpreadsheetSpec, audit,
 };
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{

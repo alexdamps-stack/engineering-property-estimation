@@ -3,9 +3,9 @@
 
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
-    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec, CutterDestination, MAX_SELECTOR_INLETS,
-    MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget,
-    SetTargetField, SpreadsheetSpec,
+    AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec,
+    CutterDestination, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource,
+    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetSpec,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{Flowsheet, PortMedium};
@@ -421,7 +421,6 @@ fn spreadsheet_source_picker(ui: &mut Ui, selected: &mut Option<SetSource>, fs: 
         }
         *selected = Some(source);
     }
-
 }
 
 fn target_picker(

@@ -2,7 +2,8 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::heat_transport::{
-    AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec, PipeFlowModel, PipeSegmentSpec,
+    AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec,
+    PipeFlowModel, PipeSegmentSpec,
 };
 use flowsheet_core::units::simple_logical::{
     AuditDirection::{In, Out},
