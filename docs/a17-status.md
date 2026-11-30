@@ -215,6 +215,9 @@ $Q_{\rm fixed}$, the allocation is
 $Q_i = f C_i$ with $f = -Q_{\rm fixed}/\sum C_i$. Each pass must have
 capacity in its declared direction or zero capacity, and the required
 fraction must be in $[0,1]$. A zero remainder gives zero automatic duty.
+When the exact limit would require duty in the opposite direction, a
+pass may stay at zero duty if its isenthalpic outlet meets the same
+terminal approach tolerance.
 The outlet calculation uses PH for partial utilization and the limiting
 TP state for full utilization. Compensated summation preserves small
 remainders when fixed duties cancel. The allocation snaps to zero or full

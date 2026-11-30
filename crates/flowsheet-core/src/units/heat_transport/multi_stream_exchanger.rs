@@ -1,5 +1,7 @@
 //! Steady-state multi-stream exchanger with a shared countercurrent core (#181).
 
+use property_packages::EquilibriumState;
+
 use crate::engine::{MaterialStream, empty};
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional, check_value};
 use crate::units::{CalcContext, UnitOutput};
@@ -326,20 +328,8 @@ fn calculate_pass(
         };
     }
 
-    let state = inlet
-        .state
-        .as_ref()
-        .ok_or("inlet has no thermodynamic state")?;
-    let pressure = state.pressure_pa - pass.pressure_drop_pa;
-    if !pressure.is_finite() || pressure <= 0.0 {
-        return Err(
-            "requires a finite, positive absolute outlet pressure after pressure drop".into(),
-        );
-    }
+    let (state, pressure) = outlet_conditions(pass, inlet)?;
     let h_in = state.enthalpy();
-    if !state.temperature_k.is_finite() || !h_in.is_finite() {
-        return Err("requires finite inlet temperature and enthalpy".into());
-    }
     let z = &state.mole_fractions;
     let thermal = match pass.thermal {
         Balance => Duty(Some(balance_duty)),
@@ -375,10 +365,7 @@ fn calculate_pass(
     };
     let (outlet, duty) = match thermal {
         OutletTemperature(Some(t)) => {
-            let outlet = ctx
-                .tp(z, t, pressure)
-                .map_err(|e| format!("TP flash failed ({e})"))?;
-            let duty = flow * (outlet.enthalpy() - h_in);
+            let (outlet, duty) = flash_outlet_temperature(state, pressure, flow, t, ctx)?;
             check_duty(pass, duty)?;
             (outlet, duty)
         }
@@ -402,6 +389,40 @@ fn calculate_pass(
         },
         duty,
     ))
+}
+
+fn outlet_conditions(
+    pass: ExchangerPassSpec,
+    inlet: &MaterialStream,
+) -> Result<(&EquilibriumState, f64), String> {
+    let state = inlet
+        .state
+        .as_ref()
+        .ok_or("inlet has no thermodynamic state")?;
+    let pressure = state.pressure_pa - pass.pressure_drop_pa;
+    if !pressure.is_finite() || pressure <= 0.0 {
+        return Err(
+            "requires a finite, positive absolute outlet pressure after pressure drop".into(),
+        );
+    }
+    if !state.temperature_k.is_finite() || !state.enthalpy().is_finite() {
+        return Err("requires finite inlet temperature and enthalpy".into());
+    }
+    Ok((state, pressure))
+}
+
+fn flash_outlet_temperature(
+    inlet: &EquilibriumState,
+    pressure_pa: f64,
+    flow_mol_s: f64,
+    temperature_k: f64,
+    ctx: &CalcContext,
+) -> Result<(EquilibriumState, f64), String> {
+    let outlet = ctx
+        .tp(&inlet.mole_fractions, temperature_k, pressure_pa)
+        .map_err(|e| format!("TP flash failed ({e})"))?;
+    let duty = flow_mol_s * (outlet.enthalpy() - inlet.enthalpy());
+    Ok((outlet, duty))
 }
 
 fn check_duty(pass: ExchangerPassSpec, duty: f64) -> Result<(), String> {
@@ -446,8 +467,8 @@ fn check_terminals(
     let min = spec.minimum_approach_k;
     for (hot, _, hot_in, hot_out) in flowing.clone().filter(|p| p.1 == Hot) {
         for (cold, _, cold_in, cold_out) in flowing.clone().filter(|p| p.1 == Cold) {
-            if hot_in - cold_out < min - TERMINAL_TOLERANCE_K
-                || hot_out - cold_in < min - TERMINAL_TOLERANCE_K
+            if !terminal_approach_met(hot_in, cold_out, min)
+                || !terminal_approach_met(hot_out, cold_in, min)
             {
                 return Err(format!(
                     "hot pass {hot} and cold pass {cold} violate the minimum terminal approach of {min} K"
@@ -456,6 +477,10 @@ fn check_terminals(
         }
     }
     Ok(())
+}
+
+fn terminal_approach_met(hot_k: f64, cold_k: f64, minimum_k: f64) -> bool {
+    hot_k - cold_k >= minimum_k - TERMINAL_TOLERANCE_K
 }
 
 #[cfg(test)]

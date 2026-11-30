@@ -379,6 +379,52 @@ fn automatic_duty_tolerates_roundoff_after_fixed_duty_cancellation() {
 }
 
 #[test]
+fn automatic_duty_keeps_a_near_pinch_pass_at_zero_duty() {
+    let mut feeds = [400.2, 500.0, 299.800_000_000_1, 250.0].map(|temperature_k| Feed {
+        temperature_k,
+        pressure_pa: 100_000.0,
+        flow_mol_s: 1.0,
+        methane: 1.0,
+    });
+    let mut spec = MultiStreamExchangerSpec::with_pass_count(4);
+    spec.passes[0].thermal = Duty(Some(0.0));
+    spec.passes[1].direction = Hot;
+    spec.passes[1].thermal = Duty(Some(-1_000.0));
+    spec.passes[2].thermal = AutomaticDuty;
+    spec.passes[3].thermal = AutomaticDuty;
+    spec.minimum_approach_k = 100.4;
+
+    // The exact terminal target is slightly below pass 3's inlet. Zero
+    // heat meets the temperature tolerance, and pass 4 takes the full load.
+    let line = ExchangerLine::new(spec.clone(), &feeds);
+    let result = line.solve().unwrap();
+    let duty = |i: usize| {
+        let (input, output) = line.streams[i];
+        result.streams[&output].enthalpy_flow_w() - result.streams[&input].enthalpy_flow_w()
+    };
+    assert_eq!(duty(2), 0.0);
+    close(duty(3), 1_000.0, 1e-5, "pass 4 duty W");
+    let unit = &result.units[&line.exchanger];
+    assert_eq!(unit.transferred_duty_w, Some(1_000.0));
+    close(
+        unit.balance.as_ref().unwrap().energy_residual_w,
+        0.0,
+        1e-5,
+        "unit balance W",
+    );
+    let pinch = unit.exchanger_zone_pinch.unwrap();
+    assert_eq!((pinch.hot_pass, pinch.cold_pass), (1, 3));
+    assert!(
+        (spec.minimum_approach_k - 1e-9..spec.minimum_approach_k)
+            .contains(&pinch.temperature_difference_k)
+    );
+
+    feeds[2].temperature_k = 299.800_000_002;
+    let error = ExchangerLine::new(spec, &feeds).failure("minimum terminal approach");
+    assert!(error.contains("pass 3"), "{error}");
+}
+
+#[test]
 fn automatic_duty_requires_multiple_passes_on_one_side_in_place_of_balance() {
     for (index, thermal, direction) in [
         (1, Duty(Some(0.0)), Cold),

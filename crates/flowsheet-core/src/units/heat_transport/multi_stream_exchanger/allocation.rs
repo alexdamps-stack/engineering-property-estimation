@@ -4,8 +4,9 @@ use super::{
     CalcContext,
     ExchangerPassDirection::{Cold, Hot},
     ExchangerPassSpec,
-    ExchangerPassThermal::{AutomaticDuty, Duty, OutletTemperature},
-    MaterialStream, MultiStreamExchangerSpec, calculate_pass,
+    ExchangerPassThermal::{AutomaticDuty, Duty},
+    MaterialStream, MultiStreamExchangerSpec, calculate_pass, flash_outlet_temperature,
+    outlet_conditions, terminal_approach_met,
 };
 
 #[derive(Default)]
@@ -72,24 +73,19 @@ pub(super) fn solve(
         .zip(inlets)
         .filter(|(pass, inlet)| pass.direction != direction && inlet.molar_flow_mol_s > 0.0)
         .filter_map(|(_, inlet)| inlet.state.as_ref().map(|state| state.temperature_k));
-    let limit_k = match direction {
-        Hot => opposing_temperatures
-            .reduce(f64::max)
-            .map(|t| t + spec.minimum_approach_k),
-        Cold => opposing_temperatures
-            .reduce(f64::min)
-            .map(|t| t - spec.minimum_approach_k),
+    let opposing_inlet_k = match direction {
+        Hot => opposing_temperatures.reduce(f64::max),
+        Cold => opposing_temperatures.reduce(f64::min),
     }
     .ok_or("requires a flowing opposite-direction pass")?;
-
-    let thermal = if required_w == 0.0 {
-        Duty(Some(0.0))
-    } else {
-        if !limit_k.is_finite() || limit_k <= 0.0 {
-            return Err("the limiting terminal temperature must be finite and positive".into());
-        }
-        OutletTemperature(Some(limit_k))
+    let minimum_k = spec.minimum_approach_k;
+    let limit_k = match direction {
+        Hot => opposing_inlet_k + minimum_k,
+        Cold => opposing_inlet_k - minimum_k,
     };
+    if required_w != 0.0 && (!limit_k.is_finite() || limit_k <= 0.0) {
+        return Err("the limiting terminal temperature must be finite and positive".into());
+    }
     let mut limits = Vec::new();
     let mut capacity = DutySum::default();
     for (i, &pass) in automatic {
@@ -100,20 +96,30 @@ pub(super) fn solve(
                 i + 1
             ));
         }
-        let (outlet, duty) = calculate_pass(
-            ExchangerPassSpec { thermal, ..pass },
-            inlet,
-            inlets,
-            0.0,
-            ctx,
-        )
-        .map_err(|error| {
-            if required_w == 0.0 {
-                format!("pass {} at zero duty: {error}", i + 1)
-            } else {
-                format!("pass {} terminal capacity at {limit_k} K: {error}", i + 1)
-            }
-        })?;
+        let (outlet, duty) = if required_w == 0.0 {
+            calculate_pass(
+                ExchangerPassSpec {
+                    thermal: Duty(Some(0.0)),
+                    ..pass
+                },
+                inlet,
+                inlets,
+                0.0,
+                ctx,
+            )
+            .map_err(|error| format!("pass {} at zero duty: {error}", i + 1))?
+        } else {
+            terminal_capacity(
+                pass,
+                inlet,
+                inlets,
+                limit_k,
+                opposing_inlet_k,
+                minimum_k,
+                ctx,
+            )
+            .map_err(|error| format!("pass {} terminal capacity at {limit_k} K: {error}", i + 1))?
+        };
         capacity.add(duty);
         limits.push((i, outlet, duty));
     }
@@ -150,4 +156,57 @@ pub(super) fn solve(
             Ok((i, outlet, duty))
         })
         .collect()
+}
+
+fn terminal_capacity(
+    pass: ExchangerPassSpec,
+    inlet: &MaterialStream,
+    inlets: &[MaterialStream],
+    limit_k: f64,
+    opposing_inlet_k: f64,
+    minimum_k: f64,
+    ctx: &CalcContext,
+) -> Result<(MaterialStream, f64), String> {
+    let (state, pressure) = outlet_conditions(pass, inlet)?;
+    let flow = inlet.molar_flow_mol_s;
+    let (outlet, duty) = flash_outlet_temperature(state, pressure, flow, limit_k, ctx)?;
+    if !duty.is_finite() {
+        return Err("duty is not finite".into());
+    }
+    if pass.direction.allows_duty(duty) {
+        return Ok((
+            MaterialStream {
+                molar_flow_mol_s: flow,
+                state: Some(outlet),
+            },
+            duty,
+        ));
+    }
+
+    // At a pinch the exact limiting temperature can require duty in the
+    // wrong direction. Keep the actual isenthalpic outlet if it meets the
+    // same terminal tolerance, including any pressure drop.
+    let (outlet, duty) = calculate_pass(
+        ExchangerPassSpec {
+            thermal: Duty(Some(0.0)),
+            ..pass
+        },
+        inlet,
+        inlets,
+        0.0,
+        ctx,
+    )?;
+    let meets_approach = outlet.state.as_ref().is_some_and(|state| {
+        let temperature = state.temperature_k;
+        match pass.direction {
+            Hot => terminal_approach_met(temperature, opposing_inlet_k, minimum_k),
+            Cold => terminal_approach_met(opposing_inlet_k, temperature, minimum_k),
+        }
+    });
+    if !meets_approach {
+        return Err(format!(
+            "zero-duty outlet violates the minimum terminal approach of {minimum_k} K"
+        ));
+    }
+    Ok((outlet, duty))
 }
