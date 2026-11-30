@@ -297,6 +297,11 @@ the actual phase.
   Kister–Gill and Fuller limits, with bed bottom pressures above those limits.
   Independent method selections also exercise the Robbins and Kister–Gill
   diagnostics above 3 bar absolute.
+* The [dense-gas diffusivity reference](../validation/transport/dense-gas-diffusivity-v1.md)
+  compares the Takahashi chart against held-out trace CO₂ measurements in
+  nitrogen. For the eight in-chart states above 20 bar absolute, mean
+  absolute percentage error is 3.51% for the extrapolated Fuller equation
+  and 3.26% with the correction.
 * Limiting behaviour: with an area factor of 1e5 the nitrogen/CO2/water wash
   at 3 bar reproduces the equilibrium-stage absorber with one tray per
   segment; with factor 1 less CO2 is absorbed.
@@ -321,6 +326,7 @@ the actual phase.
   point and obtain a matched pressurized pressure-drop sweep through
   loading and near flood. The measurement requirements and source leads
   are in the [hydraulic comparison](../validation/columns/pall-ring-hydraulics-v1.md).
-* A dense-gas diffusion method, with independent validation of its mixture
-  basis and an end-to-end case beyond the existing Fuller envelope.
-  [Takahashi's high-pressure diffusion chart](https://doi.org/10.1252/jcej.7.417)
+* Qualify finite-composition dense-gas diffusion and companion phase
+  properties for an end-to-end packed-bed case beyond the existing Fuller
+  envelope. The [tracer reference](../validation/transport/dense-gas-diffusivity-v1.md)
+  records the measured basis and open dependencies.

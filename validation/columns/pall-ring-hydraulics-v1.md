@@ -157,16 +157,10 @@ measurements do not qualify the predictive methods for pressurized service.
 - Dense-gas mixture diffusion needs a documented mapping from local
   \(T,p,\mathbf{y}\) to the correction's reduced variables, composition
   rules for pair or mixture coefficients, and a low-pressure limit check.
-  Use the Takahashi chart as a candidate and the later CO₂ tracer data in
-  N₂/CO₂ (Table 1, several compositions and 15–250 atm) as a held-out
-  tracer benchmark. Finite-composition mutual or Maxwell–Stefan diffusion
-  needs its own data and the thermodynamic factor for converting to or
-  from Fick diffusivity. Qualify the pressure, temperature and compositions
-  of the companion viscosity, thermal conductivity, liquid density and
-  surface-tension operations before an end-to-end run above 20 bar.
-  Follow the [property-model requirements](../../docs/property-model-requirements.md).
-  [Takahashi chart](https://doi.org/10.1252/jcej.7.417)
-  [Takahashi CO₂ tracer measurements](https://www.jstage.jst.go.jp/article/jcej1968/10/4/10_4_258/_pdf)
+  The [dense-gas diffusivity reference](../transport/dense-gas-diffusivity-v1.md)
+  compares the Takahashi chart against held-out trace CO₂ measurements in
+  pure nitrogen and describes the finite-composition measurements and
+  companion properties needed for an end-to-end run above 20 bar.
 - For a first structured packing, fix the Mellapak 250Y geometry and
   surface version. Source channel dimensions, corrugation angle, voidage,
   area and surface texture before implementing the Rocha–Bravo–Fair
