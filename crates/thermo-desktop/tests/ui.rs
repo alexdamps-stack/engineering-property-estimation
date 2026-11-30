@@ -2205,6 +2205,84 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_prope
     );
 }
 
+#[test]
+fn multi_stream_exchanger_automatic_duty_enables_zone_results() {
+    use flowsheet_core::units::HeatTransportSpec;
+    use flowsheet_core::units::heat_transport::{
+        ExchangerPassDirection::{Cold, Hot},
+        ExchangerPassThermal::{AutomaticDuty, Balance, Duty, OutletTemperature},
+        MultiStreamExchangerSpec,
+    };
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "automatic multi-stream duty UI test",
+    ));
+    let at = egui::pos2;
+    let exchanger = ed.add_unit_at(UnitKind::MultiStreamExchanger, at(220.0, 150.0));
+    let mut spec = MultiStreamExchangerSpec::default();
+    for (i, (t, flow, direction, thermal)) in [
+        (295.0, 1.0, Cold, OutletTemperature(Some(320.0))),
+        (300.0, 2.0, Cold, Balance),
+        (410.0, 3.0, Hot, Duty(Some(-1_000.0))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        spec.passes[i].direction = direction;
+        spec.passes[i].thermal = thermal;
+        let y = 80.0 + 100.0 * i as f32;
+        let feed = ed.add_unit_at(UnitKind::Feed, at(40.0, y));
+        let product = ed.add_unit_at(UnitKind::Product, at(420.0, y));
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(t),
+                pressure_pa: Some(2e6),
+                molar_flow_mol_s: Some(flow),
+            },
+        );
+        ed.feeds.insert(feed, vec![1.0]);
+        ed.fs
+            .connect(PortRef::new(feed, 0), PortRef::new(exchanger, i * 2))
+            .unwrap();
+        ed.fs
+            .connect(PortRef::new(exchanger, i * 2 + 1), PortRef::new(product, 0))
+            .unwrap();
+    }
+    ed.fs.set_spec(
+        exchanger,
+        UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(spec.clone())),
+    );
+    ed.selection = Some(Selection::Unit(exchanger));
+    let mut h = Harness::builder()
+        .with_size(vec2(WINDOW.x, 1200.0))
+        .with_theme(egui::Theme::Dark)
+        .build_eframe(move |_cc| app);
+    h.run();
+    for i in [0, 1] {
+        h.get_all_by_label("Automatic duty").nth(i).unwrap().click();
+        h.run();
+        spec.passes[i].thermal = AutomaticDuty;
+    }
+    assert_eq!(
+        h.state().editor().fs.unit(exchanger).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(spec)),
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Minimum zone approach");
+    h.get_by_label("Zone pinch location");
+    let result = h.state().editor().results.as_ref().unwrap();
+    let unit = &result.units[&exchanger];
+    assert_eq!(unit.transferred_duty_w, Some(1_000.0));
+    assert!(unit.exchanger_zone_pinch.is_some());
+}
+
 /// Splitter, pump, compressor, expander, and two-stream heat exchanger
 /// wired into one small flowsheet.
 fn equipment_gallery() -> FlowsheetApp {

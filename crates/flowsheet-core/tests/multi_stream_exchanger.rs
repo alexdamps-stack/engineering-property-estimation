@@ -3,7 +3,7 @@
 use flowsheet_core::units::heat_transport::{
     ExchangerPassDirection::{Cold, Hot},
     ExchangerPassSpec,
-    ExchangerPassThermal::{Balance, Duty, OutletTemperature},
+    ExchangerPassThermal::{AutomaticDuty, Balance, Duty, OutletTemperature},
     HeatTransportSpec, MultiStreamExchangerSpec,
 };
 use flowsheet_core::{
@@ -251,6 +251,191 @@ fn four_pass_exchanger_matches_independent_dilute_gas_reference() {
     let balance = unit.balance.as_ref().unwrap();
     assert!(balance.max_scaled_component_residual <= 1e-12);
     close(balance.energy_residual_w, 0.0, 1e-5, "unit balance W");
+}
+
+fn automatic_cold_spec() -> MultiStreamExchangerSpec {
+    let mut spec = reference_spec();
+    spec.passes[1].thermal = AutomaticDuty;
+    spec.passes[3].thermal = AutomaticDuty;
+    spec.check_internal_zones = false;
+    spec
+}
+
+#[test]
+fn automatic_duty_matches_independent_dilute_gas_reference() {
+    // Integrate the same pinned NASA7 polynomials as the explicit reference.
+    // The coolest hot inlet is 420 K, so both cold capacity targets are
+    // 375 K. Their ideal-gas capacities are 23,271.198671480 and 7,656.051845556 W.
+    // The two fixed hot duties release 20,166.470697948 W, so both cold
+    // passes use 0.652061543164 of capacity. Invert the enthalpy integral
+    // for each outlet independently of the simulator and its PH routine.
+    let temperatures = [390.0, 344.215_802_223, 397.243_470_460, 356.175_056_493];
+    let duties = [
+        -16_566.470_697_948,
+        15_174.253_716_994,
+        -3_600.0,
+        4_992.216_980_954,
+    ];
+    let line = ExchangerLine::new(automatic_cold_spec(), &REFERENCE_FEEDS);
+    let result = line.solve().unwrap();
+    for (i, &(input, output)) in line.streams.iter().enumerate() {
+        let inlet = &result.streams[&input];
+        let outlet = &result.streams[&output];
+        close(
+            outlet.enthalpy_flow_w() - inlet.enthalpy_flow_w(),
+            duties[i],
+            0.015,
+            "pass duty W",
+        );
+        close(
+            outlet.state.as_ref().unwrap().temperature_k,
+            temperatures[i],
+            0.001,
+            "outlet temperature K",
+        );
+    }
+    let unit = &result.units[&line.exchanger];
+    assert_eq!(unit.duty_w, 0.0);
+    close(
+        unit.transferred_duty_w.unwrap(),
+        20_166.470_697_948,
+        0.015,
+        "transferred W",
+    );
+    close(
+        unit.balance.as_ref().unwrap().energy_residual_w,
+        0.0,
+        1e-5,
+        "unit balance W",
+    );
+    let pinch = unit.exchanger_zone_pinch.unwrap();
+    assert_eq!(
+        (pinch.hot_pass, pinch.cold_pass, pinch.duty_fraction),
+        (3, 4, 1.0)
+    );
+    close(
+        pinch.temperature_difference_k,
+        63.824_943_507,
+        0.001,
+        "approach K",
+    );
+}
+
+#[test]
+fn rejects_automatic_duty_outside_terminal_capacity_or_direction() {
+    let mut feeds = REFERENCE_FEEDS;
+    feeds[1].flow_mol_s = 1.0;
+    feeds[3].flow_mol_s = 1.0;
+    ExchangerLine::new(automatic_cold_spec(), &feeds).failure("total terminal duty capacity");
+
+    let mut spec = automatic_cold_spec();
+    spec.passes[0].thermal = Duty(Some(-1_000.0));
+    spec.passes[2].direction = Cold;
+    spec.passes[2].thermal = Duty(Some(2_000.0));
+    ExchangerLine::new(spec, &REFERENCE_FEEDS).failure("wrong sign");
+
+    feeds[1].flow_mol_s = 0.0;
+    let error = ExchangerLine::new(automatic_cold_spec(), &feeds).failure("pass 2");
+    assert!(error.contains("positive inlet flow"), "{error}");
+}
+
+#[test]
+fn automatic_duty_tolerates_roundoff_after_fixed_duty_cancellation() {
+    let feeds = [1, 0, 2, 3, 1, 3].map(|i| REFERENCE_FEEDS[i]);
+    let tiny = 2.0_f64.powi(-44);
+    let mut spec = MultiStreamExchangerSpec::with_pass_count(feeds.len().try_into().unwrap());
+    for (pass, (direction, thermal)) in spec.passes.iter_mut().zip([
+        (Cold, Duty(Some(2_000.0))),
+        (Hot, Duty(Some(-tiny))),
+        (Hot, Duty(Some(-2_000.0))),
+        (Cold, Duty(Some(tiny))),
+        (Cold, AutomaticDuty),
+        (Cold, AutomaticDuty),
+    ]) {
+        pass.direction = direction;
+        pass.thermal = thermal;
+    }
+
+    // Naive summation of the first case produces +2^-44 W, implying a
+    // spurious cooling load on the automatic cold passes. The second case
+    // has a nonzero remainder within 2 * EPSILON * 4000 W of zero.
+    for extra in [0.0, 2.0_f64.powi(-41)] {
+        spec.passes[3].thermal = Duty(Some(tiny + extra));
+        let line = ExchangerLine::new(spec.clone(), &feeds);
+        let result = line.solve().unwrap();
+        for &(input, output) in &line.streams[4..] {
+            assert_eq!(
+                result.streams[&input].enthalpy_flow_w(),
+                result.streams[&output].enthalpy_flow_w(),
+            );
+        }
+        assert!(result.units[&line.exchanger].exchanger_zone_pinch.is_some());
+    }
+    // 2^-39 W is just outside the allowance. Naive summation rounds this
+    // case down by 2^-44 W, which would incorrectly put it inside.
+    spec.passes[1].thermal = Duty(Some(-3.0 * tiny));
+    spec.passes[3].thermal = Duty(Some(3.0 * tiny + 2.0_f64.powi(-39)));
+    ExchangerLine::new(spec, &feeds).failure("wrong sign");
+}
+
+#[test]
+fn automatic_duty_keeps_a_near_pinch_pass_at_zero_duty() {
+    let mut feeds = [400.2, 500.0, 299.800_000_000_1, 250.0].map(|temperature_k| Feed {
+        temperature_k,
+        pressure_pa: 100_000.0,
+        flow_mol_s: 1.0,
+        methane: 1.0,
+    });
+    let mut spec = MultiStreamExchangerSpec::with_pass_count(4);
+    spec.passes[0].thermal = Duty(Some(0.0));
+    spec.passes[1].direction = Hot;
+    spec.passes[1].thermal = Duty(Some(-1_000.0));
+    spec.passes[2].thermal = AutomaticDuty;
+    spec.passes[3].thermal = AutomaticDuty;
+    spec.minimum_approach_k = 100.4;
+
+    // The exact terminal target is slightly below pass 3's inlet. Zero
+    // heat meets the temperature tolerance, and pass 4 takes the full load.
+    let line = ExchangerLine::new(spec.clone(), &feeds);
+    let result = line.solve().unwrap();
+    let duty = |i: usize| {
+        let (input, output) = line.streams[i];
+        result.streams[&output].enthalpy_flow_w() - result.streams[&input].enthalpy_flow_w()
+    };
+    assert_eq!(duty(2), 0.0);
+    close(duty(3), 1_000.0, 1e-5, "pass 4 duty W");
+    let unit = &result.units[&line.exchanger];
+    assert_eq!(unit.transferred_duty_w, Some(1_000.0));
+    close(
+        unit.balance.as_ref().unwrap().energy_residual_w,
+        0.0,
+        1e-5,
+        "unit balance W",
+    );
+    let pinch = unit.exchanger_zone_pinch.unwrap();
+    assert_eq!((pinch.hot_pass, pinch.cold_pass), (1, 3));
+    assert!(
+        (spec.minimum_approach_k - 1e-9..spec.minimum_approach_k)
+            .contains(&pinch.temperature_difference_k)
+    );
+
+    feeds[2].temperature_k = 299.800_000_002;
+    let error = ExchangerLine::new(spec, &feeds).failure("minimum terminal approach");
+    assert!(error.contains("pass 3"), "{error}");
+}
+
+#[test]
+fn automatic_duty_requires_multiple_passes_on_one_side_in_place_of_balance() {
+    for (index, thermal, direction) in [
+        (1, Duty(Some(0.0)), Cold),
+        (2, Balance, Hot),
+        (3, AutomaticDuty, Hot),
+    ] {
+        let mut spec = automatic_cold_spec();
+        spec.passes[index].thermal = thermal;
+        spec.passes[index].direction = direction;
+        ExchangerLine::new(spec, &REFERENCE_FEEDS).failure("automatic duty specification");
+    }
 }
 
 #[test]

@@ -319,7 +319,7 @@ fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
 
 fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: DisplayUnits) {
     use ExchangerPassDirection::{Cold, Hot};
-    use ExchangerPassThermal::{Balance, Duty, OutletTemperature, TerminalApproach};
+    use ExchangerPassThermal::{AutomaticDuty, Balance, Duty, OutletTemperature, TerminalApproach};
 
     let mut count = spec.passes.len() as u16;
     if count_field(ui, "Passes", &mut count, 2..=MAX_PASSES) {
@@ -332,11 +332,21 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
             },
         );
     }
+    let automatic = spec.passes.iter().any(|p| p.thermal == AutomaticDuty);
     note_row(
         ui,
-        "Countercurrent flow. Numbered inlets feed matching outlets. Assign one pass to heat balance.",
+        if automatic {
+            "Countercurrent flow. Numbered inlets feed matching outlets."
+        } else {
+            "Countercurrent flow. Numbered inlets feed matching outlets. Assign one pass to heat balance."
+        },
     );
-    if let Some(pick) = choice(
+    if automatic {
+        note_row(
+            ui,
+            "Automatic duty requires at least two passes on one side, with every other pass specified. Full-span zone checks apply.",
+        );
+    } else if let Some(pick) = choice(
         ui,
         "Approach check",
         usize::from(spec.check_internal_zones),
@@ -351,7 +361,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
         Quantity::TemperatureDifference,
         u,
     );
-    if spec.check_internal_zones {
+    if spec.uses_internal_zones() {
         note_row(
             ui,
             "Each zone uses the same fraction of each pass duty. The check uses equilibrium temperatures at zone boundaries.",
@@ -381,12 +391,19 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
             Duty(_) => 1,
             TerminalApproach { .. } => 2,
             Balance => 3,
+            AutomaticDuty => 4,
         };
         if let Some(pick) = choice(
             ui,
             "Specify",
             mode,
-            &["Outlet T", "Duty", "Fixed approach", "Heat balance"],
+            &[
+                "Outlet T",
+                "Duty",
+                "Fixed approach",
+                "Heat balance",
+                "Automatic duty",
+            ],
         ) {
             let thermal = match pick {
                 0 => OutletTemperature(None),
@@ -395,7 +412,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
                     reference_pass: references.first().copied().unwrap_or(0),
                     approach_k: None,
                 },
-                _ => {
+                3 => {
                     for pass in &mut spec.passes {
                         if pass.thermal == Balance {
                             pass.thermal = OutletTemperature(None);
@@ -403,6 +420,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
                     }
                     Balance
                 }
+                _ => AutomaticDuty,
             };
             spec.passes[i].thermal = thermal;
         }
@@ -452,6 +470,10 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
             Balance => note_row(
                 ui,
                 "Calculates duty and outlet temperature from the other passes.",
+            ),
+            AutomaticDuty => note_row(
+                ui,
+                "Shares the remaining duty in proportion to terminal enthalpy capacity.",
             ),
         }
         value_field(

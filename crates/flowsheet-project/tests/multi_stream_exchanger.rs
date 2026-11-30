@@ -1,4 +1,4 @@
-//! Fixed approaches, full-span zones and v4 project records for #181.
+//! Fixed approaches, automatic duty, full-span zones and v4 project records for #181.
 
 use std::ops::ControlFlow;
 
@@ -172,6 +172,58 @@ fn fixed_approaches_and_zone_pinch_survive_v4_reload() {
     );
     assert_eq!(
         line.solve().unwrap().units[&line.exchanger].exchanger_zone_pinch,
+        Some(pinch)
+    );
+}
+
+#[test]
+fn automatic_duty_and_its_pinch_survive_v4_reload() {
+    use ExchangerPassThermal::AutomaticDuty;
+
+    let mut line = ExchangerProject::new();
+    let mut spec = fixed_spec();
+    line.set(spec.clone());
+    let explicit = line.solve().unwrap();
+    spec.passes[1].thermal = AutomaticDuty;
+    spec.passes[2].thermal = AutomaticDuty;
+    line.set(spec.clone());
+    assert!(!spec.check_internal_zones);
+    assert_eq!(
+        explicit.unit_currency(line.exchanger, &line.project.fingerprints()),
+        Currency::Stale,
+    );
+    let saved = line.project.to_json().unwrap();
+    assert_eq!(saved.matches("\"automatic_duty\"").count(), 2);
+    assert!(!saved.contains("check_internal_zones"));
+    line.reopen();
+    assert_eq!(
+        line.project.flowsheet.unit(line.exchanger).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(spec)),
+    );
+
+    let calculated = line.solve().unwrap();
+    let pinch = calculated.units[&line.exchanger]
+        .exchanger_zone_pinch
+        .unwrap();
+    for i in [1, 2] {
+        let h = |stream| {
+            calculated.streams[&stream]
+                .state
+                .as_ref()
+                .unwrap()
+                .enthalpy_j_mol
+        };
+        assert!(h(line.outlets[i]) > h(line.inlets[i]));
+    }
+    line.project.results = Some(calculated);
+    line.reopen();
+    let stored = line.project.results.as_ref().unwrap();
+    assert_eq!(
+        stored.unit_currency(line.exchanger, &line.project.fingerprints()),
+        Currency::Current,
+    );
+    assert_eq!(
+        stored.units[&line.exchanger].exchanger_zone_pinch,
         Some(pinch)
     );
 }

@@ -59,7 +59,7 @@ driving a compressor). The machines call the package PS flash (`FlowsheetPackage
 |---|---|---|---|---|---|
 | Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive duty, fixed terminal approach, or effective UA. Choose specified airflow and power or [fixed-speed fan curve rating](air-cooler-fan-rating.md) with a calibrated air-path resistance. | Analytical pressure intersection and countercurrent effectiveness, sensible-air and fan energy balances, TP/PH agreement, terminal feasibility and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
 | Fired heater | #180 | calculated | Specify process outlet temperature, nonnegative process duty, or duty from an energy stream, with an assigned pressure drop. | Reverse of the independent process cooler reference for PR and PR-BM, plus sign, connection and zero-flow checks. | Duty-only model with one material inlet and one outlet. ISO asset `s2-2533-furnace`. |
-| Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on all but one pass. The last degree of freedom closes the heat balance. Optionally check the minimum approach through full-span heat-duty zones. | Independent dilute-gas heat-capacity integral, propane saturation plateaus, heat closure, and fixed-approach solve and v4 reload checks. | Full-span countercurrent feasibility for a prescribed duty distribution. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
+| Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on the fixed passes. Close the balance on one pass or allocate the remainder across two or more automatic passes on one side. | Independent dilute-gas heat-capacity integrals, capacity and internal pinch failures, heat closure, and v4 reload checks. | Full-span countercurrent feasibility with prescribed or capacity-proportional duties. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
 | Pipe segment | #183 | calculated (partial) | Choose incompressible liquid, low-Mach compressible gas, or homogeneous vapor–liquid flow. Assign length, inside diameter, Darcy friction factor and signed elevation change. An optional reference density applies to liquid flow. | Independent pressure and energy cases, phase and domain failures, and v4 reload. | Adiabatic full-bore flow. The vapor–liquid mode requires equal phase velocities and both phases throughout. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
 | Relief valve | #184 | calculated (partial) | Opt in to a choked ideal-gas case with a prescribed inlet relief load, absolute back pressure and constant `cp/cv`. | NASA Glenn closed-form reference, NACA sonic ratios, and project tests for balances, rejection cases and v4 persistence. | Ideal sonic throat-area estimate only. [Relief valve basis](a17-relief-valve.md) |
 
@@ -173,8 +173,9 @@ streams run countercurrent across the same two terminal planes. Both directions
 are required. Each pass takes a nonnegative pressure drop that must leave
 positive absolute outlet pressure when flowing. Pressure drop is an input.
 
-With $N$ passes, there are $N-1$ independent thermal specifications. In
-outlet-temperature mode, TP determines enthalpy and duty from the setpoint.
+With $N$ passes, the explicit mode takes $N-1$ independent thermal
+specifications. In outlet-temperature mode, TP determines enthalpy and
+duty from the setpoint.
 In fixed-duty mode, PH determines the outlet. Positive signed duty heats the
 pass. The one **Heat balance** pass uses PH with duty equal to minus the sum
 of the other duties. The sum of duties must close to zero and the external
@@ -196,6 +197,42 @@ and $T_{h,in}-T_{c,out}$ against it within $10^{-9}$ K. A zero-flow pass
 requires explicitly zero duty and produces an empty outlet. It does not take
 part in terminal comparisons or provide a reference for a fixed approach.
 A zero-flow balancing pass cannot determine an outlet state.
+
+**Automatic duty** replaces the single heat-balance pass. Choose at least
+two flowing passes of the same direction, and specify outlet temperature,
+signed duty or fixed approach on every other pass. With $M$ automatic
+passes, the $N-M$ fixed specifications and the adiabatic balance determine
+the total signed automatic duty. Equal use of terminal enthalpy capacity
+provides the remaining $M-1$ relations, with no duty weights to enter.
+
+For cold automatic passes the terminal temperature limit is the coolest
+flowing hot inlet minus the minimum approach. For hot automatic passes it
+is the warmest flowing cold inlet plus the minimum approach. Flash each
+automatic pass at its limit and specified outlet pressure. Its signed
+capacity $C_i$ is the molar flow times the difference between this
+equilibrium enthalpy and the inlet enthalpy. If the fixed passes sum to
+$Q_{\rm fixed}$, the allocation is
+$Q_i = f C_i$ with $f = -Q_{\rm fixed}/\sum C_i$. Each pass must have
+capacity in its declared direction or zero capacity, and the required
+fraction must be in $[0,1]$. A zero remainder gives zero automatic duty.
+When the exact limit would require duty in the opposite direction, a
+pass may stay at zero duty if its isenthalpic outlet meets the same
+terminal approach tolerance.
+The outlet calculation uses PH for partial utilization and the limiting
+TP state for full utilization. Compensated summation preserves small
+remainders when fixed duties cancel. The allocation snaps to zero or full
+capacity within a roundoff bound of twice machine epsilon times the sum
+of the absolute duties being compared. The usual heat balance and
+approach checks still apply.
+
+Automatic duty requires a flowing opposite-direction pass and always checks
+both terminals and the full-span zones. The package must support TP at the
+capacity points and PH at the calculated outlet and interior states. A wrong
+duty direction, insufficient capacity, failed flash, or approach violation
+ends the solve with a diagnostic. A different duty distribution may be
+feasible when the capacity-proportional allocation encounters an internal
+pinch. The rule checks one distribution and has no search or duty
+maximization.
 
 **Full-span zones** also checks the minimum approach inside the exchanger.
 The pass outlet calculations above supply the terminal states for the
@@ -225,23 +262,28 @@ change at sampled states, and a feature narrower than the mesh can escape
 detection. With zero transferred duty, the normalized coordinate still
 interpolates pressure. Physical position, area and local conductance require
 geometry and a heat-transfer model. The remaining A15/A17 scope includes
-solving for heat allocation, phase-zone refinement, intermediate pass entries
-and exits, pressure profiles from hydraulics, and UA, area and plate-fin rating.
+general heat-allocation optimization, phase-zone refinement, intermediate
+pass entries and exits, pressure profiles from hydraulics, and UA, area
+and plate-fin rating.
 See the
 [A15 specification goal](development-plan.md) and
 [Watson and Barton, Simulation and Design Methods for Multiphase Multistream Heat Exchangers](https://skoge.folk.ntnu.no/prost/proceedings/dycops-cab-2016/proceedings/media/papers/0172.pdf).
 
-Tests check a feasible four-pass case against independently integrated
-dilute-gas heat capacities. Pure propane at unequal isobaric pressures
+Tests check feasible explicit and automatic four-pass cases against
+independently integrated dilute-gas heat capacities. Separate cases
+reject insufficient terminal capacity and a remaining duty of the wrong
+sign. Pure propane at unequal isobaric pressures
 provides an interior pinch and a temperature-crossing case while both
 terminal gaps exceed 10 K. Where the condensing and boiling plateaus
 overlap, the difference between the saturation temperatures determines
 the approach. The test compares the feasible interior minimum to the
 [NIST Chemistry WebBook Antoine correlation](https://webbook.nist.gov/cgi/cbook.cgi?ID=C74986&Mask=4&Type=ANTOINE).
 
-Version 4 saves the optional zone setting and calculated pinch. Existing
-projects open with terminal checks and no stored pinch. The disabled
-setting uses the existing serialized specification and fingerprint.
+Version 4 records each automatic pass as `"thermal": "automatic_duty"`,
+with the same pass numbering and pressure drop fields as explicit modes.
+It saves the calculated pinch in the existing result field. The optional
+zone setting still controls explicit modes. Legacy records without that
+setting or a saved pinch keep terminal checks and their existing fingerprint.
 
 Legacy v4 exchanger records keep their count, numbering and connections.
 They load with zero drops and minimum approach, one hot pass first, cold
