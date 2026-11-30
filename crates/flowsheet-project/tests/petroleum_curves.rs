@@ -352,23 +352,31 @@ fn assert_reference_column(rig: &Rig, result: &ResultSet, base: &Value) {
 
 #[test]
 fn petroleum_light_end_tbp_is_opt_in_and_round_trips() {
-    let mut base = case("crude-two-draws-reboiled-PR");
+    // Isolate the curve-basis and persistence checks in a short column with
+    // two nearby cuts. Adding light ends to the ten-tray, eight-cut fixture
+    // can make its MESH Jacobian singular even with the legacy curve basis.
+    let crude = case("crude-two-draws-reboiled-PR");
+    let base = json!({
+        "components": [
+            {"id": "ethane"}, {"id": "propane"},
+            crude["components"][0], crude["components"][1]
+        ],
+        "kij": vec![vec![0.0; 4]; 4],
+        "kij_note": "Synthetic zero-kij case for testing the curve basis",
+        "feeds": [{
+            "stage": 2, "temperature_K": 400.0, "pressure_Pa": 750_000.0,
+            "molar_flow_mol_s": 100.0, "z": [0.03, 0.06, 0.50, 0.41]
+        }],
+        "draws": [],
+        "internal_stages": 1,
+        "pressure_Pa": 750_000.0,
+        "condenser_pressure_drop_Pa": 0.0,
+        "stage_pressure_drop_Pa": 0.0,
+        "condenser": "partial_vapor",
+        "top": {"reflux_ratio": 1.2},
+        "bottom": {"distillate_fraction": 0.35}
+    });
     let mut spec = spec_for(&base);
-    spec.condenser = DistillationCondenser::PartialVapor;
-    let components = base["components"].as_array_mut().unwrap();
-    components.splice(0..0, [json!({"id": "ethane"}), json!({"id": "propane"})]);
-    let count = components.len();
-    base["kij"] = json!(vec![vec![0.0; count]; count]);
-    base["feeds"][0]["z"] = json!(
-        [0.015, 0.025]
-            .into_iter()
-            .chain(
-                numbers(&base["feeds"][0]["z"])
-                    .into_iter()
-                    .map(|z| 0.96 * z)
-            )
-            .collect::<Vec<_>>()
-    );
     let mut rig = Rig::new(&base, spec.clone());
     let legacy = rig.solve().unwrap_or_else(|e| panic!("{}", e.message));
 
