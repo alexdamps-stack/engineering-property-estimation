@@ -291,7 +291,7 @@ fn reported_temperature(
         CurveBasis::Tbp => &curve.tbp_k,
         CurveBasis::AstmD86 => &curve.d86_k,
     };
-    points.iter().find(|p| p[0] == volume_percent).unwrap().1
+    points.iter().find(|p| p[0] == volume_percent).unwrap()[1]
 }
 
 fn assert_reference_column(rig: &Rig, result: &ResultSet, base: &Value) {

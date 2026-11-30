@@ -159,7 +159,7 @@ fn air_cooler_rated_fan_round_trips_and_reports_shaft_work() {
     let rated = line.solve().unwrap();
     line.check_balances(&rated);
     let fan_power = rated.energy_streams[&line.energy].duty_w;
-    assert!((fan_power - 2_214.195_991_780_710).abs() < 1e-8);
+    assert!((fan_power - 2_214.195_991_780_71).abs() < 1e-8);
 
     let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
     assert_eq!(saved["format_version"], 4);
