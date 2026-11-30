@@ -386,7 +386,7 @@ impl Flowsheet {
 
     pub(crate) fn solve_outer(
         &self,
-        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
         mut solve: impl FnMut(
             &Flowsheet,
             &mut dyn FnMut(SolveProgress) -> ControlFlow<()>,
@@ -403,7 +403,7 @@ impl Flowsheet {
         &self,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
-        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let order = self.calculation_order()?;
         self.solve_order(&PackageRegions::single(package), feeds, order, progress)
