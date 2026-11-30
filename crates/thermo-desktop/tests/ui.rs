@@ -3082,7 +3082,11 @@ fn petroleum_fractionator_form_offers_steam_and_volume_products() {
     h.get_by_label("Side products");
     h.get_by_label("Product 1 molar flow");
     h.get_by_label("Product 2 volume flow");
-    h.get_by_label("Stripping steam (no reboiler)").click();
+    h.get_by_label("Stripping steam (no reboiler)")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("Stripping steam (no reboiler)")
+        .click_accesskit();
     h.run();
     let unit = h.state().editor().fs.unit(column).unwrap();
     let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(s)) = &unit.spec else {
@@ -3256,23 +3260,21 @@ fn petroleum_fractionator_form_edits_pump_arounds_and_side_strippers() {
         )
         .unwrap();
     ed.selection = Some(Selection::Unit(column));
-    // A tall window, so the side-section fields below the column form are
-    // on screen and can be clicked.
-    let mut h = Harness::builder()
-        .with_size(vec2(WINDOW.x, 3200.0))
-        .with_theme(egui::Theme::Dark)
-        .build_eframe(move |_cc| app);
-    h.run();
+    let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Pump-arounds");
     h.get_by_label("Pump-around 1 draw stage");
     h.get_by_label("Pump-around 1 return temperature");
     h.get_by_label("Side strippers");
     h.get_by_label("Stripper 1 stages");
     h.get_by_label("Stripper 1 vapor return stage");
-    h.get_by_label("Reboiler (boilup ratio)").click();
+    h.get_by_label("Reboiler (boilup ratio)").scroll_to_me();
+    h.run();
+    h.get_by_label("Reboiler (boilup ratio)").click_accesskit();
     h.run();
     h.get_by_label("Stripper 1 boilup ratio");
-    h.get_by_label("Duty removed").click();
+    h.get_by_label("Duty removed").scroll_to_me();
+    h.run();
+    h.get_by_label("Duty removed").click_accesskit();
     h.run();
     h.get_by_label("Pump-around 1 duty (removed)");
     let unit = h.state().editor().fs.unit(column).unwrap();
