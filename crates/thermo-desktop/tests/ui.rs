@@ -1227,7 +1227,7 @@ fn balance_audit_form_reports_residuals_and_missing_references() {
 #[test]
 fn balance_total_molar_flow_is_editable_solved_and_saved_from_desktop() {
     use flowsheet_core::units::simple_logical::BalanceSolveSpec;
-    use flowsheet_project::{CubicVariantChoice, DisplayUnits, PackageSelection, Project};
+    use flowsheet_project::{CubicVariantChoice, DisplayUnitSet, PackageSelection, Project};
 
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
@@ -1236,7 +1236,7 @@ fn balance_total_molar_flow_is_editable_solved_and_saved_from_desktop() {
         vec!["methane".into()],
         "Balance desktop test",
     ));
-    ed.units = DisplayUnits::Si;
+    ed.units = DisplayUnitSet::Si;
     let mut add_feed = |y, flow, stream_name| {
         let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, y));
         ed.fs.set_spec(
