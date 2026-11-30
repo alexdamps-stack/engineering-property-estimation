@@ -208,6 +208,7 @@ enum ExchangerPassThermalRecord {
         approach_k: Option<f64>,
     },
     Balance,
+    AutomaticDuty,
 }
 
 impl From<&ExchangerPassSpec> for ExchangerPassRecord {
@@ -230,6 +231,7 @@ impl From<&ExchangerPassSpec> for ExchangerPassRecord {
                     approach_k,
                 },
                 ExchangerPassThermal::Balance => ExchangerPassThermalRecord::Balance,
+                ExchangerPassThermal::AutomaticDuty => ExchangerPassThermalRecord::AutomaticDuty,
             },
             pressure_drop_pa: pass.pressure_drop_pa,
         }
@@ -256,6 +258,7 @@ impl From<ExchangerPassRecord> for ExchangerPassSpec {
                     approach_k,
                 },
                 ExchangerPassThermalRecord::Balance => ExchangerPassThermal::Balance,
+                ExchangerPassThermalRecord::AutomaticDuty => ExchangerPassThermal::AutomaticDuty,
             },
             pressure_drop_pa: pass.pressure_drop_pa,
         }
@@ -313,7 +316,8 @@ impl HeatTransportRecord {
                         ExchangerPassThermalRecord::TerminalApproach { approach_k, .. } => {
                             approach_k
                         }
-                        ExchangerPassThermalRecord::Balance => None,
+                        ExchangerPassThermalRecord::Balance
+                        | ExchangerPassThermalRecord::AutomaticDuty => None,
                     };
                     [Some(pass.pressure_drop_pa), value].into_iter().flatten()
                 }))

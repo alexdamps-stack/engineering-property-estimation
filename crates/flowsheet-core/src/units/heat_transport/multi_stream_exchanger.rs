@@ -4,6 +4,7 @@ use crate::engine::{MaterialStream, empty};
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional, check_value};
 use crate::units::{CalcContext, UnitOutput};
 
+mod allocation;
 mod zones;
 pub use zones::ExchangerZonePinch;
 
@@ -46,6 +47,9 @@ pub enum ExchangerPassThermal {
     },
     /// Determine the duty from the other passes by closing the heat balance.
     Balance,
+    /// Share the remaining duty with other automatic passes on the same side
+    /// in proportion to their terminal enthalpy capacities.
+    AutomaticDuty,
 }
 
 /// Specifications for one independent inlet/outlet pair.
@@ -53,7 +57,7 @@ pub enum ExchangerPassThermal {
 pub struct ExchangerPassSpec {
     /// Whether the pass supplies or receives heat.
     pub direction: ExchangerPassDirection,
-    /// Temperature, duty, terminal approach, or an unknown duty solved by the energy balance.
+    /// Temperature, duty, terminal approach, heat balance, or automatic duty allocation.
     pub thermal: ExchangerPassThermal,
     /// Pressure loss in Pa, subtracted from the inlet absolute pressure.
     pub pressure_drop_pa: f64,
@@ -69,7 +73,7 @@ pub struct MultiStreamExchangerSpec {
     pub passes: Vec<ExchangerPassSpec>,
     /// Minimum permitted hot-minus-cold temperature difference in K.
     pub minimum_approach_k: f64,
-    /// Apply the same bound to the balanced full-span zone profiles.
+    /// Also check the balanced full-span zone profiles in explicit mode.
     pub check_internal_zones: bool,
 }
 
@@ -105,9 +109,21 @@ impl MultiStreamExchangerSpec {
         }
     }
 
+    /// Whether the calculation checks full-span zone profiles. Automatic duty
+    /// allocation always requires this check.
+    pub fn uses_internal_zones(&self) -> bool {
+        self.check_internal_zones
+            || self
+                .passes
+                .iter()
+                .any(|p| p.thermal == ExchangerPassThermal::AutomaticDuty)
+    }
+
     pub(super) fn issues(&self) -> Vec<SpecIssue> {
         use ExchangerPassDirection::{Cold, Hot};
-        use ExchangerPassThermal::{Balance, Duty, OutletTemperature, TerminalApproach};
+        use ExchangerPassThermal::{
+            AutomaticDuty, Balance, Duty, OutletTemperature, TerminalApproach,
+        };
 
         if !(2..=usize::from(MAX_PASSES)).contains(&self.passes.len()) {
             return vec![SpecIssue {
@@ -123,11 +139,30 @@ impl MultiStreamExchangerSpec {
             self.minimum_approach_k,
             Sign::NonNegative,
         );
-        if self.passes.iter().filter(|p| p.thermal == Balance).count() != 1 {
-            issues.push(SpecIssue {
-                field: "balancing pass count (exactly one required)",
-                problem: SpecProblem::CountOutOfRange,
-            });
+        let balances = self.passes.iter().filter(|p| p.thermal == Balance).count();
+        let mut automatic = self
+            .passes
+            .iter()
+            .filter(|p| p.thermal == AutomaticDuty)
+            .peekable();
+        match automatic.next() {
+            Some(first)
+                if balances != 0
+                    || automatic.peek().is_none()
+                    || automatic.any(|p| p.direction != first.direction) =>
+            {
+                issues.push(SpecIssue {
+                    field: "automatic duty specification (requires at least two automatic passes on one side and no heat-balance pass)",
+                    problem: SpecProblem::OutOfRange,
+                });
+            }
+            None if balances != 1 => {
+                issues.push(SpecIssue {
+                    field: "balancing pass count (exactly one required)",
+                    problem: SpecProblem::CountOutOfRange,
+                });
+            }
+            _ => {}
         }
         for (direction, field) in [(Hot, "hot pass"), (Cold, "cold pass")] {
             if !self.passes.iter().any(|p| p.direction == direction) {
@@ -165,7 +200,7 @@ impl MultiStreamExchangerSpec {
                         });
                     }
                 }
-                Balance => {}
+                Balance | AutomaticDuty => {}
             }
             check_value(&mut issues, drop, pass.pressure_drop_pa, Sign::NonNegative);
         }
@@ -195,6 +230,8 @@ pub(super) fn calculate(
     inlets: &[MaterialStream],
     ctx: &CalcContext,
 ) -> Result<UnitOutput, String> {
+    use ExchangerPassThermal::{AutomaticDuty, Balance};
+
     if let Some(issue) = spec.issues().first() {
         return Err(format!("{} {}", issue.field, issue.problem));
     }
@@ -202,15 +239,11 @@ pub(super) fn calculate(
         return Err("multi-stream exchanger requires one inlet per pass".into());
     }
 
-    let balance = spec
-        .passes
-        .iter()
-        .position(|p| p.thermal == ExchangerPassThermal::Balance)
-        .ok_or("multi-stream exchanger requires a balancing pass")?;
-    // Solve the balancing pass last while keeping each outlet in port order.
+    let balance = spec.passes.iter().position(|p| p.thermal == Balance);
+    // Visit the fixed passes first and the explicit balance pass last.
     let order = (0..inlets.len())
-        .filter(|&i| i != balance)
-        .chain(std::iter::once(balance));
+        .filter(|&i| !matches!(spec.passes[i].thermal, Balance | AutomaticDuty))
+        .chain(balance);
     let mut outlets = vec![empty(); inlets.len()];
     let mut warnings = Vec::new();
     let mut net_duty = 0.0;
@@ -238,8 +271,24 @@ pub(super) fn calculate(
         outlets[i] = outlet;
     }
 
+    if balance.is_none() {
+        for (i, outlet, duty) in allocation::solve(spec, inlets, -net_duty, ctx)
+            .map_err(|error| format!("automatic duty allocation: {error}"))?
+        {
+            if spec.passes[i].direction == ExchangerPassDirection::Hot {
+                transferred_duty -= duty;
+                if !transferred_duty.is_finite() {
+                    return Err(format!(
+                        "pass {} causes a nonfinite total exchanger duty",
+                        i + 1
+                    ));
+                }
+            }
+            outlets[i] = outlet;
+        }
+    }
     check_terminals(spec, inlets, &outlets)?;
-    let zone_pinch = if spec.check_internal_zones {
+    let zone_pinch = if spec.uses_internal_zones() {
         zones::check(spec, inlets, &outlets, ctx)?
     } else {
         None
@@ -511,8 +560,40 @@ mod tests {
     }
 
     #[test]
+    fn automatic_duty_accepts_zero_and_full_terminal_capacity() {
+        use ExchangerPassThermal::{AutomaticDuty, OutletTemperature};
+
+        let methane = pure_fluid("methane");
+        let ctx = CalcContext::new(&methane, None);
+        let inlets = [(400.0, 2.0), (300.0, 1.0), (300.0, 1.0)].map(|(t, flow)| MaterialStream {
+            molar_flow_mol_s: flow,
+            state: Some(ctx.tp(&[1.0], t, 100_000.0).unwrap()),
+        });
+        let mut spec = MultiStreamExchangerSpec::default();
+        spec.passes[1].thermal = AutomaticDuty;
+        spec.passes[2].thermal = AutomaticDuty;
+
+        // Identical compositions and pressures give exactly matched enthalpy
+        // changes at full temperature exchange.
+        for (hot_out, cold_out, gap) in [(400.0, 300.0, 100.0), (300.0, 400.0, 0.0)] {
+            spec.passes[0].thermal = OutletTemperature(Some(hot_out));
+            let result = calculate(&spec, &inlets, &ctx).unwrap();
+            for outlet in &result.outlets[1..] {
+                assert_eq!(outlet.state.as_ref().unwrap().temperature_k, cold_out);
+            }
+            assert_eq!(
+                result
+                    .exchanger_zone_pinch
+                    .unwrap()
+                    .temperature_difference_k,
+                gap
+            );
+        }
+    }
+
+    #[test]
     fn propane_plateaus_limit_internal_approach_despite_feasible_terminals() {
-        use ExchangerPassThermal::{Balance, OutletTemperature};
+        use ExchangerPassThermal::{AutomaticDuty, Balance, OutletTemperature};
 
         let propane = pure_fluid("propane");
         let ctx = CalcContext::new(&propane, None);
@@ -543,6 +624,22 @@ mod tests {
                 .map(|(outlet, inlet)| outlet.enthalpy_flow_w() - inlet.enthalpy_flow_w())
                 .sum();
             assert!(net_w.abs() < 1e-5, "{net_w}");
+
+            // Divide the same hot stream between two identical automatic
+            // passes. Each has half the terminal capacity and takes half the
+            // duty. The same interior pinch must fail even with the optional
+            // zone flag off.
+            let mut automatic = spec.clone();
+            automatic.passes[0].thermal = AutomaticDuty;
+            automatic.passes.push(automatic.passes[0]);
+            let mut half_hot = inlets[0].clone();
+            half_hot.molar_flow_mol_s *= 0.5;
+            let automatic_inlets = [half_hot.clone(), inlets[1].clone(), half_hot];
+            let error = calculate(&automatic, &automatic_inlets, &ctx).unwrap_err();
+            assert!(
+                error.contains("minimum internal zone approach of 10 K"),
+                "{error}"
+            );
 
             spec.check_internal_zones = true;
             let error = calculate(&spec, &inlets, &ctx).unwrap_err();

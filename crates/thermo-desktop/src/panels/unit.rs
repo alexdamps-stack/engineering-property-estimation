@@ -463,7 +463,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     && let Some(UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(s))) =
                         unit.map(|x| &x.spec)
                 {
-                    if s.check_internal_zones {
+                    if s.uses_internal_zones() {
                         ui.label("Minimum zone approach");
                         if let Some(pinch) = r.exchanger_zone_pinch {
                             ui.label(value_text(
