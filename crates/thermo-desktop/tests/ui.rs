@@ -336,6 +336,54 @@ fn key_with_modifiers(h: &mut Harness<FlowsheetApp>, key: Key, modifiers: Modifi
     h.step();
 }
 
+fn dropdown_has_focus(h: &Harness<FlowsheetApp>, label: &str) -> bool {
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+        .is_focused()
+}
+
+fn tab_to_dropdown(h: &mut Harness<FlowsheetApp>, label: &str) {
+    for _ in 0..150 {
+        if dropdown_has_focus(h, label) {
+            return;
+        }
+        key(h, Key::Tab);
+    }
+    panic!("Tab did not reach {label}");
+}
+
+#[test]
+fn units_dropdown_commits_and_cancels_from_the_keyboard() {
+    use thermo_desktop::units::DisplayUnits;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    tab_to_dropdown(&mut h, "Units:");
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label("Process metric").is_focused());
+    key(&mut h, Key::ArrowDown);
+    assert!(h.get_by_label("SI").is_focused());
+    assert_eq!(h.state().editor().units, DisplayUnits::ProcessMetric);
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().units, DisplayUnits::Si);
+    assert!(h.query_by_label("Process metric").is_none());
+    assert!(dropdown_has_focus(&h, "Units:"));
+
+    key(&mut h, Key::Tab);
+    let next = h.ctx.memory(|m| m.focused()).expect("next toolbar focus");
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(dropdown_has_focus(&h, "Units:"));
+
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label("SI").is_focused());
+    key(&mut h, Key::ArrowUp);
+    assert!(h.get_by_label("Process metric").is_focused());
+    key(&mut h, Key::Escape);
+    assert_eq!(h.state().editor().units, DisplayUnits::Si);
+    assert!(h.query_by_label("Process metric").is_none());
+    assert!(dropdown_has_focus(&h, "Units:"));
+    key(&mut h, Key::Tab);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(next));
+}
+
 /// Serialises GPU rendering: concurrent wgpu renders from parallel test
 /// threads crashed the Windows driver in a local run.
 static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2792,6 +2840,45 @@ fn pseudo_component_app() -> (FlowsheetApp, UnitId) {
         .unwrap();
     ed.selection = None;
     (app, feed)
+}
+
+#[test]
+fn model_dropdown_commits_and_cancels_from_the_keyboard() {
+    use flowsheet_project::PackageChoice;
+
+    let (app, _) = pseudo_component_app();
+    let mut h = harness(app, egui::Theme::Dark);
+    let model = |h: &Harness<FlowsheetApp>| h.state().editor().package.as_ref().unwrap().variant;
+    tab_to_dropdown(&mut h, "Model");
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label("PR").is_focused());
+    key(&mut h, Key::ArrowDown);
+    assert!(h.get_by_label("SRK").is_focused());
+    assert_eq!(model(&h), PackageChoice::PengRobinson);
+    key(&mut h, Key::Enter);
+    assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
+    assert!(h.query_by_label("PR").is_none());
+    assert!(dropdown_has_focus(&h, "Model"));
+
+    key(&mut h, Key::Tab);
+    let next = h
+        .ctx
+        .memory(|m| m.focused())
+        .expect("next properties focus");
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(dropdown_has_focus(&h, "Model"));
+
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label("SRK").is_focused());
+    // The remaining packages after SRK cannot use this project's pseudo-components.
+    key(&mut h, Key::ArrowDown);
+    assert!(h.get_by_label("PR-BM").is_focused());
+    key(&mut h, Key::Escape);
+    assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
+    assert!(h.query_by_label("PR-BM").is_none());
+    assert!(dropdown_has_focus(&h, "Model"));
+    key(&mut h, Key::Tab);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(next));
 }
 
 /// #238: the project panel shows the stored pseudo-component inputs, keeps
