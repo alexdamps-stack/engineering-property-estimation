@@ -5,10 +5,11 @@ use flowsheet_project::{PackageChoice, PackageSelection};
 
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
+use crate::ui_style::{SECTION_SPACE, section_heading};
 use crate::units::{DisplayUnits, Quantity, format_quantity};
 
 pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> bool {
-    ui.strong("Project");
+    ui.heading(RichText::new("Project").strong());
     ui.label(
         RichText::new(match &ed.path {
             Some(p) => p.display().to_string(),
@@ -17,8 +18,8 @@ pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> bool {
         .small()
         .weak(),
     );
-    ui.add_space(6.0);
     let Some(package) = ed.package.clone() else {
+        ui.add_space(SECTION_SPACE);
         ui.label("No property package selected.");
         ui.label(
             RichText::new(
@@ -30,7 +31,7 @@ pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> bool {
         );
         return ui.button("New project…").clicked();
     };
-    ui.strong("Property package");
+    section_heading(ui, "Property package");
     let model = ui.horizontal(|ui| {
         dropdown(
             ui,

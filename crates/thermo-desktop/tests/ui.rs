@@ -7,9 +7,9 @@
 //!
 //! Update snapshots after an intended visual change with
 //! `UPDATE_SNAPSHOTS=1 cargo test -p thermo-desktop --test ui` and review the
-//! changed PNGs before committing. The snapshots are compared everywhere,
-//! including CI (Mesa lavapipe on Linux; egui_kittest prefers a CPU adapter
-//! on every platform), with a per-pixel
+//! changed PNGs before committing. CI compares the snapshots on both platforms
+//! (Mesa lavapipe on Linux; egui_kittest prefers a CPU adapter on every platform)
+//! with a per-pixel
 //! tolerance and a small allowed count of differing pixels that absorb
 //! anti-aliasing differences between renderers (see [`PIXEL_THRESHOLD`] and
 //! [`MAX_FAILED_PIXELS`]). A failing comparison writes `<name>.new.png` and
@@ -268,8 +268,18 @@ fn harness_at_size(
     theme: egui::Theme,
     window: Vec2,
 ) -> Harness<'static, FlowsheetApp> {
+    harness_at_scale(app, theme, window, 1.0)
+}
+
+fn harness_at_scale(
+    app: FlowsheetApp,
+    theme: egui::Theme,
+    window: Vec2,
+    scale: f32,
+) -> Harness<'static, FlowsheetApp> {
     let mut h = Harness::builder()
-        .with_size(window)
+        .with_size(window / scale)
+        .with_pixels_per_point(scale)
         .with_theme(theme)
         .build_eframe(move |_cc| app);
     h.run();
@@ -1049,8 +1059,8 @@ fn units_dropdown_commits_and_cancels_from_the_keyboard() {
 static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Per-pixel tolerance: the weighted squared YIQ distance from which a pixel
-/// counts as differing. Renderer drift between the Windows baselines and
-/// Mesa lavapipe stays below it except for a few glyph edge pixels, and all
+/// counts as differing. Renderer drift between Windows and Mesa lavapipe
+/// stays below it except for a few glyph edge pixels, and all
 /// drift is gone at 3.0.
 const PIXEL_THRESHOLD: f32 = 0.6;
 
@@ -1721,6 +1731,108 @@ fn valve_specification_is_edited_from_the_properties_panel() {
             pressure: PressureSpec::PressureDrop(None)
         }
     );
+}
+
+#[test]
+fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        for (window, scale) in [
+            (WINDOW, 1.0),
+            (vec2(800.0, 500.0), 1.0),
+            (vec2(800.0, 500.0), 1.25),
+        ] {
+            let mut h = harness_at_scale(FlowsheetApp::with_demonstration(), theme, window, scale);
+            let viewport = h.ctx.content_rect();
+            for label in [
+                "File",
+                "Fit view",
+                "Solve (F5)",
+                "Inspector",
+                "Palette",
+                "Results",
+                "Stream table",
+            ] {
+                let control = h.get_by_label(label).rect();
+                assert!(
+                    viewport.contains_rect(control),
+                    "{theme:?} {window:?} at {scale}: {label} {control:?}"
+                );
+            }
+            let units = dropdown_trigger(&h, "Units:").rect();
+            assert!(viewport.contains_rect(units));
+            let results = h.get_by_role_and_label(Role::CheckBox, "Results").rect();
+            assert!((units.center().y - results.center().y).abs() <= 1.0);
+            assert!(h.get_by_label("Cancel").accesskit_node().is_disabled());
+
+            tab_to_dropdown(&mut h, "Units:");
+            key(&mut h, Key::Enter);
+            assert!(h.get_by_label("Process metric").is_focused());
+            key(&mut h, Key::Escape);
+            assert!(dropdown_has_focus(&h, "Units:"));
+
+            let valve = unit_of_kind(&h, UnitKind::Valve);
+            let center = to_screen(&h, h.state().editor().layout[&valve]);
+            click_at(&mut h, center);
+            assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+            let edit_pressure = |h: &mut Harness<FlowsheetApp>, entry: &str, pascals| {
+                let field = h.get_by_role_and_label(Role::SpinButton, "Outlet pressure");
+                assert!(viewport.contains_rect(field.rect()));
+                let last_choice = h
+                    .get_by_role_and_label(Role::RadioButton, "Pressure drop")
+                    .rect();
+                assert!(last_choice.bottom() <= field.rect().top());
+                click_at(h, field.rect().center());
+                key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+                h.event(Event::Text(entry.into()));
+                key(h, Key::Enter);
+                assert_eq!(
+                    h.state().editor().fs.unit(valve).unwrap().spec,
+                    UnitSpec::Valve {
+                        pressure: PressureSpec::OutletPressure(Some(pascals))
+                    },
+                    "{theme:?} {window:?} at {scale}"
+                );
+            };
+            edit_pressure(&mut h, "20", 2.0e6);
+            let solve = |h: &mut Harness<FlowsheetApp>| {
+                let center = h.get_by_label("Solve (F5)").rect().center();
+                h.event(Event::PointerMoved(center));
+                h.step();
+                press(h, center, true);
+                press(h, center, false);
+                finish_solve(h);
+            };
+            solve(&mut h);
+            assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Solved)));
+
+            let table = h.get_by_label("Stream table").rect();
+            click_at(&mut h, table.center());
+            let pressure = "Stream expand, Pressure, 20.0000 bar(a). Current result";
+            h.get_by_role_and_label(Role::GridCell, pressure).focus();
+            h.run();
+            let result = h.get_by_role_and_label(Role::GridCell, pressure);
+            assert!(result.is_focused());
+            assert!(viewport.contains_rect(result.rect()));
+
+            edit_pressure(&mut h, "60", 6.0e6);
+            assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Stale)));
+            h.get_by_role_and_label(
+                Role::GridCell,
+                "Stream expand, Pressure, 20.0000 bar(a). Stale result. Recalculation needed",
+            );
+            solve(&mut h);
+            assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Failed)));
+            h.get_by_label("✖ Latest flowsheet solve failed. See Messages.");
+            h.get_by_role_and_label(
+                Role::GridCell,
+                "Stream expand, Pressure, 20.0000 bar(a). Stale result. Recalculation needed. Latest flowsheet solve failed",
+            );
+            assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+        }
+    }
 }
 
 #[test]
@@ -3912,6 +4024,29 @@ fn snapshot_stale_and_failed_after_valve_edit() {
     check_snapshot(&mut h, "failed_valve_light");
 }
 
+#[test]
+fn snapshot_stale_valve_at_minimum_size_and_larger_text_scale() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let mut h = harness_at_scale(app, egui::Theme::Dark, vec2(800.0, 500.0), 1.25);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let center = to_screen(&h, h.state().editor().layout[&valve]);
+    click_at(&mut h, center);
+    h.event(Event::PointerGone);
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(2.0e6)),
+        },
+    );
+    h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+        .focus();
+    h.run();
+    check_snapshot(&mut h, "stale_valve_dark_scaled");
+}
+
 fn semantic_states_app() -> FlowsheetApp {
     let mut app = FlowsheetApp::with_demonstration();
     let ed = app.editor_mut();
@@ -3979,7 +4114,14 @@ fn snapshot_semantic_states(theme: egui::Theme, name: &str) {
     h.get_by_label_contains(stale_cell).focus();
     h.run();
     assert!(h.get_by_label_contains(stale_cell).is_focused());
-    check_snapshot(&mut h, &format!("semantic_stream_table_{name}"));
+    // The light table has more isolated glyph edge differences between
+    // Windows CI and Mesa than the snapshot budget allows.
+    let table_theme = if cfg!(windows) && theme == egui::Theme::Light {
+        "light_windows"
+    } else {
+        name
+    };
+    check_snapshot(&mut h, &format!("semantic_stream_table_{table_theme}"));
 }
 
 /// Framework evaluation (#52): CPU time per frame of the whole window with a

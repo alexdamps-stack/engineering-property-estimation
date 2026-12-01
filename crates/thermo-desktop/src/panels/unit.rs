@@ -22,6 +22,7 @@ use super::spec::{
 use super::{result_warning, status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
+use crate::ui_style::{self, section_heading};
 use crate::units::{DisplayUnits, Quantity, format_quantity, format_residual};
 
 pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
@@ -33,7 +34,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     ui.horizontal(|ui| {
         let label = ui.label("Tag");
         if ui
-            .add(egui::TextEdit::singleline(&mut name).desired_width(110.0))
+            .add(egui::TextEdit::singleline(&mut name).desired_width(ui_style::TAG_WIDTH))
             .labelled_by(label.id)
             .changed()
         {
@@ -46,8 +47,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let status = ed.unit_status(id, &fps, &issues);
     status_line(ui, status);
 
-    ui.add_space(8.0);
-    ui.strong("Specification");
+    section_heading(ui, "Specification");
     if unit.kind == UnitKind::Spreadsheet {
         ui.push_id(("spreadsheet", id), |ui| spreadsheet::panel(ui, ed, id));
         return;
@@ -61,23 +61,18 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
         ui.push_id(("user_unit", id), |ui| user_unit::form(ui, spec, &ed.fs));
     } else {
-        egui::Grid::new(("spec", id))
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
-                for writer in ed.fs.units() {
-                    for (_, target) in
-                        SetSpec::writes(writer).filter(|(_, target)| target.unit == id)
-                    {
-                        ui.label(format!("Linked {}", target.field.label()));
-                        if ui.link(&writer.name).clicked() {
-                            ed.selection = Some(Selection::Unit(writer.id));
-                        }
-                        ui.end_row();
+        egui::Grid::new(("spec", id)).num_columns(2).show(ui, |ui| {
+            spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
+            for writer in ed.fs.units() {
+                for (_, target) in SetSpec::writes(writer).filter(|(_, target)| target.unit == id) {
+                    ui.label(format!("Linked {}", target.field.label()));
+                    if ui.link(&writer.name).clicked() {
+                        ed.selection = Some(Selection::Unit(writer.id));
                     }
+                    ui.end_row();
                 }
-            });
+            }
+        });
     }
     chemistry_form(ui, &mut spec, components, u);
     let issues = spec.issues();
@@ -106,8 +101,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     if !matches!(unit.kind, UnitKind::Set | UnitKind::Adjust)
         && (!matches!(unit.kind, UnitKind::Balance | UnitKind::UserUnit) || !ports.is_empty())
     {
-        ui.add_space(8.0);
-        ui.strong("Connections");
+        section_heading(ui, "Connections");
         egui::Grid::new(("ports", id))
             .num_columns(2)
             .show(ui, |ui| {
@@ -148,8 +142,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
 }
 
 fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
-    ui.add_space(8.0);
-    ui.strong("Composition (mole fractions)");
+    section_heading(ui, "Composition (mole fractions)");
     let Some(package) = ed.package.clone() else {
         ui.label(
             RichText::new("Create a project to choose components first (File > New project).")
@@ -214,8 +207,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
 }
 
 fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fps: &Fingerprints) {
-    ui.add_space(8.0);
-    ui.strong("Results");
+    section_heading(ui, "Results");
     let theme = Theme::from_visuals(ui.visuals());
     let u = ed.units;
     let unit = ed.fs.unit(id);

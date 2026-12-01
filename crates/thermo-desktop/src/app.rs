@@ -21,6 +21,7 @@ use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::panels::{self, BottomTab};
 use crate::symbols::{Theme, draw_unit, icon_rect};
+use crate::ui_style;
 use crate::units::{DisplayUnits, DisplayUnitsExt};
 use crate::workspace_layout::WorkspaceLayout;
 
@@ -292,7 +293,7 @@ impl FlowsheetApp {
 
 impl eframe::App for FlowsheetApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        Theme::style_controls(ui);
+        ui_style::install(ui);
         let ctx = ui.ctx().clone();
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -504,15 +505,16 @@ impl FlowsheetApp {
             ui.checkbox(&mut self.workspace_layout.results.visible, "Results")
                 .on_hover_text("Show or hide messages and the stream table");
             ui.separator();
-            let units_width = ui.spacing().combo_width + 60.0;
+            let units_label = "Units:";
+            let units_width = crate::dropdown::inline_width(ui, units_label, ed.units.label());
             ui.allocate_ui_with_layout(
-                vec2(units_width, 0.0),
+                vec2(units_width, ui.spacing().interact_size.y),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     if let Some(units) = dropdown(
                         ui,
                         "display_units",
-                        "Units:",
+                        units_label,
                         ed.units,
                         DisplayUnits::label,
                         DisplayUnits::ALL.into_iter().map(|units| (units, None)),
@@ -683,11 +685,14 @@ fn status_bar(ui: &mut Ui, ed: &mut Editor) {
                     .provenance
                     .as_ref()
                     .map_or_else(|| "data ?".to_string(), |v| format!("data {}", v.data_version));
-                ui.label(format!(
-                    "Package: {} · {} components · {data}",
-                    p.variant.label(),
-                    p.components.len()
-                ))
+                ui.label(
+                    RichText::new(format!(
+                        "Package: {} · {} components · {data}",
+                        p.variant.label(),
+                        p.components.len()
+                    ))
+                    .small(),
+                )
                 .on_hover_text(&p.interaction_source);
             }
             None => {
@@ -714,18 +719,22 @@ fn status_bar(ui: &mut Ui, ed: &mut Editor) {
             ui.label(RichText::new("Not solved").weak());
         }
         ui.separator();
-        ui.label(
-            RichText::new(format!(
-                "{} units, {} streams · {} solved, {} warning, {} failed, {} stale · {} open item(s)",
-                ed.fs.units().count(),
-                ed.fs.streams().count(),
-                counts[0],
-                counts[1],
-                counts[2],
-                counts[3],
-                ed.fs.recycle_diagnostics().len() + issues.len()
-            ))
-            .weak(),
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "{} units, {} streams · {} solved, {} warning, {} failed, {} stale · {} open item(s)",
+                    ed.fs.units().count(),
+                    ed.fs.streams().count(),
+                    counts[0],
+                    counts[1],
+                    counts[2],
+                    counts[3],
+                    ed.fs.recycle_diagnostics().len() + issues.len()
+                ))
+                .small()
+                .weak(),
+            )
+            .truncate(),
         );
     });
 }
@@ -766,14 +775,13 @@ fn palette(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCategory>
 }
 
 fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCategory>) {
-    ui.add_space(6.0);
-    ui.strong("Unit operations");
+    ui.add_space(ui_style::PANEL_TOP_SPACE);
+    ui.heading(RichText::new("Unit operations").strong());
     ui.label(
         RichText::new("Grey items are drawn only: not calculated yet.")
             .small()
             .weak(),
     );
-    ui.add_space(4.0);
     // Keep the full project registry available to load and display saved units.
     for category in PaletteCategory::ALL
         .into_iter()
@@ -785,7 +793,7 @@ fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCat
             .filter(|kind| !matches!(kind, UnitKind::Multiplier | UnitKind::Selector))
             .collect();
         let calculated = kinds.iter().filter(|k| k.calculation_planned()).count();
-        let response = egui::CollapsingHeader::new(category.label())
+        let response = egui::CollapsingHeader::new(RichText::new(category.label()).strong())
             .id_salt(("palette", category))
             .open(Some(open))
             .show(ui, |ui| {
@@ -802,7 +810,7 @@ fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCat
             toggled.insert(category);
         }
     }
-    ui.add_space(12.0);
+    ui.add_space(ui_style::SECTION_SPACE);
     ui.separator();
     ui.label(
         RichText::new(
@@ -826,16 +834,20 @@ fn palette_item(ui: &mut Ui, ed: &mut Editor, kind: UnitKind) {
     };
     let galley = ui.painter().layout(
         kind.label().to_string(),
-        egui::FontId::proportional(13.0),
+        egui::TextStyle::Body.resolve(ui.style()),
         egui::Color32::PLACEHOLDER,
         (ui.available_width() - 52.0).max(40.0),
     );
-    let height = (galley.size().y + 4.0).max(34.0);
+    let height = (galley.size().y + 2.0 * ui.spacing().button_padding.y).max(34.0);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let visuals = ui.style().interact(&response);
-    if response.hovered() {
+    if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, 4, visuals.weak_bg_fill);
+    }
+    Theme::from_visuals(ui.visuals()).focus_outline(ui, &response, 0.0);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
     }
     let color = if drawn_only.is_some() {
         ui.visuals().weak_text_color()

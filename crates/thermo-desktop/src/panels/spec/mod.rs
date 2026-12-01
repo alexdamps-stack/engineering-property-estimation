@@ -5,7 +5,7 @@
 //! field helpers of this module (`choice`, `opt_field`, `value_field`,
 //! `count_field`, `note_row`, `drawn_only_note`).
 
-use eframe::egui::{DragValue, RichText, Ui};
+use eframe::egui::{Align, DragValue, Layout, RichText, Ui, UiBuilder};
 use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -295,11 +295,20 @@ fn vessel_thermal_fields(
 pub(super) fn choice(ui: &mut Ui, label: &str, current: usize, options: &[&str]) -> Option<usize> {
     ui.label(label);
     let mut picked = current;
-    ui.horizontal_wrapped(|ui| {
-        for (i, text) in options.iter().enumerate() {
-            ui.radio_value(&mut picked, i, *text);
-        }
-    });
+    // Anchor a wrapped group at the top of its grid cell. Centering its first
+    // line in the full row height would let the last line run into the next row.
+    let mut bounds = ui.available_rect_before_wrap();
+    bounds.set_height(ui.spacing().interact_size.y);
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(bounds)
+            .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
+        |ui| {
+            for (i, text) in options.iter().enumerate() {
+                ui.radio_value(&mut picked, i, *text);
+            }
+        },
+    );
     ui.end_row();
     (picked != current).then_some(picked)
 }
@@ -352,7 +361,7 @@ pub(super) fn optional_field(
             {
                 *si = u.display_to_si(q, shown);
             }
-            if ui.small_button("×").on_hover_text("Clear").clicked() {
+            if ui.button("×").on_hover_text("Clear").clicked() {
                 *value = None;
             }
         }
@@ -362,7 +371,7 @@ pub(super) fn optional_field(
                 ui.label(RichText::new("required").italics().color(warning));
             }
             if ui
-                .small_button("Enter value")
+                .button("Enter value")
                 .on_hover_text("Enter a value (starts from standard conditions)")
                 .clicked()
             {

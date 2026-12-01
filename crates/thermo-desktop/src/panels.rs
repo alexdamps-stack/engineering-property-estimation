@@ -8,6 +8,7 @@ use eframe::egui::{Color32, RichText, ScrollArea, Ui};
 
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
+use crate::ui_style;
 
 mod messages;
 mod presentation;
@@ -87,7 +88,7 @@ pub fn properties(ui: &mut Ui, ed: &mut Editor, width_limited: bool) -> bool {
     ScrollArea::new([width_limited, true])
         .auto_shrink([!width_limited, true])
         .show(ui, |ui| {
-            ui.add_space(6.0);
+            ui.add_space(ui_style::PANEL_TOP_SPACE);
             match ed.selection {
                 Some(Selection::Unit(id)) if ed.fs.unit(id).is_some() => {
                     unit_properties(ui, ed, id)
@@ -114,7 +115,7 @@ pub fn bottom_panel(ui: &mut Ui, ed: &mut Editor, tab: &mut BottomTab) {
             ui.selectable_value(tab, BottomTab::StreamTable, "Stream table");
             if *tab == BottomTab::StreamTable
                 && ui
-                    .small_button("Copy")
+                    .button("Copy")
                     .on_hover_text("Copy the stream table as tab-separated text for spreadsheets")
                     .clicked()
             {
