@@ -1,5 +1,17 @@
 # Reproducible examples
 
+## Desktop flowsheets
+
+Use **File > Open** in the simulator to select an example, then press **F5** to solve.
+
+- [Demonstration](demonstration.flowsheet.json) mixes two natural-gas feeds, cools
+  and expands the mixture, and separates the vapor and liquid.
+- [Recycle](recycle.flowsheet.json) heats and splits a stream with a recycle loop.
+
+Use **File > Save as** to keep an edited copy.
+
+## CLI cases
+
 CLI case fields carry their SI unit in its own case, as the CLI output and the
 [A12 bridge](../docs/a12-status.md) do: `temperature_K`, `pressure_Pa`
 (absolute), `enthalpy_J_per_mol`, `temperature_bracket_K`,

@@ -429,10 +429,9 @@ fn desktop_recycle_block_places_connects_solves_and_reloads() {
 
 #[test]
 fn recycle_demo_solves_invalidates_reloads_and_reports_failure() {
-    let mut h = harness(
-        FlowsheetApp::with_recycle_demonstration(),
-        egui::Theme::Dark,
-    );
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/recycle.flowsheet.json");
+    let mut h = harness(FlowsheetApp::with_file(example), egui::Theme::Dark);
     assert!(h.state_mut().editor_mut().solve_blocker().is_none());
     key(&mut h, Key::F5);
     finish_solve(&mut h);
@@ -892,6 +891,7 @@ fn menu_bar_arrows_move_between_triggers_and_open_menus() {
     use egui_kittest::kittest::NodeT;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    assert!(h.query_by_label("Demonstration").is_none());
     let bar = h.get_by_role(Role::MenuBar);
     for label in ["File", "Flowsheet", "View"] {
         let trigger = bar.get_by_role_and_label(Role::MenuItem, label);
@@ -910,8 +910,15 @@ fn menu_bar_arrows_move_between_triggers_and_open_menus() {
     key(&mut h, Key::Enter);
     let file = h.get_by_role_and_label(Role::MenuItem, "File");
     assert_eq!(file.accesskit_node().data().is_expanded(), Some(true));
+    let file_commands = file.get_by_role_and_label(Role::Menu, "File");
+    assert!(file_commands.query_by_label("Load demonstration").is_none());
     assert!(
-        file.get_by_role_and_label(Role::Menu, "File")
+        file_commands
+            .query_by_label("Load recycle demonstration")
+            .is_none()
+    );
+    assert!(
+        file_commands
             .get_by_role_and_label(Role::MenuItem, "New project…  (Ctrl+N)")
             .is_focused()
     );
@@ -1949,7 +1956,7 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     let stale_separator = ("D-100".into(), ItemStatus::Stale);
     assert!(statuses(&mut h).contains(&stale_valve));
 
-    h.get_by_label("Demonstration").click();
+    h.get_by_label("Open").click();
     h.run();
     h.get_by_label("Unsaved changes");
     key(&mut h, Key::F5);
@@ -2066,9 +2073,10 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
                 );
             }
             let units = dropdown_trigger(&h, "Units:").rect();
+            let units_label = h.get_by_role_and_label(Role::Label, "Units:").rect();
             assert!(viewport.contains_rect(units));
-            let results = h.get_by_role_and_label(Role::CheckBox, "Results").rect();
-            assert!((units.center().y - results.center().y).abs() <= 1.0);
+            assert!(viewport.contains_rect(units_label));
+            assert!((units.center().y - units_label.center().y).abs() <= 1.0);
             assert!(h.get_by_label("Cancel").accesskit_node().is_disabled());
 
             tab_to_dropdown(&mut h, "Units:");
@@ -3766,7 +3774,9 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
 /// reopen and find the results current.
 #[test]
 fn demonstration_is_solved_modified_saved_and_reopened() {
-    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/demonstration.flowsheet.json");
+    let mut h = harness(FlowsheetApp::with_file(example), egui::Theme::Dark);
     h.get_by_label("Solve (F5)").click();
     h.step();
     finish_solve(&mut h);

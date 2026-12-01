@@ -24,8 +24,8 @@ pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<Project
         ui.label("No property package selected.");
         ui.label(
             RichText::new(
-                "Create a project to choose components and a property package, \
-                 or load the demonstration.",
+                "Choose components and a property package in New project, \
+                 or use Open to load a flowsheet file.",
             )
             .small()
             .weak(),

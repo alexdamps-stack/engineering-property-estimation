@@ -9,9 +9,8 @@ A Rust workspace for a planned standalone thermodynamic property engine and stea
 A10 adds deterministic tear-stream recycle solving, closure diagnostics,
 bounded iteration and cancellation, plus desktop/project support and an
 analytically checked recycle demonstration ([A10 record](docs/a10-status.md)).
-Run `cargo run -p thermo-desktop --locked -- --recycle-demo`, open
-`examples/recycle.flowsheet.json`, or run the headless
-`cargo run -p flowsheet-project --example recycle --locked`.
+Open [the recycle example](examples/recycle.flowsheet.json) in the editor, or run
+`cargo run -p flowsheet-project --example recycle --locked` for the headless case.
 
 A6 now supplies a [native 21-component GERG-2008 homogeneous path](docs/a6-status.md),
 including native ideal/residual derivatives and caloric properties. Run
@@ -56,7 +55,14 @@ cargo run -p thermo-cli --locked -- examples/homogeneous-binary.json
 cargo run -p thermo-desktop --locked
 ```
 
-The desktop command opens the flowsheet editor. Add `-- --demo` to start with the qualified demonstration project (mix, cool, expand, separate; press F5 to solve), or pass a `*.flowsheet.json` project file. `-- --self-test report.json` runs the headless acceptance workflow without a window. The Windows installer is built by `packaging/windows/build.ps1` (see the [A9 record](docs/a9-status.md)). The A8 headless engine runs the independently qualified process through native unit-operation APIs:
+The desktop command opens an empty flowsheet editor. Use **File > Open** to load
+the [mix, cool, expand and separate example](examples/demonstration.flowsheet.json)
+or the [recycle example](examples/recycle.flowsheet.json), then press **F5** to solve.
+A `*.flowsheet.json` path can also be passed as a command-line argument.
+`-- --self-test report.json` runs the headless acceptance workflow without a window.
+The Windows installer is built by `packaging/windows/build.ps1` (see the
+[A9 record](docs/a9-status.md)). The A8 headless engine runs the independently
+qualified process through native unit-operation APIs:
 
 ```sh
 cargo run -p flowsheet-core --example demonstration --locked -- PR-BM

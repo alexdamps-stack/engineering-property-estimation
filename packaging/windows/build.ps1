@@ -46,10 +46,14 @@ try {
     $stage = Join-Path $OutDir 'stage'
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     $notices = Join-Path $stage 'notices'
-    New-Item -ItemType Directory -Force $notices | Out-Null
+    $examples = Join-Path $stage 'examples'
+    New-Item -ItemType Directory -Force -Path $notices, $examples | Out-Null
 
     Copy-Item $exe $stage
     Copy-Item (Join-Path $PSScriptRoot 'README.txt') $stage
+    foreach ($f in 'demonstration.flowsheet.json', 'recycle.flowsheet.json') {
+        Copy-Item -LiteralPath (Join-Path $root "examples\$f") -Destination $examples
+    }
     Copy-Item (Join-Path $PSScriptRoot 'NOTICE.txt') $notices
     foreach ($f in 'CoolProp-LICENSE.txt', 'Cantera-License.txt', 'thermo-LICENSE.txt') {
         Copy-Item (Join-Path $root "data\source-extracts\$f") $notices

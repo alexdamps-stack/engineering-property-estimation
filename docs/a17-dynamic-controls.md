@@ -7,7 +7,8 @@ inventory study uses both to run an isolated single-component material balance.
 
 ## Run and save the study
 
-Open a project or load the demonstration. Choose **Flowsheet → PI inventory
+Open a project or the [demonstration example](../examples/demonstration.flowsheet.json).
+Choose **Flowsheet → PI inventory
 study…**, then **Add PI inventory example**. **Step once** commits one sample.
 **Run study** advances in batches of up to four steps. **Pause study** or closing
 the study window stops advancement at a committed boundary. The table shows

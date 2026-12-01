@@ -48,13 +48,16 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#StageDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\notices\*"; DestDir: "{app}\notices"; Flags: ignoreversion recursesubdirs
+Source: "{#StageDir}\examples\*.flowsheet.json"; DestDir: "{app}\examples"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{group}\{#AppName} (demonstration).lnk"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{group}\{#AppName} (demonstration)"; Filename: "{app}\{#AppExe}"; Parameters: "--demo"
 Name: "{group}\Third-party notices"; Filename: "{app}\notices\NOTICE.txt"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Parameters: "--demo"; Description: "Open the demonstration project"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "Open Property Estimation Flowsheet"; Flags: nowait postinstall skipifsilent

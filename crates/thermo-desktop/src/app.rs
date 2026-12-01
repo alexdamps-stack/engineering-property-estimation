@@ -107,8 +107,6 @@ impl NewProjectDialog {
 enum Pending {
     NewProject,
     Open,
-    Demonstration,
-    RecycleDemonstration,
     Close,
 }
 
@@ -190,13 +188,6 @@ impl FlowsheetApp {
     fn perform(&mut self, action: Pending) {
         match action {
             Pending::NewProject => self.new_project = Some(NewProjectDialog::open()),
-            Pending::Demonstration => self.editor.load_demonstration(),
-            Pending::RecycleDemonstration => {
-                self.editor
-                    .load_project(flowsheet_project::recycle_demonstration(
-                        CubicVariantChoice::PengRobinsonBostonMathias,
-                    ))
-            }
             Pending::Open => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Flowsheet project", &["json"])
@@ -451,13 +442,6 @@ impl FlowsheetApp {
                     self.save(true);
                 }
                 ui.separator();
-                if menu_bar::command(ui, "Load demonstration") {
-                    self.request(Pending::Demonstration);
-                }
-                if menu_bar::command(ui, "Load recycle demonstration") {
-                    self.request(Pending::RecycleDemonstration);
-                }
-                ui.separator();
                 if menu_bar::command(ui, "Exit") {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
@@ -532,13 +516,6 @@ impl FlowsheetApp {
                 .clicked()
             {
                 self.save(false);
-            }
-            if ui
-                .button("Demonstration")
-                .on_hover_text("Mix two gas streams, cool, reduce pressure, separate phases")
-                .clicked()
-            {
-                self.request(Pending::Demonstration);
             }
             ui.separator();
             let ed = &mut self.editor;

@@ -32,7 +32,8 @@ $checksPassed = $false
 try {
     Invoke-Checked $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"", "/LOG=`"$ReportDir\install.log`"")
     if (-not (Test-Path $exe)) { throw "installed executable missing: $exe" }
-    foreach ($f in 'README.txt', 'notices\NOTICE.txt', 'notices\THIRD-PARTY-CRATES.txt', 'notices\CoolProp-LICENSE.txt') {
+    foreach ($f in 'README.txt', 'notices\NOTICE.txt', 'notices\THIRD-PARTY-CRATES.txt', 'notices\CoolProp-LICENSE.txt',
+        'examples\demonstration.flowsheet.json', 'examples\recycle.flowsheet.json') {
         if (-not (Test-Path (Join-Path $dir $f))) { throw "installed file missing: $f" }
     }
     $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Property Estimation Flowsheet'
