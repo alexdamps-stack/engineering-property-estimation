@@ -3,6 +3,7 @@
 use eframe::egui::{self, RichText, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
 
+use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::units::{DisplayUnits, Quantity, format_quantity};
 
@@ -30,28 +31,20 @@ pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> bool {
         return ui.button("New project…").clicked();
     };
     ui.strong("Property package");
-    let mut variant = package.variant;
-    ui.horizontal(|ui| {
-        let label = ui.label("Model");
-        egui::ComboBox::from_id_salt("project_property_model")
-            .selected_text(variant.label())
-            .show_ui(ui, |ui| {
-                for model in PackageChoice::ALL {
-                    // Packages that would lose or invalidate inputs (for
-                    // example pseudo-components) are refused, with the reason.
-                    let refusal = package.model_change_refusal(model);
-                    ui.add_enabled_ui(refusal.is_none(), |ui| {
-                        let response = ui.selectable_value(&mut variant, model, model.label());
-                        if let Some(reason) = refusal {
-                            response.on_disabled_hover_text(reason);
-                        }
-                    });
-                }
-            })
-            .response
-            .labelled_by(label.id);
+    let model = ui.horizontal(|ui| {
+        dropdown(
+            ui,
+            "project_property_model",
+            "Model",
+            package.variant,
+            PackageChoice::label,
+            // Disable models that would lose or invalidate project inputs.
+            PackageChoice::ALL
+                .into_iter()
+                .map(|model| (model, package.model_change_refusal(model))),
+        )
     });
-    if variant != package.variant {
+    if let Some(variant) = model.inner {
         // Refusals are reported in the status line by the editor.
         let _ = ed.change_package_model(variant);
     }

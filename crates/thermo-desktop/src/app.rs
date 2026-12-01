@@ -14,6 +14,7 @@ use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
 use flowsheet_project::{CubicVariantChoice, PackageChoice, PackageSelection, format_utc};
 
 use crate::canvas;
+use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, SolveBlocker};
 use crate::inventory_control;
 use crate::panels::{self, BottomTab};
@@ -237,13 +238,11 @@ impl FlowsheetApp {
             self.request(Pending::NewProject);
         }
         // Open and New can show a dialog in this frame.
-        if !self.dialog_open() && !ctx.egui_wants_keyboard_input() {
-            if ctx.input(|i| i.key_pressed(Key::F5)) {
-                self.editor.start_solve(Some(ctx.clone()));
-            }
-            if self.editor.is_solving() && ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.editor.cancel_solve();
-            }
+        if !self.dialog_open()
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(Key::F5))
+        {
+            self.editor.start_solve(Some(ctx.clone()));
         }
     }
 
@@ -288,6 +287,10 @@ impl eframe::App for FlowsheetApp {
             }
         }
         self.shortcuts(&ctx);
+        let cancel_solve_on_escape = self.editor.is_solving()
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+            && !self.dialog_open()
+            && !ctx.egui_wants_keyboard_input();
         self.update_title(&ctx);
 
         Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
@@ -310,6 +313,10 @@ impl eframe::App for FlowsheetApp {
             .resizable(true)
             .default_size(320.0)
             .show(ui, |ui| open_dialog = panels::properties(ui, ed));
+        // Let Units or Model consume Escape before it can cancel a solve.
+        if cancel_solve_on_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ed.cancel_solve();
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| canvas::show(ui, ed, dialog_open));
         if open_dialog {
             self.request(Pending::NewProject);
@@ -454,16 +461,16 @@ impl FlowsheetApp {
             }
             ui.label(RichText::new(format!("{:.0} %", ed.viewport.zoom * 100.0)).weak());
             ui.separator();
-            let label = ui.label("Units:");
-            egui::ComboBox::from_id_salt("display_units")
-                .selected_text(ed.units.label())
-                .show_ui(ui, |ui| {
-                    for u in DisplayUnits::ALL {
-                        ui.selectable_value(&mut ed.units, u, u.label());
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+            if let Some(units) = dropdown(
+                ui,
+                "display_units",
+                "Units:",
+                ed.units,
+                DisplayUnits::label,
+                DisplayUnits::ALL.into_iter().map(|units| (units, None)),
+            ) {
+                ed.units = units;
+            }
         });
     }
 
