@@ -236,7 +236,7 @@ impl StreamRow<'_> {
                 } else {
                     s.to
                 };
-                return RichText::new(ed.fs.unit(port.unit).map_or("?", |u| &u.name)).weak();
+                return RichText::new(ed.fs.unit(port.unit).map_or("?", |u| &u.name));
             }
             Self::Status => {
                 return c.status.map_or_else(
