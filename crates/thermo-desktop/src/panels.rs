@@ -4,7 +4,7 @@
 //! One submodule per view; `presentation` is the shared result model that
 //! the stream views and the stream table export read results through.
 
-use eframe::egui::{Color32, RichText, ScrollArea, Ui};
+use eframe::egui::{Color32, Label, Response, RichText, ScrollArea, Ui};
 
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
@@ -68,6 +68,36 @@ fn value_text(text: String, stale: bool) -> RichText {
     } else {
         RichText::new(text)
     }
+}
+
+fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Response {
+    let unavailable = text == "—";
+    let mut name = if symbol.is_empty() {
+        text.clone()
+    } else {
+        format!("{text} {symbol}")
+    };
+    let mut value = RichText::new(text).monospace();
+    if unavailable {
+        value = value.weak();
+    } else if stale {
+        value = value
+            .italics()
+            .color(Theme::from_visuals(ui.visuals()).stale);
+        name.push_str(" (stale)");
+    }
+    ui.horizontal(|ui| {
+        let response = ui_style::right_aligned(ui, ui_style::NUMBER_WIDTH, |ui| {
+            ui.add(Label::new(value).extend())
+        });
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_value(name));
+        if !symbol.is_empty() {
+            ui.add(Label::new(RichText::new(symbol).weak()).extend());
+        }
+        response
+    })
+    .inner
 }
 
 fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {

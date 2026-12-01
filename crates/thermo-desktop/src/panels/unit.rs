@@ -13,17 +13,19 @@ use flowsheet_core::{
 use flowsheet_project::Fingerprints;
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
-use super::presentation::stream_summary;
+use super::presentation::StreamProperty;
 use super::reaction::chemistry_form;
 use super::spec::{
     adjustable_quantity, difference_quantity, measurement_quantity, spec_form, spreadsheet,
     user_unit,
 };
-use super::{result_warning, status_line, value_text};
+use super::{numeric_readout, result_warning, status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
-use crate::ui_style::{self, section_heading};
-use crate::units::{DisplayUnits, Quantity, format_quantity, format_residual};
+use crate::ui_style::{self, inspector_grid, section_heading};
+use crate::units::{
+    DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_residual, format_value,
+};
 
 pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let Some(unit) = ed.fs.unit(id).cloned() else {
@@ -31,7 +33,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     };
     let theme = Theme::from_visuals(ui.visuals());
     let mut name = unit.name.clone();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let label = ui.label("Tag");
         if ui
             .add(egui::TextEdit::singleline(&mut name).desired_width(ui_style::TAG_WIDTH))
@@ -40,15 +42,15 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         {
             ed.fs.rename_unit(id, name);
         }
-        ui.label(RichText::new(format!("({})", unit.kind.label())).weak());
+        ui.label(RichText::new(format!("({})", unit.kind.label())).strong());
     });
     let fps = ed.fingerprints();
     let issues = ed.input_issues();
     let status = ed.unit_status(id, &fps, &issues);
     status_line(ui, status);
 
-    section_heading(ui, "Specification");
     if unit.kind == UnitKind::Spreadsheet {
+        section_heading(ui, "Specifications");
         ui.push_id(("spreadsheet", id), |ui| spreadsheet::panel(ui, ed, id));
         return;
     }
@@ -58,10 +60,19 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         .package
         .as_ref()
         .map_or(&[][..], |p| p.components.as_slice());
+    let has_spec = !matches!(spec, UnitSpec::Product | UnitSpec::EnergySink);
+    if has_spec {
+        section_heading(ui, "Specifications");
+    }
     if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
         ui.push_id(("user_unit", id), |ui| user_unit::form(ui, spec, &ed.fs));
-    } else {
-        egui::Grid::new(("spec", id)).num_columns(2).show(ui, |ui| {
+    } else if has_spec {
+        let grid = if ui.clip_rect().width() < 260.0 {
+            inspector_grid(ui, ("spec", id))
+        } else {
+            egui::Grid::new(("spec", id)).num_columns(2)
+        };
+        grid.show(ui, |ui| {
             spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
             for writer in ed.fs.units() {
                 for (_, target) in SetSpec::writes(writer).filter(|(_, target)| target.unit == id) {
@@ -98,36 +109,32 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     }
 
     let ports = unit.ports();
-    if !matches!(unit.kind, UnitKind::Set | UnitKind::Adjust)
-        && (!matches!(unit.kind, UnitKind::Balance | UnitKind::UserUnit) || !ports.is_empty())
-    {
+    if !ports.is_empty() && !matches!(unit.kind, UnitKind::Set | UnitKind::Adjust) {
         section_heading(ui, "Connections");
-        egui::Grid::new(("ports", id))
-            .num_columns(2)
-            .show(ui, |ui| {
-                for (i, port) in ports.iter().enumerate() {
-                    let label = match port.medium {
-                        PortMedium::Material => port.label(),
-                        PortMedium::Energy => format!("{port} (energy)"),
-                    };
-                    ui.label(label);
-                    match ed.fs.stream_at(PortRef::new(id, i)) {
-                        Some(s) => {
-                            let sid = s.id;
-                            if ui.link(s.name.clone()).clicked() {
-                                ed.selection = Some(Selection::Stream(sid));
-                            }
-                        }
-                        None if port.optional => {
-                            ui.label(RichText::new("optional, not connected").weak());
-                        }
-                        None => {
-                            ui.label(RichText::new("not connected").color(theme.warning));
+        inspector_grid(ui, ("ports", id)).show(ui, |ui| {
+            for (i, port) in ports.iter().enumerate() {
+                let label = match port.medium {
+                    PortMedium::Material => port.label(),
+                    PortMedium::Energy => format!("{port} (energy)"),
+                };
+                ui.label(label);
+                match ed.fs.stream_at(PortRef::new(id, i)) {
+                    Some(s) => {
+                        let sid = s.id;
+                        if ui.link(s.name.clone()).clicked() {
+                            ed.selection = Some(Selection::Stream(sid));
                         }
                     }
-                    ui.end_row();
+                    None if port.optional => {
+                        ui.label(RichText::new("optional, not connected").weak());
+                    }
+                    None => {
+                        ui.label(RichText::new("not connected").color(theme.warning));
+                    }
                 }
-            });
+                ui.end_row();
+            }
+        });
     }
 
     if let Some(calculator) = CalculatorSpec::of(&unit.spec) {
@@ -206,6 +213,18 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     });
 }
 
+fn quantity_readout(ui: &mut Ui, units: DisplayUnits, q: Quantity, si: f64, stale: bool) {
+    let value = units.si_to_display(q, si);
+    let symbol = units.symbol(q);
+    let response = numeric_readout(ui, format_value(value), symbol, stale);
+    if value.is_finite() {
+        let full = format!("{value:?} {symbol}");
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(&full));
+        response.on_hover_text(full);
+    }
+}
+
 fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fps: &Fingerprints) {
     section_heading(ui, "Results");
     let theme = Theme::from_visuals(ui.visuals());
@@ -240,17 +259,17 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             ui.label(value_text(format!("Model {} ({})", p.model, p.model_version), stale));
         }
         if let Some(solution) = r.balance_solve {
-            egui::Grid::new(("balance_solve_results", id)).num_columns(2).show(ui, |ui| {
+            inspector_grid(ui, ("balance_solve_results", id)).show(ui, |ui| {
                 for (label, value) in [
                     ("Solved feed molar flow", solution.input_mol_s),
                     ("Total molar flow residual", solution.residual_mol_s),
                 ] {
                     ui.label(label);
-                    ui.label(value_text(format_quantity(u, Quantity::MolarFlow, value), stale));
+                    quantity_readout(ui, u, Quantity::MolarFlow, value, stale);
                     ui.end_row();
                 }
                 ui.label("Flowsheet trials");
-                ui.label(value_text(solution.evaluations.to_string(), stale));
+                numeric_readout(ui, solution.evaluations.to_string(), "", stale);
                 ui.end_row();
             });
             return;
@@ -259,26 +278,27 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             let spec = unit.and_then(|unit| AdjustSpec::of(&unit.spec)).filter(|_| !stale);
             let input = spec.and_then(|s| s.adjustable).map(|t| adjustable_quantity(t.field));
             let measurement = spec.and_then(|s| s.measurement).and_then(measurement_quantity);
-            egui::Grid::new(("adjust_results", id)).num_columns(2).show(ui, |ui| {
+            inspector_grid(ui, ("adjust_results", id)).show(ui, |ui| {
                 for (label, value, q) in [
                     ("Adjusted input", adjust.input, input),
                     ("Measured value", adjust.measured, measurement),
                     ("Setpoint residual", adjust.residual, measurement.map(difference_quantity)),
                 ] {
                     ui.label(label);
-                    let text = q.map_or_else(|| format!("{value:.8e} SI"), |q| format_quantity(u, q, value));
-                    ui.label(value_text(text, stale));
+                    if let Some(q) = q {
+                        quantity_readout(ui, u, q, value, stale);
+                    } else {
+                        numeric_readout(ui, format!("{value:.8e}"), "SI", stale);
+                    }
                     ui.end_row();
                 }
                 ui.label("Flowsheet trials");
-                ui.label(value_text(adjust.evaluations.to_string(), stale));
+                numeric_readout(ui, adjust.evaluations.to_string(), "", stale);
                 ui.end_row();
             });
             return;
         }
-        egui::Grid::new(("unit_results", id))
-            .num_columns(2)
-            .show(ui, |ui| {
+        inspector_grid(ui, ("unit_results", id)).show(ui, |ui| {
                 let stream = |port| {
                     let connected = ed.fs.stream_at(PortRef::new(id, port))?;
                     ed.results.as_ref()?.streams.get(&connected.id)
@@ -289,10 +309,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     && let (Some(inlet), Some(outlet)) = (&inlet.state, &outlet.state)
                 {
                     ui.label("Net pressure drop (inlet − outlet)");
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::PressureDrop, inlet.pressure_pa - outlet.pressure_pa),
-                        stale,
-                    ));
+                    quantity_readout(ui, u, Quantity::PressureDrop, inlet.pressure_pa - outlet.pressure_pa, stale);
                     ui.end_row();
                 }
                 if matches!(
@@ -313,27 +330,18 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     } else {
                         "Duty (+ into unit)"
                     });
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::Duty, r.duty_w),
-                        stale,
-                    ));
+                    quantity_readout(ui, u, Quantity::Duty, r.duty_w, stale);
                     ui.end_row();
                 }
                 if let Some(reaction) = &r.reaction {
                     // Formation basis at 298.15 K: negative when exothermic.
                     ui.label("Standard heat of reaction")
                         .on_hover_text("Sum of generation × ideal-gas formation enthalpy at 298.15 K; negative when exothermic");
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::Duty, reaction.standard_reaction_enthalpy_w),
-                        stale,
-                    ));
+                    quantity_readout(ui, u, Quantity::Duty, reaction.standard_reaction_enthalpy_w, stale);
                     ui.end_row();
                     for (k, xi) in reaction.extents_mol_s.iter().enumerate() {
                         ui.label(format!("Extent, reaction {}", k + 1));
-                        ui.label(value_text(
-                            format_quantity(u, Quantity::MolarFlow, *xi),
-                            stale,
-                        ));
+                        quantity_readout(ui, u, Quantity::MolarFlow, *xi, stale);
                         ui.end_row();
                     }
                 }
@@ -342,13 +350,10 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 }
                 if let Some(relief) = &r.relief_valve {
                     ui.label("Ideal sonic throat area");
-                    ui.label(value_text(format!("{:.6e} m²", relief.ideal_throat_area_m2), stale));
+                    numeric_readout(ui, format!("{:.6e}", relief.ideal_throat_area_m2), "m²", stale);
                     ui.end_row();
                     ui.label("Ideal choking limit (back pressure)");
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::Pressure, relief.critical_back_pressure_pa),
-                        stale,
-                    ));
+                    quantity_readout(ui, u, Quantity::Pressure, relief.critical_back_pressure_pa, stale);
                     ui.end_row();
                 }
                 // These quantities combine the solved duty with the current specification.
@@ -359,10 +364,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     && let Some(t) = air.air_outlet_temperature_k(r.duty_w)
                 {
                     ui.label("Air discharge temperature");
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::Temperature, t),
-                        false,
-                    ));
+                    quantity_readout(ui, u, Quantity::Temperature, t, false);
                     ui.end_row();
                     if matches!(
                         s.thermal,
@@ -373,7 +375,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         && let Some(pre_fan) = air.pre_fan_air_outlet_temperature_k(r.duty_w)
                     {
                         ui.label("Pre-fan air outlet temperature");
-                        ui.label(value_text(format_quantity(u, Quantity::Temperature, pre_fan), false));
+                        quantity_readout(ui, u, Quantity::Temperature, pre_fan, false);
                         ui.end_row();
                         if matches!(s.thermal, AirCoolerThermal::Ua(_)) {
                             let hot_gap = temperature(0).map(|t| t - pre_fan);
@@ -386,10 +388,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             ] {
                                 if let Some(delta) = delta {
                                     ui.label(label);
-                                    ui.label(value_text(
-                                        format_quantity(u, Quantity::TemperatureDifference, delta),
-                                        false,
-                                    ));
+                                    quantity_readout(ui, u, Quantity::TemperatureDifference, delta, false);
                                     ui.end_row();
                                 }
                             }
@@ -405,25 +404,23 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             ("Fan shaft power", Quantity::Duty, air.fan_power_w),
                         ] {
                             ui.label(label);
-                            ui.label(value_text(format_quantity(u, quantity, value), false));
+                            quantity_readout(ui, u, quantity, value, false);
                             ui.end_row();
                         }
                     } else {
                     ui.label("Fan power");
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::Duty, air.fan_power_w),
-                        false,
-                    ));
+                    quantity_readout(ui, u, Quantity::Duty, air.fan_power_w, false);
                     ui.end_row();
                     }
                 }
                 if matches!(kind, Some(UnitKind::HeatExchanger | UnitKind::MultiStreamExchanger)) {
                     // An exchanger reports internal transfer and has zero external duty.
                     ui.label("Transferred duty (hot to cold)");
-                    ui.label(match r.transferred_duty_w {
-                        Some(q) => value_text(format_quantity(u, Quantity::Duty, q), stale),
-                        None => RichText::new("not stored — recalculate").weak(),
-                    });
+                    if let Some(q) = r.transferred_duty_w {
+                        quantity_readout(ui, u, Quantity::Duty, q, stale);
+                    } else {
+                        ui.label(RichText::new("not stored — recalculate").weak());
+                    }
                     ui.end_row();
                 }
                 if !stale {
@@ -447,7 +444,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     };
                     if let Some((label, delta)) = approach {
                         ui.label(label);
-                        ui.label(value_text(format_quantity(u, Quantity::TemperatureDifference, delta), false));
+                        quantity_readout(ui, u, Quantity::TemperatureDifference, delta, false);
                         ui.end_row();
                     }
                 }
@@ -458,14 +455,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     if s.uses_internal_zones() {
                         ui.label("Minimum zone approach");
                         if let Some(pinch) = r.exchanger_zone_pinch {
-                            ui.label(value_text(
-                                format_quantity(
-                                    u,
+                            quantity_readout(ui, u,
                                     Quantity::TemperatureDifference,
-                                    pinch.temperature_difference_k,
-                                ),
-                                false,
-                            ));
+                                    pinch.temperature_difference_k, false);
                             ui.end_row();
                             ui.label("Zone pinch location");
                             ui.label(format!(
@@ -490,7 +482,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             _ => 0.0,
                         };
                         ui.label(format!("Pass {} duty (+ into fluid)", i + 1));
-                        ui.label(value_text(format_quantity(u, Quantity::Duty, q), false));
+                        quantity_readout(ui, u, Quantity::Duty, q, false);
                         ui.end_row();
                         if let ExchangerPassThermal::TerminalApproach { reference_pass, .. } =
                             pass.thermal
@@ -504,43 +496,33 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                                 ExchangerPassDirection::Cold => reference.temperature_k - out.temperature_k,
                             };
                             ui.label(format!("Pass {} terminal approach", i + 1));
-                            ui.label(value_text(
-                                format_quantity(u, Quantity::TemperatureDifference, approach),
-                                false,
-                            ));
+                            quantity_readout(ui, u, Quantity::TemperatureDifference, approach, false);
                             ui.end_row();
                         }
                     }
                 }
                 if let Some(c) = &r.shortcut_column {
-                    let number = |v: f64, digits: usize| value_text(format!("{v:.digits$}"), stale);
-                    for (label, text) in [
-                        ("Minimum stages (Fenske)", number(c.minimum_stages, 2)),
-                        ("Minimum reflux ratio (Underwood)", number(c.minimum_reflux_ratio, 4)),
-                        ("Reflux ratio L/D", number(c.reflux_ratio, 4)),
-                        ("Theoretical stages (Gilliland)", number(c.theoretical_stages, 2)),
-                        ("Feed stage from top (Kirkbride)", number(c.rectifying_stages + 1.0, 2)),
-                        ("Key relative volatility", number(c.relative_volatility, 4)),
-                        ("Feed condition q", number(c.feed_condition_q, 4)),
-                        ("Gilliland X", number(c.gilliland_x, 4)),
-                        (
-                            "Condenser duty (+ removed)",
-                            value_text(format_quantity(u, Quantity::Duty, c.condenser_duty_w), stale),
-                        ),
-                        (
-                            "Reboiler duty (+ supplied)",
-                            value_text(format_quantity(u, Quantity::Duty, c.reboiler_duty_w), stale),
-                        ),
-                        (
-                            "Overhead vapour dew point",
-                            value_text(
-                                format_quantity(u, Quantity::Temperature, c.top_vapor_temperature_k),
-                                stale,
-                            ),
-                        ),
+                    for (label, value, digits) in [
+                        ("Minimum stages (Fenske)", c.minimum_stages, 2),
+                        ("Minimum reflux ratio (Underwood)", c.minimum_reflux_ratio, 4),
+                        ("Reflux ratio L/D", c.reflux_ratio, 4),
+                        ("Theoretical stages (Gilliland)", c.theoretical_stages, 2),
+                        ("Feed stage from top (Kirkbride)", c.rectifying_stages + 1.0, 2),
+                        ("Key relative volatility", c.relative_volatility, 4),
+                        ("Feed condition q", c.feed_condition_q, 4),
+                        ("Gilliland X", c.gilliland_x, 4),
                     ] {
                         ui.label(label);
-                        ui.label(text);
+                        numeric_readout(ui, format!("{value:.digits$}"), "", stale);
+                        ui.end_row();
+                    }
+                    for (label, q, value) in [
+                        ("Condenser duty (+ removed)", Quantity::Duty, c.condenser_duty_w),
+                        ("Reboiler duty (+ supplied)", Quantity::Duty, c.reboiler_duty_w),
+                        ("Overhead vapour dew point", Quantity::Temperature, c.top_vapor_temperature_k),
+                    ] {
+                        ui.label(label);
+                        quantity_readout(ui, u, q, value, stale);
                         ui.end_row();
                     }
                     // Key and non-key distribution (Fenske, total reflux).
@@ -548,10 +530,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         for (name, recovery) in package.components.iter().zip(&c.distillate_recoveries) {
                             if let Some(recovery) = recovery {
                                 ui.label(format!("{name} to distillate"));
-                                ui.label(value_text(
-                                    format_quantity(u, Quantity::Fraction, *recovery),
-                                    stale,
-                                ));
+                                quantity_readout(ui, u, Quantity::Fraction, *recovery, stale);
                                 ui.end_row();
                             }
                         }
@@ -563,7 +542,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ("Reboiler duty (+ supplied)", c.reboiler_duty_w),
                     ] {
                         ui.label(label);
-                        ui.label(value_text(format_quantity(u, Quantity::Duty, q), stale));
+                        quantity_readout(ui, u, Quantity::Duty, q, stale);
                         ui.end_row();
                     }
                     for (label, q) in [
@@ -574,7 +553,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ] {
                         if let Some(q) = q {
                             ui.label(label);
-                            ui.label(value_text(format_quantity(u, Quantity::MolarFlow, q), stale));
+                            quantity_readout(ui, u, Quantity::MolarFlow, q, stale);
                             ui.end_row();
                         }
                     }
@@ -637,7 +616,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ("Reboiler duty (+ supplied)", c.reboiler_duty_w),
                     ] {
                         ui.label(label);
-                        ui.label(value_text(format_quantity(u, Quantity::Duty, q), stale));
+                        quantity_readout(ui, u, Quantity::Duty, q, stale);
                         ui.end_row();
                     }
                     for (label, q) in [
@@ -646,7 +625,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ("Reflux", c.liquid_flows_mol_s.first().copied().unwrap_or(0.0)),
                     ] {
                         ui.label(label);
-                        ui.label(value_text(format_quantity(u, Quantity::MolarFlow, q), stale));
+                        quantity_readout(ui, u, Quantity::MolarFlow, q, stale);
                         ui.end_row();
                     }
                     ui.label("Reflux liquid");
@@ -660,26 +639,17 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 }
                 if let Some(x) = &r.material_exchange {
                     ui.label("External material (+ into unit)");
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::MolarFlow, x.molar_flow_mol_s),
-                        stale,
-                    ));
+                    quantity_readout(ui, u, Quantity::MolarFlow, x.molar_flow_mol_s, stale);
                     ui.end_row();
                     if !stale && let Some(package) = &ed.package {
                         for (id, &flow) in package.components.iter().zip(&x.component_flows_mol_s) {
                             ui.label(id);
-                            ui.label(value_text(
-                                format_quantity(u, Quantity::MolarFlow, flow),
-                                false,
-                            ));
+                            quantity_readout(ui, u, Quantity::MolarFlow, flow, false);
                             ui.end_row();
                         }
                     }
                     ui.label("Enthalpy carried by material");
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::Duty, x.enthalpy_flow_w),
-                        stale,
-                    ));
+                    quantity_readout(ui, u, Quantity::Duty, x.enthalpy_flow_w, stale);
                     ui.end_row();
                 }
                 // Energy streams at the unit (#171), positive in the stream
@@ -705,7 +675,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         PortDirection::Outlet => "out",
                     };
                     ui.label(format!("{port} ({}, {arrow})", s.name));
-                    ui.label(value_text(format_quantity(u, Quantity::Duty, e.duty_w), st));
+                    quantity_readout(ui, u, Quantity::Duty, e.duty_w, st);
                     ui.end_row();
                 }
                 // Outlet summary of every connected material outlet.
@@ -725,8 +695,24 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         };
                         let current = ed.stream_status(s.id, fps);
                         let st = current == Some(ItemStatus::Stale) || stale;
-                        ui.label(format!("{} ({})", port.label(), s.name));
-                        ui.label(value_text(stream_summary(sr, u), st));
+                        ui.label(value_text(format!("{} ({})", port.label(), s.name), st));
+                        if sr.state.is_some() {
+                            ui.vertical(|ui| {
+                                for property in [
+                                    StreamProperty::Temperature,
+                                    StreamProperty::Pressure,
+                                    StreamProperty::MolarFlow,
+                                ] {
+                                    if let (Some(q), Some(value)) =
+                                        (property.quantity(), property.si_value(sr))
+                                    {
+                                        quantity_readout(ui, u, q, value, st);
+                                    }
+                                }
+                            });
+                        } else {
+                            ui.label(RichText::new("no flow (absent phase)").weak());
+                        }
                         ui.end_row();
                     }
                 }
@@ -737,15 +723,12 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     if !stale && let Some(package) = &ed.package {
                         for (id, flow) in package.components.iter().zip(&audit.component_flows_mol_s) {
                             ui.label(format!("{id} residual"));
-                            ui.label(format_quantity(u, Quantity::MolarFlow, *flow));
+                            quantity_readout(ui, u, Quantity::MolarFlow, *flow, false);
                             ui.end_row();
                         }
                     }
                     ui.label("Energy residual");
-                    ui.label(value_text(
-                        format_quantity(u, Quantity::Duty, audit.energy_w),
-                        stale,
-                    ));
+                    quantity_readout(ui, u, Quantity::Duty, audit.energy_w, stale);
                     ui.end_row();
                 }
                 if let (Some(c), Some(e)) =
@@ -834,18 +817,12 @@ fn stage_profile(
 ) {
     if let Some(height) = height {
         ui.label("Packed height");
-        ui.label(value_text(
-            format_quantity(units, Quantity::Length, height),
-            stale,
-        ));
+        quantity_readout(ui, units, Quantity::Length, height, stale);
         ui.end_row();
     }
     for (j, &t) in stages.iter().enumerate() {
         ui.label(format!("Stage {} temperature", j + 1));
-        ui.label(value_text(
-            format_quantity(units, Quantity::Temperature, t),
-            stale,
-        ));
+        quantity_readout(ui, units, Quantity::Temperature, t, stale);
         ui.end_row();
     }
 }
@@ -1037,7 +1014,7 @@ fn rotating_rows(
 ) {
     let row = |ui: &mut Ui, label: String, q: Quantity, v: f64| {
         ui.label(label);
-        ui.label(value_text(format_quantity(units, q, v), stale));
+        quantity_readout(ui, units, q, v, stale);
         ui.end_row();
     };
     row(
