@@ -5,7 +5,9 @@
 //! field helpers of this module (`choice`, `opt_field`, `value_field`,
 //! `count_field`, `note_row`, `drawn_only_note`).
 
-use eframe::egui::{Align, DragValue, Id, Layout, RichText, Ui, UiBuilder, vec2};
+use eframe::egui::{
+    Align, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder, accesskit::Action, vec2,
+};
 use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -26,6 +28,60 @@ mod solids;
 pub(super) mod spreadsheet;
 pub(super) mod user_unit;
 pub(super) use simple_logical::{adjustable_quantity, difference_quantity, measurement_quantity};
+
+/// Match a diagnostic's specification name against the controls that actually
+/// render for the active mode. More than one match is ambiguous.
+#[derive(Clone, Default)]
+pub(super) struct FieldLookup {
+    name: &'static str,
+    matches: Vec<(Id, Rect)>,
+}
+
+impl FieldLookup {
+    pub(super) fn begin(ui: &Ui, name: &'static str) {
+        ui.data_mut(|data| {
+            data.insert_temp(
+                Id::NULL,
+                Self {
+                    name,
+                    matches: Vec::new(),
+                },
+            );
+        });
+    }
+
+    fn record(ui: &Ui, label: &str, response: &Response) {
+        if !response.enabled() {
+            return;
+        }
+        let name = match label {
+            "Fraction to out 1" => "split fraction",
+            "Hot inlet − cold outlet" => "hot-end approach",
+            "Hot outlet − cold inlet" => "cold-end approach",
+            "Isentropic efficiency" | "Stage isentropic efficiency" => "efficiency",
+            "Intercooler outlet T" => "intercooler temperature",
+            "U (wall)" => "heat-transfer coefficient",
+            _ => label.split_once(" (").map_or(label, |(name, _)| name),
+        };
+        ui.data_mut(|data| {
+            if let Some(mut lookup) = data.get_temp::<Self>(Id::NULL)
+                && (label.eq_ignore_ascii_case(lookup.name)
+                    || name.eq_ignore_ascii_case(lookup.name))
+            {
+                lookup.matches.push((response.id, response.rect));
+                data.insert_temp(Id::NULL, lookup);
+            }
+        });
+    }
+
+    pub(super) fn finish(ui: &Ui) -> Option<(Id, Rect)> {
+        let lookup = ui.data_mut(|data| data.remove_temp::<Self>(Id::NULL))?;
+        match lookup.matches.as_slice() {
+            [target] => Some(*target),
+            _ => None,
+        }
+    }
+}
 
 /// Specification form; mutually exclusive choices use radio buttons
 /// (proposal section 3).
@@ -317,32 +373,54 @@ pub(super) fn note_row(ui: &mut Ui, text: &str) {
     ui.end_row();
 }
 
+fn spec_input(ui: &mut Ui, input: DragValue<'_>, label: Id) -> (Response, bool) {
+    let id = ui.next_auto_id();
+    let editing = ui.memory(|mem| mem.has_focus(id));
+    let response = ui
+        .add(input.clamp_existing_to_range(false))
+        .labelled_by(label);
+    // The spin button parses and clamps its old display text on blur.
+    // Changes typed while focused are already committed as the user types.
+    let edited = response.changed()
+        && (editing
+            || !response.lost_focus()
+            || response.dragged()
+            || ui.input(|input| {
+                [Action::SetValue, Action::Increment, Action::Decrement]
+                    .into_iter()
+                    .any(|action| input.num_accesskit_action_requests(id, action) > 0)
+            }));
+    (response, edited)
+}
+
 /// Edit the same SI quantity in either display set. Keep its unit outside the
 /// text edit so that it stays visible while typing.
-fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: DisplayUnits) {
-    let mut shown = u.si_to_display(q, *si);
+fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: DisplayUnits) -> Response {
+    let original = u.si_to_display(q, *si);
+    let mut shown = original;
     let symbol = u.symbol(q);
-    let response = right_aligned(ui, NUMBER_WIDTH, |ui| {
-        ui.add(
+    let (response, edited) = right_aligned(ui, NUMBER_WIDTH, |ui| {
+        spec_input(
+            ui,
             DragValue::new(&mut shown)
                 .min_size(vec2(NUMBER_WIDTH, ui.spacing().interact_size.y))
                 .speed(u.drag_speed(q))
                 .range(u.display_min(q)..=u.display_max(q))
-                // A stored out-of-range value is only clamped on edit.
-                .clamp_existing_to_range(false)
                 .max_decimals(6),
+            label,
         )
-        .labelled_by(label)
     });
-    if response.changed() {
+    if edited {
         *si = u.display_to_si(q, shown);
+    } else {
+        shown = original;
     }
     let unit = ui.label(RichText::new(symbol).weak());
     let full = format!("{shown:?} {symbol}");
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_description(&full));
-    response.on_hover_text(&full);
-    unit.on_hover_text(full);
+    unit.on_hover_text(&full);
+    response.on_hover_text(full)
 }
 
 /// An optional SI value edited in display units. Unset values are
@@ -365,10 +443,11 @@ pub(super) fn optional_field(
     u: DisplayUnits,
     required: bool,
 ) {
-    let label = ui.label(label);
+    let caption = ui.label(label);
     ui.horizontal(|ui| match value {
         Some(si) => {
-            quantity_input(ui, label.id, si, q, u);
+            let response = quantity_input(ui, caption.id, si, q, u);
+            FieldLookup::record(ui, label, &response);
             if ui.small_button("×").on_hover_text("Clear").clicked() {
                 *value = None;
             }
@@ -379,11 +458,11 @@ pub(super) fn optional_field(
                 let warning = Theme::from_visuals(ui.visuals()).warning;
                 ui.label(RichText::new("required").italics().color(warning));
             }
-            if ui
+            let enter = ui
                 .button("Enter value")
-                .on_hover_text("Enter a value (starts from standard conditions)")
-                .clicked()
-            {
+                .on_hover_text("Enter a value (starts from standard conditions)");
+            FieldLookup::record(ui, label, &enter);
+            if enter.clicked() {
                 *value = Some(starting_value(q));
             }
         }
@@ -393,8 +472,11 @@ pub(super) fn optional_field(
 
 /// A value that always has a default (for example a pressure drop of zero).
 fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: DisplayUnits) {
-    let label = ui.label(label);
-    ui.horizontal(|ui| quantity_input(ui, label.id, si, q, u));
+    let caption = ui.label(label);
+    ui.horizontal(|ui| {
+        let response = quantity_input(ui, caption.id, si, q, u);
+        FieldLookup::record(ui, label, &response);
+    });
     ui.end_row();
 }
 
@@ -406,13 +488,19 @@ fn count_field(
     n: &mut u16,
     range: std::ops::RangeInclusive<u16>,
 ) -> bool {
-    let label = ui.label(label);
-    let changed = ui
-        .add(DragValue::new(n).range(range).speed(0.05))
-        .labelled_by(label.id)
-        .changed();
+    let caption = ui.label(label);
+    let mut shown = *n;
+    let (response, edited) = spec_input(
+        ui,
+        DragValue::new(&mut shown).range(range).speed(0.05),
+        caption.id,
+    );
+    FieldLookup::record(ui, label, &response);
     ui.end_row();
-    changed
+    if edited {
+        *n = shown;
+    }
+    edited
 }
 
 /// Note shown in the form of a kind that is drawn only.

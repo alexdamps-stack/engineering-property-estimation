@@ -127,6 +127,7 @@ impl SolveJob {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(SolveOutcome::Failed(SolveFailure {
                 unit: None,
+                field: None,
                 message:
                     "The calculation stopped unexpectedly (worker thread ended without a result)."
                         .into(),

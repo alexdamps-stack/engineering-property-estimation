@@ -519,6 +519,7 @@ fn kinetics_form(ui: &mut Ui, kinetics: &mut Kinetics, components: &[String]) {
                     DragValue::new(v)
                         .speed(1.0)
                         .range(0.0..=f64::MAX)
+                        .clamp_existing_to_range(false)
                         .suffix(" kg/m³"),
                 );
                 if ui.small_button("×").on_hover_text("Clear").clicked() {
@@ -691,7 +692,12 @@ fn kinetic_rows(ui: &mut Ui, r: &mut KineticReaction, components: &[String], the
             }
             ui.end_row();
             ui.label("Exponent m");
-            ui.add(DragValue::new(exponent).speed(0.1).range(0.0..=f64::MAX));
+            ui.add(
+                DragValue::new(exponent)
+                    .speed(0.1)
+                    .range(0.0..=f64::MAX)
+                    .clamp_existing_to_range(false),
+            );
             ui.end_row();
         }
     }

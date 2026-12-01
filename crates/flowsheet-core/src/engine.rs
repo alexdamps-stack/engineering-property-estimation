@@ -9,9 +9,9 @@ use crate::units::simple_logical::{
 };
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
-    CalculationStatus, Diagnostic, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
-    PortDirection, PortMedium, PortRef, PressureSpec, SeparatorThermal, Stream, StreamId,
-    ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
+    CalculationStatus, Diagnostic, DiagnosticKind, EnergySourceDuty, ExchangerSpec, Flowsheet,
+    MixerPressure, PortDirection, PortMedium, PortRef, PressureSpec, SeparatorThermal, SpecIssue,
+    SpecProblem, Stream, StreamId, ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
 };
 use property_packages::{EquilibriumState, FlowsheetPackage};
 use std::collections::{BTreeMap, BTreeSet};
@@ -640,7 +640,22 @@ impl Flowsheet {
                 warnings,
                 reaction,
                 energy,
-            } = calculate_unit(u.kind, spec, &inputs, &ctx).map_err(|e| fail(id, e))?;
+            } = calculate_unit(u.kind, spec, &inputs, &ctx).map_err(|e| {
+                let mut failure = fail(id, e.message);
+                if let Some(field) = e.field {
+                    failure.diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::InvalidSpecification(
+                            id,
+                            SpecIssue {
+                                field,
+                                problem: SpecProblem::OutOfRange,
+                            },
+                        ),
+                        message: failure.message.clone(),
+                    });
+                }
+                failure
+            })?;
             if tears.is_empty() {
                 validate_empty_thermal_spec(spec, &inlets, &outlets, package)
                     .map_err(|e| fail(id, e))?;
@@ -978,6 +993,35 @@ fn requires_heat(
     Ok((target_h - h).abs() > SCALED_ENERGY_TOLERANCE * scale)
 }
 
+struct UnitCalculationError {
+    message: String,
+    field: Option<&'static str>,
+}
+
+impl UnitCalculationError {
+    fn specification(field: &'static str, message: &str) -> Self {
+        Self {
+            message: message.into(),
+            field: Some(field),
+        }
+    }
+}
+
+impl From<String> for UnitCalculationError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            field: None,
+        }
+    }
+}
+
+impl From<&str> for UnitCalculationError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 /// Calculates one unit. Core kinds are calculated here; group kinds are
 /// routed to their module in [`crate::units`].
 fn calculate_unit(
@@ -985,21 +1029,26 @@ fn calculate_unit(
     spec: &UnitSpec,
     unit_inputs: &UnitInputs,
     ctx: &CalcContext,
-) -> Result<UnitOutput, String> {
+) -> Result<UnitOutput, UnitCalculationError> {
     match spec {
         UnitSpec::Pressurize { .. } | UnitSpec::Expand { .. } => {
-            return units::rotating::calculate_core(kind, spec, unit_inputs, ctx);
+            return Ok(units::rotating::calculate_core(
+                kind,
+                spec,
+                unit_inputs,
+                ctx,
+            )?);
         }
-        UnitSpec::Rotating(s) => return units::rotating::calculate(kind, s, unit_inputs, ctx),
+        UnitSpec::Rotating(s) => return Ok(units::rotating::calculate(kind, s, unit_inputs, ctx)?),
         UnitSpec::HeatTransport(s) => {
-            return units::heat_transport::calculate(s, unit_inputs, ctx);
+            return Ok(units::heat_transport::calculate(s, unit_inputs, ctx)?);
         }
         UnitSpec::SimpleLogical(s) => {
-            return units::simple_logical::calculate(kind, s, unit_inputs, ctx);
+            return Ok(units::simple_logical::calculate(kind, s, unit_inputs, ctx)?);
         }
-        UnitSpec::Columns(s) => return units::columns::calculate(kind, s, unit_inputs, ctx),
-        UnitSpec::Multiphase(s) => return units::multiphase::calculate(s, unit_inputs, ctx),
-        UnitSpec::Solids(s) => return units::solids::calculate(kind, s, unit_inputs, ctx),
+        UnitSpec::Columns(s) => return Ok(units::columns::calculate(kind, s, unit_inputs, ctx)?),
+        UnitSpec::Multiphase(s) => return Ok(units::multiphase::calculate(s, unit_inputs, ctx)?),
+        UnitSpec::Solids(s) => return Ok(units::solids::calculate(kind, s, unit_inputs, ctx)?),
         _ => {}
     }
     let inputs = unit_inputs.material;
@@ -1022,13 +1071,7 @@ fn calculate_unit(
     let zero = |s: &MaterialStream| s.molar_flow_mol_s == 0.0;
     let pass_through =
         |count: usize| UnitOutput::new(vec![empty(); count], 0.0, vec![ZERO_FLOW_WARNING.into()]);
-    let pressure = |p: f64, drop: f64| {
-        if (p - drop).is_finite() && p - drop > 0.0 {
-            Ok(p - drop)
-        } else {
-            Err("pressure drop leaves nonpositive absolute outlet pressure".to_string())
-        }
-    };
+    let pressure = |p, drop| outlet_pressure_after_drop(p, drop, "pressure drop");
     let ph =
         |s: &EquilibriumState, p, h| pkg.ph(&s.mole_fractions, p, h).map_err(|e| e.to_string());
     let tp =
@@ -1097,9 +1140,10 @@ fn calculate_unit(
                 MixerPressure::LowestInlet => pmin,
                 MixerPressure::Specified(Some(p)) if p <= pmin => p,
                 _ => {
-                    return Err(
-                        "mixer outlet pressure exceeds lowest flowing inlet pressure".into(),
-                    );
+                    return Err(UnitCalculationError::specification(
+                        "outlet pressure",
+                        "mixer outlet pressure exceeds lowest flowing inlet pressure",
+                    ));
                 }
             };
             Ok(UnitOutput::new(
@@ -1155,7 +1199,12 @@ fn calculate_unit(
             let p = match spec {
                 PressureSpec::OutletPressure(Some(p)) if p <= a.pressure_pa => p,
                 PressureSpec::PressureDrop(Some(drop)) => pressure(a.pressure_pa, drop)?,
-                _ => return Err("valve outlet pressure exceeds inlet pressure".into()),
+                _ => {
+                    return Err(UnitCalculationError::specification(
+                        "outlet pressure",
+                        "valve outlet pressure exceeds inlet pressure",
+                    ));
+                }
             };
             Ok(UnitOutput::new(
                 vec![stream(inputs[0].molar_flow_mol_s, ph(a, p, a.enthalpy())?)],
@@ -1244,10 +1293,10 @@ fn calculate_unit(
             // side passes through empty, the flowing side keeps its enthalpy
             // and only takes its pressure drop.
             let mut outlets = Vec::new();
-            for (s, drop) in inputs
-                .iter()
-                .zip([hot_pressure_drop_pa, cold_pressure_drop_pa])
-            {
+            for (s, (drop, field)) in inputs.iter().zip([
+                (hot_pressure_drop_pa, "hot-side pressure drop"),
+                (cold_pressure_drop_pa, "cold-side pressure drop"),
+            ]) {
                 outlets.push(if zero(s) {
                     empty()
                 } else {
@@ -1256,7 +1305,8 @@ fn calculate_unit(
                     if drop == 0.0 {
                         stream(n, a.clone())
                     } else {
-                        stream(n, ph(a, pressure(a.pressure_pa, drop)?, a.enthalpy())?)
+                        let p = outlet_pressure_after_drop(a.pressure_pa, drop, field)?;
+                        stream(n, ph(a, p, a.enthalpy())?)
                     }
                 });
             }
@@ -1290,8 +1340,16 @@ fn calculate_unit(
             let cold = state(&inputs[1])?;
             let nh = positive_flow(&inputs[0])?;
             let nc = positive_flow(&inputs[1])?;
-            let hp = pressure(hot.pressure_pa, hot_pressure_drop_pa)?;
-            let cp = pressure(cold.pressure_pa, cold_pressure_drop_pa)?;
+            let hp = outlet_pressure_after_drop(
+                hot.pressure_pa,
+                hot_pressure_drop_pa,
+                "hot-side pressure drop",
+            )?;
+            let cp = outlet_pressure_after_drop(
+                cold.pressure_pa,
+                cold_pressure_drop_pa,
+                "cold-side pressure drop",
+            )?;
             let approach_duty = |flow, h_high: f64, h_low: f64| {
                 let delta_h = h_high - h_low;
                 let q: f64 = flow * delta_h;
@@ -1388,7 +1446,7 @@ fn calculate_unit(
             let a = state(&inputs[0])?;
             let inlet = inputs[0].component_flows_mol_s(a.mole_fractions.len());
             let (flows, terms) = reaction::convert(&chemistry, reactions, &inlet)?;
-            react(
+            Ok(react(
                 &inputs[0],
                 flows,
                 terms,
@@ -1396,7 +1454,7 @@ fn calculate_unit(
                 thermal,
                 pressure(a.pressure_pa, pressure_drop_pa)?,
                 pkg,
-            )
+            )?)
         }
         UnitSpec::YieldReactor {
             ref mass_yields,
@@ -1409,7 +1467,7 @@ fn calculate_unit(
             let inlet = inputs[0].component_flows_mol_s(a.mole_fractions.len());
             let (flows, terms, warnings) =
                 reaction::yields(&chemistry, mass_yields, inerts, &inlet)?;
-            react(
+            Ok(react(
                 &inputs[0],
                 flows,
                 terms,
@@ -1417,41 +1475,41 @@ fn calculate_unit(
                 thermal,
                 pressure(a.pressure_pa, pressure_drop_pa)?,
                 pkg,
-            )
+            )?)
         }
         UnitSpec::EquilibriumReactor {
             ref reactions,
             equilibrium,
             thermal,
             pressure_drop_pa,
-        } => reactors::equilibrium_reactor(
+        } => Ok(reactors::equilibrium_reactor(
             &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
             reactions,
             equilibrium,
             thermal,
-        ),
+        )?),
         UnitSpec::GibbsReactor {
             ref inerts,
             equilibrium,
             thermal,
             pressure_drop_pa,
-        } => reactors::gibbs_reactor(
+        } => Ok(reactors::gibbs_reactor(
             &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
             inerts,
             equilibrium,
             thermal,
-        ),
+        )?),
         UnitSpec::Cstr {
             ref kinetics,
             volume_m3: Some(volume),
             thermal,
             pressure_drop_pa,
-        } => reactors::cstr(
+        } => Ok(reactors::cstr(
             &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
             kinetics,
             volume,
             thermal,
-        ),
+        )?),
         UnitSpec::PlugFlow {
             ref kinetics,
             length_m: Some(length),
@@ -1461,19 +1519,42 @@ fn calculate_unit(
         } => {
             let feed = reactor_feed(&inputs[0], pkg, 0.0)?;
             pressure(feed.pressure, pressure_drop_pa)?;
-            reactors::plug_flow(&feed, kinetics, length, diameter, thermal, pressure_drop_pa)
+            Ok(reactors::plug_flow(
+                &feed,
+                kinetics,
+                length,
+                diameter,
+                thermal,
+                pressure_drop_pa,
+            )?)
         }
         UnitSpec::Batch {
             ref kinetics,
             reaction_time_s: Some(time),
             thermal,
-        } => reactors::batch(
+        } => Ok(reactors::batch(
             &reactor_feed(&inputs[0], pkg, 0.0)?,
             kinetics,
             time,
             thermal,
-        ),
+        )?),
         _ => Err("unsupported or incomplete unit specification".into()),
+    }
+}
+
+fn outlet_pressure_after_drop(
+    inlet_pa: f64,
+    drop_pa: f64,
+    field: &'static str,
+) -> Result<f64, UnitCalculationError> {
+    let outlet_pa = inlet_pa - drop_pa;
+    if outlet_pa.is_finite() && outlet_pa > 0.0 {
+        Ok(outlet_pa)
+    } else {
+        Err(UnitCalculationError::specification(
+            field,
+            "pressure drop leaves nonpositive absolute outlet pressure",
+        ))
     }
 }
 
@@ -1482,20 +1563,16 @@ fn reactor_feed<'a>(
     inlet: &'a MaterialStream,
     pkg: &'a dyn FlowsheetPackage,
     pressure_drop: f64,
-) -> Result<reactors::Feed<'a>, String> {
+) -> Result<reactors::Feed<'a>, UnitCalculationError> {
     let state = inlet
         .state
         .as_ref()
         .ok_or("inlet has no material phase; cannot apply a thermodynamic specification")?;
-    let p = state.pressure_pa - pressure_drop;
-    if !(p.is_finite() && p > 0.0) {
-        return Err("pressure drop leaves nonpositive absolute outlet pressure".into());
-    }
     Ok(reactors::Feed {
         inlet,
         state,
         flows: inlet.component_flows_mol_s(state.mole_fractions.len()),
-        pressure: p,
+        pressure: outlet_pressure_after_drop(state.pressure_pa, pressure_drop, "pressure drop")?,
         pkg,
         chemistry: Chemistry::of(pkg).map_err(|e| e.to_string())?,
     })

@@ -198,7 +198,7 @@ Each unit and stream has one status. Status uses **color, shape and text**. Equi
 | Failed (non-convergence, missing parameters) | Red ✕ badge | Message names the cause |
 | Stale (input changed since last solve) | Neutral dashes and dashed outline | Readable italic values with "Stale (recalculate)" status |
 
-The message list links each message to its unit or stream; clicking selects it on the canvas. Diagnostics show solver iterations, residuals, and the model/data versions for the selected item.
+Messages with an associated unit link to it. Click a link or activate it with the keyboard to select the unit, bring it into view and open its inspector. When the message names a specification the inspector can identify, it scrolls to the corresponding control and gives it keyboard focus. Other linked messages show the diagnostic alongside the unit's specifications. Flowsheet-wide messages stay in the Messages pane.
 
 ### 4.7 GUI framework candidates
 

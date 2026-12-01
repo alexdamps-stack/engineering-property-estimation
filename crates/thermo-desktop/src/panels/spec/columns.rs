@@ -91,23 +91,26 @@ fn distillation_form(
     units: DisplayUnits,
     components: &[String],
 ) {
-    count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS);
-    count_field(
+    if count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS) {
+        s.feed_stages.truncate(usize::from(s.feeds));
+    }
+    if count_field(
         ui,
         "Liquid side draws",
         &mut s.side_draws,
         0..=MAX_COLUMN_PORTS,
-    );
-    s.feed_stages.truncate(usize::from(s.feeds));
-    s.liquid_draws.truncate(usize::from(s.side_draws));
+    ) {
+        s.liquid_draws.truncate(usize::from(s.side_draws));
+    }
 
-    count_field(
+    if count_field(
         ui,
         "Vapor side draws",
         &mut s.vapor_side_draws,
         0..=MAX_COLUMN_PORTS,
-    );
-    s.vapor_draws.truncate(usize::from(s.vapor_side_draws));
+    ) {
+        s.vapor_draws.truncate(usize::from(s.vapor_side_draws));
+    }
 
     internals_form(ui, &mut s.internals, units);
     condenser_form(ui, &mut s.condenser, units);
@@ -197,8 +200,13 @@ fn petroleum_form(
     units: DisplayUnits,
     components: &[String],
 ) {
-    count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS);
-    count_field(ui, "Side products", &mut s.side_draws, 0..=MAX_COLUMN_PORTS);
+    if count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS) {
+        s.feed_stages.truncate(usize::from(s.feeds));
+    }
+    if count_field(ui, "Side products", &mut s.side_draws, 0..=MAX_COLUMN_PORTS) {
+        s.products.truncate(usize::from(s.side_draws));
+        s.side_strippers.truncate(usize::from(s.side_draws));
+    }
     ui.label("Product curve basis");
     ui.checkbox(
         &mut s.include_light_ends,
@@ -211,9 +219,6 @@ fn petroleum_form(
             "Uses saturated liquid equivalents at 60 °F. D86 is unavailable on this basis.",
         );
     }
-    s.feed_stages.truncate(usize::from(s.feeds));
-    s.products.truncate(usize::from(s.side_draws));
-    s.side_strippers.truncate(usize::from(s.side_draws));
     internals_form(ui, &mut s.internals, units);
     condenser_form(ui, &mut s.condenser, units);
     pressure_form(
@@ -563,6 +568,7 @@ fn cut_point_form(
     ui.add(
         DragValue::new(&mut cut.volume_percent)
             .range(0.0..=max)
+            .clamp_existing_to_range(false)
             .speed(0.5)
             .max_decimals(3)
             .suffix(" vol%"),
@@ -584,6 +590,7 @@ fn cut_point_form(
                 .add(
                     DragValue::new(&mut shown)
                         .range(0.0..=f64::MAX)
+                        .clamp_existing_to_range(false)
                         .speed(units.drag_speed(Quantity::MolarFlow))
                         .suffix(format!(" {}", units.symbol(Quantity::MolarFlow))),
                 )
@@ -1008,8 +1015,13 @@ fn rate_based_form(
     let label = ui.label("Packing critical surface tension (N/m)");
     ui.horizontal(|ui| match &mut rate.critical_surface_tension_n_m {
         Some(value) => {
-            ui.add(DragValue::new(value).speed(0.001).range(0.001..=0.5))
-                .labelled_by(label.id);
+            ui.add(
+                DragValue::new(value)
+                    .speed(0.001)
+                    .range(0.001..=0.5)
+                    .clamp_existing_to_range(false),
+            )
+            .labelled_by(label.id);
             if ui.small_button("×").on_hover_text("Clear").clicked() {
                 rate.critical_surface_tension_n_m = None;
             }
