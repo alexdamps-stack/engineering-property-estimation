@@ -68,9 +68,6 @@ pub(crate) fn dropdown<T: Copy + PartialEq>(
                 Action::Expand
             });
         }
-        if expanded {
-            node.push_controlled(popup_id.accesskit_id());
-        }
         // The Windows Value pattern reads the current text set by ComboBox.
         #[cfg(target_os = "windows")]
         node.set_read_only();

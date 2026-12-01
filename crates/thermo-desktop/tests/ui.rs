@@ -536,17 +536,16 @@ fn dropdowns_expose_current_values_expansion_and_selection() {
             );
         };
         let check_selection = |h: &Harness<FlowsheetApp>, current, other| {
-            let node = dropdown_trigger(h, label).accesskit_node();
-            let list = node.controls().next().expect("controlled list");
-            assert_eq!(list.role(), Role::ListBox);
+            let trigger = dropdown_trigger(h, label);
+            let list = trigger.get_by_role(Role::ListBox);
             assert_eq!(
-                h.get_by_role_and_label(Role::ListBoxOption, current)
+                list.get_by_role_and_label(Role::ListBoxOption, current)
                     .accesskit_node()
                     .is_selected(),
                 Some(true)
             );
             assert_eq!(
-                h.get_by_role_and_label(Role::ListBoxOption, other)
+                list.get_by_role_and_label(Role::ListBoxOption, other)
                     .accesskit_node()
                     .is_selected(),
                 Some(false)
