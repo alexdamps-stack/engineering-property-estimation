@@ -5,9 +5,8 @@ use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::format_utc;
 
 use super::presentation::{StreamProperty, component_names, fraction_text, stream_result};
-use super::{status_line, value_text};
+use super::{result_warning, status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
-use crate::symbols::Theme;
 use crate::units::{DisplayUnitsExt, Quantity, format_quantity, format_value};
 
 pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
@@ -57,7 +56,6 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let fps = ed.fingerprints();
     ui.add_space(8.0);
     ui.strong("Results");
-    let theme = Theme::from_visuals(ui.visuals());
     let u = ed.units;
     let components = component_names(ed);
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -149,7 +147,7 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                 }
             });
         for w in &r.warnings {
-            ui.colored_label(theme.warning, format!("⚠ {w}"));
+            result_warning(ui, w, stale);
         }
         ui.collapsing("Diagnostics and provenance", |ui| {
             if let Some(results) = &ed.results {

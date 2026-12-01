@@ -35,18 +35,15 @@ pub enum BottomTab {
 
 /// Glyph, label and colour of a status.
 pub fn status_style(status: ItemStatus, theme: &Theme) -> (&'static str, &'static str, Color32) {
-    match status {
-        ItemStatus::Underspecified => ("!", "Underspecified", theme.warning),
-        ItemStatus::Ready => ("-", "Ready (not solved)", theme.muted),
-        ItemStatus::Solved => ("✔", "Solved", theme.ok),
-        ItemStatus::Warning => ("⚠", "Warning", theme.warning),
-        ItemStatus::Failed => ("✖", "Failed", theme.error),
-        ItemStatus::Stale => (
-            "~",
-            "Stale: inputs changed since the last solve",
-            theme.muted,
-        ),
-    }
+    let (glyph, label) = match status {
+        ItemStatus::Underspecified => ("!", "Underspecified"),
+        ItemStatus::Ready => ("-", "Ready (not solved)"),
+        ItemStatus::Solved => ("✔", "Solved"),
+        ItemStatus::Warning => ("⚠", "Warning"),
+        ItemStatus::Failed => ("✖", "Failed"),
+        ItemStatus::Stale => ("--", "Stale (recalculate)"),
+    };
+    (glyph, label, theme.status_color(status))
 }
 
 fn status_line(ui: &mut Ui, status: ItemStatus) {
@@ -63,13 +60,23 @@ fn status_line(ui: &mut Ui, status: ItemStatus) {
     });
 }
 
-/// A result value; stale values are grey italic and marked.
+/// A result value; stale values stay at normal text contrast and are marked.
 fn value_text(text: String, stale: bool) -> RichText {
     if stale {
-        RichText::new(format!("{text} (stale)")).italics().weak()
+        RichText::new(format!("{text} (stale)")).italics()
     } else {
         RichText::new(text)
     }
+}
+
+fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
+    let status = if stale {
+        ItemStatus::Stale
+    } else {
+        ItemStatus::Warning
+    };
+    let (glyph, label, color) = status_style(status, &Theme::from_visuals(ui.visuals()));
+    ui.colored_label(color, format!("{glyph} {label} · {warning}"));
 }
 
 /// Properties panel. Returns `true` if the user asked for a new project.

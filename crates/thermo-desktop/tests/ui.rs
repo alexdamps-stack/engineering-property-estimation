@@ -2182,7 +2182,9 @@ fn balance_audit_form_reports_residuals_and_missing_references() {
     finish_solve(&mut h);
     h.get_by_label("Energy residual");
     h.get_by_label("methane residual");
-    h.get_by_label("⚠ Balance audit failed to close within component and energy tolerances.");
+    h.get_by_label(
+        "⚠ Warning · Balance audit failed to close within component and energy tolerances.",
+    );
     assert_eq!(
         statuses(&mut h)
             .iter()
@@ -3855,14 +3857,18 @@ fn stream_table_announces_missing_stale_and_failed_results() {
             .label()
             .unwrap()
     };
-    assert!(name(&h, "expand").ends_with("°C. Stale result"));
+    assert!(name(&h, "expand").ends_with("°C. Stale result. Recalculation needed"));
     key(&mut h, Key::F5);
     finish_solve(&mut h);
     assert_eq!(
         h.state().editor().failure.as_ref().unwrap().unit,
         Some(valve)
     );
-    assert!(name(&h, "expand").ends_with("°C. Stale result. Latest flowsheet solve failed"));
+    assert!(
+        name(&h, "expand")
+            .ends_with("°C. Stale result. Recalculation needed. Latest flowsheet solve failed")
+    );
+    h.get_by_label_contains("Latest flowsheet solve failed. See Messages.");
     assert!(name(&h, "A").ends_with("°C. Current result"));
 }
 
@@ -3904,6 +3910,76 @@ fn snapshot_stale_and_failed_after_valve_edit() {
     ed.selection = Some(Selection::Unit(sep));
     let mut h = harness(app, egui::Theme::Light);
     check_snapshot(&mut h, "failed_valve_light");
+}
+
+fn semantic_states_app() -> FlowsheetApp {
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let unit = |kind| ed.fs.units().find(|u| u.kind == kind).unwrap().id;
+    let (cooler, mixer, valve) = (
+        unit(UnitKind::Cooler),
+        unit(UnitKind::Mixer),
+        unit(UnitKind::Valve),
+    );
+    let sink = ed.add_unit_at(UnitKind::EnergySink, egui::pos2(360.0, 180.0));
+    ed.connect(PortRef::new(cooler, 2), PortRef::new(sink, 0))
+        .unwrap();
+    solve_now(&mut app);
+
+    let ed = app.editor_mut();
+    let feed_stream = ed.fs.streams().find(|s| s.name == "A").unwrap().id;
+    let results = ed.results.as_mut().unwrap();
+    let warning = "Example result warning for the visual regression.";
+    results
+        .units
+        .get_mut(&mixer)
+        .unwrap()
+        .warnings
+        .push(warning.into());
+    results
+        .streams
+        .get_mut(&feed_stream)
+        .unwrap()
+        .warnings
+        .push(warning.into());
+    ed.fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(6.0e6)),
+        },
+    );
+    ed.start_solve(None);
+    ed.wait_for_solve();
+    assert_eq!(ed.failure.as_ref().and_then(|f| f.unit), Some(valve));
+    ed.selection = Some(Selection::Unit(valve));
+
+    app
+}
+
+#[test]
+fn snapshot_semantic_states_light() {
+    snapshot_semantic_states(egui::Theme::Light, "light");
+}
+
+#[test]
+fn snapshot_semantic_states_dark() {
+    snapshot_semantic_states(egui::Theme::Dark, "dark");
+}
+
+fn snapshot_semantic_states(theme: egui::Theme, name: &str) {
+    let mut h = harness(semantic_states_app(), theme);
+    h.get_by_label_contains("Solve failed:").focus();
+    h.run();
+    assert!(h.get_by_label_contains("Solve failed:").is_focused());
+    check_snapshot(&mut h, &format!("semantic_messages_{name}"));
+
+    h.get_by_label("Stream table").click();
+    h.run();
+    let stale_cell = "Stream expand, Temperature, ";
+    h.get_by_label_contains(stale_cell).focus();
+    h.run();
+    assert!(h.get_by_label_contains(stale_cell).is_focused());
+    check_snapshot(&mut h, &format!("semantic_stream_table_{name}"));
 }
 
 /// Framework evaluation (#52): CPU time per frame of the whole window with a

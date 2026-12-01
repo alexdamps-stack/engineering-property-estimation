@@ -40,7 +40,7 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             },
             text: format!(
                 "Recycle {}: {} iterations, max scaled residual {:.2e}; tears {:?}",
-                if current { "converged" } else { "result stale" },
+                if current { "converged" } else { "result" },
                 r.iterations,
                 r.max_scaled_residual,
                 r.tears
@@ -143,12 +143,22 @@ pub(super) fn messages(ui: &mut Ui, ed: &mut Editor, items: Vec<Message>) {
                 RichText::new("No open items: topology and specifications are complete.").weak(),
             );
         }
+        // Leave room for an outline above the first focusable message.
+        ui.add_space(2.0);
         for m in items {
-            let (glyph, _, color) = status_style(m.status, &theme);
-            let text = RichText::new(format!("{glyph} {}", m.text)).color(color);
+            let (glyph, label, color) = status_style(m.status, &theme);
+            let text = match m.status {
+                ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale => {
+                    format!("{glyph} {label} · {}", m.text)
+                }
+                _ => format!("{glyph} {}", m.text),
+            };
+            let text = RichText::new(text).color(color);
             match m.unit {
                 Some(unit) => {
-                    if ui.link(text).clicked() {
+                    let link = ui.link(text);
+                    theme.focus_outline(ui, &link, -2.0);
+                    if link.clicked() {
                         ed.selection = Some(Selection::Unit(unit));
                     }
                 }

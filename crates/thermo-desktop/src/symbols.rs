@@ -10,7 +10,7 @@
 //! the pipe lines drawn beside each symbol on the sheet are left out (the
 //! canvas streams take their place), the geometry is scaled uniformly into
 //! the unit's block, curves are flattened to polylines, the line work is
-//! recoloured for the theme and state, and the body is masked with the
+//! recoloured for the theme, and the body is masked with the
 //! background colour.
 //!
 //! [`TRACED`] lists the asset chosen for each unit kind. Connection ports
@@ -24,11 +24,16 @@
 
 use std::sync::OnceLock;
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, Visuals, pos2, vec2};
+use eframe::egui::{
+    Color32, Painter, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Ui, Vec2, Visuals, pos2,
+    vec2,
+};
 use flowsheet_core::UnitKind;
 use usvg::tiny_skia_path::{PathSegment, Point};
 
-/// Colours used on the canvas, derived from the active light/dark visuals.
+use crate::editor::ItemStatus;
+
+/// Drafting and semantic colours for the active light/dark visuals.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     /// Drawing background (model space or paper).
@@ -43,6 +48,10 @@ pub struct Theme {
     pub muted: Color32,
     /// Selection highlight and grips.
     pub select: Color32,
+    /// Selection background for panel controls.
+    select_fill: Color32,
+    /// Continuous outline for keyboard focus.
+    focus: Color32,
     /// Snap marker on free nozzles.
     pub snap: Color32,
     /// Warnings (amber), on the canvas and in the surrounding panels.
@@ -51,6 +60,8 @@ pub struct Theme {
     pub error: Color32,
     /// Current, solved results (green check badges).
     pub ok: Color32,
+    /// Stale results (neutral dashed badges and labels).
+    pub stale: Color32,
 }
 
 impl Theme {
@@ -63,11 +74,14 @@ impl Theme {
                 grid_major: Color32::from_rgb(54, 64, 76),
                 line: Color32::from_rgb(240, 240, 240),
                 muted: Color32::from_rgb(128, 138, 150),
-                select: Color32::from_rgb(30, 144, 255),
+                select: Color32::from_rgb(118, 183, 255),
+                select_fill: Color32::from_rgb(35, 56, 78),
+                focus: Color32::from_rgb(182, 216, 255),
                 snap: Color32::from_rgb(255, 200, 0),
-                warning: Color32::from_rgb(210, 153, 34),
-                error: Color32::from_rgb(248, 81, 73),
-                ok: Color32::from_rgb(63, 185, 80),
+                warning: Color32::from_rgb(242, 189, 103),
+                error: Color32::from_rgb(255, 141, 141),
+                ok: Color32::from_rgb(107, 203, 157),
+                stale: Color32::from_rgb(173, 184, 199),
             }
         } else {
             Self {
@@ -76,12 +90,45 @@ impl Theme {
                 grid_major: Color32::from_rgb(222, 226, 232),
                 line: Color32::BLACK,
                 muted: Color32::from_rgb(140, 140, 140),
-                select: Color32::from_rgb(0, 102, 214),
+                select: Color32::from_rgb(0, 88, 173),
+                select_fill: Color32::from_rgb(217, 234, 251),
+                focus: Color32::from_rgb(0, 62, 128),
                 snap: Color32::from_rgb(214, 130, 0),
-                warning: Color32::from_rgb(154, 103, 0),
-                error: Color32::from_rgb(207, 34, 46),
-                ok: Color32::from_rgb(26, 127, 55),
+                warning: Color32::from_rgb(131, 84, 0),
+                error: Color32::from_rgb(174, 37, 53),
+                ok: Color32::from_rgb(23, 110, 69),
+                stale: Color32::from_rgb(88, 101, 121),
             }
+        }
+    }
+
+    pub(crate) fn status_color(&self, status: ItemStatus) -> Color32 {
+        match status {
+            ItemStatus::Underspecified | ItemStatus::Warning => self.warning,
+            ItemStatus::Ready | ItemStatus::Stale => self.stale,
+            ItemStatus::Solved => self.ok,
+            ItemStatus::Failed => self.error,
+        }
+    }
+
+    pub(crate) fn style_controls(ui: &mut Ui) {
+        let theme = Self::from_visuals(ui.visuals());
+        let visuals = ui.visuals_mut();
+        visuals.selection.bg_fill = theme.select_fill;
+        visuals.selection.stroke.color = theme.select;
+        visuals.widgets.active.bg_stroke = Stroke::new(2.0, theme.focus);
+        visuals.hyperlink_color = theme.select;
+    }
+
+    /// Draw focus for controls whose egui widgets have no full focus border.
+    pub(crate) fn focus_outline(&self, ui: &Ui, response: &Response, inset: f32) {
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect.shrink(inset),
+                2,
+                Stroke::new(2.0, self.focus),
+                StrokeKind::Inside,
+            );
         }
     }
 }

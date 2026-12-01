@@ -187,16 +187,16 @@ This workflow is also the A9 acceptance script.
 
 ### 4.6 Status and error display
 
-Each unit and stream has one status. Status is shown by **color and icon**, so it is readable without color perception.
+Each unit and stream has one status. Status uses **color, shape and text**. Equipment drawings stay neutral. Blue CAD grips mark selection, and a continuous outline marks keyboard focus.
 
 | Status | Canvas | Values in tables |
 |---|---|---|
-| Underspecified | Grey outline, `!` badge | Missing inputs highlighted |
+| Underspecified | Amber `!` badge | Missing inputs highlighted |
 | Ready (not solved) | Normal outline | Empty |
-| Solved | Normal outline, ✓ badge | Normal |
-| Warning (for example out of declared domain, single phase in separator) | Amber outline, ⚠ badge | Value shown with ⚠; tooltip names the reason |
-| Failed (non-convergence, missing parameters) | Red outline, ✕ badge | No value; message names the cause |
-| Stale (input changed since last solve) | Dashed outline | Grey italic values marked "stale" |
+| Solved | Green ✓ badge | Current values |
+| Warning (for example out of declared domain, single phase in separator) | Amber ⚠ badge | Current values with a warning status |
+| Failed (non-convergence, missing parameters) | Red ✕ badge | Message names the cause |
+| Stale (input changed since last solve) | Neutral dashes and dashed outline | Readable italic values with "Stale (recalculate)" status |
 
 The message list links each message to its unit or stream; clicking selects it on the canvas. Diagnostics show solver iterations, residuals, and the model/data versions for the selected item.
 
