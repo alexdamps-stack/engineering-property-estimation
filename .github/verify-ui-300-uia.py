@@ -135,14 +135,50 @@ for node in (table, a, b):
     assert not any(patterns.values()) and not label
 
 foreground()
-focus(a_name, grid)
-key(0x27)
-wait(lambda: has_focus(b_name, grid), "Right arrow focuses stream B temperature")
-pressure = "Stream B, Pressure, 50.0000 bar(a). Current result"
-key(0x28)
-wait(lambda: has_focus(pressure, grid), "Down arrow focuses stream B pressure")
-print(f"UIA SetFocus, Right, Down | {a_name} -> {b_name} -> {pressure}")
 copy = wait(lambda: find(window(), "Copy"), "Copy")
 pattern(copy, 10000).QueryInterface(uia.IUIAutomationInvokePattern).Invoke()
 wait(lambda: find(window(), "Stream table copied as tab-separated text."), "Copy confirmation")
 print("Copy remains actionable through the native API.")
+
+def directional_key(code):
+    scan = user32.MapVirtualKeyW(code, 0)
+    user32.keybd_event(code, scan, 1, 0)
+    user32.keybd_event(code, scan, 3, 0)
+
+print(f"UIA SetFocus on A temperature | IsKeyboardFocusable={a.CurrentIsKeyboardFocusable}")
+a.SetFocus()
+time.sleep(0.5)
+print(f"After SetFocus | HasKeyboardFocus={has_focus(a_name, grid)}")
+report_focus()
+
+# Reach the roving result tab stop using Windows keyboard input from anywhere
+# in the foreground application. UIA reports the focused datum after each arrow.
+entry_name = children(rows[1])[2].CurrentName
+for index in range(120):
+    if has_focus(entry_name, grid):
+        break
+    key(0x09)
+    time.sleep(0.12)
+    if index < 12:
+        report_focus()
+else:
+    raise AssertionError(f"Tab never reached {entry_name!r}")
+
+for label in (
+    children(rows[2])[2].CurrentName,
+    children(rows[3])[2].CurrentName,
+    a_name,
+):
+    directional_key(0x28)
+    wait(lambda: has_focus(label, grid), f"Down arrow focuses {label}")
+directional_key(0x27)
+wait(lambda: has_focus(b_name, grid), "Right arrow focuses stream B temperature")
+pressure = "Stream B, Pressure, 50.0000 bar(a). Current result"
+directional_key(0x28)
+wait(lambda: has_focus(pressure, grid), "Down arrow focuses stream B pressure")
+print(f"Native Windows Tab, Down, Right, Down | {entry_name} -> {a_name} -> {b_name} -> {pressure}")
+
+find(grid(), a_name).SetFocus()
+time.sleep(0.5)
+print(f"After direct UIA SetFocus from B pressure to A temperature | HasKeyboardFocus={has_focus(a_name, grid)}")
+report_focus()
