@@ -46,10 +46,49 @@ def key(code):
     user32.keybd_event(code, 0, 0, 0)
     user32.keybd_event(code, 0, 2, 0)
 
+def report_focus():
+    focused = automation.GetFocusedElement()
+    print(f"foreground HWND={user32.GetForegroundWindow()} expected={hwnd} "
+          f"focused UIA name={focused.CurrentName if focused else None!r}", flush=True)
+
+def foreground():
+    from ctypes import wintypes
+
+    current = ctypes.windll.kernel32.GetCurrentThreadId()
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    for func in (user32.SetForegroundWindow, user32.BringWindowToTop, user32.SetFocus, user32.SetActiveWindow):
+        func.argtypes = [wintypes.HWND]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow(hwnd, 9)
+    user32.SetForegroundWindow(hwnd)
+    if user32.GetForegroundWindow() != hwnd:
+        key(0x12)
+        user32.SetForegroundWindow(hwnd)
+    app_thread = user32.GetWindowThreadProcessId(hwnd, None)
+    if user32.AttachThreadInput(current, app_thread, True):
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetActiveWindow(hwnd)
+            user32.SetFocus(hwnd)
+        finally:
+            user32.AttachThreadInput(current, app_thread, False)
+    report_focus()
+
+def has_focus(label, container=window):
+    item = find(container(), label)
+    return bool(item and item.CurrentHasKeyboardFocus)
+
 def focus(label, container=window):
     item = wait(lambda: find(container(), label), label)
+    print(f"SetFocus on {label!r} | IsKeyboardFocusable={item.CurrentIsKeyboardFocusable}", flush=True)
     item.SetFocus()
-    wait(lambda: automation.GetFocusedElement().CurrentName == label, f"keyboard focus on {label}")
+    try:
+        wait(lambda: has_focus(label, container), f"keyboard focus on {label}")
+    except AssertionError:
+        report_focus()
+        raise
 
 solve = wait(lambda: find(window(), "Solve (F5)"), "Solve (F5)")
 pattern(solve, 10000).QueryInterface(uia.IUIAutomationInvokePattern).Invoke()
@@ -95,12 +134,13 @@ for node in (table, a, b):
     print(f"{node.CurrentName} | patterns={patterns} | LabeledBy={label!r}")
     assert not any(patterns.values()) and not label
 
+foreground()
 focus(a_name, grid)
 key(0x27)
-wait(lambda: automation.GetFocusedElement().CurrentName == b_name, "Right arrow focuses stream B temperature")
+wait(lambda: has_focus(b_name, grid), "Right arrow focuses stream B temperature")
 pressure = "Stream B, Pressure, 50.0000 bar(a). Current result"
 key(0x28)
-wait(lambda: automation.GetFocusedElement().CurrentName == pressure, "Down arrow focuses stream B pressure")
+wait(lambda: has_focus(pressure, grid), "Down arrow focuses stream B pressure")
 print(f"UIA SetFocus, Right, Down | {a_name} -> {b_name} -> {pressure}")
 copy = wait(lambda: find(window(), "Copy"), "Copy")
 pattern(copy, 10000).QueryInterface(uia.IUIAutomationInvokePattern).Invoke()
