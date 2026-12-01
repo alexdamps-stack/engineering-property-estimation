@@ -1,4 +1,7 @@
-use eframe::egui::{self, Key, Modifiers, PointerButton, Ui};
+use eframe::egui::{
+    self, Key, Modifiers, PointerButton, Popup, PopupCloseBehavior, Response, RichText, Sense, Ui,
+    accesskit::{Action, HasPopup, Role},
+};
 
 /// A selection popup with keyboard focus on the current option when opened
 /// from the keyboard, and back on the trigger when accepted or cancelled.
@@ -11,24 +14,35 @@ pub(crate) fn dropdown<T: Copy + PartialEq>(
     options: impl IntoIterator<Item = (T, Option<String>)>,
 ) -> Option<T> {
     let label = ui.label(label);
+    let selected_label = option_label(selected);
+    // ComboBox uses the default Popup ID for its persistent button ID.
+    let trigger_id = ui.make_persistent_id(egui::IdSalt::new(id_salt));
+    let popup_id = trigger_id.with("popup");
+    let enabled = ui.is_enabled();
+    let action_requested = |action| {
+        enabled && ui.input(|input| input.has_accesskit_action_request(trigger_id, action))
+    };
+    let expand = action_requested(Action::Expand);
+    let collapse = action_requested(Action::Collapse);
+    if expand {
+        Popup::open_id(ui.ctx(), popup_id);
+    }
+    if collapse {
+        Popup::close_id(ui.ctx(), popup_id);
+    }
+
     let mut selected_option = None;
-    let mut restore_focus = false;
+    let mut restore_focus = collapse;
     let combo = egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(option_label(selected))
+        .selected_text(selected_label)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             let cancelled = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
             let mut choice = None;
             for (value, refusal) in options {
                 let is_selected = value == selected;
-                let response = ui.add_enabled(
-                    refusal.is_none(),
-                    egui::Button::selectable(is_selected, option_label(value)),
-                );
-                if let Some(reason) = refusal {
-                    response.on_disabled_hover_text(reason);
-                    continue;
-                }
-                if !cancelled && response.clicked() {
+                let response = option_row(ui, option_label(value), is_selected, refusal.as_deref());
+                if refusal.is_none() && !cancelled && response.clicked() {
                     choice = Some(value);
                     restore_focus = !response.clicked_by(PointerButton::Primary);
                 }
@@ -43,12 +57,32 @@ pub(crate) fn dropdown<T: Copy + PartialEq>(
             choice
         });
     let trigger = combo.response.labelled_by(label.id);
+    let expanded = egui::ComboBox::is_open(ui.ctx(), trigger.id);
+    ui.ctx().accesskit_node_builder(trigger.id, |node| {
+        node.set_has_popup(HasPopup::Listbox);
+        node.set_expanded(expanded);
+        if enabled {
+            node.add_action(if expanded {
+                Action::Collapse
+            } else {
+                Action::Expand
+            });
+        }
+        // The Windows Value pattern reads the current text set by ComboBox.
+        #[cfg(target_os = "windows")]
+        node.set_read_only();
+        // AccessKit's AT-SPI adapter exposes a numeric Value interface and
+        // omits the expanded state, so expose both through Description there.
+        #[cfg(target_os = "linux")]
+        node.set_description(format!(
+            "{selected_label}. {}.",
+            if expanded { "Expanded" } else { "Collapsed" }
+        ));
+    });
     if restore_focus {
         trigger.request_focus();
         ui.request_repaint();
-    } else if trigger.clicked()
-        && ui.input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::Space))
-        && !trigger.clicked_by(PointerButton::Primary)
+    } else if (expand || (trigger.clicked() && !trigger.clicked_by(PointerButton::Primary)))
         && let Some(option) = selected_option
     {
         // Move focus after laying out the options so the key that opened the
@@ -57,4 +91,35 @@ pub(crate) fn dropdown<T: Copy + PartialEq>(
         ui.request_repaint();
     }
     combo.inner.flatten()
+}
+
+fn option_row(ui: &mut Ui, label: &str, selected: bool, refusal: Option<&str>) -> Response {
+    let button = if refusal.is_some() {
+        // Let keyboard navigation reach the reason without making the row actionable.
+        egui::Button::selectable(selected, RichText::new(label).weak())
+            .sense(Sense::focusable_noninteractive())
+    } else {
+        egui::Button::selectable(selected, label)
+    };
+    let response = ui.add(button);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(Role::ListBoxOption);
+        node.clear_toggled();
+        node.set_selected(selected);
+        if let Some(reason) = refusal {
+            node.set_disabled();
+            node.set_description(reason);
+        }
+    });
+    if let Some(reason) = refusal {
+        if response.has_focus() {
+            response.show_tooltip_ui(|ui| {
+                ui.set_max_width(ui.spacing().tooltip_width);
+                ui.label(reason);
+            });
+        } else {
+            return response.on_hover_text(reason);
+        }
+    }
+    response
 }
