@@ -73,12 +73,11 @@ fn value_text(text: String, stale: bool) -> RichText {
 }
 
 /// Properties panel. Returns `true` if the user asked for a new project.
-pub fn properties(ui: &mut Ui, ed: &mut Editor, width_limited: bool) -> bool {
+pub fn properties(ui: &mut Ui, ed: &mut Editor) -> bool {
     let mut new_project = false;
-    // Let the inspector grow to fit a wide form up to the panel's limit.
-    // Forms that exceed the limit can still scroll horizontally.
-    ScrollArea::new([width_limited, true])
-        .auto_shrink([!width_limited, true])
+    // Keep wide forms accessible at the user's chosen panel size.
+    ScrollArea::both()
+        .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.add_space(6.0);
             match ed.selection {

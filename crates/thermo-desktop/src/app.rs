@@ -22,6 +22,7 @@ use crate::menu_bar::{self, Menu};
 use crate::panels::{self, BottomTab};
 use crate::symbols::{Theme, draw_unit, icon_rect};
 use crate::units::{DisplayUnits, DisplayUnitsExt};
+use crate::workspace_layout::WorkspaceLayout;
 
 /// File-name suffix proposed for project files.
 pub const PROJECT_SUFFIX: &str = ".flowsheet.json";
@@ -121,7 +122,7 @@ pub struct FlowsheetApp {
     title: String,
     /// Palette categories toggled away from [`palette_open_by_default`].
     palette_toggled: BTreeSet<PaletteCategory>,
-    inspector_hidden: bool,
+    workspace_layout: WorkspaceLayout,
 }
 
 impl FlowsheetApp {
@@ -149,6 +150,12 @@ impl FlowsheetApp {
             app.editor.status = Some(e);
         }
         app
+    }
+
+    /// Restores application-wide panel preferences from the desktop storage.
+    pub fn with_saved_workspace_layout(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
+        self.workspace_layout = WorkspaceLayout::load(storage);
+        self
     }
 
     /// Editor state (for tests and embedding).
@@ -310,30 +317,14 @@ impl eframe::App for FlowsheetApp {
         let tab = &mut self.bottom_tab;
         let toggled = &mut self.palette_toggled;
         let ed = &mut self.editor;
-        Panel::bottom("bottom_panel")
-            .resizable(true)
-            .default_size(180.0)
-            .show(ui, |ui| panels::bottom_panel(ui, ed, tab));
-        Panel::left("palette")
-            .resizable(false)
-            .exact_size(190.0)
-            .show(ui, |ui| palette(ui, ed, toggled));
+        self.workspace_layout
+            .show_results(ui, |ui| panels::bottom_panel(ui, ed, tab));
+        self.workspace_layout
+            .show_palette(ui, |ui| palette(ui, ed, toggled));
         let mut open_dialog = false;
-        if !self.inspector_hidden {
-            // Reserve usable canvas space even when a wide form is selected
-            // or the inspector was resized at a larger window size.
-            let max_width = (ui.available_width() - 290.0).max(0.0);
-            Panel::right("properties")
-                .resizable(true)
-                .default_size(320.0)
-                .min_size(240.0)
-                .max_size(max_width)
-                .show(ui, |ui| {
-                    // The panel rounds its allocation to screen coordinates.
-                    let width_limited = ui.clip_rect().width() >= max_width - 1.0;
-                    open_dialog = panels::properties(ui, ed, width_limited);
-                });
-        }
+        self.workspace_layout.show_inspector(ui, |ui| {
+            open_dialog = panels::properties(ui, ed);
+        });
         // Let the menu bar, Units or Model consume Escape before it can cancel a solve.
         if cancel_solve_on_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ed.cancel_solve();
@@ -369,6 +360,14 @@ impl eframe::App for FlowsheetApp {
         if self.editor.is_solving() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.workspace_layout.save(storage);
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 }
 
@@ -496,10 +495,12 @@ impl FlowsheetApp {
                 ed.fit_requested = true;
             }
             ui.label(RichText::new(format!("{:.0} %", ed.viewport.zoom * 100.0)).weak());
-            let mut inspector_visible = !self.inspector_hidden;
-            ui.checkbox(&mut inspector_visible, "Inspector")
+            ui.checkbox(&mut self.workspace_layout.inspector.visible, "Inspector")
                 .on_hover_text("Show or hide the properties inspector");
-            self.inspector_hidden = !inspector_visible;
+            ui.checkbox(&mut self.workspace_layout.palette.visible, "Palette")
+                .on_hover_text("Show or hide the unit operation palette");
+            ui.checkbox(&mut self.workspace_layout.results.visible, "Results")
+                .on_hover_text("Show or hide messages and the stream table");
             ui.separator();
             let units_width = ui.spacing().combo_width + 60.0;
             ui.allocate_ui_with_layout(
@@ -757,7 +758,9 @@ impl FlowsheetApp {
 }
 
 fn palette(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCategory>) {
-    ScrollArea::vertical().show(ui, |ui| palette_items(ui, ed, toggled));
+    ScrollArea::both()
+        .auto_shrink([false, true])
+        .show(ui, |ui| palette_items(ui, ed, toggled));
 }
 
 fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCategory>) {
@@ -815,34 +818,38 @@ fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCat
 /// One palette entry. Kinds without a calculation are drawn in the weak
 /// text colour, and their hover text gives the reason and sub-issue.
 fn palette_item(ui: &mut Ui, ed: &mut Editor, kind: UnitKind) {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-    let visuals = ui.style().interact(&response);
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 4, visuals.weak_bg_fill);
-    }
     let drawn_only = match kind.calculation_status() {
         CalculationStatus::Calculated => None,
         CalculationStatus::DrawnOnly(reason) => Some(reason),
     };
+    let galley = ui.painter().layout(
+        kind.label().to_string(),
+        egui::FontId::proportional(13.0),
+        egui::Color32::PLACEHOLDER,
+        (ui.available_width() - 52.0).max(40.0),
+    );
+    let height = (galley.size().y + 4.0).max(34.0);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let visuals = ui.style().interact(&response);
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 4, visuals.weak_bg_fill);
+    }
     let color = if drawn_only.is_some() {
         ui.visuals().weak_text_color()
     } else {
         visuals.text_color()
     };
-    let icon_area = egui::Rect::from_min_size(rect.min + vec2(6.0, 5.0), vec2(34.0, 24.0));
+    let icon_area = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 6.0, rect.center().y - 12.0),
+        vec2(34.0, 24.0),
+    );
     draw_unit(
         ui.painter(),
         kind,
         icon_rect(icon_area, kind),
         Stroke::new(1.2, color),
         egui::Color32::TRANSPARENT,
-    );
-    // Long names wrap onto a second line within the palette width.
-    let galley = ui.painter().layout(
-        kind.label().to_string(),
-        egui::FontId::proportional(13.0),
-        color,
-        (rect.right() - rect.left() - 52.0).max(40.0),
     );
     let at = egui::pos2(rect.left() + 48.0, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, color);

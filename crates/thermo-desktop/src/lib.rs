@@ -23,5 +23,6 @@ mod solve;
 pub mod symbols;
 pub mod units;
 pub mod view;
+mod workspace_layout;
 
 pub use app::FlowsheetApp;
