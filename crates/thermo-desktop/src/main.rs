@@ -86,18 +86,20 @@ fn main() -> ExitCode {
             .with_title("Property Estimation Flowsheet")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([800.0, 500.0]),
+        persist_window: false,
         ..Default::default()
     };
     let result = eframe::run_native(
         "thermo-desktop",
         options,
-        Box::new(move |_cc| {
-            Ok(Box::new(match (file, recycle_demo, demo) {
+        Box::new(move |cc| {
+            let app = match (file, recycle_demo, demo) {
                 (Some(path), _, _) => FlowsheetApp::with_file(path),
                 (None, true, _) => FlowsheetApp::with_recycle_demonstration(),
                 (None, false, true) => FlowsheetApp::with_demonstration(),
                 (None, false, false) => FlowsheetApp::default(),
-            }))
+            };
+            Ok(Box::new(app.with_saved_workspace_layout(cc.storage)))
         }),
     );
     match result {

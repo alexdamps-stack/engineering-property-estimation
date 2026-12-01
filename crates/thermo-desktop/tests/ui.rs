@@ -17,6 +17,8 @@
 //! Snapshot content must not depend on solver round-off: values that are
 //! round-off by nature, such as balance residuals, are displayed as a bound.
 
+use std::collections::BTreeMap;
+
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -258,8 +260,16 @@ fn snapshot_solved_recycle_demonstration() {
 }
 
 fn harness(app: FlowsheetApp, theme: egui::Theme) -> Harness<'static, FlowsheetApp> {
+    harness_at_size(app, theme, WINDOW)
+}
+
+fn harness_at_size(
+    app: FlowsheetApp,
+    theme: egui::Theme,
+    window: Vec2,
+) -> Harness<'static, FlowsheetApp> {
     let mut h = Harness::builder()
-        .with_size(WINDOW)
+        .with_size(window)
         .with_theme(theme)
         .build_eframe(move |_cc| app);
     h.run();
@@ -423,6 +433,158 @@ fn demonstration_stays_visible_with_inspector_at_desktop_window_sizes() {
     click_at(&mut h, fit.center());
     assert_equipment_visible(&h);
     assert_edit_retained(&h);
+}
+
+#[test]
+fn palette_and_results_toggle_without_disturbing_the_project() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let separator = unit_of_kind(&h, UnitKind::Separator);
+    let center = to_screen(&h, h.state().editor().layout[&separator]);
+    click_at(&mut h, center);
+    h.get_by_role_and_label(Role::TextInput, "Tag").click();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("D-100A".into()));
+    key(&mut h, Key::Enter);
+    h.get_by_label("Stream table").click();
+    h.run();
+
+    for window in [WINDOW, vec2(800.0, 500.0)] {
+        h.set_size(window).run();
+        let open = h.state().editor().canvas_rect;
+        // The toolbar exposes the panel controls in the normal tab sequence.
+        h.get_by_role_and_label(Role::CheckBox, "Inspector").focus();
+        h.run();
+        for label in ["Palette", "Results"] {
+            key(&mut h, Key::Tab);
+            assert!(h.get_by_role_and_label(Role::CheckBox, label).is_focused());
+            key(&mut h, Key::Space);
+        }
+        assert!(h.query_by_label("Unit operations").is_none());
+        assert!(h.query_by_label("Stream table").is_none());
+        let closed = h.state().editor().canvas_rect;
+        assert!(closed.width() > open.width());
+        assert!(closed.height() > open.height());
+
+        for label in ["Palette", "Results"] {
+            let control = h.get_by_role_and_label(Role::CheckBox, label).rect();
+            assert!(egui::Rect::from_min_size(Pos2::ZERO, window).contains_rect(control));
+            click_at(&mut h, control.center());
+        }
+        h.get_by_label("Unit operations");
+        h.get_by_role(Role::Grid);
+        assert_eq!(h.state().editor().canvas_rect, open);
+        h.get_by_label("Fit view").click();
+        h.run();
+        let ed = h.state().editor();
+        assert_eq!(ed.selection, Some(Selection::Unit(separator)));
+        assert_eq!(ed.fs.unit(separator).unwrap().name, "D-100A");
+        assert!(ed.is_modified());
+        for unit in ed.fs.units() {
+            let bounds = unit_block_rect(unit, ed.layout[&unit.id]);
+            assert!(ed.canvas_rect.contains_rect(egui::Rect::from_min_max(
+                to_screen(&h, bounds.min),
+                to_screen(&h, bounds.max),
+            )));
+        }
+    }
+}
+
+#[derive(Default)]
+struct LayoutStorage(BTreeMap<String, String>);
+
+impl eframe::Storage for LayoutStorage {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.to_owned(), value);
+    }
+
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn flush(&mut self) {}
+}
+
+#[test]
+fn workspace_layout_survives_relaunch_and_smaller_window_clamping() {
+    use egui::accesskit::Role;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/recycle.flowsheet.json");
+    let new_app = || FlowsheetApp::with_file(path.clone());
+    let mut h = harness(new_app(), egui::Theme::Dark);
+    let original = h.state().editor().canvas_rect;
+    for (edge, grip, change) in [
+        (original.left_center(), vec2(-2.0, 0.0), vec2(145.0, 0.0)),
+        (original.right_center(), vec2(2.0, 0.0), vec2(-155.0, 0.0)),
+        (original.center_bottom(), vec2(0.0, 2.0), vec2(0.0, -160.0)),
+    ] {
+        drag(&mut h, edge + grip, edge + change);
+    }
+    let resized = h.state().editor().canvas_rect;
+    assert_eq!(resized.left(), original.left() + 145.0);
+    assert_eq!(resized.right(), original.right() - 155.0);
+    assert_eq!(resized.bottom(), original.bottom() - 160.0);
+    assert!(!h.state().editor().is_modified());
+
+    let mut storage = LayoutStorage::default();
+    let controls = ["Palette", "Inspector", "Results"];
+    for label in controls {
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run();
+    }
+    assert!(!h.state().editor().is_modified());
+    eframe::App::save(h.state_mut(), &mut storage);
+    drop(h);
+
+    let reopen = |storage: &LayoutStorage, size| {
+        harness_at_size(
+            new_app().with_saved_workspace_layout(Some(storage)),
+            egui::Theme::Dark,
+            size,
+        )
+    };
+    let mut h = reopen(&storage, vec2(800.0, 500.0));
+    assert!(h.query_by_label("Unit operations").is_none());
+    assert!(h.query_by_label("Property package").is_none());
+    assert!(h.query_by_label("Stream table").is_none());
+    for label in controls {
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run();
+    }
+    h.get_by_label("Unit operations");
+    h.get_by_label("Property package");
+    h.get_by_label("Stream table");
+    let small = h.state().editor().canvas_rect;
+    assert_eq!(small.width(), 290.0);
+    assert_eq!(small.height(), 225.0);
+    assert!(small.left() < resized.left());
+    assert!(800.0 - small.right() < WINDOW.x - resized.right());
+    eframe::App::save(h.state_mut(), &mut storage);
+    drop(h);
+
+    let h = reopen(&storage, WINDOW);
+    assert_eq!(h.state().editor().canvas_rect, resized);
+    drop(h);
+
+    // Missing, obsolete and unreadable preferences all use the first-run layout.
+    let (key, value) = storage.0.into_iter().next().unwrap();
+    for storage in [
+        LayoutStorage::default(),
+        LayoutStorage(BTreeMap::from([("workspace_layout_v0".into(), value)])),
+        LayoutStorage(BTreeMap::from([(key, "malformed".into())])),
+    ] {
+        assert_eq!(
+            reopen(&storage, WINDOW).state().editor().canvas_rect,
+            original
+        );
+    }
 }
 
 fn key(h: &mut Harness<FlowsheetApp>, key: Key) {
