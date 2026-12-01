@@ -57,16 +57,26 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
 pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
     let canvas = response.rect;
+    let resized = ed.canvas_rect.size() != canvas.size();
     ed.canvas_rect = canvas;
     let painter = painter.with_clip_rect(canvas);
     let theme = Theme::from_visuals(ui.visuals());
 
-    if std::mem::take(&mut ed.fit_requested) {
+    let old_zoom = ed.viewport.zoom;
+    if std::mem::take(&mut ed.fit_requested) || (ed.refit_on_resize && resized) {
         ed.fit_to_content(canvas);
+        ed.refit_on_resize = true;
     }
 
+    let before_input = ed.viewport;
     handle_view_input(ui, &response, ed, canvas);
     handle_edit_input(ui, &response, ed, canvas, dialog_open);
+    if ed.viewport != before_input {
+        ed.refit_on_resize = false;
+    }
+    if (ed.viewport.zoom * 100.0).round() != (old_zoom * 100.0).round() {
+        ui.ctx().request_repaint();
+    }
 
     let fps = ed.fingerprints();
     let issues = ed.input_issues();

@@ -121,6 +121,7 @@ pub struct FlowsheetApp {
     title: String,
     /// Palette categories toggled away from [`palette_open_by_default`].
     palette_toggled: BTreeSet<PaletteCategory>,
+    inspector_hidden: bool,
 }
 
 impl FlowsheetApp {
@@ -318,10 +319,21 @@ impl eframe::App for FlowsheetApp {
             .exact_size(190.0)
             .show(ui, |ui| palette(ui, ed, toggled));
         let mut open_dialog = false;
-        Panel::right("properties")
-            .resizable(true)
-            .default_size(320.0)
-            .show(ui, |ui| open_dialog = panels::properties(ui, ed));
+        if !self.inspector_hidden {
+            // Reserve usable canvas space even when a wide form is selected
+            // or the inspector was resized at a larger window size.
+            let max_width = (ui.available_width() - 290.0).max(0.0);
+            Panel::right("properties")
+                .resizable(true)
+                .default_size(320.0)
+                .min_size(240.0)
+                .max_size(max_width)
+                .show(ui, |ui| {
+                    // The panel rounds its allocation to screen coordinates.
+                    let width_limited = ui.clip_rect().width() >= max_width - 1.0;
+                    open_dialog = panels::properties(ui, ed, width_limited);
+                });
+        }
         // Let the menu bar, Units or Model consume Escape before it can cancel a solve.
         if cancel_solve_on_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ed.cancel_solve();
@@ -429,7 +441,7 @@ impl FlowsheetApp {
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .button("New")
                 .on_hover_text("New project: choose components and package (Ctrl+N)")
@@ -484,17 +496,28 @@ impl FlowsheetApp {
                 ed.fit_requested = true;
             }
             ui.label(RichText::new(format!("{:.0} %", ed.viewport.zoom * 100.0)).weak());
+            let mut inspector_visible = !self.inspector_hidden;
+            ui.checkbox(&mut inspector_visible, "Inspector")
+                .on_hover_text("Show or hide the properties inspector");
+            self.inspector_hidden = !inspector_visible;
             ui.separator();
-            if let Some(units) = dropdown(
-                ui,
-                "display_units",
-                "Units:",
-                ed.units,
-                DisplayUnits::label,
-                DisplayUnits::ALL.into_iter().map(|units| (units, None)),
-            ) {
-                ed.units = units;
-            }
+            let units_width = ui.spacing().combo_width + 60.0;
+            ui.allocate_ui_with_layout(
+                vec2(units_width, 0.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if let Some(units) = dropdown(
+                        ui,
+                        "display_units",
+                        "Units:",
+                        ed.units,
+                        DisplayUnits::label,
+                        DisplayUnits::ALL.into_iter().map(|units| (units, None)),
+                    ) {
+                        ed.units = units;
+                    }
+                },
+            );
         });
     }
 

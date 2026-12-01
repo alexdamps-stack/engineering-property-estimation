@@ -25,7 +25,7 @@ use flowsheet_core::{
 };
 use thermo_desktop::FlowsheetApp;
 use thermo_desktop::editor::{ItemStatus, Selection};
-use thermo_desktop::view::{port_exit, port_pos, stream_route};
+use thermo_desktop::view::{port_exit, port_pos, stream_route, unit_block_rect};
 
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
 
@@ -315,6 +315,114 @@ fn click_at(h: &mut Harness<FlowsheetApp>, pos: Pos2) {
     press(h, pos, true);
     press(h, pos, false);
     h.run();
+}
+
+#[test]
+fn demonstration_stays_visible_with_inspector_at_desktop_window_sizes() {
+    use egui::accesskit::Role;
+
+    let assert_equipment_visible = |h: &Harness<FlowsheetApp>| {
+        let ed = h.state().editor();
+        for unit in ed.fs.units() {
+            let bounds = unit_block_rect(unit, ed.layout[&unit.id]);
+            let screen =
+                egui::Rect::from_min_max(to_screen(h, bounds.min), to_screen(h, bounds.max));
+            assert!(
+                ed.canvas_rect.contains_rect(screen.expand(4.0)),
+                "{} ({screen:?}) is clipped by {:?}",
+                unit.name,
+                ed.canvas_rect
+            );
+        }
+    };
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let separator = unit_of_kind(&h, UnitKind::Separator);
+    let center = to_screen(&h, h.state().editor().layout[&separator]);
+    click_at(&mut h, center);
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Unit(separator))
+    );
+    assert_equipment_visible(&h);
+
+    // Make a project edit through the inspector before resizing.
+    h.get_by_role_and_label(Role::TextInput, "Tag").click();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("D-100A".into()));
+    key(&mut h, Key::Enter);
+    h.run();
+    let assert_edit_retained = |h: &Harness<FlowsheetApp>| {
+        let ed = h.state().editor();
+        assert_eq!(ed.selection, Some(Selection::Unit(separator)));
+        assert_eq!(ed.fs.unit(separator).unwrap().name, "D-100A");
+        assert!(ed.is_modified());
+    };
+    assert_edit_retained(&h);
+
+    h.set_size(vec2(800.0, 500.0)).run();
+    assert_edit_retained(&h);
+    assert!(dropdown_trigger(&h, "Units:").rect().right() <= 800.0);
+    let narrow_canvas = h.state().editor().canvas_rect;
+
+    // Tab from Fit view to the Inspector checkbox and activate it by keyboard.
+    h.get_by_label("Fit view").focus();
+    h.run();
+    for _ in 0..4 {
+        key(&mut h, Key::Tab);
+        if h.get_by_role_and_label(Role::CheckBox, "Inspector")
+            .is_focused()
+        {
+            break;
+        }
+    }
+    assert!(
+        h.get_by_role_and_label(Role::CheckBox, "Inspector")
+            .is_focused()
+    );
+    key(&mut h, Key::Space);
+    h.run();
+    assert!(h.query_by_role_and_label(Role::TextInput, "Tag").is_none());
+    assert!(h.state().editor().canvas_rect.width() > narrow_canvas.width());
+    assert_edit_retained(&h);
+
+    // Manually zoom and pan the view, then show that Fit is still usable.
+    let before = h.state().editor().viewport;
+    let anchor = h.state().editor().canvas_rect.center();
+    h.event(Event::PointerMoved(anchor));
+    h.run();
+    h.event(Event::Zoom(2.0));
+    h.run();
+    let zoomed = h.state().editor().viewport;
+    assert!(zoomed.zoom > before.zoom);
+    let corner = h.state().editor().canvas_rect.left_top() + vec2(15.0, 15.0);
+    drag(&mut h, corner, corner + vec2(80.0, 0.0));
+    let manual_view = h.state().editor().viewport;
+    assert_ne!(manual_view.pan, zoomed.pan);
+    let inspector = h.get_by_role_and_label(Role::CheckBox, "Inspector").rect();
+    click_at(&mut h, inspector.center());
+    assert_eq!(h.state().editor().viewport, manual_view);
+    h.get_by_role_and_label(Role::TextInput, "Tag");
+    assert_edit_retained(&h);
+
+    click_at(&mut h, inspector.center());
+    h.get_by_role_and_label(Role::CheckBox, "Inspector").focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(h.get_by_label("Fit view").is_focused());
+    key(&mut h, Key::Enter);
+    h.run();
+    assert_eq!(h.state().editor().viewport, before);
+    assert_equipment_visible(&h);
+    assert_edit_retained(&h);
+
+    h.set_size(WINDOW).run();
+    click_at(&mut h, inspector.center());
+    let fit = h.get_by_label("Fit view").rect();
+    click_at(&mut h, fit.center());
+    assert_equipment_visible(&h);
+    assert_edit_retained(&h);
 }
 
 fn key(h: &mut Harness<FlowsheetApp>, key: Key) {
@@ -1886,7 +1994,14 @@ fn balance_audit_form_reports_residuals_and_missing_references() {
     let audit = ed.add_unit_at(UnitKind::Balance, egui::pos2(0.0, 260.0));
     ed.selection = Some(Selection::Unit(audit));
 
-    let mut h = harness(app, egui::Theme::Dark);
+    // The audit grid widens in several passes when adding a reference.
+    // Allow the fitted canvas and toolbar zoom readout to settle as well.
+    let mut h = Harness::builder()
+        .with_size(WINDOW)
+        .with_theme(egui::Theme::Dark)
+        .with_max_steps(8)
+        .build_eframe(move |_cc| app);
+    h.run();
     for name in ["Audit inlet (material", "Audit outlet (material"] {
         h.get_by_label("Add reference").click();
         h.run();
