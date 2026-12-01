@@ -27,9 +27,162 @@ use flowsheet_core::{
 };
 use thermo_desktop::FlowsheetApp;
 use thermo_desktop::editor::{ItemStatus, Selection};
-use thermo_desktop::view::{port_exit, port_pos, stream_route, unit_block_rect};
+use thermo_desktop::view::{line_crosses_rect, port_exit, port_pos, stream_route, unit_block_rect};
 
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
+
+fn dense_streams() -> FlowsheetApp {
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    for (row, name) in [
+        "recycle_vapor_export",
+        "recycle_vapor_export",
+        "S1",
+        "gas",
+        "GAS",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = row as f32 * 45.0;
+        let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, y));
+        let product = ed.add_unit_at(UnitKind::Product, egui::pos2(1060.0, y));
+        let id = ed
+            .fs
+            .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+        ed.fs.rename_stream(id, name);
+    }
+    ed.selection = None;
+    ed.fit_requested = true;
+    app
+}
+
+// Read the actual diamond bounds and hit position from the canvas draw list.
+fn diamond(h: &Harness<FlowsheetApp>, label: &str) -> egui::Rect {
+    h.output()
+        .shapes
+        .windows(2)
+        .find_map(|pair| {
+            let (egui::Shape::Path(path), egui::Shape::Text(text)) =
+                (&pair[0].shape, &pair[1].shape)
+            else {
+                return None;
+            };
+            (path.closed && path.points.len() == 4 && text.galley.text() == label)
+                .then(|| egui::Rect::from_points(&path.points))
+        })
+        .unwrap_or_else(|| panic!("missing diamond {label}"))
+}
+
+fn zoom_to_separator(h: &mut Harness<FlowsheetApp>) {
+    let sep = unit_of_kind(h, UnitKind::Separator);
+    let anchor = to_screen(h, h.state().editor().layout[&sep]);
+    h.event(Event::PointerMoved(anchor));
+    h.step();
+    h.event(Event::Zoom(1.0 / h.state().editor().viewport.zoom));
+    h.step();
+    h.event(Event::PointerGone);
+    h.run();
+}
+
+#[test]
+fn solved_separator_diamonds_keep_full_names_available() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Fit view").click();
+    h.run();
+    let fit = h.state().editor().viewport.zoom;
+    let separator = unit_of_kind(&h, UnitKind::Separator);
+    let body = unit_block_rect(
+        h.state().editor().fs.unit(separator).unwrap(),
+        h.state().editor().layout[&separator],
+    );
+    assert!(fit < 1.0);
+    for tag in ["S6", "S7"] {
+        assert!(
+            diamond(&h, tag).width() <= fit * body.width(),
+            "{tag} at Fit"
+        );
+    }
+
+    zoom_to_separator(&mut h);
+    assert!((h.state().editor().viewport.zoom - 1.0).abs() < 1e-5);
+    for (id, tag, name) in [
+        (StreamId(6), "S6", "separator_vapor"),
+        (StreamId(7), "S7", "separator_liquid"),
+    ] {
+        let position = diamond(&h, tag).center();
+        h.hover_at(position);
+        h.run_steps(90);
+        h.get_by_role(Role::Tooltip).get_by_label(name);
+        click_at(&mut h, position);
+        assert_eq!(h.state().editor().selection, Some(Selection::Stream(id)));
+        assert_eq!(
+            h.get_by_role_and_label(Role::TextInput, "Stream")
+                .accesskit_node()
+                .data()
+                .value(),
+            Some(name)
+        );
+        h.get_by_label(&format!("Canvas tag {tag}"));
+    }
+
+    h.get_by_label("Stream table").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    let tsv = thermo_desktop::panels::stream_table_tsv(ed);
+    let project =
+        flowsheet_project::Project::from_json(&ed.to_project().unwrap().to_json().unwrap())
+            .unwrap();
+    for (id, name) in [
+        (StreamId(6), "separator_vapor"),
+        (StreamId(7), "separator_liquid"),
+    ] {
+        assert!(
+            tsv.lines()
+                .next()
+                .unwrap()
+                .split('\t')
+                .any(|cell| cell == name)
+        );
+        assert_eq!(project.flowsheet.stream(id).unwrap().name, name);
+        h.get_by_role_and_label(Role::ColumnHeader, name);
+    }
+}
+
+#[test]
+fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
+    let mut h = harness(dense_streams(), egui::Theme::Dark);
+    let ed = h.state().editor();
+    let routes: Vec<_> = ed
+        .fs
+        .streams()
+        .map(|stream| [nozzle(&h, stream.from), nozzle(&h, stream.to)])
+        .collect();
+    let mut others = Vec::<egui::Rect>::new();
+    for id in 1..=5 {
+        let rect = diamond(&h, &format!("S{id}"));
+        assert!(others.iter().all(|other| !other.intersects(rect)));
+        assert!(routes.iter().all(|route| !line_crosses_rect(route, rect)));
+        for unit in h.state().editor().fs.units() {
+            let world = unit_block_rect(unit, h.state().editor().layout[&unit.id]);
+            let block =
+                egui::Rect::from_min_max(to_screen(&h, world.min), to_screen(&h, world.max));
+            assert!(!block.intersects(rect));
+        }
+        others.push(rect);
+        click_at(&mut h, rect.center());
+        assert_eq!(
+            h.state().editor().selection,
+            Some(Selection::Stream(StreamId(id)))
+        );
+    }
+}
 
 #[test]
 fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
@@ -757,13 +910,18 @@ fn keyboard_selects_equipment_and_streams_and_opens_their_inspectors() {
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     let valve = unit_of_kind(&h, UnitKind::Valve);
-    let stream = h.state().editor().fs.streams().last().unwrap().id;
 
     for (label, selection, inspector, tag) in [
         ("V-100 (Valve)", Selection::Unit(valve), "Tag", "V-100"),
         (
+            "separator_vapor (Material stream)",
+            Selection::Stream(StreamId(6)),
+            "Stream",
+            "separator_vapor",
+        ),
+        (
             "separator_liquid (Material stream)",
-            Selection::Stream(stream),
+            Selection::Stream(StreamId(7)),
             "Stream",
             "separator_liquid",
         ),
@@ -776,7 +934,7 @@ fn keyboard_selects_equipment_and_streams_and_opens_their_inspectors() {
             list.get_by_role_and_label(Role::ListBoxOption, "V-100 (Valve)")
                 .accesskit_node()
                 .is_selected(),
-            Some(label != "V-100 (Valve)")
+            Some(h.state().editor().selection == Some(Selection::Unit(valve)))
         );
         for _ in 0..16 {
             if h.get_by_role_and_label(Role::ListBoxOption, label)

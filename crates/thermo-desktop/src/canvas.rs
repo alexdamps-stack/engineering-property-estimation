@@ -4,12 +4,15 @@
 //! and CAD-like grips and snap markers.
 
 use eframe::egui::{
-    Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
-    Vec2, pos2, vec2,
+    Align2, Color32, FontId, Galley, Key, PointerButton, Pos2, Rect, Response, Sense, Shape,
+    Stroke, Ui, Vec2, pos2, vec2,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use flowsheet_core::{PortDirection, PortMedium, PortRef, StreamId, UnitId, UnitKind};
+use flowsheet_core::{
+    Flowsheet, PortDirection, PortMedium, PortRef, Stream, StreamId, UnitId, UnitKind,
+};
 
 use crate::editor::{Drag, Editor, ItemStatus, Selection};
 use crate::symbols::{Theme, arrowhead, draw_unit};
@@ -23,6 +26,7 @@ const STREAM_HIT_DISTANCE: f32 = 5.0;
 const MAJOR_EVERY: i32 = 5;
 const GRIP: f32 = 7.0;
 const BADGE_RADIUS: f32 = 6.5;
+const STREAM_TAG_MIN_ZOOM: f32 = 0.45;
 
 /// Centre of the status badge of a symbol drawn in screen rectangle `r`.
 fn badge_center(r: Rect, scale: f32) -> Pos2 {
@@ -99,16 +103,80 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     let hovered_unit = hover
         .filter(|_| idle && hovered_port.is_none())
         .and_then(|p| unit_at(ed, canvas, p));
-    let hovered_stream = hover
-        .filter(|_| idle && hovered_port.is_none() && hovered_unit.is_none())
-        .and_then(|p| stream_at(ed, canvas, p));
 
-    // Process lines.
-    let routes: Vec<(StreamId, String, Vec<Pos2>)> = ed
+    let routes: Vec<_> = ed
         .fs
         .streams()
-        .filter_map(|s| Some((s.id, s.name.clone(), stream_screen_route(ed, canvas, s.id)?)))
+        .filter_map(|s| Some((s.id, stream_screen_route(ed, canvas, s.id)?)))
         .collect();
+    let mut tags = Vec::new();
+    if z >= STREAM_TAG_MIN_ZOOM {
+        let names = stream_tag_names(&ed.fs);
+        let lines: Vec<&[Pos2]> = routes.iter().map(|(_, r)| r.as_slice()).collect();
+        // Equipment, unit names and status badges are obstacles.
+        let mut taken = Vec::new();
+        for u in ed.fs.units() {
+            let Some(&center) = ed.layout.get(&u.id) else {
+                continue;
+            };
+            let world = unit_block_rect(u, center);
+            let r = Rect::from_min_max(
+                ed.viewport.to_screen(canvas, world.min),
+                ed.viewport.to_screen(canvas, world.max),
+            );
+            taken.push(r.expand(2.0));
+            let (pos, align) = name_anchor(u.kind, r, scale);
+            let size = painter
+                .layout_no_wrap(u.name.clone(), font(12.0), theme.line)
+                .size();
+            taken.push(align.anchor_size(pos, size).expand(1.0));
+            if statuses.get(&u.id).is_some_and(|s| *s != ItemStatus::Ready) {
+                let d = 2.0 * BADGE_RADIUS * scale + 4.0;
+                taken.push(Rect::from_center_size(
+                    badge_center(r, scale),
+                    Vec2::splat(d),
+                ));
+            }
+        }
+        for (id, route) in &routes {
+            let galley =
+                painter.layout_no_wrap(names[id].clone(), font(11.0), Color32::PLACEHOLDER);
+            let half = tag_half_size(galley.size());
+            if let Some(at) = place_tag(route, half, 3.0, 16.0 * scale, &taken, &lines) {
+                tags.push(StreamTag {
+                    id: *id,
+                    at,
+                    half,
+                    galley,
+                });
+                taken.push(Rect::from_center_size(at, half * 2.0).expand(1.0));
+            }
+        }
+    }
+
+    let tag_at = |p| tags.iter().find(|tag| tag.contains(p));
+    let route_at = |p| {
+        routes.iter().find_map(|(id, route)| {
+            (distance_to_polyline(p, route) <= STREAM_HIT_DISTANCE).then_some(*id)
+        })
+    };
+    if !dialog_open
+        && response.clicked()
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        ed.selection = unit_at(ed, canvas, p)
+            .map(Selection::Unit)
+            .or_else(|| tag_at(p).map(|tag| Selection::Stream(tag.id)))
+            .or_else(|| route_at(p).map(Selection::Stream));
+    }
+    let hovered_stream = hover
+        .filter(|_| idle && hovered_port.is_none() && hovered_unit.is_none())
+        .and_then(|p| tag_at(p).map(|tag| tag.id).or_else(|| route_at(p)));
+    if !dialog_open && let Some(stream) = hovered_stream.and_then(|id| ed.fs.stream(id)) {
+        response.clone().on_hover_text_at_pointer(&stream.name);
+    }
+
+    // Process lines.
     let stream_color = |id: StreamId| {
         if ed.selection == Some(Selection::Stream(id)) {
             theme.select
@@ -116,7 +184,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
             theme.line
         }
     };
-    for (id, _, route) in &routes {
+    for (id, route) in &routes {
         let color = stream_color(*id);
         let width = if hovered_stream == Some(*id) {
             process_w * 1.8
@@ -150,46 +218,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
         }
     }
 
-    // Stream numbers: beside their line and clear of equipment, other
-    // numbers, and every stream line.
-    if z >= 0.45 {
-        let lines: Vec<&[Pos2]> = routes.iter().map(|(_, _, r)| r.as_slice()).collect();
-        // Equipment symbols and their status badges are obstacles.
-        let mut taken: Vec<Rect> = Vec::new();
-        for u in ed.fs.units() {
-            let Some(&center) = ed.layout.get(&u.id) else {
-                continue;
-            };
-            let world = unit_block_rect(u, center);
-            let r = Rect::from_min_max(
-                ed.viewport.to_screen(canvas, world.min),
-                ed.viewport.to_screen(canvas, world.max),
-            );
-            taken.push(r.expand(2.0));
-            if z >= LABEL_MIN_ZOOM {
-                let (pos, align) = name_anchor(u.kind, r, scale);
-                let size = painter
-                    .layout_no_wrap(u.name.clone(), font(12.0), theme.line)
-                    .size();
-                taken.push(align.anchor_size(pos, size).expand(1.0));
-            }
-            if statuses.get(&u.id).is_some_and(|s| *s != ItemStatus::Ready) {
-                let d = 2.0 * BADGE_RADIUS * scale + 4.0;
-                taken.push(Rect::from_center_size(
-                    badge_center(r, scale),
-                    Vec2::splat(d),
-                ));
-            }
-        }
-        for (id, name, route) in &routes {
-            let color = stream_color(*id);
-            let galley = painter.layout_no_wrap(name.clone(), font(11.0), color);
-            let half = tag_half_size(galley.size());
-            if let Some(at) = place_tag(route, half, 3.0, 16.0 * scale, &taken, &lines) {
-                stream_tag(&painter, at, half, galley, color, &theme);
-                taken.push(Rect::from_center_size(at, half * 2.0).expand(1.0));
-            }
-        }
+    for tag in tags {
+        let color = stream_color(tag.id);
+        stream_tag(&painter, tag.at, tag.half, tag.galley, color, &theme);
     }
 
     // Rubber-band line while connecting.
@@ -471,6 +502,93 @@ fn draw_grid(painter: &eframe::egui::Painter, ed: &Editor, canvas: Rect, theme: 
     }
 }
 
+fn is_short_stream_name(name: &str) -> bool {
+    if !(1..=5).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_graphic()) {
+        return false;
+    }
+    // Reserve both forms of the generated tags for their owners.
+    !name
+        .strip_prefix(['S', 's', 'Q', 'q'])
+        .filter(|rest| !rest.is_empty())
+        .is_some_and(|rest| {
+            rest.bytes().all(|b| b.is_ascii_digit())
+                || rest.strip_prefix('-').is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+        })
+}
+
+/// Keeps short unique names. Case-insensitive collisions get identifiers so
+/// each diamond maps to one stream.
+fn stream_tag_names(fs: &Flowsheet) -> HashMap<StreamId, String> {
+    let mut counts = HashMap::new();
+    for stream in fs.streams().filter(|s| is_short_stream_name(&s.name)) {
+        *counts.entry(stream.name.to_ascii_uppercase()).or_insert(0) += 1;
+    }
+    fs.streams()
+        .map(|s| {
+            let name = if is_short_stream_name(&s.name) && counts[&s.name.to_ascii_uppercase()] == 1
+            {
+                s.name.clone()
+            } else {
+                generated_tag(s.id, fs.stream_medium(s.id))
+            };
+            (s.id, name)
+        })
+        .collect()
+}
+
+/// Resolves just the selected stream's tag for the inspector.
+pub(crate) fn stream_tag_name(fs: &Flowsheet, stream: &Stream) -> String {
+    if is_short_stream_name(&stream.name)
+        && !fs
+            .streams()
+            .any(|other| other.id != stream.id && other.name.eq_ignore_ascii_case(&stream.name))
+    {
+        stream.name.clone()
+    } else {
+        generated_tag(stream.id, fs.stream_medium(stream.id))
+    }
+}
+
+fn generated_tag(id: StreamId, medium: Option<PortMedium>) -> String {
+    let prefix = if medium == Some(PortMedium::Energy) {
+        'Q'
+    } else {
+        'S'
+    };
+    if id.0 < 10_000 {
+        return format!("{prefix}{}", id.0);
+    }
+    // Imported or extensively edited projects can have sparse, very large IDs.
+    // The hyphen distinguishes the base-36 form from ordinary decimal tags.
+    let mut value = id.0;
+    let mut digits = Vec::new();
+    while value > 0 {
+        digits.push(
+            char::from_digit((value % 36) as u32, 36)
+                .unwrap()
+                .to_ascii_uppercase(),
+        );
+        value /= 36;
+    }
+    format!("{prefix}-{}", digits.into_iter().rev().collect::<String>())
+}
+
+struct StreamTag {
+    id: StreamId,
+    at: Pos2,
+    half: Vec2,
+    galley: Arc<Galley>,
+}
+
+impl StreamTag {
+    fn contains(&self, pointer: Pos2) -> bool {
+        let offset = (pointer - self.at).abs() / self.half;
+        offset.x + offset.y <= 1.0
+    }
+}
+
 /// Half extents of the diamond enclosing a stream number of text size `text`.
 fn tag_half_size(text: Vec2) -> Vec2 {
     let hw = text.x / 2.0 + text.y;
@@ -482,7 +600,7 @@ fn stream_tag(
     painter: &eframe::egui::Painter,
     at: Pos2,
     half: Vec2,
-    galley: std::sync::Arc<eframe::egui::Galley>,
+    galley: Arc<Galley>,
     color: Color32,
     theme: &Theme,
 ) {
@@ -565,16 +683,6 @@ fn handle_edit_input(
             .and_then(|p| port_at(ed, canvas, p))
     {
         ed.connect(from, to);
-    }
-
-    if response.clicked()
-        && let Some(p) = response.interact_pointer_pos()
-    {
-        ed.selection = if let Some(unit) = unit_at(ed, canvas, p) {
-            Some(Selection::Unit(unit))
-        } else {
-            stream_at(ed, canvas, p).map(Selection::Stream)
-        };
     }
 
     if !dialog_open && !ui.ctx().egui_wants_keyboard_input() {
@@ -668,12 +776,5 @@ fn unit_at(ed: &Editor, canvas: Rect, p: Pos2) -> Option<UnitId> {
             .expand(tolerance)
             .contains(world)
             .then_some(unit.id)
-    })
-}
-
-fn stream_at(ed: &Editor, canvas: Rect, p: Pos2) -> Option<StreamId> {
-    ed.fs.streams().find_map(|s| {
-        let route = stream_screen_route(ed, canvas, s.id)?;
-        (distance_to_polyline(p, &route) <= STREAM_HIT_DISTANCE).then_some(s.id)
     })
 }

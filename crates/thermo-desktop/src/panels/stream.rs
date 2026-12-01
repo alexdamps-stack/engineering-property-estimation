@@ -6,8 +6,9 @@ use flowsheet_project::format_utc;
 
 use super::presentation::{StreamProperty, component_names, fraction_text, stream_result};
 use super::{result_warning, status_line, value_text};
+use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
-use crate::ui_style::{self, section_heading};
+use crate::ui_style::section_heading;
 use crate::units::{DisplayUnitsExt, Quantity, format_quantity, format_value};
 
 pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
@@ -17,24 +18,33 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let mut name = stream.name.clone();
     ui.horizontal(|ui| {
         let label = ui.label("Stream");
+        let width = ui.available_width().min(190.0);
         if ui
-            .add(egui::TextEdit::singleline(&mut name).desired_width(ui_style::TAG_WIDTH))
+            .add(egui::TextEdit::singleline(&mut name).desired_width(width))
             .labelled_by(label.id)
+            .on_hover_text(&stream.name)
             .changed()
         {
-            ed.fs.rename_stream(id, name);
+            ed.fs.rename_stream(id, &name);
         }
-        let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
+    });
+    let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(if energy {
-                "(Energy stream)"
+                "Energy stream"
             } else {
-                "(Material stream)"
+                "Material stream"
             })
             .weak(),
         );
+        let tag = stream_tag_name(&ed.fs, ed.fs.stream(id).unwrap());
+        if tag != name {
+            ui.separator();
+            ui.label(format!("Canvas tag {tag}"));
+        }
     });
-    if ed.fs.stream_medium(id) == Some(PortMedium::Energy) {
+    if energy {
         energy_stream_properties(ui, ed, &stream);
         return;
     }
