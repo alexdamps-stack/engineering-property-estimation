@@ -4578,6 +4578,34 @@ fn structural_messages_preserve_unit_and_field_context() {
 }
 
 #[test]
+fn opening_a_column_message_does_not_normalize_saved_specifications() {
+    use flowsheet_core::units::{ColumnSpec, columns::DistillationColumnSpec};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let column = ed.add_unit_at(UnitKind::DistillationColumn, Pos2::ZERO);
+    let spec = UnitSpec::Columns(ColumnSpec::Distillation(DistillationColumnSpec {
+        feed_stages: vec![2, 3],
+        ..Default::default()
+    }));
+    ed.fs.set_spec(column, spec.clone());
+    ed.selection = None;
+    let revision = ed.fs.revision();
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Inspector").click();
+    h.run();
+    let message = h.get_by_label_contains("feed stages is outside the admissible range");
+    let pos = message.rect().center();
+    click_at(&mut h, pos);
+    h.get_by_label("Specifications");
+    let ed = h.state().editor();
+    assert_eq!(ed.selection, Some(Selection::Unit(column)));
+    assert_eq!(ed.fs.unit(column).unwrap().spec, spec);
+    assert_eq!(ed.fs.revision(), revision);
+    assert!(!ed.is_solving());
+}
+
+#[test]
 fn snapshot_stale_valve_at_minimum_size_and_larger_text_scale() {
     use egui::accesskit::Role;
 
