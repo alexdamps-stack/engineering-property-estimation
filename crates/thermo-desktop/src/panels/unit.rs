@@ -394,7 +394,11 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     rotating_rows(ui, u, stale, m);
                 }
                 if let Some(relief) = &r.relief_valve {
-                    ui.label("Ideal sonic throat area");
+                    ui.label(if relief.subcritical {
+                        "Ideal subcritical throat area"
+                    } else {
+                        "Ideal sonic throat area"
+                    });
                     numeric_readout(ui, format!("{:.6e}", relief.ideal_throat_area_m2), "m²", stale);
                     ui.end_row();
                     ui.label("Ideal choking limit (back pressure)");

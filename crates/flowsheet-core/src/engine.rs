@@ -142,7 +142,7 @@ pub struct UnitCalculation {
     pub three_phase_column: Option<units::multiphase::ThreePhaseColumnResult>,
     /// Stages, isentropic states and shaft power of a rotating machine.
     pub rotating: Option<units::rotating::RotatingResult>,
-    /// Ideal choked-gas nozzle estimate for a prescribed relief case (#184).
+    /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<units::heat_transport::ReliefValveEstimate>,
     /// Report-only cells evaluated from the final solved streams.
     pub spreadsheet: Option<SpreadsheetResults>,
@@ -642,15 +642,9 @@ impl Flowsheet {
                 energy,
             } = calculate_unit(u.kind, spec, &inputs, &ctx).map_err(|e| {
                 let mut failure = fail(id, e.message);
-                if let Some(field) = e.field {
+                if let Some(issue) = e.issue {
                     failure.diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::InvalidSpecification(
-                            id,
-                            SpecIssue {
-                                field,
-                                problem: SpecProblem::OutOfRange,
-                            },
-                        ),
+                        kind: DiagnosticKind::InvalidSpecification(id, issue),
                         message: failure.message.clone(),
                     });
                 }
@@ -993,16 +987,26 @@ fn requires_heat(
     Ok((target_h - h).abs() > SCALED_ENERGY_TOLERANCE * scale)
 }
 
-struct UnitCalculationError {
+pub(crate) struct UnitCalculationError {
     message: String,
-    field: Option<&'static str>,
+    issue: Option<SpecIssue>,
 }
 
 impl UnitCalculationError {
-    fn specification(field: &'static str, message: &str) -> Self {
+    pub(crate) fn specification(field: &'static str, message: impl Into<String>) -> Self {
+        Self::invalid_specification(
+            SpecIssue {
+                field,
+                problem: SpecProblem::OutOfRange,
+            },
+            message,
+        )
+    }
+
+    pub(crate) fn invalid_specification(issue: SpecIssue, message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            field: Some(field),
+            issue: Some(issue),
         }
     }
 }
@@ -1011,7 +1015,7 @@ impl From<String> for UnitCalculationError {
     fn from(message: String) -> Self {
         Self {
             message,
-            field: None,
+            issue: None,
         }
     }
 }
@@ -1041,7 +1045,7 @@ fn calculate_unit(
         }
         UnitSpec::Rotating(s) => return Ok(units::rotating::calculate(kind, s, unit_inputs, ctx)?),
         UnitSpec::HeatTransport(s) => {
-            return Ok(units::heat_transport::calculate(s, unit_inputs, ctx)?);
+            return units::heat_transport::calculate(s, unit_inputs, ctx);
         }
         UnitSpec::SimpleLogical(s) => {
             return Ok(units::simple_logical::calculate(kind, s, unit_inputs, ctx)?);

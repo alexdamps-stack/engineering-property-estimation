@@ -40,10 +40,37 @@ const result = {
     critical_back_pressure_pa: pressure * criticalRatio,
 };
 
+function massFluxAtMach(mach) {
+    // NASA Glenn's mass-flow function in stagnation variables.
+    return pressure / Math.sqrt(temperature) * Math.sqrt(gamma / specificGasConstant) *
+        mach * (1 + (gamma - 1) / 2 * mach ** 2) ** (-(gamma + 1) / (2 * (gamma - 1)));
+}
+
+// Start with a published Mach number and predict the pressure and area ratios
+// using NASA Glenn's equations. The Rust calculation starts with pressure.
+// NACA Report 1135, printed p. 21, Table I, Mach 0.60 row.
+const subcriticalMach = 0.60;
+const subcriticalTemperatureRatio = 1 / (1 + (gamma - 1) / 2 * subcriticalMach ** 2);
+const subcriticalPressureRatio = subcriticalTemperatureRatio ** (gamma / (gamma - 1));
+const subcriticalMassFlux = massFluxAtMach(subcriticalMach);
+assert.ok(Math.abs(subcriticalPressureRatio - 0.7840) <= 0.00005);
+assert.ok(Math.abs(subcriticalTemperatureRatio - 0.9328) <= 0.00005);
+assert.ok(Math.abs(massFlux / subcriticalMassFlux - 1.1882) <= 0.00005);
+assert.ok(Math.abs(massFluxAtMach(1) / massFlux - 1) < 1e-14);
+const subcriticalResult = {
+    ...result,
+    case_id: 'ideal_subcritical_nitrogen',
+    back_pressure_pa: pressure * subcriticalPressureRatio,
+    ideal_throat_area_m2: flow * molarMass / subcriticalMassFlux,
+};
+
 if (process.argv.includes('--check')) {
-    const fixture = JSON.parse(readFileSync(new URL('./ideal_choked_nitrogen.json', import.meta.url), 'utf8'));
-    assert.deepEqual(result, fixture);
-    console.log('The independent calculation matches the committed nitrogen fixture and NACA sonic ratios.');
+    for (const baseline of [result, subcriticalResult]) {
+        const url = new URL(`./${baseline.case_id}.json`, import.meta.url);
+        assert.deepEqual(baseline, JSON.parse(readFileSync(url, 'utf8')));
+    }
+    console.log('Both nitrogen fixtures match the independent calculations and NACA sonic and subsonic ratios.');
 } else {
-    console.log(JSON.stringify(result, null, 2));
+    const output = process.argv.includes('--subcritical') ? subcriticalResult : result;
+    console.log(JSON.stringify(output, null, 2));
 }

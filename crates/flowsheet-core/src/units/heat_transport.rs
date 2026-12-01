@@ -4,6 +4,7 @@
 //! Owned by the heat-transport work package (`docs/a17-architecture.md`).
 
 use super::{CalcContext, GroupSpec, UnitInputs, UnitOutput, kind_info, numbered};
+use crate::engine::UnitCalculationError;
 use crate::unit::{
     CalculationStatus, KindInfo, PaletteCategory, PortSpec, SpecIssue, ThermalSpec, UnitKind,
 };
@@ -125,7 +126,7 @@ pub(crate) fn calculate(
     spec: &HeatTransportSpec,
     inputs: &UnitInputs,
     ctx: &CalcContext,
-) -> Result<UnitOutput, String> {
+) -> Result<UnitOutput, UnitCalculationError> {
     match spec {
         HeatTransportSpec::AirCooler(s) => air_cooler::calculate(s, &inputs.material[0], ctx),
         HeatTransportSpec::FiredHeater(s) => {
@@ -137,8 +138,11 @@ pub(crate) fn calculate(
         HeatTransportSpec::PipeSegment(s) => {
             pipe_segment::calculate(s, &inputs.material[0], inputs.energy, ctx)
         }
-        HeatTransportSpec::ReliefValve(s) => relief_valve::calculate(*s, &inputs.material[0], ctx),
+        HeatTransportSpec::ReliefValve(s) => {
+            return relief_valve::calculate(*s, &inputs.material[0], ctx);
+        }
     }
+    .map_err(Into::into)
 }
 
 #[cfg(test)]

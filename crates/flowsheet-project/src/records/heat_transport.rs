@@ -180,6 +180,10 @@ pub(crate) enum ReliefSizingRecord {
         back_pressure_pa: Option<f64>,
         heat_capacity_ratio: Option<f64>,
     },
+    SubcriticalIdealGas {
+        back_pressure_pa: Option<f64>,
+        heat_capacity_ratio: Option<f64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -341,10 +345,16 @@ impl HeatTransportRecord {
             .collect(),
             Self::ReliefValve {
                 sizing:
-                    Some(ReliefSizingRecord::ChokedIdealGas {
-                        back_pressure_pa,
-                        heat_capacity_ratio,
-                    }),
+                    Some(
+                        ReliefSizingRecord::ChokedIdealGas {
+                            back_pressure_pa,
+                            heat_capacity_ratio,
+                        }
+                        | ReliefSizingRecord::SubcriticalIdealGas {
+                            back_pressure_pa,
+                            heat_capacity_ratio,
+                        },
+                    ),
             } => [*back_pressure_pa, *heat_capacity_ratio]
                 .into_iter()
                 .flatten()
@@ -431,6 +441,13 @@ impl From<&HeatTransportSpec> for HeatTransportRecord {
                         back_pressure_pa,
                         heat_capacity_ratio,
                     } => Some(ReliefSizingRecord::ChokedIdealGas {
+                        back_pressure_pa,
+                        heat_capacity_ratio,
+                    }),
+                    ReliefValveSpec::SubcriticalIdealGas {
+                        back_pressure_pa,
+                        heat_capacity_ratio,
+                    } => Some(ReliefSizingRecord::SubcriticalIdealGas {
                         back_pressure_pa,
                         heat_capacity_ratio,
                     }),
@@ -561,6 +578,13 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                     back_pressure_pa,
                     heat_capacity_ratio,
                 }) => ReliefValveSpec::ChokedIdealGas {
+                    back_pressure_pa,
+                    heat_capacity_ratio,
+                },
+                Some(ReliefSizingRecord::SubcriticalIdealGas {
+                    back_pressure_pa,
+                    heat_capacity_ratio,
+                }) => ReliefValveSpec::SubcriticalIdealGas {
                     back_pressure_pa,
                     heat_capacity_ratio,
                 },

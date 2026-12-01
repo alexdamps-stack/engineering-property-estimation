@@ -827,10 +827,13 @@ impl From<&flowsheet_core::units::multiphase::LiquidExtractorResult> for LiquidE
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReliefNozzleEstimate {
-    /// Ideal sonic throat area in m².
+    /// Ideal nozzle throat area in m².
     pub ideal_throat_area_m2: f64,
     /// Maximum absolute back pressure for ideal choking, Pa.
     pub critical_back_pressure_pa: f64,
+    /// Whether the nozzle throat was subsonic. Older results were choked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subcritical: bool,
 }
 
 /// Saved isentropic-efficiency stage of a rotating machine. Powers are W,
@@ -1068,6 +1071,7 @@ impl ResultSet {
                         relief_valve: u.relief_valve.map(|r| ReliefNozzleEstimate {
                             ideal_throat_area_m2: r.ideal_throat_area_m2,
                             critical_back_pressure_pa: r.critical_back_pressure_pa,
+                            subcritical: r.subcritical,
                         }),
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells

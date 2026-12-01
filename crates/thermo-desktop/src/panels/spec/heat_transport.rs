@@ -212,33 +212,63 @@ fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: DisplayUnits
 }
 
 fn relief_form(ui: &mut Ui, spec: &mut ReliefValveSpec, u: DisplayUnits) {
-    let current = matches!(spec, ReliefValveSpec::ChokedIdealGas { .. }) as usize;
-    match choice(
+    let (current, pressure, gamma) = match *spec {
+        ReliefValveSpec::DrawingOnly => (0, None, None),
+        ReliefValveSpec::ChokedIdealGas {
+            back_pressure_pa,
+            heat_capacity_ratio,
+        } => (1, back_pressure_pa, heat_capacity_ratio),
+        ReliefValveSpec::SubcriticalIdealGas {
+            back_pressure_pa,
+            heat_capacity_ratio,
+        } => (2, back_pressure_pa, heat_capacity_ratio),
+    };
+    if let Some(picked) = choice(
         ui,
         "Sizing basis",
         current,
-        &["Drawing only", "Choked ideal gas"],
+        &["Drawing only", "Choked ideal gas", "Subcritical ideal gas"],
     ) {
-        Some(0) => *spec = ReliefValveSpec::DrawingOnly,
-        Some(_) => {
-            *spec = ReliefValveSpec::ChokedIdealGas {
-                back_pressure_pa: None,
-                heat_capacity_ratio: None,
-            };
-        }
-        None => {}
+        *spec = match picked {
+            0 => ReliefValveSpec::DrawingOnly,
+            1 => ReliefValveSpec::ChokedIdealGas {
+                back_pressure_pa: pressure,
+                heat_capacity_ratio: gamma,
+            },
+            _ => ReliefValveSpec::SubcriticalIdealGas {
+                back_pressure_pa: pressure,
+                heat_capacity_ratio: gamma,
+            },
+        };
     }
+    let subcritical = matches!(spec, ReliefValveSpec::SubcriticalIdealGas { .. });
     if let ReliefValveSpec::ChokedIdealGas {
+        back_pressure_pa,
+        heat_capacity_ratio,
+    }
+    | ReliefValveSpec::SubcriticalIdealGas {
         back_pressure_pa,
         heat_capacity_ratio,
     } = spec
     {
-        opt_field(ui, "Back pressure", back_pressure_pa, Quantity::Pressure, u);
+        opt_field(
+            ui,
+            "Absolute back pressure",
+            back_pressure_pa,
+            Quantity::Pressure,
+            u,
+        );
         opt_field(ui, "Gas cp/cv", heat_capacity_ratio, Quantity::Factor, u);
         note_row(
             ui,
             "Supply the relief load, stagnation temperature and absolute stagnation pressure on the inlet. This basis assumes dry gas and constant cp/cv through the expansion.",
         );
+        if subcritical {
+            note_row(
+                ui,
+                "Supply the static receiver pressure, strictly between the ideal choking limit and the inlet stagnation pressure.",
+            );
+        }
     }
 }
 
