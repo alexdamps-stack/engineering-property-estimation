@@ -1977,22 +1977,15 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     assert!(!h.state().editor().is_modified());
     std::fs::remove_file(&path).unwrap();
     key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
-    h.get_by_label("New project");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "New project");
     key(&mut h, Key::F5);
     assert!(!h.state().editor().is_solving(), "F5 started a modal solve");
     assert!(statuses(&mut h).contains(&stale_valve));
 
-    h.get_by_label("methane").click();
+    h.get_by_label("Add methane").click();
     h.run();
     key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
-    assert_eq!(
-        h.state_mut()
-            .new_project_dialog()
-            .unwrap()
-            .selection()
-            .components,
-        ["methane"],
-    );
+    h.get_by_label("Remove methane");
     key(&mut h, Key::Escape);
     assert!(h.state_mut().new_project_dialog().is_none());
 
@@ -3973,16 +3966,58 @@ fn cancel_stops_a_running_solve_without_changing_results() {
 
 #[test]
 fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
-    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness_at_scale(
+        FlowsheetApp::default(),
+        egui::Theme::Dark,
+        vec2(800.0, 500.0),
+        1.25,
+    );
     h.get_by_label("New").click();
-    h.step();
-    {
-        let dialog = h.state_mut().new_project_dialog().expect("dialog open");
-        for (id, on) in &mut dialog.components {
-            *on = id == "methane" || id == "propane";
-        }
-    }
-    h.step();
+    h.run();
+    h.get_by_label("Mixture · 0 selected");
+    assert!(h.query_by_label("PR-BM").is_none());
+    assert!(
+        h.get_by_label("Choose property model")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("Add methane").click();
+    h.run();
+    h.get_by_label("Filter components").focus();
+    h.run();
+    h.event(Event::Text("propane".into()));
+    h.run();
+    assert!(h.query_by_label("Add ethane").is_none());
+    h.get_by_label("Add propane").click();
+    h.run();
+    h.get_by_label("Choose property model").click();
+    h.run();
+    assert!(h.get_by_label("Create").accesskit_node().is_disabled());
+
+    h.get_by_label("NRTL-IG").click();
+    h.run();
+    h.get_by_label("methane (unsupported by NRTL-IG)");
+    h.get_by_label("propane (unsupported by NRTL-IG)");
+    assert!(h.get_by_label("Create").accesskit_node().is_disabled());
+    h.get_by_label("Back to components").click();
+    h.run();
+    h.get_by_label("Remove methane");
+    h.get_by_label("Remove propane");
+    h.get_by_label("Choose property model").click();
+    h.run();
+    h.get_by_label("PR-BM").click();
+    h.run();
+    assert!(
+        h.query_by_label("propane (unsupported by NRTL-IG)")
+            .is_none()
+    );
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label("Create").rect())
+    );
     h.get_by_label("Create").click();
     h.step();
     h.run();
@@ -3991,6 +4026,7 @@ fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
     assert_eq!(package.components, ["methane", "propane"]);
     assert!(package.interaction_source.contains("zero-kij"));
 
+    h.set_size(WINDOW).run();
     h.get_by_label("Feed").click();
     h.run();
     let feed = unit_of_kind(&h, UnitKind::Feed);
@@ -4049,12 +4085,13 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     h.run();
     key(&mut h, Key::Tab);
     assert!(
-        h.get_by_role_and_label(Role::CheckBox, "propane")
+        h.get_by_role_and_label(Role::Button, "Add propane")
             .is_focused()
     );
     key(&mut h, Key::Space);
-    key(&mut h, Key::Tab);
-    assert!(h.get_by_label("Review changes").is_focused());
+    h.get_by_label("Remove propane");
+    h.get_by_label("Review changes").focus();
+    h.run();
     key(&mut h, Key::Enter);
     let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
     review.get_by_label_contains("Set new mole fractions to zero for propane");
@@ -4091,7 +4128,8 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
         h.run();
         h.event(Event::Text("ethane".into()));
         h.run();
-        h.get_by_role_and_label(Role::CheckBox, "ethane").click();
+        h.get_by_role_and_label(Role::Button, "Remove ethane")
+            .click();
         h.run();
         h.get_by_label("Review changes").click();
         h.run();
@@ -4204,7 +4242,7 @@ fn component_removal_reviews_and_clears_fractionator_targets() {
         h.run();
         h.event(Event::Text("pseudo:light".into()));
         h.run();
-        h.get_by_role_and_label(Role::CheckBox, "pseudo:light")
+        h.get_by_role_and_label(Role::Button, "Remove pseudo:light")
             .click();
         h.run();
         h.get_by_label("Review changes").click();
@@ -4349,7 +4387,7 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
     h.run();
     h.event(Event::Text("propane".into()));
     h.run();
-    let choice = h.get_by_role_and_label(Role::CheckBox, "propane (unavailable)");
+    let choice = h.get_by_role_and_label(Role::Button, "Add propane (unavailable)");
     assert!(choice.accesskit_node().data().is_disabled());
     choice.click();
     h.run();
@@ -4365,10 +4403,10 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
     key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
     h.event(Event::Text("carbon-dioxide".into()));
     h.run();
-    h.get_by_role_and_label(Role::CheckBox, "carbon-dioxide")
+    h.get_by_role_and_label(Role::Button, "Remove carbon-dioxide")
         .click();
     h.run();
-    h.get_by_label("0 selected");
+    h.get_by_label("Mixture · 0 selected");
     assert!(
         h.get_by_label("Review changes")
             .accesskit_node()

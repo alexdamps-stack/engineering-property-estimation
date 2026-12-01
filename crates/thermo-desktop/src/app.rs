@@ -11,15 +11,16 @@ use eframe::egui::{
     Stroke, Ui, ViewportCommand, accesskit::Role, vec2,
 };
 use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
-use flowsheet_project::{CubicVariantChoice, PackageChoice, PackageSelection, format_utc};
+use flowsheet_project::{CubicVariantChoice, format_utc};
 
 use crate::canvas;
 use crate::canvas_dialog::CanvasDialog;
-use crate::component_dialog::{ComponentDialog, component_checkboxes};
+use crate::component_dialog::ComponentDialog;
 use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
+pub use crate::new_project_dialog::NewProjectDialog;
 use crate::panels::{self, BottomTab, ProjectAction};
 use crate::stream_overlay::StreamOverlay;
 use crate::symbols::{Theme, draw_palette_unit};
@@ -33,73 +34,6 @@ pub const PROJECT_SUFFIX: &str = ".flowsheet.json";
 /// Interaction note recorded when a project is created in the dialog. The
 /// dialog offers no interaction data, so the choice is explicit.
 pub const DIALOG_INTERACTIONS: &str = "explicit synthetic zero-kij approximation selected in the desktop New project dialog; not measured mixture accuracy";
-
-/// New-project dialog state (proposal section 4.1, step 1).
-#[derive(Debug, Clone)]
-pub struct NewProjectDialog {
-    /// Available components and whether each is selected, in database order.
-    pub components: Vec<(String, bool)>,
-    pub variant: PackageChoice,
-    pub ph_minimum_temperature_k: f64,
-    pub ph_maximum_temperature_k: f64,
-    pub error: Option<String>,
-}
-
-impl NewProjectDialog {
-    fn open() -> Self {
-        let variant = PackageChoice::PengRobinsonBostonMathias;
-        let mut dialog = Self {
-            components: Vec::new(),
-            variant,
-            ph_minimum_temperature_k: 0.0,
-            ph_maximum_temperature_k: 0.0,
-            error: None,
-        };
-        dialog.select_model(variant);
-        dialog
-    }
-
-    fn select_model(&mut self, variant: PackageChoice) {
-        self.variant = variant;
-        [self.ph_minimum_temperature_k, self.ph_maximum_temperature_k] =
-            variant.temperature_range();
-        self.error = None;
-        match PackageSelection::available_components_for(variant) {
-            Ok(ids) => {
-                self.components = ids
-                    .into_iter()
-                    .map(|id| {
-                        let selected = self
-                            .components
-                            .iter()
-                            .any(|(previous, on)| *on && *previous == id);
-                        (id, selected)
-                    })
-                    .collect();
-            }
-            Err(error) => {
-                self.components.clear();
-                self.error = Some(error.to_string());
-            }
-        }
-    }
-
-    /// The selection the dialog would create.
-    pub fn selection(&self) -> PackageSelection {
-        let mut s = PackageSelection::default_for(
-            self.variant,
-            self.components
-                .iter()
-                .filter(|(_, on)| *on)
-                .map(|(id, _)| id.clone())
-                .collect(),
-            DIALOG_INTERACTIONS,
-        );
-        s.ph_minimum_temperature_k = self.ph_minimum_temperature_k;
-        s.ph_maximum_temperature_k = self.ph_maximum_temperature_k;
-        s
-    }
-}
 
 /// An action that replaces or closes the project and therefore asks about
 /// unsaved changes first.
@@ -575,75 +509,11 @@ impl FlowsheetApp {
         let Some(dialog) = &mut self.new_project else {
             return;
         };
-        let mut create = None;
-        let mut close = false;
-        let response = egui::Modal::new(Id::unique("new_project")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.heading("New project");
-            ui.add_space(4.0);
-            ui.strong("Property package");
-            let mut variant = dialog.variant;
-            ui.horizontal_wrapped(|ui| {
-                for v in PackageChoice::ALL {
-                    ui.radio_value(&mut variant, v, v.label());
-                }
-            });
-            if variant != dialog.variant {
-                dialog.select_model(variant);
-            }
-            ui.add_space(6.0);
-            ui.strong("Components");
-            ui.label(
-                RichText::new("Order of selection is the database order shown here.")
-                    .small()
-                    .weak(),
-            );
-            component_checkboxes(ui, dialog.components.iter_mut().map(|(id, on)| (id.as_str(), on, true)));
-            ui.add_space(6.0);
-            let interactions = match variant {
-                PackageChoice::Gerg2008 => "Embedded GERG-2008 interactions. Flash pressure range: 0.1–10 MPa.",
-                PackageChoice::EosCg2021 => "CO₂ and normal hydrogen, single gas phase. Pressure range 0.1–2 MPa.",
-                PackageChoice::NrtlIdealGas => "Embedded methanol–water interactions. Ideal-gas vapor. Flash pressure range: 100–500,000 Pa.",
-                _ => "Binary interactions: all kij = 0, recorded as a synthetic approximation.",
-            };
-            ui.label(RichText::new(interactions).small());
-            let [minimum, maximum] = variant.temperature_range();
-            ui.horizontal(|ui| {
-                ui.label("PH search interval");
-                ui.add(
-                    egui::DragValue::new(&mut dialog.ph_minimum_temperature_k)
-                        .range(minimum..=maximum)
-                        .suffix(" K"),
-                );
-                ui.label("to");
-                ui.add(
-                    egui::DragValue::new(&mut dialog.ph_maximum_temperature_k)
-                        .range(minimum..=maximum)
-                        .suffix(" K"),
-                );
-            });
-            if let Some(e) = &dialog.error {
-                ui.colored_label(Theme::from_visuals(ui.visuals()).error, e);
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let any = dialog.components.iter().any(|(_, on)| *on);
-                if ui.add_enabled(any, egui::Button::new("Create")).clicked() {
-                    let selection = dialog.selection();
-                    match selection.build() {
-                        Ok(_) => create = Some(selection),
-                        Err(e) => dialog.error = Some(e.to_string()),
-                    }
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-            });
-        });
-        if let Some(selection) = create {
+        let (selection, close) = dialog.show(ctx);
+        if let Some(selection) = selection {
             self.editor.new_project(selection);
             self.new_project = None;
-        } else if close || response.should_close() {
+        } else if close {
             self.new_project = None;
         }
     }

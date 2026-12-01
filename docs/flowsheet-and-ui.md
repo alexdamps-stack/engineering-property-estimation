@@ -147,7 +147,9 @@ zoom.
 
 ### 4.1 Demonstration workflow
 
-1. **New project** → dialog: choose components and property package (PR-BM for the demonstration).
+1. **New project** → add components from the database, then choose a property
+   model (PR-BM for the demonstration). The dialog highlights any components
+   for which the selected model has no data.
 2. Place two **Feeds**, a **Mixer**, a **Cooler**, a **Valve**, and a **Separator**. Drag from outlet to inlet or use **Flowsheet → Connect…** to choose the ports by keyboard.
 3. Enter feed conditions and compositions in the properties panel; unspecified fields are highlighted.
 4. Specify cooler outlet temperature and valve outlet pressure; the separator stays adiabatic.

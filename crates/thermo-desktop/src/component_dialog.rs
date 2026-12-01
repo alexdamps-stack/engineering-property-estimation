@@ -1,16 +1,15 @@
-use eframe::egui::{
-    self, Context, Id, Key, Modal, Modifiers, ScrollArea, TextEdit, Ui, accesskit::Role,
-};
+use eframe::egui::{self, Context, Id, Key, Modal, Modifiers, ScrollArea, Ui, accesskit::Role};
 use flowsheet_project::PackageSelection;
 
 use crate::component_edit::ComponentEdit;
+use crate::component_picker::{ComponentPicker, component_database};
 use crate::editor::Editor;
 use crate::symbols::Theme;
 
 pub(crate) struct ComponentDialog {
     package: PackageSelection,
-    choices: Vec<ComponentChoice>,
-    filter: String,
+    picker: ComponentPicker,
+    supported: Vec<String>,
     error: Option<String>,
     preview: Option<ComponentEdit>,
     return_focus: Id,
@@ -18,42 +17,35 @@ pub(crate) struct ComponentDialog {
     closing: bool,
 }
 
-struct ComponentChoice {
-    id: String,
-    selected: bool,
-    compatible: bool,
-}
-
 impl ComponentDialog {
     pub(crate) fn new(package: &PackageSelection, return_focus: Id) -> Self {
-        let variant = package.variant;
-        let choices = (|| {
-            let mut ids = PackageSelection::available_components()?;
-            let mut compatible = PackageSelection::available_components_for(variant)?;
-            for id in compatible.iter().chain(&package.components) {
+        let database_and_support = (|| {
+            let mut ids = component_database()?;
+            let mut supported = PackageSelection::available_components_for(package.variant)?;
+            for id in &package.components {
                 if !ids.contains(id) {
                     ids.push(id.clone());
                 }
             }
-            compatible.extend(package.pseudo_components.iter().map(|p| p.id.clone()));
-            Ok::<_, flowsheet_project::ProjectError>(
-                ids.into_iter()
-                    .map(|id| ComponentChoice {
-                        selected: package.components.contains(&id),
-                        compatible: compatible.contains(&id),
-                        id,
-                    })
-                    .collect(),
-            )
+            supported.extend(package.pseudo_components.iter().map(|p| p.id.clone()));
+            Ok::<_, flowsheet_project::ProjectError>((ids, supported))
         })();
-        let (choices, error) = match choices {
-            Ok(choices) => (choices, None),
-            Err(error) => (Vec::new(), Some(error.to_string())),
+        let (picker, supported, error) = match database_and_support {
+            Ok((ids, supported)) => (
+                ComponentPicker::new(ids, package.components.clone()),
+                supported,
+                None,
+            ),
+            Err(error) => (
+                ComponentPicker::default(),
+                Vec::new(),
+                Some(error.to_string()),
+            ),
         };
         Self {
             package: package.clone(),
-            choices,
-            filter: String::new(),
+            picker,
+            supported,
             error,
             preview: None,
             return_focus,
@@ -150,47 +142,11 @@ impl ComponentDialog {
     }
 
     fn picker(&mut self, ui: &mut Ui, ed: &Editor, entering: bool) -> bool {
-        let variant = self.package.variant.label();
-        if self.choices.iter().any(|c| !c.compatible) {
-            ui.label(format!(
-                "Property package {variant}. Unavailable components lack data for this package."
-            ));
-        } else {
-            ui.label(format!("Property package {variant}"));
-        }
-        let filter = ui
-            .horizontal(|ui| {
-                let label = ui.label("Filter components");
-                ui.add(TextEdit::singleline(&mut self.filter).desired_width(200.0))
-                    .labelled_by(label.id)
-            })
-            .inner;
-        if entering {
-            filter.request_focus();
-            ui.request_repaint();
-        }
-        let query = self.filter.trim().to_ascii_lowercase();
-        let list_height = ui.ctx().content_rect().height() * 0.43;
-        let changed = ScrollArea::vertical()
-            .id_salt("project_component_choices")
-            .max_height(list_height)
-            .show(ui, |ui| {
-                component_checkboxes(
-                    ui,
-                    self.choices
-                        .iter_mut()
-                        .filter(|choice| choice.id.to_ascii_lowercase().contains(&query))
-                        .map(|choice| {
-                            (choice.id.as_str(), &mut choice.selected, choice.compatible)
-                        }),
-                )
-            })
-            .inner;
-        if changed {
+        ui.label(format!("Property model {}", self.package.variant.label()));
+        if self.picker.show(ui, Some(&self.supported), entering) {
             self.error = None;
         }
         let selected = self.selected();
-        ui.label(format!("{} selected", selected.len()));
         if let Some(error) = &self.error {
             ui.colored_label(Theme::from_visuals(ui.visuals()).error, error);
         }
@@ -222,57 +178,21 @@ impl ComponentDialog {
 
     fn selected(&self) -> Vec<String> {
         // Keep the relative order of existing components. New entries follow
-        // the picker order, even when selected through different filters.
+        // the database order, even when selected through different filters.
         self.package
             .components
             .iter()
-            .filter(|id| self.choices.iter().any(|c| c.selected && c.id == **id))
+            .filter(|id| self.picker.selected.contains(id))
             .cloned()
             .chain(
-                self.choices
+                self.picker
+                    .database
                     .iter()
-                    .filter(|c| c.selected && !self.package.components.contains(&c.id))
-                    .map(|c| c.id.clone()),
+                    .filter(|id| {
+                        self.picker.selected.contains(id) && !self.package.components.contains(id)
+                    })
+                    .cloned(),
             )
             .collect()
     }
-}
-
-pub(crate) fn component_checkboxes<'a>(
-    ui: &mut Ui,
-    choices: impl Iterator<Item = (&'a str, &'a mut bool, bool)>,
-) -> bool {
-    let mut choices = choices.peekable();
-    if choices.peek().is_none() {
-        ui.label("No matching components.");
-        return false;
-    }
-    egui::Grid::new("components")
-        .num_columns(2)
-        .show(ui, |ui| {
-            let mut changed = false;
-            for (i, (id, selected, compatible)) in choices.enumerate() {
-                let row = ui
-                    .push_id(id, |ui| {
-                        if compatible {
-                            ui.checkbox(selected, id)
-                        } else {
-                            ui.add_enabled(
-                                false,
-                                egui::Checkbox::new(selected, format!("{id} (unavailable)")),
-                            )
-                        }
-                    })
-                    .inner;
-                changed |= row.changed();
-                if row.gained_focus() {
-                    row.scroll_to_me(None);
-                }
-                if i % 2 == 1 {
-                    ui.end_row();
-                }
-            }
-            changed
-        })
-        .inner
 }

@@ -8,7 +8,7 @@ Peng-Robinson/Boston-Mathias (PR-BM) property package, and save the project.
 Start
 -----
 - Start menu: "Property Estimation Flowsheet" opens an empty editor.
-- File > New project: choose components and PR or PR-BM.
+- File > New project: add components from the database, then choose a property model.
 - File > Open: select demonstration.flowsheet.json or recycle.flowsheet.json
   from the examples folder next to this README. Use Save as to keep your own copy.
 - F5 solves in the background; Cancel (Esc) stops a running calculation.
