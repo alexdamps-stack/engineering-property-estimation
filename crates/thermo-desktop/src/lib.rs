@@ -16,6 +16,7 @@ pub mod canvas;
 mod dropdown;
 pub mod editor;
 mod inventory_control;
+mod menu_bar;
 pub mod panels;
 mod solve;
 pub mod symbols;

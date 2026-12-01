@@ -336,6 +336,149 @@ fn key_with_modifiers(h: &mut Harness<FlowsheetApp>, key: Key, modifiers: Modifi
     h.step();
 }
 
+#[test]
+fn menu_bar_arrows_move_between_triggers_and_open_menus() {
+    use egui::accesskit::{HasPopup, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let bar = h.get_by_role(Role::MenuBar);
+    for label in ["File", "Flowsheet", "View"] {
+        let trigger = bar.get_by_role_and_label(Role::MenuItem, label);
+        assert_eq!(trigger.accesskit_node().has_popup(), Some(HasPopup::Menu));
+        assert_eq!(trigger.accesskit_node().data().is_expanded(), Some(false));
+    }
+
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
+    key(&mut h, Key::ArrowLeft);
+    assert!(h.get_by_role_and_label(Role::MenuItem, "View").is_focused());
+    key(&mut h, Key::ArrowRight);
+    assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
+    assert!(h.query_by_role(Role::Menu).is_none());
+
+    key(&mut h, Key::Enter);
+    let file = h.get_by_role_and_label(Role::MenuItem, "File");
+    assert_eq!(file.accesskit_node().data().is_expanded(), Some(true));
+    assert!(
+        file.get_by_role_and_label(Role::Menu, "File")
+            .get_by_role_and_label(Role::MenuItem, "New project…  (Ctrl+N)")
+            .is_focused()
+    );
+    key(&mut h, Key::ArrowRight);
+    let flowsheet = h.get_by_role_and_label(Role::MenuItem, "Flowsheet");
+    assert_eq!(flowsheet.accesskit_node().data().is_expanded(), Some(true));
+    let commands = flowsheet.get_by_role_and_label(Role::Menu, "Flowsheet");
+    assert!(commands.get_by_label("Solve  (F5)").is_focused());
+    assert!(
+        commands
+            .get_by_role_and_label(Role::MenuItem, "Cancel  (Esc)")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(
+        h.get_by_role_and_label(Role::MenuItem, "File")
+            .accesskit_node()
+            .data()
+            .is_expanded(),
+        Some(false)
+    );
+    key(&mut h, Key::ArrowDown);
+    assert!(
+        h.get_by_role_and_label(Role::MenuItemCheckBox, "Auto-solve after edits")
+            .is_focused()
+    );
+    key(&mut h, Key::ArrowUp);
+    assert!(h.get_by_label("Solve  (F5)").is_focused());
+    key(&mut h, Key::ArrowLeft);
+    assert!(h.get_by_label("New project…  (Ctrl+N)").is_focused());
+    key(&mut h, Key::ArrowLeft);
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Fit view")
+            .is_focused()
+    );
+}
+
+#[test]
+fn menu_commands_activate_and_escape_restores_the_trigger() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let cooler = unit_of_kind(&h, UnitKind::Cooler);
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(cooler));
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::ArrowLeft);
+    key(&mut h, Key::Space);
+    key(&mut h, Key::ArrowDown);
+    assert!(
+        h.get_by_label("Copy stream table (tab-separated)")
+            .is_focused()
+    );
+    key(&mut h, Key::Space);
+    assert!(
+        h.state()
+            .editor()
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("Stream table copied"))
+    );
+    assert!(h.get_by_role_and_label(Role::MenuItem, "View").is_focused());
+    assert!(h.query_by_role(Role::Menu).is_none());
+
+    key(&mut h, Key::ArrowLeft);
+    key(&mut h, Key::ArrowDown);
+    assert!(h.get_by_label("Solve  (F5)").is_focused());
+    key(&mut h, Key::Escape);
+    let flowsheet = h.get_by_role_and_label(Role::MenuItem, "Flowsheet");
+    assert!(flowsheet.is_focused());
+    assert_eq!(flowsheet.accesskit_node().data().is_expanded(), Some(false));
+    assert!(h.query_by_role(Role::Menu).is_none());
+    let ed = h.state().editor();
+    assert_eq!(ed.selection, Some(Selection::Unit(cooler)));
+    assert!(!ed.is_solving());
+    assert!(ed.results.is_none());
+
+    key(&mut h, Key::ArrowLeft);
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Enter);
+    h.get_by_label("Unsaved changes");
+    assert!(h.query_by_role(Role::Menu).is_none());
+}
+
+#[test]
+fn menu_pointer_and_keyboard_can_be_used_together() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let view = h
+        .get_by_role_and_label(Role::MenuItem, "View")
+        .rect()
+        .center();
+    h.get_by_role_and_label(Role::MenuItem, "File").click();
+    h.run();
+    assert!(h.query_by_role_and_label(Role::Menu, "File").is_some());
+    h.event(Event::PointerMoved(view));
+    h.run();
+    assert!(h.query_by_role_and_label(Role::Menu, "View").is_some());
+    key(&mut h, Key::ArrowLeft);
+    assert!(h.get_by_label("Solve  (F5)").is_focused());
+    assert!(h.query_by_role_and_label(Role::Menu, "View").is_none());
+
+    key(&mut h, Key::Escape);
+    h.get_by_role_and_label(Role::MenuItem, "File").click();
+    h.run();
+    h.state_mut().editor_mut().start_solve(None);
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
+    assert!(h.query_by_role(Role::Menu).is_none());
+    finish_solve(&mut h);
+    assert!(
+        h.state().editor().results.is_some(),
+        "Escape cancelled the solve"
+    );
+}
+
 fn dropdown_has_focus(h: &Harness<FlowsheetApp>, label: &str) -> bool {
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
         .is_focused()
