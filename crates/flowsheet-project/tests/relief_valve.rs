@@ -1,10 +1,13 @@
-//! Prescribed choked relief through the flowsheet solver and v4 projects.
+//! Prescribed ideal-gas relief through the flowsheet solver and v4 projects.
 
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::ReliefValveSpec;
-use flowsheet_core::{PortRef, PressureSpec, StreamId, UnitId, UnitKind, UnitSpec};
+use flowsheet_core::{
+    DiagnosticKind, PortRef, PressureSpec, SpecIssue, SpecProblem, StreamId, UnitId, UnitKind,
+    UnitSpec,
+};
 use flowsheet_project::{
     CubicVariantChoice, Currency, PackageSelection, Project, ResultSet, SolveFailure,
 };
@@ -74,6 +77,23 @@ fn set_sizing(project: &mut Project, unit: UnitId, back_pressure: f64, gamma: f6
     );
 }
 
+fn set_subcritical(
+    project: &mut Project,
+    unit: UnitId,
+    back_pressure_pa: Option<f64>,
+    heat_capacity_ratio: Option<f64>,
+) {
+    project.flowsheet.set_spec(
+        unit,
+        UnitSpec::HeatTransport(HeatTransportSpec::ReliefValve(
+            ReliefValveSpec::SubcriticalIdealGas {
+                back_pressure_pa,
+                heat_capacity_ratio,
+            },
+        )),
+    );
+}
+
 fn solve(project: &Project) -> Result<ResultSet, SolveFailure> {
     flowsheet_project::solve_project(
         project,
@@ -106,6 +126,7 @@ fn nitrogen_reference_preserves_the_prescribed_load_and_balances_after_reload() 
     let result = solve(&project).unwrap();
     let unit_result = &result.units[&unit];
     let estimate = unit_result.relief_valve.unwrap();
+    assert!(!estimate.subcritical);
     assert!((estimate.ideal_throat_area_m2 / r.ideal_throat_area_m2 - 1.0).abs() < 1e-10);
     assert!((estimate.critical_back_pressure_pa - r.critical_back_pressure_pa).abs() < 1e-8);
     assert_eq!(unit_result.duty_w, 0.0);
@@ -118,6 +139,7 @@ fn nitrogen_reference_preserves_the_prescribed_load_and_balances_after_reload() 
     assert_eq!(state.mole_fractions, [1.0]);
     project.results = Some(result);
     let saved = project.to_json().unwrap();
+    assert!(!saved.contains("\"subcritical\""));
     let reloaded = Project::from_json(&saved).unwrap();
     assert_eq!(reloaded.to_json().unwrap(), saved);
     assert_eq!(
@@ -152,7 +174,181 @@ fn nitrogen_reference_preserves_the_prescribed_load_and_balances_after_reload() 
     );
     let error = solve(&project).unwrap_err();
     assert_eq!(error.unit, Some(unit));
+    assert_eq!(error.field, Some("absolute back pressure"));
     assert!(error.message.contains("subcritical relief flow"));
+}
+
+#[test]
+fn subcritical_nitrogen_matches_the_independent_nozzle_reference() {
+    let r: Reference = serde_json::from_str(include_str!(
+        "../../../validation/relief-valve/ideal_subcritical_nitrogen.json"
+    ))
+    .unwrap();
+    let (mut project, unit, outlet) = line(
+        UnitKind::ReliefValve,
+        "nitrogen",
+        r.inlet_temperature_k,
+        r.inlet_pressure_pa,
+        r.molar_flow_mol_s,
+    );
+    set_subcritical(
+        &mut project,
+        unit,
+        Some(r.back_pressure_pa),
+        Some(r.heat_capacity_ratio),
+    );
+    let inputs = project.to_json().unwrap();
+    assert!(inputs.contains("\"subcritical_ideal_gas\""));
+    let mut project = Project::from_json(&inputs).unwrap();
+    assert_eq!(project.to_json().unwrap(), inputs);
+
+    let result = solve(&project).unwrap();
+    let unit_result = &result.units[&unit];
+    let estimate = unit_result.relief_valve.unwrap();
+    assert!(estimate.subcritical);
+    assert!((estimate.ideal_throat_area_m2 / r.ideal_throat_area_m2 - 1.0).abs() < 1e-10);
+    assert!((estimate.critical_back_pressure_pa - r.critical_back_pressure_pa).abs() < 1e-8);
+    assert_eq!(unit_result.duty_w, 0.0);
+    assert!(unit_result.max_scaled_component_residual.unwrap() <= 1e-8);
+    assert!(unit_result.scaled_energy_residual.unwrap().abs() <= 2e-9);
+    let stream = &result.streams[&outlet];
+    assert_eq!(stream.molar_flow_mol_s, r.molar_flow_mol_s);
+    let state = stream.state.as_ref().unwrap();
+    assert_eq!(state.pressure_pa, r.back_pressure_pa);
+    assert_eq!(state.mole_fractions, [1.0]);
+
+    project.results = Some(result);
+    let saved = project.to_json().unwrap();
+    let reloaded = Project::from_json(&saved).unwrap();
+    assert_eq!(reloaded.to_json().unwrap(), saved);
+    assert_eq!(
+        reloaded.results.unwrap().units[&unit].relief_valve,
+        Some(estimate)
+    );
+
+    // At 1 Pa above the sonic limit the area approaches the independent
+    // choked reference. Exactly at the limit the choked basis owns the case.
+    set_subcritical(
+        &mut project,
+        unit,
+        Some(r.critical_back_pressure_pa + 1.0),
+        Some(r.heat_capacity_ratio),
+    );
+    let near_sonic = solve(&project).unwrap().units[&unit].relief_valve.unwrap();
+    let sonic_area = reference().ideal_throat_area_m2;
+    assert!((near_sonic.ideal_throat_area_m2 / sonic_area - 1.0).abs() < 1e-10);
+
+    let package = project.package.prepare().unwrap();
+    let feeds = project.feed_compositions().unwrap();
+    for (back_pressure, message) in [
+        (
+            estimate.critical_back_pressure_pa - 1.0,
+            "above the ideal choking limit",
+        ),
+        (
+            estimate.critical_back_pressure_pa,
+            "above the ideal choking limit",
+        ),
+        (r.inlet_pressure_pa, "below the absolute inlet pressure"),
+        (
+            r.inlet_pressure_pa + 1.0,
+            "below the absolute inlet pressure",
+        ),
+    ] {
+        set_subcritical(
+            &mut project,
+            unit,
+            Some(back_pressure),
+            Some(r.heat_capacity_ratio),
+        );
+        let error = project
+            .flowsheet
+            .solve_network_with_progress(package.package(), &feeds, |_| ControlFlow::Continue(()))
+            .unwrap_err();
+        assert_eq!(error.unit, Some(unit));
+        assert!(error.diagnostics.iter().any(|diagnostic| {
+            diagnostic.kind
+                == DiagnosticKind::InvalidSpecification(
+                    unit,
+                    SpecIssue {
+                        field: "absolute back pressure",
+                        problem: SpecProblem::OutOfRange,
+                    },
+                )
+        }));
+        assert!(error.message.contains(message), "{}", error.message);
+    }
+}
+
+#[test]
+fn subcritical_nozzle_rejects_an_exit_outside_the_package_temperature_domain() {
+    let (mut project, unit, _) = line(UnitKind::ReliefValve, "nitrogen", 220.0, 300_000.0, 1.0);
+    set_subcritical(&mut project, unit, Some(160_000.0), Some(1.4));
+    let error = solve(&project).unwrap_err();
+    assert_eq!(error.unit, Some(unit));
+    assert!(
+        error.message.contains("ideal throat TP flash"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn invalid_subcritical_specs_keep_typed_preflight_diagnostics() {
+    let (mut project, unit, _) = line(UnitKind::ReliefValve, "nitrogen", 300.0, 300_000.0, 1.0);
+    let pressure = Some(235_000.0);
+    let gamma = Some(1.4);
+    for (back_pressure, heat_capacity_ratio, field, problem) in [
+        (None, gamma, "absolute back pressure", SpecProblem::Missing),
+        (
+            Some(0.0),
+            gamma,
+            "absolute back pressure",
+            SpecProblem::NotPositive,
+        ),
+        (
+            Some(f64::INFINITY),
+            gamma,
+            "absolute back pressure",
+            SpecProblem::NotFinite,
+        ),
+        (
+            pressure,
+            None,
+            "ideal-gas heat capacity ratio",
+            SpecProblem::Missing,
+        ),
+        (
+            pressure,
+            Some(1.0),
+            "ideal-gas heat capacity ratio",
+            SpecProblem::OutOfRange,
+        ),
+        (
+            pressure,
+            Some(1.7),
+            "ideal-gas heat capacity ratio",
+            SpecProblem::OutOfRange,
+        ),
+        (
+            pressure,
+            Some(f64::NAN),
+            "ideal-gas heat capacity ratio",
+            SpecProblem::NotFinite,
+        ),
+    ] {
+        set_subcritical(&mut project, unit, back_pressure, heat_capacity_ratio);
+        let issues = project.flowsheet.unit(unit).unwrap().issues();
+        let [issue] = issues.as_slice() else {
+            panic!("expected one specification issue, got {issues:?}");
+        };
+        assert_eq!(issue.problem, problem);
+        assert!(issue.field.starts_with(field), "{}", issue.field);
+        assert!(solve(&project).is_err());
+        if problem == SpecProblem::NotFinite {
+            assert!(project.to_json().is_err());
+        }
+    }
 }
 
 #[test]
