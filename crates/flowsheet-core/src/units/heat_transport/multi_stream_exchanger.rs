@@ -717,4 +717,84 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn resolves_propane_pinch_between_the_original_duty_planes() {
+        use ExchangerPassThermal::Duty;
+
+        // The independent teqp/Cantera pure-propane PR reference supplies
+        // both ends of the 280 K saturation plateau on this enthalpy basis.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../validation/fixtures/ph-v1.json"
+        ))
+        .unwrap();
+        let saturation = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == "propane-saturation-0.0" && case["variant"] == "PR")
+            .unwrap();
+        let pressure = saturation["p"].as_f64().unwrap();
+        let saturated_liquid_h = saturation["liquid_h"].as_f64().unwrap();
+        let saturated_vapor_h = saturation["vapor_h"].as_f64().unwrap();
+
+        // At this pressure the cold pass reaches its bubble point at
+        // f = 0.322 and the hot pass reaches its dew point at f = 0.330.
+        // Their common 280 K plateau lies entirely between the old planes
+        // f = 0.3125 and f = 0.34375.
+        let duty_w = 3600.0;
+        let hot_flow = 1.5;
+        let hot_span = duty_w / hot_flow;
+        let cold_bubble = 0.322;
+        let hot_dew = 0.330;
+        let cold_in_h = saturated_liquid_h - cold_bubble * duty_w;
+        let hot_in_h = saturated_vapor_h + (1.0 - hot_dew) * hot_span;
+        let propane = pure_fluid("propane");
+        let ctx = CalcContext::new(&propane, None);
+        let temperature = |enthalpy| ctx.ph(&[1.0], pressure, enthalpy).unwrap().temperature_k;
+        let inlets =
+            [(hot_flow, hot_in_h), (1.0, cold_in_h)].map(|(flow, enthalpy)| MaterialStream {
+                molar_flow_mol_s: flow,
+                state: Some(ctx.ph(&[1.0], pressure, enthalpy).unwrap()),
+            });
+        let mut spec = MultiStreamExchangerSpec::with_pass_count(2);
+        spec.passes[0].thermal = Duty(Some(-duty_w));
+        spec.minimum_approach_k = 0.2;
+        let terminals = calculate(&spec, &inlets, &ctx).unwrap();
+        assert!(terminals.exchanger_zone_pinch.is_none());
+
+        // On either side of the overlap, one temperature stays on its
+        // plateau while the other moves away. The nearest old planes
+        // therefore give the tightest old-grid gaps. The reference values
+        // use the pure PR enthalpy departure and the NASA7 integral.
+        for (fraction, expected_gap) in [(10.0 / 32.0, 0.301_104), (11.0 / 32.0, 0.438_951)] {
+            let hot = temperature(hot_in_h - (1.0 - fraction) * hot_span);
+            let cold = temperature(cold_in_h + fraction * duty_w);
+            let gap = hot - cold;
+            assert!(
+                gap > spec.minimum_approach_k && (gap - expected_gap).abs() < 1e-4,
+                "{fraction}: {gap} K"
+            );
+        }
+
+        spec.check_internal_zones = true;
+        let error = calculate(&spec, &inlets, &ctx).unwrap_err();
+        assert!(
+            error.contains("minimum internal zone approach of 0.2 K"),
+            "{error}"
+        );
+
+        spec.minimum_approach_k = 0.0;
+        let result = calculate(&spec, &inlets, &ctx).unwrap();
+        let pinch = result.exchanger_zone_pinch.unwrap();
+        assert_eq!((pinch.hot_pass, pinch.cold_pass), (1, 2));
+        assert!(pinch.temperature_difference_k.abs() < 1e-6, "{pinch:?}");
+        assert!(
+            (cold_bubble - 1e-6..=hot_dew + 1e-6).contains(&pinch.duty_fraction),
+            "{pinch:?}"
+        );
+        assert_eq!(result.transferred_duty_w, terminals.transferred_duty_w);
+        crate::engine::balance(&inlets, &result.outlets, result.duty_w, 0.0, None, 1, None)
+            .unwrap();
+    }
 }
