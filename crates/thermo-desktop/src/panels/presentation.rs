@@ -168,19 +168,6 @@ pub(super) fn fraction_text(fractions: &[f64], i: usize) -> String {
     fraction_value(fractions, i).map_or_else(|| "—".to_string(), format_value)
 }
 
-/// One-line summary of a stream result: temperature, pressure and molar flow.
-pub(super) fn stream_summary(s: &StreamResult, u: DisplayUnits) -> String {
-    match &s.state {
-        Some(state) => format!(
-            "{}, {}, {}",
-            format_quantity(u, Quantity::Temperature, state.temperature_k),
-            format_quantity(u, Quantity::Pressure, state.pressure_pa),
-            format_quantity(u, Quantity::MolarFlow, s.molar_flow_mol_s)
-        ),
-        None => "no flow (absent phase)".into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

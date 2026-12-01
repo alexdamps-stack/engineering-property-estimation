@@ -1,7 +1,7 @@
 //! Specification forms of the columns group; owned by the columns work
 //! package.
 
-use eframe::egui::{ComboBox, DragValue, Ui};
+use eframe::egui::{ComboBox, DragValue, FontSelection, RichText, TextWrapMode, Ui, WidgetText};
 use flowsheet_core::units::columns::packing::{
     MAX_RATE_SEGMENTS, PackedCalculation, PackedSectionBasis, PackedSectionSpec, RateBasedSpec,
     StageRounding,
@@ -1280,7 +1280,21 @@ fn shortcut_form(ui: &mut Ui, s: &mut ShortcutColumnSpec, u: DisplayUnits, compo
             opt_field(ui, "Theoretical stages (> N_min)", n, Quantity::Factor, u)
         }
     }
-    note_row(
+    // Keep the longer design notes from forcing the shortcut form to take
+    // most of the window. The full text wraps below the editable fields.
+    let note = |ui: &mut Ui, text: &str| {
+        ui.label("");
+        let width = (ui.clip_rect().right() - ui.cursor().left()).clamp(120.0, 300.0);
+        let text = WidgetText::from(RichText::new(text).small().weak()).into_galley(
+            ui,
+            Some(TextWrapMode::Wrap),
+            width,
+            FontSelection::Default,
+        );
+        ui.label(text);
+        ui.end_row();
+    };
+    note(
         ui,
         match s.condenser {
             ShortcutCondenser::Total => {
@@ -1291,19 +1305,19 @@ fn shortcut_form(ui: &mut Ui, s: &mut ShortcutColumnSpec, u: DisplayUnits, compo
             }
         },
     );
-    note_row(
+    note(
         ui,
         "Fenske–Underwood–Gilliland estimate. Recoveries lie strictly between 0 and 1 and sum to more than 1.",
     );
-    note_row(
+    note(
         ui,
         "Volatilities come from the package. Keys must be adjacent in volatility.",
     );
-    note_row(
+    note(
         ui,
         "Condenser and reboiler at column pressure. Bottoms leave as saturated liquid; the distillate as saturated liquid (total) or vapour (partial).",
     );
-    note_row(
+    note(
         ui,
         "Feed components are limited to methane, ethane, propane, nitrogen and CO2 between 200 and 350 K.",
     );

@@ -112,8 +112,8 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
                     .filter(|(row, id)| *row < rows.len() && cols.iter().any(|(s, _)| s == id))
                     .unwrap_or((0, cols[0].0));
                 let mut headers = vec![
-                    ui.label("").accessible_name("Quantity"),
-                    ui.label("").accessible_name("Units"),
+                    ui.strong("Quantity").accessible_name("Quantity"),
+                    ui.strong("Units").accessible_name("Units"),
                 ];
                 for (id, c) in &cols {
                     let selected = selection == Some(Selection::Stream(*id));
@@ -126,6 +126,10 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
                 for (col, header) in headers.iter().enumerate() {
                     set_cell_role(header, Role::ColumnHeader, 0, col);
                 }
+                let mut column_widths = headers[2..]
+                    .iter()
+                    .map(|header| header.rect.width().max(100.0))
+                    .collect::<Vec<_>>();
                 let mut row_nodes = vec![finish_row(ui, 0, &headers)];
                 let mut cells = Vec::with_capacity(rows.len());
                 for (row_index, row) in rows.iter().enumerate() {
@@ -153,11 +157,20 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
                         if focus_requested {
                             active = (row_index, *id);
                         }
-                        let mut label = Label::new(text);
+                        let numeric =
+                            matches!(row, StreamRow::Property(_) | StreamRow::Fraction(..));
+                        let mut label = if numeric {
+                            numeric_cell(ui, text, column_widths[col])
+                        } else {
+                            Label::new(text)
+                        };
                         if active == (row_index, *id) {
                             label = label.sense(Sense::focusable_noninteractive());
                         }
                         let cell = ui.add(label);
+                        if !numeric {
+                            column_widths[col] = column_widths[col].max(cell.rect.width());
+                        }
                         if focus_requested {
                             cell.request_focus();
                         }
@@ -209,6 +222,20 @@ enum StreamRow<'a> {
     Fraction(usize, &'a str),
 }
 
+fn numeric_cell(ui: &mut Ui, text: RichText, width: f32) -> Label {
+    // A Grid aligns widget bounds to the left. Pad the galley to the column
+    // width so the value aligns to the right while keeping a single grid cell.
+    let job = egui::WidgetText::from(text).into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    let mut job = std::sync::Arc::unwrap_or_clone(job);
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job.clone()));
+    job.sections[0].leading_space = (width - galley.size().x).max(0.0);
+    Label::new(ui.fonts_mut(|fonts| fonts.layout_job(job)))
+}
+
 impl StreamRow<'_> {
     fn heading(&self, u: DisplayUnits) -> (String, &'static str) {
         match self {
@@ -257,11 +284,11 @@ impl StreamRow<'_> {
                 .map(|s| fraction_text(&s.mole_fractions, *i)),
         };
         match value {
-            Some(v) if c.status == Some(ItemStatus::Stale) => {
-                RichText::new(v).italics().color(theme.stale)
+            Some(v) if v != "—" && c.status == Some(ItemStatus::Stale) => {
+                RichText::new(v).monospace().italics().color(theme.stale)
             }
-            Some(v) => RichText::new(v),
-            None => RichText::new("—").weak(),
+            Some(v) if v != "—" => RichText::new(v).monospace(),
+            _ => RichText::new("—").monospace().weak(),
         }
     }
 

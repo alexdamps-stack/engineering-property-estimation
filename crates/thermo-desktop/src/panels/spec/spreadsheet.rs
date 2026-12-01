@@ -1,6 +1,6 @@
 //! Cell editor for the Spreadsheet specification.
 
-use eframe::egui::{self, ComboBox, DragValue, TextEdit, Ui};
+use eframe::egui::{self, ComboBox, DragValue, RichText, TextEdit, Ui};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     CellAddress, MaterialCellProperty, SetQuantity, SetSource, SetSpec, SetTarget, SetTargetField,
@@ -9,7 +9,9 @@ use flowsheet_core::units::simple_logical::{
 use flowsheet_core::{Flowsheet, PortMedium, Stream, StreamId, UnitId, UnitKind, UnitSpec};
 
 use crate::editor::{Editor, Selection};
+use crate::panels::numeric_readout;
 use crate::symbols::Theme;
+use crate::ui_style::section_heading;
 
 pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let input = |ed: &Editor| {
@@ -112,8 +114,7 @@ pub(in crate::panels) fn show_values(
     id: UnitId,
     spec: &SpreadsheetSpec,
 ) {
-    ui.add_space(8.0);
-    ui.strong("Results");
+    section_heading(ui, "Results");
     let fps = ed.fingerprints();
     let current = ed.current_spreadsheet_values(id, &fps);
     let preview = current.is_none().then(|| spec.preview(&ed.fs));
@@ -144,11 +145,11 @@ pub(in crate::panels) fn show_values(
                     })
                 {
                     match result {
-                        Ok(value) => ui.label(format!("{value:.8e}")),
+                        Ok(value) => numeric_readout(ui, format!("{value:.8e}"), "", false),
                         Err(error) => ui.colored_label(error_color, error),
                     };
                 } else {
-                    ui.label("No current value");
+                    ui.label(RichText::new("No current value").weak());
                 }
                 ui.end_row();
             }

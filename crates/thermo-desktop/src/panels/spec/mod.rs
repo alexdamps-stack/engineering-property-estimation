@@ -5,7 +5,7 @@
 //! field helpers of this module (`choice`, `opt_field`, `value_field`,
 //! `count_field`, `note_row`, `drawn_only_note`).
 
-use eframe::egui::{Align, DragValue, Layout, RichText, Ui, UiBuilder};
+use eframe::egui::{Align, DragValue, Id, Layout, RichText, Ui, UiBuilder, vec2};
 use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -13,6 +13,7 @@ use flowsheet_core::{
 use flowsheet_project::PackageSelection;
 
 use crate::symbols::Theme;
+use crate::ui_style::{NUMBER_WIDTH, right_aligned};
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, starting_value};
 
 mod columns;
@@ -38,10 +39,7 @@ pub(super) fn spec_form(
 ) {
     let components = package.map_or(&[][..], |p| p.components.as_slice());
     match spec {
-        UnitSpec::Product | UnitSpec::EnergySink => {
-            ui.label(RichText::new("No specification.").weak());
-            ui.end_row();
-        }
+        UnitSpec::Product | UnitSpec::EnergySink => {}
         UnitSpec::EnergySource { duty } => {
             let current = matches!(duty, EnergySourceDuty::Specified(_)) as usize;
             match choice(ui, "Duty", current, &["Calculated", "Specified"]) {
@@ -319,15 +317,32 @@ pub(super) fn note_row(ui: &mut Ui, text: &str) {
     ui.end_row();
 }
 
-fn drag_value<'a>(shown: &'a mut f64, q: Quantity, u: DisplayUnits) -> DragValue<'a> {
-    DragValue::new(shown)
-        .speed(u.drag_speed(q))
-        .range(u.display_min(q)..=u.display_max(q))
-        // Limits apply to user edits only: a stored out-of-range value (for
-        // example from a file) is shown as is and never rewritten on display.
-        .clamp_existing_to_range(false)
-        .max_decimals(6)
-        .suffix(format!(" {}", u.symbol(q)))
+/// Edit the same SI quantity in either display set. Keep its unit outside the
+/// text edit so that it stays visible while typing.
+fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: DisplayUnits) {
+    let mut shown = u.si_to_display(q, *si);
+    let symbol = u.symbol(q);
+    let response = right_aligned(ui, NUMBER_WIDTH, |ui| {
+        ui.add(
+            DragValue::new(&mut shown)
+                .min_size(vec2(NUMBER_WIDTH, ui.spacing().interact_size.y))
+                .speed(u.drag_speed(q))
+                .range(u.display_min(q)..=u.display_max(q))
+                // A stored out-of-range value is only clamped on edit.
+                .clamp_existing_to_range(false)
+                .max_decimals(6),
+        )
+        .labelled_by(label)
+    });
+    if response.changed() {
+        *si = u.display_to_si(q, shown);
+    }
+    let unit = ui.label(RichText::new(symbol).weak());
+    let full = format!("{shown:?} {symbol}");
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_description(&full));
+    response.on_hover_text(&full);
+    unit.on_hover_text(full);
 }
 
 /// An optional SI value edited in display units. Unset values are
@@ -353,19 +368,13 @@ pub(super) fn optional_field(
     let label = ui.label(label);
     ui.horizontal(|ui| match value {
         Some(si) => {
-            let mut shown = u.si_to_display(q, *si);
-            if ui
-                .add(drag_value(&mut shown, q, u))
-                .labelled_by(label.id)
-                .changed()
-            {
-                *si = u.display_to_si(q, shown);
-            }
-            if ui.button("×").on_hover_text("Clear").clicked() {
+            quantity_input(ui, label.id, si, q, u);
+            if ui.small_button("×").on_hover_text("Clear").clicked() {
                 *value = None;
             }
         }
         None => {
+            ui.label(RichText::new(u.symbol(q)).weak());
             if required {
                 let warning = Theme::from_visuals(ui.visuals()).warning;
                 ui.label(RichText::new("required").italics().color(warning));
@@ -385,14 +394,7 @@ pub(super) fn optional_field(
 /// A value that always has a default (for example a pressure drop of zero).
 fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: DisplayUnits) {
     let label = ui.label(label);
-    let mut shown = u.si_to_display(q, *si);
-    if ui
-        .add(drag_value(&mut shown, q, u))
-        .labelled_by(label.id)
-        .changed()
-    {
-        *si = u.display_to_si(q, shown);
-    }
+    ui.horizontal(|ui| quantity_input(ui, label.id, si, q, u));
     ui.end_row();
 }
 

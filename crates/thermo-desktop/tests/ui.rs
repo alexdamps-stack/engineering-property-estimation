@@ -1106,6 +1106,35 @@ fn tab_to_dropdown(h: &mut Harness<FlowsheetApp>, label: &str) {
     panic!("Tab did not reach {label}");
 }
 
+fn switch_to_si(h: &mut Harness<FlowsheetApp>) {
+    dropdown_trigger(h, "Units:").focus();
+    h.run();
+    key(h, Key::Enter);
+    key(h, Key::ArrowDown);
+    key(h, Key::Enter);
+    assert_eq!(
+        h.state().editor().units,
+        thermo_desktop::units::DisplayUnits::Si
+    );
+}
+
+fn check_equipment_sections(h: &Harness<FlowsheetApp>, kind: UnitKind) {
+    use egui::accesskit::Role;
+
+    let tag = h.get_by_role_and_label(Role::TextInput, "Tag").rect();
+    let kind = h.get_by_label(&format!("({})", kind.label())).rect();
+    let status = h.get_by_label("Status:").rect();
+    let sections = ["Specifications", "Connections", "Results"]
+        .map(|name| h.get_by_role_and_label(Role::Label, name).rect());
+    assert!(tag.bottom() <= status.top() && kind.bottom() <= status.top());
+    assert!(status.bottom() <= sections[0].top());
+    assert!(
+        sections
+            .windows(2)
+            .all(|pair| pair[0].bottom() <= pair[1].top())
+    );
+}
+
 #[test]
 fn dropdowns_expose_current_values_expansion_and_selection() {
     use egui::accesskit::{Action, ActionRequest, HasPopup, Role};
@@ -1935,6 +1964,7 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             let center = to_screen(&h, h.state().editor().layout[&valve]);
             click_at(&mut h, center);
             assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+            check_equipment_sections(&h, UnitKind::Valve);
             let edit_pressure = |h: &mut Harness<FlowsheetApp>, entry: &str, pascals| {
                 let field = h.get_by_role_and_label(Role::SpinButton, "Outlet pressure");
                 assert!(viewport.contains_rect(field.rect()));
@@ -1965,6 +1995,8 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             };
             solve(&mut h);
             assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Solved)));
+            let flow_unit = h.get_by_label("kmol/h").rect();
+            assert!(flow_unit.right() <= viewport.right() - 6.0, "{flow_unit:?}");
 
             let table = h.get_by_label("Stream table").rect();
             click_at(&mut h, table.center());
@@ -1975,18 +2007,19 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             assert!(result.is_focused());
             assert!(viewport.contains_rect(result.rect()));
 
-            edit_pressure(&mut h, "60", 6.0e6);
+            switch_to_si(&mut h);
+            edit_pressure(&mut h, "6000000", 6.0e6);
             assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Stale)));
             h.get_by_role_and_label(
                 Role::GridCell,
-                "Stream expand, Pressure, 20.0000 bar(a). Stale result. Recalculation needed",
+                "Stream expand, Pressure, 2.0000e6 Pa(a). Stale result. Recalculation needed",
             );
             solve(&mut h);
             assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Failed)));
             h.get_by_label("✖ Latest flowsheet solve failed. See Messages.");
             h.get_by_role_and_label(
                 Role::GridCell,
-                "Stream expand, Pressure, 20.0000 bar(a). Stale result. Recalculation needed. Latest flowsheet solve failed",
+                "Stream expand, Pressure, 2.0000e6 Pa(a). Stale result. Recalculation needed. Latest flowsheet solve failed",
             );
             assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
         }
@@ -3751,6 +3784,9 @@ fn exchanger_app() -> (FlowsheetApp, UnitId) {
 
 #[test]
 fn exchanger_shows_transferred_duty_in_display_units() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
     let (mut app, ex) = exchanger_app();
     solve_now(&mut app);
     let stored = &app.editor().results.as_ref().unwrap().units[&ex];
@@ -3760,14 +3796,24 @@ fn exchanger_shows_transferred_duty_in_display_units() {
     );
     app.editor_mut().selection = Some(Selection::Unit(ex));
     let mut h = harness(app, egui::Theme::Dark);
+    check_equipment_sections(&h, UnitKind::HeatExchanger);
     h.get_by_label("Transferred duty (hot to cold)");
-    let shown = thermo_desktop::units::format_quantity(
-        thermo_desktop::units::DisplayUnits::ProcessMetric,
-        thermo_desktop::units::Quantity::Duty,
-        1000.0,
-    );
-    assert!(shown.ends_with(" kW"), "{shown}");
-    h.get_by_label(&shown);
+    for (symbol, transferred) in [("bar", "1.00000 kW"), ("Pa", "1000.00 W")] {
+        let hot = h.get_by_role_and_label(Role::SpinButton, "Hot-side pressure drop");
+        let cold = h.get_by_role_and_label(Role::SpinButton, "Cold-side pressure drop");
+        assert_eq!(hot.rect().right(), cold.rect().right());
+        for field in [hot, cold] {
+            assert_eq!(field.accesskit_node().data().numeric_value(), Some(0.0));
+            assert_eq!(
+                field.accesskit_node().data().description(),
+                Some(format!("0.0 {symbol}").as_str())
+            );
+        }
+        h.get_by_label(transferred);
+        if symbol == "bar" {
+            switch_to_si(&mut h);
+        }
+    }
 
     // A result without a stored transferred duty (read from a version-2
     // file) asks for a recalculation instead of showing a number.
@@ -4116,6 +4162,10 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
         rows.iter()
             .all(|row| row.accesskit_node().role() == Role::Row)
     );
+    for label in ["Quantity", "Units"] {
+        let header = rows[0].get_by_role_and_label(Role::ColumnHeader, label);
+        assert_eq!(header.accesskit_node().data().label(), Some(label));
+    }
     let temperature = rows[4].children().collect::<Vec<_>>();
     assert_eq!(temperature.len(), 9);
     let heading = rows[4].get_by_role_and_label(Role::RowHeader, "Temperature");
@@ -4195,6 +4245,29 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
     h.run();
     assert!(h.get_by_label(a).is_focused());
     assert_eq!(h.state().editor().selection, selection);
+
+    switch_to_si(&mut h);
+    let temp = "Stream A, Temperature, 330.000 K. Current result";
+    let pressure = "Stream A, Pressure, 5.0000e6 Pa(a). Current result";
+    h.get_by_label(pressure).focus();
+    h.run();
+    let rendered_right = |name, number| {
+        let cell = h.get_by_role_and_label(Role::GridCell, name).rect();
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                let ink = text.visual_bounding_rect();
+                (text.galley.text() == number && cell.contains(ink.center())).then(|| ink.right())
+            })
+            .expect("visible stream reading")
+    };
+    assert!((rendered_right(temp, "330.000") - rendered_right(pressure, "5.0000e6")).abs() <= 2.0);
+    h.get_by_role_and_label(Role::GridCell, "K");
+    h.get_by_role_and_label(Role::GridCell, "Pa(a)");
 }
 
 #[test]
@@ -4625,9 +4698,12 @@ fn snapshot_solved_kinetic_reactors() {
 
 #[test]
 fn shortcut_column_form_solves_and_reports_design_estimates() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::units::ColumnSpec;
     use flowsheet_core::units::columns::{ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
+    use thermo_desktop::units::{Quantity, format_quantity};
 
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
@@ -4675,6 +4751,7 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     ed.selection = Some(Selection::Unit(column));
 
     let mut h = harness(app, egui::Theme::Dark);
+    check_equipment_sections(&h, UnitKind::ShortcutColumn);
     h.get_by_label("Light key");
     h.get_by_label("Heavy key");
     h.get_by_label("Reflux ratio L/D");
@@ -4723,6 +4800,21 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     let estimate = result.units[&column].shortcut_column.as_ref().unwrap();
     assert!((estimate.reflux_ratio / estimate.minimum_reflux_ratio - 1.3).abs() < 1e-12);
     assert!((result.streams[&distillate].molar_flow_mol_s - 41.0).abs() < 1e-9);
+    let duties = [estimate.condenser_duty_w, estimate.reboiler_duty_w];
+    for (pressure, symbol) in [(20.0, "bar(a)"), (2.0e6, "Pa(a)")] {
+        let field = h.get_by_role_and_label(Role::SpinButton, "Column pressure");
+        let field = field.accesskit_node();
+        assert_eq!(field.data().numeric_value(), Some(pressure));
+        assert!(field.data().description().unwrap().ends_with(symbol));
+        let right = duties.map(|duty| {
+            let value = format_quantity(h.state().editor().units, Quantity::Duty, duty);
+            h.get_by_label(&value).rect().right()
+        });
+        assert!((right[0] - right[1]).abs() <= 1.0);
+        if symbol == "bar(a)" {
+            switch_to_si(&mut h);
+        }
+    }
 }
 
 #[test]
