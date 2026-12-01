@@ -318,13 +318,17 @@ fn click_at(h: &mut Harness<FlowsheetApp>, pos: Pos2) {
 }
 
 fn key(h: &mut Harness<FlowsheetApp>, key: Key) {
+    key_with_modifiers(h, key, Modifiers::default());
+}
+
+fn key_with_modifiers(h: &mut Harness<FlowsheetApp>, key: Key, modifiers: Modifiers) {
     for pressed in [true, false] {
         h.event(Event::Key {
             key,
             physical_key: None,
             pressed,
             repeat: false,
-            modifiers: Modifiers::default(),
+            modifiers,
         });
     }
     // Step instead of `run`: a started solve keeps requesting repaints.
@@ -895,6 +899,77 @@ fn keys_for_an_open_dialog_do_not_edit_the_flowsheet_or_cancel_the_solve() {
     assert_eq!(ed.selection, Some(Selection::Unit(cooler)));
     assert!(ed.is_solving(), "Esc for the dialog cancelled the solve");
     h.state_mut().editor_mut().cancel_solve();
+}
+
+#[test]
+fn global_shortcuts_do_not_act_behind_project_dialogs() {
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Solved)));
+
+    let path = std::env::temp_dir().join(format!(
+        "thermo-modal-shortcuts-{}.flowsheet.json",
+        std::process::id()
+    ));
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let ed = h.state_mut().editor_mut();
+    ed.save_to(&path).unwrap();
+    ed.fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(2.0e6)),
+        },
+    );
+    assert!(ed.is_modified());
+    assert!(ed.solve_blocker().is_none());
+    let stale_valve = ("V-100".into(), ItemStatus::Stale);
+    let stale_separator = ("D-100".into(), ItemStatus::Stale);
+    assert!(statuses(&mut h).contains(&stale_valve));
+
+    h.get_by_label("Demonstration").click();
+    h.run();
+    h.get_by_label("Unsaved changes");
+    key(&mut h, Key::F5);
+    assert!(!h.state().editor().is_solving(), "F5 started a modal solve");
+    let current = statuses(&mut h);
+    assert!(current.contains(&stale_valve));
+    assert!(current.contains(&stale_separator));
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    assert!(
+        h.state().editor().is_modified(),
+        "Ctrl+S saved behind the dialog"
+    );
+    h.get_by_label("Unsaved changes");
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_label("Unsaved changes").is_none());
+
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    assert!(!h.state().editor().is_modified());
+    std::fs::remove_file(&path).unwrap();
+    key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
+    h.get_by_label("New project");
+    key(&mut h, Key::F5);
+    assert!(!h.state().editor().is_solving(), "F5 started a modal solve");
+    assert!(statuses(&mut h).contains(&stale_valve));
+
+    h.get_by_label("methane").click();
+    h.run();
+    key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
+    assert_eq!(
+        h.state_mut()
+            .new_project_dialog()
+            .unwrap()
+            .selection()
+            .components,
+        ["methane"],
+    );
+    key(&mut h, Key::Escape);
+    assert!(h.state_mut().new_project_dialog().is_none());
+
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Solved)));
 }
 
 #[test]
