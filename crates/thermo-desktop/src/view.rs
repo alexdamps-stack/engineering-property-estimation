@@ -323,13 +323,20 @@ pub fn route_label_anchor(route: &[Pos2], arrow_clearance: f32) -> Option<(Pos2,
         .next()
 }
 
-/// All anchors for a stream number in order of preference: horizontal runs
+/// Midpoint anchors for a stream number in order of preference: horizontal runs
 /// before vertical ones, longer runs first, earlier runs first on ties.
 pub fn route_label_candidates(route: &[Pos2], arrow_clearance: f32) -> Vec<(Pos2, bool)> {
+    route_label_runs(route, arrow_clearance)
+        .into_iter()
+        .map(|(a, b, horizontal)| (a + (b - a) * 0.5, horizontal))
+        .collect()
+}
+
+fn route_label_runs(route: &[Pos2], arrow_clearance: f32) -> Vec<(Pos2, Pos2, bool)> {
     let Some(last) = route.len().checked_sub(2) else {
         return Vec::new();
     };
-    let mut runs: Vec<(bool, f32, usize, Pos2)> = route
+    let mut runs: Vec<_> = route
         .windows(2)
         .enumerate()
         .filter_map(|(i, w)| {
@@ -339,7 +346,7 @@ pub fn route_label_candidates(route: &[Pos2], arrow_clearance: f32) -> Vec<(Pos2
                 b = a + (b - a) * ((len - arrow_clearance).max(0.0) / len.max(1e-6));
             }
             let len = a.distance(b);
-            (len >= 1.0).then_some((w[0].y == w[1].y, len, i, a + (b - a) / 2.0))
+            (len >= 1.0).then_some((w[0].y == w[1].y, len, i, a, b))
         })
         .collect();
     // Lengths within half a point count as equal so earlier runs win ties.
@@ -348,7 +355,7 @@ pub fn route_label_candidates(route: &[Pos2], arrow_clearance: f32) -> Vec<(Pos2
             .then_with(|| (y.1 * 2.0).round().total_cmp(&(x.1 * 2.0).round()))
             .then(x.2.cmp(&y.2))
     });
-    runs.into_iter().map(|(h, _, _, p)| (p, h)).collect()
+    runs.into_iter().map(|(h, _, _, a, b)| (a, b, h)).collect()
 }
 
 /// Centre of a stream tag with half extents `half` placed beside the line at
@@ -384,11 +391,10 @@ pub fn line_crosses_rect(line: &[Pos2], rect: Rect) -> bool {
 
 /// Chooses the centre of a stream tag with half extents `half` for `route`.
 ///
-/// Tries every candidate run (see [`route_label_candidates`]) on both sides
-/// of the line and returns the first position whose box overlaps none of
-/// `obstacles` (equipment and tags already placed) and is crossed by none of
-/// `lines` (all stream routes, including this one). Falls back to the
-/// preferred position when every option collides.
+/// Tries the preferred midpoints, then positions along the same runs, on
+/// both sides of the line. The box must avoid `obstacles` (equipment and
+/// tags already placed) and `lines` (all stream routes, including this one).
+/// Omit the tag when all candidate positions collide.
 pub fn place_tag(
     route: &[Pos2],
     half: Vec2,
@@ -397,20 +403,22 @@ pub fn place_tag(
     obstacles: &[Rect],
     lines: &[&[Pos2]],
 ) -> Option<Pos2> {
-    let candidates = route_label_candidates(route, arrow_clearance);
-    let first = candidates.first().copied()?;
-    for &(anchor, horizontal) in &candidates {
-        for flip in [false, true] {
-            let center = tag_center(anchor, horizontal, half, gap, flip);
-            let rect = Rect::from_center_size(center, half * 2.0);
-            let free = !obstacles.iter().any(|o| o.intersects(rect))
-                && !lines.iter().any(|l| line_crosses_rect(l, rect));
-            if free {
-                return Some(center);
+    let runs = route_label_runs(route, arrow_clearance);
+    for fraction in [0.5, 0.25, 0.75] {
+        for &(a, b, horizontal) in &runs {
+            let anchor = a + (b - a) * fraction;
+            for flip in [false, true] {
+                let center = tag_center(anchor, horizontal, half, gap, flip);
+                let rect = Rect::from_center_size(center, half * 2.0);
+                let free = !obstacles.iter().any(|o| o.intersects(rect))
+                    && !lines.iter().any(|l| line_crosses_rect(l, rect));
+                if free {
+                    return Some(center);
+                }
             }
         }
     }
-    Some(tag_center(first.0, first.1, half, gap, false))
+    None
 }
 
 /// Shortest distance from `p` to a polyline.
@@ -749,18 +757,17 @@ mod tests {
     }
 
     #[test]
-    fn tag_avoids_equipment_and_falls_back_when_boxed_in() {
+    fn tag_avoids_equipment_and_is_omitted_when_boxed_in() {
         let route = vec![pos2(0.0, 0.0), pos2(100.0, 0.0)];
         let lines: Vec<&[Pos2]> = vec![&route];
         let half = vec2(16.0, 9.0);
         let above = Rect::from_min_max(pos2(-50.0, -40.0), pos2(150.0, -1.0));
         let c = place_tag(&route, half, 3.0, 0.0, &[above], &lines).unwrap();
         assert!(c.y > 0.0, "should move below the line: {c:?}");
+        let middle = Rect::from_min_max(pos2(45.0, -22.0), pos2(55.0, 22.0));
+        let shifted = place_tag(&route, half, 3.0, 0.0, &[middle], &lines).unwrap();
+        assert_eq!(shifted.x, 25.0);
         let below = Rect::from_min_max(pos2(-50.0, 1.0), pos2(150.0, 40.0));
-        let fallback = place_tag(&route, half, 3.0, 0.0, &[above, below], &lines).unwrap();
-        assert_eq!(
-            fallback,
-            tag_center(pos2(50.0, 0.0), true, half, 3.0, false)
-        );
+        assert!(place_tag(&route, half, 3.0, 0.0, &[above, below], &lines).is_none());
     }
 }
