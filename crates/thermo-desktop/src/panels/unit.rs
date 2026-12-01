@@ -19,7 +19,7 @@ use super::spec::{
     adjustable_quantity, difference_quantity, measurement_quantity, spec_form, spreadsheet,
     user_unit,
 };
-use super::{status_line, value_text};
+use super::{result_warning, status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::units::{DisplayUnits, Quantity, format_quantity, format_residual};
@@ -775,7 +775,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 }
             });
         for w in &r.warnings {
-            ui.colored_label(theme.warning, format!("⚠ {w}"));
+            result_warning(ui, w, stale);
         }
     });
 }

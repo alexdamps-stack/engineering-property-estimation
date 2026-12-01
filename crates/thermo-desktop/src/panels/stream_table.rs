@@ -71,12 +71,23 @@ pub fn stream_table_tsv(ed: &mut Editor) -> String {
 /// Streams as columns, properties as rows (proposal section 4.2).
 pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
     let fps = ed.fingerprints();
+    let theme = Theme::from_visuals(ui.visuals());
+    let solve_failed = ed
+        .failure
+        .as_ref()
+        .is_some_and(|f| f.inputs == fps.combined());
+    if solve_failed {
+        let (glyph, _, color) = status_style(ItemStatus::Failed, &theme);
+        ui.colored_label(
+            color,
+            format!("{glyph} Latest flowsheet solve failed. See Messages."),
+        );
+    }
     let cols = stream_columns(ed, &fps);
     if cols.is_empty() {
         ui.label(RichText::new("No streams yet.").weak());
         return;
     }
-    let theme = Theme::from_visuals(ui.visuals());
     let u = ed.units;
     let components = component_names(ed);
     let rows = [StreamRow::From, StreamRow::To, StreamRow::Status]
@@ -89,10 +100,6 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
                 .map(|(i, name)| StreamRow::Fraction(i, name)),
         )
         .collect::<Vec<_>>();
-    let solve_failed = ed
-        .failure
-        .as_ref()
-        .is_some_and(|f| f.inputs == fps.combined());
     let mut selection = ed.selection;
     ScrollArea::both().auto_shrink(false).show(ui, |ui| {
         egui::Grid::new("stream_table")
@@ -176,6 +183,7 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
                 }
                 if let Some((row, col)) = navigate_results(ui, &cells, cols.len()) {
                     active = (row, cols[col].0);
+                    theme.focus_outline(ui, &cells[row][col + 2], -2.0);
                 }
                 ui.data_mut(|data| data.insert_temp(focus_id, active));
                 // egui lays out the grid in a single Ui. Give its cells row parents
@@ -235,12 +243,7 @@ impl StreamRow<'_> {
                     || RichText::new("—").weak(),
                     |s| {
                         let (glyph, label, color) = status_style(s, theme);
-                        let short = if s == ItemStatus::Stale {
-                            "stale"
-                        } else {
-                            label
-                        };
-                        RichText::new(format!("{glyph} {short}")).color(color)
+                        RichText::new(format!("{glyph} {label}")).color(color)
                     },
                 );
             }
@@ -254,7 +257,9 @@ impl StreamRow<'_> {
                 .map(|s| fraction_text(&s.mole_fractions, *i)),
         };
         match value {
-            Some(v) if c.status == Some(ItemStatus::Stale) => RichText::new(v).italics().weak(),
+            Some(v) if c.status == Some(ItemStatus::Stale) => {
+                RichText::new(v).italics().color(theme.stale)
+            }
             Some(v) => RichText::new(v),
             None => RichText::new("—").weak(),
         }
@@ -271,7 +276,7 @@ impl StreamRow<'_> {
         let status = match c.status {
             Some(ItemStatus::Solved) => "Current result",
             Some(ItemStatus::Warning) => "Current result with warning",
-            Some(ItemStatus::Stale) => "Stale result",
+            Some(ItemStatus::Stale) => "Stale result. Recalculation needed",
             _ => "No result",
         };
         let failure = if solve_failed

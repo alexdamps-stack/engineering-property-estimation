@@ -292,6 +292,7 @@ impl FlowsheetApp {
 
 impl eframe::App for FlowsheetApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        Theme::style_controls(ui);
         let ctx = ui.ctx().clone();
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {

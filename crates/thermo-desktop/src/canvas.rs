@@ -26,7 +26,8 @@ const BADGE_RADIUS: f32 = 6.5;
 
 /// Centre of the status badge of a symbol drawn in screen rectangle `r`.
 fn badge_center(r: Rect, scale: f32) -> Pos2 {
-    r.right_top() + vec2(4.0, -4.0) * scale
+    // Keep the entire badge clear of the upper-right selection grip.
+    r.right_top() + vec2(GRIP * 0.5 + 2.0 + BADGE_RADIUS * 1.15 * scale, -4.0 * scale)
 }
 
 /// Unit names are drawn from this zoom on.
@@ -215,16 +216,6 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
         // Proposal section 4.6: status by colour *and* badge shape, so it is
         // readable without colour perception. Ready units have no badge.
         let status = statuses.get(&unit.id).copied().unwrap_or(ItemStatus::Ready);
-        let color = if selected {
-            theme.select
-        } else {
-            match status {
-                ItemStatus::Underspecified | ItemStatus::Stale => theme.muted,
-                ItemStatus::Warning => theme.warning,
-                ItemStatus::Failed => theme.error,
-                ItemStatus::Ready | ItemStatus::Solved => theme.line,
-            }
-        };
         let width = if hovered_unit == Some(unit.id) {
             equipment_w * 1.8
         } else {
@@ -234,7 +225,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
             &painter,
             unit.kind,
             r,
-            Stroke::new(width, color),
+            Stroke::new(width, theme.line),
             theme.background,
         );
 
@@ -243,7 +234,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
             painter.text(pos, align, &unit.name, font(12.0), theme.line);
         }
         if status == ItemStatus::Stale && !selected {
-            // Dashed outline: inputs changed since the shown result.
+            // A selected stale unit still shows its dashed status badge.
             painter.extend(Shape::dashed_line(
                 &[
                     r.left_top(),
@@ -253,7 +244,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
                     r.left_top(),
                 ]
                 .map(|p| p + (p - r.center()).normalized() * 4.0),
-                Stroke::new(1.0, theme.muted),
+                Stroke::new(1.0, theme.stale),
                 4.0,
                 3.0,
             ));
@@ -349,10 +340,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
             theme.muted,
         );
     }
+    if !dialog_open {
+        theme.focus_outline(ui, &response, 2.0);
+    }
 }
 
 /// Status badge: `!` underspecified, check mark solved, triangle warning,
-/// cross failed, two dots stale. Shapes differ, not only colours.
+/// cross failed, two dashes stale.
 fn status_badge(
     painter: &eframe::egui::Painter,
     at: Pos2,
@@ -360,13 +354,14 @@ fn status_badge(
     status: ItemStatus,
     theme: &Theme,
 ) {
-    let (color, filled) = match status {
-        ItemStatus::Ready => return,
-        ItemStatus::Underspecified | ItemStatus::Stale => (theme.muted, false),
-        ItemStatus::Solved => (theme.ok, true),
-        ItemStatus::Warning => (theme.warning, true),
-        ItemStatus::Failed => (theme.error, true),
-    };
+    if status == ItemStatus::Ready {
+        return;
+    }
+    let color = theme.status_color(status);
+    let filled = matches!(
+        status,
+        ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Failed
+    );
     let ink = if filled { theme.background } else { color };
     let stroke = Stroke::new((rad * 0.28).max(1.2), ink);
     if status == ItemStatus::Warning {
@@ -413,8 +408,15 @@ fn status_badge(
             painter.circle_filled(at + vec2(0.0, s * 0.9), stroke.width * 0.6, ink);
         }
         ItemStatus::Stale => {
-            painter.circle_filled(at + vec2(-s * 0.6, 0.0), stroke.width * 0.7, ink);
-            painter.circle_filled(at + vec2(s * 0.6, 0.0), stroke.width * 0.7, ink);
+            for side in [-1.0, 1.0] {
+                painter.line_segment(
+                    [
+                        at + vec2(s * side * 0.4, 0.0),
+                        at + vec2(s * side * 1.35, 0.0),
+                    ],
+                    stroke,
+                );
+            }
         }
         ItemStatus::Ready | ItemStatus::Warning => {}
     }
