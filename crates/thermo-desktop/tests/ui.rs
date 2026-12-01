@@ -529,7 +529,7 @@ fn keyboard_selects_equipment_and_streams_and_opens_their_inspectors() {
 }
 
 #[test]
-fn keyboard_connects_ports_and_explains_an_occupied_port() {
+fn keyboard_selects_a_unit_connects_ports_and_explains_an_occupied_port() {
     use egui::accesskit::{HasPopup, Live, Role};
     use egui_kittest::kittest::NodeT;
 
@@ -539,6 +539,17 @@ fn keyboard_connects_ports_and_explains_an_occupied_port() {
     );
     let source = PortRef::new(unit_of_kind(&h, UnitKind::Feed), 0);
     let destination = PortRef::new(unit_of_kind(&h, UnitKind::Product), 0);
+
+    open_canvas_command(&mut h, "Equipment and streams…");
+    assert!(
+        h.get_by_role_and_label(Role::ListBoxOption, "Feed 1 (Feed)")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Unit(source.unit))
+    );
 
     for _ in 0..2 {
         open_canvas_command(&mut h, "Connect…");
