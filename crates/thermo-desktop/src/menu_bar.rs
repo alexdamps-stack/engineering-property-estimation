@@ -1,7 +1,9 @@
 use eframe::egui::{
-    self, FocusDirection, Key, Modifiers, PointerButton, Popup, Response, Ui,
+    self, Button, FocusDirection, Key, Modifiers, PointerButton, Popup, Response, Ui,
     accesskit::{Action, HasPopup, Role},
 };
+
+use crate::ui_style;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Menu {
@@ -21,7 +23,7 @@ impl Menu {
 }
 
 pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Menu, egui::Id)) {
-    egui::MenuBar::new().ui(ui, |ui| {
+    egui::MenuBar::new().style(ui_style::menu).ui(ui, |ui| {
         ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
             node.set_role(Role::MenuBar);
         });
@@ -29,7 +31,15 @@ pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Me
             ui.disable();
         }
         let menus = [Menu::File, Menu::Flowsheet, Menu::View];
-        let triggers = menus.map(|menu| ui.button(menu.label()));
+        let triggers = menus.map(|menu| {
+            let expanded = ui
+                .ctx()
+                .read_response(ui.next_auto_id())
+                .is_some_and(|previous| {
+                    Popup::is_id_open(ui.ctx(), Popup::default_response_id(&previous))
+                });
+            ui.add(Button::selectable(expanded, menu.label()))
+        });
         let popup_ids = triggers.each_ref().map(Popup::default_response_id);
         let open = popup_ids
             .iter()
@@ -55,6 +65,7 @@ pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Me
             let popup = Popup::menu(trigger)
                 .open_memory(None)
                 .accessible_name(menus[index].label())
+                .style(ui_style::menu)
                 .show(|ui| {
                     if let Some(direction) = entry_focus {
                         if ui.is_sizing_pass() {
@@ -79,6 +90,7 @@ pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Me
             let expanded = Popup::is_id_open(ui.ctx(), popup_id);
             ui.ctx().accesskit_node_builder(trigger.id, |node| {
                 node.set_role(Role::MenuItem);
+                node.clear_toggled();
                 node.set_has_popup(HasPopup::Menu);
                 node.set_expanded(expanded);
                 // AccessKit's AT-SPI adapter doesn't map the expanded property.

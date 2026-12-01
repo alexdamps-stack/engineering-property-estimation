@@ -50,6 +50,8 @@ pub struct Theme {
     pub select: Color32,
     /// Selection background for panel controls.
     select_fill: Color32,
+    /// Hover background for panel controls.
+    hover_fill: Color32,
     /// Continuous outline for keyboard focus.
     focus: Color32,
     /// Snap marker on free nozzles.
@@ -76,6 +78,7 @@ impl Theme {
                 muted: Color32::from_rgb(128, 138, 150),
                 select: Color32::from_rgb(118, 183, 255),
                 select_fill: Color32::from_rgb(35, 56, 78),
+                hover_fill: Color32::from_rgb(62, 69, 78),
                 focus: Color32::from_rgb(182, 216, 255),
                 snap: Color32::from_rgb(255, 200, 0),
                 warning: Color32::from_rgb(242, 189, 103),
@@ -92,6 +95,7 @@ impl Theme {
                 muted: Color32::from_rgb(140, 140, 140),
                 select: Color32::from_rgb(0, 88, 173),
                 select_fill: Color32::from_rgb(217, 234, 251),
+                hover_fill: Color32::from_rgb(221, 226, 232),
                 focus: Color32::from_rgb(0, 62, 128),
                 snap: Color32::from_rgb(214, 130, 0),
                 warning: Color32::from_rgb(131, 84, 0),
@@ -111,12 +115,27 @@ impl Theme {
         }
     }
 
-    pub(crate) fn style_controls(ui: &mut Ui) {
-        let theme = Self::from_visuals(ui.visuals());
-        let visuals = ui.visuals_mut();
+    fn focus_stroke(&self) -> Stroke {
+        Stroke::new(2.0, self.focus)
+    }
+
+    pub(crate) fn style_controls(visuals: &mut Visuals) {
+        let theme = Self::from_visuals(visuals);
         visuals.selection.bg_fill = theme.select_fill;
-        visuals.selection.stroke.color = theme.select;
-        visuals.widgets.active.bg_stroke = Stroke::new(2.0, theme.focus);
+        // Egui uses this stroke for focused text inputs and selected text.
+        visuals.selection.stroke = Stroke::new(2.0, theme.select);
+        let widgets = &mut visuals.widgets;
+        widgets.hovered.weak_bg_fill = theme.hover_fill;
+        widgets.hovered.bg_fill = theme.hover_fill;
+        widgets.hovered.expansion = 0.0;
+        widgets.active.weak_bg_fill = theme.select_fill;
+        widgets.active.bg_fill = theme.select_fill;
+        widgets.active.bg_stroke = theme.focus_stroke();
+        widgets.active.expansion = 0.0;
+        widgets.open.weak_bg_fill = theme.select_fill;
+        widgets.open.bg_fill = theme.select_fill;
+        widgets.open.bg_stroke = Stroke::new(1.0, theme.select);
+        widgets.open.expansion = 0.0;
         visuals.hyperlink_color = theme.select;
     }
 
@@ -126,7 +145,7 @@ impl Theme {
             ui.painter().rect_stroke(
                 response.rect.shrink(inset),
                 2,
-                Stroke::new(2.0, self.focus),
+                self.focus_stroke(),
                 StrokeKind::Inside,
             );
         }

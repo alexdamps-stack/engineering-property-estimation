@@ -21,6 +21,7 @@ mod menu_bar;
 pub mod panels;
 mod solve;
 pub mod symbols;
+mod ui_style;
 pub mod units;
 pub mod view;
 mod workspace_layout;

@@ -7,6 +7,7 @@ use flowsheet_project::format_utc;
 use super::presentation::{StreamProperty, component_names, fraction_text, stream_result};
 use super::{result_warning, status_line, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
+use crate::ui_style::{self, section_heading};
 use crate::units::{DisplayUnitsExt, Quantity, format_quantity, format_value};
 
 pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
@@ -17,7 +18,7 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     ui.horizontal(|ui| {
         let label = ui.label("Stream");
         if ui
-            .add(egui::TextEdit::singleline(&mut name).desired_width(110.0))
+            .add(egui::TextEdit::singleline(&mut name).desired_width(ui_style::TAG_WIDTH))
             .labelled_by(label.id)
             .changed()
         {
@@ -54,8 +55,7 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
             ui.end_row();
         });
     let fps = ed.fingerprints();
-    ui.add_space(8.0);
-    ui.strong("Results");
+    section_heading(ui, "Results");
     let u = ed.units;
     let components = component_names(ed);
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -224,8 +224,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
         });
     let fps = ed.fingerprints();
     let status = ed.stream_status(id, &fps);
-    ui.add_space(8.0);
-    ui.strong("Results");
+    section_heading(ui, "Results");
     let u = ed.units;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());

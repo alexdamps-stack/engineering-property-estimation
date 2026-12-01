@@ -65,7 +65,10 @@ impl WorkspaceLayout {
     }
 
     pub(crate) fn show_results(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-        let maximum = ui.available_height() - MIN_CANVAS_HEIGHT;
+        // The native minimum window can have fewer logical points at a larger
+        // UI scale. Keep room for the results toolbar and scrollable results.
+        let height = ui.available_height();
+        let maximum = height - MIN_CANVAS_HEIGHT.min(height * 0.65);
         self.results.show(
             ui,
             "bottom_panel",
@@ -82,7 +85,7 @@ impl WorkspaceLayout {
         } else {
             0.0
         };
-        let maximum = ui.available_width() - MIN_CANVAS_WIDTH - inspector_space;
+        let maximum = ui.available_width() - minimum_canvas_width(ui) - inspector_space;
         self.palette.show(
             ui,
             "palette",
@@ -94,7 +97,7 @@ impl WorkspaceLayout {
     }
 
     pub(crate) fn show_inspector(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui, bool)) {
-        let maximum = ui.available_width() - MIN_CANVAS_WIDTH;
+        let maximum = ui.available_width() - minimum_canvas_width(ui);
         self.inspector.show(
             ui,
             "properties",
@@ -104,6 +107,11 @@ impl WorkspaceLayout {
             contents,
         );
     }
+}
+
+fn minimum_canvas_width(ui: &Ui) -> f32 {
+    // Both side panels use the same reserve, based on the full viewport.
+    MIN_CANVAS_WIDTH.min(ui.ctx().content_rect().width() * 0.40)
 }
 
 #[derive(Deserialize, Serialize)]

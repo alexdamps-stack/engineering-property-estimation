@@ -1,7 +1,29 @@
 use eframe::egui::{
-    self, Key, Modifiers, PointerButton, Popup, PopupCloseBehavior, Response, RichText, Sense, Ui,
+    self, Color32, Key, Modifiers, PointerButton, Popup, PopupCloseBehavior, Response, RichText,
+    Sense, TextStyle, Ui,
     accesskit::{Action, HasPopup, Role},
 };
+
+use crate::symbols::Theme;
+
+/// Width of a label and its trigger so a wrapping toolbar can move them together.
+pub(crate) fn inline_width(ui: &Ui, label: &str, value: &str) -> f32 {
+    let text_width = |text: &str, style: TextStyle| {
+        ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.into(), style.resolve(ui.style()), Color32::PLACEHOLDER)
+                .size()
+                .x
+                .ceil()
+        })
+    };
+    let spacing = ui.spacing();
+    let trigger = text_width(value, TextStyle::Button)
+        + spacing.icon_width
+        + spacing.icon_spacing
+        + 2.0 * spacing.button_padding.x;
+    text_width(label, TextStyle::Body) + spacing.item_spacing.x + trigger.max(spacing.combo_width)
+}
 
 /// A selection popup with keyboard focus on the current option when opened
 /// from the keyboard, and back on the trigger when accepted or cancelled.
@@ -59,6 +81,9 @@ pub(crate) fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
         });
     let trigger = combo.response.labelled_by(label.id);
     let expanded = egui::ComboBox::is_open(ui.ctx(), trigger.id);
+    if expanded {
+        Theme::from_visuals(ui.visuals()).focus_outline(ui, &trigger, 0.0);
+    }
     ui.ctx().accesskit_node_builder(trigger.id, |node| {
         node.set_has_popup(HasPopup::Listbox);
         node.set_expanded(expanded);
@@ -113,6 +138,9 @@ pub(crate) fn option_row(
         egui::Button::selectable(selected, label)
     };
     let response = ui.add(button);
+    if refusal.is_some() {
+        Theme::from_visuals(ui.visuals()).focus_outline(ui, &response, 0.0);
+    }
     if response.gained_focus() {
         response.scroll_to_me(None);
     }

@@ -61,7 +61,6 @@ impl CanvasDialog {
             .role(Role::Dialog)
             .accessible_name(title);
         let dialog = Modal::new(id).area(area).show(ctx, |ui| {
-            Theme::style_controls(ui);
             ui.set_width(360.0);
             ui.heading(title);
             let entering = !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
