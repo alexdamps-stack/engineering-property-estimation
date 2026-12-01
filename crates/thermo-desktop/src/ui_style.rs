@@ -13,6 +13,7 @@ pub(crate) const PANEL_TOP_SPACE: f32 = 6.0;
 pub(crate) const SECTION_SPACE: f32 = 8.0;
 pub(crate) const TAG_WIDTH: f32 = 110.0;
 pub(crate) const NUMBER_WIDTH: f32 = 90.0;
+pub(crate) const NARROW_INSPECTOR_WIDTH: f32 = 260.0;
 
 pub(crate) fn install(ui: &mut Ui) {
     let ctx = ui.ctx();

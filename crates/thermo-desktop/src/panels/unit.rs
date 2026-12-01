@@ -67,7 +67,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
         ui.push_id(("user_unit", id), |ui| user_unit::form(ui, spec, &ed.fs));
     } else if has_spec {
-        let grid = if ui.clip_rect().width() < 260.0 {
+        let grid = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
             inspector_grid(ui, ("spec", id))
         } else {
             egui::Grid::new(("spec", id)).num_columns(2)

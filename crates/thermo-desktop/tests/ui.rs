@@ -1995,6 +1995,8 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             };
             solve(&mut h);
             assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Solved)));
+            let flow_unit = h.get_by_label("kmol/h").rect();
+            assert!(flow_unit.right() <= viewport.right() - 6.0, "{flow_unit:?}");
 
             let table = h.get_by_label("Stream table").rect();
             click_at(&mut h, table.center());

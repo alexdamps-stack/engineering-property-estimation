@@ -86,10 +86,13 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
             .color(Theme::from_visuals(ui.visuals()).stale);
         name.push_str(" (stale)");
     }
+    let width = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
+        82.0
+    } else {
+        ui_style::NUMBER_WIDTH
+    };
     ui.horizontal(|ui| {
-        let response = ui_style::right_aligned(ui, ui_style::NUMBER_WIDTH, |ui| {
-            ui.add(Label::new(value).extend())
-        });
+        let response = ui_style::right_aligned(ui, width, |ui| ui.add(Label::new(value).extend()));
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_value(name));
         if !symbol.is_empty() {
