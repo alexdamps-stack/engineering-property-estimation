@@ -57,8 +57,10 @@ impl Viewport {
 
     /// Fits a world-space rectangle into the canvas with a margin.
     pub fn fit(&mut self, canvas: Rect, world: Rect) {
-        let margin = 60.0;
-        let avail = (canvas.size() - Vec2::splat(2.0 * margin)).max(Vec2::splat(1.0));
+        // Keep the usual drawing margins when there is room. Scale them
+        // down on small canvases so they leave room for the equipment.
+        let margin = (canvas.size() * 0.145).min(Vec2::splat(60.0));
+        let avail = (canvas.size() - 2.0 * margin).max(Vec2::splat(1.0));
         let size = world.size().max(Vec2::splat(1.0));
         self.zoom = (avail.x / size.x)
             .min(avail.y / size.y)

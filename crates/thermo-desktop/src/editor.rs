@@ -142,6 +142,8 @@ pub struct Editor {
     pub units: DisplayUnits,
     /// Fit the view to the content on the next canvas frame.
     pub fit_requested: bool,
+    /// Keep a fitted view framed when the available canvas changes.
+    pub(crate) refit_on_resize: bool,
     /// Last user-facing status message (e.g. a rejected connection).
     pub status: Option<String>,
     /// Screen rectangle of the canvas in the last frame (used by UI tests to
@@ -178,6 +180,7 @@ impl Default for Editor {
             drag: None,
             units: DisplayUnits::default(),
             fit_requested: false,
+            refit_on_resize: false,
             status: None,
             canvas_rect: Rect::NOTHING,
             job: None,

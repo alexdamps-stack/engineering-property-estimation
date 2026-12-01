@@ -135,6 +135,10 @@ the project. Open it from the **Flowsheet** menu to run or resume it.
 
 The numbers in the sketch are illustrative layout content, not calculated results.
 
+Use the **Inspector** checkbox in the toolbar to hide or restore the properties
+panel and give the canvas more width. **Fit view** frames the equipment in the
+available canvas and keeps it framed as the canvas resizes, until you pan or zoom.
+
 ## 4. Proposals for the open items
 
 ### 4.1 Demonstration workflow

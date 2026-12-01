@@ -73,18 +73,24 @@ fn value_text(text: String, stale: bool) -> RichText {
 }
 
 /// Properties panel. Returns `true` if the user asked for a new project.
-pub fn properties(ui: &mut Ui, ed: &mut Editor) -> bool {
+pub fn properties(ui: &mut Ui, ed: &mut Editor, width_limited: bool) -> bool {
     let mut new_project = false;
-    ScrollArea::vertical().show(ui, |ui| {
-        ui.add_space(6.0);
-        match ed.selection {
-            Some(Selection::Unit(id)) if ed.fs.unit(id).is_some() => unit_properties(ui, ed, id),
-            Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
-                stream_properties(ui, ed, id)
+    // Let the inspector grow to fit a wide form up to the panel's limit.
+    // Forms that exceed the limit can still scroll horizontally.
+    ScrollArea::new([width_limited, true])
+        .auto_shrink([!width_limited, true])
+        .show(ui, |ui| {
+            ui.add_space(6.0);
+            match ed.selection {
+                Some(Selection::Unit(id)) if ed.fs.unit(id).is_some() => {
+                    unit_properties(ui, ed, id)
+                }
+                Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
+                    stream_properties(ui, ed, id)
+                }
+                _ => new_project = project_properties(ui, ed),
             }
-            _ => new_project = project_properties(ui, ed),
-        }
-    });
+        });
     new_project
 }
 
