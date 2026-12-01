@@ -1267,9 +1267,14 @@ fn dropdowns_expose_current_values_expansion_and_selection() {
     use egui_kittest::kittest::NodeT;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
-    for (label, initial, alternative) in
-        [("Units:", "Process metric", "SI"), ("Model", "PR-BM", "PR")]
-    {
+    for (label, initial, alternative) in [
+        ("Units:", "Process metric", "SI"),
+        ("Proposed model", "PR-BM", "PR"),
+    ] {
+        if label == "Proposed model" {
+            h.get_by_label("Change model").click();
+            h.run();
+        }
         let send_action = |h: &mut Harness<FlowsheetApp>, action| {
             let node = dropdown_trigger(h, label).accesskit_node();
             assert!(node.data().supports_action(action));
@@ -1920,7 +1925,10 @@ fn keys_in_project_setup_do_not_edit_the_flowsheet_or_cancel_the_solve() {
     h.step();
     h.state_mut().editor_mut().start_solve(None);
     h.step();
-    assert!(h.state().editor().is_solving());
+    // The background solve can finish during any of these UI steps.
+    let active_or_finished =
+        |app: &FlowsheetApp| app.editor().is_solving() || app.editor().results.is_some();
+    assert!(active_or_finished(h.state()));
     h.event(Event::PointerMoved(center));
     h.step();
     key(&mut h, Key::Delete);
@@ -1928,7 +1936,10 @@ fn keys_in_project_setup_do_not_edit_the_flowsheet_or_cancel_the_solve() {
     let ed = h.state().editor();
     assert!(ed.fs.unit(cooler).is_some(), "Delete went to the canvas");
     assert_eq!(ed.selection, Some(Selection::Unit(cooler)));
-    assert!(ed.is_solving(), "Esc for the dialog cancelled the solve");
+    assert!(
+        active_or_finished(h.state()),
+        "Esc for the dialog cancelled the solve"
+    );
     h.state_mut().editor_mut().cancel_solve();
 }
 
@@ -2327,6 +2338,148 @@ fn stream_cutter_palette_destination_and_solve() {
         results.streams[&outlet].provenance.as_ref().unwrap().model,
         results.provenance.model
     );
+}
+
+#[test]
+fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{CutterDestination, StreamCutterSpec};
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let mut package = PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["methane".into(), "ethane".into()],
+        "Nonzero interaction values for the model review test",
+    );
+    package.kij = vec![vec![0.0, 0.02], vec![0.02, 0.0]];
+    package.ph_minimum_temperature_k = 200.0;
+    package.ph_maximum_temperature_k = 500.0;
+    ed.new_project(package.clone());
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-180.0, 0.0));
+    let first = ed.add_unit_at(UnitKind::StreamCutter, egui::pos2(-60.0, 0.0));
+    let second = ed.add_unit_at(UnitKind::StreamCutter, egui::pos2(60.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(180.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(410.0),
+            pressure_pa: Some(4e6),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![0.8, 0.2]);
+    let cutter_spec = |destination| {
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination,
+        }))
+    };
+    let alternate = cutter_spec(Some(CutterDestination::Alternate));
+    let project = cutter_spec(Some(CutterDestination::Project));
+    ed.fs.rename_unit(first, "CUT-TO-ALT");
+    ed.fs.rename_unit(second, "CUT-TO-PROJECT");
+    ed.fs.set_spec(first, alternate.clone());
+    ed.fs.set_spec(second, project.clone());
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(first, 0))
+        .unwrap();
+    let outlet = ed
+        .fs
+        .connect(PortRef::new(first, 1), PortRef::new(second, 0))
+        .unwrap();
+    ed.fs
+        .connect(PortRef::new(second, 1), PortRef::new(product, 0))
+        .unwrap();
+    ed.selection = Some(Selection::Unit(second));
+    solve_now(&mut app);
+    let before = app.editor().to_project().unwrap();
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    review_model(&mut h, "PR-BM");
+    h.get_by_label_contains("Keep the kij matrix and its source");
+    h.get_by_label("PH search interval · Keep 200–500 K");
+    h.get_by_label("CUT-TO-ALT · Alternate (PR-BM) to Alternate (PR)");
+    h.get_by_label("CUT-TO-PROJECT · Project (PR) to Project (PR-BM)");
+    assert_eq!(h.state().editor().to_project().unwrap(), before);
+    h.get_by_label("Apply model change").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.package.as_ref().unwrap(),
+        &PackageSelection {
+            variant: PackageChoice::PengRobinsonBostonMathias,
+            ..package.clone()
+        }
+    );
+    assert_eq!(ed.fs.unit(first).unwrap().spec, alternate);
+    assert_eq!(ed.fs.unit(second).unwrap().spec, project);
+    assert_eq!(ed.selection, Some(Selection::Unit(second)));
+    assert_eq!(ed.results, before.results);
+    let fps = ed.fingerprints();
+    assert_eq!(
+        ed.results
+            .as_ref()
+            .unwrap()
+            .stream_currency(&ed.fs, outlet, &fps),
+        flowsheet_project::Currency::Stale
+    );
+    ed.start_solve(None);
+    ed.wait_for_solve();
+    assert!(ed.failure.is_none(), "{:?}", ed.failure);
+    assert_eq!(
+        ed.results.as_ref().unwrap().streams[&outlet]
+            .provenance
+            .as_ref()
+            .unwrap()
+            .model,
+        before.results.as_ref().unwrap().provenance.model
+    );
+
+    review_model(&mut h, "SRK");
+    h.get_by_label_contains("CUT-TO-ALT, CUT-TO-PROJECT: property package");
+    h.get_by_label("CUT-TO-ALT · Alternate (PR) to unavailable");
+    assert!(
+        h.get_by_label("Apply model change")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("Cancel").click();
+    h.run();
+
+    // Both models support these cutters. A misconfigured destination can be
+    // corrected on the flowsheet after applying the model change.
+    h.state_mut().editor_mut().fs.set_spec(first, project);
+    review_model(&mut h, "PR");
+    h.get_by_label("CUT-TO-ALT: the destination package is already used by the inlet");
+    h.get_by_label_contains("Select the named units on the Flowsheet");
+    assert!(
+        !h.get_by_label("Apply model change")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("Apply model change").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(ed.package.as_ref(), Some(&package));
+    ed.start_solve(None);
+    ed.wait_for_solve();
+    assert_eq!(ed.failure.as_ref().and_then(|f| f.unit), Some(first));
+}
+
+fn review_model(h: &mut Harness<FlowsheetApp>, proposed: &str) {
+    h.get_by_label("Change model").click();
+    h.run();
+    dropdown_trigger(h, "Proposed model").click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, proposed)
+        .click();
+    h.run();
+    h.get_by_label("Review model change").click();
+    h.run();
 }
 
 #[test]
@@ -4532,42 +4685,73 @@ fn pseudo_component_app() -> (FlowsheetApp, UnitId) {
 }
 
 #[test]
-fn model_dropdown_commits_and_cancels_from_the_keyboard() {
+fn model_change_reviews_and_cancels_from_the_keyboard() {
+    use egui::accesskit::Role;
     use flowsheet_project::PackageChoice;
 
-    let (app, _) = pseudo_component_app();
-    let mut h = harness(app, egui::Theme::Dark);
+    let (mut app, _) = pseudo_component_app();
+    solve_now(&mut app);
+    let baseline = app.editor().to_project().unwrap();
+    let mut h = harness_at_size(app, egui::Theme::Dark, vec2(800.0, 500.0));
     let model = |h: &Harness<FlowsheetApp>| h.state().editor().package.as_ref().unwrap().variant;
-    tab_to_dropdown(&mut h, "Model");
+    h.get_by_role_and_label(Role::Tab, "Properties").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Change model").is_focused());
+    key(&mut h, Key::Enter);
+    assert!(dropdown_has_focus(&h, "Proposed model"));
     key(&mut h, Key::Enter);
     assert!(h.get_by_label("PR").is_focused());
     key(&mut h, Key::ArrowDown);
     assert!(h.get_by_label("SRK").is_focused());
     assert_eq!(model(&h), PackageChoice::PengRobinson);
     key(&mut h, Key::Enter);
-    assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
-    assert!(h.query_by_label("PR").is_none());
-    assert!(dropdown_has_focus(&h, "Model"));
-
-    key(&mut h, Key::Tab);
-    let next = h
-        .ctx
-        .memory(|m| m.focused())
-        .expect("next properties focus");
-    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
-    assert!(dropdown_has_focus(&h, "Model"));
-
+    assert!(dropdown_has_focus(&h, "Proposed model"));
     key(&mut h, Key::Enter);
     assert!(h.get_by_label("SRK").is_focused());
     // The remaining packages after SRK can receive focus to explain their refusal.
     key(&mut h, Key::ArrowDown);
     assert!(h.get_by_label("GERG-2008").is_focused());
     key(&mut h, Key::Escape);
-    assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
-    assert!(h.query_by_label("PR-BM").is_none());
-    assert!(dropdown_has_focus(&h, "Model"));
+    assert!(dropdown_has_focus(&h, "Proposed model"));
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+
     key(&mut h, Key::Tab);
-    assert_eq!(h.ctx.memory(|m| m.focused()), Some(next));
+    assert!(h.get_by_label("Review model change").is_focused());
+    key(&mut h, Key::Enter);
+    h.get_by_label("Current PR · Proposed SRK");
+    h.get_by_label_contains("the current model will be marked stale");
+    assert!(h.get_by_label("Apply model change").rect().bottom() <= 500.0);
+    assert!(h.get_by_label("Back").is_focused());
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Current PR · Proposed SRK");
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_label("Change model").is_focused());
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Cancel").is_focused());
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Apply model change").is_focused());
+    key(&mut h, Key::Enter);
+    assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
+    assert_eq!(h.state().editor().results, baseline.results);
+    assert!(
+        statuses(&mut h)
+            .iter()
+            .all(|(_, s)| *s == ItemStatus::Stale)
+    );
 }
 
 #[test]
@@ -4578,7 +4762,9 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     let package = h.state().editor().package.clone().unwrap();
-    tab_to_dropdown(&mut h, "Model");
+    h.get_by_label("Change model").click();
+    h.run();
+    assert!(dropdown_has_focus(&h, "Proposed model"));
     key(&mut h, Key::Enter);
     for model in PackageChoice::ALL {
         if let Some(reason) = package.model_change_refusal(model) {
@@ -4599,11 +4785,39 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
     key(&mut h, Key::Enter);
     assert!(h.get_by_label("NRTL-IG").is_focused());
     key(&mut h, Key::Escape);
-    assert!(dropdown_has_focus(&h, "Model"));
+    assert!(dropdown_has_focus(&h, "Proposed model"));
     assert_eq!(
         h.state().editor().package.as_ref().unwrap().variant,
         package.variant
     );
+}
+
+#[test]
+fn model_draft_is_cleared_on_input_edit_and_identical_project_replacement() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    review_model(&mut h, "PR");
+    h.get_by_label("Apply model change");
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(2.0e6)),
+        },
+    );
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Change model");
+    assert!(h.query_by_label("Apply model change").is_none());
+    review_model(&mut h, "PR");
+    let ed = h.state_mut().editor_mut();
+    ed.load_project(ed.to_project().unwrap());
+    h.run();
+    h.get_by_label("Change model");
+    assert!(h.query_by_label("Apply model change").is_none());
 }
 
 /// #238: the project panel shows the stored pseudo-component inputs, keeps
@@ -4628,8 +4842,9 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     h.get_by_label("UI test values, not a characterisation");
 
     // Packages without pseudo-components are disabled in the model list.
-    let model = || egui::accesskit::Role::ComboBox;
-    h.get_by_role_and_label(model(), "Model").click();
+    h.get_by_label("Change model").click();
+    h.run();
+    dropdown_trigger(&h, "Proposed model").click();
     h.run();
     for label in ["GERG-2008", "EOS-CG-2021", "NRTL-IG"] {
         assert!(
@@ -4644,6 +4859,11 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
         );
     }
     h.get_by_label("SRK").click();
+    h.run();
+    h.get_by_label("Review model change").click();
+    h.run();
+    h.get_by_label_contains("Pseudo-component characterisation inputs will be kept");
+    h.get_by_label("Apply model change").click();
     h.run();
     let switched = h.state().editor().package.clone().unwrap();
     assert_eq!(switched.variant, PackageChoice::SoaveRedlichKwong);
@@ -4671,11 +4891,16 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     h.get_by_label("Pseudo-components (2)");
 
     // Clicking a disabled package changes nothing.
-    h.get_by_role_and_label(model(), "Model").click();
+    h.get_by_label("Change model").click();
+    h.run();
+    dropdown_trigger(&h, "Proposed model").click();
     h.run();
     h.get_by_label("GERG-2008").click();
     h.run();
     assert_eq!(h.state().editor().package.as_ref(), Some(&switched));
+    key(&mut h, Key::Escape);
+    h.get_by_label("Cancel").click();
+    h.run();
 
     // The editor refuses the switch with the reason and removes nothing.
     for other in [

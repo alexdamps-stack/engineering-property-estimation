@@ -54,6 +54,12 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
     /// No unit uses it; new code must call package operations instead.
     fn cubic(&self) -> Result<&CubicPackage, CalculationError>;
 
+    /// Whether this package provides an engineering liquid-density method.
+    /// The method may still reject a particular component or state.
+    fn supports_engineering_liquid_density(&self) -> bool {
+        false
+    }
+
     /// Engineering liquid density of one liquid phase at T, p and phase mole
     /// fractions (#228). It is reported beside the phase's EOS density and
     /// never enters equilibrium or caloric results. Packages without one
@@ -188,6 +194,12 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         Err(unsupported("reaction formation basis"))
     }
 
+    /// Whether this package implements the multiphase TP and PH flash
+    /// operations. A particular state can still be outside their domain.
+    fn supports_multiphase_flash(&self) -> bool {
+        false
+    }
+
     /// Three-phase (VLLE/LLE) TP flash with multiphase stability (#224). Packages
     /// without the capability return `UnsupportedCapability`.
     fn vlle_tp(
@@ -308,6 +320,10 @@ impl NrtlPackage {
 }
 
 impl FlowsheetPackage for NrtlPackage {
+    fn supports_multiphase_flash(&self) -> bool {
+        true
+    }
+
     fn identity(&self) -> &Arc<()> {
         &self.identity
     }
@@ -614,6 +630,14 @@ impl NrtlPackage {
 }
 
 impl FlowsheetPackage for CubicPackage {
+    fn supports_engineering_liquid_density(&self) -> bool {
+        true
+    }
+
+    fn supports_multiphase_flash(&self) -> bool {
+        true
+    }
+
     fn identity(&self) -> &Arc<()> {
         &self.identity
     }

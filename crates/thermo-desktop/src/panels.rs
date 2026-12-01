@@ -117,6 +117,7 @@ fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
 pub(crate) enum ProjectAction {
     New,
     EditComponents(egui::Id),
+    ChangeModel(egui::Id),
 }
 
 /// Properties panel. Returns actions that open project setup.

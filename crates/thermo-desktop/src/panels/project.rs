@@ -1,11 +1,11 @@
 //! Project properties view: file, property package and provenance.
 
 use eframe::egui::{self, RichText, Ui};
-use flowsheet_project::{PackageChoice, PackageSelection};
+use flowsheet_project::PackageSelection;
 
 use super::ProjectAction;
-use crate::dropdown::dropdown;
 use crate::editor::Editor;
+use crate::model_edit::embedded_interactions;
 use crate::ui_style::{SECTION_SPACE, section_heading};
 use crate::units::{DisplayUnits, Quantity, format_quantity};
 
@@ -36,42 +36,20 @@ pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<Project
             .then_some(ProjectAction::New);
     };
     section_heading(ui, "Property package");
-    let model = ui.horizontal(|ui| {
-        dropdown(
-            ui,
-            "project_property_model",
-            "Model",
-            package.variant,
-            PackageChoice::label,
-            // Disable models that would lose or invalidate project inputs.
-            PackageChoice::ALL
-                .into_iter()
-                .map(|model| (model, package.model_change_refusal(model))),
-        )
-    });
-    if let Some(variant) = model.inner {
-        // Refusals are reported in the status line by the editor.
-        let _ = ed.change_package_model(variant);
-    }
-    if !package.pseudo_components.is_empty() {
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Petroleum pseudo-components are kept when switching between PR, PR-BM \
-                     and SRK. GERG-2008, EOS-CG-2021 and NRTL-IG cannot use them and are \
-                     unavailable.",
-                )
-                .small()
-                .weak(),
-            )
-            .wrap(),
-        );
-    }
     let mut action = None;
     egui::Grid::new("package")
         .num_columns(2)
         .max_col_width(220.0)
         .show(ui, |ui| {
+            ui.label("Current model");
+            ui.vertical(|ui| {
+                ui.strong(package.variant.label());
+                let change = ui.button("Change model");
+                if change.clicked() {
+                    action = Some(ProjectAction::ChangeModel(change.id));
+                }
+            });
+            ui.end_row();
             ui.label("Components");
             ui.vertical(|ui| {
                 ui.add(egui::Label::new(package.components.join(", ")).wrap());
@@ -82,12 +60,7 @@ pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<Project
             });
             ui.end_row();
             ui.label("Interactions");
-            ui.label(match package.variant {
-                PackageChoice::Gerg2008 => "Embedded GERG-2008 data",
-                PackageChoice::EosCg2021 => "EOS-CG-2021 CO₂/H₂ coefficients",
-                PackageChoice::NrtlIdealGas => "Embedded methanol–water NRTL data",
-                _ => "kij matrix, see below",
-            });
+            ui.label(embedded_interactions(package.variant).unwrap_or("kij matrix, see below"));
             ui.end_row();
             ui.label("PH interval");
             ui.label(format!(

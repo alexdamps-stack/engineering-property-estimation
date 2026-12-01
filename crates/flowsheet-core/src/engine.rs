@@ -419,6 +419,15 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
+        self.check_cutter_cycle()?;
+        self.solve_outer(progress, |trial, progress| {
+            let order = trial.calculation_order()?;
+            let regions = PackageRegions::assign(trial, &order, project, alternate)?;
+            trial.solve_order(self, &regions, feeds, order, progress)
+        })
+    }
+
+    fn check_cutter_cycle(&self) -> Result<(), SolveError> {
         if self.find_cycle().is_some() {
             return Err(SolveError {
                 unit: self
@@ -430,11 +439,19 @@ impl Flowsheet {
                 cancelled: false,
             });
         }
-        self.solve_outer(progress, |trial, progress| {
-            let order = trial.calculation_order()?;
-            let regions = PackageRegions::assign(trial, &order, project, alternate)?;
-            trial.solve_order(self, &regions, feeds, order, progress)
-        })
+        Ok(())
+    }
+
+    /// Validate the cutter topology and destinations without calculating any states.
+    pub fn check_stream_cutter_configuration(
+        &self,
+        project: &dyn FlowsheetPackage,
+        alternate: &dyn FlowsheetPackage,
+    ) -> Result<(), SolveError> {
+        self.check_cutter_cycle()?;
+        let order = self.calculation_order()?;
+        PackageRegions::assign(self, &order, project, alternate)?;
+        Ok(())
     }
 
     fn solve_order(
@@ -486,10 +503,8 @@ impl Flowsheet {
                     .map_or_else(String::new, |n| format!(" (#{n})"));
                 return Err(fail(u.id, format!("{} {reason}{issue}", u.kind)));
             }
-            if u.kind.group() == crate::UnitGroup::Reactors {
-                // Packages without the formation basis fail before any calculation.
-                check_chemistry(&u.spec, package).map_err(|e| fail(u.id, e))?;
-            }
+            u.check_reactor_package(package)
+                .map_err(|e| fail(u.id, e))?;
             if u.kind == UnitKind::Feed {
                 let c = feeds
                     .get(&u.id)
@@ -1576,6 +1591,16 @@ fn reactor_feed<'a>(
         pkg,
         chemistry: Chemistry::of(pkg).map_err(|e| e.to_string())?,
     })
+}
+
+impl Unit {
+    /// Validate reactor chemistry and the package's formation basis without a solve.
+    pub fn check_reactor_package(&self, package: &dyn FlowsheetPackage) -> Result<(), String> {
+        if self.kind.group() == crate::UnitGroup::Reactors {
+            check_chemistry(&self.spec, package)?;
+        }
+        Ok(())
+    }
 }
 
 /// Preflight of reactor chemistry against the package: every named component

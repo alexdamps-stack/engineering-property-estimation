@@ -20,6 +20,7 @@ use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
+use crate::model_editor::ModelEditor;
 use crate::panels::{self, BottomTab, ProjectAction};
 use crate::project_setup::ProjectSetup;
 use crate::stream_overlay::StreamOverlay;
@@ -70,6 +71,8 @@ pub struct FlowsheetApp {
     project_setup: Option<ProjectSetup>,
     component_editor: Option<ComponentEditor>,
     component_editor_origin: WorkspaceTab,
+    model_editor: Option<ModelEditor>,
+    model_editor_origin: WorkspaceTab,
     confirm: Option<Pending>,
     canvas_dialog: Option<CanvasDialog>,
     allow_close: bool,
@@ -138,6 +141,7 @@ impl FlowsheetApp {
                 self.editor.new_project(package);
                 self.project_setup = None;
                 self.component_editor = None;
+                self.model_editor = None;
                 self.workspace_tab = WorkspaceTab::Flowsheet;
             }
             Pending::Open => {
@@ -149,6 +153,7 @@ impl FlowsheetApp {
                         Ok(()) => {
                             self.project_setup = None;
                             self.component_editor = None;
+                            self.model_editor = None;
                             self.workspace_tab = WorkspaceTab::Flowsheet;
                         }
                         Err(error) => self.editor.status = Some(error),
@@ -229,6 +234,7 @@ impl FlowsheetApp {
 
     fn begin_project_setup(&mut self) {
         self.component_editor = None;
+        self.model_editor = None;
         self.project_setup.get_or_insert_with(ProjectSetup::open);
         self.workspace_tab = WorkspaceTab::Properties;
     }
@@ -264,6 +270,7 @@ impl eframe::App for FlowsheetApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.canvas_dialog = None;
             self.component_editor = None;
+            self.model_editor = None;
             if self.editor.is_modified() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.confirm = Some(Pending::Close);
@@ -272,6 +279,14 @@ impl eframe::App for FlowsheetApp {
             }
         }
         self.shortcuts(&ctx);
+        if self
+            .model_editor
+            .as_ref()
+            .is_some_and(|editor| !editor.matches_inputs(&self.editor))
+        {
+            self.model_editor = None;
+            self.editor.status = Some("Project inputs changed. Start a new model review.".into());
+        }
         let cancel_solve_on_escape = self.editor.is_solving()
             && ctx.input(|i| i.key_pressed(Key::Escape))
             && !self.dialog_open()
@@ -432,6 +447,13 @@ impl FlowsheetApp {
                     self.workspace_tab = self.component_editor_origin;
                     ui.request_repaint();
                 }
+            } else if let Some(editor) = &mut self.model_editor {
+                if editor.show(ui, &mut self.editor) {
+                    ui.memory_mut(|mem| mem.request_focus(editor.return_focus));
+                    self.model_editor = None;
+                    self.workspace_tab = self.model_editor_origin;
+                    ui.request_repaint();
+                }
             } else {
                 let action = ScrollArea::vertical()
                     .show(ui, |ui| {
@@ -451,6 +473,7 @@ impl FlowsheetApp {
         match action {
             Some(ProjectAction::New) => self.begin_project_setup(),
             Some(ProjectAction::EditComponents(trigger)) => {
+                self.model_editor = None;
                 if let Some(package) = &self.editor.package {
                     if self
                         .component_editor
@@ -462,6 +485,14 @@ impl FlowsheetApp {
                     }
                     self.workspace_tab = WorkspaceTab::Properties;
                 }
+            }
+            Some(ProjectAction::ChangeModel(trigger)) => {
+                if self.model_editor.is_none() {
+                    self.component_editor = None;
+                    self.model_editor = ModelEditor::new(&self.editor, trigger);
+                    self.model_editor_origin = self.workspace_tab;
+                }
+                self.workspace_tab = WorkspaceTab::Properties;
             }
             None => {}
         }
