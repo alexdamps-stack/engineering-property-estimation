@@ -3320,9 +3320,22 @@ fn equipment_gallery_is_fully_connected() {
 }
 
 #[test]
-fn snapshot_equipment_gallery() {
-    let mut h = harness(equipment_gallery(), egui::Theme::Dark);
-    check_snapshot(&mut h, "equipment_gallery_dark");
+fn snapshot_equipment_gallery_dark() {
+    snapshot_equipment_gallery(egui::Theme::Dark, "equipment_gallery_dark");
+}
+
+#[test]
+fn snapshot_equipment_gallery_light() {
+    snapshot_equipment_gallery(egui::Theme::Light, "equipment_gallery_light");
+}
+
+fn snapshot_equipment_gallery(theme: egui::Theme, name: &str) {
+    let mut h = harness(equipment_gallery(), theme);
+    // Show subdivisions in the fade range, with unsolved equipment and
+    // material arrows sharing the same drawing space.
+    let zoom = h.state().editor().viewport.zoom;
+    assert!((0.7..0.85).contains(&zoom), "{name} fitted at {zoom}");
+    check_snapshot(&mut h, name);
 }
 
 /// Solves synchronously and pins the completion time, so snapshots do not
