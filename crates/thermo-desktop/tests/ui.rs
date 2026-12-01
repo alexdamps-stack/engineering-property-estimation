@@ -2409,6 +2409,91 @@ fn snapshot_demonstration_light() {
 }
 
 #[test]
+fn snapshot_palette_dark() {
+    snapshot_palette(egui::Theme::Dark, "palette_dark");
+}
+
+#[test]
+fn snapshot_palette_light() {
+    snapshot_palette(egui::Theme::Light, "palette_light");
+}
+
+fn snapshot_palette(theme: egui::Theme, name: &str) {
+    use egui::accesskit::Role;
+
+    let mut h = harness_at_size(FlowsheetApp::default(), theme, vec2(1280.0, 900.0));
+    h.get_by_role_and_label(Role::CheckBox, "Results").click();
+    h.run();
+    h.event(Event::PointerGone);
+    h.run();
+    let viewport = h.ctx.content_rect();
+    for label in [
+        "Streams",
+        "Feed",
+        "Product",
+        "Mixing/splitting",
+        "Splitter",
+        "Separators",
+        UnitKind::Separator.label(),
+        UnitKind::HeatExchanger.label(),
+    ] {
+        assert!(
+            viewport.contains_rect(h.get_by_label(label).rect()),
+            "{label}"
+        );
+    }
+    check_snapshot(&mut h, name);
+}
+
+#[test]
+fn snapshot_palette_at_minimum_width_and_larger_scale() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::default();
+    for category in PaletteCategory::ALL {
+        app.set_palette_category_open(
+            category,
+            matches!(
+                category,
+                PaletteCategory::MixingSplitting | PaletteCategory::Separators
+            ),
+        );
+    }
+    let mut h = harness_at_scale(app, egui::Theme::Dark, vec2(800.0, 500.0), 1.25);
+    h.get_by_role_and_label(Role::CheckBox, "Results").click();
+    h.run();
+    let edge = h.state().editor().canvas_rect.left_center() - vec2(2.0, 0.0);
+    drag(&mut h, edge, edge - vec2(80.0, 0.0));
+    h.event(Event::PointerGone);
+    h.run();
+
+    let sidebar_right = h.state().editor().canvas_rect.left();
+    assert!(sidebar_right < 160.0);
+    let mixer = h.get_by_label(UnitKind::Mixer.label()).rect();
+    let component_splitter = h.get_by_label(UnitKind::ComponentSplitter.label()).rect();
+    assert_eq!(component_splitter.left(), mixer.left());
+    assert!(component_splitter.height() > mixer.height());
+    assert!(component_splitter.right() < sidebar_right);
+
+    let header = h.get_by_role_and_label(Role::DisclosureTriangle, "Mixing/splitting");
+    header.focus();
+    h.run();
+    check_snapshot(&mut h, "palette_dark_scaled");
+    key(&mut h, Key::Space);
+    assert!(
+        !h.state()
+            .palette_category_open(PaletteCategory::MixingSplitting)
+    );
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Mixing/splitting")
+        .click();
+    h.run();
+    assert!(
+        h.state()
+            .palette_category_open(PaletteCategory::MixingSplitting)
+    );
+}
+
+#[test]
 fn snapshot_selected_cooler_properties() {
     let mut app = FlowsheetApp::with_demonstration();
     let cooler = app

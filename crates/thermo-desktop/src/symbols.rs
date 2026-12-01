@@ -735,9 +735,46 @@ fn draw_traced(
 
 /// Scales a symbol to fit an icon area, keeping its aspect ratio.
 pub fn icon_rect(area: Rect, kind: UnitKind) -> Rect {
+    fit(area, symbol_aspect(kind))
+}
+
+fn symbol_aspect(kind: UnitKind) -> f32 {
     let size = crate::view::block_size(kind);
-    let scale = (area.width() / size.x).min(area.height() / size.y);
-    Rect::from_center_size(area.center(), size * scale)
+    size.x / size.y
+}
+
+/// Draws a palette preview using the same symbol as the canvas.
+pub(crate) fn draw_palette_unit(painter: &Painter, kind: UnitKind, area: Rect, stroke: Stroke) {
+    const GAP: f32 = 2.5;
+    const LENGTH: f32 = 6.0;
+
+    let aspect = symbol_aspect(kind);
+    let standard = area.size().min(vec2(34.0, 24.0));
+    let size = match kind {
+        // Center the flag and reserve space for the cue on either side.
+        // In the narrowest rows the cue can extend into the adjacent padding.
+        UnitKind::Feed | UnitKind::Product => vec2(
+            (area.width() - 2.0 * (GAP + LENGTH)).max(18.0),
+            area.height(),
+        ),
+        UnitKind::EnergySource | UnitKind::EnergySink => standard,
+        // Let slender silhouettes use more of the slot along their long axis.
+        _ if aspect <= 0.8 || aspect >= 2.0 => area.size() - Vec2::splat(2.0),
+        _ => standard,
+    };
+    let r = fit(Rect::from_center_size(area.center(), size), aspect);
+    draw_unit(painter, kind, r, stroke, Color32::TRANSPARENT);
+
+    // Material streams flow to the right. Leave a gap to the flag so this
+    // preview cue does not read as another edge of the symbol.
+    let start = match kind {
+        UnitKind::Feed => r.right_center() + vec2(GAP, 0.0),
+        UnitKind::Product => r.left_center() - vec2(GAP + LENGTH, 0.0),
+        _ => return,
+    };
+    let tip = start + vec2(LENGTH, 0.0);
+    painter.line_segment([start, tip - vec2(2.0, 0.0)], stroke);
+    arrowhead(painter, tip, Vec2::X, 4.0, stroke.color);
 }
 
 #[cfg(test)]
