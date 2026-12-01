@@ -20,7 +20,7 @@ use crate::editor::{Editor, ItemStatus, SolveBlocker};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::panels::{self, BottomTab};
-use crate::symbols::{Theme, draw_unit, icon_rect};
+use crate::symbols::{Theme, draw_palette_unit};
 use crate::ui_style;
 use crate::units::{DisplayUnits, DisplayUnitsExt};
 use crate::workspace_layout::WorkspaceLayout;
@@ -782,6 +782,9 @@ fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCat
             .small()
             .weak(),
     );
+    ui.add_space(ui_style::PANEL_TOP_SPACE);
+    ui.visuals_mut().collapsing_header_frame = true;
+    ui.spacing_mut().indent = 2.0 * ui.spacing().item_spacing.x;
     // Keep the full project registry available to load and display saved units.
     for category in PaletteCategory::ALL
         .into_iter()
@@ -828,19 +831,31 @@ fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCat
 /// One palette entry. Kinds without a calculation are drawn in the weak
 /// text colour, and their hover text gives the reason and sub-issue.
 fn palette_item(ui: &mut Ui, ed: &mut Editor, kind: UnitKind) {
+    const ICON_HEIGHT: f32 = 30.0;
+    const MIN_LABEL_WIDTH: f32 = 72.0;
+
     let drawn_only = match kind.calculation_status() {
         CalculationStatus::Calculated => None,
         CalculationStatus::DrawnOnly(reason) => Some(reason),
     };
+    let padding = ui.spacing().button_padding;
+    let gap = ui.spacing().item_spacing.x;
+    let width = ui.available_width();
+    let icon_width = (width - 2.0 * padding.x - gap - MIN_LABEL_WIDTH).clamp(28.0, 44.0);
+    let label_x = padding.x + icon_width + gap;
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout(
         kind.label().to_string(),
-        egui::TextStyle::Body.resolve(ui.style()),
+        font,
         egui::Color32::PLACEHOLDER,
-        (ui.available_width() - 52.0).max(40.0),
+        (width - label_x - padding.x).max(1.0),
     );
-    let height = (galley.size().y + 2.0 * ui.spacing().button_padding.y).max(34.0);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    // Keep the first line on the same baseline next to every preview.
+    // Wrapped lines extend the row below it.
+    let line_height = ui.text_style_height(&egui::TextStyle::Body);
+    let label_y = padding.y + (ICON_HEIGHT - line_height).max(0.0) / 2.0;
+    let height = (label_y + galley.size().y + padding.y).max(ICON_HEIGHT + 2.0 * padding.y);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let visuals = ui.style().interact(&response);
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, 4, visuals.weak_bg_fill);
@@ -854,19 +869,10 @@ fn palette_item(ui: &mut Ui, ed: &mut Editor, kind: UnitKind) {
     } else {
         visuals.text_color()
     };
-    let icon_area = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 6.0, rect.center().y - 12.0),
-        vec2(34.0, 24.0),
-    );
-    draw_unit(
-        ui.painter(),
-        kind,
-        icon_rect(icon_area, kind),
-        Stroke::new(1.2, color),
-        egui::Color32::TRANSPARENT,
-    );
-    let at = egui::pos2(rect.left() + 48.0, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, color);
+    let icon_area = egui::Rect::from_min_size(rect.min + padding, vec2(icon_width, ICON_HEIGHT));
+    draw_palette_unit(ui.painter(), kind, icon_area, Stroke::new(1.2, color));
+    ui.painter()
+        .galley(rect.min + vec2(label_x, label_y), galley, color);
     let label = kind.label();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let hover = match drawn_only {
