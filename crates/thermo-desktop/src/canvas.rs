@@ -15,6 +15,7 @@ use flowsheet_core::{
 };
 
 use crate::editor::{Drag, Editor, ItemStatus, Selection};
+use crate::stream_overlay::OverlayData;
 use crate::symbols::{Theme, arrowhead, draw_unit};
 use crate::view::{
     SNAP, distance_to_polyline, place_tag, snap, stream_route_into, unit_block_rect,
@@ -60,7 +61,7 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
 /// ignores keyboard shortcuts, so keys meant for the dialog never edit the
 /// flowsheet.
 pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
-    show_revealing(ui, ed, dialog_open, None);
+    show_revealing(ui, ed, dialog_open, None, None);
 }
 
 pub(crate) fn show_revealing(
@@ -68,6 +69,7 @@ pub(crate) fn show_revealing(
     ed: &mut Editor,
     dialog_open: bool,
     reveal: Option<UnitId>,
+    overlay: Option<&OverlayData>,
 ) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
     let canvas = response.rect;
@@ -132,8 +134,8 @@ pub(crate) fn show_revealing(
         .filter_map(|s| Some((s.id, stream_screen_route(ed, canvas, s.id)?)))
         .collect();
     let mut tags = Vec::new();
-    if z >= STREAM_TAG_MIN_ZOOM {
-        let names = stream_tag_names(&ed.fs);
+    let mut markers = Vec::new();
+    if z >= STREAM_TAG_MIN_ZOOM || overlay.is_some() {
         let lines: Vec<&[Pos2]> = routes.iter().map(|(_, r)| r.as_slice()).collect();
         // Equipment, unit names and status badges are obstacles.
         let mut taken = Vec::new();
@@ -147,11 +149,13 @@ pub(crate) fn show_revealing(
                 ed.viewport.to_screen(canvas, world.max),
             );
             taken.push(r.expand(2.0));
-            let (pos, align) = name_anchor(u.kind, r, scale);
-            let size = painter
-                .layout_no_wrap(u.name.clone(), font(12.0), theme.line)
-                .size();
-            taken.push(align.anchor_size(pos, size).expand(1.0));
+            if z >= LABEL_MIN_ZOOM {
+                let (pos, align) = name_anchor(u.kind, r, scale);
+                let size = painter
+                    .layout_no_wrap(u.name.clone(), font(12.0), theme.line)
+                    .size();
+                taken.push(align.anchor_size(pos, size).expand(1.0));
+            }
             if statuses.get(&u.id).is_some_and(|s| *s != ItemStatus::Ready) {
                 let d = 2.0 * BADGE_RADIUS * scale + 4.0;
                 taken.push(Rect::from_center_size(
@@ -160,23 +164,44 @@ pub(crate) fn show_revealing(
                 ));
             }
         }
-        for (id, route) in &routes {
-            let galley =
-                painter.layout_no_wrap(names[id].clone(), font(11.0), Color32::PLACEHOLDER);
-            let half = tag_half_size(galley.size());
-            if let Some(at) = place_tag(route, half, 3.0, 16.0 * scale, &taken, &lines) {
-                tags.push(StreamTag {
-                    id: *id,
-                    at,
-                    half,
-                    galley,
-                });
-                taken.push(Rect::from_center_size(at, half * 2.0).expand(1.0));
+        if z >= STREAM_TAG_MIN_ZOOM {
+            let names = stream_tag_names(&ed.fs);
+            for (id, route) in &routes {
+                let galley =
+                    painter.layout_no_wrap(names[id].clone(), font(11.0), Color32::PLACEHOLDER);
+                let half = tag_half_size(galley.size());
+                if let Some(at) = place_tag(route, half, 3.0, 16.0 * scale, &taken, &lines) {
+                    tags.push(StreamTag {
+                        id: *id,
+                        at,
+                        half,
+                        galley,
+                    });
+                    taken.push(Rect::from_center_size(at, half * 2.0).expand(1.0));
+                }
+            }
+        }
+        if let Some(overlay) = overlay {
+            for (id, route) in &routes {
+                if let Some(marker) = overlay.marker(*id)
+                    && let Some(at) =
+                        place_tag(route, marker.half_size(), 2.0, 16.0 * scale, &taken, &lines)
+                {
+                    let rect = Rect::from_center_size(at, marker.half_size() * 2.0);
+                    markers.push((*id, rect, marker));
+                    taken.push(rect.expand(1.0));
+                }
             }
         }
     }
 
     let tag_at = |p| tags.iter().find(|tag| tag.contains(p));
+    let marker_at = |p| {
+        markers
+            .iter()
+            .find(|(_, rect, _)| rect.contains(p))
+            .map(|(id, _, _)| *id)
+    };
     let route_at = |p| {
         routes.iter().find_map(|(id, route)| {
             (distance_to_polyline(p, route) <= STREAM_HIT_DISTANCE).then_some(*id)
@@ -189,13 +214,25 @@ pub(crate) fn show_revealing(
         ed.selection = unit_at(ed, canvas, p)
             .map(Selection::Unit)
             .or_else(|| tag_at(p).map(|tag| Selection::Stream(tag.id)))
+            .or_else(|| marker_at(p).map(Selection::Stream))
             .or_else(|| route_at(p).map(Selection::Stream));
     }
     let hovered_stream = hover
         .filter(|_| idle && hovered_port.is_none() && hovered_unit.is_none())
-        .and_then(|p| tag_at(p).map(|tag| tag.id).or_else(|| route_at(p)));
+        .and_then(|p| {
+            tag_at(p)
+                .map(|tag| tag.id)
+                .or_else(|| marker_at(p))
+                .or_else(|| route_at(p))
+        });
     if !dialog_open && let Some(stream) = hovered_stream.and_then(|id| ed.fs.stream(id)) {
-        response.clone().on_hover_text_at_pointer(&stream.name);
+        let text = overlay
+            .and_then(|data| data.description(stream.id, ed.units, &theme))
+            .map_or_else(
+                || stream.name.clone(),
+                |value| format!("{} · {value}", stream.name),
+            );
+        response.clone().on_hover_text_at_pointer(text);
     }
 
     // Process lines.
@@ -208,10 +245,16 @@ pub(crate) fn show_revealing(
     };
     for (id, route) in &routes {
         let color = stream_color(*id);
-        let width = if hovered_stream == Some(*id) {
-            process_w * 1.8
+        let overlay_ink = overlay.and_then(|data| data.route_ink(*id, &theme));
+        let width = if overlay_ink.is_some() {
+            process_w.max(2.2)
         } else {
             process_w
+        };
+        let width = if hovered_stream == Some(*id) {
+            width * 1.8
+        } else {
+            width
         };
         // Keep the dashed energy routes visible even at minimum zoom.
         if ed.fs.stream_medium(*id) == Some(PortMedium::Energy) {
@@ -223,7 +266,13 @@ pub(crate) fn show_revealing(
                 dash * 0.6,
             ));
         } else {
-            painter.line(route.clone(), Stroke::new(width, color));
+            if overlay_ink.is_some() && ed.selection == Some(Selection::Stream(*id)) {
+                painter.line(route.clone(), Stroke::new(width + 2.0, theme.select));
+            }
+            painter.line(
+                route.clone(),
+                Stroke::new(width, overlay_ink.unwrap_or(color)),
+            );
         }
         let n = route.len();
         arrowhead(
@@ -243,6 +292,9 @@ pub(crate) fn show_revealing(
     for tag in tags {
         let color = stream_color(tag.id);
         stream_tag(&painter, tag.at, tag.half, tag.galley, color, &theme);
+    }
+    for (_, rect, marker) in markers {
+        marker.draw(&painter, rect.center(), &theme);
     }
 
     // Rubber-band line while connecting.

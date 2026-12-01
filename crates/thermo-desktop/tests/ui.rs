@@ -87,6 +87,123 @@ fn zoom_to_separator(h: &mut Harness<FlowsheetApp>) {
 }
 
 #[test]
+fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    let open = |h: &mut Harness<FlowsheetApp>, label| {
+        h.get_by_label("View").click();
+        h.run();
+        h.get_by_role_and_label(Role::MenuItemRadio, label).click();
+        h.run();
+    };
+    let drafting = "Drafting view";
+    let temperature = "Temperature overlay";
+    let phase = "Phase overlay";
+    let canvas_text = |h: &Harness<FlowsheetApp>, label: &str| {
+        h.output().shapes.iter().any(|entry| {
+            entry.clip_rect == h.state().editor().canvas_rect
+                && matches!(&entry.shape, egui::Shape::Text(t) if t.galley.text() == label)
+        })
+    };
+
+    assert!(h.query_by_label(drafting).is_none());
+    // Enter the View menu and select Temperature without using the pointer.
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::ArrowLeft);
+    key(&mut h, Key::Enter);
+    for _ in 0..3 {
+        key(&mut h, Key::ArrowDown);
+    }
+    assert!(
+        h.get_by_role_and_label(Role::MenuItemRadio, temperature)
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    h.get_by_label("No current temperatures (°C)");
+    assert!(canvas_text(&h, "?"));
+
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    h.get_by_label("76.8500 °C");
+    let project = h.state().editor().to_project().unwrap().to_json().unwrap();
+    let feed = diamond(&h, "A").center();
+    click_at(&mut h, feed);
+    h.get_by_role_and_label(Role::Label, "A · 56.8500 °C · Solved");
+    h.get_by_role_and_label(Role::Button, drafting).click();
+    h.run();
+    assert!(h.query_by_label(temperature).is_none());
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(StreamId(1)))
+    );
+
+    open(&mut h, phase);
+    assert!(canvas_text(&h, "M"));
+    let expanded = diamond(&h, "S5").center();
+    click_at(&mut h, expanded);
+    h.get_by_role_and_label(Role::Label, "S5 · Mixed phase · Solved");
+    assert_eq!(
+        h.state().editor().to_project().unwrap().to_json().unwrap(),
+        project
+    );
+    assert!(!h.state().editor().is_solving());
+    h.get_by_role_and_label(Role::Button, drafting).focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.query_by_label(phase).is_none());
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(StreamId(5)))
+    );
+
+    open(&mut h, temperature);
+    switch_to_si(&mut h);
+    h.get_by_label("350.000 K");
+    h.get_by_label_contains(" K · Solved");
+    open(&mut h, phase);
+    zoom_to_separator(&mut h);
+    assert!((h.state().editor().viewport.zoom - 1.0).abs() < 1e-5);
+    h.get_by_label("S5 · Mixed phase · Solved");
+    h.get_by_label("Fit view").click();
+    h.set_size(vec2(800.0, 500.0)).run();
+    for label in [
+        drafting,
+        phase,
+        "Vapor",
+        "Liquid",
+        "Mixed phase",
+        "Supercritical",
+    ] {
+        let rect = h.get_by_label(label).rect();
+        assert!(
+            h.ctx.content_rect().contains_rect(rect),
+            "{label} at {rect:?}"
+        );
+    }
+
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(6.0e6)),
+        },
+    );
+    h.run();
+    h.get_by_label("S5 · Stale (recalculate)");
+    assert!(canvas_text(&h, "--"));
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("S5 · Failed");
+    h.get_by_label("✖ Latest flowsheet solve failed. See Messages.");
+    assert!(canvas_text(&h, "✖"));
+    h.state_mut().editor_mut().selection = Some(Selection::Stream(StreamId(1)));
+    h.run();
+    h.get_by_label("A · Supercritical · Solved");
+}
+
+#[test]
 fn solved_separator_diamonds_keep_full_names_available() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

@@ -21,6 +21,7 @@ use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::panels::{self, BottomTab, ProjectAction};
+use crate::stream_overlay::StreamOverlay;
 use crate::symbols::{Theme, draw_palette_unit};
 use crate::ui_style;
 use crate::units::{DisplayUnits, DisplayUnitsExt};
@@ -127,6 +128,7 @@ pub struct FlowsheetApp {
     /// Palette categories toggled away from [`palette_open_by_default`].
     palette_toggled: BTreeSet<PaletteCategory>,
     workspace_layout: WorkspaceLayout,
+    stream_overlay: StreamOverlay,
 }
 
 impl FlowsheetApp {
@@ -322,8 +324,18 @@ impl eframe::App for FlowsheetApp {
 
         Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        Panel::bottom("status_bar").show(ui, |ui| status_bar(ui, &mut self.editor));
         let dialog_open = self.dialog_open();
+        let mut overlay = self.stream_overlay.data(&mut self.editor);
+        if let Some(data) = &overlay
+            && Panel::top("stream_overlay")
+                .show(ui, |ui| data.legend(ui, &self.editor, dialog_open))
+                .inner
+        {
+            self.stream_overlay = StreamOverlay::Drafting;
+            overlay = None;
+            ui.ctx().request_repaint();
+        }
+        Panel::bottom("status_bar").show(ui, |ui| status_bar(ui, &mut self.editor));
         let tab = &mut self.bottom_tab;
         let toggled = &mut self.palette_toggled;
         let ed = &mut self.editor;
@@ -365,7 +377,7 @@ impl eframe::App for FlowsheetApp {
             ed.cancel_solve();
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            canvas::show_revealing(ui, ed, dialog_open, target_unit)
+            canvas::show_revealing(ui, ed, dialog_open, target_unit, overlay.as_ref());
         });
         match project_action {
             Some(ProjectAction::New) => self.request(Pending::NewProject),
@@ -485,6 +497,14 @@ impl FlowsheetApp {
                     let tsv = panels::stream_table_tsv(&mut self.editor);
                     ui.ctx().copy_text(tsv);
                     self.editor.status = Some("Stream table copied as tab-separated text.".into());
+                }
+                ui.separator();
+                ui.label("Stream overlay");
+                for mode in StreamOverlay::ALL {
+                    let response = ui.radio(self.stream_overlay == mode, mode.menu_label());
+                    if menu_bar::item(ui, &response, Role::MenuItemRadio) {
+                        self.stream_overlay = mode;
+                    }
                 }
             }
         });

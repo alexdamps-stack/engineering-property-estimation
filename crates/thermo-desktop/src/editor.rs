@@ -674,11 +674,7 @@ impl Editor {
     }
 
     fn ready_unit_status(&self, id: UnitId, fps: &Fingerprints) -> ItemStatus {
-        if let Some(f) = &self.failure
-            && f.unit == Some(id)
-            && f.unit_fingerprint.is_some()
-            && f.unit_fingerprint == fps.units.get(&id).copied()
-        {
+        if self.unit_failed(id, fps) {
             return ItemStatus::Failed;
         }
         let Some(results) = &self.results else {
@@ -701,6 +697,14 @@ impl Editor {
             Currency::Stale => ItemStatus::Stale,
             Currency::Missing => ItemStatus::Ready,
         }
+    }
+
+    pub(crate) fn unit_failed(&self, id: UnitId, fps: &Fingerprints) -> bool {
+        self.failure.as_ref().is_some_and(|f| {
+            f.unit == Some(id)
+                && f.unit_fingerprint.is_some()
+                && f.unit_fingerprint == fps.units.get(&id).copied()
+        })
     }
 
     /// Display status of a stream result, or `None` if it has none.
