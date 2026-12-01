@@ -446,6 +446,166 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
     assert!(h.query_by_role(Role::Menu).is_none());
 }
 
+fn open_canvas_command(h: &mut Harness<FlowsheetApp>, command: &str) {
+    use egui::accesskit::Role;
+
+    if !h
+        .get_by_role_and_label(Role::MenuItem, "Flowsheet")
+        .is_focused()
+    {
+        key(h, Key::Tab);
+        assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
+        key(h, Key::ArrowRight);
+    }
+    key(h, Key::ArrowUp);
+    for _ in 0..6 {
+        if h.get_by_role_and_label(Role::MenuItem, command)
+            .is_focused()
+        {
+            key(h, Key::Enter);
+            return;
+        }
+        key(h, Key::ArrowUp);
+    }
+    panic!("Flowsheet menu did not focus {command}");
+}
+
+#[test]
+fn keyboard_selects_equipment_and_streams_and_opens_their_inspectors() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let stream = h.state().editor().fs.streams().last().unwrap().id;
+
+    for (label, selection, inspector, tag) in [
+        ("V-100 (Valve)", Selection::Unit(valve), "Tag", "V-100"),
+        (
+            "separator_liquid (Material stream)",
+            Selection::Stream(stream),
+            "Stream",
+            "separator_liquid",
+        ),
+    ] {
+        open_canvas_command(&mut h, "Equipment and streams…");
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Equipment and streams");
+        assert!(dialog.accesskit_node().data().is_modal());
+        let list = dialog.get_by_role_and_label(Role::ListBox, "Equipment and streams");
+        assert_eq!(
+            list.get_by_role_and_label(Role::ListBoxOption, "V-100 (Valve)")
+                .accesskit_node()
+                .is_selected(),
+            Some(label != "V-100 (Valve)")
+        );
+        for _ in 0..16 {
+            if h.get_by_role_and_label(Role::ListBoxOption, label)
+                .is_focused()
+            {
+                break;
+            }
+            key(&mut h, Key::ArrowDown);
+        }
+        assert!(
+            h.get_by_role_and_label(Role::ListBoxOption, label)
+                .is_focused()
+        );
+        key(&mut h, Key::Enter);
+        assert!(h.query_by_role(Role::Dialog).is_none());
+        assert!(
+            h.get_by_role_and_label(Role::MenuItem, "Flowsheet")
+                .is_focused()
+        );
+
+        assert_eq!(h.state().editor().selection, Some(selection));
+        assert_eq!(
+            h.get_by_role_and_label(Role::TextInput, inspector)
+                .accesskit_node()
+                .data()
+                .value(),
+            Some(tag)
+        );
+    }
+}
+
+#[test]
+fn keyboard_connects_ports_and_explains_an_occupied_port() {
+    use egui::accesskit::{HasPopup, Live, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(
+        two_units(UnitKind::Feed, UnitKind::Product),
+        egui::Theme::Dark,
+    );
+    let source = PortRef::new(unit_of_kind(&h, UnitKind::Feed), 0);
+    let destination = PortRef::new(unit_of_kind(&h, UnitKind::Product), 0);
+
+    for _ in 0..2 {
+        open_canvas_command(&mut h, "Connect…");
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Connect ports");
+        assert!(dialog.accesskit_node().data().is_modal());
+        assert!(
+            dialog
+                .get_by_role_and_label(Role::Button, "Connect")
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        for (label, placeholder, port) in [
+            ("Source outlet", "Choose an outlet", "Feed 1 out (material)"),
+            (
+                "Destination inlet",
+                "Choose an inlet",
+                "Product 1 in (material)",
+            ),
+        ] {
+            let selector = dropdown_trigger(&h, label);
+            assert!(selector.is_focused());
+            assert_eq!(
+                selector.accesskit_node().has_popup(),
+                Some(HasPopup::Listbox)
+            );
+            key(&mut h, Key::Enter);
+            assert!(
+                h.get_by_role_and_label(Role::ListBoxOption, placeholder)
+                    .is_focused()
+            );
+            key(&mut h, Key::ArrowDown);
+            assert!(
+                h.get_by_role_and_label(Role::ListBoxOption, port)
+                    .is_focused()
+            );
+            key(&mut h, Key::Enter);
+            assert!(dropdown_has_focus(&h, label));
+            assert_eq!(
+                dropdown_trigger(&h, label).accesskit_node().data().value(),
+                Some(port)
+            );
+            key(&mut h, Key::Tab);
+        }
+        assert!(
+            h.get_by_role_and_label(Role::Button, "Connect")
+                .is_focused()
+        );
+        key(&mut h, Key::Enter);
+        let ed = h.state().editor();
+        let stream = ed.fs.stream_at(source).expect("stream created");
+        assert_eq!((stream.from, stream.to), (source, destination));
+        assert_eq!(ed.fs.streams().count(), 1);
+        assert_eq!(ed.selection, Some(Selection::Stream(stream.id)));
+    }
+
+    let reason = "Cannot connect: Feed 1 out already carries S1. Choose a free port or remove that stream first.";
+    let alert = h.get_by_role_and_label(Role::Alert, reason);
+    assert_eq!(alert.accesskit_node().data().live(), Some(Live::Assertive));
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Flowsheet")
+            .is_focused()
+    );
+}
+
 #[test]
 fn menu_pointer_and_keyboard_can_be_used_together() {
     use egui::accesskit::Role;

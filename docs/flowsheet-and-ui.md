@@ -140,7 +140,7 @@ The numbers in the sketch are illustrative layout content, not calculated result
 ### 4.1 Demonstration workflow
 
 1. **New project** → dialog: choose components and property package (PR-BM for the demonstration).
-2. Place two **Feeds**, a **Mixer**, a **Cooler**, a **Valve**, and a **Separator**; connect ports by dragging from outlet to inlet.
+2. Place two **Feeds**, a **Mixer**, a **Cooler**, a **Valve**, and a **Separator**. Drag from outlet to inlet or use **Flowsheet → Connect…** to choose the ports by keyboard.
 3. Enter feed conditions and compositions in the properties panel; unspecified fields are highlighted.
 4. Specify cooler outlet temperature and valve outlet pressure; the separator stays adiabatic.
 5. **Solve** → units turn to "solved"; read the stream table; check messages.
@@ -230,7 +230,7 @@ Evaluation criteria: canvas performance with about 100 units, table and form qua
 | Keyboard and clipboard | F5, Esc, Del, Ctrl+N/O/S/Shift+S; stream table copied as tab-separated text through the platform clipboard |
 | High DPI | egui follows the operating-system scale factor; the canvas is vector line work that scales with zoom. Not snapshot-tested at a scale factor other than 1 |
 | Windows packaging | One statically linked executable without runtime dependencies; 17 MB executable; 7.1 MB Inno Setup installer and 7.2 MB portable ZIP, built and smoke-tested on the Windows CI runner |
-| Accessibility | AccessKit is enabled; the headless UI tests locate widgets through the accessibility tree. The custom-painted canvas exposes no per-unit accessible nodes; unit status is also available in the properties panel and message list |
+| Accessibility | **Flowsheet → Equipment and streams…** opens a tagged list. Use the arrow keys to reach an item and Enter to select it in the canvas and open its inspector. **Flowsheet → Connect…** offers labeled outlet and inlet selectors and announces rejected connections through AccessKit. The headless UI tests locate these controls through the accessibility tree. |
 | License and activity | MIT/Apache-2.0; actively maintained |
 
 A Slint prototype was **not** built. The comparison was judged unnecessary for this gate because egui meets every criterion above. Slint offers no immediate-mode painter, so the PFD canvas (routing, tags, hit-testing and symbols) would have to be re-expressed as declarative path elements. Its royalty-free or GPLv3 licensing would also need a distribution decision. The geometry in `view.rs` and the whole calculation and project layer are framework-independent, so a later port stays bounded. **Decision: egui is the GUI framework.**

@@ -20,7 +20,7 @@ impl Menu {
     }
 }
 
-pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Menu)) {
+pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Menu, egui::Id)) {
     egui::MenuBar::new().ui(ui, |ui| {
         ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
             node.set_role(Role::MenuBar);
@@ -66,7 +66,7 @@ pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Me
                             ui.memory_mut(|mem| mem.move_focus(direction));
                         }
                     }
-                    commands(ui, menus[index]);
+                    commands(ui, menus[index], trigger.id);
                 });
             if popup.is_some_and(|popup| popup.response.should_close())
                 && !ui.input(|input| input.pointer.any_click())

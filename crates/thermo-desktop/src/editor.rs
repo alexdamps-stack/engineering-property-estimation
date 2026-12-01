@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{Pos2, Rect, Vec2, pos2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::SpreadsheetSpec;
-use flowsheet_core::{Flowsheet, PortRef, StreamId, UnitId, UnitKind, UnitSpec, UnitStatus};
+use flowsheet_core::{
+    ConnectError, Flowsheet, PortRef, StreamId, UnitId, UnitKind, UnitSpec, UnitStatus,
+};
 use flowsheet_project::{
     CubicVariantChoice, Currency, FeedFractions, Fingerprint, Fingerprints, InputIssue,
     InventoryControlStudy, PackageSelection, Project, ResultSet, export_spreadsheet_csv,
@@ -334,7 +336,25 @@ impl Editor {
                 Some(id)
             }
             Err(e) => {
-                self.status = Some(format!("Cannot connect: {e}."));
+                let reason = match e {
+                    ConnectError::PortOccupied(port) => {
+                        let name = self.fs.unit(port.unit).map(|unit| unit.name.as_str());
+                        match (name, self.fs.port_spec(port), self.fs.stream_at(port)) {
+                            (Some(unit), Some(spec), Some(stream)) => format!(
+                                "{unit} {} already carries {}. Choose a free port or remove that stream first.",
+                                spec.label(),
+                                stream.name,
+                            ),
+                            _ => format!("{e}. Choose a free port."),
+                        }
+                    }
+                    ConnectError::MediumMismatch(..) => "The ports carry different media. Choose two material ports or two energy ports.".into(),
+                    ConnectError::SelfConnection(_) => {
+                        "Choose ports on two different units.".into()
+                    }
+                    _ => format!("{e}."),
+                };
+                self.status = Some(format!("Cannot connect: {reason}"));
                 None
             }
         }
