@@ -322,9 +322,10 @@ impl eframe::App for FlowsheetApp {
         self.workspace_layout
             .show_palette(ui, |ui| palette(ui, ed, toggled));
         let mut open_dialog = false;
-        self.workspace_layout.show_inspector(ui, |ui| {
-            open_dialog = panels::properties(ui, ed);
-        });
+        self.workspace_layout
+            .show_inspector(ui, |ui, width_limited| {
+                open_dialog = panels::properties(ui, ed, width_limited);
+            });
         // Let the menu bar, Units or Model consume Escape before it can cancel a solve.
         if cancel_solve_on_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ed.cancel_solve();
