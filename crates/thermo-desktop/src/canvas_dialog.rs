@@ -1,0 +1,238 @@
+use eframe::egui::{
+    self, Context, Id, Modal, ScrollArea, Ui,
+    accesskit::{Live, Role},
+};
+use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef};
+
+use crate::dropdown::{dropdown, option_row, trigger_id};
+use crate::editor::{Editor, Selection};
+use crate::symbols::Theme;
+
+pub(crate) struct CanvasDialog {
+    content: Content,
+    return_focus: Id,
+    entering: bool,
+    closing: bool,
+}
+
+enum Content {
+    Select,
+    Connect(ConnectionForm),
+}
+
+impl CanvasDialog {
+    pub(crate) fn select(return_focus: Id) -> Self {
+        Self {
+            content: Content::Select,
+            return_focus,
+            entering: true,
+            closing: false,
+        }
+    }
+
+    pub(crate) fn connect(return_focus: Id) -> Self {
+        Self {
+            content: Content::Connect(ConnectionForm::default()),
+            return_focus,
+            entering: true,
+            closing: false,
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        !self.closing
+    }
+
+    /// Returns true after a dismissal and focus restoration.
+    pub(crate) fn show(&mut self, ctx: &Context, ed: &mut Editor) -> bool {
+        if self.closing {
+            // egui blocks the menu while the modal was present on the previous pass.
+            // Restore focus after the menu has rendered on the first pass without it.
+            ctx.memory_mut(|mem| mem.request_focus(self.return_focus));
+            ctx.request_repaint();
+            return true;
+        }
+        let title = match self.content {
+            Content::Select => "Equipment and streams",
+            Content::Connect(_) => "Connect ports",
+        };
+        let id = Id::unique(title);
+        let area = Modal::default_area(id)
+            .role(Role::Dialog)
+            .accessible_name(title);
+        let dialog = Modal::new(id).area(area).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.heading(title);
+            let entering = !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
+            let completed = match &mut self.content {
+                Content::Select => select_item(ui, ed, entering),
+                Content::Connect(form) => form.show(ui, ed, entering),
+            };
+            ui.add_space(4.0);
+            let cancel = ui.button("Cancel");
+            if entering && matches!(self.content, Content::Select) && ed.fs.units().next().is_none()
+            {
+                cancel.request_focus();
+            }
+            completed || cancel.clicked()
+        });
+        ctx.accesskit_node_builder(id, |node| node.set_modal());
+        if dialog.inner || dialog.should_close() {
+            self.closing = true;
+            ctx.request_repaint();
+        }
+        false
+    }
+}
+
+fn select_item(ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
+    if ed.fs.units().next().is_none() {
+        ui.label("Place equipment on the flowsheet to get started.");
+        return false;
+    }
+
+    let equipment = ed.fs.units().map(|unit| {
+        (
+            Selection::Unit(unit.id),
+            format!("{} ({})", unit.name, unit.kind.label()),
+        )
+    });
+    let streams = ed.fs.streams().map(|stream| {
+        let kind = if ed.fs.stream_medium(stream.id) == Some(PortMedium::Energy) {
+            "Energy stream"
+        } else {
+            "Material stream"
+        };
+        (
+            Selection::Stream(stream.id),
+            format!("{} ({kind})", stream.name),
+        )
+    });
+    let chosen = ScrollArea::vertical()
+        .max_height(280.0)
+        .show(ui, |ui| {
+            ui.spacing_mut().interact_size.x = ui.available_width();
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(Role::ListBox);
+                node.set_label("Equipment and streams");
+            });
+            let mut initial_focus = None;
+            let mut chosen = None;
+            for (item, label) in equipment.chain(streams) {
+                let selected = ed.selection == Some(item);
+                let row = option_row(ui, &label, selected, None);
+                if row.clicked() {
+                    chosen = Some(item);
+                }
+                if entering && (initial_focus.is_none() || selected) {
+                    initial_focus = Some(row);
+                }
+            }
+            if let Some(row) = initial_focus {
+                row.request_focus();
+                row.scroll_to_me(None);
+                ui.request_repaint();
+            }
+            chosen
+        })
+        .inner;
+    if let Some(item) = chosen {
+        ed.selection = Some(item);
+        return true;
+    }
+    false
+}
+
+#[derive(Default)]
+struct ConnectionForm {
+    source: Option<PortRef>,
+    destination: Option<PortRef>,
+    error: Option<String>,
+}
+
+impl ConnectionForm {
+    fn show(&mut self, ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
+        const SOURCE_ID: &str = "source_outlet";
+        ui.spacing_mut().combo_width = 270.0;
+        let source = port_selector(ui, &ed.fs, SOURCE_ID, PortDirection::Outlet, self.source);
+        let destination = port_selector(
+            ui,
+            &ed.fs,
+            "destination_inlet",
+            PortDirection::Inlet,
+            self.destination,
+        );
+        if let Some(source) = source {
+            self.source = source;
+            self.error = None;
+        }
+        if let Some(destination) = destination {
+            self.destination = destination;
+            self.error = None;
+        }
+        let pair = self.source.zip(self.destination);
+        let connect = ui.add_enabled(pair.is_some(), egui::Button::new("Connect"));
+        if entering {
+            ui.memory_mut(|mem| mem.request_focus(trigger_id(ui, SOURCE_ID)));
+            ui.request_repaint();
+        }
+        if connect.clicked()
+            && let Some((source, destination)) = pair
+        {
+            if ed.connect(source, destination).is_some() {
+                return true;
+            }
+            self.error.clone_from(&ed.status);
+        }
+        if let Some(error) = &self.error {
+            let message = ui.colored_label(Theme::from_visuals(ui.visuals()).error, error);
+            ui.ctx().accesskit_node_builder(message.id, |node| {
+                node.set_role(Role::Alert);
+                node.set_label(error.as_str());
+                node.clear_value();
+                node.set_live(Live::Assertive);
+            });
+        }
+        false
+    }
+}
+
+fn port_selector(
+    ui: &mut Ui,
+    fs: &Flowsheet,
+    id: &str,
+    direction: PortDirection,
+    selected: Option<PortRef>,
+) -> Option<Option<PortRef>> {
+    let (label, placeholder) = match direction {
+        PortDirection::Outlet => ("Source outlet", "Choose an outlet"),
+        PortDirection::Inlet => ("Destination inlet", "Choose an inlet"),
+    };
+    let ports = fs.units().flat_map(|unit| {
+        unit.ports()
+            .into_iter()
+            .enumerate()
+            .filter(move |(_, spec)| spec.direction == direction)
+            .map(move |(index, _)| (Some(PortRef::new(unit.id, index)), None))
+    });
+    dropdown(
+        ui,
+        id,
+        label,
+        selected,
+        |port| {
+            let Some(port) = port else {
+                return placeholder.to_owned();
+            };
+            let (Some(unit), Some(spec)) = (fs.unit(port.unit), fs.port_spec(port)) else {
+                return placeholder.to_owned();
+            };
+            let medium = match spec.medium {
+                PortMedium::Material => "material",
+                PortMedium::Energy => "energy",
+            };
+            format!("{} {} ({medium})", unit.name, spec.label())
+        },
+        std::iter::once((None, None)).chain(ports),
+    )
+}

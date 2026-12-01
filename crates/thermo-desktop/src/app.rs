@@ -14,6 +14,7 @@ use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
 use flowsheet_project::{CubicVariantChoice, PackageChoice, PackageSelection, format_utc};
 
 use crate::canvas;
+use crate::canvas_dialog::CanvasDialog;
 use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, SolveBlocker};
 use crate::inventory_control;
@@ -114,6 +115,7 @@ pub struct FlowsheetApp {
     bottom_tab: BottomTab,
     new_project: Option<NewProjectDialog>,
     confirm: Option<Pending>,
+    canvas_dialog: Option<CanvasDialog>,
     allow_close: bool,
     inventory_control_open: bool,
     title: String,
@@ -247,9 +249,14 @@ impl FlowsheetApp {
         }
     }
 
-    /// Whether a modal dialog (unsaved changes or new project) is open.
+    /// Whether a modal dialog is open.
     fn dialog_open(&self) -> bool {
-        self.confirm.is_some() || self.new_project.is_some()
+        self.confirm.is_some()
+            || self.new_project.is_some()
+            || self
+                .canvas_dialog
+                .as_ref()
+                .is_some_and(CanvasDialog::is_open)
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -280,6 +287,7 @@ impl eframe::App for FlowsheetApp {
         let ctx = ui.ctx().clone();
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.canvas_dialog = None;
             if self.editor.is_modified() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.confirm = Some(Pending::Close);
@@ -325,6 +333,11 @@ impl eframe::App for FlowsheetApp {
 
         self.new_project_window(&ctx);
         self.confirm_window(&ctx);
+        if let Some(dialog) = &mut self.canvas_dialog
+            && dialog.show(&ctx, &mut self.editor)
+        {
+            self.canvas_dialog = None;
+        }
         if self.inventory_control_open
             && !self.dialog_open()
             && !self.allow_close
@@ -349,7 +362,7 @@ impl eframe::App for FlowsheetApp {
 
 impl FlowsheetApp {
     fn menu_bar(&mut self, ui: &mut Ui) {
-        menu_bar::show(ui, !self.dialog_open(), |ui, menu| match menu {
+        menu_bar::show(ui, !self.dialog_open(), |ui, menu, trigger| match menu {
             Menu::File => {
                 if menu_bar::command(ui, "New project…  (Ctrl+N)") {
                     self.request(Pending::NewProject);
@@ -393,6 +406,13 @@ impl FlowsheetApp {
                 );
                 if menu_bar::item(ui, &inventory, Role::MenuItem) {
                     self.inventory_control_open = true;
+                }
+                ui.separator();
+                if menu_bar::command(ui, "Equipment and streams…") {
+                    self.canvas_dialog = Some(CanvasDialog::select(trigger));
+                }
+                if menu_bar::command(ui, "Connect…") {
+                    self.canvas_dialog = Some(CanvasDialog::connect(trigger));
                 }
             }
             Menu::View => {

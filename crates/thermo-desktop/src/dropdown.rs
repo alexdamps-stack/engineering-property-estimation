@@ -5,18 +5,18 @@ use eframe::egui::{
 
 /// A selection popup with keyboard focus on the current option when opened
 /// from the keyboard, and back on the trigger when accepted or cancelled.
-pub(crate) fn dropdown<T: Copy + PartialEq>(
+pub(crate) fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
     ui: &mut Ui,
     id_salt: &str,
     label: &str,
     selected: T,
-    option_label: impl Fn(T) -> &'static str,
+    option_label: impl Fn(T) -> Label,
     options: impl IntoIterator<Item = (T, Option<String>)>,
 ) -> Option<T> {
     let label = ui.label(label);
     let selected_label = option_label(selected);
-    // ComboBox uses the default Popup ID for its persistent button ID.
-    let trigger_id = ui.make_persistent_id(egui::IdSalt::new(id_salt));
+    let selected_label = selected_label.as_ref();
+    let trigger_id = trigger_id(ui, id_salt);
     let popup_id = trigger_id.with("popup");
     let enabled = ui.is_enabled();
     let action_requested = |action| {
@@ -41,7 +41,8 @@ pub(crate) fn dropdown<T: Copy + PartialEq>(
             let mut choice = None;
             for (value, refusal) in options {
                 let is_selected = value == selected;
-                let response = option_row(ui, option_label(value), is_selected, refusal.as_deref());
+                let text = option_label(value);
+                let response = option_row(ui, text.as_ref(), is_selected, refusal.as_deref());
                 if refusal.is_none() && !cancelled && response.clicked() {
                     choice = Some(value);
                     restore_focus = !response.clicked_by(PointerButton::Primary);
@@ -93,7 +94,17 @@ pub(crate) fn dropdown<T: Copy + PartialEq>(
     combo.inner.flatten()
 }
 
-fn option_row(ui: &mut Ui, label: &str, selected: bool, refusal: Option<&str>) -> Response {
+pub(crate) fn trigger_id(ui: &Ui, id_salt: &str) -> egui::Id {
+    // ComboBox uses the default Popup ID for its persistent button ID.
+    ui.make_persistent_id(egui::IdSalt::new(id_salt))
+}
+
+pub(crate) fn option_row(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    refusal: Option<&str>,
+) -> Response {
     let button = if refusal.is_some() {
         // Let keyboard navigation reach the reason without making the row actionable.
         egui::Button::selectable(selected, RichText::new(label).weak())
@@ -102,6 +113,9 @@ fn option_row(ui: &mut Ui, label: &str, selected: bool, refusal: Option<&str>) -
         egui::Button::selectable(selected, label)
     };
     let response = ui.add(button);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(Role::ListBoxOption);
         node.clear_toggled();
