@@ -71,13 +71,8 @@ impl ComponentPicker {
                     }
                     for id in matches {
                         let available = supported.is_none_or(|ids| ids.contains(id));
-                        let label = if available {
-                            format!("Add {id}")
-                        } else {
-                            format!("Add {id} (unavailable)")
-                        };
                         let row = ui
-                            .add_enabled(available, egui::Button::new(label).wrap())
+                            .add_enabled(available, egui::Button::new(id.as_str()).wrap())
                             .on_disabled_hover_text(
                                 "The current model has no data for this component.",
                             );
@@ -95,7 +90,7 @@ impl ComponentPicker {
                 .max_height(height)
                 .show(&mut columns[1], |ui| {
                     if self.selected.is_empty() {
-                        ui.label("Add components from the database.");
+                        ui.label("Choose from the database.");
                     }
                     for id in &self.selected {
                         let row = ui.add(egui::Button::new(format!("Remove {id}")).wrap());

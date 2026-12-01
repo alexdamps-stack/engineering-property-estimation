@@ -1982,7 +1982,7 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     assert!(!h.state().editor().is_solving(), "F5 started a modal solve");
     assert!(statuses(&mut h).contains(&stale_valve));
 
-    h.get_by_label("Add methane").click();
+    h.get_by_label("methane").click();
     h.run();
     key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
     h.get_by_label("Remove methane");
@@ -3983,14 +3983,14 @@ fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
             .accesskit_node()
             .is_disabled()
     );
-    h.get_by_label("Add methane").click();
+    h.get_by_label("methane").click();
     h.run();
     h.get_by_label("Filter components").focus();
     h.run();
     h.event(Event::Text("propane".into()));
     h.run();
-    assert!(h.query_by_label("Add ethane").is_none());
-    h.get_by_label("Add propane").click();
+    assert!(h.query_by_label("ethane").is_none());
+    h.get_by_label("propane").click();
     h.run();
     h.get_by_label("Choose property model").click();
     h.run();
@@ -4085,7 +4085,7 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     h.run();
     key(&mut h, Key::Tab);
     assert!(
-        h.get_by_role_and_label(Role::Button, "Add propane")
+        h.get_by_role_and_label(Role::Button, "propane")
             .is_focused()
     );
     key(&mut h, Key::Space);
@@ -4387,7 +4387,7 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
     h.run();
     h.event(Event::Text("propane".into()));
     h.run();
-    let choice = h.get_by_role_and_label(Role::Button, "Add propane (unavailable)");
+    let choice = h.get_by_role_and_label(Role::Button, "propane");
     assert!(choice.accesskit_node().data().is_disabled());
     choice.click();
     h.run();
