@@ -7,9 +7,9 @@
 //!
 //! Update snapshots after an intended visual change with
 //! `UPDATE_SNAPSHOTS=1 cargo test -p thermo-desktop --test ui` and review the
-//! changed PNGs before committing. The snapshots are compared everywhere,
-//! including CI (Mesa lavapipe on Linux; egui_kittest prefers a CPU adapter
-//! on every platform), with a per-pixel
+//! changed PNGs before committing. CI compares the snapshots on both platforms
+//! (Mesa lavapipe on Linux; egui_kittest prefers a CPU adapter on every platform)
+//! with a per-pixel
 //! tolerance and a small allowed count of differing pixels that absorb
 //! anti-aliasing differences between renderers (see [`PIXEL_THRESHOLD`] and
 //! [`MAX_FAILED_PIXELS`]). A failing comparison writes `<name>.new.png` and
@@ -1059,8 +1059,8 @@ fn units_dropdown_commits_and_cancels_from_the_keyboard() {
 static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Per-pixel tolerance: the weighted squared YIQ distance from which a pixel
-/// counts as differing. Renderer drift between the Windows baselines and
-/// Mesa lavapipe stays below it except for a few glyph edge pixels, and all
+/// counts as differing. Renderer drift between Windows and Mesa lavapipe
+/// stays below it except for a few glyph edge pixels, and all
 /// drift is gone at 3.0.
 const PIXEL_THRESHOLD: f32 = 0.6;
 
@@ -4114,7 +4114,14 @@ fn snapshot_semantic_states(theme: egui::Theme, name: &str) {
     h.get_by_label_contains(stale_cell).focus();
     h.run();
     assert!(h.get_by_label_contains(stale_cell).is_focused());
-    check_snapshot(&mut h, &format!("semantic_stream_table_{name}"));
+    // The light table has more isolated glyph edge differences between
+    // Windows CI and Mesa than the snapshot budget allows.
+    let table_theme = if cfg!(windows) && theme == egui::Theme::Light {
+        "light_windows"
+    } else {
+        name
+    };
+    check_snapshot(&mut h, &format!("semantic_stream_table_{table_theme}"));
 }
 
 /// Framework evaluation (#52): CPU time per frame of the whole window with a
