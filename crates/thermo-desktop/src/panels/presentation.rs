@@ -117,7 +117,7 @@ pub(super) fn stream_result<'a>(
     fps: &Fingerprints,
 ) -> Option<(ItemStatus, &'a StreamResult)> {
     let status = ed.stream_status(id, fps)?;
-    let result = ed.results.as_ref()?.streams.get(&id)?;
+    let result = ed.result_values()?.streams.get(&id)?;
     Some((status, result))
 }
 
@@ -137,13 +137,12 @@ pub(super) fn stream_columns<'a>(
     ed.fs
         .material_streams()
         .map(|stream| {
-            let (status, result) = stream_result(ed, stream.id, fps).unzip();
             (
                 stream.id,
                 StreamColumn {
                     name: &stream.name,
-                    status,
-                    result,
+                    status: ed.stream_status(stream.id, fps),
+                    result: ed.result_values().and_then(|r| r.streams.get(&stream.id)),
                 },
             )
         })

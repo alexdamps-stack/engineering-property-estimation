@@ -14,6 +14,8 @@
 pub mod app;
 pub mod canvas;
 mod canvas_dialog;
+mod component_dialog;
+mod component_edit;
 mod dropdown;
 pub mod editor;
 mod inventory_control;

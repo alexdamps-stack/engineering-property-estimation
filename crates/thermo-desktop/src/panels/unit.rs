@@ -285,14 +285,18 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             );
             return;
         }
-        let result = ed.results.as_ref().and_then(|r| r.units.get(&id));
+        let result = ed.result_values().and_then(|r| r.units.get(&id));
         let Some(r) = result.filter(|_| {
             matches!(
                 status,
                 ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale
             )
         }) else {
-            ui.label(RichText::new("Not solved — no values.").weak());
+            if status == ItemStatus::Stale {
+                ui.label("Solve again to calculate values for the updated components.");
+            } else {
+                ui.label(RichText::new("Not solved — no values.").weak());
+            }
             return;
         };
         let stale = status == ItemStatus::Stale;
@@ -342,7 +346,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         inspector_grid(ui, ("unit_results", id)).show(ui, |ui| {
                 let stream = |port| {
                     let connected = ed.fs.stream_at(PortRef::new(id, port))?;
-                    ed.results.as_ref()?.streams.get(&connected.id)
+                    ed.result_values()?.streams.get(&connected.id)
                 };
                 let temperature = |port| Some(stream(port)?.state.as_ref()?.temperature_k);
                 if kind == Some(UnitKind::PipeSegment)
@@ -730,7 +734,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         let Some(s) = ed.fs.stream_at(PortRef::new(id, i)) else {
                             continue;
                         };
-                        let Some(sr) = ed.results.as_ref().and_then(|r| r.streams.get(&s.id))
+                        let Some(sr) = ed.result_values().and_then(|r| r.streams.get(&s.id))
                         else {
                             continue;
                         };

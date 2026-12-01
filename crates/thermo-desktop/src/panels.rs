@@ -114,15 +114,20 @@ fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
     ui.colored_label(color, format!("{glyph} {label} · {warning}"));
 }
 
-/// Properties panel. Returns `true` if the user asked for a new project.
+pub(crate) enum ProjectAction {
+    New,
+    EditComponents(egui::Id),
+}
+
+/// Properties panel. Returns actions that open a project dialog.
 pub(crate) fn properties(
     ui: &mut Ui,
     ed: &mut Editor,
     width_limited: bool,
     activated: Option<&Message>,
     notice: &mut Option<Message>,
-) -> bool {
-    let mut new_project = false;
+) -> Option<ProjectAction> {
+    let mut action = None;
     // Let the inspector grow to fit a wide form up to the panel's limit.
     // Forms that exceed the limit can still scroll horizontally.
     ScrollArea::new([width_limited, true])
@@ -136,10 +141,10 @@ pub(crate) fn properties(
                 Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
                     stream_properties(ui, ed, id)
                 }
-                _ => new_project = project_properties(ui, ed),
+                _ => action = project_properties(ui, ed),
             }
         });
-    new_project
+    action
 }
 
 /// Bottom panel with messages and the stream table.

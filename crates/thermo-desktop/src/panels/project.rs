@@ -3,12 +3,13 @@
 use eframe::egui::{self, RichText, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
 
+use super::ProjectAction;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::ui_style::{SECTION_SPACE, section_heading};
 use crate::units::{DisplayUnits, Quantity, format_quantity};
 
-pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> bool {
+pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<ProjectAction> {
     ui.heading(RichText::new("Project").strong());
     ui.label(
         RichText::new(match &ed.path {
@@ -29,7 +30,10 @@ pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> bool {
             .small()
             .weak(),
         );
-        return ui.button("New project…").clicked();
+        return ui
+            .button("New project…")
+            .clicked()
+            .then_some(ProjectAction::New);
     };
     section_heading(ui, "Property package");
     let model = ui.horizontal(|ui| {
@@ -63,12 +67,19 @@ pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> bool {
             .wrap(),
         );
     }
+    let mut action = None;
     egui::Grid::new("package")
         .num_columns(2)
         .max_col_width(220.0)
         .show(ui, |ui| {
             ui.label("Components");
-            ui.add(egui::Label::new(package.components.join(", ")).wrap());
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(package.components.join(", ")).wrap());
+                let edit = ui.button("Edit components");
+                if edit.clicked() {
+                    action = Some(ProjectAction::EditComponents(edit.id));
+                }
+            });
             ui.end_row();
             ui.label("Interactions");
             ui.label(match package.variant {
@@ -109,7 +120,7 @@ pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> bool {
     }
     ui.add_space(8.0);
     ui.label(RichText::new("Select a unit or stream to edit it.").weak());
-    false
+    action
 }
 
 /// Read-only view of the stored pseudo-component characterisation inputs

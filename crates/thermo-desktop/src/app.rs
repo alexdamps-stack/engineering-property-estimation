@@ -15,11 +15,12 @@ use flowsheet_project::{CubicVariantChoice, PackageChoice, PackageSelection, for
 
 use crate::canvas;
 use crate::canvas_dialog::CanvasDialog;
+use crate::component_dialog::{ComponentDialog, component_checkboxes};
 use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
-use crate::panels::{self, BottomTab};
+use crate::panels::{self, BottomTab, ProjectAction};
 use crate::symbols::{Theme, draw_palette_unit};
 use crate::ui_style;
 use crate::units::{DisplayUnits, DisplayUnitsExt};
@@ -117,6 +118,7 @@ pub struct FlowsheetApp {
     bottom_tab: BottomTab,
     diagnostic_notice: Option<panels::Message>,
     new_project: Option<NewProjectDialog>,
+    component_dialog: Option<ComponentDialog>,
     confirm: Option<Pending>,
     canvas_dialog: Option<CanvasDialog>,
     allow_close: bool,
@@ -264,6 +266,10 @@ impl FlowsheetApp {
         self.confirm.is_some()
             || self.new_project.is_some()
             || self
+                .component_dialog
+                .as_ref()
+                .is_some_and(ComponentDialog::is_open)
+            || self
                 .canvas_dialog
                 .as_ref()
                 .is_some_and(CanvasDialog::is_open)
@@ -299,6 +305,7 @@ impl eframe::App for FlowsheetApp {
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.canvas_dialog = None;
+            self.component_dialog = None;
             if self.editor.is_modified() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.confirm = Some(Pending::Close);
@@ -342,10 +349,10 @@ impl eframe::App for FlowsheetApp {
         }
         self.workspace_layout
             .show_palette(ui, |ui| palette(ui, ed, toggled));
-        let mut open_dialog = false;
+        let mut project_action = None;
         self.workspace_layout
             .show_inspector(ui, |ui, width_limited| {
-                open_dialog = panels::properties(
+                project_action = panels::properties(
                     ui,
                     ed,
                     width_limited,
@@ -360,12 +367,23 @@ impl eframe::App for FlowsheetApp {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             canvas::show_revealing(ui, ed, dialog_open, target_unit)
         });
-        if open_dialog {
-            self.request(Pending::NewProject);
+        match project_action {
+            Some(ProjectAction::New) => self.request(Pending::NewProject),
+            Some(ProjectAction::EditComponents(trigger)) => {
+                if let Some(package) = &self.editor.package {
+                    self.component_dialog = Some(ComponentDialog::new(package, trigger));
+                }
+            }
+            None => {}
         }
 
         self.new_project_window(&ctx);
         self.confirm_window(&ctx);
+        if let Some(dialog) = &mut self.component_dialog
+            && dialog.show(&ctx, &mut self.editor)
+        {
+            self.component_dialog = None;
+        }
         if let Some(dialog) = &mut self.canvas_dialog
             && dialog.show(&ctx, &mut self.editor)
         {
@@ -384,7 +402,10 @@ impl eframe::App for FlowsheetApp {
         }
         // Automatic recalculation waits until no pointer drag is in progress,
         // so dragging a value does not start a solve per frame.
-        if !ctx.input(|i| i.pointer.any_down()) && ctx.dragged_id().is_none() {
+        if self.component_dialog.is_none()
+            && !ctx.input(|i| i.pointer.any_down())
+            && ctx.dragged_id().is_none()
+        {
             self.editor.auto_solve_if_due(Some(ctx.clone()));
         }
         if self.editor.is_solving() {
@@ -580,14 +601,7 @@ impl FlowsheetApp {
                     .small()
                     .weak(),
             );
-            egui::Grid::new("components").num_columns(2).show(ui, |ui| {
-                for (i, (id, on)) in dialog.components.iter_mut().enumerate() {
-                    ui.checkbox(on, id.as_str());
-                    if i % 2 == 1 {
-                        ui.end_row();
-                    }
-                }
-            });
+            component_checkboxes(ui, dialog.components.iter_mut().map(|(id, on)| (id.as_str(), on, true)));
             ui.add_space(6.0);
             let interactions = match variant {
                 PackageChoice::Gerg2008 => "Embedded GERG-2008 interactions. Flash pressure range: 0.1–10 MPa.",
@@ -732,6 +746,8 @@ fn status_bar(ui: &mut Ui, ed: &mut Editor) {
             if iteration > 0 { ui.label(format!("Recycle iteration {iteration}")); }
         } else if counts[2] > 0 || ed.failure.is_some() {
             ui.colored_label(theme.error, "✖ Last solve failed — see Messages");
+        } else if ed.results.is_some() && ed.result_values().is_none() {
+            ui.label(RichText::new("Stale: project components changed").italics());
         } else if let Some(r) = &ed.results {
             let when = format_utc(r.solved_at_unix_s);
             if counts[3] > 0 {
