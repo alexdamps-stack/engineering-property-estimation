@@ -86,7 +86,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     let z = ed.viewport.zoom;
     let scale = z.clamp(0.6, 1.6);
     let process_w = (1.6 * z).clamp(1.0, 3.0);
-    let equipment_w = (1.3 * z).clamp(1.0, 2.5);
+    // Keep silhouettes heavier than the piping at Fit view. The traced
+    // symbols still use the reference's relative line weights for details.
+    let equipment_w = (1.85 * z).clamp(1.65, 2.5);
     let font = |size: f32| FontId::monospace((size * z).clamp(8.0, size * 1.5));
 
     draw_grid(&painter, ed, canvas, &theme);
@@ -121,12 +123,12 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
         } else {
             process_w
         };
-        // Energy streams (#171) are dashed, as utility/signal lines on a PFD.
+        // Keep the dashed energy routes visible even at minimum zoom.
         if ed.fs.stream_medium(*id) == Some(PortMedium::Energy) {
             let dash = 7.0 * scale;
             painter.extend(Shape::dashed_line(
                 route,
-                Stroke::new(width * 0.8, color),
+                Stroke::new((width * 0.8).max(1.0), color),
                 dash,
                 dash * 0.6,
             ));
@@ -217,7 +219,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
         // readable without colour perception. Ready units have no badge.
         let status = statuses.get(&unit.id).copied().unwrap_or(ItemStatus::Ready);
         let width = if hovered_unit == Some(unit.id) {
-            equipment_w * 1.8
+            equipment_w + 0.8
         } else {
             equipment_w
         };
@@ -427,7 +429,11 @@ fn draw_grid(painter: &eframe::egui::Painter, ed: &Editor, canvas: Rect, theme: 
     painter.rect_filled(canvas, 0, theme.background);
     let minor = SNAP * ed.viewport.zoom;
     let major = minor * MAJOR_EVERY as f32;
-    let (step, every) = if minor >= 7.0 {
+    // Fade subdivisions as their screen spacing contracts. Major lines
+    // keep their contrast and stay anchored to every fifth snap increment.
+    let strength = eframe::egui::remap_clamp(minor, 7.0..=SNAP, 0.0..=1.0);
+    let minor_color = theme.background.lerp_to_gamma(theme.grid_minor, strength);
+    let (step, every) = if strength > 0.0 {
         (minor, MAJOR_EVERY)
     } else if major >= 7.0 {
         (major, 1)
@@ -441,7 +447,7 @@ fn draw_grid(painter: &eframe::egui::Painter, ed: &Editor, canvas: Rect, theme: 
         let c = if i.rem_euclid(every) == 0 {
             theme.grid_major
         } else {
-            theme.grid_minor
+            minor_color
         };
         Stroke::new(1.0, c)
     };
