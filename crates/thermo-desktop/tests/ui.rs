@@ -4162,6 +4162,10 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
         rows.iter()
             .all(|row| row.accesskit_node().role() == Role::Row)
     );
+    for label in ["Quantity", "Units"] {
+        let header = rows[0].get_by_role_and_label(Role::ColumnHeader, label);
+        assert_eq!(header.accesskit_node().data().label(), Some(label));
+    }
     let temperature = rows[4].children().collect::<Vec<_>>();
     assert_eq!(temperature.len(), 9);
     let heading = rows[4].get_by_role_and_label(Role::RowHeader, "Temperature");

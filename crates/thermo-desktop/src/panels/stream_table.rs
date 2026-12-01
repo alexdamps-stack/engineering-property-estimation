@@ -111,7 +111,10 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
                 let mut active = remembered
                     .filter(|(row, id)| *row < rows.len() && cols.iter().any(|(s, _)| s == id))
                     .unwrap_or((0, cols[0].0));
-                let mut headers = vec![ui.strong("Quantity"), ui.strong("Units")];
+                let mut headers = vec![
+                    ui.strong("Quantity").accessible_name("Quantity"),
+                    ui.strong("Units").accessible_name("Units"),
+                ];
                 for (id, c) in &cols {
                     let selected = selection == Some(Selection::Stream(*id));
                     let header = ui.selectable_label(selected, RichText::new(c.name).strong());
