@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flowsheet_core::units::columns::{BottomSpecification, TopSpecification};
+use flowsheet_core::units::columns::{
+    BottomSpecification, FractionatorBottom, FractionatorTop, TopSpecification,
+};
 use flowsheet_core::units::{ColumnSpec, SimpleLogicalSpec};
 use flowsheet_core::{Flowsheet, RateLaw, ReactionExtent, UnitKind, UnitSpec};
 use flowsheet_project::{FeedFractions, PackageSelection};
@@ -183,27 +185,24 @@ impl ComponentEdit {
                         &mut discards_values,
                     );
                 }
-                UnitSpec::Columns(ColumnSpec::Distillation(s)) => {
+                UnitSpec::Columns(ColumnSpec::Distillation(s)) => clear_column_targets(
+                    Some(&mut s.top),
+                    Some(&mut s.bottom),
+                    removed,
+                    &mut effects,
+                    &mut discards_values,
+                ),
+                UnitSpec::Columns(ColumnSpec::PetroleumFractionator(s)) => {
                     let top = match &mut s.top {
-                        TopSpecification::DistillatePurity(t) => Some(("distillate purity", t)),
-                        TopSpecification::DistillateRecovery(t) => Some(("distillate recovery", t)),
-                        _ => None,
+                        FractionatorTop::Column(top) => Some(top),
+                        FractionatorTop::DistillateCutPoint(_) => None,
                     };
                     let bottom = match &mut s.bottom {
-                        BottomSpecification::BottomsPurity(t) => Some(("bottoms purity", t)),
-                        BottomSpecification::BottomsRecovery(t) => Some(("bottoms recovery", t)),
-                        _ => None,
+                        FractionatorBottom::Reboiler(bottom) => Some(bottom),
+                        FractionatorBottom::ReboilerCutPoint(_)
+                        | FractionatorBottom::StrippingSteam => None,
                     };
-                    for (field, t) in [top, bottom].into_iter().flatten() {
-                        clear_target(
-                            field,
-                            &mut t.component,
-                            &mut t.value,
-                            removed,
-                            &mut effects,
-                            &mut discards_values,
-                        );
-                    }
+                    clear_column_targets(top, bottom, removed, &mut effects, &mut discards_values);
                 }
                 _ => {
                     let references: Vec<_> = removed_ids
@@ -261,6 +260,35 @@ impl ComponentEdit {
 fn valid_composition(x: &[f64]) -> bool {
     x.iter().all(|v| v.is_finite() && *v >= 0.0)
         && (x.iter().sum::<f64>() - 1.0).abs() <= COMPOSITION_SUM_TOLERANCE
+}
+
+fn clear_column_targets(
+    top: Option<&mut TopSpecification>,
+    bottom: Option<&mut BottomSpecification>,
+    removed: impl Fn(&str) -> bool,
+    effects: &mut Vec<String>,
+    discards_values: &mut bool,
+) {
+    let top = match top {
+        Some(TopSpecification::DistillatePurity(target)) => Some(("distillate purity", target)),
+        Some(TopSpecification::DistillateRecovery(target)) => Some(("distillate recovery", target)),
+        _ => None,
+    };
+    let bottom = match bottom {
+        Some(BottomSpecification::BottomsPurity(target)) => Some(("bottoms purity", target)),
+        Some(BottomSpecification::BottomsRecovery(target)) => Some(("bottoms recovery", target)),
+        _ => None,
+    };
+    for (field, target) in [top, bottom].into_iter().flatten() {
+        clear_target(
+            field,
+            &mut target.component,
+            &mut target.value,
+            &removed,
+            effects,
+            discards_values,
+        );
+    }
 }
 
 fn clear_target(
@@ -323,7 +351,7 @@ mod tests {
     use super::*;
     use eframe::egui::Pos2;
     use flowsheet_core::units::columns::{
-        ComponentTarget, DistillationColumnSpec, ShortcutColumnSpec,
+        ComponentTarget, DistillationColumnSpec, PetroleumFractionatorSpec, ShortcutColumnSpec,
     };
     use flowsheet_core::units::simple_logical::ComponentSplitterSpec;
     use flowsheet_core::{KineticReaction, LhhwTerm, SeparatorThermal};
@@ -526,6 +554,62 @@ mod tests {
         assert_eq!(
             project.flowsheet.unit(yield_reactor).unwrap().spec,
             yield_spec
+        );
+    }
+
+    #[test]
+    fn component_edit_preserves_retained_fractionator_targets() {
+        let mut ed = Editor::default();
+        ed.new_project(PackageSelection::zero_interactions(
+            PackageChoice::PengRobinsonBostonMathias,
+            ids(&["methane", "ethane"]),
+            "zero interactions for test",
+        ));
+        let target = |component: &str, value| ComponentTarget {
+            component: Some(component.into()),
+            value: Some(value),
+        };
+        let fractionator = |top, bottom| {
+            UnitSpec::Columns(ColumnSpec::PetroleumFractionator(
+                PetroleumFractionatorSpec {
+                    top: FractionatorTop::Column(TopSpecification::DistillateRecovery(top)),
+                    bottom: FractionatorBottom::Reboiler(BottomSpecification::BottomsPurity(
+                        bottom,
+                    )),
+                    ..Default::default()
+                },
+            ))
+        };
+        let top = ed.add_unit_at(UnitKind::PetroleumFractionator, Pos2::ZERO);
+        let bottom = ed.add_unit_at(UnitKind::PetroleumFractionator, Pos2::ZERO);
+        let retained_top = target("methane", 0.9);
+        let retained_bottom = target("methane", 0.5);
+        assert!(ed.fs.set_spec(
+            top,
+            fractionator(target("ethane", 0.2), retained_bottom.clone())
+        ));
+        assert!(ed.fs.set_spec(
+            bottom,
+            fractionator(retained_top.clone(), target("ethane", 0.8))
+        ));
+
+        let edit = ComponentEdit::preview(&ed, ids(&["methane", "propane"])).unwrap();
+        for expected in [
+            "Clear distillate recovery (ethane and value 0.2)",
+            "Clear bottoms purity (ethane and value 0.8)",
+        ] {
+            assert!(edit.notes.iter().any(|note| note.contains(expected)));
+        }
+        assert!(edit.discards_values);
+        edit.apply(&mut ed);
+        let project = Project::from_json(&ed.to_project().unwrap().to_json().unwrap()).unwrap();
+        assert_eq!(
+            project.flowsheet.unit(top).unwrap().spec,
+            fractionator(ComponentTarget::default(), retained_bottom),
+        );
+        assert_eq!(
+            project.flowsheet.unit(bottom).unwrap().spec,
+            fractionator(retained_top, ComponentTarget::default()),
         );
     }
 

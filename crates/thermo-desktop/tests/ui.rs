@@ -4010,6 +4010,201 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
 }
 
 #[test]
+fn component_removal_reviews_and_clears_fractionator_targets() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::ColumnSpec;
+    use flowsheet_core::units::columns::{
+        BottomSpecification, ComponentTarget, FractionatorBottom, FractionatorTop, TopSpecification,
+    };
+    use flowsheet_project::Project;
+    use serde_json::json;
+
+    let mut original = json!({
+        "format_version": 4,
+        "generator": "component removal regression",
+        "package": {
+            "variant": "PR-BM",
+            "components": ["pseudo:light", "pseudo:middle", "pseudo:heavy"],
+            "kij": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            "interaction_source": "Zero interactions for component removal regression",
+            "ph_minimum_temperature_k": 250.0,
+            "ph_maximum_temperature_k": 600.0,
+            "pseudo_components": [
+                {"id": "pseudo:light", "normal_boiling_point_k": 450.0, "specific_gravity": 0.8},
+                {"id": "pseudo:middle", "normal_boiling_point_k": 390.0, "specific_gravity": 0.75},
+                {"id": "pseudo:heavy", "normal_boiling_point_k": 500.0, "specific_gravity": 0.85}
+            ]
+        },
+        "units": [
+            {"id": 1, "kind": "petroleum_fractionator", "tag": "PF-100",
+             "spec": {"type": "columns", "unit": {
+                "kind": "petroleum_fractionator", "pressure_pa": 120000.0,
+                "top_specification": {"distillate_purity": {"component": "pseudo:light", "value": 0.8}},
+                "bottom_specification": {"bottoms_recovery": {"component": "pseudo:light", "value": 0.19}}
+             }}},
+            {"id": 2, "kind": "feed", "tag": "F-100",
+             "spec": {"type": "feed", "temperature_k": 440.0, "pressure_pa": 120000.0,
+                      "molar_flow_mol_s": 100.0}},
+            {"id": 3, "kind": "product", "tag": "P-100", "spec": {"type": "product"}},
+            {"id": 4, "kind": "product", "tag": "P-101", "spec": {"type": "product"}}
+        ],
+        "streams": [
+            {"id": 1, "name": "Inlet", "from": {"unit": 2, "port": 0}, "to": {"unit": 1, "port": 0}},
+            {"id": 2, "name": "Overhead", "from": {"unit": 1, "port": 1}, "to": {"unit": 3, "port": 0}},
+            {"id": 3, "name": "Bottoms", "from": {"unit": 1, "port": 2}, "to": {"unit": 4, "port": 0}}
+        ],
+        "feeds": [{"unit": 2, "mole_fractions": [0.28, 0.30, 0.42]}],
+        "layout": [
+            {"unit": 1, "x": 0.0, "y": 0.0},
+            {"unit": 2, "x": -160.0, "y": 0.0},
+            {"unit": 3, "x": 160.0, "y": -100.0},
+            {"unit": 4, "x": 160.0, "y": 100.0}
+        ],
+        "display": {"unit_set": "process_metric"}, "results": null
+    });
+    let path = std::env::temp_dir().join(format!(
+        "thermo-fractionator-components-{}.flowsheet.json",
+        std::process::id()
+    ));
+    std::fs::write(&path, original.to_string()).unwrap();
+    let app = FlowsheetApp::with_file(path.clone());
+    let baseline = app.editor().to_project().unwrap();
+    assert!(app.editor().fs.recycle_diagnostics().is_empty());
+    let mut h = harness(app, egui::Theme::Dark);
+
+    let review_removal = |h: &mut Harness<FlowsheetApp>| {
+        h.get_by_label("Edit components").click();
+        h.run();
+        h.event(Event::Text("pseudo:light".into()));
+        h.run();
+        h.get_by_role_and_label(Role::CheckBox, "pseudo:light")
+            .click();
+        h.run();
+        h.get_by_label("Review changes").click();
+        h.run();
+    };
+    for cancel in [true, false] {
+        review_removal(&mut h);
+        let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+        review.get_by_label_contains(
+            "PF-100 (Petroleum fractionator). Clear distillate purity (pseudo:light and value 0.8)",
+        );
+        review.get_by_label_contains(
+            "Clear bottoms recovery (pseudo:light and value 0.19). Choose a new specification",
+        );
+        assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+        if cancel {
+            key(&mut h, Key::Escape);
+            assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+            assert_eq!(Project::load(&path).unwrap(), baseline);
+        } else {
+            review
+                .get_by_label("Apply and discard listed values")
+                .click();
+            h.run();
+        }
+    }
+
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    let mut reopened = FlowsheetApp::with_file(path.clone());
+    let ed = reopened.editor_mut();
+    let after = ed.to_project().unwrap();
+    let id = UnitId(1);
+    assert_eq!(after.package.components, ["pseudo:middle", "pseudo:heavy"]);
+    assert!(after.flowsheet.streams().eq(baseline.flowsheet.streams()));
+    assert_eq!(after.layout, baseline.layout);
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("pseudo:light")
+    );
+    let UnitSpec::Columns(ColumnSpec::PetroleumFractionator(mut spec)) =
+        after.flowsheet.unit(id).unwrap().spec.clone()
+    else {
+        panic!("expected petroleum fractionator specifications");
+    };
+    assert_eq!(
+        spec.top,
+        FractionatorTop::Column(TopSpecification::DistillatePurity(
+            ComponentTarget::default()
+        ))
+    );
+    assert_eq!(
+        spec.bottom,
+        FractionatorBottom::Reboiler(BottomSpecification::BottomsRecovery(
+            ComponentTarget::default()
+        ))
+    );
+    assert!(
+        ed.solve_blocker().is_some(),
+        "solve should wait for replacement targets"
+    );
+
+    spec.top = TopSpecification::RefluxRatio(Some(2.0)).into();
+    spec.bottom = FractionatorBottom::Reboiler(BottomSpecification::DistillateFraction(Some(0.25)));
+    ed.fs
+        .try_set_spec(
+            id,
+            UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec)),
+        )
+        .unwrap();
+    solve_now(&mut reopened);
+    assert!(
+        reopened.editor().results.is_some(),
+        "{:?}",
+        reopened.editor().failure
+    );
+
+    // Use the recovered column's middle-cut recovery as a feasible retained
+    // target. Reopen the original roster with that target and remove the same
+    // light cut again. The retained target must still reach a solved result.
+    let results = reopened.editor().results.as_ref().unwrap();
+    let middle_flow = |stream: StreamId| {
+        let result = &results.streams[&stream];
+        result.molar_flow_mol_s * result.state.as_ref().unwrap().mole_fractions[0]
+    };
+    let recovery = middle_flow(StreamId(2)) / middle_flow(StreamId(1));
+    let record = original["units"][0]["spec"]["unit"]
+        .as_object_mut()
+        .unwrap();
+    record.remove("bottom_specification");
+    record.insert("distillate_fraction".into(), json!(0.25));
+    record.insert(
+        "top_specification".into(),
+        json!({"distillate_recovery": {"component": "pseudo:middle", "value": recovery}}),
+    );
+    std::fs::write(&path, original.to_string()).unwrap();
+
+    let mut h = harness(FlowsheetApp::with_file(path.clone()), egui::Theme::Dark);
+    let retained = h.state().editor().fs.unit(id).unwrap().spec.clone();
+    review_removal(&mut h);
+    let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+    assert!(
+        review
+            .query_by_label_contains("Clear distillate recovery")
+            .is_none()
+    );
+    review
+        .get_by_label("Apply and discard listed values")
+        .click();
+    h.run();
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    let mut reopened = FlowsheetApp::with_file(path.clone());
+    assert_eq!(
+        reopened.editor().package.as_ref().unwrap().components,
+        ["pseudo:middle", "pseudo:heavy"]
+    );
+    assert_eq!(reopened.editor().fs.unit(id).unwrap().spec, retained);
+    solve_now(&mut reopened);
+    assert!(
+        reopened.editor().results.is_some(),
+        "{:?}",
+        reopened.editor().failure
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn edit_project_components_disables_unsupported_and_empty_selections() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
