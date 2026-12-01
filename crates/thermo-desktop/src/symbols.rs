@@ -64,6 +64,10 @@ pub struct Theme {
     pub ok: Color32,
     /// Stale results (neutral dashed badges and labels).
     pub stale: Color32,
+    /// Low and high temperature inks, in increasing order of luminance.
+    pub(crate) temperature_ink: [Color32; 2],
+    /// Vapor, liquid, mixed, and supercritical phase inks.
+    pub(crate) phase_ink: [Color32; 4],
 }
 
 impl Theme {
@@ -85,6 +89,16 @@ impl Theme {
                 error: Color32::from_rgb(255, 141, 141),
                 ok: Color32::from_rgb(107, 203, 157),
                 stale: Color32::from_rgb(173, 184, 199),
+                temperature_ink: [
+                    Color32::from_rgb(76, 141, 196),
+                    Color32::from_rgb(255, 221, 128),
+                ],
+                phase_ink: [
+                    Color32::from_rgb(99, 194, 238),
+                    Color32::from_rgb(113, 207, 176),
+                    Color32::from_rgb(225, 175, 247),
+                    Color32::from_rgb(236, 201, 111),
+                ],
             }
         } else {
             Self {
@@ -102,6 +116,16 @@ impl Theme {
                 error: Color32::from_rgb(174, 37, 53),
                 ok: Color32::from_rgb(23, 110, 69),
                 stale: Color32::from_rgb(88, 101, 121),
+                temperature_ink: [
+                    Color32::from_rgb(10, 42, 80),
+                    Color32::from_rgb(176, 111, 30),
+                ],
+                phase_ink: [
+                    Color32::from_rgb(0, 100, 145),
+                    Color32::from_rgb(0, 112, 82),
+                    Color32::from_rgb(130, 63, 154),
+                    Color32::from_rgb(136, 95, 0),
+                ],
             }
         }
     }

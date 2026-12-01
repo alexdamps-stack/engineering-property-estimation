@@ -22,6 +22,7 @@ mod inventory_control;
 mod menu_bar;
 pub mod panels;
 mod solve;
+mod stream_overlay;
 pub mod symbols;
 mod ui_style;
 pub mod units;
