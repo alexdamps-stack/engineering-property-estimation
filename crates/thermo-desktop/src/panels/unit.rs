@@ -1,7 +1,7 @@
 //! Unit properties view: tag, specification, feed composition, connections
 //! and results.
 
-use eframe::egui::{self, DragValue, RichText, Ui};
+use eframe::egui::{self, DragValue, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
@@ -13,13 +13,14 @@ use flowsheet_core::{
 use flowsheet_project::Fingerprints;
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
+use super::messages::Message;
 use super::presentation::StreamProperty;
 use super::reaction::chemistry_form;
 use super::spec::{
-    adjustable_quantity, difference_quantity, measurement_quantity, spec_form, spreadsheet,
-    user_unit,
+    FieldLookup, adjustable_quantity, difference_quantity, measurement_quantity, spec_form,
+    spreadsheet, user_unit,
 };
-use super::{numeric_readout, result_warning, status_line, value_text};
+use super::{numeric_readout, result_warning, status_line, status_style, value_text};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::ui_style::{self, inspector_grid, section_heading};
@@ -27,7 +28,13 @@ use crate::units::{
     DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_residual, format_value,
 };
 
-pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
+pub(super) fn unit_properties(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    id: UnitId,
+    activated: Option<&Message>,
+    notice: &mut Option<Message>,
+) {
     let Some(unit) = ed.fs.unit(id).cloned() else {
         return;
     };
@@ -51,6 +58,7 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
 
     if unit.kind == UnitKind::Spreadsheet {
         section_heading(ui, "Specifications");
+        diagnostic_notice(ui, activated, notice);
         ui.push_id(("spreadsheet", id), |ui| spreadsheet::panel(ui, ed, id));
         return;
     }
@@ -63,6 +71,14 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let has_spec = !matches!(spec, UnitSpec::Product | UnitSpec::EnergySink);
     if has_spec {
         section_heading(ui, "Specifications");
+    }
+    if let Some(field) = activated.and_then(|m| m.field)
+        && !ed.fs.units().any(|writer| {
+            SetSpec::writes(writer)
+                .any(|(_, target)| target.unit == id && target.field.label() == field)
+        })
+    {
+        FieldLookup::begin(ui, field);
     }
     if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
         ui.push_id(("user_unit", id), |ui| user_unit::form(ui, spec, &ed.fs));
@@ -86,6 +102,16 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         });
     }
     chemistry_form(ui, &mut spec, components, u);
+    let field = FieldLookup::finish(ui);
+    if let Some((id, rect)) = field {
+        ui.scroll_to_rect_animation(rect, None, ScrollAnimation::none());
+        // Request focus after rendering the controls. The key that activated
+        // the message must never reach the newly focused editor or button.
+        ui.memory_mut(|mem| mem.request_focus(id));
+        ui.ctx().request_repaint();
+    } else {
+        diagnostic_notice(ui, activated, notice);
+    }
     let issues = spec.issues();
     if let Some(s) = BalanceSpec::of(&spec).filter(|s| !matches!(s, BalanceSpec::Legacy))
         && let Some(message) = s.reference_error(&ed.fs)
@@ -145,6 +171,21 @@ pub(super) fn unit_properties(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     ui.add_space(12.0);
     if ui.button("Delete unit").clicked() {
         ed.delete_selection();
+    }
+}
+
+fn diagnostic_notice(ui: &mut Ui, activated: Option<&Message>, notice: &mut Option<Message>) {
+    if let Some(message) = activated {
+        *notice = Some(message.clone());
+    }
+    if let Some(message) = notice {
+        let (_, _, color) = status_style(message.status, &Theme::from_visuals(ui.visuals()));
+        let response = ui.add(egui::Label::new(RichText::new(&message.text).color(color)).wrap());
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
+        if activated.is_some() {
+            response.scroll_to_me_animation(None, ScrollAnimation::none());
+        }
     }
 }
 

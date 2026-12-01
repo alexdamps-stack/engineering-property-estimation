@@ -19,7 +19,8 @@ mod stream;
 mod stream_table;
 mod unit;
 
-use messages::{messages, messages_of};
+use messages::messages;
+pub(crate) use messages::{Message, messages_of};
 use project::project_properties;
 use stream::stream_properties;
 use stream_table::stream_table;
@@ -114,7 +115,13 @@ fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
 }
 
 /// Properties panel. Returns `true` if the user asked for a new project.
-pub fn properties(ui: &mut Ui, ed: &mut Editor, width_limited: bool) -> bool {
+pub(crate) fn properties(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    width_limited: bool,
+    activated: Option<&Message>,
+    notice: &mut Option<Message>,
+) -> bool {
     let mut new_project = false;
     // Let the inspector grow to fit a wide form up to the panel's limit.
     // Forms that exceed the limit can still scroll horizontally.
@@ -124,7 +131,7 @@ pub fn properties(ui: &mut Ui, ed: &mut Editor, width_limited: bool) -> bool {
             ui.add_space(ui_style::PANEL_TOP_SPACE);
             match ed.selection {
                 Some(Selection::Unit(id)) if ed.fs.unit(id).is_some() => {
-                    unit_properties(ui, ed, id)
+                    unit_properties(ui, ed, id, activated, notice)
                 }
                 Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
                     stream_properties(ui, ed, id)
@@ -136,8 +143,12 @@ pub fn properties(ui: &mut Ui, ed: &mut Editor, width_limited: bool) -> bool {
 }
 
 /// Bottom panel with messages and the stream table.
-pub fn bottom_panel(ui: &mut Ui, ed: &mut Editor, tab: &mut BottomTab) {
-    let items = messages_of(ed);
+pub(crate) fn bottom_panel(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    tab: &mut BottomTab,
+    items: &[Message],
+) -> Option<Message> {
     let messages_tab = ui
         .horizontal(|ui| {
             let messages_tab = ui.selectable_value(
@@ -182,7 +193,10 @@ pub fn bottom_panel(ui: &mut Ui, ed: &mut Editor, tab: &mut BottomTab) {
     }
     ui.separator();
     match tab {
-        BottomTab::Messages => messages(ui, ed, items),
-        BottomTab::StreamTable => stream_table(ui, ed),
+        BottomTab::Messages => messages(ui, items),
+        BottomTab::StreamTable => {
+            stream_table(ui, ed);
+            None
+        }
     }
 }

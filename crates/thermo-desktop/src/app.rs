@@ -16,7 +16,7 @@ use flowsheet_project::{CubicVariantChoice, PackageChoice, PackageSelection, for
 use crate::canvas;
 use crate::canvas_dialog::CanvasDialog;
 use crate::dropdown::dropdown;
-use crate::editor::{Editor, ItemStatus, SolveBlocker};
+use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::panels::{self, BottomTab};
@@ -115,6 +115,7 @@ enum Pending {
 pub struct FlowsheetApp {
     editor: Editor,
     bottom_tab: BottomTab,
+    diagnostic_notice: Option<panels::Message>,
     new_project: Option<NewProjectDialog>,
     confirm: Option<Pending>,
     canvas_dialog: Option<CanvasDialog>,
@@ -319,20 +320,46 @@ impl eframe::App for FlowsheetApp {
         let tab = &mut self.bottom_tab;
         let toggled = &mut self.palette_toggled;
         let ed = &mut self.editor;
-        self.workspace_layout
-            .show_results(ui, |ui| panels::bottom_panel(ui, ed, tab));
+        let items = if self.workspace_layout.results.visible || self.diagnostic_notice.is_some() {
+            panels::messages_of(ed)
+        } else {
+            Vec::new()
+        };
+        if self.diagnostic_notice.as_ref().is_some_and(|notice| {
+            notice.unit.map(Selection::Unit) != ed.selection || !items.contains(notice)
+        }) {
+            self.diagnostic_notice = None;
+        }
+        let mut activated = None;
+        self.workspace_layout.show_results(ui, |ui| {
+            activated = panels::bottom_panel(ui, ed, tab, &items)
+        });
+        let target_unit = activated.as_ref().and_then(|message| message.unit);
+        if let Some(unit) = target_unit {
+            ed.selection = Some(Selection::Unit(unit));
+            self.workspace_layout.inspector.visible = true;
+            self.diagnostic_notice = None;
+        }
         self.workspace_layout
             .show_palette(ui, |ui| palette(ui, ed, toggled));
         let mut open_dialog = false;
         self.workspace_layout
             .show_inspector(ui, |ui, width_limited| {
-                open_dialog = panels::properties(ui, ed, width_limited);
+                open_dialog = panels::properties(
+                    ui,
+                    ed,
+                    width_limited,
+                    activated.as_ref(),
+                    &mut self.diagnostic_notice,
+                );
             });
         // Let the menu bar, Units or Model consume Escape before it can cancel a solve.
         if cancel_solve_on_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ed.cancel_solve();
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| canvas::show(ui, ed, dialog_open));
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            canvas::show_revealing(ui, ed, dialog_open, target_unit)
+        });
         if open_dialog {
             self.request(Pending::NewProject);
         }

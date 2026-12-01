@@ -72,6 +72,8 @@ pub enum ItemStatus {
 pub struct Failure {
     /// Unit the failure is attributed to, if any.
     pub unit: Option<UnitId>,
+    /// Specification involved in the failure, if known.
+    pub field: Option<&'static str>,
     /// Fingerprint of that unit's inputs when it failed.
     pub unit_fingerprint: Option<Fingerprint>,
     /// User-facing cause.
@@ -817,6 +819,7 @@ impl Editor {
                 self.status = None;
                 self.failure = Some(Failure {
                     unit: f.unit,
+                    field: f.field,
                     unit_fingerprint: f.unit.and_then(|u| job.inputs.units.get(&u).copied()),
                     message: f.message,
                     inputs: job.inputs.combined(),

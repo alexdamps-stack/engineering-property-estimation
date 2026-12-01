@@ -5,17 +5,19 @@ use flowsheet_core::{CalculationStatus, DiagnosticKind, StreamId, UnitId};
 use flowsheet_project::Currency;
 
 use super::status_style;
-use crate::editor::{Editor, ItemStatus, Selection};
+use crate::editor::{Editor, ItemStatus};
 use crate::symbols::Theme;
 
 /// One message in the list.
-pub(super) struct Message {
-    unit: Option<UnitId>,
-    status: ItemStatus,
-    text: String,
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Message {
+    pub(crate) unit: Option<UnitId>,
+    pub(crate) field: Option<&'static str>,
+    pub(crate) status: ItemStatus,
+    pub(crate) text: String,
 }
 
-pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
+pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     let mut out = Vec::new();
     let fps = ed.fingerprints();
     if let Some(results) = &ed.results
@@ -33,6 +35,7 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             });
         out.push(Message {
             unit: None,
+            field: None,
             status: if current {
                 ItemStatus::Solved
             } else {
@@ -53,6 +56,7 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     if let Some(f) = &ed.failure {
         out.push(Message {
             unit: f.unit,
+            field: f.field,
             status: ItemStatus::Failed,
             text: format!("Solve failed: {}", f.message),
         });
@@ -60,30 +64,37 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     if let Some(reason) = ed.package_solve_blocker() {
         out.push(Message {
             unit: None,
+            field: None,
             status: ItemStatus::Underspecified,
             text: reason,
         });
     }
     for d in ed.fs.recycle_diagnostics() {
-        let unit = match d.kind {
+        let unit = match &d.kind {
             DiagnosticKind::UnconnectedPort(p) => Some(p.unit),
             DiagnosticKind::MissingSpecification(u, _)
             | DiagnosticKind::InvalidSpecification(u, _)
             | DiagnosticKind::InvalidBalanceReference(u)
             | DiagnosticKind::InvalidSetLink(u)
             | DiagnosticKind::InvalidAdjustLink(u)
-            | DiagnosticKind::InvalidBalanceSolve(u) => Some(u),
-            DiagnosticKind::RecycleUnsupported(ref c) | DiagnosticKind::SetCycle(ref c) => {
+            | DiagnosticKind::InvalidBalanceSolve(u) => Some(*u),
+            DiagnosticKind::RecycleUnsupported(c) | DiagnosticKind::SetCycle(c) => {
                 c.first().copied()
             }
             DiagnosticKind::NoFeed => None,
             DiagnosticKind::EnergyStreamMissing(p) => Some(p.unit),
             DiagnosticKind::EnergyOverspecified(s)
             | DiagnosticKind::EnergyUnderspecified(s)
-            | DiagnosticKind::EnergyAgainstFlow(s) => ed.fs.stream(s).map(|s| s.to.unit),
+            | DiagnosticKind::EnergyAgainstFlow(s) => ed.fs.stream(*s).map(|s| s.to.unit),
+        };
+        let field = match &d.kind {
+            DiagnosticKind::MissingSpecification(_, fields) if fields.len() == 1 => Some(fields[0]),
+            DiagnosticKind::InvalidSpecification(_, issue) => Some(issue.field),
+            _ => None,
         };
         out.push(Message {
             unit,
+            field,
             status: ItemStatus::Underspecified,
             text: d.message,
         });
@@ -98,6 +109,7 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 .map_or_else(String::new, |n| format!(" (#{n})"));
             out.push(Message {
                 unit: Some(u.id),
+                field: None,
                 status: ItemStatus::Warning,
                 text: format!(
                     "{}: {} {reason}{issue}; the flowsheet cannot be solved while it is placed.",
@@ -109,6 +121,7 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     for i in ed.input_issues() {
         out.push(Message {
             unit: Some(i.unit),
+            field: None,
             status: ItemStatus::Underspecified,
             text: i.message,
         });
@@ -122,6 +135,7 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             for w in &u.warnings {
                 out.push(Message {
                     unit: Some(*id),
+                    field: None,
                     status: if current {
                         ItemStatus::Warning
                     } else {
@@ -135,44 +149,51 @@ pub(super) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     out
 }
 
-pub(super) fn messages(ui: &mut Ui, ed: &mut Editor, items: Vec<Message>) {
+pub(super) fn messages(ui: &mut Ui, items: &[Message]) -> Option<Message> {
     let theme = Theme::from_visuals(ui.visuals());
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        if items.is_empty() {
-            ui.label(
-                RichText::new("No open items: topology and specifications are complete.").weak(),
-            );
-        }
-        // Leave room for an outline above the first focusable message.
-        ui.add_space(2.0);
-        for m in items {
-            let (glyph, label, color) = status_style(m.status, &theme);
-            let text = match m.status {
-                ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale => {
-                    format!("{glyph} {label} · {}", m.text)
-                }
-                _ => format!("{glyph} {}", m.text),
-            };
-            let text = RichText::new(text).color(color);
-            match m.unit {
-                Some(unit) => {
-                    let link = ui.link(text);
-                    theme.focus_outline(ui, &link, -2.0);
-                    if link.clicked() {
-                        ed.selection = Some(Selection::Unit(unit));
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            let mut activated = None;
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("No open items: topology and specifications are complete.")
+                        .weak(),
+                );
+            }
+            // Leave room for an outline above the first focusable message.
+            ui.add_space(2.0);
+            for m in items {
+                let (glyph, label, color) = status_style(m.status, &theme);
+                let text = match m.status {
+                    ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale => {
+                        format!("{glyph} {label} · {}", m.text)
+                    }
+                    _ => format!("{glyph} {}", m.text),
+                };
+                let text = RichText::new(text).color(color);
+                match m.unit {
+                    Some(_) => {
+                        let link = ui.link(text);
+                        theme.focus_outline(ui, &link, -2.0);
+                        if link.clicked() {
+                            activated = Some(m.clone());
+                        }
+                    }
+                    None => {
+                        ui.label(text);
                     }
                 }
-                None => {
-                    ui.label(text);
-                }
             }
-        }
-    });
+            activated
+        })
+        .inner
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::Selection;
     use flowsheet_core::UnitKind;
     use flowsheet_project::CubicVariantChoice;
 

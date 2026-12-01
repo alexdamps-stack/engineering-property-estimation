@@ -60,6 +60,15 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
 /// ignores keyboard shortcuts, so keys meant for the dialog never edit the
 /// flowsheet.
 pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
+    show_revealing(ui, ed, dialog_open, None);
+}
+
+pub(crate) fn show_revealing(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    dialog_open: bool,
+    reveal: Option<UnitId>,
+) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
     let canvas = response.rect;
     let resized = ed.canvas_rect.size() != canvas.size();
@@ -74,6 +83,19 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     }
 
     let before_input = ed.viewport;
+    if let Some(id) = reveal
+        && let (Some(unit), Some(&center)) = (ed.fs.unit(id), ed.layout.get(&id))
+    {
+        let bounds = unit_block_rect(unit, center);
+        let screen = Rect::from_min_max(
+            ed.viewport.to_screen(canvas, bounds.min),
+            ed.viewport.to_screen(canvas, bounds.max),
+        );
+        if !canvas.contains_rect(screen) {
+            ed.viewport.pan += canvas.center() - screen.center();
+            ui.ctx().request_repaint();
+        }
+    }
     handle_view_input(ui, &response, ed, canvas);
     handle_edit_input(ui, &response, ed, canvas, dialog_open);
     if ed.viewport != before_input {

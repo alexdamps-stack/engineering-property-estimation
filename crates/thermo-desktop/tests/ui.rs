@@ -4354,6 +4354,230 @@ fn snapshot_stale_and_failed_after_valve_edit() {
 }
 
 #[test]
+fn valve_failure_message_reveals_and_focuses_the_editable_pressure() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    for (keyboard, window, scale) in [(false, WINDOW, 1.0), (true, vec2(800.0, 500.0), 1.25)] {
+        let mut h = harness_at_scale(
+            FlowsheetApp::with_demonstration(),
+            egui::Theme::Dark,
+            window,
+            scale,
+        );
+        let solve = |h: &mut Harness<FlowsheetApp>| {
+            let pos = h.get_by_label("Solve (F5)").rect().center();
+            h.event(Event::PointerMoved(pos));
+            h.step();
+            press(h, pos, true);
+            press(h, pos, false);
+            finish_solve(h);
+        };
+        solve(&mut h);
+        assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Solved)));
+
+        let valve = unit_of_kind(&h, UnitKind::Valve);
+        let center = to_screen(&h, h.state().editor().layout[&valve]);
+        click_at(&mut h, center);
+        let pos = h
+            .get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+            .rect()
+            .center();
+        click_at(&mut h, pos);
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text("60".into()));
+        key(&mut h, Key::Enter);
+        solve(&mut h);
+        let failure = h.state().editor().failure.clone().unwrap();
+        assert_eq!(failure.unit, Some(valve));
+        let revision = h.state().editor().fs.revision();
+        let last_solve = h
+            .state()
+            .editor()
+            .results
+            .as_ref()
+            .unwrap()
+            .solved_at_unix_s;
+
+        let pos = h
+            .get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+            .rect()
+            .center();
+        h.event(Event::PointerMoved(pos));
+        h.step();
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: vec2(0.0, -1600.0),
+            modifiers: Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+        });
+        h.run_steps(12);
+        let canvas = h.state().editor().canvas_rect;
+        if keyboard {
+            // Confirm the narrow inspector has really scrolled the pressure out of view.
+            if let Some(pressure) = h.query_by_role_and_label(Role::SpinButton, "Outlet pressure") {
+                assert!(pressure.rect().top() < canvas.top());
+            }
+        }
+        h.get_by_label("Inspector").click();
+        h.run();
+        assert!(h.query_by_label("Specifications").is_none());
+        let ed = h.state_mut().editor_mut();
+        ed.selection = Some(Selection::Unit(
+            ed.fs
+                .units()
+                .find(|u| u.kind == UnitKind::Separator)
+                .unwrap()
+                .id,
+        ));
+        let canvas = ed.canvas_rect;
+        h.event(Event::PointerMoved(canvas.center()));
+        h.step();
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: vec2(-2_000.0, 0.0),
+            modifiers: Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+        });
+        h.run_steps(12);
+        let ed = h.state().editor();
+        assert!(!ed.canvas_rect.contains(to_screen(&h, ed.layout[&valve])));
+        let zoom = ed.viewport.zoom;
+
+        let message = "✖ Solve failed: V-100: valve outlet pressure exceeds inlet pressure";
+        if keyboard {
+            h.get_by_label("Messages (1)").focus();
+            h.run();
+            for _ in 0..4 {
+                if h.get_by_role_and_label(Role::Link, message).is_focused() {
+                    break;
+                }
+                key(&mut h, Key::Tab);
+            }
+            assert!(h.get_by_role_and_label(Role::Link, message).is_focused());
+            key(&mut h, Key::Enter);
+        } else {
+            let pos = h.get_by_role_and_label(Role::Link, message).rect().center();
+            click_at(&mut h, pos);
+        }
+        let pressure = h.get_by_role_and_label(Role::SpinButton, "Outlet pressure");
+        assert!(pressure.is_focused());
+        assert_eq!(pressure.accesskit_node().data().numeric_value(), Some(60.0));
+        let canvas = h.state().editor().canvas_rect;
+        let inspector = egui::Rect::from_min_max(
+            canvas.right_top(),
+            egui::pos2(h.ctx.content_rect().right(), canvas.bottom()),
+        );
+        assert!(
+            inspector.contains_rect(pressure.rect()),
+            "{:?} is outside {inspector:?}",
+            pressure.rect()
+        );
+        let ed = h.state().editor();
+        let block = unit_block_rect(ed.fs.unit(valve).unwrap(), ed.layout[&valve]);
+        assert!(canvas.contains_rect(egui::Rect::from_min_max(
+            to_screen(&h, block.min),
+            to_screen(&h, block.max),
+        )));
+        assert_eq!(ed.viewport.zoom, zoom);
+        assert_eq!(ed.selection, Some(Selection::Unit(valve)));
+        assert!(!ed.is_solving());
+        assert_eq!(ed.fs.revision(), revision);
+        assert_eq!(ed.failure.as_ref(), Some(&failure));
+        assert_eq!(ed.results.as_ref().unwrap().solved_at_unix_s, last_solve);
+        assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Failed)));
+
+        // Type directly into the focused control, with no second click or Tab.
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text("20".into()));
+        key(&mut h, Key::Enter);
+        assert_eq!(
+            h.state().editor().fs.unit(valve).unwrap().spec,
+            UnitSpec::Valve {
+                pressure: PressureSpec::OutletPressure(Some(2.0e6)),
+            },
+        );
+    }
+}
+
+#[test]
+fn structural_messages_preserve_unit_and_field_context() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::default();
+    let valve = app.editor_mut().add_unit_at(UnitKind::Valve, Pos2::ZERO);
+    app.editor_mut().selection = None;
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Inspector").click();
+    h.run();
+    let revision = h.state().editor().fs.revision();
+
+    let no_feed = h.get_by_label("! The flowsheet has no feed.");
+    assert_ne!(no_feed.accesskit_node().role(), Role::Link);
+    let pos = no_feed.rect().center();
+    click_at(&mut h, pos);
+    assert_eq!(h.state().editor().selection, None);
+    assert!(h.query_by_label("Specifications").is_none());
+
+    let link = h.get_by_label_contains("port 'in' is not connected");
+    assert_eq!(link.accesskit_node().role(), Role::Link);
+    let notice = link
+        .accesskit_node()
+        .label()
+        .unwrap()
+        .trim_start_matches("! ")
+        .to_owned();
+    link.focus();
+    h.run();
+    key(&mut h, Key::Space);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+    h.get_by_label("Specifications");
+    let bounds = h.get_by_label(&notice).rect();
+    assert!(h.state().editor().canvas_rect.right() <= bounds.left());
+    assert!(bounds.bottom() <= h.state().editor().canvas_rect.bottom());
+
+    // A single missing field opens its own row. Space must not also invoke
+    // that row's Enter value button and insert a default.
+    h.get_by_label_contains("missing outlet pressure").focus();
+    h.run();
+    key(&mut h, Key::Space);
+    assert!(h.get_by_label("Enter value").is_focused());
+    assert!(h.query_by_label(&notice).is_none());
+    assert_eq!(h.state().editor().fs.revision(), revision);
+    assert!(!h.state().editor().is_solving());
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::SpinButton, "Outlet pressure");
+
+    // An imported out-of-range value must survive opening its editor and
+    // navigating to another diagnostic without editing it.
+    let invalid_spec = UnitSpec::Valve {
+        pressure: PressureSpec::OutletPressure(Some(-200_000.0)),
+    };
+    h.state_mut()
+        .editor_mut()
+        .fs
+        .set_spec(valve, invalid_spec.clone());
+    h.run();
+    let invalid = "! V-100: outlet pressure must be positive.";
+    h.get_by_label(invalid).click();
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+            .is_focused()
+    );
+    h.get_by_label_contains("port 'in' is not connected")
+        .click();
+    h.run();
+    assert_eq!(
+        h.state().editor().fs.unit(valve).unwrap().spec,
+        invalid_spec
+    );
+}
+
+#[test]
 fn snapshot_stale_valve_at_minimum_size_and_larger_text_scale() {
     use egui::accesskit::Role;
 
