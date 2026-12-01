@@ -71,7 +71,12 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let Some((status, r)) = stream_result(ed, id, &fps) else {
-            ui.label(RichText::new("Not solved — no values.").weak());
+            if ed.stream_status(id, &fps) == Some(ItemStatus::Stale) {
+                status_line(ui, ItemStatus::Stale);
+                ui.label("Solve again to calculate values for the updated components.");
+            } else {
+                ui.label(RichText::new("Not solved — no values.").weak());
+            }
             return;
         };
         status_line(ui, status);
@@ -160,7 +165,7 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
             result_warning(ui, w, stale);
         }
         ui.collapsing("Diagnostics and provenance", |ui| {
-            if let Some(results) = &ed.results {
+            if let Some(results) = ed.result_values() {
                 let p = r.provenance.as_ref().unwrap_or(&results.provenance);
                 if let Some(r) = &results.recycle {
                     ui.label(format!(
@@ -240,7 +245,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
         ui.set_width(ui.available_width());
         let (Some(status), Some(r)) = (
             status,
-            ed.results.as_ref().and_then(|r| r.energy_streams.get(&id)),
+            ed.result_values().and_then(|r| r.energy_streams.get(&id)),
         ) else {
             ui.label(RichText::new("Not solved — no values.").weak());
             return;

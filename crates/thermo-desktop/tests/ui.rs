@@ -3872,6 +3872,194 @@ fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
     assert_eq!(h.state().editor().feeds[&feed], vec![0.5, 0.5]);
 }
 
+#[test]
+fn edit_project_components_preview_cancel_apply_and_reopen() {
+    use egui::accesskit::Role;
+    use flowsheet_project::{PackageChoice, PackageSelection, Project};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::default_for(
+        PackageChoice::PengRobinsonBostonMathias,
+        vec!["methane".into(), "ethane".into()],
+        thermo_desktop::app::DIALOG_INTERACTIONS,
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-90.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(90.0, 0.0));
+    let stream = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(1.0e6),
+            molar_flow_mol_s: Some(1.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![0.25, 0.75]);
+    ed.selection = None;
+    solve_now(&mut app);
+    let baseline = app.editor().to_project().unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "thermo-components-{}.flowsheet.json",
+        std::process::id()
+    ));
+    app.editor_mut().save_to(&path).unwrap();
+    let mut h = harness_at_size(app, egui::Theme::Dark, vec2(800.0, 500.0));
+
+    h.get_by_label("Edit components").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Edit components");
+    assert!(
+        dialog
+            .get_by_role_and_label(Role::TextInput, "Filter components")
+            .is_focused()
+    );
+    h.event(Event::Text("propane".into()));
+    h.run();
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::CheckBox, "propane")
+            .is_focused()
+    );
+    key(&mut h, Key::Space);
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Review changes").is_focused());
+    key(&mut h, Key::Enter);
+    let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+    review.get_by_label_contains("Set new mole fractions to zero for propane");
+    assert!(review.get_by_label("Back").is_focused());
+    assert!(review.get_by_label("Apply changes").rect().bottom() <= 500.0);
+    for (key, modifiers) in [
+        (Key::F5, Modifiers::NONE),
+        (Key::S, Modifiers::COMMAND),
+        (Key::N, Modifiers::COMMAND),
+        (Key::Delete, Modifiers::NONE),
+    ] {
+        key_with_modifiers(&mut h, key, modifiers);
+    }
+    assert!(!h.state().editor().is_solving());
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+    h.get_by_label("Apply changes").click();
+    h.run();
+    assert!(h.get_by_label("Edit components").is_focused());
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(ed.feeds[&feed], [0.25, 0.75, 0.0]);
+    let fps = ed.fingerprints();
+    assert_eq!(ed.stream_status(stream, &fps), Some(ItemStatus::Stale));
+    let table = thermo_desktop::panels::stream_table_tsv(ed);
+    assert!(table.contains("Status\t\tstale"), "{table}");
+    assert!(!table.contains("0.75"), "{table}");
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    let added = Project::load(&path).unwrap();
+    assert_eq!(added.package.components, ["methane", "ethane", "propane"]);
+    assert_eq!(added.feeds[&feed], [0.25, 0.75, 0.0]);
+    assert!(added.results.is_none());
+
+    for cancel in [true, false] {
+        h.get_by_label("Edit components").click();
+        h.run();
+        h.event(Event::Text("ethane".into()));
+        h.run();
+        h.get_by_role_and_label(Role::CheckBox, "ethane").click();
+        h.run();
+        h.get_by_label("Review changes").click();
+        h.run();
+        let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+        review.get_by_label_contains("Discard ethane mole fraction 0.75");
+        review.get_by_label_contains("methane from 0.25 to 1");
+        assert!(
+            review
+                .get_by_label("Apply and discard listed values")
+                .rect()
+                .bottom()
+                <= 500.0
+        );
+        assert_eq!(h.state().editor().feeds[&feed], [0.25, 0.75, 0.0]);
+        if cancel {
+            key(&mut h, Key::Escape);
+            assert!(h.query_by_role(Role::Dialog).is_none());
+            assert!(h.get_by_label("Edit components").is_focused());
+            assert_eq!(
+                h.state().editor().to_project().unwrap().to_json().unwrap(),
+                added.to_json().unwrap()
+            );
+        } else {
+            key(&mut h, Key::Tab);
+            key(&mut h, Key::Tab);
+            assert!(
+                h.get_by_label("Apply and discard listed values")
+                    .is_focused()
+            );
+            key(&mut h, Key::Enter);
+        }
+    }
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    let reopened = FlowsheetApp::with_file(path.clone());
+    let current = reopened.editor().to_project().unwrap();
+    assert_eq!(current.package.components, ["methane", "propane"]);
+    assert_eq!(current.feeds[&feed], [1.0, 0.0]);
+    assert!(current.flowsheet.units().eq(baseline.flowsheet.units()));
+    assert!(current.flowsheet.streams().eq(baseline.flowsheet.streams()));
+    assert_eq!(current.layout, baseline.layout);
+    assert!(current.input_issues().is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn edit_project_components_disables_unsupported_and_empty_selections() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut().new_project(PackageSelection::default_for(
+        PackageChoice::EosCg2021,
+        vec!["carbon-dioxide".into()],
+        "",
+    ));
+    let baseline = app.editor().to_project().unwrap();
+    let mut h = harness_at_size(app, egui::Theme::Dark, vec2(800.0, 500.0));
+    h.get_by_label("Edit components").click();
+    h.run();
+    h.event(Event::Text("propane".into()));
+    h.run();
+    let choice = h.get_by_role_and_label(Role::CheckBox, "propane (unavailable)");
+    assert!(choice.accesskit_node().data().is_disabled());
+    choice.click();
+    h.run();
+    assert!(
+        h.get_by_label("Review changes")
+            .accesskit_node()
+            .data()
+            .is_disabled()
+    );
+    h.get_by_role_and_label(Role::TextInput, "Filter components")
+        .click();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("carbon-dioxide".into()));
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "carbon-dioxide")
+        .click();
+    h.run();
+    h.get_by_label("0 selected");
+    assert!(
+        h.get_by_label("Review changes")
+            .accesskit_node()
+            .data()
+            .is_disabled()
+    );
+    h.get_by_role_and_label(Role::Dialog, "Edit components")
+        .get_by_label("Cancel")
+        .click();
+    h.run();
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+}
+
 /// A PR project with methane and two petroleum pseudo-components, one with
 /// a measured molar mass and specified critical constants, feeding a product.
 fn pseudo_component_app() -> (FlowsheetApp, UnitId) {

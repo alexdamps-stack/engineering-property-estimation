@@ -127,6 +127,9 @@ pub struct Editor {
     pub feeds: FeedFractions,
     /// Most recent successful results (check currency before showing them).
     pub results: Option<ResultSet>,
+    /// Roster of retained results after a component edit. Their fingerprints
+    /// still drive stale status, but positional values need the original roster.
+    result_components: Option<Vec<String>>,
     /// Saved PI study inputs and committed step count.
     pub inventory_control: Option<InventoryControlStudy>,
     pub(crate) inventory_control_session: InventoryControlSession,
@@ -171,6 +174,7 @@ impl Default for Editor {
             package: None,
             feeds: FeedFractions::new(),
             results: None,
+            result_components: None,
             inventory_control: None,
             inventory_control_session: InventoryControlSession::default(),
             failure: None,
@@ -456,7 +460,7 @@ impl Editor {
                 .map(|(id, p)| (*id, [p.x, p.y]))
                 .collect(),
             display_units: self.units,
-            results: self.results.clone(),
+            results: self.result_values().cloned(),
             inventory_control: self.inventory_control,
         })
     }
@@ -617,6 +621,24 @@ impl Editor {
             Some(package) => flowsheet_project::input_issues(&self.fs, &self.feeds, package),
             None => Vec::new(),
         }
+    }
+
+    pub(crate) fn retain_results_for_previous_components(&mut self) {
+        if self.results.is_some() && self.result_components.is_none() {
+            self.result_components = self.package.as_ref().map(|p| p.components.clone());
+        }
+    }
+
+    pub(crate) fn result_values(&self) -> Option<&ResultSet> {
+        if let Some(components) = &self.result_components
+            && self
+                .package
+                .as_ref()
+                .is_none_or(|p| p.components != *components)
+        {
+            return None;
+        }
+        self.results.as_ref()
     }
 
     /// Display status of a unit.
@@ -806,6 +828,7 @@ impl Editor {
         match outcome {
             SolveOutcome::Solved(results) => {
                 self.results = Some(*results);
+                self.result_components = None;
                 self.failure = None;
                 self.status = None;
             }
