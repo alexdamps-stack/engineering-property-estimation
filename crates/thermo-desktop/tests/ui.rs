@@ -3451,6 +3451,145 @@ fn stream_table_copies_values_with_units_and_status() {
 }
 
 #[test]
+fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
+    use egui::accesskit::{Action, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Stream table").click();
+    h.run();
+
+    let grid = h.get_by_role_and_label(Role::Grid, "Stream results");
+    let rows = grid.children().collect::<Vec<_>>();
+    assert_eq!(grid.accesskit_node().data().row_count(), Some(rows.len()));
+    assert_eq!(grid.accesskit_node().data().column_count(), Some(9));
+    assert!(
+        rows.iter()
+            .all(|row| row.accesskit_node().role() == Role::Row)
+    );
+    let temperature = rows[4].children().collect::<Vec<_>>();
+    assert_eq!(temperature.len(), 9);
+    let heading = rows[4].get_by_role_and_label(Role::RowHeader, "Temperature");
+    let unit = rows[4].get_by_role_and_label(Role::GridCell, "°C");
+    let a = "Stream A, Temperature, 56.8500 °C. Current result";
+    let b = "Stream B, Temperature, 76.8500 °C. Current result";
+    for (col, stream, reading) in [(2, "A", a), (3, "B", b)] {
+        let header = rows[0].get_by_role_and_label(Role::ColumnHeader, stream);
+        assert!(
+            header
+                .accesskit_node()
+                .data()
+                .supports_action(Action::Click)
+        );
+        let cell = rows[4].get_by_role_and_label(Role::GridCell, reading);
+        let node = cell.accesskit_node();
+        assert_eq!(node.locate(), temperature[col].accesskit_node().locate());
+        assert_eq!(node.data().row_index(), Some(4));
+        assert_eq!(node.data().column_index(), Some(col));
+        assert_eq!(
+            node.data().labelled_by(),
+            [
+                header.accesskit_node().locate().0,
+                heading.accesskit_node().locate().0,
+                unit.accesskit_node().locate().0,
+            ]
+        );
+        assert!(node.data().supports_action(Action::Focus));
+    }
+
+    h.get_by_label("Copy").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(
+        h.state()
+            .editor()
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("Stream table copied"))
+    );
+    h.get_by_role_and_label(Role::ColumnHeader, "B").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let selection = h.state().editor().selection;
+    assert!(
+        matches!(selection, Some(Selection::Stream(id)) if h.state().editor().fs.stream(id).unwrap().name == "B")
+    );
+
+    // The existing header controls stay in the Tab order. The results share
+    // one stop, with arrows moving to another stream or quantity.
+    h.get_by_role_and_label(Role::ColumnHeader, "separator_liquid")
+        .focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label_contains("Stream A, From, ").is_focused());
+    for _ in 0..3 {
+        key(&mut h, Key::ArrowDown);
+    }
+    assert!(h.get_by_label(a).is_focused());
+    key(&mut h, Key::ArrowLeft);
+    assert!(h.get_by_label(a).is_focused());
+    key(&mut h, Key::ArrowRight);
+    assert!(h.get_by_label(b).is_focused());
+    key(&mut h, Key::ArrowDown);
+    let pressure = "Stream B, Pressure, 50.0000 bar(a). Current result";
+    assert!(h.get_by_label(pressure).is_focused());
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(
+        h.get_by_role_and_label(Role::ColumnHeader, "separator_liquid")
+            .is_focused()
+    );
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label(pressure).is_focused());
+    key(&mut h, Key::Tab);
+    assert!(!h.get_by_label(pressure).is_focused());
+    h.get_by_label(a).focus();
+    h.run();
+    assert!(h.get_by_label(a).is_focused());
+    assert_eq!(h.state().editor().selection, selection);
+}
+
+#[test]
+fn stream_table_announces_missing_stale_and_failed_results() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream A, Temperature, No value (°C). No result",
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(6.0e6)),
+        },
+    );
+    h.run();
+    let name = |h: &Harness<FlowsheetApp>, stream| {
+        h.get_by_label_contains(&format!("Stream {stream}, Temperature, "))
+            .accesskit_node()
+            .label()
+            .unwrap()
+    };
+    assert!(name(&h, "expand").ends_with("°C. Stale result"));
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    assert_eq!(
+        h.state().editor().failure.as_ref().unwrap().unit,
+        Some(valve)
+    );
+    assert!(name(&h, "expand").ends_with("°C. Stale result. Latest flowsheet solve failed"));
+    assert!(name(&h, "A").ends_with("°C. Current result"));
+}
+
+#[test]
 fn snapshot_solved_demonstration_with_stream_table() {
     let mut app = FlowsheetApp::with_demonstration();
     solve_now(&mut app);

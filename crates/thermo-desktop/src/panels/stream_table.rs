@@ -1,14 +1,19 @@
 //! Stream table (proposal section 4.2) and its tab-separated export.
 
-use eframe::egui::{self, RichText, ScrollArea, Ui};
+use eframe::egui::{
+    self, EventFilter, Key, Label, Modifiers, Rect, Response, RichText, ScrollArea, Sense, Ui,
+    UiBuilder,
+    accesskit::{Action, NodeId, Role},
+};
+use flowsheet_core::StreamId;
 
 use super::presentation::{
-    StreamProperty, component_names, fraction_text, fraction_value, stream_columns,
+    StreamColumn, StreamProperty, component_names, fraction_text, fraction_value, stream_columns,
 };
 use super::status_style;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
-use crate::units::format_value;
+use crate::units::{DisplayUnits, format_value};
 
 /// Stream table as tab-separated text with display units, a status row and
 /// one row per property; empty cells where no value exists.
@@ -74,103 +79,311 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
     let theme = Theme::from_visuals(ui.visuals());
     let u = ed.units;
     let components = component_names(ed);
+    let rows = [StreamRow::From, StreamRow::To, StreamRow::Status]
+        .into_iter()
+        .chain(StreamProperty::TABLE.map(StreamRow::Property))
+        .chain(
+            components
+                .iter()
+                .enumerate()
+                .map(|(i, name)| StreamRow::Fraction(i, name)),
+        )
+        .collect::<Vec<_>>();
+    let solve_failed = ed
+        .failure
+        .as_ref()
+        .is_some_and(|f| f.inputs == fps.combined());
     let mut selection = ed.selection;
     ScrollArea::both().auto_shrink(false).show(ui, |ui| {
         egui::Grid::new("stream_table")
             .striped(true)
             .min_col_width(70.0)
             .show(ui, |ui| {
-                ui.label("");
-                ui.label("");
+                let focus_id = ui.make_persistent_id("result_focus");
+                let remembered = ui.data_mut(|data| data.get_temp::<(usize, StreamId)>(focus_id));
+                let mut active = remembered
+                    .filter(|(row, id)| *row < rows.len() && cols.iter().any(|(s, _)| s == id))
+                    .unwrap_or((0, cols[0].0));
+                let mut headers = vec![
+                    ui.label("").accessible_name("Quantity"),
+                    ui.label("").accessible_name("Units"),
+                ];
                 for (id, c) in &cols {
                     let selected = selection == Some(Selection::Stream(*id));
-                    if ui
-                        .selectable_label(selected, RichText::new(c.name).strong())
-                        .clicked()
-                    {
+                    let header = ui.selectable_label(selected, RichText::new(c.name).strong());
+                    if header.clicked() {
                         selection = Some(Selection::Stream(*id));
                     }
+                    headers.push(header);
                 }
-                ui.end_row();
-                for label in ["From", "To"] {
-                    ui.label(label);
-                    ui.label("");
-                    for (id, _) in &cols {
-                        let s = ed.fs.stream(*id).expect("listed stream");
-                        let port = if label == "From" { s.from } else { s.to };
-                        let name = ed
-                            .fs
-                            .unit(port.unit)
-                            .map(|u| u.name.as_str())
-                            .unwrap_or("?");
-                        ui.label(RichText::new(name).weak());
-                    }
-                    ui.end_row();
+                for (col, header) in headers.iter().enumerate() {
+                    set_cell_role(header, Role::ColumnHeader, 0, col);
                 }
-                ui.label("Status");
-                ui.label("");
-                for (_, c) in &cols {
-                    match c.status {
-                        Some(s) => {
-                            let (glyph, label, color) = status_style(s, &theme);
-                            let short = if s == ItemStatus::Stale {
-                                "stale"
+                let mut row_nodes = vec![finish_row(ui, 0, &headers)];
+                let mut cells = Vec::with_capacity(rows.len());
+                for (row_index, row) in rows.iter().enumerate() {
+                    let (quantity, units) = row.heading(u);
+                    let heading = ui.label(&quantity).accessible_name(&quantity);
+                    let unit =
+                        ui.label(RichText::new(units).weak())
+                            .accessible_name(if units == "–" {
+                                "dimensionless"
                             } else {
-                                label
-                            };
-                            ui.label(RichText::new(format!("{glyph} {short}")).color(color));
+                                units
+                            });
+                    let table_row = row_index + 1;
+                    set_cell_role(&heading, Role::RowHeader, table_row, 0);
+                    set_cell_role(&unit, Role::GridCell, table_row, 1);
+                    let mut responses = vec![heading, unit];
+                    for (col, (id, c)) in cols.iter().enumerate() {
+                        let text = row.value(ed, *id, c, u, &theme);
+                        let name = row.cell_name(c, &quantity, units, text.text(), solve_failed);
+                        let cell_id = ui.next_auto_id();
+                        // Only the active result joins the Tab order. AT can focus any cell.
+                        let focus_requested = ui.input(|input| {
+                            input.has_accesskit_action_request(cell_id, Action::Focus)
+                        });
+                        if focus_requested {
+                            active = (row_index, *id);
                         }
-                        None => {
-                            ui.label(RichText::new("—").weak());
+                        let mut label = Label::new(text);
+                        if active == (row_index, *id) {
+                            label = label.sense(Sense::focusable_noninteractive());
                         }
+                        let cell = ui.add(label);
+                        if focus_requested {
+                            cell.request_focus();
+                        }
+                        if focus_requested || cell.gained_focus() {
+                            cell.scroll_to_me(None);
+                        }
+                        set_cell_role(&cell, Role::GridCell, table_row, col + 2);
+                        ui.ctx().accesskit_node_builder(cell.id, |node| {
+                            node.set_label(name);
+                            node.set_labelled_by(vec![
+                                headers[col + 2].id.accesskit_id(),
+                                responses[0].id.accesskit_id(),
+                                responses[1].id.accesskit_id(),
+                            ]);
+                            node.remove_action(Action::Click);
+                            node.add_action(Action::Focus);
+                            node.add_action(Action::ScrollIntoView);
+                        });
+                        responses.push(cell);
                     }
+                    row_nodes.push(finish_row(ui, table_row, &responses));
+                    cells.push(responses);
                 }
-                ui.end_row();
-                for property in StreamProperty::TABLE {
-                    ui.label(property.label());
-                    ui.label(RichText::new(property.unit_symbol(u)).weak());
-                    for (_, c) in &cols {
-                        let stale = c.status == Some(ItemStatus::Stale);
-                        match c.result.and_then(|r| property.display_value(r, u)) {
-                            Some(v) => {
-                                let text = format_value(v);
-                                ui.label(if stale {
-                                    RichText::new(text).italics().weak()
-                                } else {
-                                    RichText::new(text)
-                                });
-                            }
-                            None => {
-                                ui.label(RichText::new("—").weak());
-                            }
-                        }
-                    }
-                    ui.end_row();
+                if let Some((row, col)) = navigate_results(ui, &cells, cols.len()) {
+                    active = (row, cols[col].0);
                 }
-                for (i, name) in components.iter().enumerate() {
-                    ui.label(format!("x {name}"));
-                    ui.label(RichText::new("mol/mol").weak());
-                    for (_, c) in &cols {
-                        let stale = c.status == Some(ItemStatus::Stale);
-                        match c.result.and_then(|r| r.state.as_ref()) {
-                            Some(s) => {
-                                let text = fraction_text(&s.mole_fractions, i);
-                                ui.label(if stale {
-                                    RichText::new(text).italics().weak()
-                                } else {
-                                    RichText::new(text)
-                                });
-                            }
-                            None => {
-                                ui.label(RichText::new("—").weak());
-                            }
-                        }
-                    }
-                    ui.end_row();
-                }
+                ui.data_mut(|data| data.insert_temp(focus_id, active));
+                // egui lays out the grid in a single Ui. Give its cells row parents
+                // in the accessibility tree without changing the visual layout.
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                    node.set_role(Role::Grid);
+                    node.set_label("Stream results");
+                    node.set_bounds(accessibility_bounds(ui.min_rect()));
+                    node.set_row_count(row_nodes.len());
+                    node.set_column_count(headers.len());
+                    node.set_children(row_nodes);
+                });
             });
     });
     ed.selection = selection;
+}
+
+enum StreamRow<'a> {
+    From,
+    To,
+    Status,
+    Property(StreamProperty),
+    Fraction(usize, &'a str),
+}
+
+impl StreamRow<'_> {
+    fn heading(&self, u: DisplayUnits) -> (String, &'static str) {
+        match self {
+            Self::From => ("From".into(), ""),
+            Self::To => ("To".into(), ""),
+            Self::Status => ("Status".into(), ""),
+            Self::Property(p) => (p.label().into(), p.unit_symbol(u)),
+            Self::Fraction(_, name) => (format!("x {name}"), "mol/mol"),
+        }
+    }
+
+    fn value(
+        &self,
+        ed: &Editor,
+        id: StreamId,
+        c: &StreamColumn<'_>,
+        u: DisplayUnits,
+        theme: &Theme,
+    ) -> RichText {
+        let value = match self {
+            Self::From | Self::To => {
+                let s = ed.fs.stream(id).expect("listed stream");
+                let port = if matches!(self, Self::From) {
+                    s.from
+                } else {
+                    s.to
+                };
+                return RichText::new(ed.fs.unit(port.unit).map_or("?", |u| &u.name)).weak();
+            }
+            Self::Status => {
+                return c.status.map_or_else(
+                    || RichText::new("—").weak(),
+                    |s| {
+                        let (glyph, label, color) = status_style(s, theme);
+                        let short = if s == ItemStatus::Stale {
+                            "stale"
+                        } else {
+                            label
+                        };
+                        RichText::new(format!("{glyph} {short}")).color(color)
+                    },
+                );
+            }
+            Self::Property(p) => c
+                .result
+                .and_then(|r| p.display_value(r, u))
+                .map(format_value),
+            Self::Fraction(i, _) => c
+                .result
+                .and_then(|r| r.state.as_ref())
+                .map(|s| fraction_text(&s.mole_fractions, *i)),
+        };
+        match value {
+            Some(v) if c.status == Some(ItemStatus::Stale) => RichText::new(v).italics().weak(),
+            Some(v) => RichText::new(v),
+            None => RichText::new("—").weak(),
+        }
+    }
+
+    fn cell_name(
+        &self,
+        c: &StreamColumn<'_>,
+        quantity: &str,
+        units: &str,
+        value: &str,
+        solve_failed: bool,
+    ) -> String {
+        let status = match c.status {
+            Some(ItemStatus::Solved) => "Current result",
+            Some(ItemStatus::Warning) => "Current result with warning",
+            Some(ItemStatus::Stale) => "Stale result",
+            _ => "No result",
+        };
+        let failure = if solve_failed
+            && !matches!(c.status, Some(ItemStatus::Solved | ItemStatus::Warning))
+        {
+            ". Latest flowsheet solve failed"
+        } else {
+            ""
+        };
+        let stream = c.name;
+        match self {
+            Self::Status => format!("Stream {stream}, Status, {status}{failure}"),
+            Self::From | Self::To => format!("Stream {stream}, {quantity}, {value}"),
+            Self::Property(_) | Self::Fraction(..) => {
+                let quantity = match self {
+                    Self::Fraction(_, name) => format!("Mole fraction of {name}"),
+                    _ => quantity.into(),
+                };
+                let units = if units == "–" {
+                    "dimensionless"
+                } else {
+                    units
+                };
+                let reading = if value == "—" {
+                    format!("No value ({units})")
+                } else {
+                    format!("{value} {units}")
+                };
+                format!("Stream {stream}, {quantity}, {reading}. {status}{failure}")
+            }
+        }
+    }
+}
+
+fn set_cell_role(cell: &Response, role: Role, row: usize, col: usize) {
+    cell.ctx.accesskit_node_builder(cell.id, |node| {
+        node.set_role(role);
+        node.set_row_index(row);
+        node.set_column_index(col);
+    });
+}
+
+fn finish_row(ui: &mut Ui, index: usize, cells: &[Response]) -> NodeId {
+    let row = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("row", index))
+            .accessibility_role(Role::Row),
+    );
+    let id = row.unique_id();
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_row_index(index);
+        let rect = cells
+            .iter()
+            .fold(Rect::NOTHING, |rect, cell| rect.union(cell.rect));
+        node.set_bounds(accessibility_bounds(rect));
+        node.set_children(
+            cells
+                .iter()
+                .map(|cell| cell.id.accesskit_id())
+                .collect::<Vec<_>>(),
+        );
+    });
+    ui.end_row();
+    id.accesskit_id()
+}
+
+fn accessibility_bounds(rect: Rect) -> egui::accesskit::Rect {
+    egui::accesskit::Rect::new(
+        rect.min.x.into(),
+        rect.min.y.into(),
+        rect.max.x.into(),
+        rect.max.y.into(),
+    )
+}
+
+fn navigate_results(ui: &Ui, cells: &[Vec<Response>], columns: usize) -> Option<(usize, usize)> {
+    let (row, col) = cells.iter().enumerate().find_map(|(row, cells)| {
+        cells[2..]
+            .iter()
+            .position(Response::has_focus)
+            .map(|col| (row, col))
+    })?;
+    let (next_row, next_col) = ui.input_mut(|input| {
+        let mut consume = |key| input.consume_key(Modifiers::NONE, key);
+        if consume(Key::ArrowUp) {
+            (row.saturating_sub(1), col)
+        } else if consume(Key::ArrowDown) {
+            ((row + 1).min(cells.len() - 1), col)
+        } else if consume(Key::ArrowLeft) {
+            (row, col.saturating_sub(1))
+        } else if consume(Key::ArrowRight) {
+            (row, (col + 1).min(columns - 1))
+        } else {
+            (row, col)
+        }
+    });
+    let target = &cells[next_row][next_col + 2];
+    if (row, col) != (next_row, next_col) {
+        target.request_focus();
+        target.scroll_to_me(None);
+    }
+    ui.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            target.id,
+            EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+    Some((next_row, next_col))
 }
 
 /// A user-entered name as one tab-separated cell: tabs and line breaks would
