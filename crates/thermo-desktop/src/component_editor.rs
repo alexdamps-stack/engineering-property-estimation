@@ -1,4 +1,4 @@
-use eframe::egui::{self, Context, Id, Key, Modal, Modifiers, ScrollArea, Ui, accesskit::Role};
+use eframe::egui::{self, Id, Key, Modifiers, ScrollArea, Ui};
 use flowsheet_project::PackageSelection;
 
 use crate::component_edit::ComponentEdit;
@@ -6,18 +6,17 @@ use crate::component_picker::{ComponentPicker, component_database};
 use crate::editor::Editor;
 use crate::symbols::Theme;
 
-pub(crate) struct ComponentDialog {
+pub(crate) struct ComponentEditor {
     package: PackageSelection,
     picker: ComponentPicker,
     supported: Vec<String>,
     error: Option<String>,
     preview: Option<ComponentEdit>,
-    return_focus: Id,
+    pub(crate) return_focus: Id,
     entering: bool,
-    closing: bool,
 }
 
-impl ComponentDialog {
+impl ComponentEditor {
     pub(crate) fn new(package: &PackageSelection, return_focus: Id) -> Self {
         let database_and_support = (|| {
             let mut ids = component_database()?;
@@ -50,34 +49,28 @@ impl ComponentDialog {
             preview: None,
             return_focus,
             entering: true,
-            closing: false,
         }
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        !self.closing
+    pub(crate) fn matches_package(&self, ed: &Editor) -> bool {
+        ed.package.as_ref() == Some(&self.package)
     }
 
-    /// Returns true on the first frame after dismissal, after restoring focus.
-    pub(crate) fn show(&mut self, ctx: &Context, ed: &mut Editor) -> bool {
-        if self.closing {
-            ctx.memory_mut(|mem| mem.request_focus(self.return_focus));
-            ctx.request_repaint();
-            return true;
-        }
+    /// Ask for a fresh review after the user returns from editing the flowsheet.
+    pub(crate) fn reset_review(&mut self) {
+        self.preview = None;
+        self.entering = true;
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) -> bool {
         let title = if self.preview.is_some() {
             "Review component changes"
         } else {
             "Edit components"
         };
-        let id = Id::unique("edit_project_components");
-        let area = Modal::default_area(id)
-            .role(Role::Dialog)
-            .accessible_name(title);
-        let response = Modal::new(id).area(area).show(ctx, |ui| {
-            ui.set_width(480.0);
-            ui.heading(title);
-            let entering = !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
+        ui.heading(title);
+        let close = ui.push_id("edit_project_components", |ui| {
+            let entering = ui.is_enabled() && !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
             if let Some(preview) = &self.preview {
                 let discards_values = preview.discards_values;
                 let notes_height = ui.ctx().content_rect().height() * 0.53;
@@ -132,13 +125,10 @@ impl ComponentDialog {
                 }).inner;
             }
             self.picker(ui, ed, entering)
-        });
-        ctx.accesskit_node_builder(id, |node| node.set_modal());
-        if response.inner || response.should_close() {
-            self.closing = true;
-            ctx.request_repaint();
-        }
-        false
+        }).inner;
+        close
+            || ui.is_enabled()
+                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
     }
 
     fn picker(&mut self, ui: &mut Ui, ed: &Editor, entering: bool) -> bool {

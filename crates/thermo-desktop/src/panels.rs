@@ -21,7 +21,7 @@ mod unit;
 
 use messages::messages;
 pub(crate) use messages::{Message, messages_of};
-use project::project_properties;
+pub(crate) use project::project_properties;
 use stream::stream_properties;
 use stream_table::stream_table;
 pub use stream_table::stream_table_tsv;
@@ -119,7 +119,7 @@ pub(crate) enum ProjectAction {
     EditComponents(egui::Id),
 }
 
-/// Properties panel. Returns actions that open a project dialog.
+/// Properties panel. Returns actions that open project setup.
 pub(crate) fn properties(
     ui: &mut Ui,
     ed: &mut Editor,

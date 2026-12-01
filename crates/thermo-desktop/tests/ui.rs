@@ -304,7 +304,8 @@ fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
 #[test]
 fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
-    h.get_by_label("Flowsheet").click();
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
+        .click();
     h.run();
     h.get_by_label("PI inventory study…").click();
     h.run();
@@ -999,7 +1000,8 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
     key(&mut h, Key::ArrowLeft);
     key(&mut h, Key::Enter);
     key(&mut h, Key::Enter);
-    h.get_by_label("Unsaved changes");
+    h.get_by_role_and_label(Role::TabPanel, "Properties");
+    h.get_by_label("Component database");
     assert!(h.query_by_role(Role::Menu).is_none());
 }
 
@@ -1908,12 +1910,12 @@ fn delete_needs_the_delete_key_over_the_canvas() {
 }
 
 #[test]
-fn keys_for_an_open_dialog_do_not_edit_the_flowsheet_or_cancel_the_solve() {
+fn keys_in_project_setup_do_not_edit_the_flowsheet_or_cancel_the_solve() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     let cooler = unit_of_kind(&h, UnitKind::Cooler);
     let center = to_screen(&h, h.state().editor().layout[&cooler]);
     click_at(&mut h, center);
-    // The demonstration is unsaved, so New asks about unsaved changes.
+    // New switches to setup while the current flowsheet remains available.
     h.get_by_label("New").click();
     h.step();
     h.state_mut().editor_mut().start_solve(None);
@@ -1932,6 +1934,8 @@ fn keys_for_an_open_dialog_do_not_edit_the_flowsheet_or_cancel_the_solve() {
 
 #[test]
 fn global_shortcuts_do_not_act_behind_project_dialogs() {
+    use egui::accesskit::Role;
+
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     key(&mut h, Key::F5);
     finish_solve(&mut h);
@@ -1977,7 +1981,7 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     assert!(!h.state().editor().is_modified());
     std::fs::remove_file(&path).unwrap();
     key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
-    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "New project");
+    h.get_by_role_and_label(Role::TabPanel, "Properties");
     key(&mut h, Key::F5);
     assert!(!h.state().editor().is_solving(), "F5 started a modal solve");
     assert!(statuses(&mut h).contains(&stale_valve));
@@ -1986,8 +1990,31 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     h.run();
     key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
     h.get_by_label("Remove methane");
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(2.5e6)),
+        },
+    );
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Remove methane");
+    h.get_by_label("Choose property model").click();
+    h.run();
+    h.get_by_label("PR-BM").click();
+    h.run();
+    h.get_by_label("Create").click();
+    h.run();
+    h.get_by_label("Unsaved changes");
+    assert!(h.state().editor().fs.unit(valve).is_some());
     key(&mut h, Key::Escape);
-    assert!(h.state_mut().new_project_dialog().is_none());
+    key(&mut h, Key::Escape);
+    assert!(
+        h.query_by_role_and_label(Role::TabPanel, "Properties")
+            .is_none()
+    );
 
     key(&mut h, Key::F5);
     finish_solve(&mut h);
@@ -3699,7 +3726,8 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
     h.get_by_label("Stream table").click();
     h.run();
     assert!(h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
-    h.get_by_label("Flowsheet").click();
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
+        .click();
     h.run();
     assert!(h.get_by_label("Solve  (F5)").accesskit_node().is_disabled());
     key(&mut h, Key::Escape);
@@ -3743,7 +3771,8 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
     h.run();
     assert!(h.query_by_label_contains("has no feed").is_none());
     assert!(!h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
-    h.get_by_label("Flowsheet").click();
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
+        .click();
     h.run();
     assert!(!h.get_by_label("Solve  (F5)").accesskit_node().is_disabled());
     h.get_by_label("Solve  (F5)").click();
@@ -3965,7 +3994,8 @@ fn cancel_stops_a_running_solve_without_changing_results() {
 }
 
 #[test]
-fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
+fn properties_tab_creates_a_package_and_feeds_take_a_composition() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
 
     let mut h = harness_at_scale(
@@ -3976,6 +4006,8 @@ fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
     );
     h.get_by_label("New").click();
     h.run();
+    h.get_by_role_and_label(Role::TabPanel, "Properties");
+    assert!(h.query_by_role(Role::Dialog).is_none());
     h.get_by_label("Mixture · 0 selected");
     assert!(h.query_by_label("PR-BM").is_none());
     assert!(
@@ -4033,6 +4065,19 @@ fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
     h.get_by_label("Enter composition").click();
     h.run();
     assert_eq!(h.state().editor().feeds[&feed], vec![0.5, 0.5]);
+    h.get_by_role_and_label(Role::Tab, "Properties").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let properties = h.get_by_role_and_label(Role::TabPanel, "Properties");
+    properties.get_by_label("methane, propane");
+    properties.get_by_label("Edit components");
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(feed)));
+    key(&mut h, Key::ArrowLeft);
+    assert!(
+        h.query_by_role_and_label(Role::TabPanel, "Properties")
+            .is_none()
+    );
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(feed)));
 }
 
 #[test]
@@ -4075,7 +4120,8 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     h.get_by_label("Edit components").focus();
     h.run();
     key(&mut h, Key::Enter);
-    let dialog = h.get_by_role_and_label(Role::Dialog, "Edit components");
+    let dialog = h.get_by_role_and_label(Role::TabPanel, "Properties");
+    dialog.get_by_label("Edit components");
     assert!(
         dialog
             .get_by_role_and_label(Role::TextInput, "Filter components")
@@ -4093,7 +4139,8 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     h.get_by_label("Review changes").focus();
     h.run();
     key(&mut h, Key::Enter);
-    let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+    let review = h.get_by_role_and_label(Role::TabPanel, "Properties");
+    review.get_by_label("Review component changes");
     review.get_by_label_contains("Set new mole fractions to zero for propane");
     assert!(review.get_by_label("Back").is_focused());
     assert!(review.get_by_label("Apply changes").rect().bottom() <= 500.0);
@@ -4107,6 +4154,14 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     }
     assert!(!h.state().editor().is_solving());
     assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Remove propane");
+    assert!(h.query_by_label("Apply changes").is_none());
+    h.get_by_label("Review changes").click();
+    h.run();
     h.get_by_label("Apply changes").click();
     h.run();
     assert!(h.get_by_label("Edit components").is_focused());
@@ -4133,7 +4188,7 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
         h.run();
         h.get_by_label("Review changes").click();
         h.run();
-        let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+        let review = h.get_by_role_and_label(Role::TabPanel, "Properties");
         review.get_by_label_contains("Discard ethane mole fraction 0.75");
         review.get_by_label_contains("methane from 0.25 to 1");
         assert!(
@@ -4146,7 +4201,10 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
         assert_eq!(h.state().editor().feeds[&feed], [0.25, 0.75, 0.0]);
         if cancel {
             key(&mut h, Key::Escape);
-            assert!(h.query_by_role(Role::Dialog).is_none());
+            assert!(
+                h.query_by_role_and_label(Role::TabPanel, "Properties")
+                    .is_none()
+            );
             assert!(h.get_by_label("Edit components").is_focused());
             assert_eq!(
                 h.state().editor().to_project().unwrap().to_json().unwrap(),
@@ -4250,7 +4308,7 @@ fn component_removal_reviews_and_clears_fractionator_targets() {
     };
     for cancel in [true, false] {
         review_removal(&mut h);
-        let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+        let review = h.get_by_role_and_label(Role::TabPanel, "Properties");
         review.get_by_label_contains(
             "PF-100 (Petroleum fractionator). Clear distillate purity (pseudo:light and value 0.8)",
         );
@@ -4343,7 +4401,7 @@ fn component_removal_reviews_and_clears_fractionator_targets() {
     let mut h = harness(FlowsheetApp::with_file(path.clone()), egui::Theme::Dark);
     let retained = h.state().editor().fs.unit(id).unwrap().spec.clone();
     review_removal(&mut h);
-    let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+    let review = h.get_by_role_and_label(Role::TabPanel, "Properties");
     assert!(
         review
             .query_by_label_contains("Clear distillate recovery")
@@ -4413,7 +4471,7 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
             .data()
             .is_disabled()
     );
-    h.get_by_role_and_label(Role::Dialog, "Edit components")
+    h.get_by_role_and_label(Role::TabPanel, "Properties")
         .get_by_label("Cancel")
         .click();
     h.run();

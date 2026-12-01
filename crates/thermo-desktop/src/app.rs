@@ -11,17 +11,17 @@ use eframe::egui::{
     Stroke, Ui, ViewportCommand, accesskit::Role, vec2,
 };
 use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
-use flowsheet_project::{CubicVariantChoice, format_utc};
+use flowsheet_project::{CubicVariantChoice, PackageSelection, format_utc};
 
 use crate::canvas;
 use crate::canvas_dialog::CanvasDialog;
-use crate::component_dialog::ComponentDialog;
+use crate::component_editor::ComponentEditor;
 use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
-pub use crate::new_project_dialog::NewProjectDialog;
 use crate::panels::{self, BottomTab, ProjectAction};
+use crate::project_setup::ProjectSetup;
 use crate::stream_overlay::StreamOverlay;
 use crate::symbols::{Theme, draw_palette_unit};
 use crate::ui_style;
@@ -37,11 +37,27 @@ pub const DIALOG_INTERACTIONS: &str = "explicit synthetic zero-kij approximation
 
 /// An action that replaces or closes the project and therefore asks about
 /// unsaved changes first.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum Pending {
-    NewProject,
+    CreateProject(PackageSelection),
     Open,
     Close,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+enum WorkspaceTab {
+    #[default]
+    Flowsheet,
+    Properties,
+}
+
+impl WorkspaceTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Flowsheet => "Flowsheet",
+            Self::Properties => "Properties",
+        }
+    }
 }
 
 /// The thermo-desktop application.
@@ -50,8 +66,10 @@ pub struct FlowsheetApp {
     editor: Editor,
     bottom_tab: BottomTab,
     diagnostic_notice: Option<panels::Message>,
-    new_project: Option<NewProjectDialog>,
-    component_dialog: Option<ComponentDialog>,
+    workspace_tab: WorkspaceTab,
+    project_setup: Option<ProjectSetup>,
+    component_editor: Option<ComponentEditor>,
+    component_editor_origin: WorkspaceTab,
     confirm: Option<Pending>,
     canvas_dialog: Option<CanvasDialog>,
     allow_close: bool,
@@ -106,11 +124,6 @@ impl FlowsheetApp {
         &mut self.editor
     }
 
-    /// The open new-project dialog, if any (for tests).
-    pub fn new_project_dialog(&mut self) -> Option<&mut NewProjectDialog> {
-        self.new_project.as_mut()
-    }
-
     fn request(&mut self, action: Pending) {
         if self.editor.is_modified() {
             self.confirm = Some(action);
@@ -121,14 +134,25 @@ impl FlowsheetApp {
 
     fn perform(&mut self, action: Pending) {
         match action {
-            Pending::NewProject => self.new_project = Some(NewProjectDialog::open()),
+            Pending::CreateProject(package) => {
+                self.editor.new_project(package);
+                self.project_setup = None;
+                self.component_editor = None;
+                self.workspace_tab = WorkspaceTab::Flowsheet;
+            }
             Pending::Open => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Flowsheet project", &["json"])
                     .pick_file()
-                    && let Err(e) = self.editor.open_path(&path)
                 {
-                    self.editor.status = Some(e);
+                    match self.editor.open_path(&path) {
+                        Ok(()) => {
+                            self.project_setup = None;
+                            self.component_editor = None;
+                            self.workspace_tab = WorkspaceTab::Flowsheet;
+                        }
+                        Err(error) => self.editor.status = Some(error),
+                    }
                 }
             }
             Pending::Close => self.allow_close = true,
@@ -162,8 +186,8 @@ impl FlowsheetApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        // Leave keyboard input available to the active dialog.
-        if self.dialog_open() {
+        // Keep project and solve commands from acting on the underlying project during setup.
+        if self.dialog_open() || self.editing_project_properties() {
             return;
         }
 
@@ -177,10 +201,11 @@ impl FlowsheetApp {
             self.request(Pending::Open);
         }
         if !self.dialog_open() && shortcut(Modifiers::COMMAND, Key::N) {
-            self.request(Pending::NewProject);
+            self.begin_project_setup();
         }
         // Open and New can show a dialog in this frame.
         if !self.dialog_open()
+            && self.workspace_tab == WorkspaceTab::Flowsheet
             && !ctx.egui_wants_keyboard_input()
             && ctx.input(|i| i.key_pressed(Key::F5))
         {
@@ -191,15 +216,21 @@ impl FlowsheetApp {
     /// Whether a modal dialog is open.
     fn dialog_open(&self) -> bool {
         self.confirm.is_some()
-            || self.new_project.is_some()
-            || self
-                .component_dialog
-                .as_ref()
-                .is_some_and(ComponentDialog::is_open)
             || self
                 .canvas_dialog
                 .as_ref()
                 .is_some_and(CanvasDialog::is_open)
+    }
+
+    fn editing_project_properties(&self) -> bool {
+        self.workspace_tab == WorkspaceTab::Properties
+            && (self.project_setup.is_some() || self.component_editor.is_some())
+    }
+
+    fn begin_project_setup(&mut self) {
+        self.component_editor = None;
+        self.project_setup.get_or_insert_with(ProjectSetup::open);
+        self.workspace_tab = WorkspaceTab::Properties;
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -232,7 +263,7 @@ impl eframe::App for FlowsheetApp {
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.canvas_dialog = None;
-            self.component_dialog = None;
+            self.component_editor = None;
             if self.editor.is_modified() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.confirm = Some(Pending::Close);
@@ -247,7 +278,196 @@ impl eframe::App for FlowsheetApp {
             && !ctx.egui_wants_keyboard_input();
         self.update_title(&ctx);
 
-        Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        if ctx.content_rect().height() < 450.0 {
+            // Share the header row at larger scales to leave room for the inspector and results.
+            Panel::top("menu").show(ui, |ui| {
+                ui.columns(2, |columns| {
+                    self.menu_bar(&mut columns[0]);
+                    self.workspace_tabs(&mut columns[1]);
+                });
+            });
+        } else {
+            Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+            Panel::top("workspace_tabs").show(ui, |ui| self.workspace_tabs(ui));
+        }
+        match self.workspace_tab {
+            WorkspaceTab::Flowsheet => self.show_flowsheet(ui, &ctx, cancel_solve_on_escape),
+            WorkspaceTab::Properties => {
+                Panel::bottom("status_bar").show(ui, |ui| status_bar(ui, &mut self.editor));
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.add_enabled_ui(!self.dialog_open(), |ui| self.show_project_properties(ui));
+                });
+            }
+        }
+
+        self.confirm_window(&ctx);
+        if let Some(dialog) = &mut self.canvas_dialog
+            && dialog.show(&ctx, &mut self.editor)
+        {
+            self.canvas_dialog = None;
+        }
+        if self.inventory_control_open
+            && !self.dialog_open()
+            && !self.allow_close
+            && !ctx.input(|i| i.viewport().close_requested())
+        {
+            inventory_control::show(&ctx, &mut self.inventory_control_open, &mut self.editor);
+        }
+
+        if self.allow_close {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        // Automatic recalculation waits until no pointer drag is in progress,
+        // so dragging a value does not start a solve per frame.
+        if !self.editing_project_properties()
+            && !ctx.input(|i| i.pointer.any_down())
+            && ctx.dragged_id().is_none()
+        {
+            self.editor.auto_solve_if_due(Some(ctx.clone()));
+        }
+        if self.editor.is_solving() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.workspace_layout.save(storage);
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+}
+
+impl FlowsheetApp {
+    fn select_workspace_tab(&mut self, tab: WorkspaceTab) {
+        if self.workspace_tab == WorkspaceTab::Properties
+            && tab == WorkspaceTab::Flowsheet
+            && let Some(editor) = &mut self.component_editor
+        {
+            editor.reset_review();
+        }
+        self.workspace_tab = tab;
+    }
+
+    fn workspace_tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(Role::TabList);
+                node.set_label("Workspace");
+            });
+            if self.dialog_open() {
+                ui.disable();
+            }
+            let tabs = [WorkspaceTab::Flowsheet, WorkspaceTab::Properties];
+            let responses =
+                tabs.map(|tab| ui.selectable_label(self.workspace_tab == tab, tab.label()));
+            for ((tab, response), other) in
+                tabs.into_iter().zip(&responses).zip(responses.iter().rev())
+            {
+                let arrow = ui.is_enabled()
+                    && response.has_focus()
+                    && ui.input_mut(|input| {
+                        input.consume_key(Modifiers::NONE, Key::ArrowLeft)
+                            || input.consume_key(Modifiers::NONE, Key::ArrowRight)
+                    });
+                if response.clicked() || arrow {
+                    let target = if arrow {
+                        other.request_focus();
+                        if tab == WorkspaceTab::Flowsheet {
+                            WorkspaceTab::Properties
+                        } else {
+                            WorkspaceTab::Flowsheet
+                        }
+                    } else {
+                        tab
+                    };
+                    self.select_workspace_tab(target);
+                }
+            }
+            for (tab, response) in tabs.into_iter().zip(responses) {
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_role(Role::Tab);
+                    node.clear_toggled();
+                    node.set_selected(self.workspace_tab == tab);
+                });
+            }
+        });
+    }
+
+    fn show_project_properties(&mut self, ui: &mut Ui) {
+        ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+            node.set_role(Role::TabPanel);
+            node.set_label("Properties");
+        });
+        if self
+            .component_editor
+            .as_ref()
+            .is_some_and(|editor| !editor.matches_package(&self.editor))
+        {
+            self.component_editor = None;
+            self.editor.status = Some(
+                "The property package changed. Review the current components before editing."
+                    .into(),
+            );
+        }
+        if self.editor.package.is_none() {
+            self.project_setup.get_or_insert_with(ProjectSetup::open);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width().min(560.0));
+            if let Some(setup) = &mut self.project_setup {
+                let (selection, cancel) = setup.show(ui);
+                if let Some(selection) = selection {
+                    self.request(Pending::CreateProject(selection));
+                } else if cancel {
+                    self.project_setup = None;
+                    self.workspace_tab = WorkspaceTab::Flowsheet;
+                    ui.request_repaint();
+                }
+            } else if let Some(editor) = &mut self.component_editor {
+                if editor.show(ui, &mut self.editor) {
+                    ui.memory_mut(|mem| mem.request_focus(editor.return_focus));
+                    self.component_editor = None;
+                    self.workspace_tab = self.component_editor_origin;
+                    ui.request_repaint();
+                }
+            } else {
+                let action = ScrollArea::vertical()
+                    .show(ui, |ui| {
+                        let action = panels::project_properties(ui, &mut self.editor);
+                        if let Some(status) = &self.editor.status {
+                            ui.colored_label(Theme::from_visuals(ui.visuals()).warning, status);
+                        }
+                        action
+                    })
+                    .inner;
+                self.handle_project_action(action);
+            }
+        });
+    }
+
+    fn handle_project_action(&mut self, action: Option<ProjectAction>) {
+        match action {
+            Some(ProjectAction::New) => self.begin_project_setup(),
+            Some(ProjectAction::EditComponents(trigger)) => {
+                if let Some(package) = &self.editor.package {
+                    if self
+                        .component_editor
+                        .as_ref()
+                        .is_none_or(|editor| !editor.matches_package(&self.editor))
+                    {
+                        self.component_editor = Some(ComponentEditor::new(package, trigger));
+                        self.component_editor_origin = self.workspace_tab;
+                    }
+                    self.workspace_tab = WorkspaceTab::Properties;
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn show_flowsheet(&mut self, ui: &mut Ui, ctx: &egui::Context, cancel_solve_on_escape: bool) {
         Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         let dialog_open = self.dialog_open();
         let mut overlay = self.stream_overlay.data(&mut self.editor);
@@ -304,128 +524,80 @@ impl eframe::App for FlowsheetApp {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             canvas::show_revealing(ui, ed, dialog_open, target_unit, overlay.as_ref());
         });
-        match project_action {
-            Some(ProjectAction::New) => self.request(Pending::NewProject),
-            Some(ProjectAction::EditComponents(trigger)) => {
-                if let Some(package) = &self.editor.package {
-                    self.component_dialog = Some(ComponentDialog::new(package, trigger));
-                }
-            }
-            None => {}
-        }
-
-        self.new_project_window(&ctx);
-        self.confirm_window(&ctx);
-        if let Some(dialog) = &mut self.component_dialog
-            && dialog.show(&ctx, &mut self.editor)
-        {
-            self.component_dialog = None;
-        }
-        if let Some(dialog) = &mut self.canvas_dialog
-            && dialog.show(&ctx, &mut self.editor)
-        {
-            self.canvas_dialog = None;
-        }
-        if self.inventory_control_open
-            && !self.dialog_open()
-            && !self.allow_close
-            && !ctx.input(|i| i.viewport().close_requested())
-        {
-            inventory_control::show(&ctx, &mut self.inventory_control_open, &mut self.editor);
-        }
-
-        if self.allow_close {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
-        // Automatic recalculation waits until no pointer drag is in progress,
-        // so dragging a value does not start a solve per frame.
-        if self.component_dialog.is_none()
-            && !ctx.input(|i| i.pointer.any_down())
-            && ctx.dragged_id().is_none()
-        {
-            self.editor.auto_solve_if_due(Some(ctx.clone()));
-        }
-        if self.editor.is_solving() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
+        self.handle_project_action(project_action);
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.workspace_layout.save(storage);
-    }
-
-    fn persist_egui_memory(&self) -> bool {
-        false
-    }
-}
-
-impl FlowsheetApp {
     fn menu_bar(&mut self, ui: &mut Ui) {
-        menu_bar::show(ui, !self.dialog_open(), |ui, menu, trigger| match menu {
-            Menu::File => {
-                if menu_bar::command(ui, "New project…  (Ctrl+N)") {
-                    self.request(Pending::NewProject);
-                }
-                if menu_bar::command(ui, "Open…  (Ctrl+O)") {
-                    self.request(Pending::Open);
-                }
-                if menu_bar::command(ui, "Save  (Ctrl+S)") {
-                    self.save(false);
-                }
-                if menu_bar::command(ui, "Save as…  (Ctrl+Shift+S)") {
-                    self.save(true);
-                }
-                ui.separator();
-                if menu_bar::command(ui, "Exit") {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                }
-            }
-            Menu::Flowsheet => {
-                let solve = solve_button(ui, &mut self.editor, "Solve  (F5)");
-                if menu_bar::item(ui, &solve, Role::MenuItem) {
-                    self.editor.start_solve(Some(ui.ctx().clone()));
-                }
-                let cancel =
-                    ui.add_enabled(self.editor.is_solving(), egui::Button::new("Cancel  (Esc)"));
-                if menu_bar::item(ui, &cancel, Role::MenuItem) {
-                    self.editor.cancel_solve();
-                }
-                let auto = ui.checkbox(&mut self.editor.auto_solve, "Auto-solve after edits");
-                menu_bar::item(ui, &auto, Role::MenuItemCheckBox);
-                let inventory = ui.add_enabled(
-                    self.editor.package.is_some(),
-                    egui::Button::new("PI inventory study…"),
-                );
-                if menu_bar::item(ui, &inventory, Role::MenuItem) {
-                    self.inventory_control_open = true;
-                }
-                ui.separator();
-                if menu_bar::command(ui, "Equipment and streams…") {
-                    self.canvas_dialog = Some(CanvasDialog::select(trigger));
-                }
-                if menu_bar::command(ui, "Connect…") {
-                    self.canvas_dialog = Some(CanvasDialog::connect(trigger));
-                }
-            }
-            Menu::View => {
-                if menu_bar::command(ui, "Fit view") {
-                    self.editor.fit_requested = true;
-                }
-                if menu_bar::command(ui, "Copy stream table (tab-separated)") {
-                    let tsv = panels::stream_table_tsv(&mut self.editor);
-                    ui.ctx().copy_text(tsv);
-                    self.editor.status = Some("Stream table copied as tab-separated text.".into());
-                }
-                ui.separator();
-                ui.label("Stream overlay");
-                for mode in StreamOverlay::ALL {
-                    let response = ui.radio(self.stream_overlay == mode, mode.menu_label());
-                    if menu_bar::item(ui, &response, Role::MenuItemRadio) {
-                        self.stream_overlay = mode;
+        menu_bar::show(
+            ui,
+            !self.dialog_open() && !self.editing_project_properties(),
+            |ui, menu, trigger| match menu {
+                Menu::File => {
+                    if menu_bar::command(ui, "New project…  (Ctrl+N)") {
+                        self.begin_project_setup();
+                    }
+                    if menu_bar::command(ui, "Open…  (Ctrl+O)") {
+                        self.request(Pending::Open);
+                    }
+                    if menu_bar::command(ui, "Save  (Ctrl+S)") {
+                        self.save(false);
+                    }
+                    if menu_bar::command(ui, "Save as…  (Ctrl+Shift+S)") {
+                        self.save(true);
+                    }
+                    ui.separator();
+                    if menu_bar::command(ui, "Exit") {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                     }
                 }
-            }
-        });
+                Menu::Flowsheet => {
+                    let solve = solve_button(ui, &mut self.editor, "Solve  (F5)");
+                    if menu_bar::item(ui, &solve, Role::MenuItem) {
+                        self.editor.start_solve(Some(ui.ctx().clone()));
+                    }
+                    let cancel = ui
+                        .add_enabled(self.editor.is_solving(), egui::Button::new("Cancel  (Esc)"));
+                    if menu_bar::item(ui, &cancel, Role::MenuItem) {
+                        self.editor.cancel_solve();
+                    }
+                    let auto = ui.checkbox(&mut self.editor.auto_solve, "Auto-solve after edits");
+                    menu_bar::item(ui, &auto, Role::MenuItemCheckBox);
+                    let inventory = ui.add_enabled(
+                        self.editor.package.is_some(),
+                        egui::Button::new("PI inventory study…"),
+                    );
+                    if menu_bar::item(ui, &inventory, Role::MenuItem) {
+                        self.inventory_control_open = true;
+                    }
+                    ui.separator();
+                    if menu_bar::command(ui, "Equipment and streams…") {
+                        self.canvas_dialog = Some(CanvasDialog::select(trigger));
+                    }
+                    if menu_bar::command(ui, "Connect…") {
+                        self.canvas_dialog = Some(CanvasDialog::connect(trigger));
+                    }
+                }
+                Menu::View => {
+                    if menu_bar::command(ui, "Fit view") {
+                        self.editor.fit_requested = true;
+                    }
+                    if menu_bar::command(ui, "Copy stream table (tab-separated)") {
+                        let tsv = panels::stream_table_tsv(&mut self.editor);
+                        ui.ctx().copy_text(tsv);
+                        self.editor.status =
+                            Some("Stream table copied as tab-separated text.".into());
+                    }
+                    ui.separator();
+                    ui.label("Stream overlay");
+                    for mode in StreamOverlay::ALL {
+                        let response = ui.radio(self.stream_overlay == mode, mode.menu_label());
+                        if menu_bar::item(ui, &response, Role::MenuItemRadio) {
+                            self.stream_overlay = mode;
+                        }
+                    }
+                }
+            },
+        );
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -435,7 +607,7 @@ impl FlowsheetApp {
                 .on_hover_text("New project: choose components and package (Ctrl+N)")
                 .clicked()
             {
-                self.request(Pending::NewProject);
+                self.begin_project_setup();
             }
             if ui
                 .button("Open")
@@ -503,19 +675,6 @@ impl FlowsheetApp {
                 },
             );
         });
-    }
-
-    fn new_project_window(&mut self, ctx: &egui::Context) {
-        let Some(dialog) = &mut self.new_project else {
-            return;
-        };
-        let (selection, close) = dialog.show(ctx);
-        if let Some(selection) = selection {
-            self.editor.new_project(selection);
-            self.new_project = None;
-        } else if close {
-            self.new_project = None;
-        }
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context) {

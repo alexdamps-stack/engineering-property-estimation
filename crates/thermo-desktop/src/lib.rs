@@ -14,15 +14,15 @@
 pub mod app;
 pub mod canvas;
 mod canvas_dialog;
-mod component_dialog;
 mod component_edit;
+mod component_editor;
 mod component_picker;
 mod dropdown;
 pub mod editor;
 mod inventory_control;
 mod menu_bar;
-mod new_project_dialog;
 pub mod panels;
+mod project_setup;
 mod solve;
 mod stream_overlay;
 pub mod symbols;

@@ -1,4 +1,4 @@
-use eframe::egui::{self, Context, Id, Modal, RichText, ScrollArea, Ui, accesskit::Role};
+use eframe::egui::{self, Key, Modifiers, RichText, ScrollArea, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
 
 use crate::app::DIALOG_INTERACTIONS;
@@ -7,7 +7,7 @@ use crate::symbols::Theme;
 
 /// Draft settings for a new flowsheet.
 #[derive(Debug)]
-pub struct NewProjectDialog {
+pub(crate) struct ProjectSetup {
     picker: ComponentPicker,
     choosing_model: bool,
     entering: bool,
@@ -17,7 +17,7 @@ pub struct NewProjectDialog {
     error: Option<String>,
 }
 
-impl NewProjectDialog {
+impl ProjectSetup {
     pub(crate) fn open() -> Self {
         let (picker, error) = match component_database() {
             Ok(database) => (ComponentPicker::new(database, Vec::new()), None),
@@ -34,44 +34,41 @@ impl NewProjectDialog {
         }
     }
 
-    pub(crate) fn show(&mut self, ctx: &Context) -> (Option<PackageSelection>, bool) {
-        let id = Id::unique("new_project");
-        let area = Modal::default_area(id)
-            .role(Role::Dialog)
-            .accessible_name("New project");
-        let response = Modal::new(id).area(area).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.heading("New project");
-            let entering = !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
-            if self.choosing_model {
-                self.choose_model(ui, entering)
-            } else {
-                self.picker.show(ui, None, entering);
-                self.show_error(ui);
-                ui.add_space(8.0);
-                let cancel = ui
-                    .horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                !self.picker.selected.is_empty(),
-                                egui::Button::new("Choose property model"),
-                            )
-                            .on_disabled_hover_text("Add at least one component to the mixture.")
-                            .clicked()
-                        {
-                            self.choosing_model = true;
-                            self.entering = true;
-                            ui.request_repaint();
-                        }
-                        ui.button("Cancel").clicked()
-                    })
-                    .inner;
-                (None, cancel)
-            }
-        });
-        ctx.accesskit_node_builder(id, |node| node.set_modal());
-        let close = response.inner.1 || response.should_close();
-        (response.inner.0, close)
+    pub(crate) fn show(&mut self, ui: &mut Ui) -> (Option<PackageSelection>, bool) {
+        ui.heading("New project");
+        let entering =
+            ui.is_enabled() && !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
+        let (create, cancel) = if self.choosing_model {
+            self.choose_model(ui, entering)
+        } else {
+            self.picker.show(ui, None, entering);
+            self.show_error(ui);
+            ui.add_space(8.0);
+            let cancel = ui
+                .horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.picker.selected.is_empty(),
+                            egui::Button::new("Choose property model"),
+                        )
+                        .on_disabled_hover_text("Choose at least one component for the mixture.")
+                        .clicked()
+                    {
+                        self.choosing_model = true;
+                        self.entering = true;
+                        ui.request_repaint();
+                    }
+                    ui.button("Cancel").clicked()
+                })
+                .inner;
+            (None, cancel)
+        };
+        (
+            create,
+            cancel
+                || ui.is_enabled()
+                    && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)),
+        )
     }
 
     fn choose_model(&mut self, ui: &mut Ui, entering: bool) -> (Option<PackageSelection>, bool) {

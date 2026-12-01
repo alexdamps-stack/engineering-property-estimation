@@ -9,7 +9,7 @@ use crate::editor::Editor;
 use crate::ui_style::{SECTION_SPACE, section_heading};
 use crate::units::{DisplayUnits, Quantity, format_quantity};
 
-pub(super) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<ProjectAction> {
+pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<ProjectAction> {
     ui.heading(RichText::new("Project").strong());
     ui.label(
         RichText::new(match &ed.path {
