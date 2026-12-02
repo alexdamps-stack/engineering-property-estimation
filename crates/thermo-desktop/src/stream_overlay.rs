@@ -19,17 +19,24 @@ pub(crate) enum StreamOverlay {
     #[default]
     Drafting,
     Temperature,
+    Pressure,
     Phase,
 }
 
 impl StreamOverlay {
-    pub(crate) const ALL: [Self; 3] = [Self::Drafting, Self::Temperature, Self::Phase];
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Drafting,
+        Self::Temperature,
+        Self::Phase,
+        Self::Pressure,
+    ];
 
     pub(crate) fn menu_label(self) -> &'static str {
         match self {
             Self::Drafting => "Drafting view",
             Self::Temperature => "Temperature overlay",
             Self::Phase => "Phase overlay",
+            Self::Pressure => "Pressure overlay",
         }
     }
 
@@ -43,7 +50,7 @@ impl StreamOverlay {
             .as_ref()
             .is_some_and(|f| f.inputs == fps.combined());
         let results = ed.result_values();
-        let mut temperatures: Option<TemperatureRange> = None;
+        let mut range: Option<ScalarRange> = None;
         let readings = ed
             .fs
             .material_streams()
@@ -64,10 +71,13 @@ impl StreamOverlay {
                         _ => Reading::Missing(Marker::Unavailable),
                     }
                 };
-                if let Reading::Current(Value::Temperature(k), _) = reading {
-                    let range = temperatures.get_or_insert(TemperatureRange { low: k, high: k });
-                    range.low = range.low.min(k);
-                    range.high = range.high.max(k);
+                if let Reading::Current(Value::Scalar(_, value), _) = reading {
+                    let range = range.get_or_insert(ScalarRange {
+                        low: value,
+                        high: value,
+                    });
+                    range.low = range.low.min(value);
+                    range.high = range.high.max(value);
                 }
                 (id, reading)
             })
@@ -75,7 +85,7 @@ impl StreamOverlay {
         Some(OverlayData {
             mode: self,
             readings,
-            temperatures,
+            range,
             solve_failed,
         })
     }
@@ -83,8 +93,8 @@ impl StreamOverlay {
     fn value(self, state: &StateResult) -> Option<Value> {
         match self {
             Self::Drafting => None,
-            Self::Temperature => (state.temperature_k.is_finite() && state.temperature_k > 0.0)
-                .then_some(Value::Temperature(state.temperature_k)),
+            Self::Temperature => scalar_value(Quantity::Temperature, state.temperature_k),
+            Self::Pressure => scalar_value(Quantity::Pressure, state.pressure_pa),
             Self::Phase => {
                 StreamPhase::of(state.phases.iter().map(|p| (p.label.as_str(), p.fraction)))
                     .map(Value::Phase)
@@ -156,7 +166,7 @@ impl StreamPhase {
 
 #[derive(Clone, Copy)]
 enum Value {
-    Temperature(f64),
+    Scalar(Quantity, f64),
     Phase(StreamPhase),
 }
 
@@ -169,7 +179,7 @@ enum Reading {
 impl Reading {
     fn marker(self) -> Option<Marker> {
         match self {
-            Self::Current(Value::Temperature(_), _) => None,
+            Self::Current(Value::Scalar(_, _), _) => None,
             Self::Current(Value::Phase(phase), _) => Some(Marker::Phase(phase)),
             Self::Missing(marker) => Some(marker),
         }
@@ -179,7 +189,7 @@ impl Reading {
         match self {
             Self::Current(value, status) => {
                 let value = match value {
-                    Value::Temperature(k) => temperature_text(units, k),
+                    Value::Scalar(quantity, value) => format_quantity(units, quantity, value),
                     Value::Phase(phase) => phase.label().into(),
                 };
                 let (_, label, _) = status_style(status, theme);
@@ -239,43 +249,48 @@ impl Marker {
 }
 
 #[derive(Clone, Copy)]
-struct TemperatureRange {
+struct ScalarRange {
     low: f64,
     high: f64,
 }
 
-impl TemperatureRange {
-    fn position(self, k: f64) -> f32 {
+impl ScalarRange {
+    fn position(self, value: f64) -> f32 {
         if self.low == self.high {
             0.5
         } else {
-            ((k - self.low) / (self.high - self.low)) as f32
+            ((value - self.low) / (self.high - self.low)) as f32
         }
     }
 }
 
-fn temperature_color(theme: &Theme, fraction: f32) -> Color32 {
-    let [low, high] = theme.temperature_ink;
-    low.lerp_to_gamma(high, fraction)
+fn scalar_value(quantity: Quantity, value: f64) -> Option<Value> {
+    (value.is_finite() && value > 0.0).then_some(Value::Scalar(quantity, value))
 }
 
-fn temperature_text(units: DisplayUnits, k: f64) -> String {
-    format_quantity(units, Quantity::Temperature, k)
+fn scalar_color([low, high]: [Color32; 2], fraction: f32) -> Color32 {
+    low.lerp_to_gamma(high, fraction)
 }
 
 pub(crate) struct OverlayData {
     mode: StreamOverlay,
     readings: HashMap<StreamId, Reading>,
-    temperatures: Option<TemperatureRange>,
+    range: Option<ScalarRange>,
     solve_failed: bool,
 }
 
 impl OverlayData {
     pub(crate) fn route_ink(&self, id: StreamId, theme: &Theme) -> Option<Color32> {
         match self.readings.get(&id)? {
-            Reading::Current(Value::Temperature(k), _) => self
-                .temperatures
-                .map(|range| temperature_color(theme, range.position(*k))),
+            Reading::Current(Value::Scalar(quantity, value), _) => {
+                let ink = match quantity {
+                    Quantity::Temperature => theme.temperature_ink,
+                    Quantity::Pressure => theme.pressure_ink,
+                    _ => return None,
+                };
+                self.range
+                    .map(|range| scalar_color(ink, range.position(*value)))
+            }
             Reading::Current(Value::Phase(phase), _) => Some(phase.color(theme)),
             Reading::Missing(_) => None,
         }
@@ -296,7 +311,7 @@ impl OverlayData {
 
     /// Returns true when the user asks to close the overlay.
     pub(crate) fn legend(&self, ui: &mut Ui, ed: &Editor, dialog_open: bool) -> bool {
-        let theme = Theme::from_visuals(ui.visuals());
+        let theme = Theme::for_ui(ui);
         let reset = ui
             .horizontal_wrapped(|ui| {
                 let reset = ui
@@ -309,7 +324,20 @@ impl OverlayData {
                             legend_marker(ui, Marker::Phase(phase), &theme);
                         }
                     }
-                    StreamOverlay::Temperature => self.temperature_key(ui, ed.units, &theme),
+                    StreamOverlay::Temperature => self.scalar_key(
+                        ui,
+                        ed.units,
+                        Quantity::Temperature,
+                        "temperatures",
+                        theme.temperature_ink,
+                    ),
+                    StreamOverlay::Pressure => self.scalar_key(
+                        ui,
+                        ed.units,
+                        Quantity::Pressure,
+                        "pressures",
+                        theme.pressure_ink,
+                    ),
                     StreamOverlay::Drafting => {}
                 }
                 for marker in [Marker::Stale, Marker::Failed, Marker::Unavailable] {
@@ -342,30 +370,37 @@ impl OverlayData {
         reset
     }
 
-    fn temperature_key(&self, ui: &mut Ui, units: DisplayUnits, theme: &Theme) {
-        match self.temperatures {
+    fn scalar_key(
+        &self,
+        ui: &mut Ui,
+        units: DisplayUnits,
+        quantity: Quantity,
+        quantity_plural: &str,
+        ink: [Color32; 2],
+    ) {
+        match self.range {
             None => {
                 ui.label(format!(
-                    "No current temperatures ({})",
-                    units.symbol(Quantity::Temperature)
+                    "No current {quantity_plural} ({})",
+                    units.symbol(quantity)
                 ));
             }
             Some(range) if range.low == range.high => {
                 let label = format!(
                     "All current streams at {}",
-                    temperature_text(units, range.low)
+                    format_quantity(units, quantity, range.low)
                 );
                 inline_group(ui, 16.0, &[&label], |ui| {
-                    temperature_swatch(ui, theme, false);
+                    scalar_swatch(ui, ink, false);
                     ui.label(&label);
                 });
             }
             Some(range) => {
-                let low = temperature_text(units, range.low);
-                let high = temperature_text(units, range.high);
+                let low = format_quantity(units, quantity, range.low);
+                let high = format_quantity(units, quantity, range.high);
                 inline_group(ui, 60.0, &[&low, &high], |ui| {
                     ui.label(&low);
-                    temperature_swatch(ui, theme, true);
+                    scalar_swatch(ui, ink, true);
                     ui.label(&high);
                 });
             }
@@ -408,7 +443,7 @@ fn inline_group(ui: &mut Ui, swatch_width: f32, labels: &[&str], contents: impl 
     );
 }
 
-fn temperature_swatch(ui: &mut Ui, theme: &Theme, gradient: bool) {
+fn scalar_swatch(ui: &mut Ui, ink: [Color32; 2], gradient: bool) {
     let (n, width) = if gradient { (24, 60.0) } else { (1, 16.0) };
     let (rect, _) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
     for i in 0..n {
@@ -421,7 +456,7 @@ fn temperature_swatch(ui: &mut Ui, theme: &Theme, gradient: bool) {
         ui.painter().rect_filled(
             Rect::from_x_y_ranges(x(i)..=x(i + 1), rect.y_range()),
             0.0,
-            temperature_color(theme, fraction),
+            scalar_color(ink, fraction),
         );
     }
 }
@@ -462,7 +497,7 @@ mod tests {
         let mut ed = Editor::default();
         ed.load_demonstration();
         let data = StreamOverlay::Temperature.data(&mut ed).unwrap();
-        assert!(data.temperatures.is_none());
+        assert!(data.range.is_none());
         ed.start_solve(None);
         ed.wait_for_solve();
         for result in ed.results.as_mut().unwrap().streams.values_mut() {
@@ -478,7 +513,7 @@ mod tests {
             .unwrap()
             .temperature_k = f64::NAN;
         let data = StreamOverlay::Temperature.data(&mut ed).unwrap();
-        let range = data.temperatures.unwrap();
+        let range = data.range.unwrap();
         assert_eq!(
             (range.low, range.high, range.position(330.0)),
             (330.0, 330.0, 0.5)
@@ -487,9 +522,16 @@ mod tests {
         for id in [StreamId(2), StreamId(3)] {
             assert!(data.marker(id) == Some(Marker::Unavailable));
         }
-        assert_eq!(temperature_text(DisplayUnits::Si, range.low), "330.000 K");
         assert_eq!(
-            temperature_text(DisplayUnits::ProcessMetric, range.low),
+            format_quantity(DisplayUnits::Si, Quantity::Temperature, range.low),
+            "330.000 K"
+        );
+        assert_eq!(
+            format_quantity(
+                DisplayUnits::ProcessMetric,
+                Quantity::Temperature,
+                range.low
+            ),
             "56.8500 °C"
         );
     }

@@ -455,7 +455,7 @@ pub(super) fn optional_field(
         None => {
             ui.label(RichText::new(u.symbol(q)).weak());
             if required {
-                let warning = Theme::from_visuals(ui.visuals()).warning;
+                let warning = Theme::for_ui(ui).warning;
                 ui.label(RichText::new("required").italics().color(warning));
             }
             let enter = ui
@@ -509,7 +509,7 @@ fn drawn_only_note(ui: &mut Ui, kind: UnitKind) {
         let issue = kind
             .issue()
             .map_or_else(String::new, |n| format!(" (#{n})"));
-        let warning = Theme::from_visuals(ui.visuals()).warning;
+        let warning = Theme::for_ui(ui).warning;
         ui.label("");
         ui.label(
             RichText::new(format!("Not calculated: {kind} {reason}{issue}."))

@@ -12,6 +12,7 @@
 //! drive it with `egui_kittest` without opening a window.
 
 pub mod app;
+mod appearance;
 pub mod canvas;
 mod canvas_dialog;
 mod component_edit;

@@ -35,7 +35,7 @@ fn show_source(
     units: DisplayUnits,
     phase: &mut StreamPhase,
 ) {
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let operating_point = [source.key.temperature_k, source.key.pressure_pa];
     ui.strong(format!(
         "{tag} · {}",

@@ -108,7 +108,7 @@ impl ProjectSetup {
                     {
                         has_unsupported = true;
                         ui.colored_label(
-                            Theme::from_visuals(ui.visuals()).error,
+                            Theme::for_ui(ui).error,
                             format!("{id} (unsupported by {})", model.label()),
                         );
                     } else {
@@ -191,7 +191,7 @@ impl ProjectSetup {
 
     fn show_error(&self, ui: &mut Ui) {
         if let Some(error) = &self.error {
-            ui.colored_label(Theme::from_visuals(ui.visuals()).error, error);
+            ui.colored_label(Theme::for_ui(ui).error, error);
         }
     }
 }

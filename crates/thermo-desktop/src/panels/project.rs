@@ -72,7 +72,7 @@ pub(crate) fn project_properties(
         Ok(prepared) => Some(prepared),
         Err(error) => {
             ui.colored_label(
-                crate::symbols::Theme::from_visuals(ui.visuals()).error,
+                crate::symbols::Theme::for_ui(ui).error,
                 format!("Package unavailable · {error}"),
             );
             None
@@ -83,10 +83,7 @@ pub(crate) fn project_properties(
         interaction_source(package)
     ));
     if let Some(status) = &ed.status {
-        ui.colored_label(
-            crate::symbols::Theme::from_visuals(ui.visuals()).warning,
-            status,
-        );
+        ui.colored_label(crate::symbols::Theme::for_ui(ui).warning, status);
     }
 
     let mut cutter = None;

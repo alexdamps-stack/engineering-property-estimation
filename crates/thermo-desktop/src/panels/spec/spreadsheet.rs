@@ -125,7 +125,7 @@ pub(in crate::panels) fn show_values(
     if preview.is_some() && spec.uses_streams() {
         ui.label("Solve to update stream values.");
     }
-    let error_color = Theme::from_visuals(ui.visuals()).error;
+    let error_color = Theme::for_ui(ui).error;
     egui::Grid::new(("spreadsheet_results", id))
         .num_columns(2)
         .show(ui, |ui| {

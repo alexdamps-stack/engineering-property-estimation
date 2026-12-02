@@ -82,7 +82,7 @@ pub(crate) fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
     let trigger = combo.response.labelled_by(label.id);
     let expanded = egui::ComboBox::is_open(ui.ctx(), trigger.id);
     if expanded {
-        Theme::from_visuals(ui.visuals()).focus_outline(ui, &trigger, 0.0);
+        Theme::for_ui(ui).focus_outline(ui, &trigger, 0.0);
     }
     ui.ctx().accesskit_node_builder(trigger.id, |node| {
         node.set_has_popup(HasPopup::Listbox);
@@ -139,7 +139,7 @@ pub(crate) fn option_row(
     };
     let response = ui.add(button);
     if refusal.is_some() {
-        Theme::from_visuals(ui.visuals()).focus_outline(ui, &response, 0.0);
+        Theme::for_ui(ui).focus_outline(ui, &response, 0.0);
     }
     if response.gained_focus() {
         response.scroll_to_me(None);
