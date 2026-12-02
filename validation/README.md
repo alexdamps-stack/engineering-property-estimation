@@ -32,6 +32,12 @@ and Clapeyron fixtures.
 
 The [A17 equilibrium and kinetic reactor fixture](fixtures/reactors-v1.json) covers the equilibrium, Gibbs, CSTR, plug-flow and batch reactors (#193–#197). `generate-reactor-references.py` uses Cantera `equilibrate("TP")` for the ideal-gas Gibbs and shift equilibria, and SciPy for the correlation-K equilibrium and the kinetic cases (`brentq` for the CSTR, `solve_ivp` DOP853 for the plug flow and batch). The batch reacting volume comes from a separate Python Peng–Robinson implementation. See [A17 reactors](../docs/a17-reactors.md) for the cases and budgets.
 
+The [aqueous electrolyte fixture](fixtures/aqueous-electrolytes-v1.json) covers
+matched binary eNRTL, closed carbonate speciation with published USGS constants,
+and two held-out NaCl observation series (#285). See the
+[qualification record](electrolytes/README.md) for reproduction, budgets, and
+the Rust consumer interface.
+
 ### Reference stability acceptance
 
 The independent cubic and GERG Python TPD searches require a successful finite

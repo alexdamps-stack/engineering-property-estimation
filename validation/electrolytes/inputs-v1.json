@@ -1,0 +1,83 @@
+{
+  "schema": "aqueous-electrolyte-reference-inputs-v1",
+  "water_molar_mass_kg_per_mol": 0.018015268,
+  "matched_nacl": {
+    "temperature_k": 298.15,
+    "lookup_pressure_pa": 101325,
+    "alpha": 0.2,
+    "tau_salt_to_water": -4.5916,
+    "tau_water_to_salt": 9.0234,
+    "rho": 14.9,
+    "water_a_phi_reference_temperature_k": 273.15,
+    "water_a_phi_coefficients": [-61.44534, 2.864468, 183.5379, -0.6820223, 0.0007875695, 58.95788],
+    "molality_mol_per_kg_water": [0, 1e-8, 0.01, 0.5, 1, 3, 6]
+  },
+  "matched_carbonate": {
+    "temperature_k": 298.15,
+    "pressure_pa": 101325,
+    "initial_water_kg": 1,
+    "water_activity": 1,
+    "log10_k": {
+      "water-dissociation": -14.0,
+      "bicarbonate-association": 10.329,
+      "carbon-dioxide-association": 16.681
+    },
+    "cases": [
+      { "id": "acidic", "feed_mol": { "carbon-dioxide": 0.002 } },
+      { "id": "buffered-with-salt", "feed_mol": { "carbon-dioxide": 0.001, "sodium-bicarbonate": 0.001, "sodium-chloride": 0.005 } },
+      { "id": "bicarbonate", "feed_mol": { "sodium-bicarbonate": 0.002 } },
+      { "id": "alkaline", "feed_mol": { "sodium-carbonate": 0.002 } },
+      { "id": "trace-carbon", "feed_mol": { "carbon-dioxide": 1e-8 } }
+    ]
+  },
+  "observed_nacl": {
+    "temperature_k": 298.15,
+    "source_series": {
+      "hygrometry": {
+        "doi": "10.1006/jcht.2000.0815",
+        "location": "Table 4, p. 1064, observed water activity column",
+        "pressure_pa": null,
+        "columns": ["molality_mol_per_kg_water", "water_activity"],
+        "rows": [
+          [0.5, 0.9835],
+          [1, 0.967],
+          [2, 0.932],
+          [3, 0.894],
+          [4, 0.852],
+          [5, 0.808],
+          [6, 0.762]
+        ]
+      },
+      "emf": {
+        "doi": "10.1021/acs.jced.6b00075",
+        "location": "NIST ThermoML PureOrMixtureData #2, binary aqueous NaCl",
+        "xml_sha256": "c68e07df284227cbda9c3643fc07683ec855f1596f69119cc28c49d0711fb33f",
+        "pressure_pa": 100000,
+        "columns": ["molality_mol_per_kg_water", "mean_ionic_activity_coefficient_molal", "reported_combined_expanded_uncertainty"],
+        "rows": [
+          [0.0101, 0.8709, 0.0328],
+          [0.0999, 0.7552, 0.0335],
+          [0.2001, 0.7241, 0.0336],
+          [0.3995, 0.6800, 0.0339],
+          [0.6001, 0.6606, 0.0341],
+          [0.7997, 0.6616, 0.0341],
+          [0.9998, 0.6565, 0.0341]
+        ]
+      }
+    }
+  },
+  "tolerances": {
+    "matched_nacl_ge_over_rt": [2e-9, 0],
+    "matched_nacl_ln_water_activity": [2e-9, 0],
+    "matched_nacl_ln_mean_ionic_activity_coefficient_molal": [2e-9, 0],
+    "matched_nacl_osmotic_coefficient": [2e-7, 0],
+    "matched_carbonate_species_mol": [1e-12, 2e-7],
+    "matched_carbonate_ph": [2e-7, 0],
+    "matched_carbonate_material_mol": [1e-12, 1e-9],
+    "matched_carbonate_charge_equivalents": [1e-12, 1e-9],
+    "matched_carbonate_alkalinity_equivalents": [1e-12, 1e-9],
+    "matched_carbonate_ln_mass_action": [1e-8, 0],
+    "observed_nacl_water_activity": [0.006, 0],
+    "observed_nacl_mean_ionic_activity_coefficient_molal": [0.04, 0]
+  }
+}

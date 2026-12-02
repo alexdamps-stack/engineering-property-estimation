@@ -1,0 +1,487 @@
+{
+  "schema": "aqueous-electrolytes-v1",
+  "generator": {
+    "method": "Python stdlib Decimal, binary excess Gibbs differentiation and scalar pH bisection",
+    "python_version_tested": "3.14.4",
+    "decimal_precision": 50
+  },
+  "input_sha256": {
+    "validation/electrolytes/inputs-v1.json": "e46fd07b270fd6c8fde9e0a767e64ec68d11be770fb3ac4fa24f8dd3cfa9252b",
+    "validation/electrolytes/generate-reference.py": "9a61ff4d614c897a0f783257bd4f38aa56b6faa8edb876b965b6db9333e46a7b"
+  },
+  "water_molar_mass_kg_per_mol": 0.018015268,
+  "tolerances": {
+    "matched_nacl_ge_over_rt": [
+      2e-09,
+      0
+    ],
+    "matched_nacl_ln_water_activity": [
+      2e-09,
+      0
+    ],
+    "matched_nacl_ln_mean_ionic_activity_coefficient_molal": [
+      2e-09,
+      0
+    ],
+    "matched_nacl_osmotic_coefficient": [
+      2e-07,
+      0
+    ],
+    "matched_carbonate_species_mol": [
+      1e-12,
+      2e-07
+    ],
+    "matched_carbonate_ph": [
+      2e-07,
+      0
+    ],
+    "matched_carbonate_material_mol": [
+      1e-12,
+      1e-09
+    ],
+    "matched_carbonate_charge_equivalents": [
+      1e-12,
+      1e-09
+    ],
+    "matched_carbonate_alkalinity_equivalents": [
+      1e-12,
+      1e-09
+    ],
+    "matched_carbonate_ln_mass_action": [
+      1e-08,
+      0
+    ],
+    "observed_nacl_water_activity": [
+      0.006,
+      0
+    ],
+    "observed_nacl_mean_ionic_activity_coefficient_molal": [
+      0.04,
+      0
+    ]
+  },
+  "matched_nacl": {
+    "formulation": "chen-evans-1986-binary-pdh-local-composition",
+    "parameters": {
+      "temperature_k": 298.15,
+      "lookup_pressure_pa": 101325,
+      "alpha": 0.2,
+      "tau_salt_to_water": -4.5916,
+      "tau_water_to_salt": 9.0234,
+      "rho": 14.9,
+      "water_a_phi_reference_temperature_k": 273.15,
+      "water_a_phi_coefficients": [
+        -61.44534,
+        2.864468,
+        183.5379,
+        -0.6820223,
+        0.0007875695,
+        58.95788
+      ],
+      "a_phi_molal": 0.39094750902260555
+    },
+    "cases": [
+      {
+        "molality_mol_per_kg_water": 0,
+        "expected": {
+          "ge_over_rt": 0,
+          "ln_water_activity": 0,
+          "water_activity": 1,
+          "ln_mean_ionic_activity_coefficient_molal": 0,
+          "mean_ionic_activity_coefficient_molal": 1,
+          "osmotic_coefficient": null
+        }
+      },
+      {
+        "molality_mol_per_kg_water": 1e-08,
+        "expected": {
+          "ge_over_rt": -2.816909919186062e-14,
+          "ln_water_activity": -3.602912768840008e-10,
+          "water_activity": 0.9999999996397088,
+          "ln_mean_ionic_activity_coefficient_molal": -0.00011726797545066665,
+          "mean_ionic_activity_coefficient_molal": 0.9998827389001697,
+          "osmotic_coefficient": 0.9999609133874688
+        }
+      },
+      {
+        "molality_mol_per_kg_water": 0.01,
+        "expected": {
+          "ge_over_rt": -2.5487382799890756e-05,
+          "ln_water_activity": -0.0003486897220196313,
+          "water_activity": 0.9996513710631763,
+          "ln_mean_ionic_activity_coefficient_molal": -0.10318221800174433,
+          "mean_ionic_activity_coefficient_molal": 0.9019626046830208,
+          "osmotic_coefficient": 0.9677616841992895
+        }
+      },
+      {
+        "molality_mol_per_kg_water": 0.5,
+        "expected": {
+          "ge_over_rt": -0.005560785956841705,
+          "ln_water_activity": -0.01639752973215357,
+          "water_activity": 0.9837361779358005,
+          "ln_mean_ionic_activity_coefficient_molal": -0.41298372152979596,
+          "mean_ionic_activity_coefficient_molal": 0.6616730537652714,
+          "osmotic_coefficient": 0.9102018205975937
+        }
+      },
+      {
+        "molality_mol_per_kg_water": 1,
+        "expected": {
+          "ge_over_rt": -0.012630986254755517,
+          "ln_water_activity": -0.03344105374090178,
+          "water_activity": 0.9671119171808897,
+          "ln_mean_ionic_activity_coefficient_molal": -0.4528661787151219,
+          "mean_ionic_activity_coefficient_molal": 0.6358032119363939,
+          "osmotic_coefficient": 0.9281308982164956
+        }
+      },
+      {
+        "molality_mol_per_kg_water": 3,
+        "expected": {
+          "ge_over_rt": -0.034111144269769855,
+          "ln_water_activity": -0.11494969766129808,
+          "water_activity": 0.8914109828362516,
+          "ln_mean_ionic_activity_coefficient_molal": -0.33843776011147236,
+          "mean_ionic_activity_coefficient_molal": 0.7128831477757824,
+          "osmotic_coefficient": 1.063447013030818
+        }
+      },
+      {
+        "molality_mol_per_kg_water": 6,
+        "expected": {
+          "ge_over_rt": -0.03542026492141026,
+          "ln_water_activity": -0.2672487132797465,
+          "water_activity": 0.7654826620842086,
+          "ln_mean_ionic_activity_coefficient_molal": -0.0640988150496132,
+          "mean_ionic_activity_coefficient_molal": 0.9379123150995472,
+          "osmotic_coefficient": 1.236213977313329
+        }
+      }
+    ]
+  },
+  "matched_carbonate": {
+    "formulation": "closed-carbonate-ideal-dilute-unit-water-activity",
+    "temperature_k": 298.15,
+    "pressure_pa": 101325,
+    "water_activity": 1,
+    "reactions": {
+      "water-dissociation": {
+        "stoichiometry": {
+          "water": -1,
+          "hydrogen-ion": 1,
+          "hydroxide": 1
+        },
+        "log10_k": -14.0
+      },
+      "bicarbonate-association": {
+        "stoichiometry": {
+          "carbonate": -1,
+          "hydrogen-ion": -1,
+          "bicarbonate": 1
+        },
+        "log10_k": 10.329
+      },
+      "carbon-dioxide-association": {
+        "stoichiometry": {
+          "carbonate": -1,
+          "hydrogen-ion": -2,
+          "carbon-dioxide": 1,
+          "water": 1
+        },
+        "log10_k": 16.681
+      }
+    },
+    "cases": [
+      {
+        "id": "acidic",
+        "feed_mol": {
+          "carbon-dioxide": 0.002
+        },
+        "initial_water_kg": 1,
+        "element_feed_totals_mol": {
+          "H": 111.01694407210594,
+          "O": 55.512472036052976,
+          "C": 0.002,
+          "Na": 0.0,
+          "Cl": 0.0
+        },
+        "total_inorganic_carbon_mol": 0.002,
+        "total_alkalinity_equivalents": 0.0,
+        "expected": {
+          "species_mol": {
+            "water": 55.5084424368723,
+            "hydrogen-ion": 2.959922755773843e-05,
+            "hydroxide": 3.37846293986986e-10,
+            "carbon-dioxide": 0.0019704011571691853,
+            "bicarbonate": 2.9598795950185228e-05,
+            "carbonate": 4.6880629605622636e-11,
+            "sodium-ion": 0.0,
+            "chloride": 0.0
+          },
+          "solvent_water_kg": 0.9999994667628275,
+          "ph": 4.528719390865425,
+          "solute_molality_mol_per_kg_water": {
+            "hydrogen-ion": 2.9599243341155253e-05,
+            "hydroxide": 3.378464741392846e-10,
+            "carbon-dioxide": 0.001970402207860887,
+            "bicarbonate": 2.9598811733371905e-05,
+            "carbonate": 4.688065460413034e-11,
+            "sodium-ion": 0.0,
+            "chloride": 0.0
+          }
+        }
+      },
+      {
+        "id": "buffered-with-salt",
+        "feed_mol": {
+          "carbon-dioxide": 0.001,
+          "sodium-bicarbonate": 0.001,
+          "sodium-chloride": 0.005
+        },
+        "initial_water_kg": 1,
+        "element_feed_totals_mol": {
+          "H": 111.01794407210595,
+          "O": 55.513472036052974,
+          "C": 0.002,
+          "Na": 0.006,
+          "Cl": 0.005
+        },
+        "total_inorganic_carbon_mol": 0.002,
+        "total_alkalinity_equivalents": 0.001,
+        "expected": {
+          "species_mol": {
+            "water": 55.50847169717263,
+            "hydrogen-ion": 4.4439688708613247e-07,
+            "hydroxide": 2.2502407574158834e-08,
+            "carbon-dioxide": 0.0009996836220638194,
+            "bicarbonate": 0.0010002108613928493,
+            "carbonate": 1.0551654333132358e-07,
+            "sodium-ion": 0.006,
+            "chloride": 0.005
+          },
+          "solvent_water_kg": 0.9999999938949797,
+          "ph": 6.35222898921762,
+          "solute_molality_mol_per_kg_water": {
+            "hydrogen-ion": 4.4439688979918445e-07,
+            "hydroxide": 2.250240771153649e-08,
+            "carbon-dioxide": 0.0009996836281669082,
+            "bicarbonate": 0.0010002108674991568,
+            "carbonate": 1.0551654397550421e-07,
+            "sodium-ion": 0.006000000036630122,
+            "chloride": 0.005000000030525102
+          }
+        }
+      },
+      {
+        "id": "bicarbonate",
+        "feed_mol": {
+          "sodium-bicarbonate": 0.002
+        },
+        "initial_water_kg": 1,
+        "element_feed_totals_mol": {
+          "H": 111.01894407210595,
+          "O": 55.51447203605297,
+          "C": 0.002,
+          "Na": 0.002,
+          "Cl": 0.0
+        },
+        "total_inorganic_carbon_mol": 0.002,
+        "total_alkalinity_equivalents": 0.002,
+        "expected": {
+          "species_mol": {
+            "water": 55.50849114313055,
+            "hydrogen-ion": 4.807135915977599e-09,
+            "hydroxide": 2.080242177290302e-06,
+            "carbon-dioxide": 2.1187319753014562e-05,
+            "bicarbonate": 0.001959700795535345,
+            "carbonate": 1.9111884711640235e-05,
+            "sodium-ion": 0.002,
+            "chloride": 0.0
+          },
+          "solvent_water_kg": 1.0000003442191232,
+          "ph": 8.318113748036854,
+          "solute_molality_mol_per_kg_water": {
+            "hydrogen-ion": 4.807134261270058e-09,
+            "hydroxide": 2.0802414612314098e-06,
+            "carbon-dioxide": 2.1187312459936443e-05,
+            "bicarbonate": 0.0019597001209690876,
+            "carbonate": 1.9111878132966303e-05,
+            "sodium-ion": 0.0019999993115619903,
+            "chloride": 0.0
+          }
+        }
+      },
+      {
+        "id": "alkaline",
+        "feed_mol": {
+          "sodium-carbonate": 0.002
+        },
+        "initial_water_kg": 1,
+        "element_feed_totals_mol": {
+          "H": 111.01694407210594,
+          "O": 55.51447203605297,
+          "C": 0.002,
+          "Na": 0.004,
+          "Cl": 0.0
+        },
+        "total_inorganic_carbon_mol": 0.002,
+        "total_alkalinity_equivalents": 0.004,
+        "expected": {
+          "species_mol": {
+            "water": 55.5079168872589,
+            "hydrogen-ion": 1.8012098773447603e-11,
+            "hydroxide": 0.0005551712825745357,
+            "carbon-dioxide": 2.248849835218395e-08,
+            "bicarbonate": 0.0005551262875657326,
+            "carbonate": 0.0014448512239359152,
+            "sodium-ion": 0.004,
+            "chloride": 0.0
+          },
+          "solvent_water_kg": 0.9999899988456948,
+          "ph": 10.744431336681984,
+          "solute_molality_mol_per_kg_water": {
+            "hydrogen-ion": 1.801227891702844e-11,
+            "hydroxide": 0.0005551768349837291,
+            "carbon-dioxide": 2.2488723265375454e-08,
+            "bicarbonate": 0.0005551318395249195,
+            "carbonate": 0.0014448656742604737,
+            "sodium-ion": 0.004000040005017317,
+            "chloride": 0.0
+          }
+        }
+      },
+      {
+        "id": "trace-carbon",
+        "feed_mol": {
+          "carbon-dioxide": 1e-08
+        },
+        "initial_water_kg": 1,
+        "element_feed_totals_mol": {
+          "H": 111.01694407210594,
+          "O": 55.50847205605297,
+          "C": 1e-08,
+          "Na": 0.0,
+          "Cl": 0.0
+        },
+        "total_inorganic_carbon_mol": 1e-08,
+        "total_alkalinity_equivalents": 0.0,
+        "expected": {
+          "species_mol": {
+            "water": 55.50847193192115,
+            "hydrogen-ion": 1.0413547006940774e-07,
+            "hydroxide": 9.602875903681624e-08,
+            "carbon-dioxide": 1.8969352905272815e-09,
+            "bicarbonate": 8.099418386353937e-09,
+            "carbonate": 3.646323118781773e-12,
+            "sodium-ion": 0.0,
+            "chloride": 0.0
+          },
+          "solvent_water_kg": 0.9999999981240373,
+          "ph": 6.9824013174016715,
+          "solute_molality_mol_per_kg_water": {
+            "hydrogen-ion": 1.04135470264762e-07,
+            "hydroxide": 9.602875921696261e-08,
+            "carbon-dioxide": 1.8969352940858613e-09,
+            "bicarbonate": 8.099418401548144e-09,
+            "carbonate": 3.6463231256221395e-12,
+            "sodium-ion": 0.0,
+            "chloride": 0.0
+          }
+        }
+      }
+    ]
+  },
+  "observed_nacl": {
+    "temperature_k": 298.15,
+    "source_series": {
+      "hygrometry": {
+        "doi": "10.1006/jcht.2000.0815",
+        "location": "Table 4, p. 1064, observed water activity column",
+        "pressure_pa": null,
+        "columns": [
+          "molality_mol_per_kg_water",
+          "water_activity"
+        ],
+        "rows": [
+          [
+            0.5,
+            0.9835
+          ],
+          [
+            1,
+            0.967
+          ],
+          [
+            2,
+            0.932
+          ],
+          [
+            3,
+            0.894
+          ],
+          [
+            4,
+            0.852
+          ],
+          [
+            5,
+            0.808
+          ],
+          [
+            6,
+            0.762
+          ]
+        ]
+      },
+      "emf": {
+        "doi": "10.1021/acs.jced.6b00075",
+        "location": "NIST ThermoML PureOrMixtureData #2, binary aqueous NaCl",
+        "xml_sha256": "c68e07df284227cbda9c3643fc07683ec855f1596f69119cc28c49d0711fb33f",
+        "pressure_pa": 100000,
+        "columns": [
+          "molality_mol_per_kg_water",
+          "mean_ionic_activity_coefficient_molal",
+          "reported_combined_expanded_uncertainty"
+        ],
+        "rows": [
+          [
+            0.0101,
+            0.8709,
+            0.0328
+          ],
+          [
+            0.0999,
+            0.7552,
+            0.0335
+          ],
+          [
+            0.2001,
+            0.7241,
+            0.0336
+          ],
+          [
+            0.3995,
+            0.68,
+            0.0339
+          ],
+          [
+            0.6001,
+            0.6606,
+            0.0341
+          ],
+          [
+            0.7997,
+            0.6616,
+            0.0341
+          ],
+          [
+            0.9998,
+            0.6565,
+            0.0341
+          ]
+        ]
+      }
+    }
+  }
+}

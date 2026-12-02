@@ -21,6 +21,7 @@ mod ph;
 mod ps;
 mod rachford_rice;
 mod saturation;
+pub mod speciation;
 mod stability;
 
 pub use activity::*;

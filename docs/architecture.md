@@ -8,6 +8,8 @@ from a library target plus a thin `main.rs`.
   embedded component data and native homogeneous calculations: PR/PR-BM
   ([A1–A3 status](a1-a3-status.md)), GERG-2008 ([A6](a6-status.md)) and the
   NRTL excess model with a gamma–phi package ([A7](a7-status.md)).
+  The aqueous catalog and [binary eNRTL model](enrtl-status.md) cover
+  homogeneous water with fully dissociated NaCl.
   `thermo-data` also characterises petroleum pseudo-components from assay
   data (Tb, SG; [pseudo-components](pseudo-components-status.md)).
 - `thermo-solvers` implements Rachford–Rice, TPD stability, two-phase TP/PH
@@ -16,6 +18,9 @@ from a library target plus a thin `main.rs`.
   mixture bubble/dew points and envelope tracing ([A13](a13-status.md)), and
   multiphase (VLLE/LLE) stability and TP/PH flash for PR/PR-BM and NRTL-IG
   ([VLLE status](vlle-status.md)).
+  The [aqueous speciation API](aqueous-speciation.md) evaluates a fixed NaCl
+  inventory with eNRTL and solves reduced reactive systems with a caller-provided
+  aqueous activity law.
 - `property-packages` supplies the immutable flowsheet packages behind the
   `FlowsheetPackage` interface: cubic (PR, PR-BM, SRK), NRTL-IG, GERG-2008 and
   EOS-CG-2021. Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`

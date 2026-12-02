@@ -10,6 +10,7 @@ mod transport;
 pub use transport::*;
 mod assay;
 pub use assay::*;
+pub mod aqueous;
 mod distillation_curves;
 pub use distillation_curves::*;
 mod pseudo;
@@ -17,6 +18,7 @@ pub use pseudo::*;
 
 mod petroleum_light_ends;
 pub use petroleum_light_ends::{PetroleumLightEnd, petroleum_light_end};
+pub mod enrtl;
 
 use serde::Deserialize;
 use thermo_types::{
