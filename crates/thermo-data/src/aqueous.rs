@@ -11,6 +11,8 @@ use thermo_types::{
 use crate::ComponentDatabase;
 use crate::enrtl::ENRTL_NACL_V1;
 
+pub mod solvent;
+
 const SCHEMA: &str = "aqueous-speciation-1";
 const VERSION: &str = "1.0.0";
 const EXTRACT: &str = include_str!("../../../data/source-extracts/aqueous-speciation-v1.json");
@@ -23,6 +25,7 @@ pub enum AqueousElement {
     Carbon,
     Sodium,
     Chlorine,
+    Nitrogen,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -38,16 +41,19 @@ struct Atoms {
     sodium: u8,
     #[serde(rename = "Cl")]
     chlorine: u8,
+    #[serde(rename = "N")]
+    nitrogen: u8,
 }
 
 impl Atoms {
-    fn counts(self) -> [u8; 5] {
+    fn counts(self) -> [u8; 6] {
         [
             self.hydrogen,
             self.oxygen,
             self.carbon,
             self.sodium,
             self.chlorine,
+            self.nitrogen,
         ]
     }
 
@@ -138,7 +144,7 @@ pub struct AqueousSystem {
     species: Vec<AqueousSpecies>,
     reactions: Vec<AqueousReaction>,
     seed_moles: Vec<f64>,
-    element_moles: [f64; 5],
+    element_moles: [f64; 6],
     proton_condition_mol: f64,
     apparent_solute_molality: f64,
     water_index: usize,
@@ -297,6 +303,10 @@ impl Catalog {
         if extract.schema != SCHEMA || extract.version != VERSION {
             return Err(missing("aqueous catalog schema or version"));
         }
+        Self::from_extract(extract, false)
+    }
+
+    fn from_extract(extract: Extract, solvent_dataset: bool) -> Result<Self, CalculationError> {
         if [&extract.source, &extract.source_url, &extract.source_notice]
             .iter()
             .any(|value| value.trim().is_empty())
@@ -317,8 +327,11 @@ impl Catalog {
             register(&mut species, &record.id, index)?;
             let atoms = record.elements;
             if atoms.counts().iter().all(|count| *count == 0)
-                || atoms.proton_condition() + i32::from(atoms.sodium) - i32::from(atoms.chlorine)
-                    != i32::from(record.charge)
+                || (!solvent_dataset
+                    && atoms.proton_condition() + i32::from(atoms.sodium)
+                        - i32::from(atoms.chlorine)
+                        != i32::from(record.charge))
+                || (!solvent_dataset && atoms.nitrogen != 0)
             {
                 return Err(missing(format!(
                     "invalid element or charge record {}",
@@ -326,7 +339,9 @@ impl Catalog {
                 )));
             }
             if record.solvent
-                && (solvent.replace(record).is_some() || atoms.counts() != [2, 1, 0, 0, 0])
+                && (solvent.replace(record).is_some()
+                    || atoms.counts() != [2, 1, 0, 0, 0, 0]
+                    || record.charge != 0)
             {
                 return Err(missing("aqueous catalog must declare one water solvent"));
             }
@@ -346,7 +361,7 @@ impl Catalog {
                 &species,
                 &reaction.id,
                 &reaction.stoichiometry,
-                [0; 5],
+                [0; 6],
             )?;
         }
         let mut feed_ids = BTreeMap::new();
@@ -477,7 +492,7 @@ impl Catalog {
 
         let mut seeds = BTreeMap::new();
         let mut reaction_ids = BTreeSet::new();
-        let mut element_moles = [0.0; 5];
+        let mut element_moles = [0.0; 6];
         let mut proton_condition_mol = 0.0;
         let mut apparent_solute_molality = 0.0;
         for (id, amount, mapping) in positive {
@@ -601,10 +616,10 @@ fn validate_balance(
     species: &BTreeMap<String, usize>,
     id: &str,
     stoichiometry: &BTreeMap<String, i16>,
-    expected: [i32; 5],
+    expected: [i32; 6],
 ) -> Result<(), CalculationError> {
-    let mut elements = [0; 5];
-    let mut charge = 0;
+    let mut elements = [0_i64; 6];
+    let mut charge = 0_i64;
     for (species_id, &coefficient) in stoichiometry {
         let index = species
             .get(species_id)
@@ -616,11 +631,11 @@ fn validate_balance(
         }
         let record = &extract.species[*index];
         for (total, count) in elements.iter_mut().zip(record.elements.counts()) {
-            *total += i32::from(count) * i32::from(coefficient);
+            *total += i64::from(count) * i64::from(coefficient);
         }
-        charge += i32::from(record.charge) * i32::from(coefficient);
+        charge += i64::from(record.charge) * i64::from(coefficient);
     }
-    if elements != expected || charge != 0 {
+    if elements != expected.map(i64::from) || charge != 0 {
         return Err(missing(format!(
             "{id} violates elemental or charge balance"
         )));

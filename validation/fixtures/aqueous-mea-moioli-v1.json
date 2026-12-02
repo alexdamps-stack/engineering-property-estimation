@@ -1,0 +1,109 @@
+{
+  "schema": "aqueous-mea-vle-observations-1",
+  "source": {
+    "author": "Stefania Moioli",
+    "title": "Testing the Experimental Unit at PT Lab for Collecting Data of CO2 Solubility in Solvents",
+    "version": "Gases 6(1), 1 (2026), published online 2025, version of record",
+    "doi": "10.3390/gases6010001",
+    "url": "https://www.mdpi.com/2673-5628/6/1/1",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "changes": "Transcribed Tables 2 and 3. Added one-based data-row numbers, temperature in K, pressure in Pa and a prospective comparison budget. Preserved the reported order and observations."
+  },
+  "role": "Held out from the historical Zhang, Sadegh and Akula fits. Reserved for qualification, with comparisons pending.",
+  "basis": {
+    "unloaded_mea_mass_fraction": 0.3,
+    "mass_fraction_definition": "Apparent MEA mass divided by apparent water plus MEA mass before loading",
+    "loading_definition": "Liquid analytical CO2 moles per apparent MEA mole, using the paper's Peng-Robinson headspace reduction",
+    "pressure_definition": "Reported equilibrium CO2 partial pressure, not total pressure or fugacity",
+    "total_pressure_pa": null,
+    "per_row_uncertainty": null,
+    "row_columns": [
+      "one_based_table_row",
+      "loading_mol_per_mol",
+      "co2_partial_pressure_kpa",
+      "co2_partial_pressure_pa"
+    ]
+  },
+  "comparison": {
+    "loading_mol_per_mol": [
+      0.003,
+      0.5
+    ],
+    "source_rows": {
+      "2": [
+        1,
+        9
+      ],
+      "3": [
+        1,
+        10
+      ]
+    },
+    "rule": "On the 19 selected rows, each predicted CO2 partial pressure at reported liquid loading must satisfy |prediction - observation| <= 2000 Pa + 0.30 * observation. Remaining rows are archived for future envelope expansion.",
+    "status": "Prospective engineering acceptance criterion, pending matched reactive vapor-liquid prediction"
+  },
+  "tolerances": {
+    "co2_partial_pressure_pa": [
+      2000,
+      0.3
+    ]
+  },
+  "series": [
+    {
+      "source_table": 2,
+      "temperature_k": 313.15,
+      "rows": [
+        [1, 0.2032, 2, 2000],
+        [2, 0.3453, 4, 4000],
+        [3, 0.3710, 4, 4000],
+        [4, 0.3741, 4, 4000],
+        [5, 0.3830, 4, 4000],
+        [6, 0.4211, 5, 5000],
+        [7, 0.4406, 5, 5000],
+        [8, 0.4601, 5, 5000],
+        [9, 0.4994, 7, 7000],
+        [10, 0.6147, 82, 82000],
+        [11, 0.6222, 87, 87000],
+        [12, 0.6372, 101, 101000],
+        [13, 0.6383, 113, 113000],
+        [14, 0.6502, 151, 151000],
+        [15, 0.6941, 304, 304000],
+        [16, 0.7121, 332, 332000],
+        [17, 0.7206, 362, 362000],
+        [18, 0.7460, 641, 641000],
+        [19, 0.7608, 624, 624000],
+        [20, 0.7700, 831, 831000],
+        [21, 0.7725, 748, 748000],
+        [22, 0.7756, 766, 766000],
+        [23, 0.8033, 953, 953000],
+        [24, 0.8057, 1163, 1163000],
+        [25, 0.8450, 1434, 1434000],
+        [26, 0.8596, 2037, 2037000],
+        [27, 0.8778, 2060, 2060000]
+      ]
+    },
+    {
+      "source_table": 3,
+      "temperature_k": 373.15,
+      "rows": [
+        [1, 0.1699, 6, 6000],
+        [2, 0.1797, 6, 6000],
+        [3, 0.1926, 6, 6000],
+        [4, 0.2124, 6, 6000],
+        [5, 0.2235, 7, 7000],
+        [6, 0.2251, 7, 7000],
+        [7, 0.2986, 19, 19000],
+        [8, 0.3485, 31, 31000],
+        [9, 0.3539, 25, 25000],
+        [10, 0.4967, 270, 270000],
+        [11, 0.5052, 643, 643000],
+        [12, 0.5549, 607, 607000],
+        [13, 0.5883, 1638, 1638000],
+        [14, 0.6029, 1188, 1188000],
+        [15, 0.6173, 2041, 2041000],
+        [16, 0.6219, 2298, 2298000]
+      ]
+    }
+  ]
+}

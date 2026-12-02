@@ -669,6 +669,22 @@
       },
       "domain": "Fixed 298.15 K single aqueous phase: 7 matched binary NaCl cases, 5 matched carbonate cases and 14 held-out NaCl observations",
       "rationale": "Implementation and experimental budgets were fixed before comparison. The experimental budgets include measurement scatter and model error. See validation/electrolytes/README.md for scales and residual normalization."
+    },
+    {
+      "fixture": "validation/fixtures/mixed-enrtl-akula-v1.json",
+      "budget_key": null,
+      "budget_source": "crates/thermo-models/tests/mixed_enrtl.rs::akula_scalar_potential_matches_independent_decimal_calculations",
+      "domain": "Three unloaded molecular MEA-water states and two synthetic multielectrolyte states; docs/mixed-enrtl-status.md",
+      "rationale": "Retains the native test absolute budgets of 1e-12 for excess Gibbs energy over RT, 1e-11 for log activity coefficients, 1e-7 J/mol for excess enthalpy, and 1e-8 J/(mol K) for excess heat capacity. These budgets measure agreement with the independent Decimal calculation."
+    },
+    {
+      "fixture": "validation/fixtures/aqueous-mea-moioli-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "co2_partial_pressure_pa": [2000, 0.3]
+      },
+      "domain": "Prospective pointwise budget for 19 measured 30 wt% unloaded MEA rows at 313.15 and 373.15 K, within the historical Akula loading interval of 0.003–0.5 mol/mol. Other source rows are recorded for possible envelope expansion.",
+      "rationale": "Engineering allowance declared before model comparison. The article reports pressures in whole kPa and an approximate 16.18% deviation from interpolated Jou data above 10 kPa at 313.15 K. The combined absolute and relative allowance accounts for pressure scale and inter-study scatter. Per-row uncertainty and total pressure are unavailable in Tables 2–3."
     }
   ],
   "deferred": [

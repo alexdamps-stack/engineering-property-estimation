@@ -11,6 +11,9 @@ use thermo_types::{
     MOLAR_GAS_CONSTANT as R, ModelMetadata, Pressure, Temperature,
 };
 
+mod mixed;
+pub use mixed::{MixedEnrtlModel, MixedEnrtlState};
+
 /// Relative charge-balance tolerance on the ionic pool, including at trace levels.
 const ION_BALANCE_TOLERANCE: f64 = 1e-10;
 

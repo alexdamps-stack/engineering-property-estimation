@@ -1,0 +1,102 @@
+{
+  "schema": "mixed-enrtl-reference-1",
+  "generator_sha256": "072abfb20a8e5ec81f43b16f541abad1b46ba7dd57ecec9db3db390b77bf7214",
+  "source": "10.1002/aic.17935, Tables 1, 2, 4 and Appendix A; synthetic ionic inputs",
+  "cases": [
+    {
+      "id": "w2",
+      "temperature_k": 298.15,
+      "true_mole_fractions": [
+        0.82,
+        0.18
+      ],
+      "g_excess_over_rt": -0.23452228697365865,
+      "ln_activity_coefficients": [
+        -0.06670646521365853,
+        -0.9990165861025482
+      ],
+      "molar_excess_enthalpy": -1651.6543493828087,
+      "molar_excess_cp": 6.231690403863815
+    },
+    {
+      "id": "w2",
+      "temperature_k": 353.15,
+      "true_mole_fractions": [
+        0.47,
+        0.53
+      ],
+      "g_excess_over_rt": -0.21892987063457672,
+      "ln_activity_coefficients": [
+        -0.2704934791056203,
+        -0.17320365180176447
+      ],
+      "molar_excess_enthalpy": -1990.7735824778968,
+      "molar_excess_cp": 3.4242028792199757
+    },
+    {
+      "id": "w2",
+      "temperature_k": 363.15,
+      "true_mole_fractions": [
+        0.1,
+        0.9
+      ],
+      "g_excess_over_rt": -0.06775758721261442,
+      "ln_activity_coefficients": [
+        -0.6204716553399542,
+        -0.00634491297624333
+      ],
+      "molar_excess_enthalpy": -613.2777762154099,
+      "molar_excess_cp": 0.32068971960453624
+    },
+    {
+      "id": "synthetic",
+      "temperature_k": 323.15,
+      "true_mole_fractions": [
+        0.55,
+        0.18,
+        0.05,
+        0.08,
+        0.02,
+        0.07,
+        0.05
+      ],
+      "g_excess_over_rt": -0.1387238165754055,
+      "ln_activity_coefficients": [
+        -0.021302234072682287,
+        0.4316083670892887,
+        0.1318045047423754,
+        -0.7628938049035812,
+        -2.993383840117691,
+        -0.7596563557521864,
+        -0.7442438610265523
+      ],
+      "molar_excess_enthalpy": 233.7099086462558,
+      "molar_excess_cp": 2.0659059054287834
+    },
+    {
+      "id": "synthetic",
+      "temperature_k": 352.5,
+      "true_mole_fractions": [
+        0.625,
+        0.19,
+        0.02,
+        0.03,
+        0.035,
+        0.025,
+        0.075
+      ],
+      "g_excess_over_rt": -0.1396664814313831,
+      "ln_activity_coefficients": [
+        -0.0070684911632277,
+        0.401536970540638,
+        0.12977264122118157,
+        -0.7916594989148212,
+        -3.1885772593955686,
+        -0.7798294956074464,
+        -0.7905390032671327
+      ],
+      "molar_excess_enthalpy": 291.01310489505613,
+      "molar_excess_cp": 2.485565764970785
+    }
+  ]
+}
