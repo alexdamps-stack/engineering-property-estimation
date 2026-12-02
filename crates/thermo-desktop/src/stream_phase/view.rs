@@ -1,0 +1,345 @@
+use eframe::egui::{
+    self, Label, Rect, RichText, Sense, Stroke, StrokeKind, Ui, accesskit::Role, pos2, vec2,
+};
+use flowsheet_core::StreamId;
+use flowsheet_project::Fingerprints;
+use property_packages::{CubicSaturationKind, EnvelopeStop, PhaseEnvelope};
+
+use super::{BRANCHES, STEP_K, Source, StreamPhase, Traces};
+use crate::canvas::stream_tag_name;
+use crate::editor::Editor;
+use crate::panels::{accessibility_bounds, finish_row, project_section, set_cell_role};
+use crate::symbols::Theme;
+use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_value};
+
+pub(crate) fn show(ui: &mut Ui, ed: &mut Editor, id: StreamId, fps: &Fingerprints) {
+    ui.push_id(("stream_phase", ed.project_generation, id), |ui| {
+        project_section(ui, "Stream phase plot", |ui| {
+            let source = match ed.stream_phase_source(id, fps) {
+                Ok(source) => source,
+                Err(reason) => {
+                    ui.label(reason);
+                    return;
+                }
+            };
+            let tag = stream_tag_name(&ed.fs, ed.fs.stream(id).expect("selected stream"));
+            show_source(ui, &tag, source, ed.units, &mut ed.stream_phase);
+        });
+    });
+}
+
+fn show_source(
+    ui: &mut Ui,
+    tag: &str,
+    source: Source,
+    units: DisplayUnits,
+    phase: &mut StreamPhase,
+) {
+    let theme = Theme::from_visuals(ui.visuals());
+    let operating_point = [source.key.temperature_k, source.key.pressure_pa];
+    ui.strong(format!(
+        "{tag} · {}",
+        source.package.selection().variant.label()
+    ));
+    ui.label(format!(
+        "Operating point · {} · {}",
+        format_quantity(units, Quantity::Temperature, operating_point[0]),
+        format_quantity(units, Quantity::Pressure, operating_point[1])
+    ));
+    ui.label(concat!(
+        "Bounded sampled branches for the solved stream’s overall mole fractions. ",
+        "Near-critical and retrograde continuation are outside the scope."
+    ));
+    ui.label(format!(
+        "Search · {} · {} · up to {} per step",
+        range(
+            units,
+            Quantity::Temperature,
+            [
+                source.bounds.minimum_temperature_k,
+                source.bounds.maximum_temperature_k
+            ]
+        ),
+        range(
+            units,
+            Quantity::Pressure,
+            [
+                source.bounds.minimum_pressure_pa,
+                source.bounds.maximum_pressure_pa
+            ]
+        ),
+        format_quantity(units, Quantity::TemperatureDifference, STEP_K)
+    ));
+    let running = phase
+        .job
+        .as_ref()
+        .map(|(key, _)| key.as_ref() == Some(&source.key));
+    let run = ui.add_enabled(
+        phase.job.is_none(),
+        egui::Button::new("Calculate phase plot"),
+    );
+    if run.gained_focus() {
+        run.scroll_to_me(None);
+    }
+    theme.focus_outline(ui, &run, -2.0);
+    if run.clicked() {
+        phase.start(source, ui.ctx());
+    } else if let Some((key, result)) = &phase.result
+        && key == &source.key
+    {
+        match result {
+            Ok(traces) => show_traces(ui, traces, operating_point, units, &theme),
+            Err(error) => {
+                ui.colored_label(theme.error, error);
+            }
+        }
+    }
+    if let Some(current) = running {
+        ui.horizontal_wrapped(|ui| {
+            ui.spinner();
+            ui.label(if current {
+                "Calculating stream phase plot…"
+            } else {
+                "Waiting for the previous phase calculation to finish."
+            });
+        });
+    }
+}
+
+fn branch_label(kind: CubicSaturationKind) -> &'static str {
+    match kind {
+        CubicSaturationKind::Bubble => "Bubble",
+        CubicSaturationKind::Dew => "Dew",
+    }
+}
+
+fn range(units: DisplayUnits, quantity: Quantity, [low, high]: [f64; 2]) -> String {
+    if low == high {
+        return format_quantity(units, quantity, low);
+    }
+    let low = format_value(units.si_to_display(quantity, low));
+    format!("{low} to {}", format_quantity(units, quantity, high))
+}
+
+fn show_traces(
+    ui: &mut Ui,
+    traces: &Traces,
+    operating_point: [f64; 2],
+    units: DisplayUnits,
+    theme: &Theme,
+) {
+    let branches: Vec<_> = traces
+        .iter()
+        .filter_map(|trace| trace.as_ref().ok())
+        .collect();
+    if branches.iter().any(|branch| !branch.points.is_empty()) {
+        chart(ui, &branches, operating_point, units, theme);
+    }
+    for (kind, trace) in BRANCHES.into_iter().zip(traces) {
+        let label = branch_label(kind);
+        match trace {
+            Ok(trace) => branch_summary(ui, label, trace, units, theme),
+            Err(error) => {
+                ui.colored_label(theme.error, format!("{label} branch unavailable. {error}"));
+            }
+        }
+    }
+    if branches.iter().any(|branch| !branch.points.is_empty()) {
+        project_section(ui, "Phase plot data", |ui| {
+            results_table(ui, &branches, units, theme)
+        });
+    }
+}
+
+fn branch_summary(
+    ui: &mut Ui,
+    label: &str,
+    trace: &PhaseEnvelope,
+    units: DisplayUnits,
+    theme: &Theme,
+) {
+    if let (Some(t), Some(p)) = (
+        trace.supported_temperature_range_k,
+        trace.supported_pressure_range_pa,
+    ) {
+        ui.label(format!(
+            "{label} · {} verified samples · {} · {} absolute",
+            trace.points.len(),
+            range(units, Quantity::Temperature, t),
+            range(units, Quantity::Pressure, p)
+        ));
+    } else {
+        ui.label(format!("{label} · No verified samples"));
+    }
+    let (temperature, reason, diagnostic) = match &trace.stop {
+        EnvelopeStop::RequestedRangeComplete => {
+            ui.label(format!(
+                "{label} branch reached the end of the requested range."
+            ));
+            return;
+        }
+        EnvelopeStop::NearCritical {
+            temperature_k,
+            diagnostic,
+        } => (*temperature_k, "near-critical guard", diagnostic),
+        EnvelopeStop::UnverifiedBoundary {
+            temperature_k,
+            diagnostic,
+        } => (*temperature_k, "unverified boundary", diagnostic),
+    };
+    ui.colored_label(
+        theme.warning,
+        format!(
+            "{label} branch stopped at {} ({reason}). {diagnostic}",
+            format_quantity(units, Quantity::Temperature, temperature)
+        ),
+    );
+}
+
+fn chart(
+    ui: &mut Ui,
+    branches: &[&PhaseEnvelope],
+    operating_point: [f64; 2],
+    units: DisplayUnits,
+    theme: &Theme,
+) {
+    let (mut low, mut high) = (operating_point, operating_point);
+    for point in branches.iter().flat_map(|branch| &branch.points) {
+        for (axis, value) in [point.temperature_k, point.pressure_pa]
+            .into_iter()
+            .enumerate()
+        {
+            low[axis] = low[axis].min(value);
+            high[axis] = high[axis].max(value);
+        }
+    }
+    let y = format!(
+        "Absolute pressure · {}",
+        range(units, Quantity::Pressure, [low[1], high[1]])
+    );
+    let x = format!(
+        "Temperature · {}",
+        range(units, Quantity::Temperature, [low[0], high[0]])
+    );
+    ui.label(&y);
+    let width = ui.available_width().clamp(0.0, 360.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 120.0), Sense::hover());
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(Role::Image);
+        node.set_label(format!(
+            "Bounded sampled branches. {y} vs {x}. Phase plot data lists the samples."
+        ));
+    });
+    let painter = ui.painter_at(rect);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme.muted), StrokeKind::Inside);
+    let inner = rect.shrink(7.0);
+    let position = |temperature, pressure| {
+        let proportion = |value, axis: usize| {
+            if high[axis] == low[axis] {
+                0.5
+            } else {
+                ((value - low[axis]) / (high[axis] - low[axis])) as f32
+            }
+        };
+        pos2(
+            inner.left() + proportion(temperature, 0) * inner.width(),
+            inner.bottom() - proportion(pressure, 1) * inner.height(),
+        )
+    };
+    // Discrete sample markers also handle one-point and coincident (pure
+    // component) branches without implying a continuous boundary.
+    for branch in branches {
+        for point in &branch.points {
+            let center = position(point.temperature_k, point.pressure_pa);
+            match branch.kind {
+                CubicSaturationKind::Bubble => painter.circle_filled(center, 2.4, theme.select),
+                CubicSaturationKind::Dew => painter.rect_stroke(
+                    Rect::from_center_size(center, vec2(8.0, 8.0)),
+                    0.0,
+                    Stroke::new(1.1, theme.line),
+                    StrokeKind::Inside,
+                ),
+            };
+        }
+    }
+    let center = position(operating_point[0], operating_point[1]);
+    for delta in [vec2(5.0, 5.0), vec2(5.0, -5.0)] {
+        painter.line_segment([center - delta, center + delta], Stroke::new(2.0, theme.ok));
+    }
+    ui.label(x);
+    ui.label("Circle · Bubble    Square · Dew    × · Operating point");
+}
+
+fn results_table(ui: &mut Ui, branches: &[&PhaseEnvelope], units: DisplayUnits, theme: &Theme) {
+    egui::Grid::new("phase_plot_data")
+        .striped(true)
+        .max_col_width((ui.available_width() / 3.0 - 8.0).max(56.0))
+        .show(ui, |ui| {
+            let t_unit = units.symbol(Quantity::Temperature);
+            let p_unit = units.symbol(Quantity::Pressure);
+            let headers = [
+                "Sample".into(),
+                format!("Temperature ({t_unit})"),
+                format!("Absolute pressure ({p_unit})"),
+            ]
+            .map(|title| {
+                ui.add(Label::new(RichText::new(&title).strong()).wrap())
+                    .accessible_name(title)
+            });
+            for (column, header) in headers.iter().enumerate() {
+                set_cell_role(header, Role::ColumnHeader, 0, column);
+            }
+            let mut rows = vec![finish_row(ui, 0, &headers)];
+            for branch in branches {
+                for (index, point) in branch.points.iter().enumerate() {
+                    let name = format!("{} {}", branch_label(branch.kind), index + 1);
+                    let temperature = format_value(
+                        units.si_to_display(Quantity::Temperature, point.temperature_k),
+                    );
+                    let pressure =
+                        format_value(units.si_to_display(Quantity::Pressure, point.pressure_pa));
+                    let heading = ui
+                        .add(Label::new(&name).sense(Sense::focusable_noninteractive()))
+                        .accessible_name(name);
+                    if heading.gained_focus() {
+                        heading.scroll_to_me(None);
+                    }
+                    theme.focus_outline(ui, &heading, -2.0);
+                    let description = format!(
+                        "Temperature {temperature} {t_unit}. Absolute pressure {pressure} {p_unit}."
+                    );
+                    ui.ctx().accesskit_node_builder(heading.id, |node| {
+                        node.set_description(description)
+                    });
+                    let cells = [
+                        heading,
+                        ui.monospace(&temperature)
+                            .accessible_name(format!("{temperature} {t_unit}")),
+                        ui.monospace(&pressure)
+                            .accessible_name(format!("{pressure} {p_unit}")),
+                    ];
+                    let row = rows.len();
+                    for (column, cell) in cells.iter().enumerate() {
+                        let role = if column == 0 {
+                            Role::RowHeader
+                        } else {
+                            Role::Cell
+                        };
+                        set_cell_role(cell, role, row, column);
+                        ui.ctx().accesskit_node_builder(cell.id, |node| {
+                            node.set_labelled_by(vec![headers[column].id.accesskit_id()]);
+                        });
+                    }
+                    rows.push(finish_row(ui, row, &cells));
+                }
+            }
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(Role::Table);
+                node.set_label("Stream phase plot data");
+                node.set_bounds(accessibility_bounds(ui.min_rect()));
+                node.set_row_count(rows.len());
+                node.set_column_count(headers.len());
+                node.set_children(rows);
+            });
+        });
+}

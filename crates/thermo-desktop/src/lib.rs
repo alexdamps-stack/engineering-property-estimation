@@ -28,6 +28,7 @@ mod project_setup;
 mod property_analysis;
 mod solve;
 mod stream_overlay;
+mod stream_phase;
 pub mod symbols;
 mod ui_style;
 pub mod units;

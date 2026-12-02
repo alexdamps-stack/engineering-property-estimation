@@ -65,6 +65,7 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
             ui.end_row();
         });
     let fps = ed.fingerprints();
+    crate::stream_phase::show(ui, ed, id, &fps);
     section_heading(ui, "Results");
     let u = ed.units;
     let components = component_names(ed);

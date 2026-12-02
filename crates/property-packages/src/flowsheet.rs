@@ -18,8 +18,8 @@ use thermo_types::{
 };
 
 use crate::{
-    Convergence, CubicPackage, EngineeringLiquidDensity, EquilibriumPhase, EquilibriumState,
-    PhaseProperties, SaturationKind, SaturationState,
+    Convergence, CubicPackage, CubicSaturationKind, EngineeringLiquidDensity, EquilibriumPhase,
+    EquilibriumState, PhaseEnvelope, PhaseProperties, SaturationKind, SaturationState,
 };
 
 mod multiphase;
@@ -184,6 +184,44 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         _kind: SaturationKind,
     ) -> Result<SaturationState, CalculationError> {
         Err(unsupported("bubble/dew temperature"))
+    }
+
+    /// Active components eligible for A13 branch tracing.
+    fn a13_trace_components(&self) -> Result<&'static [&'static str], CalculationError> {
+        Err(unsupported(
+            "A13 branch tracing (available for PR and PR-BM)",
+        ))
+    }
+
+    /// Validate the active composition for the dry PR/PR-BM A13 branch trace.
+    fn validate_a13_trace(&self, fractions: &[f64]) -> Result<(), CalculationError> {
+        let supported = self.a13_trace_components()?;
+        self.validate_composition(fractions)?;
+        if let Some((id, _)) = self
+            .component_ids()
+            .into_iter()
+            .zip(fractions)
+            .find(|(id, fraction)| **fraction > 0.0 && !supported.contains(id))
+        {
+            return Err(CalculationError::UnsupportedCapability(format!(
+                "A13 branch plots require dry methane, ethane, propane, nitrogen or carbon dioxide. Active component {id} is outside this scope."
+            )));
+        }
+        Ok(())
+    }
+
+    /// Sample one qualified A13 boundary up to its first unverifiable point.
+    fn a13_trace(
+        &self,
+        _fractions: &[f64],
+        _kind: CubicSaturationKind,
+        _step_k: f64,
+        _maximum_points: usize,
+        _bounds: SaturationOptions,
+    ) -> Result<PhaseEnvelope, CalculationError> {
+        Err(unsupported(
+            "A13 branch tracing (available for PR and PR-BM)",
+        ))
     }
 
     /// Components with element and formation data, in package order, when the
@@ -661,6 +699,31 @@ impl FlowsheetPackage for CubicPackage {
 
     fn validate_composition(&self, fractions: &[f64]) -> Result<(), CalculationError> {
         self.validate_composition(fractions)
+    }
+
+    fn a13_trace_components(&self) -> Result<&'static [&'static str], CalculationError> {
+        if matches!(
+            self.model().variant(),
+            CubicVariant::PengRobinson | CubicVariant::PengRobinsonBostonMathias
+        ) {
+            Ok(&QUALIFIED_DRY_COMPONENTS)
+        } else {
+            Err(unsupported(
+                "A13 branch tracing (available for PR and PR-BM)",
+            ))
+        }
+    }
+
+    fn a13_trace(
+        &self,
+        fractions: &[f64],
+        kind: CubicSaturationKind,
+        step_k: f64,
+        maximum_points: usize,
+        bounds: SaturationOptions,
+    ) -> Result<PhaseEnvelope, CalculationError> {
+        self.validate_a13_trace(fractions)?;
+        self.phase_envelope(fractions, kind, step_k, maximum_points, bounds)
     }
 
     fn tp(

@@ -285,6 +285,7 @@ impl eframe::App for FlowsheetApp {
         self.property_analysis
             .sync_project(self.editor.project_generation, self.editor.package.as_ref());
         self.property_analysis.poll();
+        self.editor.poll_stream_phase();
         if self
             .model_editor
             .as_ref()

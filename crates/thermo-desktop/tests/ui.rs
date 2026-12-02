@@ -5009,6 +5009,138 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
 }
 
 #[test]
+fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+    use thermo_desktop::units::DisplayUnits;
+
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        for window in [vec2(920.0, 620.0), vec2(1440.0, 900.0)] {
+            let mut app = FlowsheetApp::default();
+            let ed = app.editor_mut();
+            ed.new_project(PackageSelection::zero_interactions(
+                PackageChoice::PengRobinson,
+                vec!["propane".into()],
+                "A13 pure propane",
+            ));
+            let streams = [0.0, 100.0].map(|y| {
+                let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-140.0, y));
+                let product = ed.add_unit_at(UnitKind::Product, egui::pos2(140.0, y));
+                ed.fs.set_spec(
+                    feed,
+                    UnitSpec::Feed {
+                        temperature_k: Some(300.0),
+                        pressure_pa: Some(2e6),
+                        molar_flow_mol_s: Some(1.0),
+                    },
+                );
+                ed.feeds.insert(feed, vec![1.0]);
+                (
+                    feed,
+                    ed.connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+                        .unwrap(),
+                )
+            });
+            let [(feed, stream), (_, other)] = streams;
+            ed.selection = Some(Selection::Stream(stream));
+            let mut h = harness_at_scale(app, theme, window, 1.0);
+
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Stream phase plot")
+                .focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.get_by_label("Solve the flowsheet to get a current stream state.");
+            h.get_by_label("Solve (F5)").focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            finish_solve(&mut h);
+            h.get_by_label("Operating point · 26.8500 °C · 20.0000 bar(a)");
+            let project = h.state().editor().to_project().unwrap();
+
+            let calculate = h.get_by_role_and_label(Role::Button, "Calculate phase plot");
+            calculate.focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            let started = std::time::Instant::now();
+            while h
+                .query_by_label_contains("Bubble · 31 verified samples")
+                .is_none()
+            {
+                assert!(started.elapsed() < std::time::Duration::from_secs(8));
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!h.state().editor().is_solving());
+            assert_eq!(h.state().editor().to_project().unwrap(), project);
+            h.get_by_label("Circle · Bubble    Square · Dew    × · Operating point");
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Phase plot data")
+                .focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.get_by_role_and_label(Role::Table, "Stream phase plot data");
+            h.get_by_role_and_label(Role::ColumnHeader, "Absolute pressure (bar(a))");
+            h.get_by_role_and_label(Role::RowHeader, "Bubble 1").focus();
+            h.run();
+            let row = h.get_by_role_and_label(Role::RowHeader, "Bubble 1");
+            assert!(row.is_focused());
+            assert!(
+                row.accesskit_node()
+                    .description()
+                    .unwrap()
+                    .contains("Temperature -73.1500 °C.")
+            );
+            key(&mut h, Key::Tab);
+            assert!(
+                h.get_by_role_and_label(Role::RowHeader, "Bubble 2")
+                    .is_focused()
+            );
+
+            h.state_mut().editor_mut().units = DisplayUnits::Si;
+            h.run();
+            h.get_by_role_and_label(Role::ColumnHeader, "Temperature (K)");
+            h.get_by_role_and_label(Role::ColumnHeader, "Absolute pressure (Pa(a))");
+            h.get_by_label("Operating point · 300.000 K · 2.0000e6 Pa(a)");
+
+            h.state_mut().editor_mut().selection = Some(Selection::Stream(other));
+            h.run();
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Stream phase plot")
+                .focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.get_by_role_and_label(Role::Button, "Calculate phase plot");
+            assert!(h.query_by_label_contains("verified samples").is_none());
+            h.state_mut().editor_mut().selection = Some(Selection::Stream(stream));
+            h.run();
+            h.get_by_label_contains("Bubble · 31 verified samples");
+            let ed = h.state_mut().editor_mut();
+            ed.fs.set_spec(
+                feed,
+                UnitSpec::Feed {
+                    temperature_k: Some(305.0),
+                    pressure_pa: Some(2e6),
+                    molar_flow_mol_s: Some(1.0),
+                },
+            );
+            h.run();
+            h.get_by_label("Stream results are stale. Solve again to update this stream.");
+            assert!(h.query_by_label_contains("verified samples").is_none());
+            h.state_mut().editor_mut().fs.set_spec(
+                feed,
+                UnitSpec::Feed {
+                    temperature_k: Some(300.0),
+                    pressure_pa: Some(2e6),
+                    molar_flow_mol_s: Some(1.0),
+                },
+            );
+            h.run();
+            h.get_by_label("Calculate phase plot");
+            assert!(h.query_by_label_contains("verified samples").is_none());
+        }
+    }
+}
+
+#[test]
 fn snapshot_project_properties_compact() {
     use egui::accesskit::Role;
 

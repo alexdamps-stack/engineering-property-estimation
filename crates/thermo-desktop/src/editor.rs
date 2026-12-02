@@ -20,6 +20,7 @@ use flowsheet_project::{
 use crate::inventory_control::InventoryControlSession;
 use crate::model_edit::ModelChange;
 use crate::solve::{PackageCache, SolveJob, SolveOutcome};
+use crate::stream_phase::StreamPhase;
 use crate::units::DisplayUnits;
 use crate::view::{Viewport, unit_block_rect};
 
@@ -132,6 +133,9 @@ pub struct Editor {
     pub feeds: FeedFractions,
     /// Most recent successful results (check currency before showing them).
     pub results: Option<ResultSet>,
+    /// Session revision distinguishes successful solves with identical inputs or timestamps.
+    pub(crate) result_revision: u64,
+    pub(crate) stream_phase: StreamPhase,
     /// Roster of retained results after a component edit. Their fingerprints
     /// still drive stale status, but positional values need the original roster.
     result_components: Option<Vec<String>>,
@@ -180,6 +184,8 @@ impl Default for Editor {
             package: None,
             feeds: FeedFractions::new(),
             results: None,
+            result_revision: 0,
+            stream_phase: StreamPhase::default(),
             result_components: None,
             inventory_control: None,
             inventory_control_session: InventoryControlSession::default(),
@@ -813,6 +819,7 @@ impl Editor {
         match outcome {
             SolveOutcome::Solved(results) => {
                 self.results = Some(*results);
+                self.result_revision = self.result_revision.wrapping_add(1);
                 self.result_components = None;
                 self.failure = None;
                 self.status = None;
