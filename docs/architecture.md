@@ -20,7 +20,8 @@ from a library target plus a thin `main.rs`.
   ([VLLE status](vlle-status.md)).
   The [aqueous speciation API](aqueous-speciation.md) evaluates a fixed NaCl
   inventory with eNRTL and solves reduced reactive systems with a caller-provided
-  aqueous activity law.
+  aqueous activity law. The [bounded CO₂–water TP solver](reactive-co2-water-status.md)
+  couples carbonate speciation with binary vapor–liquid equilibrium.
 - `property-packages` supplies the immutable flowsheet packages behind the
   `FlowsheetPackage` interface: cubic (PR, PR-BM, SRK), NRTL-IG, GERG-2008 and
   EOS-CG-2021. Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`

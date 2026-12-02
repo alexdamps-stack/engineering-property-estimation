@@ -2,11 +2,13 @@
 //! the NRTL excess model with a gamma–phi liquid/vapor package.
 //! These are homogeneous evaluators; stability and flash live in `thermo-solvers`.
 mod activity;
+mod co2_water;
 mod cubic;
 mod derivatives;
 mod enrtl;
 mod nrtl;
 pub use activity::*;
+pub use co2_water::Co2WaterVolatility;
 pub use cubic::*;
 pub use enrtl::*;
 mod gerg;

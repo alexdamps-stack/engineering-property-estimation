@@ -1,0 +1,339 @@
+{
+  "schema": "reactive-co2-water-reference-1",
+  "generator": "Python stdlib 3.10+; direct mole fractions and charge cubic",
+  "input_sha256": {
+    "validation/electrolytes/reactive-co2-water-inputs-v1.json": "f16868fbcec08f97b1eba25fb3149b012126761b864558e382603a883a763d86",
+    "data/source-extracts/aqueous-speciation-v1.json": "b2d97913ac1e11b167e952c1fac47a2642bb21b83c013be93ccec0abb3cf0bd9",
+    "data/source-extracts/reactive-co2-water-v1.json": "ebd9dc321c6f9ad50945a891ddf6cb173de5b662d62cba7a520013d948283fe8",
+    "validation/electrolytes/generate-reactive-co2-water-reference.py": "f26892028e7b7f2ff1e5aa169d19121e6b64d7ef59c191cd14212edbf67a2f57"
+  },
+  "tolerances": {
+    "matched_apparent_moles": [
+      2e-12,
+      1e-09
+    ],
+    "matched_species_moles": [
+      2e-13,
+      2e-08
+    ],
+    "matched_fugacity_pa": [
+      2e-08,
+      2e-09
+    ],
+    "component_or_element_balance_mol": [
+      2e-12,
+      1e-10
+    ],
+    "charge_balance_equivalents": [
+      2e-14,
+      0
+    ],
+    "ln_mass_action_or_fugacity": [
+      2e-10,
+      0
+    ],
+    "observed_apparent_x_co2_in_standard_uncertainties": [
+      1.5,
+      0
+    ]
+  },
+  "observed_source": {
+    "citation": "Skylogianni, Perinu, Cervantes Gameros and Knuutila (2020), J. Chem. Thermodynamics 151, 106176, Table A.1, first pure-water point of VLE 1 and VLE 2",
+    "doi": "10.1016/j.jct.2020.106176",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "basis": "Liquid apparent CO2 mole fraction from bulk uptake. Pressure input is absolute Ptot. Pres predates CO2 injection, and PCO2 is the authors' difference, not a sampled equilibrium vapor composition.",
+    "reported_uncertainty_temperature_k": 0.1,
+    "reported_uncertainty_total_pressure_kpa": 0.9,
+    "reported_uncertainty_partial_pressure_kpa": 1.3,
+    "changes": "Two rows transcribed, pressure converted to Pa for TP, reported 100*x divided by 100. Feed [1,1] mol is synthetic to access the tie line."
+  },
+  "matched": [
+    {
+      "id": "pure-water",
+      "temperature_k": 298.15,
+      "pressure_pa": 100000.0,
+      "feed_moles": [
+        1.0,
+        0.0
+      ],
+      "liquid": {
+        "apparent_moles": [
+          1.0,
+          0.0
+        ],
+        "species_moles": {
+          "aqueous:water": 0.999999998198,
+          "aqueous:hydrogen-ion": 1.8015268e-09,
+          "aqueous:hydroxide": 1.8015268e-09
+        },
+        "fugacities_pa": [
+          3169.82447489,
+          0.0
+        ]
+      },
+      "vapor": null
+    },
+    {
+      "id": "trace-co2-liquid",
+      "temperature_k": 298.15,
+      "pressure_pa": 100000.0,
+      "feed_moles": [
+        1.0,
+        1e-10
+      ],
+      "liquid": {
+        "apparent_moles": [
+          1.0,
+          1e-10
+        ],
+        "species_moles": {
+          "aqueous:water": 0.999999998157,
+          "aqueous:carbon-dioxide": 1.86948793202e-11,
+          "aqueous:hydrogen-ion": 1.84265702178e-09,
+          "aqueous:hydroxide": 1.76131465206e-09,
+          "aqueous:bicarbonate": 8.12678716377e-11,
+          "aqueous:carbonate": 3.72490419827e-14
+        },
+        "fugacities_pa": [
+          3169.82447457,
+          0.00309670559899
+        ]
+      },
+      "vapor": null
+    },
+    {
+      "id": "fixed-feed-vapor-appears",
+      "temperature_k": 298.15,
+      "pressure_pa": 100000.0,
+      "feed_moles": [
+        1.0,
+        0.0015
+      ],
+      "liquid": {
+        "apparent_moles": [
+          0.99997013249,
+          0.000587067366372
+        ],
+        "species_moles": {
+          "aqueous:water": 0.999967968,
+          "aqueous:carbon-dioxide": 0.000584902878599,
+          "aqueous:hydrogen-ion": 2.1644901174e-06,
+          "aqueous:hydroxide": 1.50021622125e-12,
+          "aqueous:bicarbonate": 2.16448692709e-06,
+          "aqueous:carbonate": 8.4504922637e-13
+        },
+        "fugacities_pa": [
+          3167.95776488,
+          96832.0422351
+        ]
+      },
+      "vapor": {
+        "apparent_moles": [
+          2.98675103691e-05,
+          0.000912932633628
+        ],
+        "fugacities_pa": [
+          3167.95776488,
+          96832.0422351
+        ]
+      }
+    },
+    {
+      "id": "fixed-feed-vapor-disappears",
+      "temperature_k": 298.15,
+      "pressure_pa": 600000.0,
+      "feed_moles": [
+        1.0,
+        0.0015
+      ],
+      "liquid": {
+        "apparent_moles": [
+          1.0,
+          0.0015
+        ],
+        "species_moles": {
+          "aqueous:water": 0.99999653771,
+          "aqueous:carbon-dioxide": 0.00149653771045,
+          "aqueous:hydrogen-ion": 3.46229133762e-06,
+          "aqueous:hydroxide": 9.38787493214e-13,
+          "aqueous:bicarbonate": 3.46228870714e-06,
+          "aqueous:carbonate": 8.4584609931e-13
+        },
+        "fugacities_pa": [
+          3165.06591259,
+          247522.091101
+        ]
+      },
+      "vapor": null
+    },
+    {
+      "id": "bubble-side-liquid",
+      "temperature_k": 300.0,
+      "pressure_pa": 300000.0,
+      "feed_moles": [
+        0.998289739741,
+        0.00171026025855
+      ],
+      "liquid": {
+        "apparent_moles": [
+          0.998289739741,
+          0.00171026025855
+        ],
+        "species_moles": {
+          "aqueous:water": 0.99828600359,
+          "aqueous:carbon-dioxide": 0.00170652410905,
+          "aqueous:hydrogen-ion": 3.73615137683e-06,
+          "aqueous:hydroxide": 9.96576996951e-13,
+          "aqueous:bicarbonate": 3.73614862731e-06,
+          "aqueous:carbonate": 8.76469550401e-13
+        },
+        "fugacities_pa": [
+          3530.65566526,
+          296298.248523
+        ]
+      },
+      "vapor": null
+    },
+    {
+      "id": "bubble-side-split",
+      "temperature_k": 300.0,
+      "pressure_pa": 300000.0,
+      "feed_moles": [
+        0.998287766702,
+        0.00171223329837
+      ],
+      "liquid": {
+        "apparent_moles": [
+          0.998287754933,
+          0.00171124506721
+        ],
+        "species_moles": {
+          "aqueous:water": 0.99828401771,
+          "aqueous:carbon-dioxide": 0.00170750784472,
+          "aqueous:hydrogen-ion": 3.73722436694e-06,
+          "aqueous:hydroxide": 9.96287892697e-13,
+          "aqueous:bicarbonate": 3.73722161771e-06,
+          "aqueous:carbonate": 8.76468674185e-13
+        },
+        "fugacities_pa": [
+          3530.6521724,
+          296469.347828
+        ]
+      },
+      "vapor": {
+        "apparent_moles": [
+          1.176884053e-08,
+          9.88231155674e-07
+        ],
+        "fugacities_pa": [
+          3530.6521724,
+          296469.347828
+        ]
+      }
+    },
+    {
+      "id": "dew-side-split",
+      "temperature_k": 303.2,
+      "pressure_pa": 600000.0,
+      "feed_moles": [
+        0.00707693804458,
+        0.992923061955
+      ],
+      "liquid": {
+        "apparent_moles": [
+          9.96822267885e-07,
+          3.17773725108e-09
+        ],
+        "species_moles": {
+          "aqueous:water": 9.96817078434e-07,
+          "aqueous:carbon-dioxide": 3.17254780134e-09,
+          "aqueous:hydrogen-ion": 5.18945158062e-12,
+          "aqueous:hydroxide": 9.07628275543e-19,
+          "aqueous:bicarbonate": 5.18944880599e-12,
+          "aqueous:carbonate": 9.33502859547e-19
+        },
+        "fugacities_pa": [
+          4245.56897896,
+          595754.431021
+        ]
+      },
+      "vapor": {
+        "apparent_moles": [
+          0.00707594122231,
+          0.992923058777
+        ],
+        "fugacities_pa": [
+          4245.56897896,
+          595754.431021
+        ]
+      }
+    },
+    {
+      "id": "dew-side-vapor",
+      "temperature_k": 303.2,
+      "pressure_pa": 600000.0,
+      "feed_moles": [
+        0.00707495855195,
+        0.992925041448
+      ],
+      "liquid": null,
+      "vapor": {
+        "apparent_moles": [
+          0.00707495855195,
+          0.992925041448
+        ],
+        "fugacities_pa": [
+          4244.97513117,
+          595755.024869
+        ]
+      }
+    },
+    {
+      "id": "pure-co2",
+      "temperature_k": 303.2,
+      "pressure_pa": 600000.0,
+      "feed_moles": [
+        0.0,
+        1.0
+      ],
+      "liquid": null,
+      "vapor": {
+        "apparent_moles": [
+          0.0,
+          1.0
+        ],
+        "fugacities_pa": [
+          0.0,
+          600000.0
+        ]
+      }
+    }
+  ],
+  "observed": [
+    {
+      "id": "VLE-1-303.1K",
+      "temperature_k": 303.1,
+      "pressure_pa": 200300.0,
+      "feed_moles": [
+        1.0,
+        1.0
+      ],
+      "measured_apparent_x_co2": 0.00108,
+      "u_measured_apparent_x_co2": 0.00015,
+      "equation_apparent_x_co2": 0.00104960579136
+    },
+    {
+      "id": "VLE-2-303.1K",
+      "temperature_k": 303.1,
+      "pressure_pa": 168200.0,
+      "feed_moles": [
+        1.0,
+        1.0
+      ],
+      "measured_apparent_x_co2": 0.00087,
+      "u_measured_apparent_x_co2": 6e-05,
+      "equation_apparent_x_co2": 0.000877996733885
+    }
+  ]
+}

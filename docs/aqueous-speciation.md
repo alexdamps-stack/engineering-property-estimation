@@ -11,6 +11,9 @@ then select both carbonate reactions, and every constructed system selects
 water dissociation. NaCl maps directly to dissolved sodium and chloride.
 Call `assemble_reactive_aqueous_system` to select this same reaction network
 explicitly for a water and dissolved CO₂ feed without a salt trigger.
+The [reactive CO₂–water TP solver](reactive-co2-water-status.md) uses a separate
+bounded assembly of this network to partition apparent water and CO₂ between
+phases.
 
 The [versioned extract](../data/source-extracts/aqueous-speciation-v1.json)
 contains exact aliases, apparent-to-true coefficients, integer element counts
