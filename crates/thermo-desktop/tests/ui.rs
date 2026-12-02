@@ -3391,7 +3391,7 @@ fn relief_valve_inspector_enables_the_ideal_basis_and_shows_the_nozzle_estimate(
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Choked ideal gas").click();
     h.run();
-    h.get_by_label("Back pressure");
+    h.get_by_label("Absolute back pressure");
     h.get_by_label("Gas cp/cv");
     let ed = h.state_mut().editor_mut();
     assert_eq!(
@@ -3417,6 +3417,32 @@ fn relief_valve_inspector_enables_the_ideal_basis_and_shows_the_nozzle_estimate(
     finish_solve(&mut h);
     h.get_by_label("Ideal sonic throat area");
     h.get_by_label("Ideal choking limit (back pressure)");
+
+    h.get_by_label("Subcritical ideal gas").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.fs.unit(relief).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::ReliefValve(
+            ReliefValveSpec::SubcriticalIdealGas {
+                back_pressure_pa: Some(101_325.0),
+                heat_capacity_ratio: Some(1.4),
+            },
+        ))
+    );
+    ed.fs.set_spec(
+        relief,
+        UnitSpec::HeatTransport(HeatTransportSpec::ReliefValve(
+            ReliefValveSpec::SubcriticalIdealGas {
+                back_pressure_pa: Some(235_000.0),
+                heat_capacity_ratio: Some(1.4),
+            },
+        )),
+    );
+    h.run();
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Ideal subcritical throat area");
 }
 
 #[test]

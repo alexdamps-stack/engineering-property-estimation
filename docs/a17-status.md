@@ -59,9 +59,9 @@ driving a compressor). The machines call the package PS flash (`FlowsheetPackage
 |---|---|---|---|---|---|
 | Air cooler | #179 | calculated (partial) | Specify process outlet temperature, nonpositive duty, fixed terminal approach, or effective UA. Choose specified airflow and power or [fixed-speed fan curve rating](air-cooler-fan-rating.md) with a calibrated air-path resistance. | Analytical pressure intersection and countercurrent effectiveness, sensible-air and fan energy balances, TP/PH agreement, terminal feasibility and failure cases. | One material inlet and one outlet. ISO asset `s2-x2505-heat-exchanger-with-finned-tube-and-fan`. |
 | Fired heater | #180 | calculated | Specify process outlet temperature, nonnegative process duty, or duty from an energy stream, with an assigned pressure drop. | Reverse of the independent process cooler reference for PR and PR-BM, plus sign, connection and zero-flow checks. | Duty-only model with one material inlet and one outlet. ISO asset `s2-2533-furnace`. |
-| Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on the fixed passes. Close the balance on one pass or allocate the remainder across two or more automatic passes on one side. | Independent dilute-gas heat-capacity integrals, capacity and internal pinch failures, heat closure, and v4 reload checks. | Full-span countercurrent feasibility with prescribed or capacity-proportional duties. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
+| Multi-stream exchanger | #181 | calculated (partial) | For 2–12 material passes, assign each direction and pressure drop. Specify outlet temperature, signed duty or a fixed terminal approach on the fixed passes. Close the balance on one pass or allocate the remainder across two or more automatic passes on one side. | Independent dilute-gas and propane phase-change references, capacity and internal pinch failures, heat closure, and v4 reload checks. | Full-span countercurrent feasibility with prescribed or capacity-proportional duties and refinement near sampled phase changes. Retains ISO asset `s2-2516-heat-exchanger-of-plate-type`. |
 | Pipe segment | #183 | calculated (partial) | Choose incompressible liquid, low-Mach compressible gas, or homogeneous vapor–liquid flow. Assign length, inside diameter, Darcy friction factor and signed elevation change. An optional reference density applies to liquid flow. | Independent pressure and energy cases, phase and domain failures, and v4 reload. | Adiabatic full-bore flow. The vapor–liquid mode requires equal phase velocities and both phases throughout. Retains ISO asset `s6-x322-pipeline-with-thermal-insulation`. |
-| Relief valve | #184 | calculated (partial) | Opt in to a choked ideal-gas case with a prescribed inlet relief load, absolute back pressure and constant `cp/cv`. | NASA Glenn closed-form reference, NACA sonic ratios, and project tests for balances, rejection cases and v4 persistence. | Ideal sonic throat-area estimate only. [Relief valve basis](a17-relief-valve.md) |
+| Relief valve | #184 | calculated (partial) | Opt in to a choked or subcritical ideal-gas case with a prescribed inlet relief load, absolute back pressure and constant `cp/cv`. | NASA Glenn references, NACA sonic and subsonic ratios, and project tests for the regime boundary, balances, diagnostics and v4 persistence. | Ideal throat-area estimate. [Relief valve basis](a17-relief-valve.md) |
 
 The air cooler and fired heater carry the process molar flow and overall composition through one
 equilibrium outlet. Assigned outlet temperature uses TP and derives process duty
@@ -236,35 +236,45 @@ maximization.
 
 **Full-span zones** also checks the minimum approach inside the exchanger.
 The pass outlet calculations above supply the terminal states for the
-analysis. Divide the total heat transfer into 32 equal duty intervals,
+analysis. Start with 32 equal duty intervals,
 ordered from the cold end (hot outlets and cold inlets) to the hot end
 (hot inlets and cold outlets). For fraction $f$ in that direction,
 interpolate each pass's molar enthalpy and pressure between its two
-terminal values and obtain temperature by PH equilibrium. In each
-interval every pass exchanges $1/32$ of its signed total duty. The
-endpoint heat balance therefore closes each modeled zone to the same
-relative accuracy. Flowing zero-duty passes still participate in the
-approach check.
+terminal values and obtain temperature and phase labels by PH equilibrium.
+Between any two planes, each pass exchanges the same fraction of its signed
+total duty. The endpoint heat balance therefore closes each modeled zone to
+the same relative accuracy. Flowing zero-duty passes still participate in
+the approach check.
 
-Temperature is piecewise linear between calculated planes. The lowest hot
-temperature minus the highest cold temperature at each plane gives the
-limiting pair there. Each pair's difference is linear within a zone, so
-its modeled minimum occurs at a boundary. The interior comparison allows
-$10^{-6}$ K of PH temperature noise. The result reports the smallest
-gap, pass numbers and the fraction of duty from the cold end. An approach
-violation or failed interior flash fails the solve with pass and location
-context. If either side has no flowing pass, there is no pinch result.
+Bisect an interval when the sampled counts of active vapor, liquid or
+supercritical phases differ on any pass. Check both halves in order from
+the cold end until each detected transition is bracketed within $1/8192$
+of total duty. Each added plane evaluates all flowing passes, with a limit
+of 192 added planes. If another plane is needed at the limit, the solve
+fails with the one-based pass number and unresolved duty interval. This
+bounds the zone check to 2,676 interior PH evaluations at 12 flowing
+passes, with fewer for unchanged states.
+
+The lowest hot temperature minus the highest cold temperature at each
+sampled plane gives the limiting pair there. The interior comparison
+allows $10^{-6}$ K of PH temperature noise. The result reports the smallest
+sampled gap, pass numbers and the fraction of duty from the cold end. An
+approach violation or failed interior flash fails the solve with pass and
+location context. If either side has no flowing pass, there is no pinch
+result.
 
 This is a bounded feasibility check under an assumed proportional duty
 allocation and linear pressure variation in the duty coordinate. A different
-heat allocation can change the minimum approach. The check can capture phase
-change at sampled states, and a feature narrower than the mesh can escape
-detection. With zero transferred duty, the normalized coordinate still
-interpolates pressure. Physical position, area and local conductance require
-geometry and a heat-transfer model. The remaining A15/A17 scope includes
-general heat-allocation optimization, phase-zone refinement, intermediate
-pass entries and exits, pressure profiles from hydraulics, and UA, area
-and plate-fin rating.
+heat allocation can change the minimum approach. The refinement helps where
+PH reports a phase change across sampled duty planes. A phase excursion that
+begins and ends inside an interval with matching sampled phases can escape
+detection, as can a minimum driven by curvature inside a single phase or
+within a resolved transition bracket. With zero transferred duty, the
+normalized coordinate still interpolates pressure. Physical position, area
+and local conductance require geometry and a heat-transfer model. The
+remaining A15/A17 scope includes general heat-allocation optimization,
+intermediate pass entries and exits, pressure profiles from hydraulics, and
+UA, area and plate-fin rating.
 See the
 [A15 specification goal](development-plan.md) and
 [Watson and Barton, Simulation and Design Methods for Multiphase Multistream Heat Exchangers](https://skoge.folk.ntnu.no/prost/proceedings/dycops-cab-2016/proceedings/media/papers/0172.pdf).
@@ -278,6 +288,15 @@ terminal gaps exceed 10 K. Where the condensing and boiling plateaus
 overlap, the difference between the saturation temperatures determines
 the approach. The test compares the feasible interior minimum to the
 [NIST Chemistry WebBook Antoine correlation](https://webbook.nist.gov/cgi/cbook.cgi?ID=C74986&Mask=4&Type=ANTOINE).
+
+A second propane case uses the
+[independent teqp/Cantera PR saturation reference](../validation/fixtures/ph-v1.json)
+at 280 K to set the hot dew point and cold bubble point at 33.0% and 32.2% of
+duty. Both passes are on the same isobaric saturation plateau in that
+interval, so the reference gap is 0 K. The original grid has a minimum of
+about 0.301 K and would accept a 0.2 K approach. The refined calculation
+rejects that approach and reports the plateau pinch in a solve with a 0 K
+approach.
 
 Version 4 records each automatic pass as `"thermal": "automatic_duty"`,
 with the same pass numbering and pressure drop fields as explicit modes.

@@ -103,7 +103,7 @@ pub struct UnitOutput {
     pub three_phase_column: Option<multiphase::ThreePhaseColumnResult>,
     /// Stages, isentropic states and power of a rotating machine.
     pub rotating: Option<rotating::RotatingResult>,
-    /// Ideal choked-gas nozzle estimate for a prescribed relief case (#184).
+    /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<heat_transport::ReliefValveEstimate>,
     /// Material crossing the flowsheet boundary at this unit.
     pub material_exchange: Option<MaterialExchange>,
