@@ -189,7 +189,7 @@ This workflow is also the A9 acceptance script.
 
 ### 4.6 Status and error display
 
-Each unit and stream has one status. Status uses **color, shape and text**. Equipment drawings stay neutral. Blue CAD grips mark selection, and a continuous outline marks keyboard focus.
+Each unit and stream has one status. Status uses **color, shape and text**. Equipment drawings stay neutral. CAD grips mark selection, and a continuous outline marks keyboard focus.
 
 | Status | Canvas | Values in tables |
 |---|---|---|
@@ -201,6 +201,10 @@ Each unit and stream has one status. Status uses **color, shape and text**. Equi
 | Stale (input changed since last solve) | Neutral dashes and dashed outline | Readable italic values with "Stale (recalculate)" status |
 
 Messages with an associated unit link to it. Click a link or activate it with the keyboard to select the unit, bring it into view and open its inspector. When the message names a specification the inspector can identify, it scrolls to the corresponding control and gives it keyboard focus. Other linked messages show the diagnostic alongside the unit's specifications. Flowsheet-wide messages stay in the Messages pane.
+
+Open **View → Theme** to choose Light Classic, Dark Classic, Blueprint, Drafting Paper or High Contrast. The setting applies to Flowsheet and Properties and is saved as a desktop preference. Before a preset is selected, the app uses the system's light or dark appearance.
+
+Use **View → Stream overlay** to color solved material streams by absolute pressure, temperature or phase. The pressure and temperature legends show the range of current results in the active display units. Stale, failed and unavailable results use status marks.
 
 ### 4.7 GUI framework candidates
 

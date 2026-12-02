@@ -13,6 +13,7 @@ use eframe::egui::{
 use flowsheet_core::{CalculationStatus, PaletteCategory, UnitId, UnitKind};
 use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
 
+use crate::appearance::ThemePreset;
 use crate::canvas;
 use crate::canvas_dialog::CanvasDialog;
 use crate::component_editor::ComponentEditor;
@@ -84,6 +85,7 @@ pub struct FlowsheetApp {
     /// Palette categories toggled away from [`palette_open_by_default`].
     palette_toggled: BTreeSet<PaletteCategory>,
     workspace_layout: WorkspaceLayout,
+    theme_preset: Option<ThemePreset>,
     stream_overlay: StreamOverlay,
 }
 
@@ -114,9 +116,10 @@ impl FlowsheetApp {
         app
     }
 
-    /// Restores application-wide panel preferences from the desktop storage.
+    /// Restores application-wide panel and appearance preferences from desktop storage.
     pub fn with_saved_workspace_layout(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
         self.workspace_layout = WorkspaceLayout::load(storage);
+        self.theme_preset = ThemePreset::load(storage);
         self
     }
 
@@ -267,7 +270,7 @@ impl FlowsheetApp {
 
 impl eframe::App for FlowsheetApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        ui_style::install(ui);
+        ui_style::install(ui, self.theme_preset);
         let ctx = ui.ctx().clone();
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -365,6 +368,9 @@ impl eframe::App for FlowsheetApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.workspace_layout.save(storage);
+        if let Some(preset) = self.theme_preset {
+            preset.save(storage);
+        }
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -686,6 +692,18 @@ impl FlowsheetApp {
                             self.stream_overlay = mode;
                         }
                     }
+                    ui.separator();
+                    ui.label("Theme");
+                    let selected = self
+                        .theme_preset
+                        .unwrap_or_else(|| ThemePreset::classic(ui.ctx().theme()));
+                    for preset in ThemePreset::ALL {
+                        let response = ui.radio(selected == preset, preset.label());
+                        if menu_bar::item(ui, &response, Role::MenuItemRadio) {
+                            self.theme_preset = Some(preset);
+                            ui.request_repaint();
+                        }
+                    }
                 }
             },
         );
@@ -804,7 +822,7 @@ fn solve_controls(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn status_bar(ui: &mut Ui, ed: &mut Editor, messages_enabled: bool) -> bool {
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let fps = ed.fingerprints();
     let failure = ed.failure.as_ref();
     let failed = failure.is_some_and(|f| f.inputs == fps.combined());
@@ -990,7 +1008,7 @@ fn palette_item(ui: &mut Ui, ed: &mut Editor, kind: UnitKind) {
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, 4, visuals.weak_bg_fill);
     }
-    Theme::from_visuals(ui.visuals()).focus_outline(ui, &response, 0.0);
+    Theme::for_ui(ui).focus_outline(ui, &response, 0.0);
     if response.gained_focus() {
         response.scroll_to_me(None);
     }

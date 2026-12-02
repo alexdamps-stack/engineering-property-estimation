@@ -138,7 +138,7 @@ impl ComponentEditor {
         }
         let selected = self.selected();
         if let Some(error) = &self.error {
-            ui.colored_label(Theme::from_visuals(ui.visuals()).error, error);
+            ui.colored_label(Theme::for_ui(ui).error, error);
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {

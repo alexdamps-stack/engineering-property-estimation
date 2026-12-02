@@ -185,7 +185,7 @@ impl ConnectionForm {
             self.error.clone_from(&ed.status);
         }
         if let Some(error) = &self.error {
-            let message = ui.colored_label(Theme::from_visuals(ui.visuals()).error, error);
+            let message = ui.colored_label(Theme::for_ui(ui).error, error);
             ui.ctx().accesskit_node_builder(message.id, |node| {
                 node.set_role(Role::Alert);
                 node.set_label(error.as_str());

@@ -22,7 +22,7 @@ impl PropertyAnalysis {
         units: DisplayUnits,
         package: &Result<PreparedPackage, String>,
     ) {
-        let theme = Theme::from_visuals(ui.visuals());
+        let theme = Theme::for_ui(ui);
         let mut submitted = false;
         match package {
             Ok(package) if package.selection().variant == PackageChoice::EosCg2021 => {
@@ -172,7 +172,7 @@ impl Report {
         current: bool,
         plot_quantity: &mut PlotQuantity,
     ) {
-        let theme = Theme::from_visuals(ui.visuals());
+        let theme = Theme::for_ui(ui);
         section_heading(
             ui,
             if current {

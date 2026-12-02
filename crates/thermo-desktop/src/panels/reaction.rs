@@ -141,7 +141,7 @@ fn reactions_form(
         .small()
         .weak(),
     );
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let mut remove = None;
     for (k, r) in reactions.iter_mut().enumerate() {
         ui.add_space(4.0);
@@ -239,7 +239,7 @@ fn yields_form(
         .small()
         .weak(),
     );
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let named: Vec<String> = yields
         .iter()
         .map(|(c, _)| c.clone())
@@ -349,7 +349,7 @@ fn equilibrium_form(ui: &mut Ui, reactions: &mut Vec<EquilibriumReaction>, compo
         .small()
         .weak(),
     );
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let mut remove = None;
     for (k, r) in reactions.iter_mut().enumerate() {
         if item_frame(ui, &format!("Reaction {}", k + 1), |ui| {
@@ -431,7 +431,7 @@ fn arrhenius_rows(ui: &mut Ui, k: &mut Arrhenius) {
             }
         }
         None => {
-            let warning = Theme::from_visuals(ui.visuals()).warning;
+            let warning = Theme::for_ui(ui).warning;
             ui.label(RichText::new("required").italics().color(warning));
             if ui.small_button("Enter value").clicked() {
                 k.pre_exponential = Some(1.0);
@@ -510,7 +510,7 @@ fn kinetics_form(ui: &mut Ui, kinetics: &mut Kinetics, components: &[String]) {
         .small()
         .weak(),
     );
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     egui::Grid::new("catalyst").num_columns(2).show(ui, |ui| {
         ui.label("Catalyst bulk density");
         ui.horizontal(|ui| match &mut kinetics.catalyst_bulk_density_kg_m3 {

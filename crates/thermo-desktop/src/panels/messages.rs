@@ -150,7 +150,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
 }
 
 pub(super) fn messages(ui: &mut Ui, items: &[Message]) -> Option<Message> {
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
