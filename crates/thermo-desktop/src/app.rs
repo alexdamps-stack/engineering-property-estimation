@@ -22,6 +22,7 @@ use crate::menu_bar::{self, Menu};
 use crate::model_editor::ModelEditor;
 use crate::panels::{self, BottomTab, ProjectAction};
 use crate::project_setup::ProjectSetup;
+use crate::property_analysis::PropertyAnalysis;
 use crate::stream_overlay::StreamOverlay;
 use crate::symbols::{Theme, draw_palette_unit};
 use crate::ui_style;
@@ -70,6 +71,7 @@ pub struct FlowsheetApp {
     reveal_unit: Option<UnitId>,
     workspace_tab: WorkspaceTab,
     project_setup: Option<ProjectSetup>,
+    property_analysis: PropertyAnalysis,
     component_editor: Option<ComponentEditor>,
     component_editor_origin: WorkspaceTab,
     model_editor: Option<ModelEditor>,
@@ -280,6 +282,9 @@ impl eframe::App for FlowsheetApp {
             }
         }
         self.shortcuts(&ctx);
+        self.property_analysis
+            .sync_project(self.editor.project_generation, self.editor.package.as_ref());
+        self.property_analysis.poll();
         if self
             .model_editor
             .as_ref()
@@ -476,7 +481,13 @@ impl FlowsheetApp {
                 }
             } else {
                 let action = ScrollArea::vertical()
-                    .show(ui, |ui| panels::project_properties(ui, &mut self.editor))
+                    .show(ui, |ui| {
+                        panels::project_properties(
+                            ui,
+                            &mut self.editor,
+                            &mut self.property_analysis,
+                        )
+                    })
                     .inner;
                 self.handle_project_action(action);
             }

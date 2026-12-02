@@ -16,6 +16,7 @@ use crate::component_picker::component_database;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::model_edit::embedded_interactions;
+use crate::property_analysis::PropertyAnalysis;
 use crate::ui_style::{SECTION_SPACE, section_heading};
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity};
 
@@ -43,7 +44,11 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
     }
 }
 
-pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<ProjectAction> {
+pub(crate) fn project_properties(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    analysis: &mut PropertyAnalysis,
+) -> Option<ProjectAction> {
     let package = ed.package.as_ref()?;
 
     ui.heading(RichText::new("Components").strong());
@@ -91,7 +96,7 @@ pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<Project
             UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(_))
         )
     }) {
-        section(ui, "Stream Cutter package assignments", |ui| {
+        project_section(ui, "Stream Cutter package assignments", |ui| {
             cutter = cutter_assignments(ui, &ed.fs, prepared, package.variant);
         });
     }
@@ -100,17 +105,17 @@ pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<Project
     ui.horizontal(|ui| units_dropdown(ui, &mut ed.units));
 
     section_heading(ui, "Reference data");
-    section(ui, "Binary interactions", |ui| {
+    project_section(ui, "Binary interactions", |ui| {
         binary_interactions(ui, package)
     });
-    section(ui, "PH bounds, model and data identity", |ui| {
+    project_section(ui, "PH bounds, model and data identity", |ui| {
         package_identity(ui, package, cached.provenance.as_ref());
     });
-    section(ui, "Pure-component database", |ui| {
+    project_section(ui, "Pure-component database", |ui| {
         pure_components(ui, package, ed.units)
     });
     if !package.pseudo_components.is_empty() {
-        section(
+        project_section(
             ui,
             &format!("Pseudo-components ({})", package.pseudo_components.len()),
             |ui| {
@@ -118,6 +123,11 @@ pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<Project
             },
         );
     }
+
+    ui.add_space(SECTION_SPACE);
+    project_section(ui, "Property analysis", |ui| {
+        analysis.show(ui, ed.units, &cached.built);
+    });
 
     if edit.clicked() {
         Some(ProjectAction::EditComponents(edit.id))
@@ -128,7 +138,7 @@ pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<Project
     }
 }
 
-fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+pub(crate) fn project_section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     let header = egui::CollapsingHeader::new(title)
         .show(ui, body)
         .header_response;
@@ -198,7 +208,7 @@ fn model_scope(ui: &mut Ui, package: &PackageSelection) {
     ));
 }
 
-fn interaction_source(package: &PackageSelection) -> &str {
+pub(crate) fn interaction_source(package: &PackageSelection) -> &str {
     if let Some(embedded) = embedded_interactions(package.variant) {
         embedded
     } else if package.interaction_source.trim().is_empty() {

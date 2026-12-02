@@ -22,10 +22,11 @@ mod unit;
 use messages::messages;
 pub(crate) use messages::{Message, messages_of};
 use project::project_shortcuts;
-pub(crate) use project::{project_properties, units_dropdown};
+pub(crate) use project::{interaction_source, project_properties, project_section, units_dropdown};
 use stream::stream_properties;
 use stream_table::stream_table;
 pub use stream_table::stream_table_tsv;
+pub(crate) use stream_table::{accessibility_bounds, finish_row, set_cell_role};
 use unit::unit_properties;
 
 /// Tabs of the bottom panel.

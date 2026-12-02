@@ -4893,6 +4893,122 @@ fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
 }
 
 #[test]
+fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_results() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+    use thermo_desktop::units::DisplayUnits;
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut()
+        .new_project(PackageSelection::zero_interactions(
+            PackageChoice::PengRobinson,
+            vec!["methane".into(), "propane".into()],
+            "Synthetic zero-kij fixture",
+        ));
+    let baseline = app.editor().to_project().unwrap();
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Property analysis")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Run analysis").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Enter a mole fraction from 0 to 1 for methane.");
+
+    let fill = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.step();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(value.into()));
+        h.step();
+    };
+    h.get_by_label("Temperature sweep").focus();
+    h.run();
+    key(&mut h, Key::Space);
+    for (label, value) in [
+        ("Absolute pressure (bar(a))", "30"),
+        ("Start temperature (°C)", "-23.15"),
+        ("End temperature (°C)", "-3.15"),
+        ("Samples (2–41)", "3"),
+        ("methane mole fraction", "0.5"),
+        ("propane mole fraction", "0.5"),
+    ] {
+        fill(&mut h, label, value);
+    }
+
+    h.get_by_label("Run analysis").focus();
+    h.step();
+    key(&mut h, Key::Enter);
+    let started = std::time::Instant::now();
+    while h
+        .query_by_label("Completed 3 of 3 requested points.")
+        .is_none()
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+    assert!(!h.state().editor().is_solving());
+    assert!(h.state().editor().failure.is_none());
+    h.get_by_label_contains("Molar enthalpy · -11913.6 to -9401.31 kJ/kmol vs");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Run inputs and provenance")
+        .focus();
+    h.step();
+    key(&mut h, Key::Enter);
+    h.get_by_label_contains("Caloric reference ·");
+    h.get_by_label("methane · 0.5");
+    key(&mut h, Key::Enter);
+    let table = h.get_by_role_and_label(Role::Table, "Property analysis results");
+    table.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (kJ/kmol)");
+    table.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (%)");
+    table.get_by_role_and_label(Role::Cell, "38.9974 %");
+    let first = table.get_by_role_and_label(Role::RowHeader, "Temperature -23.1500 °C");
+    first.focus();
+    h.step();
+    let first = h.get_by_role_and_label(Role::RowHeader, "Temperature -23.1500 °C");
+    assert!(first.is_focused());
+    assert!(
+        first
+            .accesskit_node()
+            .description()
+            .unwrap()
+            .contains("Molar enthalpy -11913.6 kJ/kmol")
+    );
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::RowHeader, "Temperature -13.1500 °C")
+            .is_focused()
+    );
+
+    h.state_mut().editor_mut().units = DisplayUnits::Si;
+    h.step();
+    h.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (J/mol)");
+    h.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (mol/mol)");
+    h.get_by_role_and_label(Role::Cell, "0.389974 mol/mol");
+    h.get_by_role_and_label(Role::RowHeader, "Temperature 250.000 K");
+    h.get_by_label("Analysis results");
+    assert!(h.query_by_label("Previous analysis results").is_none());
+    fill(&mut h, "Absolute pressure (Pa(a))", "4000000");
+    h.get_by_label("Previous analysis results");
+    h.get_by_label_contains("TP flash · PR · 3.0000e6 Pa(a)");
+    h.get_by_role_and_label(Role::Cell, "0.389974 mol/mol");
+    assert!(!h.state().editor().is_solving());
+
+    h.state_mut().editor_mut().load_project(baseline.clone());
+    h.step();
+    assert!(
+        h.query_by_role_and_label(Role::Table, "Property analysis results")
+            .is_none()
+    );
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+}
+
+#[test]
 fn snapshot_project_properties_compact() {
     use egui::accesskit::Role;
 
@@ -4955,6 +5071,12 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
         .click();
     h.run();
     h.get_by_label_contains("No constants or ideal-gas caloric record");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Property analysis")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label_contains("EOS-CG-2021 provides gas-branch properties only.");
+    assert!(h.query_by_label("Run analysis").is_none());
 }
 
 #[test]

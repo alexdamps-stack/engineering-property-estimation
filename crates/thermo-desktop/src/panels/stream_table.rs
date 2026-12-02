@@ -338,7 +338,7 @@ impl StreamRow<'_> {
     }
 }
 
-fn set_cell_role(cell: &Response, role: Role, row: usize, col: usize) {
+pub(crate) fn set_cell_role(cell: &Response, role: Role, row: usize, col: usize) {
     cell.ctx.accesskit_node_builder(cell.id, |node| {
         node.set_role(role);
         node.set_row_index(row);
@@ -346,7 +346,7 @@ fn set_cell_role(cell: &Response, role: Role, row: usize, col: usize) {
     });
 }
 
-fn finish_row(ui: &mut Ui, index: usize, cells: &[Response]) -> NodeId {
+pub(crate) fn finish_row(ui: &mut Ui, index: usize, cells: &[Response]) -> NodeId {
     let row = ui.new_child(
         UiBuilder::new()
             .id_salt(("row", index))
@@ -370,7 +370,7 @@ fn finish_row(ui: &mut Ui, index: usize, cells: &[Response]) -> NodeId {
     id.accesskit_id()
 }
 
-fn accessibility_bounds(rect: Rect) -> egui::accesskit::Rect {
+pub(crate) fn accessibility_bounds(rect: Rect) -> egui::accesskit::Rect {
     egui::accesskit::Rect::new(
         rect.min.x.into(),
         rect.min.y.into(),

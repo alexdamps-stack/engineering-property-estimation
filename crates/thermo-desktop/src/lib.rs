@@ -25,6 +25,7 @@ mod model_edit;
 mod model_editor;
 pub mod panels;
 mod project_setup;
+mod property_analysis;
 mod solve;
 mod stream_overlay;
 pub mod symbols;
