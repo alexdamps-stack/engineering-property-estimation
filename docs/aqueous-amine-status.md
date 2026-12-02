@@ -2,6 +2,9 @@
 
 Orca Item 81 · [#287 solvent package](https://github.com/alexdamps-stack/engineering-property-estimation/issues/287) · [#286 reactive flashes](https://github.com/alexdamps-stack/engineering-property-estimation/issues/286) · [#282 electrolyte foundation](https://github.com/alexdamps-stack/engineering-property-estimation/issues/282)
 
+The [mixed-solvent eNRTL equation layer and Akula audit](mixed-enrtl-status.md)
+records the requirements for a separate, formulation-matched reactive dataset.
+
 ## Native calculation available
 
 `thermo_data::aqueous::solvent::mea_chemistry()` loads [the versioned chemistry extract](../data/source-extracts/aqueous-mea-v1.json). Call `dataset.assemble(feed_moles, temperature, pressure)` with apparent water, monoethanolamine and optionally dissolved CO₂, then call `thermo_solvers::speciation::speciate_aqueous` on the assembled liquid with an explicit, matched activity provider. The MEA component identifier is local to this aqueous catalog. Package construction still requires the complete embedded component record.

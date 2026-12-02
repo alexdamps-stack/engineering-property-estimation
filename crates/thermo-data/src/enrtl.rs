@@ -3,6 +3,8 @@
 
 use thermo_types::DataMetadata;
 
+pub mod mixed;
+
 /// Isothermal, completely dissociated NaCl in water. All entries are explicit.
 pub struct EnrtlNaclParameters {
     /// Water, cation, anion, in that order.

@@ -1,5 +1,8 @@
 # Aqueous eNRTL model slice for #284
 
+The [mixed-solvent Akula formulation](mixed-enrtl-status.md) has its own
+equations, parameter records and numerical evidence.
+
 The native Rust evaluator covers homogeneous liquid water with one completely
 dissociated 1:1 electrolyte, NaCl, at 298.15 K and 101325 Pa. The nominal ambient
 pressure is a project domain choice for the pressure-independent isothermal fit.

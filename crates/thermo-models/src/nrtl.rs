@@ -4,94 +4,12 @@
 //! τ_ij = t0_ij + t1_ij/T + t2_ij ln(T/K) + t3_ij T, α_ij = α_ji = a0_ij + a1_ij T.
 //! τ_ij ≠ τ_ji in general (directed); every diagonal term is zero. First and second
 //! temperature derivatives are propagated analytically (second-order jets).
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use crate::derivatives::Jet;
 use thermo_data::{AlphaTerms, LiquidDatabase, TauTerms};
 use thermo_types::{
     COMPOSITION_SUM_TOLERANCE, CalculationError as Error, ComponentId, InputError,
     MOLAR_GAS_CONSTANT as R, ModelMetadata, Temperature, ValidityStatus,
 };
-
-/// Value with first and second temperature derivatives.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Jet {
-    v: f64,
-    d: f64,
-    dd: f64,
-}
-
-impl Jet {
-    const fn constant(v: f64) -> Self {
-        Self { v, d: 0.0, dd: 0.0 }
-    }
-    fn exp(self) -> Self {
-        let e = self.v.exp();
-        Self {
-            v: e,
-            d: e * self.d,
-            dd: e * (self.dd + self.d * self.d),
-        }
-    }
-}
-
-impl Add for Jet {
-    type Output = Self;
-    fn add(self, o: Self) -> Self {
-        Self {
-            v: self.v + o.v,
-            d: self.d + o.d,
-            dd: self.dd + o.dd,
-        }
-    }
-}
-impl Sub for Jet {
-    type Output = Self;
-    fn sub(self, o: Self) -> Self {
-        Self {
-            v: self.v - o.v,
-            d: self.d - o.d,
-            dd: self.dd - o.dd,
-        }
-    }
-}
-impl Neg for Jet {
-    type Output = Self;
-    fn neg(self) -> Self {
-        Self {
-            v: -self.v,
-            d: -self.d,
-            dd: -self.dd,
-        }
-    }
-}
-impl Mul for Jet {
-    type Output = Self;
-    fn mul(self, o: Self) -> Self {
-        Self {
-            v: self.v * o.v,
-            d: self.d * o.v + self.v * o.d,
-            dd: self.dd * o.v + 2.0 * self.d * o.d + self.v * o.dd,
-        }
-    }
-}
-impl Mul<f64> for Jet {
-    type Output = Self;
-    fn mul(self, o: f64) -> Self {
-        Self {
-            v: self.v * o,
-            d: self.d * o,
-            dd: self.dd * o,
-        }
-    }
-}
-impl Div for Jet {
-    type Output = Self;
-    fn div(self, o: Self) -> Self {
-        let q = self.v / o.v;
-        let d = (self.d - q * o.d) / o.v;
-        let dd = (self.dd - 2.0 * d * o.d - q * o.dd) / o.v;
-        Self { v: q, d, dd }
-    }
-}
 
 type JetMatrix = Vec<Vec<Jet>>;
 
