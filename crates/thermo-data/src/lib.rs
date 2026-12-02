@@ -10,6 +10,7 @@ mod transport;
 pub use transport::*;
 mod assay;
 pub use assay::*;
+pub mod aqueous;
 mod distillation_curves;
 pub use distillation_curves::*;
 mod pseudo;

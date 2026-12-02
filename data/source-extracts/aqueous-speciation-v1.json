@@ -1,0 +1,78 @@
+{
+  "schema": "aqueous-speciation-1",
+  "version": "1.0.0",
+  "equilibrium_constant_basis": "molality_infinite_dilution_pure_liquid_water",
+  "temperature_k": 298.15,
+  "pressure_pa": 101325.0,
+  "max_apparent_solute_mol_per_kg_water": 1.0,
+  "water_molar_mass_kg_per_mol": 0.018015268,
+  "source": "Parkhurst (1995), USGS WRI 95-4227, Attachment B, PHREEQC.DAT; water molar mass from the embedded water component",
+  "source_url": "https://pubs.usgs.gov/wri/1995/4227/report.pdf#page=144",
+  "source_notice": "Three tabulated log K values from the USGS report. Apparent-feed mappings and the reduced-system domain are authored for this project.",
+  "species": [
+    { "id": "aqueous:water", "charge": 0, "elements": { "H": 2, "O": 1 }, "solvent": true },
+    { "id": "aqueous:hydrogen-ion", "charge": 1, "elements": { "H": 1 } },
+    { "id": "aqueous:hydroxide", "charge": -1, "elements": { "H": 1, "O": 1 } },
+    { "id": "aqueous:sodium-ion", "charge": 1, "elements": { "Na": 1 } },
+    { "id": "aqueous:chloride", "charge": -1, "elements": { "Cl": 1 } },
+    { "id": "aqueous:carbon-dioxide", "charge": 0, "elements": { "C": 1, "O": 2 } },
+    { "id": "aqueous:bicarbonate", "charge": -1, "elements": { "H": 1, "C": 1, "O": 3 } },
+    { "id": "aqueous:carbonate", "charge": -2, "elements": { "C": 1, "O": 3 } }
+  ],
+  "reactions": [
+    {
+      "id": "water-dissociation",
+      "stoichiometry": { "aqueous:water": -1, "aqueous:hydrogen-ion": 1, "aqueous:hydroxide": 1 },
+      "log10_k": -14.0
+    },
+    {
+      "id": "bicarbonate-association",
+      "stoichiometry": { "aqueous:carbonate": -1, "aqueous:hydrogen-ion": -1, "aqueous:bicarbonate": 1 },
+      "log10_k": 10.329
+    },
+    {
+      "id": "carbon-dioxide-association",
+      "stoichiometry": { "aqueous:carbonate": -1, "aqueous:hydrogen-ion": -2, "aqueous:carbon-dioxide": 1, "aqueous:water": 1 },
+      "log10_k": 16.681
+    }
+  ],
+  "feed_mappings": [
+    {
+      "id": "water",
+      "aliases": ["cas:7732-18-5"],
+      "elements": { "H": 2, "O": 1 },
+      "species": { "aqueous:water": 1 },
+      "reactions": ["water-dissociation"]
+    },
+    {
+      "id": "sodium-chloride",
+      "aliases": ["cas:7647-14-5", "NaCl"],
+      "electrolyte": true,
+      "elements": { "Na": 1, "Cl": 1 },
+      "species": { "aqueous:sodium-ion": 1, "aqueous:chloride": 1 }
+    },
+    {
+      "id": "sodium-bicarbonate",
+      "aliases": ["cas:144-55-8", "NaHCO3"],
+      "electrolyte": true,
+      "elements": { "Na": 1, "H": 1, "C": 1, "O": 3 },
+      "species": { "aqueous:sodium-ion": 1, "aqueous:bicarbonate": 1 },
+      "reactions": ["bicarbonate-association", "carbon-dioxide-association"]
+    },
+    {
+      "id": "sodium-carbonate",
+      "aliases": ["cas:497-19-8", "Na2CO3"],
+      "electrolyte": true,
+      "elements": { "Na": 2, "C": 1, "O": 3 },
+      "species": { "aqueous:sodium-ion": 2, "aqueous:carbonate": 1 },
+      "reactions": ["bicarbonate-association", "carbon-dioxide-association"]
+    },
+    {
+      "id": "carbon-dioxide",
+      "aliases": ["cas:124-38-9"],
+      "elements": { "C": 1, "O": 2 },
+      "species": { "aqueous:carbon-dioxide": 1 },
+      "reactions": ["bicarbonate-association", "carbon-dioxide-association"]
+    }
+  ]
+}
