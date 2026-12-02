@@ -678,6 +678,24 @@
       "rationale": "Retains the native test absolute budgets of 1e-12 for excess Gibbs energy over RT, 1e-11 for log activity coefficients, 1e-7 J/mol for excess enthalpy, and 1e-8 J/(mol K) for excess heat capacity. These budgets measure agreement with the independent Decimal calculation."
     },
     {
+      "fixture": "validation/fixtures/reactive-co2-water-caloric-audit-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "finite_difference_enthalpy_j_mol": 0.02,
+        "finite_difference_cp_j_mol_k": 0.02,
+        "co2_dissolution_enthalpy_j_mol": 334.72,
+        "aqueous_co2_cp_j_mol_k": 14.0,
+        "pure_water_volume_relative": 0.0015,
+        "pure_water_cp_j_mol_k": 2.0,
+        "pure_water_sensible_enthalpy_j_mol": 5.0,
+        "pure_water_vaporization_enthalpy_j_mol": 150.0,
+        "pure_co2_vapor_volume_relative": 0.02,
+        "pure_co2_vapor_isothermal_enthalpy_j_mol": 50.0
+      },
+      "domain": "Python-only screening of aqueous CO2 standards at 298.15 K and selected pure-component caloric and volume comparisons at the bounds of the 298.15–303.2 K and 100–600 kPa TP envelope.",
+      "rationale": "Retains pass and fail results against predeclared derivative, calorimetry and pure-fluid EOS screening budgets. The fixture establishes source comparisons and does not qualify a reactive PH package. See docs/reactive-co2-water-calorics.md."
+    },
+    {
       "fixture": "validation/fixtures/reactive-co2-water-v1.json",
       "budget_key": "tolerances",
       "budgets": {

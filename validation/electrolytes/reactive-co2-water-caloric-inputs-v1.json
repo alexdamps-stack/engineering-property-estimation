@@ -1,0 +1,57 @@
+{
+  "schema": "reactive-co2-water-caloric-inputs-1",
+  "scope": "Research comparison in the binary TP envelope. These screening budgets do not approve PH or change TP acceptance.",
+  "tolerances": {
+    "finite_difference_enthalpy_j_mol": 0.02,
+    "finite_difference_cp_j_mol_k": 0.02,
+    "co2_dissolution_enthalpy_j_mol": 334.72,
+    "aqueous_co2_cp_j_mol_k": 14.0,
+    "pure_water_volume_relative": 0.0015,
+    "pure_water_cp_j_mol_k": 2.0,
+    "pure_water_sensible_enthalpy_j_mol": 5.0,
+    "pure_water_vaporization_enthalpy_j_mol": 150.0,
+    "pure_co2_vapor_volume_relative": 0.02,
+    "pure_co2_vapor_isothermal_enthalpy_j_mol": 50.0
+  },
+  "source_parameters": {
+    "berg_vanderzee_h_cal_th_mol": -4720,
+    "berg_vanderzee_reported_plus_minus_cal_th_mol": 40,
+    "barbero_aqueous_co2_cp_j_mol_k": 243,
+    "barbero_reported_plus_minus_cp_j_mol_k": 7,
+    "carroll_ln_h_over_mpa": [-6.8346, 12817, -3766800, 299700000],
+    "weiss_ln_k0_mol_kg_atm": [-60.2409, 93.4517, 23.3585],
+    "weiss_pure_co2_second_virial_cm3_mol": [-1636.75, 12.0408, -0.0327957, 0.0000316528],
+    "neutral_co2_infinite_dilution_volume_cm3_mol": 34.2,
+    "water_density_298_15_k_100_kpa_kg_m3": 997.047013,
+    "aqueous_co2_hydration_ratio_298_15_k": 0.0015,
+    "aqueous_co2_hydration_enthalpy_j_mol": 10000,
+    "fernandez_prini_low_temperature_ln_h_rmsd": 0.0189
+  },
+  "nist_webbook_selected_eos_results": {
+    "retrieved_utc_date": "2026-12-02",
+    "changes": "Selected reference-EOS values, volume and enthalpy converted to SI. Water h_vap and CO2 isothermal enthalpy changes differenced from default-offset values. Full SRD records remain at NIST.",
+    "water_isobar": "https://webbook.nist.gov/cgi/fluid.cgi?Action=Data&ID=C7732185&Type=IsoBar&P=0.6&TLow=298.15&THigh=303.2&TInc=5.05&RefState=DEF&TUnit=K&PUnit=MPa&DUnit=kg%2Fm3&HUnit=kJ%2Fmol",
+    "water_saturation": "https://webbook.nist.gov/cgi/fluid.cgi?Action=Data&ID=C7732185&Type=SatP&TLow=298.15&THigh=303.2&TInc=5.05&RefState=DEF&TUnit=K&PUnit=MPa&DUnit=kg%2Fm3&HUnit=kJ%2Fmol",
+    "co2_isobar_100_kpa": "https://webbook.nist.gov/cgi/fluid.cgi?Action=Data&ID=C124389&Type=IsoBar&P=0.1&TLow=298.15&THigh=303.2&TInc=5.05&RefState=DEF&TUnit=K&PUnit=MPa&DUnit=mol%2Fl&HUnit=kJ%2Fmol",
+    "co2_isobar_600_kpa": "https://webbook.nist.gov/cgi/fluid.cgi?Action=Data&ID=C124389&Type=IsoBar&P=0.6&TLow=298.15&THigh=303.2&TInc=5.05&RefState=DEF&TUnit=K&PUnit=MPa&DUnit=mol%2Fl&HUnit=kJ%2Fmol",
+    "water": [
+      {"temperature_k": 298.15, "density_600_kpa_kg_m3": 997.27, "cp_600_kpa_j_mol_k": 75.302, "h_600_kpa_j_mol": 1898.5, "saturation_h_vap_j_mol": 43987.5},
+      {"temperature_k": 303.2, "density_600_kpa_kg_m3": 995.86, "cp_600_kpa_j_mol_k": 75.276, "h_600_kpa_j_mol": 2278.7, "saturation_h_vap_j_mol": 43771.1}
+    ],
+    "co2": [
+      {"temperature_k": 298.15, "v_100_kpa_m3_mol": 0.024666, "v_600_kpa_m3_mol": 0.0040060, "h_600_minus_100_kpa_j_mol": -210},
+      {"temperature_k": 303.2, "v_100_kpa_m3_mol": 0.025091, "v_600_kpa_m3_mol": 0.0040809, "h_600_minus_100_kpa_j_mol": -201}
+    ]
+  },
+  "sources": {
+    "berg_vanderzee": "https://doi.org/10.1016/0021-9614(78)90029-0",
+    "barbero": "https://doi.org/10.1139/v83-433, ambient value and reported spread as cited by Carroll p. 1205",
+    "carroll": "https://doi.org/10.1063/1.555900, Eq. (4)",
+    "weiss": "https://doi.org/10.1016/0304-4203(74)90015-2, Eq. (6), and Eq. (12) and Table I at zero salinity, gravimetric column",
+    "co2_volume": "https://doi.org/10.1007/s10765-005-8099-0, Table IV",
+    "water_density": "https://iapws.org/relguide/LiquidWater.pdf, Table 8",
+    "co2_hydration": "https://doi.org/10.1021/jp909019u, K1* at 25 °C in Table 1 and water-path van't Hoff enthalpy in Table 2",
+    "g7_fit_rmsd": "https://doi.org/10.1063/1.1564818, Table 4 (30 accepted low-temperature CO2 points)",
+    "nist_webbook": "https://doi.org/10.18434/T4D303"
+  }
+}

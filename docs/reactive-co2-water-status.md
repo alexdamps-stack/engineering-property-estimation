@@ -95,15 +95,12 @@ species enthalpies per apparent mole. This accounts for reaction enthalpy
 once. Ideal mixing contributes entropy but zero excess enthalpy for the
 present temperature-independent mixing term.
 
-The present Henry slope gives a provisional dissolution enthalpy of about
-−19.06 kJ/mol at 298.15 K when pressure corrections are ignored. The primary
-Berg and Vanderzee standard-state calorimetric result is approximately
-−19.75 ± 0.17 kJ/mol. Resolve the standard-state and pressure-path effects
-and predeclare a caloric acceptance budget before integrating PH. Qualify
-the water transfer and liquid volume from the same potential, check the
-reaction and dissolution derivatives and obtain independent sensible and
-phase-change enthalpy evidence through the chosen T–p interval.
-[Berg and Vanderzee (1978)](https://doi.org/10.1016/0021-9614(78)90029-0)
+The [caloric audit](reactive-co2-water-calorics.md) finds that pressure and
+hydration account for only a small fraction of the 0.69 kJ/mol difference
+between the IAPWS Henry slope and Berg–Vanderzee calorimetry. The Weiss
+equilibrium standard passes the ambient CO₂ derivative screens. The
+water sensible-enthalpy and ideal CO₂ vapor screens identify additional
+limits, and the independent wet-mixture evidence is still needed for PH.
 
 This TP result type carries apparent phases and chemical evidence.
 `FlowsheetPackage::tp` requires `PhaseProperties`, including volume,
