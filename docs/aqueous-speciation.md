@@ -1,0 +1,65 @@
+# Single-liquid aqueous speciation
+
+The explicit aqueous path calls
+`thermo_data::aqueous::recognize_aqueous_electrolyte` with apparent
+`(ComponentId, mol)` pairs. A feed of known components without a positive salt
+trigger returns `Ok(None)`. Water, aqueous-path carbon dioxide and other
+ordinary neutral components do not trigger construction. A positive
+`sodium-chloride`, `sodium-bicarbonate` or `sodium-carbonate` triggers
+construction and requires positive apparent water. Carbon-bearing mappings
+then select both carbonate reactions, and every constructed system selects
+water dissociation. NaCl maps directly to dissolved sodium and chloride.
+
+The [versioned extract](../data/source-extracts/aqueous-speciation-v1.json)
+contains exact aliases, apparent-to-true coefficients, integer element counts
+and charges, and explicit reaction dependencies. The loader checks charge and
+element closure of each reaction and mapping. Thermo-data's existing `water`
+and `carbon-dioxide` IDs are used for their apparent entries. The salts belong
+to the aqueous catalog. True species use `aqueous:` IDs. An alias and its
+canonical ID in the same feed are duplicate inputs. Zero amount rows remain in
+the apparent feed, and selected species and reactions are sorted independently
+by their canonical IDs. The apparent amounts, selected records and dataset
+metadata are available from the assembled `AqueousSystem`.
+
+Unknown positive IDs and missing catalog records return `MissingParameter`.
+An assembled electrolyte request containing a known neutral without a
+supported mapping, a direct true-species input, or a request without apparent
+water returns `UnsupportedCapability`.
+
+## Activity adapter
+
+Call `thermo_solvers::speciation::speciate_aqueous(system, temperature,
+pressure, activity)` with a caller-selected provider. Each `AqueousLiquid`
+contains true-species moles per kg of original feed water, a water index, and
+solute molalities based on the current water mass. A provider with a
+mole-fraction formulation can normalize the true amounts and convert its
+activities to the requested standard states. For an activity coefficient
+`gamma_x` on a mole-fraction basis, subtract `ln(gamma_x_infinite_dilution)`
+and `ln(M_water × 1 mol/kg)` from `ln(x × gamma_x)` for each solute. Return
+`AqueousActivities` with dimensionless natural-log solute
+activities in species order with water omitted, plus the natural log of
+water activity separately. Solute activities use the 1 mol/kg infinite
+dilution standard in water and solvent activity uses pure liquid water at
+the given state. The provider can return `CalculationError` directly.
+
+The solver closes oxygen through the solvent inventory, carbon through a
+partition over the selected carbonate species, and the proton condition
+`H - 2 O + 4 C` through a bracketed solve. With sodium and chloride fixed by
+the apparent feed, this also enforces electroneutrality. It updates the
+activity corrections until every `ln(Q/K)` residual is at most `1e-10`. The
+result gives extensive true-species amounts, molalities, activities, mass
+action and balance residuals, and iteration count.
+
+## Dataset limits
+
+The catalog uses three 25 °C PHREEQC.DAT constants from Parkhurst (1995),
+evaluated at 298.15 K and 101325 Pa. The computation accepts up to 1 mol of
+total apparent solute per kg of feed water and uses a natural-log hydrogen
+molality bracket of `[-42, 3]`. These limits describe the reduced chemical
+system. The activity provider can impose tighter bounds. This slice covers
+one prescribed liquid with free sodium, chloride, hydrogen ion, hydroxide,
+and optional dissolved carbon dioxide, bicarbonate and carbonate. Ion
+association with sodium, solids, vapor equilibrium, phase stability and
+caloric properties require additional models and data. A successful solve
+establishes numerical closure for this chemical system.
+[USGS PHREEQC.DAT, Attachment B](https://pubs.usgs.gov/wri/1995/4227/report.pdf#page=144)
