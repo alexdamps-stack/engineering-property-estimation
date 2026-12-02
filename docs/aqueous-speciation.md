@@ -9,6 +9,8 @@ ordinary neutral components do not trigger construction. A positive
 construction and requires positive apparent water. Carbon-bearing mappings
 then select both carbonate reactions, and every constructed system selects
 water dissociation. NaCl maps directly to dissolved sodium and chloride.
+Call `assemble_reactive_aqueous_system` to select this same reaction network
+explicitly for a water and dissolved CO₂ feed without a salt trigger.
 
 The [versioned extract](../data/source-extracts/aqueous-speciation-v1.json)
 contains exact aliases, apparent-to-true coefficients, integer element counts
@@ -26,7 +28,7 @@ An assembled electrolyte request containing a known neutral without a
 supported mapping, a direct true-species input, or a request without apparent
 water returns `UnsupportedCapability`.
 
-## Activity adapter
+## Reactive activity provider
 
 Call `thermo_solvers::speciation::speciate_aqueous(system, temperature,
 pressure, activity)` with a caller-selected provider. Each `AqueousLiquid`
@@ -50,9 +52,31 @@ activity corrections until every `ln(Q/K)` residual is at most `1e-10`. The
 result gives extensive true-species amounts, molalities, activities, mass
 action and balance residuals, and iteration count.
 
+## Fully dissociated NaCl with eNRTL
+
+Call `thermo_data::aqueous::recognize_aqueous_enrtl_nacl` on apparent water and
+NaCl, then pass the detected system to
+`thermo_solvers::speciation::speciate_aqueous_enrtl_nacl`.
+The catalog fixes the inventories of H₂O, Na⁺ and Cl⁻ directly from the feed and
+retains the mapping and parameter provenance. This published binary
+formulation assumes complete dissociation and fixed water inventory, so the
+solver evaluates one liquid composition with zero reaction iterations.
+
+The adapter passes true mole fractions to eNRTL in the catalog's species order.
+It converts each ion's infinite-dilution mole-fraction activity to the 1 mol/kg
+infinite-dilution standard by subtracting `ln(M_water × 1 mol/kg)`. Water activity
+uses the pure-liquid water standard directly. The domain is 298.15 K and 101325 Pa
+through 6 mol NaCl/kg water. Positive NaCl triggers recognition. The model
+evaluator supplies the pure-water limit at zero NaCl.
+
+The reactive NaCl network includes hydrogen and hydroxide in each trial and would
+require interaction parameters for those ions. The eNRTL entry points reject
+that network, carbonate chemistry, and additional solutes. This boundary also
+precludes pH from the binary eNRTL result. [Model formulation and limits](enrtl-status.md)
+
 ## Dataset limits
 
-The catalog uses three 25 °C PHREEQC.DAT constants from Parkhurst (1995),
+The reactive catalog uses three 25 °C PHREEQC.DAT constants from Parkhurst (1995),
 evaluated at 298.15 K and 101325 Pa. The computation accepts up to 1 mol of
 total apparent solute per kg of feed water and uses a natural-log hydrogen
 molality bracket of `[-42, 3]`. These limits describe the reduced chemical

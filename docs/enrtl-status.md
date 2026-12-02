@@ -87,6 +87,11 @@ Unavailable species interactions return `MissingParameter` at binding.
 State-domain violations return `OutsideValidityDomain` at evaluation.
 The evaluator exposes `ModelMetadata` and `DataMetadata` for adapter provenance.
 
+The [apparent NaCl adapter](aqueous-speciation.md#fully-dissociated-nacl-with-enrtl)
+detects NaCl in the catalog and evaluates its fixed true-species inventory.
+It returns molal-scale ion activities and the same pure-liquid-reference water
+activity. Reactive catalog trials include ions outside the binary domain.
+
 A #283 adapter can map its ordered true species and requested activity scale
 into this interface. The full common-ion, mixed-electrolyte and mixed-solvent
 cases require the corresponding formulation and interaction data. In particular,
@@ -103,12 +108,14 @@ three-species aqueous system above. [Austgen et al. (1989)](https://doi.org/10.1
 The model tests compare analytic binary activity expressions, the Debye–Hückel
 dilution limit, and finite differences of the extensive excess Gibbs energy.
 They check the Gibbs–Duhem relation, the PDH temperature derivatives and
-enthalpy identity, and missing-data and domain errors. A matched-formulation
-benchmark and experimental comparison are separate evidence.
+enthalpy identity, and missing-data and domain errors. The solver regression
+tests exercise the apparent-feed adapter against the independent NaCl
+formulation and experimental series. [Reference qualification](../validation/electrolytes/README.md)
 
 ```sh
 cargo fmt --all -- --check
 cargo test -p thermo-models --test enrtl --locked
+cargo test -p thermo-solvers --test aqueous_speciation --test aqueous_electrolyte_reference --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 julia --project=validation/julia validation/julia/check.jl

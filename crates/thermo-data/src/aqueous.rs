@@ -9,6 +9,7 @@ use thermo_types::{
 };
 
 use crate::ComponentDatabase;
+use crate::enrtl::ENRTL_NACL_V1;
 
 const SCHEMA: &str = "aqueous-speciation-1";
 const VERSION: &str = "1.0.0";
@@ -114,9 +115,11 @@ impl AqueousDomain {
         if apparent_solute_molality < 0.0 {
             return Err(InputError::Negative("apparent solute molality").into());
         }
+        // Feed amounts reconstructed at the upper bound can round a few ulps high.
+        let molality_limit = self.max_apparent_solute_mol_per_kg_water * (1.0 + 8.0 * f64::EPSILON);
         if temperature.value() != self.temperature_k
             || pressure.value() != self.pressure_pa
-            || apparent_solute_molality > self.max_apparent_solute_mol_per_kg_water
+            || apparent_solute_molality > molality_limit
         {
             return Err(CalculationError::OutsideValidityDomain(format!(
                 "aqueous catalog requires {} K, {} Pa and at most {} mol apparent solute per kg feed water",
@@ -211,12 +214,41 @@ impl AqueousSystem {
 pub fn recognize_aqueous_electrolyte(
     feed_moles: &[(ComponentId, f64)],
 ) -> Result<Option<AqueousSystem>, CalculationError> {
+    catalog()?.assemble(feed_moles, Chemistry::DetectedReactive)
+}
+
+/// Assemble the explicitly selected reduced aqueous reaction network. Allows a
+/// dissolved CO₂ feed without a salt trigger.
+pub fn assemble_reactive_aqueous_system(
+    feed_moles: &[(ComponentId, f64)],
+) -> Result<AqueousSystem, CalculationError> {
+    catalog()?
+        .assemble(feed_moles, Chemistry::ExplicitReactive)?
+        .ok_or_else(|| InputError::ComponentMismatch.into())
+}
+
+/// Detect a positive NaCl feed for the fully dissociated binary eNRTL model.
+/// The water and salt mappings define all true species and their amounts.
+/// The catalog's reactive recognition entry point applies water dissociation.
+pub fn recognize_aqueous_enrtl_nacl(
+    feed_moles: &[(ComponentId, f64)],
+) -> Result<Option<AqueousSystem>, CalculationError> {
+    catalog()?.assemble(feed_moles, Chemistry::EnrtlNacl)
+}
+
+fn catalog() -> Result<&'static Catalog, CalculationError> {
     static CATALOG: OnceLock<Result<Catalog, CalculationError>> = OnceLock::new();
     CATALOG
         .get_or_init(|| Catalog::load(EXTRACT))
         .as_ref()
-        .map_err(Clone::clone)?
-        .recognize(feed_moles)
+        .map_err(Clone::clone)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chemistry {
+    DetectedReactive,
+    ExplicitReactive,
+    EnrtlNacl,
 }
 
 #[derive(Debug, Deserialize)]
@@ -366,9 +398,10 @@ impl Catalog {
         })
     }
 
-    fn recognize(
+    fn assemble(
         &self,
         feed_moles: &[(ComponentId, f64)],
+        chemistry: Chemistry,
     ) -> Result<Option<AqueousSystem>, CalculationError> {
         if feed_moles.is_empty() {
             return Err(InputError::EmptyComposition.into());
@@ -415,8 +448,22 @@ impl Catalog {
         if positive.is_empty() {
             return Err(InputError::ZeroTotal.into());
         }
-        if !triggered {
+        if !triggered && chemistry == Chemistry::DetectedReactive {
             return Ok(None);
+        }
+        if chemistry == Chemistry::EnrtlNacl {
+            if let Some((id, _, _)) = positive
+                .iter()
+                .find(|(id, _, _)| !matches!(id.as_str(), "water" | "sodium-chloride"))
+            {
+                return Err(CalculationError::UnsupportedCapability(format!(
+                    "binary aqueous eNRTL has no interactions for apparent component {}",
+                    id.as_str()
+                )));
+            }
+            if !triggered {
+                return Ok(None);
+            }
         }
         if water_moles == 0.0 {
             return Err(CalculationError::UnsupportedCapability(
@@ -444,7 +491,9 @@ impl Catalog {
             for (id, &coefficient) in &mapping.species {
                 *seeds.entry(id.as_str()).or_insert(0.0) += amount * f64::from(coefficient);
             }
-            reaction_ids.extend(mapping.reactions.iter().map(String::as_str));
+            if chemistry != Chemistry::EnrtlNacl {
+                reaction_ids.extend(mapping.reactions.iter().map(String::as_str));
+            }
             for (total, count) in element_moles.iter_mut().zip(mapping.elements.counts()) {
                 *total += amount * f64::from(count);
             }
@@ -478,6 +527,39 @@ impl Catalog {
             .iter()
             .position(|record| record.solvent)
             .expect("validated solvent mapping");
+        let (domain, metadata) = if chemistry == Chemistry::EnrtlNacl {
+            let parameters = ENRTL_NACL_V1.metadata();
+            (
+                AqueousDomain {
+                    temperature_k: ENRTL_NACL_V1.temperature_k,
+                    pressure_pa: ENRTL_NACL_V1.pressure_pa,
+                    max_apparent_solute_mol_per_kg_water: ENRTL_NACL_V1.max_salt_molality,
+                },
+                DataMetadata {
+                    identifier: format!("aqueous-nacl-mapping+{}", parameters.identifier),
+                    version: format!("{}+{}", self.extract.version, parameters.version),
+                    source: format!(
+                        "Authored water and NaCl mappings in data/source-extracts/aqueous-speciation-v1.json. {}",
+                        parameters.source
+                    ),
+                },
+            )
+        } else {
+            (
+                AqueousDomain {
+                    temperature_k: self.extract.temperature_k,
+                    pressure_pa: self.extract.pressure_pa,
+                    max_apparent_solute_mol_per_kg_water: self
+                        .extract
+                        .max_apparent_solute_mol_per_kg_water,
+                },
+                DataMetadata {
+                    identifier: "aqueous-speciation".into(),
+                    version: self.extract.version.clone(),
+                    source: format!("{} ({})", self.extract.source, self.extract.source_url),
+                },
+            )
+        };
         Ok(Some(AqueousSystem {
             apparent_feed: canonical
                 .into_iter()
@@ -492,18 +574,8 @@ impl Catalog {
             water_index,
             water_molar_mass: self.extract.water_molar_mass_kg_per_mol,
             basis: self.extract.equilibrium_constant_basis,
-            domain: AqueousDomain {
-                temperature_k: self.extract.temperature_k,
-                pressure_pa: self.extract.pressure_pa,
-                max_apparent_solute_mol_per_kg_water: self
-                    .extract
-                    .max_apparent_solute_mol_per_kg_water,
-            },
-            metadata: DataMetadata {
-                identifier: "aqueous-speciation".into(),
-                version: self.extract.version.clone(),
-                source: format!("{} ({})", self.extract.source, self.extract.source_url),
-            },
+            domain,
+            metadata,
         }))
     }
 }

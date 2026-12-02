@@ -140,13 +140,15 @@ For intentional regeneration, substitute `--output /tmp/aqueous-candidate.json`
 for `--check` and review the diff before adopting the candidate.
 
 - `matched_nacl.cases[]` supplies the apparent salt molality and an `expected`
-  record. Build the true mole fractions in H₂O, Na⁺, Cl⁻ order as
-  `[1-2s, s, s]` with `s = M_w m/(1+2 M_w m)`. The reference differentiates
+  record. The Rust test builds the apparent NaCl feed through the catalog and
+  solver, then checks the adapter's water and molal ionic activities and the
+  direct model's excess potential. The reference differentiates
   the two local-cell types plus Pitzer–Debye–Hückel on this one-dimensional
   electroneutral path using a five-point stencil. Compare the excess
   potential per mole of true species, ln water activity, ln mean molal
   coefficient and the osmotic coefficient within the declared budgets.
-  At zero salt, use the limiting mean coefficient and skip the null ratio.
+  At zero salt, the test uses the direct model's dilution limit and skips the
+  null ratio. The positive trace case also checks the ratio with the same budget.
 - `matched_carbonate.cases[]` supplies `feed_mol` keyed by apparent feed IDs
   plus `initial_water_kg`. Build the water feed as
   `initial_water_kg / water_molar_mass_kg_per_mol` mol. Match
@@ -176,14 +178,20 @@ the carbon dioxide feed to 10.744431 for the sodium carbonate feed.
 The frozen independent eNRTL calculation passed all 7 water-activity rows
 (maximum absolute error 0.00348266 at 6 mol/kg) and all 7 mean-activity
 rows (maximum absolute error 0.0306539 at 0.0101 mol/kg).
-Rust fixture integration and engine-to-reference results remain pending.
+The [Rust fixture tests](../../crates/thermo-solvers/tests/aqueous_electrolyte_reference.rs)
+passed all three case groups in isolated Rust execution. The tests exercise
+apparent NaCl recognition and the eNRTL adapter, and check ideal-dilute
+carbonate balance and mass-action residuals against the independent recipe.
+The experimental evidence covers the two sampled NaCl activity observables.
 
-After integrating the Rust tests, run these additional commands on hosted
-workers using the pinned Rust toolchain and Julia 1.11.7. The live Clapeyron
+Run these commands on hosted workers using the pinned Rust toolchain
+and Julia 1.11.7. The live Clapeyron
 check also exercises the existing PR and NRTL regression suite.
 
 ```sh
 cargo fmt --all -- --check
+cargo test -p thermo-models --test enrtl --locked
+cargo test -p thermo-solvers --test aqueous_speciation --test aqueous_electrolyte_reference --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 julia --project=validation/julia -e 'using Pkg; Pkg.instantiate()'

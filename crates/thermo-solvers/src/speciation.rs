@@ -1,6 +1,8 @@
 //! Mass action and material closure for a single, closed aqueous liquid.
 
 use thermo_data::aqueous::{AqueousActivityBasis, AqueousElement, AqueousSpecies, AqueousSystem};
+use thermo_data::enrtl::ENRTL_NACL_V1;
+use thermo_models::EnrtlModel;
 use thermo_types::{CalculationError, InputError, Pressure, Temperature};
 
 const RESIDUAL_TOLERANCE: f64 = 1e-10;
@@ -54,9 +56,64 @@ pub struct AqueousSpeciation<'a> {
     pub iterations: usize,
 }
 
+/// Evaluate the true species of a feed detected by
+/// `thermo_data::aqueous::recognize_aqueous_enrtl_nacl`. The catalog supplies
+/// fixed inventories of water, sodium and chloride. There is no reaction solve.
+pub fn speciate_aqueous_enrtl_nacl(
+    system: &AqueousSystem,
+    temperature: Temperature,
+    pressure: Pressure,
+) -> Result<AqueousSpeciation<'_>, CalculationError> {
+    if !system.reactions().is_empty() {
+        return Err(CalculationError::UnsupportedCapability(
+            "binary NaCl eNRTL requires the fully dissociated aqueous catalog path without water dissociation or other reactions"
+                .into(),
+        ));
+    }
+    let species_ids: Vec<_> = system
+        .species()
+        .iter()
+        .map(|species| species.id.as_str())
+        .collect();
+    let model = EnrtlModel::for_species(&species_ids)?;
+    let water_molar_mass = ENRTL_NACL_V1.water_molar_mass_kg_per_mol;
+    if system.water_molar_mass_kg_per_mol() != water_molar_mass {
+        return Err(CalculationError::UnsupportedCapability(
+            "aqueous catalog and eNRTL water molar masses must match for activity-scale conversion"
+                .into(),
+        ));
+    }
+    speciate_aqueous(system, temperature, pressure, |liquid| {
+        let amounts = liquid.species_mol_per_kg_feed_water;
+        let total: f64 = amounts.iter().sum();
+        let fractions = [amounts[0] / total, amounts[1] / total, amounts[2] / total];
+        let state = model.evaluate(liquid.temperature, liquid.pressure, &fractions)?;
+        // a_i^m = a_i^x / (M_water * 1 mol/kg). Water retains its pure-liquid
+        // reference, so only the solute activity logarithms shift.
+        let ln_scale = water_molar_mass.ln();
+        let solute_ln_activities = state
+            .ln_activities
+            .into_iter()
+            .enumerate()
+            .filter(|&(i, _)| i != liquid.water_index)
+            .map(|(_, ln_activity)| {
+                ln_activity
+                    .map(|value| value - ln_scale)
+                    .ok_or(InputError::NumericalRange)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(AqueousActivities {
+            basis: AqueousActivityBasis::MolalityInfiniteDilutionPureLiquidWater,
+            solute_ln_activities,
+            water_ln_activity: state.ln_water_activity,
+        })
+    })
+}
+
 /// Solve an assembled system using the caller's activity model. Trial liquids
 /// conserve elements and charge and may be off reaction equilibrium. Return
-/// activities on the catalog's basis or return an error.
+/// activities on the catalog's basis or return an error. For a fixed inventory
+/// with no reactions, the activity model is evaluated once at that composition.
 pub fn speciate_aqueous<'a>(
     system: &'a AqueousSystem,
     temperature: Temperature,
@@ -66,7 +123,14 @@ pub fn speciate_aqueous<'a>(
     system
         .domain()
         .validate(temperature, pressure, system.apparent_solute_molality())?;
-    let network = Network::new(system)?;
+    let network = if system.reactions().is_empty() {
+        None
+    } else {
+        Some(Network::new(system)?)
+    };
+    let reactions = network
+        .as_ref()
+        .map_or(&[][..], |network| network.reactions.as_slice());
     let water = system.water_index();
     let ln_k: Vec<_> = system
         .reactions()
@@ -78,7 +142,10 @@ pub fn speciate_aqueous<'a>(
     let mut effective_ln_k = ln_k.clone();
     let mut norm = f64::INFINITY;
     for iteration in 0..=MAX_ITERATIONS {
-        let trial = network.solve_fixed_activities(&effective_ln_k)?;
+        let trial = match &network {
+            Some(network) => network.solve_fixed_activities(&effective_ln_k)?,
+            None => Trial::fixed_inventory(system),
+        };
         let solvent_mass = trial.amounts[water] * system.water_molar_mass_kg_per_mol();
         let solute_molalities: Vec<_> = trial
             .amounts
@@ -119,8 +186,7 @@ pub fn speciate_aqueous<'a>(
                 "activity provider returned nonfinite aqueous ln activities".into(),
             ));
         }
-        let residuals: Vec<_> = network
-            .reactions
+        let residuals: Vec<_> = reactions
             .iter()
             .zip(&ln_k)
             .map(|(reaction, constant)| {
@@ -141,11 +207,15 @@ pub fn speciate_aqueous<'a>(
             .map(|value| value.abs())
             .fold(0.0, f64::max);
         if norm <= RESIDUAL_TOLERANCE {
-            let species_moles: Vec<_> = trial
-                .amounts
-                .iter()
-                .map(|amount| amount * system.feed_water_kg())
-                .collect();
+            let species_moles: Vec<_> = if network.is_some() {
+                trial
+                    .amounts
+                    .iter()
+                    .map(|amount| amount * system.feed_water_kg())
+                    .collect()
+            } else {
+                system.seed_moles().to_vec()
+            };
             if species_moles
                 .iter()
                 .any(|&value| !value.is_finite() || value <= 0.0)
@@ -453,6 +523,29 @@ struct Trial {
 }
 
 impl Trial {
+    fn fixed_inventory(system: &AqueousSystem) -> Self {
+        let water_kg = system.feed_water_kg();
+        let amounts: Vec<_> = system
+            .seed_moles()
+            .iter()
+            .map(|moles| moles / water_kg)
+            .collect();
+        let (positive, negative) = system
+            .species()
+            .iter()
+            .zip(&amounts)
+            .map(|(species, amount)| f64::from(species.charge) * amount)
+            .fold((0.0, 0.0), |(positive, negative), charge| {
+                (positive + charge.max(0.0), negative + (-charge).max(0.0))
+            });
+        Self {
+            amounts,
+            positive,
+            negative,
+            max_balance_residual: 0.0,
+        }
+    }
+
     fn charge_residual(&self) -> f64 {
         self.positive - self.negative
     }
