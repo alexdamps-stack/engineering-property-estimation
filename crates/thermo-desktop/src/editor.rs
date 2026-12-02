@@ -18,7 +18,9 @@ use flowsheet_project::{
 };
 
 use crate::inventory_control::InventoryControlSession;
+use crate::model_edit::ModelChange;
 use crate::solve::{PackageCache, SolveJob, SolveOutcome};
+use crate::stream_phase::StreamPhase;
 use crate::units::DisplayUnits;
 use crate::view::{Viewport, unit_block_rect};
 
@@ -80,6 +82,8 @@ pub struct Failure {
     pub message: String,
     /// Combined fingerprint of all inputs of the failed attempt.
     pub inputs: Fingerprint,
+    /// Completion time of this session's failed attempt, when observed.
+    pub completed_at_unix_s: Option<u64>,
 }
 
 /// Inputs the modified state depends on besides the saved text, so the
@@ -120,6 +124,8 @@ struct FingerprintCache {
 
 /// Complete editor state.
 pub struct Editor {
+    /// Advances when the project is replaced, even if its inputs match.
+    pub(crate) project_generation: u64,
     pub fs: Flowsheet,
     /// Property package of the project; `None` until a project is created.
     pub package: Option<PackageSelection>,
@@ -127,6 +133,9 @@ pub struct Editor {
     pub feeds: FeedFractions,
     /// Most recent successful results (check currency before showing them).
     pub results: Option<ResultSet>,
+    /// Session revision distinguishes successful solves with identical inputs or timestamps.
+    pub(crate) result_revision: u64,
+    pub(crate) stream_phase: StreamPhase,
     /// Roster of retained results after a component edit. Their fingerprints
     /// still drive stale status, but positional values need the original roster.
     result_components: Option<Vec<String>>,
@@ -170,10 +179,13 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
+            project_generation: 0,
             fs: Flowsheet::new(),
             package: None,
             feeds: FeedFractions::new(),
             results: None,
+            result_revision: 0,
+            stream_phase: StreamPhase::default(),
             result_components: None,
             inventory_control: None,
             inventory_control_session: InventoryControlSession::default(),
@@ -204,6 +216,7 @@ impl Editor {
     /// display preferences.
     pub fn clear(&mut self) {
         *self = Self {
+            project_generation: self.project_generation.wrapping_add(1),
             units: self.units,
             auto_solve: self.auto_solve,
             ..Self::default()
@@ -217,47 +230,20 @@ impl Editor {
     }
 
     /// Changes the property model of the project package, keeping its
-    /// components and pseudo-components. A switch that would lose or
-    /// invalidate inputs ([`PackageSelection::model_change_refusal`]) is
-    /// refused with the reason, also shown in the status line; nothing is
-    /// removed to make it possible. A different package makes every result
-    /// stale (fingerprints).
+    /// components and pseudo-components. Recheck the proposed package against
+    /// the current inputs before cancelling any active solve or making results stale.
     pub fn change_package_model(
         &mut self,
         variant: flowsheet_project::PackageChoice,
     ) -> Result<(), String> {
-        let Some(package) = &mut self.package else {
-            return Err("Create a project with a property package first.".into());
-        };
-        if variant == package.variant {
+        if self.package.as_ref().is_some_and(|p| p.variant == variant) {
             return Ok(());
         }
-        if let Some(reason) = package.model_change_refusal(variant) {
+        let result = ModelChange::preview(self, variant).and_then(|change| change.apply(self));
+        if let Err(reason) = &result {
             self.status = Some(reason.clone());
-            return Err(reason);
         }
-        let previous = package.variant;
-        let changed = package.with_model(variant, crate::app::DIALOG_INTERACTIONS);
-        let reset =
-            package.kij != changed.kij || package.interaction_source != changed.interaction_source;
-        let kept = changed.pseudo_components.len();
-        *package = changed;
-        let mut status = format!(
-            "Property package changed from {} to {}.",
-            previous.label(),
-            variant.label()
-        );
-        if kept > 0 {
-            status.push_str(&format!(" {kept} pseudo-component(s) kept."));
-        }
-        if reset && variant.uses_kij() {
-            status.push_str(
-                " The interaction matrix was replaced by the explicit zero-kij approximation; \
-                 kij values do not carry over between cubic models.",
-            );
-        }
-        self.status = Some(status);
-        Ok(())
+        result
     }
 
     /// Adds a unit at `center` (world) and selects it.
@@ -422,6 +408,7 @@ impl Editor {
     pub fn load_project(&mut self, project: Project) {
         let auto_solve = self.auto_solve;
         *self = Self {
+            project_generation: self.project_generation.wrapping_add(1),
             auto_solve,
             ..Self::default()
         };
@@ -832,17 +819,18 @@ impl Editor {
         match outcome {
             SolveOutcome::Solved(results) => {
                 self.results = Some(*results);
+                self.result_revision = self.result_revision.wrapping_add(1);
                 self.result_components = None;
                 self.failure = None;
                 self.status = None;
             }
-            SolveOutcome::Failed(f) if f.cancelled => {
+            SolveOutcome::Failed(f, _) if f.cancelled => {
                 self.status = Some(f.message);
             }
             // The worker solved a snapshot. A deleted unit has no place in
             // the current project to report its failure.
-            SolveOutcome::Failed(f) if f.unit.is_some_and(|id| self.fs.unit(id).is_none()) => {}
-            SolveOutcome::Failed(f) => {
+            SolveOutcome::Failed(f, _) if f.unit.is_some_and(|id| self.fs.unit(id).is_none()) => {}
+            SolveOutcome::Failed(f, completed_at_unix_s) => {
                 self.status = None;
                 self.failure = Some(Failure {
                     unit: f.unit,
@@ -850,6 +838,7 @@ impl Editor {
                     unit_fingerprint: f.unit.and_then(|u| job.inputs.units.get(&u).copied()),
                     message: f.message,
                     inputs: job.inputs.combined(),
+                    completed_at_unix_s,
                 });
             }
         }
@@ -882,6 +871,77 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_change_supersedes_a_running_solve_and_restarts_auto_solve() {
+        use flowsheet_project::PackageChoice;
+
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        ed.package.as_mut().unwrap().kij[0][1] = 0.02;
+        ed.package.as_mut().unwrap().kij[1][0] = 0.02;
+        ed.package.as_mut().unwrap().ph_minimum_temperature_k = 200.0;
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        let results = ed.results.clone().expect("baseline result");
+        ed.start_solve(None);
+        ed.auto_solve = true;
+        let last_attempt = ed.last_attempt;
+        let before = ed.to_project();
+
+        assert!(
+            ed.change_package_model(PackageChoice::NrtlIdealGas)
+                .is_err()
+        );
+        assert!(ed.is_solving());
+        assert_eq!(ed.last_attempt, last_attempt);
+        assert_eq!(ed.to_project(), before);
+
+        let before = before.unwrap();
+        let expected = PackageSelection::default_for(
+            PackageChoice::SoaveRedlichKwong,
+            before.package.components.clone(),
+            "Explicit zero-kij approximation selected in Change model.",
+        );
+        let preview = ModelChange::preview(&ed, PackageChoice::SoaveRedlichKwong).unwrap();
+        assert!(
+            preview
+                .effects
+                .iter()
+                .any(|effect| effect.contains("explicit zero-kij matrix"))
+        );
+        assert!(
+            preview
+                .effects
+                .iter()
+                .any(|effect| effect.contains("PH search interval · 200"))
+        );
+        assert!(ed.is_solving());
+        assert_eq!(ed.last_attempt, last_attempt);
+        assert_eq!(ed.results.as_ref(), Some(&results));
+
+        ed.change_package_model(PackageChoice::SoaveRedlichKwong)
+            .unwrap();
+        assert_eq!(ed.package.as_ref(), Some(&expected));
+        assert!(expected.kij.iter().flatten().all(|&value| value == 0.0));
+        assert!(!ed.is_solving());
+        assert!(!ed.poll_solve());
+        assert_eq!(ed.results.as_ref(), Some(&results));
+        assert_eq!(ed.feeds, before.feeds);
+        ed.auto_solve_if_due(None);
+        assert!(ed.is_solving());
+        ed.wait_for_solve();
+        assert!(ed.failure.is_none(), "{:?}", ed.failure);
+        let fps = ed.fingerprints();
+        let updated = ed.results.as_ref().unwrap();
+        assert_ne!(updated.provenance, results.provenance);
+        assert!(
+            updated
+                .units
+                .keys()
+                .all(|&id| updated.unit_currency(id, &fps) == Currency::Current)
+        );
+    }
 
     #[test]
     fn connect_accepts_either_drag_direction() {

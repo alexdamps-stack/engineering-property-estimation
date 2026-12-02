@@ -10,12 +10,12 @@ tests. The existing A8 acyclic API and unit-operation balance budgets remain.
 ## Run the demonstration
 
 ```sh
-cargo run -p thermo-desktop --locked -- --recycle-demo
 cargo run -p thermo-desktop --locked -- examples/recycle.flowsheet.json
 cargo run -p flowsheet-project --example recycle --locked
 ```
 
-In the editor, choose **File > Load recycle demonstration**, then **Solve (F5)**.
+In the editor, use **File > Open** to select
+[`examples/recycle.flowsheet.json`](../examples/recycle.flowsheet.json), then **Solve (F5)**.
 The project is editable and supports the same background solve, Cancel, save,
 reload and auto-solve workflow as A9. The toolbar reports recycle iteration;
 Messages reports closure and selected stream diagnostics show the tear residuals.

@@ -304,7 +304,8 @@ fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
 #[test]
 fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
-    h.get_by_label("Flowsheet").click();
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
+        .click();
     h.run();
     h.get_by_label("PI inventory study…").click();
     h.run();
@@ -429,10 +430,9 @@ fn desktop_recycle_block_places_connects_solves_and_reloads() {
 
 #[test]
 fn recycle_demo_solves_invalidates_reloads_and_reports_failure() {
-    let mut h = harness(
-        FlowsheetApp::with_recycle_demonstration(),
-        egui::Theme::Dark,
-    );
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/recycle.flowsheet.json");
+    let mut h = harness(FlowsheetApp::with_file(example), egui::Theme::Dark);
     assert!(h.state_mut().editor_mut().solve_blocker().is_none());
     key(&mut h, Key::F5);
     finish_solve(&mut h);
@@ -832,14 +832,14 @@ fn workspace_layout_survives_relaunch_and_smaller_window_clamping() {
     };
     let mut h = reopen(&storage, vec2(800.0, 500.0));
     assert!(h.query_by_label("Unit operations").is_none());
-    assert!(h.query_by_label("Property package").is_none());
+    assert!(h.query_by_label("Default model · PR-BM").is_none());
     assert!(h.query_by_label("Stream table").is_none());
     for label in controls {
         h.get_by_role_and_label(Role::CheckBox, label).click();
         h.run();
     }
     h.get_by_label("Unit operations");
-    h.get_by_label("Property package");
+    h.get_by_label("Default model · PR-BM");
     h.get_by_label("Stream table");
     let small = h.state().editor().canvas_rect;
     assert_eq!(small.width(), 290.0);
@@ -892,6 +892,7 @@ fn menu_bar_arrows_move_between_triggers_and_open_menus() {
     use egui_kittest::kittest::NodeT;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    assert!(h.query_by_label("Demonstration").is_none());
     let bar = h.get_by_role(Role::MenuBar);
     for label in ["File", "Flowsheet", "View"] {
         let trigger = bar.get_by_role_and_label(Role::MenuItem, label);
@@ -910,8 +911,15 @@ fn menu_bar_arrows_move_between_triggers_and_open_menus() {
     key(&mut h, Key::Enter);
     let file = h.get_by_role_and_label(Role::MenuItem, "File");
     assert_eq!(file.accesskit_node().data().is_expanded(), Some(true));
+    let file_commands = file.get_by_role_and_label(Role::Menu, "File");
+    assert!(file_commands.query_by_label("Load demonstration").is_none());
     assert!(
-        file.get_by_role_and_label(Role::Menu, "File")
+        file_commands
+            .query_by_label("Load recycle demonstration")
+            .is_none()
+    );
+    assert!(
+        file_commands
             .get_by_role_and_label(Role::MenuItem, "New project…  (Ctrl+N)")
             .is_focused()
     );
@@ -992,7 +1000,8 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
     key(&mut h, Key::ArrowLeft);
     key(&mut h, Key::Enter);
     key(&mut h, Key::Enter);
-    h.get_by_label("Unsaved changes");
+    h.get_by_role_and_label(Role::TabPanel, "Properties");
+    h.get_by_label("Component database");
     assert!(h.query_by_role(Role::Menu).is_none());
 }
 
@@ -1258,9 +1267,14 @@ fn dropdowns_expose_current_values_expansion_and_selection() {
     use egui_kittest::kittest::NodeT;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
-    for (label, initial, alternative) in
-        [("Units:", "Process metric", "SI"), ("Model", "PR-BM", "PR")]
-    {
+    for (label, initial, alternative) in [
+        ("Units:", "Process metric", "SI"),
+        ("Proposed model", "PR-BM", "PR"),
+    ] {
+        if label == "Proposed model" {
+            h.get_by_label("Change model").click();
+            h.run();
+        }
         let send_action = |h: &mut Harness<FlowsheetApp>, action| {
             let node = dropdown_trigger(h, label).accesskit_node();
             assert!(node.data().supports_action(action));
@@ -1901,17 +1915,20 @@ fn delete_needs_the_delete_key_over_the_canvas() {
 }
 
 #[test]
-fn keys_for_an_open_dialog_do_not_edit_the_flowsheet_or_cancel_the_solve() {
+fn keys_in_project_setup_do_not_edit_the_flowsheet_or_cancel_the_solve() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     let cooler = unit_of_kind(&h, UnitKind::Cooler);
     let center = to_screen(&h, h.state().editor().layout[&cooler]);
     click_at(&mut h, center);
-    // The demonstration is unsaved, so New asks about unsaved changes.
+    // New switches to setup while the current flowsheet remains available.
     h.get_by_label("New").click();
     h.step();
     h.state_mut().editor_mut().start_solve(None);
     h.step();
-    assert!(h.state().editor().is_solving());
+    // The background solve can finish during any of these UI steps.
+    let active_or_finished =
+        |app: &FlowsheetApp| app.editor().is_solving() || app.editor().results.is_some();
+    assert!(active_or_finished(h.state()));
     h.event(Event::PointerMoved(center));
     h.step();
     key(&mut h, Key::Delete);
@@ -1919,12 +1936,17 @@ fn keys_for_an_open_dialog_do_not_edit_the_flowsheet_or_cancel_the_solve() {
     let ed = h.state().editor();
     assert!(ed.fs.unit(cooler).is_some(), "Delete went to the canvas");
     assert_eq!(ed.selection, Some(Selection::Unit(cooler)));
-    assert!(ed.is_solving(), "Esc for the dialog cancelled the solve");
+    assert!(
+        active_or_finished(h.state()),
+        "Esc for the dialog cancelled the solve"
+    );
     h.state_mut().editor_mut().cancel_solve();
 }
 
 #[test]
 fn global_shortcuts_do_not_act_behind_project_dialogs() {
+    use egui::accesskit::Role;
+
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     key(&mut h, Key::F5);
     finish_solve(&mut h);
@@ -1949,7 +1971,7 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     let stale_separator = ("D-100".into(), ItemStatus::Stale);
     assert!(statuses(&mut h).contains(&stale_valve));
 
-    h.get_by_label("Demonstration").click();
+    h.get_by_label("Open").click();
     h.run();
     h.get_by_label("Unsaved changes");
     key(&mut h, Key::F5);
@@ -1970,7 +1992,7 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     assert!(!h.state().editor().is_modified());
     std::fs::remove_file(&path).unwrap();
     key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
-    h.get_by_label("New project");
+    h.get_by_role_and_label(Role::TabPanel, "Properties");
     key(&mut h, Key::F5);
     assert!(!h.state().editor().is_solving(), "F5 started a modal solve");
     assert!(statuses(&mut h).contains(&stale_valve));
@@ -1978,16 +2000,32 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     h.get_by_label("methane").click();
     h.run();
     key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
-    assert_eq!(
-        h.state_mut()
-            .new_project_dialog()
-            .unwrap()
-            .selection()
-            .components,
-        ["methane"],
+    h.get_by_label("Remove methane");
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(2.5e6)),
+        },
     );
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Remove methane");
+    h.get_by_label("Choose property model").click();
+    h.run();
+    h.get_by_label("PR-BM").click();
+    h.run();
+    h.get_by_label("Create").click();
+    h.run();
+    h.get_by_label("Unsaved changes");
+    assert!(h.state().editor().fs.unit(valve).is_some());
     key(&mut h, Key::Escape);
-    assert!(h.state_mut().new_project_dialog().is_none());
+    key(&mut h, Key::Escape);
+    assert!(
+        h.query_by_role_and_label(Role::TabPanel, "Properties")
+            .is_none()
+    );
 
     key(&mut h, Key::F5);
     finish_solve(&mut h);
@@ -2066,9 +2104,10 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
                 );
             }
             let units = dropdown_trigger(&h, "Units:").rect();
+            let units_label = h.get_by_role_and_label(Role::Label, "Units:").rect();
             assert!(viewport.contains_rect(units));
-            let results = h.get_by_role_and_label(Role::CheckBox, "Results").rect();
-            assert!((units.center().y - results.center().y).abs() <= 1.0);
+            assert!(viewport.contains_rect(units_label));
+            assert!((units.center().y - units_label.center().y).abs() <= 1.0);
             assert!(h.get_by_label("Cancel").accesskit_node().is_disabled());
 
             tab_to_dropdown(&mut h, "Units:");
@@ -2299,6 +2338,148 @@ fn stream_cutter_palette_destination_and_solve() {
         results.streams[&outlet].provenance.as_ref().unwrap().model,
         results.provenance.model
     );
+}
+
+#[test]
+fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{CutterDestination, StreamCutterSpec};
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let mut package = PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["methane".into(), "ethane".into()],
+        "Nonzero interaction values for the model review test",
+    );
+    package.kij = vec![vec![0.0, 0.02], vec![0.02, 0.0]];
+    package.ph_minimum_temperature_k = 200.0;
+    package.ph_maximum_temperature_k = 500.0;
+    ed.new_project(package.clone());
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-180.0, 0.0));
+    let first = ed.add_unit_at(UnitKind::StreamCutter, egui::pos2(-60.0, 0.0));
+    let second = ed.add_unit_at(UnitKind::StreamCutter, egui::pos2(60.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(180.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(410.0),
+            pressure_pa: Some(4e6),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![0.8, 0.2]);
+    let cutter_spec = |destination| {
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination,
+        }))
+    };
+    let alternate = cutter_spec(Some(CutterDestination::Alternate));
+    let project = cutter_spec(Some(CutterDestination::Project));
+    ed.fs.rename_unit(first, "CUT-TO-ALT");
+    ed.fs.rename_unit(second, "CUT-TO-PROJECT");
+    ed.fs.set_spec(first, alternate.clone());
+    ed.fs.set_spec(second, project.clone());
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(first, 0))
+        .unwrap();
+    let outlet = ed
+        .fs
+        .connect(PortRef::new(first, 1), PortRef::new(second, 0))
+        .unwrap();
+    ed.fs
+        .connect(PortRef::new(second, 1), PortRef::new(product, 0))
+        .unwrap();
+    ed.selection = Some(Selection::Unit(second));
+    solve_now(&mut app);
+    let before = app.editor().to_project().unwrap();
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    review_model(&mut h, "PR-BM");
+    h.get_by_label_contains("Keep the kij matrix and its source");
+    h.get_by_label("PH search interval · Keep 200–500 K");
+    h.get_by_label("CUT-TO-ALT · Alternate (PR-BM) to Alternate (PR)");
+    h.get_by_label("CUT-TO-PROJECT · Project (PR) to Project (PR-BM)");
+    assert_eq!(h.state().editor().to_project().unwrap(), before);
+    h.get_by_label("Apply model change").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(
+        ed.package.as_ref().unwrap(),
+        &PackageSelection {
+            variant: PackageChoice::PengRobinsonBostonMathias,
+            ..package.clone()
+        }
+    );
+    assert_eq!(ed.fs.unit(first).unwrap().spec, alternate);
+    assert_eq!(ed.fs.unit(second).unwrap().spec, project);
+    assert_eq!(ed.selection, Some(Selection::Unit(second)));
+    assert_eq!(ed.results, before.results);
+    let fps = ed.fingerprints();
+    assert_eq!(
+        ed.results
+            .as_ref()
+            .unwrap()
+            .stream_currency(&ed.fs, outlet, &fps),
+        flowsheet_project::Currency::Stale
+    );
+    ed.start_solve(None);
+    ed.wait_for_solve();
+    assert!(ed.failure.is_none(), "{:?}", ed.failure);
+    assert_eq!(
+        ed.results.as_ref().unwrap().streams[&outlet]
+            .provenance
+            .as_ref()
+            .unwrap()
+            .model,
+        before.results.as_ref().unwrap().provenance.model
+    );
+
+    review_model(&mut h, "SRK");
+    h.get_by_label_contains("CUT-TO-ALT, CUT-TO-PROJECT: property package");
+    h.get_by_label("CUT-TO-ALT · Alternate (PR) to unavailable");
+    assert!(
+        h.get_by_label("Apply model change")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("Cancel").click();
+    h.run();
+
+    // Both models support these cutters. A misconfigured destination can be
+    // corrected on the flowsheet after applying the model change.
+    h.state_mut().editor_mut().fs.set_spec(first, project);
+    review_model(&mut h, "PR");
+    h.get_by_label("CUT-TO-ALT: the destination package is already used by the inlet");
+    h.get_by_label_contains("Select the named units on the Flowsheet");
+    assert!(
+        !h.get_by_label("Apply model change")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("Apply model change").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
+    assert_eq!(ed.package.as_ref(), Some(&package));
+    ed.start_solve(None);
+    ed.wait_for_solve();
+    assert_eq!(ed.failure.as_ref().and_then(|f| f.unit), Some(first));
+}
+
+fn review_model(h: &mut Harness<FlowsheetApp>, proposed: &str) {
+    h.get_by_label("Change model").click();
+    h.run();
+    dropdown_trigger(h, "Proposed model").click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, proposed)
+        .click();
+    h.run();
+    h.get_by_label("Review model change").click();
+    h.run();
 }
 
 #[test]
@@ -2723,7 +2904,13 @@ fn snapshot_palette_dark() {
 
 #[test]
 fn snapshot_palette_light() {
-    snapshot_palette(egui::Theme::Light, "palette_light");
+    // The Windows renderer differs at the heat exchanger's light-theme edges.
+    let name = if cfg!(windows) {
+        "palette_light_windows"
+    } else {
+        "palette_light"
+    };
+    snapshot_palette(egui::Theme::Light, name);
 }
 
 fn snapshot_palette(theme: egui::Theme, name: &str) {
@@ -3724,7 +3911,8 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
     h.get_by_label("Stream table").click();
     h.run();
     assert!(h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
-    h.get_by_label("Flowsheet").click();
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
+        .click();
     h.run();
     assert!(h.get_by_label("Solve  (F5)").accesskit_node().is_disabled());
     key(&mut h, Key::Escape);
@@ -3768,7 +3956,8 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
     h.run();
     assert!(h.query_by_label_contains("has no feed").is_none());
     assert!(!h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
-    h.get_by_label("Flowsheet").click();
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
+        .click();
     h.run();
     assert!(!h.get_by_label("Solve  (F5)").accesskit_node().is_disabled());
     h.get_by_label("Solve  (F5)").click();
@@ -3792,7 +3981,9 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
 /// reopen and find the results current.
 #[test]
 fn demonstration_is_solved_modified_saved_and_reopened() {
-    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/demonstration.flowsheet.json");
+    let mut h = harness(FlowsheetApp::with_file(example), egui::Theme::Dark);
     h.get_by_label("Solve (F5)").click();
     h.step();
     finish_solve(&mut h);
@@ -3988,17 +4179,62 @@ fn cancel_stops_a_running_solve_without_changing_results() {
 }
 
 #[test]
-fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
-    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+fn properties_tab_creates_a_package_and_feeds_take_a_composition() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness_at_scale(
+        FlowsheetApp::default(),
+        egui::Theme::Dark,
+        vec2(800.0, 500.0),
+        1.25,
+    );
     h.get_by_label("New").click();
-    h.step();
-    {
-        let dialog = h.state_mut().new_project_dialog().expect("dialog open");
-        for (id, on) in &mut dialog.components {
-            *on = id == "methane" || id == "propane";
-        }
-    }
-    h.step();
+    h.run();
+    h.get_by_role_and_label(Role::TabPanel, "Properties");
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    h.get_by_label("Mixture · 0 selected");
+    assert!(h.query_by_label("PR-BM").is_none());
+    assert!(
+        h.get_by_label("Choose property model")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("methane").click();
+    h.run();
+    h.get_by_label("Filter components").focus();
+    h.run();
+    h.event(Event::Text("propane".into()));
+    h.run();
+    assert!(h.query_by_label("ethane").is_none());
+    h.get_by_label("propane").click();
+    h.run();
+    h.get_by_label("Choose property model").click();
+    h.run();
+    assert!(h.get_by_label("Create").accesskit_node().is_disabled());
+
+    h.get_by_label("NRTL-IG").click();
+    h.run();
+    h.get_by_label("methane (unsupported by NRTL-IG)");
+    h.get_by_label("propane (unsupported by NRTL-IG)");
+    assert!(h.get_by_label("Create").accesskit_node().is_disabled());
+    h.get_by_label("Back to components").click();
+    h.run();
+    h.get_by_label("Remove methane");
+    h.get_by_label("Remove propane");
+    h.get_by_label("Choose property model").click();
+    h.run();
+    h.get_by_label("PR-BM").click();
+    h.run();
+    assert!(
+        h.query_by_label("propane (unsupported by NRTL-IG)")
+            .is_none()
+    );
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label("Create").rect())
+    );
     h.get_by_label("Create").click();
     h.step();
     h.run();
@@ -4007,12 +4243,26 @@ fn new_project_dialog_creates_a_package_and_feeds_take_a_composition() {
     assert_eq!(package.components, ["methane", "propane"]);
     assert!(package.interaction_source.contains("zero-kij"));
 
+    h.set_size(WINDOW).run();
     h.get_by_label("Feed").click();
     h.run();
     let feed = unit_of_kind(&h, UnitKind::Feed);
     h.get_by_label("Enter composition").click();
     h.run();
     assert_eq!(h.state().editor().feeds[&feed], vec![0.5, 0.5]);
+    h.get_by_role_and_label(Role::Tab, "Properties").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let properties = h.get_by_role_and_label(Role::TabPanel, "Properties");
+    properties.get_by_label("methane, propane");
+    properties.get_by_label("Edit components");
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(feed)));
+    key(&mut h, Key::ArrowLeft);
+    assert!(
+        h.query_by_role_and_label(Role::TabPanel, "Properties")
+            .is_none()
+    );
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(feed)));
 }
 
 #[test]
@@ -4055,7 +4305,8 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     h.get_by_label("Edit components").focus();
     h.run();
     key(&mut h, Key::Enter);
-    let dialog = h.get_by_role_and_label(Role::Dialog, "Edit components");
+    let dialog = h.get_by_role_and_label(Role::TabPanel, "Properties");
+    dialog.get_by_label("Edit components");
     assert!(
         dialog
             .get_by_role_and_label(Role::TextInput, "Filter components")
@@ -4065,14 +4316,16 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     h.run();
     key(&mut h, Key::Tab);
     assert!(
-        h.get_by_role_and_label(Role::CheckBox, "propane")
+        h.get_by_role_and_label(Role::Button, "propane")
             .is_focused()
     );
     key(&mut h, Key::Space);
-    key(&mut h, Key::Tab);
-    assert!(h.get_by_label("Review changes").is_focused());
+    h.get_by_label("Remove propane");
+    h.get_by_label("Review changes").focus();
+    h.run();
     key(&mut h, Key::Enter);
-    let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+    let review = h.get_by_role_and_label(Role::TabPanel, "Properties");
+    review.get_by_label("Review component changes");
     review.get_by_label_contains("Set new mole fractions to zero for propane");
     assert!(review.get_by_label("Back").is_focused());
     assert!(review.get_by_label("Apply changes").rect().bottom() <= 500.0);
@@ -4086,6 +4339,14 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     }
     assert!(!h.state().editor().is_solving());
     assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Remove propane");
+    assert!(h.query_by_label("Apply changes").is_none());
+    h.get_by_label("Review changes").click();
+    h.run();
     h.get_by_label("Apply changes").click();
     h.run();
     assert!(h.get_by_label("Edit components").is_focused());
@@ -4107,11 +4368,12 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
         h.run();
         h.event(Event::Text("ethane".into()));
         h.run();
-        h.get_by_role_and_label(Role::CheckBox, "ethane").click();
+        h.get_by_role_and_label(Role::Button, "Remove ethane")
+            .click();
         h.run();
         h.get_by_label("Review changes").click();
         h.run();
-        let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+        let review = h.get_by_role_and_label(Role::TabPanel, "Properties");
         review.get_by_label_contains("Discard ethane mole fraction 0.75");
         review.get_by_label_contains("methane from 0.25 to 1");
         assert!(
@@ -4124,7 +4386,10 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
         assert_eq!(h.state().editor().feeds[&feed], [0.25, 0.75, 0.0]);
         if cancel {
             key(&mut h, Key::Escape);
-            assert!(h.query_by_role(Role::Dialog).is_none());
+            assert!(
+                h.query_by_role_and_label(Role::TabPanel, "Properties")
+                    .is_none()
+            );
             assert!(h.get_by_label("Edit components").is_focused());
             assert_eq!(
                 h.state().editor().to_project().unwrap().to_json().unwrap(),
@@ -4220,7 +4485,7 @@ fn component_removal_reviews_and_clears_fractionator_targets() {
         h.run();
         h.event(Event::Text("pseudo:light".into()));
         h.run();
-        h.get_by_role_and_label(Role::CheckBox, "pseudo:light")
+        h.get_by_role_and_label(Role::Button, "Remove pseudo:light")
             .click();
         h.run();
         h.get_by_label("Review changes").click();
@@ -4228,7 +4493,7 @@ fn component_removal_reviews_and_clears_fractionator_targets() {
     };
     for cancel in [true, false] {
         review_removal(&mut h);
-        let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+        let review = h.get_by_role_and_label(Role::TabPanel, "Properties");
         review.get_by_label_contains(
             "PF-100 (Petroleum fractionator). Clear distillate purity (pseudo:light and value 0.8)",
         );
@@ -4321,7 +4586,7 @@ fn component_removal_reviews_and_clears_fractionator_targets() {
     let mut h = harness(FlowsheetApp::with_file(path.clone()), egui::Theme::Dark);
     let retained = h.state().editor().fs.unit(id).unwrap().spec.clone();
     review_removal(&mut h);
-    let review = h.get_by_role_and_label(Role::Dialog, "Review component changes");
+    let review = h.get_by_role_and_label(Role::TabPanel, "Properties");
     assert!(
         review
             .query_by_label_contains("Clear distillate recovery")
@@ -4365,7 +4630,7 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
     h.run();
     h.event(Event::Text("propane".into()));
     h.run();
-    let choice = h.get_by_role_and_label(Role::CheckBox, "propane (unavailable)");
+    let choice = h.get_by_role_and_label(Role::Button, "propane");
     assert!(choice.accesskit_node().data().is_disabled());
     choice.click();
     h.run();
@@ -4381,17 +4646,17 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
     key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
     h.event(Event::Text("carbon-dioxide".into()));
     h.run();
-    h.get_by_role_and_label(Role::CheckBox, "carbon-dioxide")
+    h.get_by_role_and_label(Role::Button, "Remove carbon-dioxide")
         .click();
     h.run();
-    h.get_by_label("0 selected");
+    h.get_by_label("Mixture · 0 selected");
     assert!(
         h.get_by_label("Review changes")
             .accesskit_node()
             .data()
             .is_disabled()
     );
-    h.get_by_role_and_label(Role::Dialog, "Edit components")
+    h.get_by_role_and_label(Role::TabPanel, "Properties")
         .get_by_label("Cancel")
         .click();
     h.run();
@@ -4452,42 +4717,78 @@ fn pseudo_component_app() -> (FlowsheetApp, UnitId) {
 }
 
 #[test]
-fn model_dropdown_commits_and_cancels_from_the_keyboard() {
+fn model_change_reviews_and_cancels_from_the_keyboard() {
+    use egui::accesskit::Role;
     use flowsheet_project::PackageChoice;
 
-    let (app, _) = pseudo_component_app();
-    let mut h = harness(app, egui::Theme::Dark);
+    let (mut app, _) = pseudo_component_app();
+    solve_now(&mut app);
+    let baseline = app.editor().to_project().unwrap();
+    let mut h = harness_at_size(app, egui::Theme::Dark, vec2(800.0, 500.0));
     let model = |h: &Harness<FlowsheetApp>| h.state().editor().package.as_ref().unwrap().variant;
-    tab_to_dropdown(&mut h, "Model");
+    h.get_by_role_and_label(Role::Tab, "Properties").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    for _ in 0..10 {
+        if h.get_by_label("Change model").is_focused() {
+            break;
+        }
+        key(&mut h, Key::Tab);
+    }
+    assert!(h.get_by_label("Change model").is_focused());
+    key(&mut h, Key::Enter);
+    assert!(dropdown_has_focus(&h, "Proposed model"));
     key(&mut h, Key::Enter);
     assert!(h.get_by_label("PR").is_focused());
     key(&mut h, Key::ArrowDown);
     assert!(h.get_by_label("SRK").is_focused());
     assert_eq!(model(&h), PackageChoice::PengRobinson);
     key(&mut h, Key::Enter);
-    assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
-    assert!(h.query_by_label("PR").is_none());
-    assert!(dropdown_has_focus(&h, "Model"));
-
-    key(&mut h, Key::Tab);
-    let next = h
-        .ctx
-        .memory(|m| m.focused())
-        .expect("next properties focus");
-    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
-    assert!(dropdown_has_focus(&h, "Model"));
-
+    assert!(dropdown_has_focus(&h, "Proposed model"));
     key(&mut h, Key::Enter);
     assert!(h.get_by_label("SRK").is_focused());
     // The remaining packages after SRK can receive focus to explain their refusal.
     key(&mut h, Key::ArrowDown);
     assert!(h.get_by_label("GERG-2008").is_focused());
     key(&mut h, Key::Escape);
-    assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
-    assert!(h.query_by_label("PR-BM").is_none());
-    assert!(dropdown_has_focus(&h, "Model"));
+    assert!(dropdown_has_focus(&h, "Proposed model"));
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+
     key(&mut h, Key::Tab);
-    assert_eq!(h.ctx.memory(|m| m.focused()), Some(next));
+    assert!(h.get_by_label("Review model change").is_focused());
+    key(&mut h, Key::Enter);
+    h.get_by_label("Current PR · Proposed SRK");
+    h.get_by_label_contains("the current model will be marked stale");
+    assert!(h.get_by_label("Apply model change").rect().bottom() <= 500.0);
+    assert!(h.get_by_label("Back").is_focused());
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Current PR · Proposed SRK");
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_label("Change model").is_focused());
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Cancel").is_focused());
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Apply model change").is_focused());
+    key(&mut h, Key::Enter);
+    assert_eq!(model(&h), PackageChoice::SoaveRedlichKwong);
+    assert_eq!(h.state().editor().results, baseline.results);
+    assert!(
+        statuses(&mut h)
+            .iter()
+            .all(|(_, s)| *s == ItemStatus::Stale)
+    );
 }
 
 #[test]
@@ -4498,7 +4799,9 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     let package = h.state().editor().package.clone().unwrap();
-    tab_to_dropdown(&mut h, "Model");
+    h.get_by_label("Change model").click();
+    h.run();
+    assert!(dropdown_has_focus(&h, "Proposed model"));
     key(&mut h, Key::Enter);
     for model in PackageChoice::ALL {
         if let Some(reason) = package.model_change_refusal(model) {
@@ -4519,10 +4822,541 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
     key(&mut h, Key::Enter);
     assert!(h.get_by_label("NRTL-IG").is_focused());
     key(&mut h, Key::Escape);
-    assert!(dropdown_has_focus(&h, "Model"));
+    assert!(dropdown_has_focus(&h, "Proposed model"));
     assert_eq!(
         h.state().editor().package.as_ref().unwrap().variant,
         package.variant
+    );
+}
+
+#[test]
+fn model_draft_is_cleared_on_input_edit_and_identical_project_replacement() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    review_model(&mut h, "PR");
+    h.get_by_label("Apply model change");
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(2.0e6)),
+        },
+    );
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Change model");
+    assert!(h.query_by_label("Apply model change").is_none());
+    review_model(&mut h, "PR");
+    let ed = h.state_mut().editor_mut();
+    ed.load_project(ed.to_project().unwrap());
+    h.run();
+    h.get_by_label("Change model");
+    assert!(h.query_by_label("Apply model change").is_none());
+}
+
+#[test]
+fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
+    use egui::accesskit::Role;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    for (theme, size, scale) in [
+        (egui::Theme::Dark, vec2(800.0, 500.0), 1.25),
+        (egui::Theme::Light, WINDOW, 1.0),
+    ] {
+        let mut app = FlowsheetApp::default();
+        let mut package = PackageSelection::zero_interactions(
+            PackageChoice::PengRobinson,
+            vec!["methane".into(), "ethane".into()],
+            "Source recorded for this test mixture",
+        );
+        package.kij = vec![vec![0.0, 0.02], vec![0.02, 0.0]];
+        app.editor_mut().new_project(package.clone());
+        let mut h = harness_at_scale(app, theme, size, scale);
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        let panel = h.get_by_role_and_label(Role::TabPanel, "Properties");
+        panel.get_by_label("methane, ethane");
+        panel.get_by_label_contains("Interaction data · Source recorded");
+        assert!(
+            panel
+                .query_by_label("Select a unit or stream to inspect it.")
+                .is_none()
+        );
+        assert!(
+            panel.get_by_label("Edit components").rect().top()
+                < panel.get_by_label("Change model").rect().top()
+        );
+        assert!(panel.query_by_label("0.02").is_none());
+        dropdown_trigger(&h, "Units:").focus();
+        h.run();
+        key(&mut h, Key::Tab);
+        let matrix = h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions");
+        assert!(matrix.is_focused());
+        key(&mut h, Key::Enter);
+        h.get_by_label("Source · Source recorded for this test mixture");
+        assert_eq!(h.query_all_by_label("0.02").count(), 2);
+        key(&mut h, Key::Space);
+        key(&mut h, Key::Tab);
+        assert!(
+            h.get_by_role_and_label(
+                Role::DisclosureTriangle,
+                "PH bounds, model and data identity"
+            )
+            .is_focused()
+        );
+        key(&mut h, Key::Enter);
+        h.get_by_label_contains("PH temperature search bounds");
+        h.get_by_label_contains("Caloric reference ·");
+        key(&mut h, Key::Enter);
+        key(&mut h, Key::Tab);
+        assert!(
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Pure-component database")
+                .is_focused()
+        );
+        key(&mut h, Key::Enter);
+        h.get_by_label_contains("CAS · 74-82-8");
+        h.get_by_label_contains("Critical temperature");
+        h.get_by_label_contains("Source · data/source-extracts/");
+        assert_eq!(h.state().editor().package.as_ref(), Some(&package));
+    }
+}
+
+#[test]
+fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_results() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+    use thermo_desktop::units::DisplayUnits;
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut()
+        .new_project(PackageSelection::zero_interactions(
+            PackageChoice::PengRobinson,
+            vec!["methane".into(), "propane".into()],
+            "Synthetic zero-kij fixture",
+        ));
+    let baseline = app.editor().to_project().unwrap();
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Property analysis")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Run analysis").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Enter a mole fraction from 0 to 1 for methane.");
+
+    let fill = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.step();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(value.into()));
+        h.step();
+    };
+    h.get_by_label("Temperature sweep").focus();
+    h.run();
+    key(&mut h, Key::Space);
+    for (label, value) in [
+        ("Absolute pressure (bar(a))", "30"),
+        ("Start temperature (°C)", "-23.15"),
+        ("End temperature (°C)", "-3.15"),
+        ("Samples (2–41)", "3"),
+        ("methane mole fraction", "0.5"),
+        ("propane mole fraction", "0.5"),
+    ] {
+        fill(&mut h, label, value);
+    }
+
+    h.get_by_label("Run analysis").focus();
+    h.step();
+    key(&mut h, Key::Enter);
+    let started = std::time::Instant::now();
+    while h
+        .query_by_label("Completed 3 of 3 requested points.")
+        .is_none()
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+    assert!(!h.state().editor().is_solving());
+    assert!(h.state().editor().failure.is_none());
+    h.get_by_label_contains("Molar enthalpy · -11913.6 to -9401.31 kJ/kmol vs");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Run inputs and provenance")
+        .focus();
+    h.step();
+    key(&mut h, Key::Enter);
+    h.get_by_label_contains("Caloric reference ·");
+    h.get_by_label("methane · 0.5");
+    key(&mut h, Key::Enter);
+    let table = h.get_by_role_and_label(Role::Table, "Property analysis results");
+    table.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (kJ/kmol)");
+    table.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (%)");
+    table.get_by_role_and_label(Role::Cell, "38.9974 %");
+    let first = table.get_by_role_and_label(Role::RowHeader, "Temperature -23.1500 °C");
+    first.focus();
+    h.step();
+    let first = h.get_by_role_and_label(Role::RowHeader, "Temperature -23.1500 °C");
+    assert!(first.is_focused());
+    assert!(
+        first
+            .accesskit_node()
+            .description()
+            .unwrap()
+            .contains("Molar enthalpy -11913.6 kJ/kmol")
+    );
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::RowHeader, "Temperature -13.1500 °C")
+            .is_focused()
+    );
+
+    h.state_mut().editor_mut().units = DisplayUnits::Si;
+    h.step();
+    h.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (J/mol)");
+    h.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (mol/mol)");
+    h.get_by_role_and_label(Role::Cell, "0.389974 mol/mol");
+    h.get_by_role_and_label(Role::RowHeader, "Temperature 250.000 K");
+    h.get_by_label("Analysis results");
+    assert!(h.query_by_label("Previous analysis results").is_none());
+    fill(&mut h, "Absolute pressure (Pa(a))", "4000000");
+    h.get_by_label("Previous analysis results");
+    h.get_by_label_contains("TP flash · PR · 3.0000e6 Pa(a)");
+    h.get_by_role_and_label(Role::Cell, "0.389974 mol/mol");
+    assert!(!h.state().editor().is_solving());
+
+    h.state_mut().editor_mut().load_project(baseline.clone());
+    h.step();
+    assert!(
+        h.query_by_role_and_label(Role::Table, "Property analysis results")
+            .is_none()
+    );
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
+}
+
+#[test]
+fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+    use thermo_desktop::units::DisplayUnits;
+
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        for window in [vec2(920.0, 620.0), vec2(1440.0, 900.0)] {
+            let mut app = FlowsheetApp::default();
+            let ed = app.editor_mut();
+            ed.new_project(PackageSelection::zero_interactions(
+                PackageChoice::PengRobinson,
+                vec!["propane".into()],
+                "A13 pure propane",
+            ));
+            let streams = [0.0, 100.0].map(|y| {
+                let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-140.0, y));
+                let product = ed.add_unit_at(UnitKind::Product, egui::pos2(140.0, y));
+                ed.fs.set_spec(
+                    feed,
+                    UnitSpec::Feed {
+                        temperature_k: Some(300.0),
+                        pressure_pa: Some(2e6),
+                        molar_flow_mol_s: Some(1.0),
+                    },
+                );
+                ed.feeds.insert(feed, vec![1.0]);
+                (
+                    feed,
+                    ed.connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+                        .unwrap(),
+                )
+            });
+            let [(feed, stream), (_, other)] = streams;
+            ed.selection = Some(Selection::Stream(stream));
+            let mut h = harness_at_scale(app, theme, window, 1.0);
+
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Stream phase plot")
+                .focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.get_by_label("Solve the flowsheet to get a current stream state.");
+            h.get_by_label("Solve (F5)").focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            finish_solve(&mut h);
+            h.get_by_label("Operating point · 26.8500 °C · 20.0000 bar(a)");
+            let project = h.state().editor().to_project().unwrap();
+
+            let calculate = h.get_by_role_and_label(Role::Button, "Calculate phase plot");
+            calculate.focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            let started = std::time::Instant::now();
+            while h
+                .query_by_label_contains("Bubble · 31 verified samples")
+                .is_none()
+            {
+                assert!(started.elapsed() < std::time::Duration::from_secs(8));
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!h.state().editor().is_solving());
+            assert_eq!(h.state().editor().to_project().unwrap(), project);
+            h.get_by_label("Circle · Bubble    Square · Dew    × · Operating point");
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Phase plot data")
+                .focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.get_by_role_and_label(Role::Table, "Stream phase plot data");
+            h.get_by_role_and_label(Role::ColumnHeader, "Absolute pressure (bar(a))");
+            h.get_by_role_and_label(Role::RowHeader, "Bubble 1").focus();
+            h.run();
+            let row = h.get_by_role_and_label(Role::RowHeader, "Bubble 1");
+            assert!(row.is_focused());
+            assert!(
+                row.accesskit_node()
+                    .description()
+                    .unwrap()
+                    .contains("Temperature -73.1500 °C.")
+            );
+            key(&mut h, Key::Tab);
+            assert!(
+                h.get_by_role_and_label(Role::RowHeader, "Bubble 2")
+                    .is_focused()
+            );
+
+            h.state_mut().editor_mut().units = DisplayUnits::Si;
+            h.run();
+            h.get_by_role_and_label(Role::ColumnHeader, "Temperature (K)");
+            h.get_by_role_and_label(Role::ColumnHeader, "Absolute pressure (Pa(a))");
+            h.get_by_label("Operating point · 300.000 K · 2.0000e6 Pa(a)");
+
+            h.state_mut().editor_mut().selection = Some(Selection::Stream(other));
+            h.run();
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Stream phase plot")
+                .focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.get_by_role_and_label(Role::Button, "Calculate phase plot");
+            assert!(h.query_by_label_contains("verified samples").is_none());
+            h.state_mut().editor_mut().selection = Some(Selection::Stream(stream));
+            h.run();
+            h.get_by_label_contains("Bubble · 31 verified samples");
+            let ed = h.state_mut().editor_mut();
+            ed.fs.set_spec(
+                feed,
+                UnitSpec::Feed {
+                    temperature_k: Some(305.0),
+                    pressure_pa: Some(2e6),
+                    molar_flow_mol_s: Some(1.0),
+                },
+            );
+            h.run();
+            h.get_by_label("Stream results are stale. Solve again to update this stream.");
+            assert!(h.query_by_label_contains("verified samples").is_none());
+            h.state_mut().editor_mut().fs.set_spec(
+                feed,
+                UnitSpec::Feed {
+                    temperature_k: Some(300.0),
+                    pressure_pa: Some(2e6),
+                    molar_flow_mol_s: Some(1.0),
+                },
+            );
+            h.run();
+            h.get_by_label("Calculate phase plot");
+            assert!(h.query_by_label_contains("verified samples").is_none());
+        }
+    }
+}
+
+#[test]
+fn snapshot_project_properties_compact() {
+    use egui::accesskit::Role;
+
+    let mut h = harness_at_scale(
+        FlowsheetApp::with_demonstration(),
+        egui::Theme::Dark,
+        vec2(800.0, 500.0),
+        1.25,
+    );
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "properties_dark_scaled");
+}
+
+#[test]
+fn snapshot_project_properties_reference_data() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    for title in ["Binary interactions", "Pure-component database"] {
+        h.get_by_role_and_label(Role::DisclosureTriangle, title)
+            .click();
+        h.run();
+    }
+    h.get_by_label_contains("CAS ·");
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "properties_data_light");
+}
+
+#[test]
+fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
+    use egui::accesskit::Role;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut().new_project(PackageSelection::default_for(
+        PackageChoice::EosCg2021,
+        vec!["ammonia".into(), "carbon-dioxide".into()],
+        "",
+    ));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    let roster = h.get_by_label_contains("Accepted roster ·");
+    use egui_kittest::kittest::NodeT;
+    let roster_label = roster.accesskit_node().data().value().unwrap().to_owned();
+    assert!(roster_label.contains("ammonia") && roster_label.contains("methyldiethanolamine"));
+    h.get_by_label_contains("330–350 K, 0.1–2 MPa. Gas branch only.");
+    h.get_by_label_contains("Independent references cover CO₂/normal H₂.");
+    h.get_by_label_contains("Interaction data · Embedded EOS-CG-2021 pure-fluid and binary");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions")
+        .click();
+    h.run();
+    h.get_by_label_contains("A cubic kij matrix is unavailable.");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Pure-component database")
+        .click();
+    h.run();
+    h.get_by_label_contains("No constants or ideal-gas caloric record");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Property analysis")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label_contains("EOS-CG-2021 provides gas-branch properties only.");
+    assert!(h.query_by_label("Run analysis").is_none());
+}
+
+#[test]
+fn package_assignment_reveals_its_stream_cutter_from_properties() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{CutterDestination, StreamCutterSpec};
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let cutter = ed.add_unit_at(UnitKind::StreamCutter, egui::pos2(8000.0, 0.0));
+    ed.fs.rename_unit(cutter, "CUT-ALT");
+    ed.fs.set_spec(
+        cutter,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination: Some(CutterDestination::Alternate),
+        })),
+    );
+    ed.selection = None;
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_role_and_label(Role::CheckBox, "Inspector").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    let section = h.get_by_role_and_label(
+        Role::DisclosureTriangle,
+        "Stream Cutter package assignments",
+    );
+    section.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("CUT-ALT · Alternate (PR)").is_focused());
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::TextInput, "Tag");
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(cutter)));
+    let ed = h.state().editor();
+    let center = to_screen(&h, ed.layout[&cutter]);
+    assert!(
+        ed.canvas_rect.contains(center),
+        "{center:?} is outside {:?}; viewport {:?}",
+        ed.canvas_rect,
+        ed.viewport
+    );
+}
+
+#[test]
+fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
+    use egui::accesskit::Role;
+
+    let mut h = harness_at_scale(
+        FlowsheetApp::with_demonstration(),
+        egui::Theme::Light,
+        vec2(800.0, 500.0),
+        1.25,
+    );
+    h.get_by_label("Unsolved");
+    h.get_by_label("Default package · PR-BM");
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.get_by_role_and_label(Role::CheckBox, "Results").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Unsolved");
+    h.get_by_label("Solve (F5)").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    finish_solve(&mut h);
+    let when = h
+        .state()
+        .editor()
+        .results
+        .as_ref()
+        .unwrap()
+        .solved_at_unix_s;
+    assert!(when > 0);
+    let stored_time = format!(
+        "Last successful solve · {}",
+        flowsheet_project::format_utc(when)
+    );
+    h.get_by_label("Solved · Current");
+    h.get_by_label(&stored_time);
+    let project = h.state().editor().to_project().unwrap();
+    let set_pressure = |h: &mut Harness<FlowsheetApp>, pressure_pa| {
+        h.state_mut().editor_mut().fs.set_spec(
+            valve,
+            UnitSpec::Valve {
+                pressure: PressureSpec::OutletPressure(Some(pressure_pa)),
+            },
+        );
+        h.run();
+    };
+    set_pressure(&mut h, 6e6);
+    h.get_by_label("Stale results");
+    h.get_by_label(&stored_time);
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    h.get_by_label_contains("Solve failed");
+    h.get_by_label_contains("Last attempt (this session)");
+    h.get_by_label("Open Messages").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label_contains("Messages (").is_focused());
+    let failure = h.get_by_label_contains("Solve failed:");
+    failure.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+    h.state_mut().editor_mut().load_project(project);
+    h.run();
+    h.get_by_label("Solved · Current");
+    h.get_by_label(&stored_time);
+    assert!(
+        h.query_by_label_contains("Last attempt (this session)")
+            .is_none()
     );
 }
 
@@ -4531,6 +5365,7 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
 /// and the project survives a save and reload.
 #[test]
 fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     use flowsheet_project::PackageChoice;
 
@@ -4539,7 +5374,11 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     let mut h = harness(app, egui::Theme::Dark);
 
     // Read-only view of the characterisation inputs and their sources.
-    h.get_by_label("Pseudo-components (2)");
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Pseudo-components (2)")
+        .click();
+    h.run();
     h.get_by_label("pseudo:cut-1");
     h.get_by_label("pseudo:cut-2");
     h.get_by_label("Riazi–Daubert (1987) correlation");
@@ -4548,8 +5387,9 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     h.get_by_label("UI test values, not a characterisation");
 
     // Packages without pseudo-components are disabled in the model list.
-    let model = || egui::accesskit::Role::ComboBox;
-    h.get_by_role_and_label(model(), "Model").click();
+    h.get_by_label("Change model").click();
+    h.run();
+    dropdown_trigger(&h, "Proposed model").click();
     h.run();
     for label in ["GERG-2008", "EOS-CG-2021", "NRTL-IG"] {
         assert!(
@@ -4564,6 +5404,11 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
         );
     }
     h.get_by_label("SRK").click();
+    h.run();
+    h.get_by_label("Review model change").click();
+    h.run();
+    h.get_by_label_contains("Pseudo-component characterisation inputs will be kept");
+    h.get_by_label("Apply model change").click();
     h.run();
     let switched = h.state().editor().package.clone().unwrap();
     assert_eq!(switched.variant, PackageChoice::SoaveRedlichKwong);
@@ -4591,11 +5436,16 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     h.get_by_label("Pseudo-components (2)");
 
     // Clicking a disabled package changes nothing.
-    h.get_by_role_and_label(model(), "Model").click();
+    h.get_by_label("Change model").click();
+    h.run();
+    dropdown_trigger(&h, "Proposed model").click();
     h.run();
     h.get_by_label("GERG-2008").click();
     h.run();
     assert_eq!(h.state().editor().package.as_ref(), Some(&switched));
+    key(&mut h, Key::Escape);
+    h.get_by_label("Cancel").click();
+    h.run();
 
     // The editor refuses the switch with the reason and removes nothing.
     for other in [
@@ -4641,7 +5491,11 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
         "{:?}",
         statuses(&mut reopened)
     );
-    reopened.get_by_label("Pseudo-components (2)");
+    reopened
+        .get_by_role_and_label(Role::Tab, "Properties")
+        .click();
+    reopened.run();
+    reopened.get_by_role_and_label(Role::DisclosureTriangle, "Pseudo-components (2)");
 
     // Switching on to PR-BM keeps them as well.
     reopened
@@ -4874,6 +5728,7 @@ fn snapshot_stale_and_failed_after_valve_edit() {
     );
     ed.start_solve(None);
     ed.wait_for_solve();
+    ed.failure.as_mut().unwrap().completed_at_unix_s = Some(1_794_150_200);
     ed.selection = Some(Selection::Unit(sep));
     let mut h = harness(app, egui::Theme::Light);
     check_snapshot(&mut h, "failed_valve_light");
@@ -5193,6 +6048,7 @@ fn semantic_states_app() -> FlowsheetApp {
     ed.start_solve(None);
     ed.wait_for_solve();
     assert_eq!(ed.failure.as_ref().and_then(|f| f.unit), Some(valve));
+    ed.failure.as_mut().unwrap().completed_at_unix_s = Some(1_794_150_200);
     ed.selection = Some(Selection::Unit(valve));
 
     app

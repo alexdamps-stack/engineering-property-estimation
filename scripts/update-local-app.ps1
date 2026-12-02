@@ -30,7 +30,7 @@ if ($documents -notmatch '^([A-Za-z]):[\\/]') { throw 'Expected a local Windows 
 $linuxDocuments = '/mnt/' + $documents.Substring(0, 1).ToLower() + $documents.Substring(2).Replace('\', '/')
 $app = $linuxHome + '/.local/share/property-estimation-prototype/current/thermo-desktop'
 # WSLg interprets quotes around a distribution name literally in shortcut arguments.
-$launchArguments = '-d ' + $Distribution + ' --cd "' + $linuxDocuments + '" -- "' + $app + '" --demo'
+$launchArguments = '-d ' + $Distribution + ' --cd "' + $linuxDocuments + '" -- "' + $app + '"'
 $shell = New-Object -ComObject WScript.Shell
 foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
     $shortcutPath = Join-Path $folder 'Property Estimation Prototype.lnk'

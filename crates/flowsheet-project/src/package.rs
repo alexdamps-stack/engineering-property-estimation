@@ -526,7 +526,7 @@ pub struct PreparedPackage {
 impl PreparedPackage {
     /// The other PR variant, with the same components, interactions, and PH
     /// interval. Construct it only for projects that contain a stream cutter.
-    pub(crate) fn cutter_alternate(&self) -> Result<&Self, ProjectError> {
+    pub fn cutter_alternate(&self) -> Result<&Self, ProjectError> {
         self.cutter_alternate
             .get_or_init(|| {
                 use PackageChoice::{PengRobinson, PengRobinsonBostonMathias};

@@ -3614,6 +3614,8 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "thermo-data",
+ "thermo-models",
  "thermo-types",
  "usvg",
 ]

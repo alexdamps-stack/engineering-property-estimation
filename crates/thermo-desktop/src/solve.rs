@@ -40,7 +40,7 @@ impl PackageCache {
 
 pub(crate) enum SolveOutcome {
     Solved(Box<ResultSet>),
-    Failed(SolveFailure),
+    Failed(SolveFailure, Option<u64>),
 }
 
 /// A solve running on a worker thread. Dropping or cancelling the job
@@ -85,12 +85,17 @@ impl SolveJob {
                         ControlFlow::Continue(())
                     }
                 };
-                let now = std::time::SystemTime::now()
+                let result = solve_project(&project, &package, progress, 0);
+                let completed_at = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                let outcome = match solve_project(&project, &package, progress, now) {
-                    Ok(r) => SolveOutcome::Solved(Box::new(r)),
-                    Err(f) => SolveOutcome::Failed(f),
+                    .ok()
+                    .map(|d| d.as_secs());
+                let outcome = match result {
+                    Ok(mut r) => {
+                        r.solved_at_unix_s = completed_at.unwrap_or(0);
+                        SolveOutcome::Solved(Box::new(r))
+                    }
+                    Err(f) => SolveOutcome::Failed(f, completed_at),
                 };
                 // The receiver is gone if the job was cancelled; that is fine.
                 let _ = sender.send(outcome);
@@ -132,7 +137,7 @@ impl SolveJob {
                     "The calculation stopped unexpectedly (worker thread ended without a result)."
                         .into(),
                 cancelled: false,
-            })),
+            }, None)),
         }
     }
 }

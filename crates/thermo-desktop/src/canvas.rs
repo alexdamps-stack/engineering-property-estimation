@@ -442,7 +442,7 @@ pub(crate) fn show_revealing(
         painter.text(
             canvas.center(),
             Align2::CENTER_CENTER,
-            "Place a unit from the palette, or load the demonstration flowsheet.",
+            "Place a unit or open a flowsheet.",
             FontId::monospace(13.0),
             theme.muted,
         );

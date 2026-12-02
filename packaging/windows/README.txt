@@ -7,9 +7,10 @@ Peng-Robinson/Boston-Mathias (PR-BM) property package, and save the project.
 
 Start
 -----
-- Start menu: "Property Estimation Flowsheet", or "... (demonstration)" to
-  open the mix / cool / expand / separate example.
-- File > New project: choose components and PR or PR-BM.
+- Start menu: "Property Estimation Flowsheet" opens an empty editor.
+- File > New project: add components from the database, then choose a property model.
+- File > Open: select demonstration.flowsheet.json or recycle.flowsheet.json
+  from the examples folder next to this README. Use Save as to keep your own copy.
 - F5 solves in the background; Cancel (Esc) stops a running calculation.
 - Ctrl+S saves a versioned *.flowsheet.json project file; Ctrl+O opens one.
 
@@ -33,8 +34,6 @@ Scope and limits
 Command line
 ------------
   thermo-desktop.exe [project.flowsheet.json]
-  thermo-desktop.exe --demo
-  thermo-desktop.exe --recycle-demo
   thermo-desktop.exe --self-test report.json   (headless check; exit code 0 = passed)
   thermo-desktop.exe --version version.txt
 

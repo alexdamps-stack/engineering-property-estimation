@@ -1,0 +1,290 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR-BM",
+    "components": [
+      "methane",
+      "ethane",
+      "propane",
+      "nitrogen",
+      "carbon-dioxide"
+    ],
+    "kij": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "interaction_source": "explicit synthetic zero-kij approximation; A2 fixed demonstration, not measured natural-gas accuracy",
+    "ph_minimum_temperature_k": 200.0,
+    "ph_maximum_temperature_k": 400.0
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Feed 1",
+      "spec": {
+        "type": "feed",
+        "temperature_k": 330.0,
+        "pressure_pa": 5000000.0,
+        "molar_flow_mol_s": 100.0
+      }
+    },
+    {
+      "id": 2,
+      "kind": "feed",
+      "tag": "Feed 2",
+      "spec": {
+        "type": "feed",
+        "temperature_k": 350.0,
+        "pressure_pa": 5000000.0,
+        "molar_flow_mol_s": 20.0
+      }
+    },
+    {
+      "id": 3,
+      "kind": "mixer",
+      "tag": "M-100",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 4,
+      "kind": "cooler",
+      "tag": "E-100",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 240.0
+        },
+        "pressure_drop_pa": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "kind": "valve",
+      "tag": "V-100",
+      "spec": {
+        "type": "valve",
+        "pressure": {
+          "outlet_pressure_pa": 1500000.0
+        }
+      }
+    },
+    {
+      "id": 6,
+      "kind": "separator",
+      "tag": "D-100",
+      "spec": {
+        "type": "separator",
+        "thermal": "adiabatic",
+        "pressure_drop_pa": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "kind": "product",
+      "tag": "Vapor",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 8,
+      "kind": "product",
+      "tag": "Liquid",
+      "spec": {
+        "type": "product"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "A",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "B",
+      "from": {
+        "unit": 2,
+        "port": 0
+      },
+      "to": {
+        "unit": 3,
+        "port": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "mix",
+      "from": {
+        "unit": 3,
+        "port": 2
+      },
+      "to": {
+        "unit": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 4,
+      "name": "cool",
+      "from": {
+        "unit": 4,
+        "port": 1
+      },
+      "to": {
+        "unit": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "expand",
+      "from": {
+        "unit": 5,
+        "port": 1
+      },
+      "to": {
+        "unit": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "name": "separator_vapor",
+      "from": {
+        "unit": 6,
+        "port": 1
+      },
+      "to": {
+        "unit": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "separator_liquid",
+      "from": {
+        "unit": 6,
+        "port": 2
+      },
+      "to": {
+        "unit": 8,
+        "port": 0
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        0.88,
+        0.06,
+        0.03,
+        0.02,
+        0.01
+      ]
+    },
+    {
+      "unit": 2,
+      "mole_fractions": [
+        0.7,
+        0.15,
+        0.13,
+        0.01,
+        0.01
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": -100.0,
+      "y": 0.0
+    },
+    {
+      "unit": 2,
+      "x": -100.0,
+      "y": 120.0
+    },
+    {
+      "unit": 3,
+      "x": 160.0,
+      "y": 60.0
+    },
+    {
+      "unit": 4,
+      "x": 300.0,
+      "y": 60.0
+    },
+    {
+      "unit": 5,
+      "x": 440.0,
+      "y": 60.0
+    },
+    {
+      "unit": 6,
+      "x": 580.0,
+      "y": 60.0
+    },
+    {
+      "unit": 7,
+      "x": 740.0,
+      "y": -60.0
+    },
+    {
+      "unit": 8,
+      "x": 740.0,
+      "y": 180.0
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

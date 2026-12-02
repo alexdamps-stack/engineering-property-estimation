@@ -26,6 +26,7 @@ use thermo_models::{CubicModel, HomogeneousState};
 // The cubic homogeneous envelope, re-exported for interfaces that build packages
 // without depending on `thermo-models` directly.
 pub use thermo_models::{CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K};
+pub use thermo_solvers::{CubicSaturationKind, EnvelopeStop, PhaseEnvelope, SaturationOptions};
 use thermo_solvers::{FlashPhase, PhFlashOptions, ph_flash, ps_flash, tp_flash};
 use thermo_types::{
     CalculationError, CaloricReference, DataMetadata, Diagnostic, ModelMetadata, Phase, Pressure,
