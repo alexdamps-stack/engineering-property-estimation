@@ -21,7 +21,8 @@ mod unit;
 
 use messages::messages;
 pub(crate) use messages::{Message, messages_of};
-pub(crate) use project::project_properties;
+use project::project_shortcuts;
+pub(crate) use project::{project_properties, units_dropdown};
 use stream::stream_properties;
 use stream_table::stream_table;
 pub use stream_table::stream_table_tsv;
@@ -118,6 +119,7 @@ pub(crate) enum ProjectAction {
     New,
     EditComponents(egui::Id),
     ChangeModel(egui::Id),
+    ShowCutter(flowsheet_core::UnitId),
 }
 
 /// Properties panel. Returns actions that open project setup.
@@ -142,7 +144,7 @@ pub(crate) fn properties(
                 Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
                     stream_properties(ui, ed, id)
                 }
-                _ => action = project_properties(ui, ed),
+                _ => action = project_shortcuts(ui, ed),
             }
         });
     action
@@ -154,6 +156,7 @@ pub(crate) fn bottom_panel(
     ed: &mut Editor,
     tab: &mut BottomTab,
     items: &[Message],
+    focus_messages: bool,
 ) -> Option<Message> {
     let messages_tab = ui
         .horizontal(|ui| {
@@ -183,6 +186,9 @@ pub(crate) fn bottom_panel(
             messages_tab
         })
         .inner;
+    if focus_messages {
+        messages_tab.request_focus();
+    }
     if *tab == BottomTab::StreamTable
         && let Some(SolveBlocker::Prerequisite(reason)) = ed.solve_blocker()
     {

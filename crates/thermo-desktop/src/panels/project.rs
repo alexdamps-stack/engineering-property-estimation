@@ -1,110 +1,414 @@
-//! Project properties view: file, property package and provenance.
+//! Mixture, default package and read-only project data.
 
 use eframe::egui::{self, RichText, Ui};
-use flowsheet_project::PackageSelection;
+use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::simple_logical::CutterDestination;
+use flowsheet_core::{Flowsheet, UnitId, UnitSpec};
+use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage, Provenance};
+use property_packages::{
+    CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage, NrtlPackage,
+};
+use thermo_data::{ComponentDatabase, LiquidDatabase};
+use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
 
 use super::ProjectAction;
+use crate::component_picker::component_database;
+use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::model_edit::embedded_interactions;
 use crate::ui_style::{SECTION_SPACE, section_heading};
-use crate::units::{DisplayUnits, Quantity, format_quantity};
+use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity};
 
-pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<ProjectAction> {
-    ui.heading(RichText::new("Project").strong());
-    ui.label(
-        RichText::new(match &ed.path {
-            Some(p) => p.display().to_string(),
-            None => "Not saved yet.".into(),
-        })
-        .small()
-        .weak(),
-    );
-    let Some(package) = ed.package.clone() else {
-        ui.add_space(SECTION_SPACE);
-        ui.label("No property package selected.");
+pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectAction> {
+    let Some(package) = &ed.package else {
+        ui.heading("Project");
         ui.label(
-            RichText::new(
-                "Choose components and a property package in New project, \
-                 or use Open to load a flowsheet file.",
-            )
-            .small()
-            .weak(),
+            "Choose components and a property package in New project, or open a flowsheet file.",
         );
         return ui
             .button("New project…")
             .clicked()
             .then_some(ProjectAction::New);
     };
-    section_heading(ui, "Property package");
-    let mut action = None;
-    egui::Grid::new("package")
-        .num_columns(2)
-        .max_col_width(220.0)
-        .show(ui, |ui| {
-            ui.label("Current model");
-            ui.vertical(|ui| {
-                ui.strong(package.variant.label());
-                let change = ui.button("Change model");
-                if change.clicked() {
-                    action = Some(ProjectAction::ChangeModel(change.id));
-                }
-            });
-            ui.end_row();
-            ui.label("Components");
-            ui.vertical(|ui| {
-                ui.add(egui::Label::new(package.components.join(", ")).wrap());
-                let edit = ui.button("Edit components");
-                if edit.clicked() {
-                    action = Some(ProjectAction::EditComponents(edit.id));
-                }
-            });
-            ui.end_row();
-            ui.label("Interactions");
-            ui.label(embedded_interactions(package.variant).unwrap_or("kij matrix, see below"));
-            ui.end_row();
-            ui.label("PH interval");
+    ui.label("Select a unit or stream to inspect it.");
+    ui.separator();
+    ui.strong(format!("Default model · {}", package.variant.label()));
+    let change = ui.button("Change model");
+    let edit = ui.button("Edit components");
+    if change.clicked() {
+        Some(ProjectAction::ChangeModel(change.id))
+    } else {
+        edit.clicked()
+            .then_some(ProjectAction::EditComponents(edit.id))
+    }
+}
+
+pub(crate) fn project_properties(ui: &mut Ui, ed: &mut Editor) -> Option<ProjectAction> {
+    let package = ed.package.as_ref()?;
+
+    ui.heading(RichText::new("Components").strong());
+    let edit = ui
+        .horizontal_wrapped(|ui| {
+            ui.add(egui::Label::new(package.components.join(", ")).wrap());
+            ui.button("Edit components")
+        })
+        .inner;
+
+    section_heading(ui, "Default property model");
+    let change = ui
+        .horizontal(|ui| {
+            ui.strong(package.variant.label());
+            ui.button("Change model")
+        })
+        .inner;
+    let cached = ed.package_cache.get(package);
+    model_scope(ui, package);
+    let prepared = match &cached.built {
+        Ok(prepared) => Some(prepared),
+        Err(error) => {
+            ui.colored_label(
+                crate::symbols::Theme::from_visuals(ui.visuals()).error,
+                format!("Package unavailable · {error}"),
+            );
+            None
+        }
+    };
+    ui.label(format!(
+        "Interaction data · {}",
+        interaction_source(package)
+    ));
+    if let Some(status) = &ed.status {
+        ui.colored_label(
+            crate::symbols::Theme::from_visuals(ui.visuals()).warning,
+            status,
+        );
+    }
+
+    let mut cutter = None;
+    if ed.fs.units().any(|u| {
+        matches!(
+            u.spec,
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(_))
+        )
+    }) {
+        section(ui, "Stream Cutter package assignments", |ui| {
+            cutter = cutter_assignments(ui, &ed.fs, prepared, package.variant);
+        });
+    }
+
+    section_heading(ui, "Display units");
+    ui.horizontal(|ui| units_dropdown(ui, &mut ed.units));
+
+    section_heading(ui, "Reference data");
+    section(ui, "Binary interactions", |ui| {
+        binary_interactions(ui, package)
+    });
+    section(ui, "PH bounds, model and data identity", |ui| {
+        package_identity(ui, package, cached.provenance.as_ref());
+    });
+    section(ui, "Pure-component database", |ui| {
+        pure_components(ui, package, ed.units)
+    });
+    if !package.pseudo_components.is_empty() {
+        section(
+            ui,
+            &format!("Pseudo-components ({})", package.pseudo_components.len()),
+            |ui| {
+                pseudo_components(ui, ed.units, package);
+            },
+        );
+    }
+
+    if edit.clicked() {
+        Some(ProjectAction::EditComponents(edit.id))
+    } else if change.clicked() {
+        Some(ProjectAction::ChangeModel(change.id))
+    } else {
+        cutter.map(ProjectAction::ShowCutter)
+    }
+}
+
+fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    let header = egui::CollapsingHeader::new(title)
+        .show(ui, body)
+        .header_response;
+    if header.gained_focus() {
+        header.scroll_to_me(None);
+    }
+}
+
+pub(crate) fn units_dropdown(ui: &mut Ui, units: &mut DisplayUnits) {
+    if let Some(selected) = dropdown(
+        ui,
+        "display_units",
+        "Units:",
+        *units,
+        DisplayUnits::label,
+        DisplayUnits::ALL.into_iter().map(|units| (units, None)),
+    ) {
+        *units = selected;
+    }
+}
+
+fn model_scope(ui: &mut Ui, package: &PackageSelection) {
+    let (temperature, pressure, note) = match package.variant {
+        PackageChoice::EosCg2021 => (
+            EosCgPackage::TEMPERATURE_RANGE_K,
+            EosCgPackage::PRESSURE_RANGE_PA,
+            "Gas branch only. Independent references cover CO₂/normal H₂. Some mixtures can lack a gas root or return a metastable state. Phase equilibrium and transport are unavailable.",
+        ),
+        PackageChoice::Gerg2008 => (
+            GergPackage::TEMPERATURE_RANGE_K,
+            [100_000.0, 10_000_000.0],
+            "Dry-gas equilibrium. Check the phase and validity of each result.",
+        ),
+        PackageChoice::NrtlIdealGas => (
+            NrtlPackage::TEMPERATURE_RANGE_K,
+            ACTIVITY_PRESSURE_RANGE_PA,
+            "NRTL liquid with ideal-gas vapor and no Poynting correction. Pair-specific regression limits also apply.",
+        ),
+        _ => {
+            let [t_lo, t_hi] = CUBIC_TEMPERATURE_RANGE_K;
+            let [p_lo, p_hi] = CUBIC_PRESSURE_RANGE_PA;
+            ui.label("Roster · Embedded cubic data and stored petroleum pseudo-components.");
             ui.label(format!(
-                "{} – {} K",
-                package.ph_minimum_temperature_k, package.ph_maximum_temperature_k
+                "Homogeneous EOS limits · {t_lo}–{t_hi} K, {p_lo} Pa to {} MPa. Phase equilibrium, caloric and other property limits depend on the mixture and available data.",
+                p_hi / 1e6
             ));
-            ui.end_row();
-            if let Some(prov) = ed.package_cache.get(&package).provenance.clone() {
-                ui.label("Implementation");
-                ui.add(egui::Label::new(format!("{} ({})", prov.model, prov.model_version)).wrap());
+            return;
+        }
+    };
+    if package.variant == PackageChoice::NrtlIdealGas {
+        if let Ok(db) = LiquidDatabase::embedded() {
+            let ids: Vec<_> = db.pure_liquids().iter().map(|liquid| liquid.id()).collect();
+            ui.label(format!(
+                "Pure-liquid records · {}. Every mixture pair needs NRTL parameters.",
+                ids.join(", ")
+            ));
+        }
+    } else if let Ok(ids) = PackageSelection::available_components_for(package.variant) {
+        ui.label(format!("Accepted roster · {}", ids.join(", ")));
+    }
+    ui.label(format!(
+        "Operating scope · {}–{} K, {}–{} MPa. {note}",
+        temperature[0],
+        temperature[1],
+        pressure[0] / 1e6,
+        pressure[1] / 1e6
+    ));
+}
+
+fn interaction_source(package: &PackageSelection) -> &str {
+    if let Some(embedded) = embedded_interactions(package.variant) {
+        embedded
+    } else if package.interaction_source.trim().is_empty() {
+        "No cubic interaction source recorded."
+    } else {
+        &package.interaction_source
+    }
+}
+
+fn binary_interactions(ui: &mut Ui, package: &PackageSelection) {
+    ui.label(format!("Source · {}", interaction_source(package)));
+    if !package.variant.uses_kij() {
+        ui.label("This model uses embedded coefficients. A cubic kij matrix is unavailable.");
+        if package.variant == PackageChoice::NrtlIdealGas {
+            nrtl_sources(ui, &package.components);
+        }
+        return;
+    }
+    if package.kij.is_empty() {
+        ui.label("No cubic kij matrix is stored.");
+        return;
+    }
+    // Break a wide matrix into column groups so every entry can be
+    // inspected by vertical scrolling at larger text scales.
+    let columns = ((ui.available_width() / 120.0) as usize)
+        .saturating_sub(1)
+        .max(1);
+    ui.label("Dimensionless kij values in project component order.");
+    for (group, components) in package.components.chunks(columns).enumerate() {
+        egui::Grid::new(("kij", group))
+            .striped(true)
+            .max_col_width(110.0)
+            .show(ui, |ui| {
+                ui.strong("Component");
+                for id in components {
+                    ui.add(egui::Label::new(RichText::new(id).strong()).wrap());
+                }
                 ui.end_row();
-                ui.label("Data");
-                ui.add(egui::Label::new(format!("{} ({})", prov.data, prov.data_version)).wrap());
-                ui.end_row();
-                ui.label("Engine");
-                ui.add(egui::Label::new(prov.engine).wrap());
-                ui.end_row();
-                if let Some(reference) = prov.caloric_reference {
-                    ui.label("Caloric reference");
-                    ui.add(egui::Label::new(reference).wrap());
+                for (i, id) in package.components.iter().enumerate() {
+                    ui.add(egui::Label::new(RichText::new(id).strong()).wrap());
+                    for j in group * columns..group * columns + components.len() {
+                        let value = package.kij.get(i).and_then(|row| row.get(j));
+                        let label = ui.add(
+                            egui::Label::new(
+                                value.map_or_else(|| "Missing".into(), f64::to_string),
+                            )
+                            .wrap(),
+                        );
+                        ui.ctx().accesskit_node_builder(label.id, |node| {
+                            node.set_description(format!(
+                                "Row {id}, column {}",
+                                package.components[j]
+                            ));
+                        });
+                    }
                     ui.end_row();
                 }
+            });
+        ui.add_space(SECTION_SPACE);
+    }
+}
+
+fn nrtl_sources(ui: &mut Ui, components: &[String]) {
+    let Ok(db) = LiquidDatabase::embedded() else {
+        ui.label("The NRTL data could not be loaded.");
+        return;
+    };
+    if components.len() < 2 {
+        ui.label("A pure component uses no binary interactions.");
+    }
+    for (i, first) in components.iter().enumerate() {
+        for second in &components[i + 1..] {
+            let source = db
+                .nrtl_binary(first, second)
+                .map_or_else(|_| "Missing interaction data".into(), |pair| pair.source);
+            ui.label(format!("{first} / {second} · {source}"));
+        }
+    }
+}
+
+fn package_identity(ui: &mut Ui, package: &PackageSelection, provenance: Option<&Provenance>) {
+    ui.label(format!(
+        "PH temperature search bounds · {}–{} K",
+        package.ph_minimum_temperature_k, package.ph_maximum_temperature_k
+    ));
+    if let Some(prov) = provenance {
+        ui.label(format!("Model · {} ({})", prov.model, prov.model_version));
+        let data = if package.variant == PackageChoice::EosCg2021 {
+            "EOS-CG-2021 pure-fluid and binary coefficients"
+        } else {
+            prov.data.as_str()
+        };
+        ui.label(format!("Data · {data} ({})", prov.data_version));
+        ui.label(format!("Engine · {}", prov.engine));
+        if package.variant.uses_kij() {
+            let reference = CubicModel::caloric_reference();
+            ui.label(format!("Caloric reference · {}", reference.identifier));
+            ui.label(reference.definition);
+        } else if let Some(reference) = &prov.caloric_reference {
+            ui.label(format!("Caloric reference · {reference}"));
+        } else {
+            ui.label("Caloric reference unavailable.");
+        }
+    } else {
+        ui.label(
+            "Model, data and caloric reference are unavailable until the package can be built.",
+        );
+        ui.label(format!("Engine · {}", flowsheet_project::ENGINE_REVISION));
+    }
+}
+
+fn pure_components(ui: &mut Ui, package: &PackageSelection, units: DisplayUnits) {
+    let (Ok(mut ids), Ok(db)) = (component_database(), ComponentDatabase::embedded()) else {
+        ui.label("The component database is unavailable.");
+        return;
+    };
+    ids.sort_unstable();
+    let key = ui.scope_id().with("canonical_component");
+    let prior = ui.data_mut(|data| data.get_temp::<String>(key));
+    let position = |id: &str| ids.iter().position(|candidate| candidate == id);
+    let selected = prior
+        .as_deref()
+        .and_then(position)
+        .or_else(|| package.components.iter().find_map(|id| position(id)))
+        .unwrap_or(0);
+    let choice = ui
+        .horizontal_wrapped(|ui| {
+            dropdown(
+                ui,
+                "canonical_component",
+                "Canonical ID",
+                selected,
+                |i| ids[i].as_str(),
+                (0..ids.len()).map(|i| (i, None)),
+            )
+        })
+        .inner;
+    let id = &ids[choice.unwrap_or(selected)];
+    if choice.is_some() {
+        ui.data_mut(|data| data.insert_temp(key, id.clone()));
+    }
+    let Ok(component) = db.get(id) else {
+        ui.label("No constants or ideal-gas caloric record for this ID in the shared pure-component database. Package-specific coefficients are separate.");
+        return;
+    };
+    ui.label(format!(
+        "Formula · {}    CAS · {}",
+        component.formula(),
+        component.cas()
+    ));
+    ui.label(format!(
+        "Molar mass · {} g/mol",
+        component.molar_mass().value() * 1e3
+    ));
+    ui.label(format!(
+        "Critical temperature · {}",
+        format_quantity(
+            units,
+            Quantity::Temperature,
+            component.critical_temperature()
+        )
+    ));
+    ui.label(format!(
+        "Critical pressure · {}",
+        format_quantity(units, Quantity::Pressure, component.critical_pressure())
+    ));
+    ui.label(format!("Acentric factor · {}", component.acentric_factor()));
+    let metadata = db.metadata_for([id.as_str()]);
+    ui.label(format!(
+        "Dataset · {} ({})",
+        metadata.identifier, metadata.version
+    ));
+    ui.label(format!("Source · {}", metadata.source));
+}
+
+fn cutter_assignments(
+    ui: &mut Ui,
+    fs: &Flowsheet,
+    prepared: Option<&PreparedPackage>,
+    variant: PackageChoice,
+) -> Option<UnitId> {
+    let alternate = prepared.and_then(|p| p.cutter_alternate().ok().map(|a| a.selection().variant));
+    let mut selected = None;
+    for unit in fs.units() {
+        let UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(spec)) = &unit.spec else {
+            continue;
+        };
+        let assignment = match (alternate, spec.destination) {
+            (None, _) => "Package assignment unavailable".into(),
+            (Some(_), None) => "Choose a destination".into(),
+            (Some(_), Some(CutterDestination::Project)) => format!("Project ({})", variant.label()),
+            (Some(other), Some(CutterDestination::Alternate)) => {
+                format!("Alternate ({})", other.label())
             }
-        });
-    if package.variant.uses_kij() {
-        ui.add(egui::Label::new(RichText::new(&package.interaction_source).small()).wrap());
+        };
+        let link = ui.link(format!("{} · {assignment}", unit.name));
+        if link.gained_focus() {
+            link.scroll_to_me(None);
+        }
+        if link.clicked() {
+            selected = Some(unit.id);
+        }
     }
-    if !package.pseudo_components.is_empty() {
-        pseudo_components(ui, ed.units, &package);
-    }
-    ui.add_space(8.0);
-    ui.label(RichText::new("Select a unit or stream to edit it.").weak());
-    action
+    selected
 }
 
 /// Read-only view of the stored pseudo-component characterisation inputs
 /// (#229, #238). Derived constants are recomputed from these when the
 /// package is built; editing is not offered yet.
 fn pseudo_components(ui: &mut Ui, units: DisplayUnits, package: &PackageSelection) {
-    ui.add_space(6.0);
-    ui.strong(format!(
-        "Pseudo-components ({})",
-        package.pseudo_components.len()
-    ));
     ui.label(
         RichText::new("Characterisation inputs stored with the project (read-only).")
             .small()

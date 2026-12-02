@@ -832,14 +832,14 @@ fn workspace_layout_survives_relaunch_and_smaller_window_clamping() {
     };
     let mut h = reopen(&storage, vec2(800.0, 500.0));
     assert!(h.query_by_label("Unit operations").is_none());
-    assert!(h.query_by_label("Property package").is_none());
+    assert!(h.query_by_label("Default model · PR-BM").is_none());
     assert!(h.query_by_label("Stream table").is_none());
     for label in controls {
         h.get_by_role_and_label(Role::CheckBox, label).click();
         h.run();
     }
     h.get_by_label("Unit operations");
-    h.get_by_label("Property package");
+    h.get_by_label("Default model · PR-BM");
     h.get_by_label("Stream table");
     let small = h.state().editor().canvas_rect;
     assert_eq!(small.width(), 290.0);
@@ -4697,7 +4697,12 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     h.get_by_role_and_label(Role::Tab, "Properties").focus();
     h.run();
     key(&mut h, Key::Enter);
-    key(&mut h, Key::Tab);
+    for _ in 0..10 {
+        if h.get_by_label("Change model").is_focused() {
+            break;
+        }
+        key(&mut h, Key::Tab);
+    }
     assert!(h.get_by_label("Change model").is_focused());
     key(&mut h, Key::Enter);
     assert!(dropdown_has_focus(&h, "Proposed model"));
@@ -4820,11 +4825,261 @@ fn model_draft_is_cleared_on_input_edit_and_identical_project_replacement() {
     assert!(h.query_by_label("Apply model change").is_none());
 }
 
+#[test]
+fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
+    use egui::accesskit::Role;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    for (theme, size, scale) in [
+        (egui::Theme::Dark, vec2(800.0, 500.0), 1.25),
+        (egui::Theme::Light, WINDOW, 1.0),
+    ] {
+        let mut app = FlowsheetApp::default();
+        let mut package = PackageSelection::zero_interactions(
+            PackageChoice::PengRobinson,
+            vec!["methane".into(), "ethane".into()],
+            "Source recorded for this test mixture",
+        );
+        package.kij = vec![vec![0.0, 0.02], vec![0.02, 0.0]];
+        app.editor_mut().new_project(package.clone());
+        let mut h = harness_at_scale(app, theme, size, scale);
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        let panel = h.get_by_role_and_label(Role::TabPanel, "Properties");
+        panel.get_by_label("methane, ethane");
+        panel.get_by_label_contains("Interaction data · Source recorded");
+        assert!(
+            panel
+                .query_by_label("Select a unit or stream to inspect it.")
+                .is_none()
+        );
+        assert!(
+            panel.get_by_label("Edit components").rect().top()
+                < panel.get_by_label("Change model").rect().top()
+        );
+        assert!(panel.query_by_label("0.02").is_none());
+        dropdown_trigger(&h, "Units:").focus();
+        h.run();
+        key(&mut h, Key::Tab);
+        let matrix = h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions");
+        assert!(matrix.is_focused());
+        key(&mut h, Key::Enter);
+        h.get_by_label("Source · Source recorded for this test mixture");
+        assert_eq!(h.query_all_by_label("0.02").count(), 2);
+        key(&mut h, Key::Space);
+        key(&mut h, Key::Tab);
+        assert!(
+            h.get_by_role_and_label(
+                Role::DisclosureTriangle,
+                "PH bounds, model and data identity"
+            )
+            .is_focused()
+        );
+        key(&mut h, Key::Enter);
+        h.get_by_label_contains("PH temperature search bounds");
+        h.get_by_label_contains("Caloric reference ·");
+        key(&mut h, Key::Enter);
+        key(&mut h, Key::Tab);
+        assert!(
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Pure-component database")
+                .is_focused()
+        );
+        key(&mut h, Key::Enter);
+        h.get_by_label_contains("CAS · 74-82-8");
+        h.get_by_label_contains("Critical temperature");
+        h.get_by_label_contains("Source · data/source-extracts/");
+        assert_eq!(h.state().editor().package.as_ref(), Some(&package));
+    }
+}
+
+#[test]
+fn snapshot_project_properties_compact() {
+    use egui::accesskit::Role;
+
+    let mut h = harness_at_scale(
+        FlowsheetApp::with_demonstration(),
+        egui::Theme::Dark,
+        vec2(800.0, 500.0),
+        1.25,
+    );
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "properties_dark_scaled");
+}
+
+#[test]
+fn snapshot_project_properties_reference_data() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    for title in ["Binary interactions", "Pure-component database"] {
+        h.get_by_role_and_label(Role::DisclosureTriangle, title)
+            .click();
+        h.run();
+    }
+    h.get_by_label_contains("CAS ·");
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "properties_data_light");
+}
+
+#[test]
+fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
+    use egui::accesskit::Role;
+    use flowsheet_project::{PackageChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    app.editor_mut().new_project(PackageSelection::default_for(
+        PackageChoice::EosCg2021,
+        vec!["ammonia".into(), "carbon-dioxide".into()],
+        "",
+    ));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    let roster = h.get_by_label_contains("Accepted roster ·");
+    use egui_kittest::kittest::NodeT;
+    let roster_label = roster.accesskit_node().data().value().unwrap().to_owned();
+    assert!(roster_label.contains("ammonia") && roster_label.contains("methyldiethanolamine"));
+    h.get_by_label_contains("330–350 K, 0.1–2 MPa. Gas branch only.");
+    h.get_by_label_contains("Independent references cover CO₂/normal H₂.");
+    h.get_by_label_contains("Interaction data · Embedded EOS-CG-2021 pure-fluid and binary");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions")
+        .click();
+    h.run();
+    h.get_by_label_contains("A cubic kij matrix is unavailable.");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Pure-component database")
+        .click();
+    h.run();
+    h.get_by_label_contains("No constants or ideal-gas caloric record");
+}
+
+#[test]
+fn package_assignment_reveals_its_stream_cutter_from_properties() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{CutterDestination, StreamCutterSpec};
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let cutter = ed.add_unit_at(UnitKind::StreamCutter, egui::pos2(8000.0, 0.0));
+    ed.fs.rename_unit(cutter, "CUT-ALT");
+    ed.fs.set_spec(
+        cutter,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination: Some(CutterDestination::Alternate),
+        })),
+    );
+    ed.selection = None;
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_role_and_label(Role::CheckBox, "Inspector").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    let section = h.get_by_role_and_label(
+        Role::DisclosureTriangle,
+        "Stream Cutter package assignments",
+    );
+    section.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("CUT-ALT · Alternate (PR)").is_focused());
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::TextInput, "Tag");
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(cutter)));
+    let ed = h.state().editor();
+    let center = to_screen(&h, ed.layout[&cutter]);
+    assert!(
+        ed.canvas_rect.contains(center),
+        "{center:?} is outside {:?}; viewport {:?}",
+        ed.canvas_rect,
+        ed.viewport
+    );
+}
+
+#[test]
+fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
+    use egui::accesskit::Role;
+
+    let mut h = harness_at_scale(
+        FlowsheetApp::with_demonstration(),
+        egui::Theme::Light,
+        vec2(800.0, 500.0),
+        1.25,
+    );
+    h.get_by_label("Unsolved");
+    h.get_by_label("Default package · PR-BM");
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.get_by_role_and_label(Role::CheckBox, "Results").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Unsolved");
+    h.get_by_label("Solve (F5)").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    finish_solve(&mut h);
+    let when = h
+        .state()
+        .editor()
+        .results
+        .as_ref()
+        .unwrap()
+        .solved_at_unix_s;
+    assert!(when > 0);
+    let stored_time = format!(
+        "Last successful solve · {}",
+        flowsheet_project::format_utc(when)
+    );
+    h.get_by_label("Solved · Current");
+    h.get_by_label(&stored_time);
+    let project = h.state().editor().to_project().unwrap();
+    let set_pressure = |h: &mut Harness<FlowsheetApp>, pressure_pa| {
+        h.state_mut().editor_mut().fs.set_spec(
+            valve,
+            UnitSpec::Valve {
+                pressure: PressureSpec::OutletPressure(Some(pressure_pa)),
+            },
+        );
+        h.run();
+    };
+    set_pressure(&mut h, 6e6);
+    h.get_by_label("Stale results");
+    h.get_by_label(&stored_time);
+    h.get_by_label("Solve (F5)").click();
+    h.run();
+    finish_solve(&mut h);
+    h.get_by_label_contains("Solve failed");
+    h.get_by_label_contains("Last attempt (this session)");
+    h.get_by_label("Open Messages").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label_contains("Messages (").is_focused());
+    let failure = h.get_by_label_contains("Solve failed:");
+    failure.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+    h.state_mut().editor_mut().load_project(project);
+    h.run();
+    h.get_by_label("Solved · Current");
+    h.get_by_label(&stored_time);
+    assert!(
+        h.query_by_label_contains("Last attempt (this session)")
+            .is_none()
+    );
+}
+
 /// #238: the project panel shows the stored pseudo-component inputs, keeps
 /// them across a PR -> SRK switch, refuses packages that cannot use them,
 /// and the project survives a save and reload.
 #[test]
 fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     use flowsheet_project::PackageChoice;
 
@@ -4833,7 +5088,11 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     let mut h = harness(app, egui::Theme::Dark);
 
     // Read-only view of the characterisation inputs and their sources.
-    h.get_by_label("Pseudo-components (2)");
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Pseudo-components (2)")
+        .click();
+    h.run();
     h.get_by_label("pseudo:cut-1");
     h.get_by_label("pseudo:cut-2");
     h.get_by_label("Riazi–Daubert (1987) correlation");
@@ -4946,7 +5205,11 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
         "{:?}",
         statuses(&mut reopened)
     );
-    reopened.get_by_label("Pseudo-components (2)");
+    reopened
+        .get_by_role_and_label(Role::Tab, "Properties")
+        .click();
+    reopened.run();
+    reopened.get_by_role_and_label(Role::DisclosureTriangle, "Pseudo-components (2)");
 
     // Switching on to PR-BM keeps them as well.
     reopened
@@ -5179,6 +5442,7 @@ fn snapshot_stale_and_failed_after_valve_edit() {
     );
     ed.start_solve(None);
     ed.wait_for_solve();
+    ed.failure.as_mut().unwrap().completed_at_unix_s = Some(1_794_150_200);
     ed.selection = Some(Selection::Unit(sep));
     let mut h = harness(app, egui::Theme::Light);
     check_snapshot(&mut h, "failed_valve_light");
@@ -5498,6 +5762,7 @@ fn semantic_states_app() -> FlowsheetApp {
     ed.start_solve(None);
     ed.wait_for_solve();
     assert_eq!(ed.failure.as_ref().and_then(|f| f.unit), Some(valve));
+    ed.failure.as_mut().unwrap().completed_at_unix_s = Some(1_794_150_200);
     ed.selection = Some(Selection::Unit(valve));
 
     app

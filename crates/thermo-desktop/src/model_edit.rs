@@ -294,9 +294,11 @@ impl ModelChange {
 
 pub(crate) fn embedded_interactions(choice: PackageChoice) -> Option<&'static str> {
     match choice {
-        PackageChoice::Gerg2008 => Some("Embedded GERG-2008 data"),
-        PackageChoice::EosCg2021 => Some("EOS-CG-2021 CO₂/H₂ coefficients"),
-        PackageChoice::NrtlIdealGas => Some("Embedded methanol–water NRTL data"),
+        PackageChoice::Gerg2008 => Some("Embedded NIST AGA8 GERG2008 2.01 data"),
+        PackageChoice::EosCg2021 => {
+            Some("Embedded EOS-CG-2021 pure-fluid and binary coefficients (Neumann et al., 2023)")
+        }
+        PackageChoice::NrtlIdealGas => Some("Embedded liquid/NRTL source extracts"),
         _ => None,
     }
 }

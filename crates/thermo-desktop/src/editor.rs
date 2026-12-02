@@ -81,6 +81,8 @@ pub struct Failure {
     pub message: String,
     /// Combined fingerprint of all inputs of the failed attempt.
     pub inputs: Fingerprint,
+    /// Completion time of this session's failed attempt, when observed.
+    pub completed_at_unix_s: Option<u64>,
 }
 
 /// Inputs the modified state depends on besides the saved text, so the
@@ -815,13 +817,13 @@ impl Editor {
                 self.failure = None;
                 self.status = None;
             }
-            SolveOutcome::Failed(f) if f.cancelled => {
+            SolveOutcome::Failed(f, _) if f.cancelled => {
                 self.status = Some(f.message);
             }
             // The worker solved a snapshot. A deleted unit has no place in
             // the current project to report its failure.
-            SolveOutcome::Failed(f) if f.unit.is_some_and(|id| self.fs.unit(id).is_none()) => {}
-            SolveOutcome::Failed(f) => {
+            SolveOutcome::Failed(f, _) if f.unit.is_some_and(|id| self.fs.unit(id).is_none()) => {}
+            SolveOutcome::Failed(f, completed_at_unix_s) => {
                 self.status = None;
                 self.failure = Some(Failure {
                     unit: f.unit,
@@ -829,6 +831,7 @@ impl Editor {
                     unit_fingerprint: f.unit.and_then(|u| job.inputs.units.get(&u).copied()),
                     message: f.message,
                     inputs: job.inputs.combined(),
+                    completed_at_unix_s,
                 });
             }
         }

@@ -10,14 +10,13 @@ use eframe::egui::{
     self, Id, Key, KeyboardShortcut, Modifiers, Panel, Response, RichText, ScrollArea, Sense,
     Stroke, Ui, ViewportCommand, accesskit::Role, vec2,
 };
-use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
-use flowsheet_project::{CubicVariantChoice, PackageSelection, format_utc};
+use flowsheet_core::{CalculationStatus, PaletteCategory, UnitId, UnitKind};
+use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
 
 use crate::canvas;
 use crate::canvas_dialog::CanvasDialog;
 use crate::component_editor::ComponentEditor;
-use crate::dropdown::dropdown;
-use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
+use crate::editor::{Editor, Selection, SolveBlocker};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::model_editor::ModelEditor;
@@ -26,7 +25,7 @@ use crate::project_setup::ProjectSetup;
 use crate::stream_overlay::StreamOverlay;
 use crate::symbols::{Theme, draw_palette_unit};
 use crate::ui_style;
-use crate::units::{DisplayUnits, DisplayUnitsExt};
+use crate::units::DisplayUnitsExt;
 use crate::workspace_layout::WorkspaceLayout;
 
 /// File-name suffix proposed for project files.
@@ -66,7 +65,9 @@ impl WorkspaceTab {
 pub struct FlowsheetApp {
     editor: Editor,
     bottom_tab: BottomTab,
+    focus_messages: bool,
     diagnostic_notice: Option<panels::Message>,
+    reveal_unit: Option<UnitId>,
     workspace_tab: WorkspaceTab,
     project_setup: Option<ProjectSetup>,
     component_editor: Option<ComponentEditor>,
@@ -210,7 +211,7 @@ impl FlowsheetApp {
         }
         // Open and New can show a dialog in this frame.
         if !self.dialog_open()
-            && self.workspace_tab == WorkspaceTab::Flowsheet
+            && (self.workspace_tab == WorkspaceTab::Flowsheet || self.model_editor.is_none())
             && !ctx.egui_wants_keyboard_input()
             && ctx.input(|i| i.key_pressed(Key::F5))
         {
@@ -308,7 +309,18 @@ impl eframe::App for FlowsheetApp {
         match self.workspace_tab {
             WorkspaceTab::Flowsheet => self.show_flowsheet(ui, &ctx, cancel_solve_on_escape),
             WorkspaceTab::Properties => {
-                Panel::bottom("status_bar").show(ui, |ui| status_bar(ui, &mut self.editor));
+                self.show_status_bar(ui);
+                if self.editor.package.is_some()
+                    && !self.editing_project_properties()
+                    && self.model_editor.is_none()
+                {
+                    Panel::top("properties_toolbar").show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| solve_controls(ui, &mut self.editor));
+                    });
+                    if cancel_solve_on_escape {
+                        self.editor.cancel_solve();
+                    }
+                }
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.add_enabled_ui(!self.dialog_open(), |ui| self.show_project_properties(ui));
                 });
@@ -430,7 +442,15 @@ impl FlowsheetApp {
             self.project_setup.get_or_insert_with(ProjectSetup::open);
         }
         ui.vertical(|ui| {
-            ui.set_width(ui.available_width().min(560.0));
+            let width = if self.project_setup.is_some()
+                || self.component_editor.is_some()
+                || self.model_editor.is_some()
+            {
+                560.0
+            } else {
+                740.0
+            };
+            ui.set_width(ui.available_width().min(width));
             if let Some(setup) = &mut self.project_setup {
                 let (selection, cancel) = setup.show(ui);
                 if let Some(selection) = selection {
@@ -456,13 +476,7 @@ impl FlowsheetApp {
                 }
             } else {
                 let action = ScrollArea::vertical()
-                    .show(ui, |ui| {
-                        let action = panels::project_properties(ui, &mut self.editor);
-                        if let Some(status) = &self.editor.status {
-                            ui.colored_label(Theme::from_visuals(ui.visuals()).warning, status);
-                        }
-                        action
-                    })
+                    .show(ui, |ui| panels::project_properties(ui, &mut self.editor))
                     .inner;
                 self.handle_project_action(action);
             }
@@ -494,7 +508,29 @@ impl FlowsheetApp {
                 }
                 self.workspace_tab = WorkspaceTab::Properties;
             }
+            Some(ProjectAction::ShowCutter(unit)) => {
+                self.select_workspace_tab(WorkspaceTab::Flowsheet);
+                self.editor.selection = Some(Selection::Unit(unit));
+                self.workspace_layout.inspector.visible = true;
+                self.reveal_unit = Some(unit);
+            }
             None => {}
+        }
+    }
+
+    fn show_status_bar(&mut self, ui: &mut Ui) {
+        let enabled = !self.dialog_open()
+            && !self.editing_project_properties()
+            && (self.workspace_tab == WorkspaceTab::Flowsheet || self.model_editor.is_none());
+        if Panel::bottom("status_bar")
+            .show(ui, |ui| status_bar(ui, &mut self.editor, enabled))
+            .inner
+        {
+            self.select_workspace_tab(WorkspaceTab::Flowsheet);
+            self.bottom_tab = BottomTab::Messages;
+            self.workspace_layout.results.visible = true;
+            self.focus_messages = true;
+            ui.request_repaint();
         }
     }
 
@@ -511,7 +547,8 @@ impl FlowsheetApp {
             overlay = None;
             ui.ctx().request_repaint();
         }
-        Panel::bottom("status_bar").show(ui, |ui| status_bar(ui, &mut self.editor));
+        self.show_status_bar(ui);
+        let focus_messages = std::mem::take(&mut self.focus_messages);
         let tab = &mut self.bottom_tab;
         let toggled = &mut self.palette_toggled;
         let ed = &mut self.editor;
@@ -527,13 +564,14 @@ impl FlowsheetApp {
         }
         let mut activated = None;
         self.workspace_layout.show_results(ui, |ui| {
-            activated = panels::bottom_panel(ui, ed, tab, &items)
+            activated = panels::bottom_panel(ui, ed, tab, &items, focus_messages)
         });
         let target_unit = activated.as_ref().and_then(|message| message.unit);
         if let Some(unit) = target_unit {
             ed.selection = Some(Selection::Unit(unit));
             self.workspace_layout.inspector.visible = true;
             self.diagnostic_notice = None;
+            self.reveal_unit = Some(unit);
         }
         self.workspace_layout
             .show_palette(ui, |ui| palette(ui, ed, toggled));
@@ -552,9 +590,19 @@ impl FlowsheetApp {
         if cancel_solve_on_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
             ed.cancel_solve();
         }
+        let previous_canvas = ed.canvas_rect;
+        let reveal = self.reveal_unit;
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            canvas::show_revealing(ui, ed, dialog_open, target_unit, overlay.as_ref());
+            canvas::show_revealing(ui, ed, dialog_open, reveal, overlay.as_ref());
         });
+        if reveal.is_some() {
+            // Opening the inspector can grow it over several layout passes.
+            if ed.canvas_rect == previous_canvas && !ctx.will_discard() {
+                self.reveal_unit = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
         self.handle_project_action(project_action);
     }
 
@@ -656,25 +704,7 @@ impl FlowsheetApp {
             }
             ui.separator();
             let ed = &mut self.editor;
-            if solve_button(ui, ed, "Solve (F5)").clicked() {
-                ed.start_solve(Some(ui.ctx().clone()));
-            }
-            if ui
-                .add_enabled(ed.is_solving(), egui::Button::new("Cancel"))
-                .on_hover_text("Stop the calculation; results stay as they were (Esc)")
-                .clicked()
-            {
-                ed.cancel_solve();
-            }
-            ui.checkbox(&mut ed.auto_solve, "Auto-solve")
-                .on_hover_text("Recalculate after each completed edit");
-            if let Some((done, total, iteration)) = ed.solve_progress() {
-                ui.add(egui::Spinner::new());
-                ui.label(format!("Solving… {done}/{total} units"));
-                if iteration > 0 {
-                    ui.label(format!("Recycle iteration {iteration}"));
-                }
-            }
+            solve_controls(ui, ed);
             ui.separator();
             if ui.button("Fit view").clicked() {
                 ed.fit_requested = true;
@@ -687,23 +717,11 @@ impl FlowsheetApp {
             ui.checkbox(&mut self.workspace_layout.results.visible, "Results")
                 .on_hover_text("Show or hide messages and the stream table");
             ui.separator();
-            let units_label = "Units:";
-            let units_width = crate::dropdown::inline_width(ui, units_label, ed.units.label());
+            let units_width = crate::dropdown::inline_width(ui, "Units:", ed.units.label());
             ui.allocate_ui_with_layout(
                 vec2(units_width, ui.spacing().interact_size.y),
                 egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    if let Some(units) = dropdown(
-                        ui,
-                        "display_units",
-                        units_label,
-                        ed.units,
-                        DisplayUnits::label,
-                        DisplayUnits::ALL.into_iter().map(|units| (units, None)),
-                    ) {
-                        ed.units = units;
-                    }
-                },
+                |ui| panels::units_dropdown(ui, &mut ed.units),
             );
         });
     }
@@ -758,85 +776,85 @@ fn solve_button(ui: &mut Ui, ed: &mut Editor, label: &str) -> Response {
     }
 }
 
-fn status_bar(ui: &mut Ui, ed: &mut Editor) {
-    let fps = ed.fingerprints();
-    let issues = ed.input_issues();
+fn solve_controls(ui: &mut Ui, ed: &mut Editor) {
+    if solve_button(ui, ed, "Solve (F5)").clicked() {
+        ed.start_solve(Some(ui.ctx().clone()));
+    }
+    if ui
+        .add_enabled(ed.is_solving(), egui::Button::new("Cancel"))
+        .on_hover_text("Stop the calculation; results stay as they were (Esc)")
+        .clicked()
+    {
+        ed.cancel_solve();
+    }
+    ui.checkbox(&mut ed.auto_solve, "Auto-solve")
+        .on_hover_text("Recalculate after each completed edit");
+}
+
+fn status_bar(ui: &mut Ui, ed: &mut Editor, messages_enabled: bool) -> bool {
     let theme = Theme::from_visuals(ui.visuals());
-    let counts = ed
-        .unit_statuses(&fps, &issues)
-        .fold([0usize; 4], |mut c, (_, status)| {
-            match status {
-                ItemStatus::Solved => c[0] += 1,
-                ItemStatus::Warning => c[1] += 1,
-                ItemStatus::Failed => c[2] += 1,
-                ItemStatus::Stale => c[3] += 1,
-                _ => {}
-            }
-            c
-        });
-    ui.horizontal(|ui| {
-        match &ed.package {
-            Some(p) => {
-                let data = ed
-                    .package_cache
-                    .get(p)
-                    .provenance
-                    .as_ref()
-                    .map_or_else(|| "data ?".to_string(), |v| format!("data {}", v.data_version));
-                ui.label(
-                    RichText::new(format!(
-                        "Package: {} · {} components · {data}",
-                        p.variant.label(),
-                        p.components.len()
-                    ))
-                    .small(),
-                )
-                .on_hover_text(&p.interaction_source);
-            }
-            None => {
-                ui.label(RichText::new("Package: none — File > New project").weak());
-            }
+    let fps = ed.fingerprints();
+    let failure = ed.failure.as_ref();
+    let failed = failure.is_some_and(|f| f.inputs == fps.combined());
+    let status = if let Some((done, total, iteration)) = ed.solve_progress() {
+        let mut text = format!("Solving {done}/{total}…");
+        if iteration > 0 {
+            text.push_str(&format!(" Recycle iteration {iteration}"));
         }
-        ui.separator();
-        if let Some((done, total, iteration)) = ed.solve_progress() {
-            ui.label(format!("Solving {done}/{total}…"));
-            if iteration > 0 { ui.label(format!("Recycle iteration {iteration}")); }
-        } else if counts[2] > 0 || ed.failure.is_some() {
-            ui.colored_label(theme.error, "✖ Last solve failed — see Messages");
-        } else if ed.results.is_some() && ed.result_values().is_none() {
-            ui.label(RichText::new("Stale: project components changed").italics());
-        } else if let Some(r) = &ed.results {
-            let when = format_utc(r.solved_at_unix_s);
-            if counts[3] > 0 {
-                ui.label(
-                    RichText::new(format!("Stale: {} unit(s) changed since {when}", counts[3]))
-                        .italics(),
-                );
-            } else {
-                ui.label(format!("Solved {when}"));
-            }
+        RichText::new(text)
+    } else if failed {
+        RichText::new("✖ Solve failed").color(theme.error)
+    } else if let Some(r) = &ed.results {
+        let stale = ed.result_values().is_none()
+            || r.units.len() != ed.fs.units().count()
+            || r.streams.len() + r.energy_streams.len() != ed.fs.streams().count()
+            || ed
+                .fs
+                .units()
+                .any(|u| r.unit_currency(u.id, &fps) != Currency::Current)
+            || ed
+                .fs
+                .streams()
+                .any(|s| r.stream_currency(&ed.fs, s.id, &fps) != Currency::Current);
+        if stale {
+            RichText::new("Stale results").color(theme.stale).italics()
         } else {
-            ui.label(RichText::new("Not solved").weak());
+            RichText::new("Solved · Current")
         }
+    } else {
+        RichText::new("Unsolved")
+    };
+    let model = ed.package.as_ref().map_or("None", |p| p.variant.label());
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("Default package · {model}")).small());
         ui.separator();
-        ui.add(
-            egui::Label::new(
+        ui.label(status);
+        if let Some(when) = failure.and_then(|f| f.completed_at_unix_s) {
+            let label = if failed {
+                "Last attempt (this session)"
+            } else {
+                "Earlier failed solve (this session)"
+            };
+            ui.label(RichText::new(format!("{label} · {}", format_utc(when))).small());
+        } else if let Some(r) = &ed.results
+            && r.solved_at_unix_s != 0
+        {
+            ui.label(
                 RichText::new(format!(
-                    "{} units, {} streams · {} solved, {} warning, {} failed, {} stale · {} open item(s)",
-                    ed.fs.units().count(),
-                    ed.fs.streams().count(),
-                    counts[0],
-                    counts[1],
-                    counts[2],
-                    counts[3],
-                    ed.fs.recycle_diagnostics().len() + issues.len()
+                    "Last successful solve · {}",
+                    format_utc(r.solved_at_unix_s)
                 ))
-                .small()
-                .weak(),
-            )
-            .truncate(),
+                .small(),
+            );
+        }
+        let messages = ui.add_enabled(
+            messages_enabled,
+            egui::Link::new(RichText::new("Open Messages").small()),
         );
-    });
+        theme.focus_outline(ui, &messages, -2.0);
+        messages.clicked()
+    })
+    .inner
 }
 
 /// Whether a palette category is open when the application starts: the

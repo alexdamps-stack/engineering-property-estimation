@@ -125,7 +125,7 @@ impl ProjectSetup {
                     "Embedded GERG-2008 interactions. Flash pressure range: 0.1–10 MPa."
                 }
                 PackageChoice::EosCg2021 => {
-                    "CO₂ and normal hydrogen, single gas phase. Pressure range 0.1–2 MPa."
+                    "Gas branch only, 330–350 K and 0.1–2 MPa. Independent references cover CO₂/normal H₂."
                 }
                 PackageChoice::NrtlIdealGas => {
                     "Embedded methanol–water interactions. Ideal-gas vapor. Flash pressure range: 100–500,000 Pa."
