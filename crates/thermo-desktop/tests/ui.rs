@@ -5331,7 +5331,7 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
     h.get_by_label("Stale results");
     h.get_by_label(&stored_time);
     h.get_by_label("Solve (F5)").click();
-    h.run();
+    h.step();
     finish_solve(&mut h);
     h.get_by_label_contains("Solve failed");
     h.get_by_label_contains("Last attempt (this session)");
