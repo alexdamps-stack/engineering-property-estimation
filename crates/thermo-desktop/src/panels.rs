@@ -51,7 +51,7 @@ pub fn status_style(status: ItemStatus, theme: &Theme) -> (&'static str, &'stati
 }
 
 fn status_line(ui: &mut Ui, status: ItemStatus) {
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let (glyph, label, color) = status_style(status, &theme);
     ui.horizontal(|ui| {
         ui.label("Status:");
@@ -84,9 +84,7 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
     if unavailable {
         value = value.weak();
     } else if stale {
-        value = value
-            .italics()
-            .color(Theme::from_visuals(ui.visuals()).stale);
+        value = value.italics().color(Theme::for_ui(ui).stale);
         name.push_str(" (stale)");
     }
     let width = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
@@ -112,7 +110,7 @@ fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
     } else {
         ItemStatus::Warning
     };
-    let (glyph, label, color) = status_style(status, &Theme::from_visuals(ui.visuals()));
+    let (glyph, label, color) = status_style(status, &Theme::for_ui(ui));
     ui.colored_label(color, format!("{glyph} {label} · {warning}"));
 }
 
@@ -179,7 +177,7 @@ pub(crate) fn bottom_panel(
             }
             if let Some(status) = &ed.status {
                 ui.separator();
-                ui.colored_label(Theme::from_visuals(ui.visuals()).warning, status);
+                ui.colored_label(Theme::for_ui(ui).warning, status);
                 if ui.small_button("×").clicked() {
                     ed.status = None;
                 }
@@ -195,7 +193,7 @@ pub(crate) fn bottom_panel(
     {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(
-                Theme::from_visuals(ui.visuals()).warning,
+                Theme::for_ui(ui).warning,
                 format!("Solve unavailable. {reason}"),
             );
             if ui.link("Show Messages").clicked() {

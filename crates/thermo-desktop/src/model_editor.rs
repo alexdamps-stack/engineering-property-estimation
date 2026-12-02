@@ -72,7 +72,7 @@ impl ModelEditor {
             }
         });
         if let Some(error) = &self.error {
-            ui.colored_label(Theme::from_visuals(ui.visuals()).error, error);
+            ui.colored_label(Theme::for_ui(ui).error, error);
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -105,7 +105,7 @@ impl ModelEditor {
             self.basis.package().variant.label(),
             self.proposed.label()
         ));
-        let theme = Theme::from_visuals(ui.visuals());
+        let theme = Theme::for_ui(ui);
         let height = ui.ctx().content_rect().height() * 0.53;
         ScrollArea::vertical()
             .id_salt("model_change_review")

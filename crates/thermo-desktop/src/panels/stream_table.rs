@@ -71,7 +71,7 @@ pub fn stream_table_tsv(ed: &mut Editor) -> String {
 /// Streams as columns, properties as rows (proposal section 4.2).
 pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
     let fps = ed.fingerprints();
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let solve_failed = ed
         .failure
         .as_ref()

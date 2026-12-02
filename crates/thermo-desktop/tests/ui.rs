@@ -87,6 +87,134 @@ fn zoom_to_separator(h: &mut Harness<FlowsheetApp>) {
 }
 
 #[test]
+fn theme_presets_follow_both_tabs_and_survive_relaunch() {
+    use egui::{Color32, Shape, accesskit::Role};
+
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/demonstration.flowsheet.json");
+    let mut h = harness_at_scale(
+        FlowsheetApp::with_file(example),
+        egui::Theme::Dark,
+        vec2(800.0, 500.0),
+        1.25,
+    );
+    let project = h.state().editor().to_project().unwrap().to_json().unwrap();
+    let choose = |h: &mut Harness<FlowsheetApp>, label: &str| {
+        h.get_by_role_and_label(Role::MenuItem, "View").click();
+        h.run();
+        let radio = h.get_by_role_and_label(Role::MenuItemRadio, label);
+        assert!(h.ctx.content_rect().contains_rect(radio.rect()));
+        radio.focus();
+        h.run();
+        key(h, Key::Enter);
+    };
+    let fill = |h: &Harness<FlowsheetApp>, canvas: bool, color: Color32| {
+        h.output().shapes.iter().any(|entry| {
+            (!canvas || entry.clip_rect == h.state().editor().canvas_rect)
+                && matches!(&entry.shape, Shape::Rect(rect) if rect.fill == color)
+        })
+    };
+    for (name, panel, canvas) in [
+        (
+            "Light Classic",
+            egui::Visuals::light().panel_fill,
+            Color32::WHITE,
+        ),
+        (
+            "Dark Classic",
+            egui::Visuals::dark().panel_fill,
+            Color32::from_rgb(33, 40, 48),
+        ),
+        (
+            "Blueprint",
+            Color32::from_rgb(20, 36, 51),
+            Color32::from_rgb(16, 31, 47),
+        ),
+        (
+            "Drafting Paper",
+            Color32::from_rgb(245, 239, 225),
+            Color32::from_rgb(252, 247, 234),
+        ),
+        (
+            "High Contrast",
+            Color32::from_rgb(10, 11, 13),
+            Color32::from_rgb(8, 10, 12),
+        ),
+    ] {
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        choose(&mut h, name);
+        h.get_by_role_and_label(Role::TabPanel, "Properties");
+        assert_eq!(h.ctx.global_style().visuals.panel_fill, panel, "{name}");
+        assert!(fill(&h, false, panel), "{name} Properties");
+
+        h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+        h.run();
+        assert_eq!(h.ctx.global_style().visuals.panel_fill, panel, "{name}");
+        assert!(fill(&h, true, canvas), "{name} CAD canvas");
+    }
+    assert_eq!(
+        project,
+        h.state().editor().to_project().unwrap().to_json().unwrap()
+    );
+    assert!(!h.state().editor().is_modified());
+
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let reopened = harness(
+        FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    assert_eq!(reopened.ctx.theme(), egui::Theme::Dark);
+    assert!(fill(&reopened, true, Color32::from_rgb(8, 10, 12)));
+}
+
+#[test]
+fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    h.get_by_role_and_label(Role::MenuItem, "View").click();
+    h.run();
+    h.get_by_role_and_label(Role::MenuItemRadio, "Pressure overlay")
+        .click();
+    h.run();
+    h.get_by_label("No current pressures (bar(a))");
+
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    let project = h.state().editor().to_project().unwrap().to_json().unwrap();
+    h.get_by_label("50.0000 bar(a)");
+
+    let feed = diamond(&h, "A").center();
+    click_at(&mut h, feed);
+    h.get_by_role_and_label(Role::Label, "A · 50.0000 bar(a) · Solved");
+    assert_eq!(
+        project,
+        h.state().editor().to_project().unwrap().to_json().unwrap()
+    );
+    switch_to_si(&mut h);
+    h.get_by_role_and_label(Role::Label, "A · 5.0000e6 Pa(a) · Solved");
+
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.state_mut().editor_mut().selection = Some(Selection::Stream(StreamId(5)));
+    h.run();
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(6.0e6)),
+        },
+    );
+    h.run();
+    h.get_by_role_and_label(Role::Label, "S5 · Stale (recalculate)");
+    h.get_by_role_and_label(Role::Button, "Drafting view")
+        .click();
+    h.run();
+    assert!(h.query_by_label("Pressure overlay").is_none());
+}
+
+#[test]
 fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
     use egui::accesskit::Role;
 

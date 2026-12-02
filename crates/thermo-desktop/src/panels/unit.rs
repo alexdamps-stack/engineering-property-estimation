@@ -38,7 +38,7 @@ pub(super) fn unit_properties(
     let Some(unit) = ed.fs.unit(id).cloned() else {
         return;
     };
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let mut name = unit.name.clone();
     ui.horizontal_wrapped(|ui| {
         let label = ui.label("Tag");
@@ -179,7 +179,7 @@ fn diagnostic_notice(ui: &mut Ui, activated: Option<&Message>, notice: &mut Opti
         *notice = Some(message.clone());
     }
     if let Some(message) = notice {
-        let (_, _, color) = status_style(message.status, &Theme::from_visuals(ui.visuals()));
+        let (_, _, color) = status_style(message.status, &Theme::for_ui(ui));
         let response = ui.add(egui::Label::new(RichText::new(&message.text).color(color)).wrap());
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
@@ -199,7 +199,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         );
         return;
     };
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let n = package.components.len();
     if n == 0 {
         ui.colored_label(
@@ -268,7 +268,7 @@ fn quantity_readout(ui: &mut Ui, units: DisplayUnits, q: Quantity, si: f64, stal
 
 fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fps: &Fingerprints) {
     section_heading(ui, "Results");
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
     let u = ed.units;
     let unit = ed.fs.unit(id);
     let kind = unit.map(|x| x.kind);

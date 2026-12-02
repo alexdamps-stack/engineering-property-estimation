@@ -33,7 +33,7 @@ use usvg::tiny_skia_path::{PathSegment, Point};
 
 use crate::editor::ItemStatus;
 
-/// Drafting and semantic colours for the active light/dark visuals.
+/// Drafting and semantic colours for the active desktop theme.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     /// Drawing background (model space or paper).
@@ -49,11 +49,11 @@ pub struct Theme {
     /// Selection highlight and grips.
     pub select: Color32,
     /// Selection background for panel controls.
-    select_fill: Color32,
+    pub(crate) select_fill: Color32,
     /// Hover background for panel controls.
-    hover_fill: Color32,
+    pub(crate) hover_fill: Color32,
     /// Continuous outline for keyboard focus.
-    focus: Color32,
+    pub(crate) focus: Color32,
     /// Snap marker on free nozzles.
     pub snap: Color32,
     /// Warnings (amber), on the canvas and in the surrounding panels.
@@ -66,11 +66,31 @@ pub struct Theme {
     pub stale: Color32,
     /// Low and high temperature inks, in increasing order of luminance.
     pub(crate) temperature_ink: [Color32; 2],
+    /// Low and high absolute-pressure inks, in increasing order of luminance.
+    pub(crate) pressure_ink: [Color32; 2],
     /// Vapor, liquid, mixed, and supercritical phase inks.
     pub(crate) phase_ink: [Color32; 4],
 }
 
 impl Theme {
+    const PALETTE_ID: &str = "desktop_palette";
+
+    pub(crate) fn for_ui(ui: &Ui) -> Self {
+        ui.data(|data| data.get_temp(eframe::egui::Id::unique(Self::PALETTE_ID)))
+            .unwrap_or_else(|| Self::from_visuals(ui.visuals()))
+    }
+
+    pub(crate) fn set_for_context(ctx: &eframe::egui::Context, palette: Option<Self>) {
+        ctx.data_mut(|data| {
+            let id = eframe::egui::Id::unique(Self::PALETTE_ID);
+            if let Some(palette) = palette {
+                data.insert_temp(id, palette);
+            } else {
+                data.remove::<Self>(id);
+            }
+        });
+    }
+
     /// Theme for the given egui visuals.
     pub fn from_visuals(visuals: &Visuals) -> Self {
         if visuals.dark_mode {
@@ -92,6 +112,10 @@ impl Theme {
                 temperature_ink: [
                     Color32::from_rgb(76, 141, 196),
                     Color32::from_rgb(255, 221, 128),
+                ],
+                pressure_ink: [
+                    Color32::from_rgb(177, 141, 226),
+                    Color32::from_rgb(245, 233, 255),
                 ],
                 phase_ink: [
                     Color32::from_rgb(99, 194, 238),
@@ -120,6 +144,10 @@ impl Theme {
                     Color32::from_rgb(10, 42, 80),
                     Color32::from_rgb(176, 111, 30),
                 ],
+                pressure_ink: [
+                    Color32::from_rgb(50, 23, 77),
+                    Color32::from_rgb(126, 70, 156),
+                ],
                 phase_ink: [
                     Color32::from_rgb(0, 100, 145),
                     Color32::from_rgb(0, 112, 82),
@@ -143,24 +171,23 @@ impl Theme {
         Stroke::new(2.0, self.focus)
     }
 
-    pub(crate) fn style_controls(visuals: &mut Visuals) {
-        let theme = Self::from_visuals(visuals);
-        visuals.selection.bg_fill = theme.select_fill;
+    pub(crate) fn style_controls(&self, visuals: &mut Visuals) {
+        visuals.selection.bg_fill = self.select_fill;
         // Egui uses this stroke for focused text inputs and selected text.
-        visuals.selection.stroke = Stroke::new(2.0, theme.select);
+        visuals.selection.stroke = Stroke::new(2.0, self.select);
         let widgets = &mut visuals.widgets;
-        widgets.hovered.weak_bg_fill = theme.hover_fill;
-        widgets.hovered.bg_fill = theme.hover_fill;
+        widgets.hovered.weak_bg_fill = self.hover_fill;
+        widgets.hovered.bg_fill = self.hover_fill;
         widgets.hovered.expansion = 0.0;
-        widgets.active.weak_bg_fill = theme.select_fill;
-        widgets.active.bg_fill = theme.select_fill;
-        widgets.active.bg_stroke = theme.focus_stroke();
+        widgets.active.weak_bg_fill = self.select_fill;
+        widgets.active.bg_fill = self.select_fill;
+        widgets.active.bg_stroke = self.focus_stroke();
         widgets.active.expansion = 0.0;
-        widgets.open.weak_bg_fill = theme.select_fill;
-        widgets.open.bg_fill = theme.select_fill;
-        widgets.open.bg_stroke = Stroke::new(1.0, theme.select);
+        widgets.open.weak_bg_fill = self.select_fill;
+        widgets.open.bg_fill = self.select_fill;
+        widgets.open.bg_stroke = Stroke::new(1.0, self.select);
         widgets.open.expansion = 0.0;
-        visuals.hyperlink_color = theme.select;
+        visuals.hyperlink_color = self.select;
     }
 
     /// Draw focus for controls whose egui widgets have no full focus border.

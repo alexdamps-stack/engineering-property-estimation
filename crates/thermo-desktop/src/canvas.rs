@@ -76,7 +76,7 @@ pub(crate) fn show_revealing(
     let resized = ed.canvas_rect.size() != canvas.size();
     ed.canvas_rect = canvas;
     let painter = painter.with_clip_rect(canvas);
-    let theme = Theme::from_visuals(ui.visuals());
+    let theme = Theme::for_ui(ui);
 
     let old_zoom = ed.viewport.zoom;
     if std::mem::take(&mut ed.fit_requested) || (ed.refit_on_resize && resized) {
