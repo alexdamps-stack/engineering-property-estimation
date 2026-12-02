@@ -1,0 +1,230 @@
+use thermo_data::enrtl::mixed::{
+    EnrtlElectrostatics, EnrtlInteraction, EnrtlSite, EnrtlSolventProperties, EnrtlSpecies,
+    EnrtlSpeciesRole, akula_mea_water_w2,
+};
+use thermo_models::MixedEnrtlModel;
+use thermo_solvers::speciation::{
+    MeaEquilibriumConstants, REDUCED_MEA_SPECIES_IDS, ReducedMeaEnrtl,
+};
+use thermo_types::{CalculationError, ComponentId, DataMetadata, Pressure, Temperature};
+
+const ORDER: [usize; 6] = [3, 5, 1, 4, 0, 2];
+const WATER_MOLAR_MASS: f64 = 0.01802;
+const MEA_MOLAR_MASS: f64 = 0.06108;
+
+fn test_model() -> MixedEnrtlModel {
+    use EnrtlSite::{IonPair, Molecule};
+    use EnrtlSpeciesRole::{HenrySolute, Ion, Solvent};
+    let mut parameters = akula_mea_water_w2();
+    parameters.metadata.identifier = "synthetic-reduced-mea-test".into();
+    parameters.metadata.source = "Manufactured single-liquid equilibrium".into();
+    parameters.domain.max_ionic_strength_mole_fraction = 0.25;
+    let water = Solvent(Some(EnrtlSolventProperties {
+        molar_mass_kg_per_mol: WATER_MOLAR_MASS,
+        dielectric: [78.0, 30_500.0, 298.0],
+        density_kg_per_m3: [0.0, -0.21, 1005.0],
+    }));
+    let mea = Solvent(Some(EnrtlSolventProperties {
+        molar_mass_kg_per_mol: MEA_MOLAR_MASS,
+        dielectric: [33.0, 14_500.0, 298.0],
+        density_kg_per_m3: [0.0, -0.31, 1090.0],
+    }));
+    let roles = [water, mea, HenrySolute, Ion(1), Ion(-1), Ion(-1)];
+    parameters.species = ORDER
+        .map(|i| EnrtlSpecies {
+            id: ComponentId::new(REDUCED_MEA_SPECIES_IDS[i]).unwrap(),
+            role: roles[i],
+        })
+        .to_vec();
+    parameters.water_index = 4;
+    parameters.electrostatics = Some(EnrtlElectrostatics {
+        closest_approach: 14.9,
+        born_prefactor_k: 27_850.0,
+    });
+    let sites = [
+        Molecule(4),
+        Molecule(2),
+        Molecule(5),
+        IonPair {
+            cation: 0,
+            anion: 3,
+        },
+        IonPair {
+            cation: 0,
+            anion: 1,
+        },
+    ];
+    parameters.interactions.clear();
+    for (i, &from) in sites.iter().enumerate() {
+        for (j, &to) in sites.iter().enumerate() {
+            if matches!(from, Molecule(_)) && i == j {
+                continue;
+            }
+            parameters.interactions.push(EnrtlInteraction {
+                from,
+                to,
+                alpha: 0.2,
+                a: match (i, j) {
+                    (0, 1) => 0.45,
+                    (1, 0) => -0.2,
+                    _ => 0.0,
+                },
+                b_kelvin: 0.0,
+            });
+        }
+    }
+    MixedEnrtlModel::new(parameters).unwrap()
+}
+
+fn native_log_quotients([water, mea, co2, meah, carbamate, bicarbonate]: [f64; 6]) -> [f64; 2] {
+    [
+        meah + carbamate - co2 - 2.0 * mea,
+        meah + bicarbonate - co2 - mea - water,
+    ]
+}
+
+fn constants_for_moles(model: &MixedEnrtlModel, target: [f64; 6]) -> MeaEquilibriumConstants {
+    let temperature = Temperature::new(323.15).unwrap();
+    let pressure = Pressure::new(101_325.0).unwrap();
+    let sum: f64 = target.iter().sum();
+    let state = model
+        .evaluate(temperature, pressure, &ORDER.map(|i| target[i] / sum))
+        .unwrap();
+    let mut ln = [0.0; 6];
+    for (i, index) in ORDER.into_iter().enumerate() {
+        ln[index] = state.ln_activities[i].unwrap();
+    }
+    MeaEquilibriumConstants {
+        temperature,
+        pressure,
+        activity_model: model.metadata(),
+        activity_data: model.data_metadata().clone(),
+        reaction_data: DataMetadata {
+            identifier: "manufactured-reaction-standards".into(),
+            version: "1".into(),
+            source: "Exact reaction quotients at the prescribed state".into(),
+        },
+        native_ln_k: native_log_quotients(ln),
+    }
+}
+
+fn near(actual: f64, expected: f64, tolerance: f64) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "actual={actual:.15e}, expected={expected:.15e}, tolerance={tolerance:.1e}"
+    );
+}
+
+#[test]
+fn supplied_model_and_native_constants_close_two_reactions_and_inventories() {
+    let model = test_model();
+    let adapter = ReducedMeaEnrtl::new(&model).unwrap();
+    for (feed, target) in [
+        ([8.0, 1.0, 0.4], [7.95, 0.55, 0.15, 0.25, 0.20, 0.05]),
+        ([8.0, 1.0, 0.9], [7.50, 0.26, 0.28, 0.62, 0.12, 0.50]),
+    ] {
+        let constants = constants_for_moles(&model, target);
+        for scale in [1.0, 1000.0] {
+            let liquid = adapter
+                .solve(feed.map(|value| value * scale), &constants)
+                .unwrap();
+            let amounts = liquid.species_moles.map(|value| value / scale);
+            for (actual, expected) in amounts.into_iter().zip(target) {
+                near(actual, expected, 3e-10);
+            }
+            let [water, mea, co2, meah, carbamate, bicarbonate] = amounts;
+            near(water + bicarbonate, feed[0], 1e-14);
+            near(mea + meah + carbamate, feed[1], 1e-14);
+            near(co2 + carbamate + bicarbonate, feed[2], 1e-14);
+            near(meah - carbamate - bicarbonate, 0.0, 1e-14);
+            for residual in liquid.mass_action_residuals.unwrap() {
+                near(residual, 0.0, 1e-10);
+            }
+            assert!(liquid.activity_updates > 0);
+        }
+    }
+}
+
+#[test]
+fn changing_both_activity_and_constant_standards_preserves_mass_action() {
+    let model = test_model();
+    let adapter = ReducedMeaEnrtl::new(&model).unwrap();
+    let constants = constants_for_moles(&model, [7.95, 0.55, 0.15, 0.25, 0.20, 0.05]);
+    let shifts = adapter
+        .molal_standard_state_shifts(constants.temperature, constants.pressure)
+        .unwrap();
+    let scale = -WATER_MOLAR_MASS.ln();
+    // At pure water the binary NRTL infinite-dilution coefficient of MEA is
+    // tau_water,mea + tau_mea,water * exp(-alpha * tau_mea,water).
+    let ln_gamma_inf = 0.45 - 0.2 * 0.04_f64.exp();
+    near(shifts[0], 0.0, 1e-15);
+    near(shifts[1], scale - ln_gamma_inf, 1e-13);
+    for shift in &shifts[2..] {
+        near(*shift, scale, 1e-14);
+    }
+    let trace_mea = 1e-8;
+    let dilute = adapter.solve([1.0, trace_mea, 0.0], &constants).unwrap();
+    let activity = (dilute.properties.ln_activities[1].unwrap() + shifts[1]).exp();
+    near(activity / (trace_mea / WATER_MOLAR_MASS), 1.0, 3e-8);
+
+    let liquid = adapter.solve([8.0, 1.0, 0.4], &constants).unwrap();
+    let molal_activities =
+        std::array::from_fn(|i| liquid.properties.ln_activities[i].unwrap() + shifts[i]);
+    let ln_q_molal = native_log_quotients(molal_activities);
+    near(
+        ln_q_molal[0],
+        constants.native_ln_k[0] - scale + 2.0 * ln_gamma_inf,
+        1e-10,
+    );
+    near(
+        ln_q_molal[1],
+        constants.native_ln_k[1] + ln_gamma_inf,
+        1e-10,
+    );
+}
+
+#[test]
+fn carbon_free_domain_and_mismatched_constants_are_explicit() {
+    let model = test_model();
+    let adapter = ReducedMeaEnrtl::new(&model).unwrap();
+    let mut constants = constants_for_moles(&model, [7.95, 0.55, 0.15, 0.25, 0.20, 0.05]);
+    let liquid = adapter.solve([8.0, 1.0, 0.0], &constants).unwrap();
+    assert_eq!(liquid.species_moles, [8.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(liquid.mass_action_residuals, None);
+    assert!(
+        liquid.properties.ln_activities[2..]
+            .iter()
+            .all(Option::is_none)
+    );
+    assert!(matches!(
+        adapter.solve([8.0, 1.0, 1.1], &constants),
+        Err(CalculationError::OutsideValidityDomain(_))
+    ));
+    constants.pressure = Pressure::new(150_000.0).unwrap();
+    assert!(matches!(
+        adapter.solve([8.0, 1.0, 0.0], &constants),
+        Err(CalculationError::OutsideValidityDomain(_))
+    ));
+    constants.activity_model.identifier = "Appendix B printed activities".into();
+    assert!(matches!(
+        adapter.solve([8.0, 1.0, 0.4], &constants),
+        Err(CalculationError::UnsupportedCapability(_))
+    ));
+    constants.activity_model = model.metadata();
+    constants.activity_data.identifier = "different eNRTL fit".into();
+    assert!(matches!(
+        adapter.solve([8.0, 1.0, 0.4], &constants),
+        Err(CalculationError::UnsupportedCapability(_))
+    ));
+    constants.activity_data = model.data_metadata().clone();
+    constants.reaction_data.source.clear();
+    assert!(matches!(
+        adapter.solve([8.0, 1.0, 0.4], &constants),
+        Err(CalculationError::MissingParameter(_))
+    ));
+    let w2 = MixedEnrtlModel::new(akula_mea_water_w2()).unwrap();
+    assert!(matches!(
+        ReducedMeaEnrtl::new(&w2),
+        Err(CalculationError::MissingParameter(_))
+    ));
+}

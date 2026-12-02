@@ -6,7 +6,11 @@ use thermo_models::EnrtlModel;
 use thermo_types::{CalculationError, InputError, Pressure, Temperature};
 
 mod amine;
+mod reduced_mea;
 use amine::AmineNetwork;
+pub use reduced_mea::{
+    MeaEquilibriumConstants, MeaReducedLiquid, REDUCED_MEA_SPECIES_IDS, ReducedMeaEnrtl,
+};
 
 const RESIDUAL_TOLERANCE: f64 = 1e-10;
 const MAX_ITERATIONS: usize = 100;
@@ -140,105 +144,115 @@ pub fn speciate_aqueous<'a>(
         .iter()
         .map(|reaction| reaction.log10_k * std::f64::consts::LN_10)
         .collect();
-    // At fixed gamma and water activity, their contribution to each reaction
-    // shifts ln(K). Solve that subproblem exactly, then update the shifts.
-    let mut effective_ln_k = ln_k.clone();
-    let mut norm = f64::INFINITY;
-    for iteration in 0..=MAX_ITERATIONS {
-        let trial = match &network {
-            Some(network) => network.solve_fixed_activities(&effective_ln_k)?,
-            None => Trial::fixed_inventory(system),
-        };
-        let solvent_mass = trial.amounts[water] * system.water_molar_mass_kg_per_mol();
-        let solute_molalities: Vec<_> = trial
-            .amounts
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i != water)
-            .map(|(_, amount)| amount / solvent_mass)
-            .collect();
-        if solute_molalities
-            .iter()
-            .any(|&value| !value.is_finite() || value <= 0.0)
-        {
-            return Err(InputError::NumericalRange.into());
-        }
-        let mut activities = activity(&AqueousLiquid {
-            temperature,
-            pressure,
-            activity_basis: system.activity_basis(),
-            species: system.species(),
-            water_index: water,
-            species_mol_per_kg_feed_water: &trial.amounts,
-            solute_molalities: &solute_molalities,
-        })?;
-        if activities.basis != system.activity_basis() {
-            return Err(CalculationError::UnsupportedCapability(
-                "aqueous activity basis differs from the equilibrium-constant basis".into(),
-            ));
-        }
-        if activities.solute_ln_activities.len() != solute_molalities.len() {
-            return Err(InputError::ComponentMismatch.into());
-        }
-        activities
-            .solute_ln_activities
-            .insert(water, activities.water_ln_activity);
-        let ln_activities = activities.solute_ln_activities;
-        if ln_activities.iter().any(|value| !value.is_finite()) {
-            return Err(CalculationError::NumericalFailure(
-                "activity provider returned nonfinite aqueous ln activities".into(),
-            ));
-        }
-        let residuals: Vec<_> = reactions
-            .iter()
-            .zip(&ln_k)
-            .map(|(reaction, constant)| {
-                reaction
-                    .iter()
-                    .map(|&(i, nu)| nu * ln_activities[i])
-                    .sum::<f64>()
-                    - constant
-            })
-            .collect();
-        if residuals.iter().any(|value| !value.is_finite()) {
-            return Err(CalculationError::NumericalFailure(
-                "nonfinite aqueous mass-action residual".into(),
-            ));
-        }
-        norm = residuals
-            .iter()
-            .map(|value| value.abs())
-            .fold(0.0, f64::max);
-        if norm <= RESIDUAL_TOLERANCE {
-            let species_moles: Vec<_> = if network.is_some() {
-                trial
-                    .amounts
-                    .iter()
-                    .map(|amount| amount * system.feed_water_kg())
-                    .collect()
-            } else {
-                system.seed_moles().to_vec()
+    let ((trial, solute_molalities, ln_activities), residuals, iterations) =
+        solve_activity_updates(ln_k.clone(), |effective_ln_k| {
+            let trial = match &network {
+                Some(network) => network.solve_fixed_activities(effective_ln_k)?,
+                None => Trial::fixed_inventory(system),
             };
-            if species_moles
+            let solvent_mass = trial.amounts[water] * system.water_molar_mass_kg_per_mol();
+            let solute_molalities: Vec<_> = trial
+                .amounts
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != water)
+                .map(|(_, amount)| amount / solvent_mass)
+                .collect();
+            if solute_molalities
                 .iter()
                 .any(|&value| !value.is_finite() || value <= 0.0)
             {
                 return Err(InputError::NumericalRange.into());
             }
-            return Ok(AqueousSpeciation {
-                system,
+            let mut activities = activity(&AqueousLiquid {
                 temperature,
                 pressure,
-                species_moles,
-                solute_molalities,
-                ln_activities,
-                mass_action_residuals: residuals,
-                max_balance_residual: trial.max_balance_residual,
-                charge_residual_mol_per_kg_feed_water: trial.charge_residual(),
-                iterations: iteration,
-            });
+                activity_basis: system.activity_basis(),
+                species: system.species(),
+                water_index: water,
+                species_mol_per_kg_feed_water: &trial.amounts,
+                solute_molalities: &solute_molalities,
+            })?;
+            if activities.basis != system.activity_basis() {
+                return Err(CalculationError::UnsupportedCapability(
+                    "aqueous activity basis differs from the equilibrium-constant basis".into(),
+                ));
+            }
+            if activities.solute_ln_activities.len() != solute_molalities.len() {
+                return Err(InputError::ComponentMismatch.into());
+            }
+            activities
+                .solute_ln_activities
+                .insert(water, activities.water_ln_activity);
+            let ln_activities = activities.solute_ln_activities;
+            if ln_activities.iter().any(|value| !value.is_finite()) {
+                return Err(CalculationError::NumericalFailure(
+                    "activity provider returned nonfinite aqueous ln activities".into(),
+                ));
+            }
+            let residuals: Vec<_> = reactions
+                .iter()
+                .zip(&ln_k)
+                .map(|(reaction, constant)| {
+                    log_reaction_quotient(reaction, &ln_activities) - constant
+                })
+                .collect();
+            Ok(((trial, solute_molalities, ln_activities), residuals))
+        })?;
+    let species_moles: Vec<_> = if network.is_some() {
+        trial
+            .amounts
+            .iter()
+            .map(|amount| amount * system.feed_water_kg())
+            .collect()
+    } else {
+        system.seed_moles().to_vec()
+    };
+    if species_moles
+        .iter()
+        .any(|&value| !value.is_finite() || value <= 0.0)
+    {
+        return Err(InputError::NumericalRange.into());
+    }
+    Ok(AqueousSpeciation {
+        system,
+        temperature,
+        pressure,
+        species_moles,
+        solute_molalities,
+        ln_activities,
+        mass_action_residuals: residuals,
+        max_balance_residual: trial.max_balance_residual,
+        charge_residual_mol_per_kg_feed_water: trial.charge_residual(),
+        iterations,
+    })
+}
+
+fn log_reaction_quotient(reaction: &[(usize, f64)], ln_activities: &[f64]) -> f64 {
+    reaction.iter().map(|&(i, nu)| nu * ln_activities[i]).sum()
+}
+
+/// Each trial solves mass action at fixed activity corrections. Update those
+/// corrections from the actual activities and require closure before returning.
+fn solve_activity_updates<T, R: AsRef<[f64]>>(
+    mut effective_ln_k: impl AsMut<[f64]>,
+    mut trial: impl FnMut(&[f64]) -> Result<(T, R), CalculationError>,
+) -> Result<(T, R, usize), CalculationError> {
+    let effective_ln_k = effective_ln_k.as_mut();
+    let mut norm = f64::INFINITY;
+    for iteration in 0..=MAX_ITERATIONS {
+        let (state, residuals) = trial(effective_ln_k)?;
+        let values = residuals.as_ref();
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(CalculationError::NumericalFailure(
+                "nonfinite aqueous mass-action residual".into(),
+            ));
         }
-        for (constant, residual) in effective_ln_k.iter_mut().zip(residuals) {
+        norm = values.iter().map(|value| value.abs()).fold(0.0, f64::max);
+        if norm <= RESIDUAL_TOLERANCE {
+            return Ok((state, residuals, iteration));
+        }
+        for (constant, residual) in effective_ln_k.iter_mut().zip(values) {
             *constant -= 0.75 * residual;
         }
     }

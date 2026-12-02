@@ -156,6 +156,11 @@ impl MixedEnrtlModel {
         &self.parameters.species
     }
 
+    /// Pure-water solvent index used for aqueous infinite-dilution standards.
+    pub fn water_index(&self) -> usize {
+        self.parameters.water_index
+    }
+
     pub fn metadata(&self) -> ModelMetadata {
         ModelMetadata {
             identifier: "mixed-enrtl-akula-2023-potential-derivatives".into(),

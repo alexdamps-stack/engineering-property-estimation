@@ -4,6 +4,10 @@ Orca Item 81 · [#287 solvent package](https://github.com/alexdamps-stack/engine
 
 The [mixed-solvent eNRTL equation layer and Akula audit](mixed-enrtl-status.md)
 records the requirements for a separate, formulation-matched reactive dataset.
+Its [reduced MEA adapter](mixed-enrtl-status.md#reduced-mea-single-liquid-adapter)
+solves a six-species closed liquid with explicit energy-consistent model
+parameters and native reaction constants supplied by the caller. It uses
+the Akula reaction network and remains separate from the Sadegh extract.
 
 ## Native calculation available
 
@@ -17,7 +21,7 @@ The schema records the activity formulation, separate versioned interaction, vol
 
 ## Evidence and gaps
 
-Comparison status depends on the parameterization. Reserve independent runs by laboratory and series before regression. Record the article revision and table or attachment, absolute total pressure and CO₂ partial pressure separately, gas wet/dry basis, unloaded solvent basis, loading, reported uncertainties and data rights. Preserve raw and normalized values and tag each series as fit, independent, or excluded. Current code has no measured MEA series fitted or qualified.
+Comparison status depends on the parameterization. Reserve independent runs by laboratory and series before regression. Record the article revision and table or attachment, absolute total pressure and CO₂ partial pressure separately, gas wet/dry basis, unloaded solvent basis, loading, reported uncertainties and data rights. Preserve raw and normalized values and tag each series as fit, independent, or excluded. The [registered Moioli fixture](../validation/fixtures/aqueous-mea-moioli-v1.json) reserves 43 pressure–loading observations, with a prospective comparison budget on 19. Experimental comparison remains pending.
 
 | Evidence | Verified basis, envelope and rights | Role and remaining work |
 |---|---|---|
