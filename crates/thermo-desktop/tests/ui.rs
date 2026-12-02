@@ -2904,7 +2904,13 @@ fn snapshot_palette_dark() {
 
 #[test]
 fn snapshot_palette_light() {
-    snapshot_palette(egui::Theme::Light, "palette_light");
+    // The Windows renderer differs at the heat exchanger's light-theme edges.
+    let name = if cfg!(windows) {
+        "palette_light_windows"
+    } else {
+        "palette_light"
+    };
+    snapshot_palette(egui::Theme::Light, name);
 }
 
 fn snapshot_palette(theme: egui::Theme, name: &str) {
