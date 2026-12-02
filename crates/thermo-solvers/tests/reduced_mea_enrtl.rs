@@ -146,6 +146,76 @@ fn supplied_model_and_native_constants_close_two_reactions_and_inventories() {
 }
 
 #[test]
+fn large_equilibrium_constants_preserve_molecular_co2() {
+    let model = test_model();
+    let adapter = ReducedMeaEnrtl::new(&model).unwrap();
+    let mut constants = constants_for_moles(&model, [7.95, 0.55, 0.15, 0.25, 0.20, 0.05]);
+    constants.reaction_data.source = "Synthetic strong-binding regression case".into();
+    constants.native_ln_k = [20.0, 10.0];
+    let liquid = adapter.solve([8.0, 1.0, 0.4], &constants).unwrap();
+    let [water, mea, co2, meah, carbamate, bicarbonate] = liquid.species_moles;
+    assert!(co2 > 0.0 && co2 < 1e-6, "molecular CO2: {co2:e} mol");
+    near(co2 + carbamate + bicarbonate, 0.4, 1e-14);
+    near(mea + meah + carbamate, 1.0, 1e-14);
+    near(water + bicarbonate, 8.0, 1e-14);
+    near(meah, carbamate + bicarbonate, 1e-14);
+    let ln_activities = std::array::from_fn(|i| liquid.properties.ln_activities[i].unwrap());
+    for (ln_q, ln_k) in native_log_quotients(ln_activities)
+        .into_iter()
+        .zip(constants.native_ln_k)
+    {
+        near(ln_q, ln_k, 1e-10);
+    }
+    for residual in liquid.mass_action_residuals.unwrap() {
+        near(residual, 0.0, 1e-10);
+    }
+}
+
+#[test]
+fn endpoint_partitions_preserve_trace_reaction_products_and_free_amine() {
+    let model = test_model();
+    let adapter = ReducedMeaEnrtl::new(&model).unwrap();
+    let weak_binding_target = |carbamate: f64, bicarbonate: f64| {
+        let bound = carbamate + bicarbonate;
+        [
+            8.0 - bicarbonate,
+            1.0 - bound - carbamate,
+            0.4 - bound,
+            bound,
+            carbamate,
+            bicarbonate,
+        ]
+    };
+    let free_co2 = 2e-8;
+    let free_mea = 3e-14;
+    let carbamate = free_co2 - free_mea;
+    for (feed, target) in [
+        ([8.0, 1.0, 0.4], weak_binding_target(2e-12, 1e-18)),
+        ([8.0, 1.0, 0.4], weak_binding_target(1e-18, 2e-12)),
+        (
+            [8.0, 1.0, 1.0],
+            [
+                7.0 + free_co2 + carbamate,
+                free_mea,
+                free_co2,
+                1.0 - free_co2,
+                carbamate,
+                1.0 - free_co2 - carbamate,
+            ],
+        ),
+    ] {
+        let constants = constants_for_moles(&model, target);
+        let liquid = adapter.solve(feed, &constants).unwrap();
+        for (actual, expected) in liquid.species_moles.into_iter().zip(target) {
+            near(actual, expected, 1e-8 * expected);
+        }
+        for residual in liquid.mass_action_residuals.unwrap() {
+            near(residual, 0.0, 1e-10);
+        }
+    }
+}
+
+#[test]
 fn changing_both_activity_and_constant_standards_preserves_mass_action() {
     let model = test_model();
     let adapter = ReducedMeaEnrtl::new(&model).unwrap();

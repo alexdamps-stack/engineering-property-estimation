@@ -249,52 +249,73 @@ fn mole_fractions(amounts: [f64; 6]) -> Result<[f64; 6], Error> {
 
 fn fixed_activities(inventory: [f64; 3], effective_ln_k: &[f64]) -> Result<[f64; 6], Error> {
     let [water, amine, carbon] = inventory;
-    let ln_ratio = effective_ln_k[1] - effective_ln_k[0];
-    // At fixed total bound CO₂, use Q₂/Q₁ to split bicarbonate and
-    // carbamate. Its log increases with bicarbonate throughout the
-    // feasible interval. Then solve the D15 quotient for the total bound
-    // fraction. After the split equilibrates, the ideal mixing Gibbs
-    // energy is strictly convex in total bound CO₂, so ln(Q₂/K₂) increases.
-    bisect(0.0, carbon, "total bound CO2", |bound| {
-        let minimum_bicarbonate = (2.0 * bound - amine).max(0.0);
+    let ln_ratio = effective_ln_k[0] - effective_ln_k[1];
+    // At fixed total bound CO₂, ln(Q₁/Q₂) increases with carbamate.
+    // After that split equilibrates, ideal mixing Gibbs energy is
+    // strictly convex in bound CO₂, so ln(Q₂/K₂) increases.
+    bisect_log_ratio("total bound CO2", |log_bound_to_free| {
+        let [bound, free_co2] = split_inventory(carbon, log_bound_to_free);
+        if bound == 0.0 {
+            return Ok((f64::NEG_INFINITY, None));
+        }
+        if free_co2 == 0.0 {
+            return Ok((f64::INFINITY, None));
+        }
+        // After one MEA per bound CO₂, each carbamate requires one more
+        // MEA. Rebuild the uncommitted inventories from free CO₂ so
+        // they stay positive even when bound CO₂ rounds to the feed.
+        let uncommitted_amine = (amine - carbon) + free_co2;
+        let carbamate_limit = bound.min(uncommitted_amine);
+        let minimum_water = (water - carbon) + free_co2;
+        // The lower inventories are fixed at the carbamate limit for this
+        // outer trial. Add the independently resolved gap to that limit.
+        let minimum_amine = uncommitted_amine - carbamate_limit;
+        let minimum_bicarbonate = bound - carbamate_limit;
         let (water_free, mea_free, carbamate, bicarbonate) =
-            bisect(minimum_bicarbonate, bound, "bicarbonate partition", |b| {
-                let w = water - b;
-                let a = if minimum_bicarbonate > 0.0 {
-                    b - minimum_bicarbonate
-                } else {
-                    amine - 2.0 * bound + b
-                };
-                let c = bound - b;
-                let residual = b.ln() + a.ln() - c.ln() - w.ln() - ln_ratio;
+            bisect_log_ratio("carbamate partition", |log_carbamate_to_remainder| {
+                let [c, remainder] = split_inventory(carbamate_limit, log_carbamate_to_remainder);
+                let w = minimum_water + c;
+                let a = minimum_amine + remainder;
+                let b = minimum_bicarbonate + remainder;
+                let residual = c.ln() + w.ln() - b.ln() - a.ln() - ln_ratio;
                 Ok((residual, (w, a, c, b)))
             })?;
         let amounts = [
             water_free,
             mea_free,
-            carbon - bound,
+            free_co2,
             bound,
             carbamate,
             bicarbonate,
         ];
         let ln_x = mole_fractions(amounts)?.map(f64::ln);
         let residual = log_reaction_quotient(REACTIONS[1], &ln_x) - effective_ln_k[1];
-        Ok((residual, amounts))
-    })
+        Ok((residual, Some(amounts)))
+    })?
+    .ok_or(InputError::NumericalRange.into())
 }
 
-fn bisect<T>(
-    mut lo: f64,
-    mut hi: f64,
+/// Compute both sides directly to retain the smaller side near either limit.
+fn split_inventory(total: f64, log_ratio: f64) -> [f64; 2] {
+    let ratio = (-log_ratio.abs()).exp();
+    let major = total / (1.0 + ratio);
+    let minor = total * (ratio / (1.0 + ratio));
+    if log_ratio < 0.0 {
+        [minor, major]
+    } else {
+        [major, minor]
+    }
+}
+
+fn bisect_log_ratio<T>(
     partition: &str,
     evaluate: impl Fn(f64) -> Result<(f64, T), Error>,
 ) -> Result<T, Error> {
+    let limit = -f64::from_bits(1).ln();
+    let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+    let mut trial = 0.0;
     for _ in 0..96 {
-        let middle = lo.midpoint(hi);
-        if middle <= lo || middle >= hi {
-            break;
-        }
-        let (residual, result) = evaluate(middle)?;
+        let (residual, result) = evaluate(trial)?;
         if residual.abs() <= 1e-12 {
             return Ok(result);
         }
@@ -304,10 +325,23 @@ fn bisect<T>(
             )));
         }
         if residual > 0.0 {
-            hi = middle;
+            hi = trial;
         } else {
-            lo = middle;
+            lo = trial;
         }
+        // Expand only toward the root to avoid evaluating the nested
+        // partition far from its eventual representable inventories.
+        let next = if lo.is_infinite() {
+            (2.0 * hi).clamp(-limit, -1.0)
+        } else if hi.is_infinite() {
+            (2.0 * lo).clamp(1.0, limit)
+        } else {
+            lo.midpoint(hi)
+        };
+        if next == trial {
+            break;
+        }
+        trial = next;
     }
     Err(Error::NonConvergence(format!(
         "reduced MEA {partition} could not close ln(Q/K)"
