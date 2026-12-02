@@ -649,6 +649,26 @@
       "budget_source": "crates/flowsheet-project/tests/multiphase_separator.rs::petroleum_decant_pr_reference_checks_cold_split_disappearance_and_duty",
       "domain": "PR water and one n-decane surrogate cut at 101325 Pa, cooled from 500 K to 298.15 K at wet and undersaturated feed compositions; docs/petroleum-decant-qualification.md",
       "rationale": "The regression reuses the existing VLLE fixture budgets for implementation agreement in phase amounts, composition, density and enthalpy. These comparisons do not qualify cold-drum mutual solubility or a coupled condenser."
+    },
+    {
+      "fixture": "validation/fixtures/aqueous-electrolytes-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "matched_nacl_ge_over_rt": [2e-9, 0],
+        "matched_nacl_ln_water_activity": [2e-9, 0],
+        "matched_nacl_ln_mean_ionic_activity_coefficient_molal": [2e-9, 0],
+        "matched_nacl_osmotic_coefficient": [2e-7, 0],
+        "matched_carbonate_species_mol": [1e-12, 2e-7],
+        "matched_carbonate_ph": [2e-7, 0],
+        "matched_carbonate_material_mol": [1e-12, 1e-9],
+        "matched_carbonate_charge_equivalents": [1e-12, 1e-9],
+        "matched_carbonate_alkalinity_equivalents": [1e-12, 1e-9],
+        "matched_carbonate_ln_mass_action": [1e-8, 0],
+        "observed_nacl_water_activity": [0.006, 0],
+        "observed_nacl_mean_ionic_activity_coefficient_molal": [0.04, 0]
+      },
+      "domain": "Fixed 298.15 K single aqueous phase: 7 matched binary NaCl cases, 5 matched carbonate cases and 14 held-out NaCl observations",
+      "rationale": "Implementation and experimental budgets were fixed before comparison. The experimental budgets include measurement scatter and model error. See validation/electrolytes/README.md for scales and residual normalization."
     }
   ],
   "deferred": [
