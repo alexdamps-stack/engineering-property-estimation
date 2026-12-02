@@ -12,7 +12,7 @@ comparison. This evidence covers a single aqueous phase at 298.15 K.
 |---|---|---|
 | Water activity | El Guendouzi, Dinane and Mounir (2001), J. Chem. Thermodyn. 33, 1059–1072, Table 4, p. 1064, observed water activity at 0.5–6 mol/kg. Seven selected relative-humidity observations, inferred from calibrated droplet growth. The reported relative-humidity uncertainty spans ±0.05% to ±0.2%. The apparatus uses a NaCl or LiCl reference solution. The two lower-molality entries that also appear in its calibration table are excluded. [Publisher](https://doi.org/10.1006/jcht.2000.0815) | Academic Press copyright on the article. The extract contains selected numerical facts with attribution. Publisher text, tables, page images and PDFs are absent. |
 | Mean molal ionic activity coefficient | Wang, Yang, Zhang and Sang (2016), J. Chem. Eng. Data 61, 3027–3033, water–NaCl binary (zero CdCl₂). Seven EMF-derived values from the sodium/chloride ion-selective cell, 0.0101–0.9998 mol/kg at 100 kPa, with the combined expanded uncertainties reported by ThermoML. The extraction selects `nPureOrMixtureDataNumber=2` and property and variable number 1. [Primary paper](https://doi.org/10.1021/acs.jced.6b00075) · [NIST ThermoML record](https://trc.nist.gov/ThermoML/10.1021/acs.jced.6b00075.html) · [XML](https://trc.nist.gov/ThermoML/10.1021/acs.jced.6b00075.xml) | Public NIST archive access with publisher cooperation. The extract contains selected numerical facts with attribution. Archive files and publisher tables are absent. [Archive metadata](https://doi.org/10.18434/mds2-2422) |
-| Matched eNRTL parameter set | Chen and Evans (1986), AIChE J. 32, 444–454, Table 1, NaCl row. `tau_salt_to_water=-4.5916`, `tau_water_to_salt=9.0234`, `alpha=0.2`, `rho=14.9`. Table 1 identifies Robinson and Stokes (1970) as the source of historical osmotic calibration data and lists a maximum molality of 6. The individual NaCl fit rows and weights are unspecified in the paper. The binary fixture fixes `A_phi=0.3915` as a declared 298.15 K reference input. [Primary paper](https://doi.org/10.1002/aic.690320311) · [Page images](https://ptacts.uspto.gov/ptacts/public-informations/petitions/1473576/download-documents?artifactId=KaPjDPrHf_WjElaXwn0bIL_t-VypyN6skV4iRfmimHGV2WLQd5WdfhM) | Wiley copyright on the paper. The extract contains the single numerical parameter record and an independently derived binary expression with attribution. |
+| Matched eNRTL parameter set | Chen and Evans (1986), AIChE J. 32, 444–454, Table 1, NaCl row. `tau_salt_to_water=-4.5916`, `tau_water_to_salt=9.0234`, `alpha=0.2`, `rho=14.9`. Table 1 identifies Robinson and Stokes (1970) as the source of historical osmotic calibration data and lists a maximum molality of 6. The individual NaCl fit rows and weights are unspecified in the paper. The matched calculation obtains the water Debye–Hückel slope `A_phi` at 298.15 K from Chen et al. (1982), Eq. 29. [Primary paper](https://doi.org/10.1002/aic.690320311) · [Page images](https://ptacts.uspto.gov/ptacts/public-informations/petitions/1473576/download-documents?artifactId=KaPjDPrHf_WjElaXwn0bIL_t-VypyN6skV4iRfmimHGV2WLQd5WdfhM) · [Water slope](https://doi.org/10.1002/aic.690280410) | Wiley copyright on the papers. The extract contains numerical parameters and an independently derived binary expression with attribution. |
 
 These are narrow numerical excerpts. Public access to a paper or archive does
 not confer a license to redistribute the source file. The basis for retaining
@@ -26,6 +26,10 @@ parameter set uses it directly or through a derived fit. Neither the published
 Pitzer-fitted activity column in the 2001 paper nor its older reference columns
 are used. The EMF series represents activity coefficients inferred from
 measurements, including the reference potential and individual cell calibration.
+The numerical extract is reproducible from the archived property values.
+Recomputing those values directly from voltages would require the original
+binary cell readings and reference intercept. The archive record provides
+the derived coefficients and uncertainties.
 
 ### Salt conventions
 
@@ -117,3 +121,71 @@ quantity when comparing the residual to zero. Use actual species and
 activities to recompute closure even if the solver reports convergence.
 Physical species amounts must be nonnegative and reaction participants
 with a logarithmic activity must have positive activity.
+
+## Reproduction and Rust integration
+
+The [fixture](../fixtures/aqueous-electrolytes-v1.json) records the SHA-256
+hashes of the inputs and generator. Python 3.14.4 with the standard library
+was used locally. Generation uses 50-digit Decimal arithmetic, needs no
+network or third-party packages, and never invokes the Rust engine. From
+the repository root, run the three offline checks.
+
+```sh
+python3 validation/electrolytes/generate-reference.py --check
+python3 validation/electrolytes/generate-reference.py --compare-observations
+python3 validation/consolidate-tolerances.py
+```
+
+For intentional regeneration, substitute `--output /tmp/aqueous-candidate.json`
+for `--check` and review the diff before adopting the candidate.
+
+- `matched_nacl.cases[]` supplies the apparent salt molality and an `expected`
+  record. Build the true mole fractions in H₂O, Na⁺, Cl⁻ order as
+  `[1-2s, s, s]` with `s = M_w m/(1+2 M_w m)`. The reference differentiates
+  the two local-cell types plus Pitzer–Debye–Hückel on this one-dimensional
+  electroneutral path using a five-point stencil. Compare the excess
+  potential per mole of true species, ln water activity, ln mean molal
+  coefficient and the osmotic coefficient within the declared budgets.
+  At zero salt, use the limiting mean coefficient and skip the null ratio.
+- `matched_carbonate.cases[]` supplies `feed_mol` keyed by apparent feed IDs
+  plus `initial_water_kg`. Build the water feed as
+  `initial_water_kg / water_molar_mass_kg_per_mol` mol. Match
+  `expected.species_mol` by canonical species ID suffix after `aqueous:`
+  and treat absent spectator ions as zero. For the ideal-dilute activity
+  provider, return `ln(m_i / m°)` for the supplied current-water molalities
+  and zero for `ln(a_w)`. Use the fixture temperature, pressure and reaction
+  constants. Compute `expected.ph` from the returned hydrogen-ion activity.
+  Recompute the elemental, alkalinity, charge and reaction residuals from
+  the solved state using each case's totals and the section's stoichiometry.
+  The reference eliminates carbon with the three activity ratios, solves
+  oxygen conservation for the remaining solvent water, and brackets and
+  bisects electroneutrality in pH.
+- `observed_nacl.source_series` contains separate `hygrometry` and `emf`
+  series with explicit `columns` and `rows`. Evaluate the frozen eNRTL
+  model at each supplied molality and nominal model pressure. Evaluate
+  the water activity and molal mean activity agreement separately from
+  the matched fixture, using the observation budgets above.
+
+### Results and hosted checks
+
+The offline check reproduced all 7 matched NaCl cases, 5 carbonate cases
+and 14 selected NaCl observations byte for byte. All carbonate cases
+closed each material, charge and natural-log reaction residual to within
+`1e-35` in the Decimal calculation. Reference pH ranged from 4.528719 for
+the carbon dioxide feed to 10.744431 for the sodium carbonate feed.
+The frozen independent eNRTL calculation passed all 7 water-activity rows
+(maximum absolute error 0.00348266 at 6 mol/kg) and all 7 mean-activity
+rows (maximum absolute error 0.0306539 at 0.0101 mol/kg).
+Rust fixture integration and engine-to-reference results remain pending.
+
+After integrating the Rust tests, run these additional commands on hosted
+workers using the pinned Rust toolchain and Julia 1.11.7. The live Clapeyron
+check also exercises the existing PR and NRTL regression suite.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+julia --project=validation/julia -e 'using Pkg; Pkg.instantiate()'
+julia --project=validation/julia validation/julia/check.jl
+```
