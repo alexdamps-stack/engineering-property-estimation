@@ -5,6 +5,9 @@ use thermo_data::enrtl::ENRTL_NACL_V1;
 use thermo_models::EnrtlModel;
 use thermo_types::{CalculationError, InputError, Pressure, Temperature};
 
+mod amine;
+use amine::AmineNetwork;
+
 const RESIDUAL_TOLERANCE: f64 = 1e-10;
 const MAX_ITERATIONS: usize = 100;
 const LOG_HYDROGEN_MOLALITY_BRACKET: [f64; 2] = [-42.0, 3.0];
@@ -48,10 +51,10 @@ pub struct AqueousSpeciation<'a> {
     pub ln_activities: Vec<f64>,
     /// ln(Q) - ln(K) in reaction order.
     pub mass_action_residuals: Vec<f64>,
-    /// Largest absolute logarithmic residual of the proton and carbon balances.
+    /// Largest scaled balance residual reported by the selected network.
     pub max_balance_residual: f64,
-    /// Net charge per kg of apparent feed water, computed with spectator charge
-    /// from the feed to avoid subtracting the nearly equal sodium and chloride.
+    /// Net charge per kg of apparent feed water. The carbonate path uses
+    /// spectator charge from the feed to avoid subtracting nearly equal ions.
     pub charge_residual_mol_per_kg_feed_water: f64,
     pub iterations: usize,
 }
@@ -250,6 +253,34 @@ struct CarbonateNetwork {
     free_carbonate: usize,
 }
 
+impl CarbonateNetwork {
+    /// Fractions ordered as carbonate, bicarbonate, dissolved CO₂.
+    fn fractions(&self, ln_hydrogen: f64, ln_k: &[f64]) -> [f64; 3] {
+        let [bicarbonate, co2] = self
+            .associations
+            .map(|(_, reaction, proton_count)| ln_k[reaction] + proton_count * ln_hydrogen);
+        let shift = 0.0_f64.max(bicarbonate).max(co2);
+        let weights = [
+            (-shift).exp(),
+            (bicarbonate - shift).exp(),
+            (co2 - shift).exp(),
+        ];
+        let total: f64 = weights.iter().sum();
+        weights.map(|value| value / total)
+    }
+
+    fn assign(&self, amounts: &mut [f64], carbon: f64, fractions: [f64; 3]) {
+        let indices = [
+            self.free_carbonate,
+            self.associations[0].0,
+            self.associations[1].0,
+        ];
+        for (index, fraction) in indices.into_iter().zip(fractions) {
+            amounts[index] = carbon * fraction;
+        }
+    }
+}
+
 struct Network<'a> {
     system: &'a AqueousSystem,
     reactions: Vec<Vec<(usize, f64)>>,
@@ -257,6 +288,7 @@ struct Network<'a> {
     hydroxide: usize,
     water_dissociation: usize,
     carbonate: Option<CarbonateNetwork>,
+    amine: Option<AmineNetwork>,
     fixed_amounts: Vec<f64>,
     oxygen: Vec<f64>,
     proton: Vec<f64>,
@@ -270,7 +302,7 @@ impl<'a> Network<'a> {
         use AqueousElement::{Carbon, Hydrogen, Oxygen};
 
         let species = system.species();
-        let index = |id| {
+        let index = |id: &str| {
             species
                 .iter()
                 .position(|record| record.id == id)
@@ -295,7 +327,7 @@ impl<'a> Network<'a> {
         // Check the topology used to reduce the fixed-activity mass-action
         // problem to a scalar balance. Stoichiometry and K still come from
         // the selected records and every reaction is evaluated in the result.
-        let reaction_index = |id, terms: &[(usize, f64)]| {
+        let reaction_index = |id: &str, terms: &[(usize, f64)]| {
             let i = system
                 .reactions()
                 .iter()
@@ -320,7 +352,16 @@ impl<'a> Network<'a> {
             &[(water, -1.0), (hydrogen, 1.0), (hydroxide, 1.0)],
         )?;
         let water_kg = system.feed_water_kg();
-        let carbon_target = system.element_moles(Carbon) / water_kg;
+        let amine_present = system.element_moles(AqueousElement::Nitrogen) > 0.0;
+        let carbon_target = if amine_present {
+            species
+                .iter()
+                .zip(system.seed_moles())
+                .find(|(record, _)| record.id == "aqueous:carbon-dioxide")
+                .map_or(0.0, |(_, amount)| amount / water_kg)
+        } else {
+            system.element_moles(Carbon) / water_kg
+        };
         let mut fixed_amounts: Vec<_> = system
             .seed_moles()
             .iter()
@@ -362,7 +403,21 @@ impl<'a> Network<'a> {
                 fixed_amounts[i] = 0.0;
             }
         }
-        if reactions.len() != if carbonate.is_some() { 3 } else { 1 } {
+        let amine = if amine_present {
+            Some(AmineNetwork::new(
+                system,
+                index,
+                reaction_index,
+                carbonate.as_ref(),
+            )?)
+        } else {
+            None
+        };
+        let expected_reactions = 1
+            + 2 * usize::from(carbonate.is_some())
+            + usize::from(amine.is_some())
+            + usize::from(amine.is_some() && carbonate.is_some());
+        if reactions.len() != expected_reactions {
             return Err(CalculationError::UnsupportedCapability(
                 "additional aqueous equilibrium reactions".into(),
             ));
@@ -388,6 +443,7 @@ impl<'a> Network<'a> {
             hydroxide,
             water_dissociation,
             carbonate,
+            amine,
             fixed_amounts,
             oxygen,
             proton,
@@ -420,15 +476,19 @@ impl<'a> Network<'a> {
                 left = middle;
             }
         }
-        let carbon: f64 = self
-            .system
-            .species()
-            .iter()
-            .zip(&trial.amounts)
-            .map(|(species, amount)| f64::from(species.atoms(AqueousElement::Carbon)) * amount)
-            .sum();
         trial.max_balance_residual = (trial.positive.ln() - trial.negative.ln()).abs();
-        if self.carbon_target > 0.0 {
+        if self.amine.is_some() {
+            trial.max_balance_residual = trial
+                .max_balance_residual
+                .max(self.amine_balance_error(&trial));
+        } else if self.carbon_target > 0.0 {
+            let carbon: f64 = self
+                .system
+                .species()
+                .iter()
+                .zip(&trial.amounts)
+                .map(|(species, amount)| f64::from(species.atoms(AqueousElement::Carbon)) * amount)
+                .sum();
             trial.max_balance_residual = trial
                 .max_balance_residual
                 .max((carbon.ln() - self.carbon_target.ln()).abs());
@@ -450,25 +510,39 @@ impl<'a> Network<'a> {
         Ok(trial)
     }
 
+    fn amine_balance_error(&self, trial: &Trial) -> f64 {
+        use AqueousElement::{Carbon, Hydrogen, Nitrogen, Oxygen};
+        [Hydrogen, Nitrogen, Carbon, Oxygen]
+            .into_iter()
+            .map(|element| {
+                let expected = self.system.element_moles(element) / self.system.feed_water_kg();
+                let actual = self
+                    .system
+                    .species()
+                    .iter()
+                    .zip(&trial.amounts)
+                    .map(|(species, amount)| f64::from(species.atoms(element)) * amount)
+                    .sum::<f64>();
+                (actual.ln() - expected.ln()).abs()
+            })
+            .fold(0.0_f64, f64::max)
+    }
+
     fn at_hydrogen(
         &self,
         ln_hydrogen_molality: f64,
         ln_k: &[f64],
     ) -> Result<Trial, CalculationError> {
+        if let Some(amine) = &self.amine {
+            return amine.at_hydrogen(self, ln_hydrogen_molality, ln_k);
+        }
         let mut amounts = self.fixed_amounts.clone();
         if let Some(carbonate) = &self.carbonate {
-            // Ratios to free carbonate are independent of solvent mass.
-            let ratios = carbonate.associations.map(|(_, reaction, proton_count)| {
-                ln_k[reaction] + proton_count * ln_hydrogen_molality
-            });
-            let shift = ratios.into_iter().fold(0.0, f64::max);
-            let reference = (-shift).exp();
-            let weights = ratios.map(|value| (value - shift).exp());
-            let total = reference + weights.iter().sum::<f64>();
-            amounts[carbonate.free_carbonate] = self.carbon_target * (reference / total);
-            for ((i, _, _), weight) in carbonate.associations.into_iter().zip(weights) {
-                amounts[i] = self.carbon_target * (weight / total);
-            }
+            carbonate.assign(
+                &mut amounts,
+                self.carbon_target,
+                carbonate.fractions(ln_hydrogen_molality, ln_k),
+            );
         }
         let hydroxide = (ln_k[self.water_dissociation] - ln_hydrogen_molality).exp();
         let water_mass = self.system.water_molar_mass_kg_per_mol();

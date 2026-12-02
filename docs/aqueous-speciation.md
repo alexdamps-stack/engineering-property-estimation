@@ -87,3 +87,7 @@ association with sodium, solids, vapor equilibrium, phase stability and
 caloric properties require additional models and data. A successful solve
 establishes numerical closure for this chemical system.
 [USGS PHREEQC.DAT, Attachment B](https://pubs.usgs.gov/wri/1995/4227/report.pdf#page=144)
+
+The explicit aqueous MEA chemistry dataset also uses
+`speciate_aqueous`, with its own standard states, inventory bounds and
+activity provider requirements. [MEA dataset and qualification status](aqueous-amine-status.md)

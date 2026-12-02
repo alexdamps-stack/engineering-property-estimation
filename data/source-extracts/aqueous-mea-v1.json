@@ -1,0 +1,71 @@
+{
+  "schema": "aqueous-solvent-1",
+  "id": "aqueous-mea-sadegh-chemistry",
+  "version": "1.0.0",
+  "source": "Negar Sadegh, DTU PhD thesis, March 2013, section 5.2, equations 5-7 to 5-13 and Tables 5-7 and 5-13",
+  "source_url": "https://www.cere.dtu.dk/-/media/centre/cere/publications/phd-thesis/2013/negar_sadegh_2013.pdf",
+  "source_notice": "Limited numerical standard-state facts transcribed from the author's publicly readable thesis. No general reuse license was located. No publication text, figures, interaction database or measured series are bundled.",
+  "equilibrium_constant_basis": "molality_infinite_dilution_pure_liquid_water",
+  "chemistry_domain": {
+    "temperature_k": 298.15,
+    "liquid_pressure_pa": 100000.0,
+    "max_unloaded_amine_mass_fraction": 0.30,
+    "max_liquid_co2_mol_per_mol_amine": 1.0
+  },
+  "qualified_package_domain": null,
+  "water_molar_mass_kg_per_mol": 0.01801528,
+  "amine": {
+    "id": "monoethanolamine",
+    "cas": "141-43-5",
+    "molar_mass_kg_per_mol": 0.0610831,
+    "source_url": "https://webbook.nist.gov/cgi/cbook.cgi?ID=141-43-5&Units=SI"
+  },
+  "species": [
+    { "id": "aqueous:water", "charge": 0, "elements": { "H": 2, "O": 1 }, "solvent": true },
+    { "id": "aqueous:hydrogen-ion", "charge": 1, "elements": { "H": 1 } },
+    { "id": "aqueous:hydroxide", "charge": -1, "elements": { "H": 1, "O": 1 } },
+    { "id": "aqueous:carbon-dioxide", "charge": 0, "elements": { "C": 1, "O": 2 } },
+    { "id": "aqueous:bicarbonate", "charge": -1, "elements": { "H": 1, "C": 1, "O": 3 } },
+    { "id": "aqueous:carbonate", "charge": -2, "elements": { "C": 1, "O": 3 } },
+    { "id": "aqueous:monoethanolamine", "charge": 0, "elements": { "C": 2, "H": 7, "N": 1, "O": 1 } },
+    { "id": "aqueous:monoethanolammonium", "charge": 1, "elements": { "C": 2, "H": 8, "N": 1, "O": 1 } },
+    { "id": "aqueous:mea-carbamate", "charge": -1, "elements": { "C": 3, "H": 6, "N": 1, "O": 3 } }
+  ],
+  "standard_states": {
+    "aqueous:water": { "formation_gibbs_j_per_mol": -237129.0, "formation_enthalpy_j_per_mol": -285830.0 },
+    "aqueous:hydrogen-ion": { "formation_gibbs_j_per_mol": 0.0, "formation_enthalpy_j_per_mol": 0.0 },
+    "aqueous:hydroxide": { "formation_gibbs_j_per_mol": -157248.1, "formation_enthalpy_j_per_mol": -230243.3 },
+    "aqueous:carbon-dioxide": { "formation_gibbs_j_per_mol": -385980.0, "formation_enthalpy_j_per_mol": -413800.0 },
+    "aqueous:bicarbonate": { "formation_gibbs_j_per_mol": -586770.0, "formation_enthalpy_j_per_mol": -691990.0 },
+    "aqueous:carbonate": { "formation_gibbs_j_per_mol": -527810.0, "formation_enthalpy_j_per_mol": -677140.0 },
+    "aqueous:monoethanolamine": { "formation_gibbs_j_per_mol": -135619.9, "formation_enthalpy_j_per_mol": -274938.1 },
+    "aqueous:monoethanolammonium": { "formation_gibbs_j_per_mol": -190903.4, "formation_enthalpy_j_per_mol": -312236.5 },
+    "aqueous:mea-carbamate": { "formation_gibbs_j_per_mol": -493111.2, "formation_enthalpy_j_per_mol": -705298.1 }
+  },
+  "gas_standard_states": {
+    "water": { "formation_gibbs_j_per_mol": -228572.0, "formation_enthalpy_j_per_mol": -241818.0 },
+    "carbon-dioxide": { "formation_gibbs_j_per_mol": -394359.0, "formation_enthalpy_j_per_mol": -393509.0 },
+    "monoethanolamine": { "formation_gibbs_j_per_mol": -103300.0, "formation_enthalpy_j_per_mol": -206700.0 }
+  },
+  "reactions": {
+    "water-dissociation": { "aqueous:water": -1, "aqueous:hydrogen-ion": 1, "aqueous:hydroxide": 1 },
+    "bicarbonate-association": { "aqueous:carbonate": -1, "aqueous:hydrogen-ion": -1, "aqueous:bicarbonate": 1 },
+    "carbon-dioxide-association": { "aqueous:carbonate": -1, "aqueous:hydrogen-ion": -2, "aqueous:carbon-dioxide": 1, "aqueous:water": 1 },
+    "amine-protonation": { "aqueous:monoethanolamine": -1, "aqueous:hydrogen-ion": -1, "aqueous:monoethanolammonium": 1 },
+    "carbamate-formation": { "aqueous:bicarbonate": -1, "aqueous:monoethanolamine": -1, "aqueous:mea-carbamate": 1, "aqueous:water": 1 }
+  },
+  "feed_mappings": [
+    { "id": "water", "aliases": ["H2O"], "elements": { "H": 2, "O": 1 },
+      "species": { "aqueous:water": 1 }, "reactions": ["water-dissociation"] },
+    { "id": "carbon-dioxide", "aliases": ["CO2"], "elements": { "C": 1, "O": 2 },
+      "species": { "aqueous:carbon-dioxide": 1 },
+      "reactions": ["bicarbonate-association", "carbon-dioxide-association", "carbamate-formation"] },
+    { "id": "monoethanolamine", "aliases": ["MEA", "ethanolamine", "141-43-5"], "elements": { "C": 2, "H": 7, "N": 1, "O": 1 },
+      "species": { "aqueous:monoethanolamine": 1 }, "reactions": ["amine-protonation"] }
+  ],
+  "liquid_activity_formulation": "Sadegh extended UNIQUAC on the molal standard state",
+  "liquid_interactions": null,
+  "volatile_standard_states": null,
+  "vapor_fugacity": null,
+  "phase_caloric_data": null
+}
