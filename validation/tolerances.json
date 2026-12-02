@@ -678,6 +678,27 @@
       "rationale": "Retains the native test absolute budgets of 1e-12 for excess Gibbs energy over RT, 1e-11 for log activity coefficients, 1e-7 J/mol for excess enthalpy, and 1e-8 J/(mol K) for excess heat capacity. These budgets measure agreement with the independent Decimal calculation."
     },
     {
+      "fixture": "validation/fixtures/reactive-co2-water-standards-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "water_matched_gibbs_enthalpy_j_mol": 0.00002,
+        "water_matched_entropy_cp_j_mol_k": 0.00002,
+        "water_matched_volume_m3_mol": 2e-12,
+        "water_matched_fugacity_pa": 0.00002,
+        "if97_release_sample_relative": 2e-6,
+        "water_eos_volume_relative": 0.0015,
+        "water_eos_cp_j_mol_k": 2.0,
+        "water_eos_sensible_j_mol": 5.0,
+        "humid_eos_ln_phi": 0.01,
+        "humid_eos_residual_h_j_mol": 30.0,
+        "humid_eos_residual_cp_j_mol_k": 0.5,
+        "humid_eos_volume_relative": 0.005,
+        "dewpoint_water_mole_fraction_relative": 0.0075
+      },
+      "domain": "Five compressed pure-water IF97 checks on the CO2-water TP envelope, five dilute humid gas model comparisons, and one measured water dew point.",
+      "rationale": "Retains the earlier independent pure-water EOS budgets. Derivative implementation agreement, humid-vapor model agreement, and measured dew composition use separate budgets. See docs/reactive-co2-water-standards.md."
+    },
+    {
       "fixture": "validation/fixtures/reactive-co2-water-caloric-audit-v1.json",
       "budget_key": "tolerances",
       "budgets": {

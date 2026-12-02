@@ -11,8 +11,51 @@ use thermo_types::{
 use super::{AqueousDomain, AqueousSystem, assemble_reactive_aqueous_system};
 
 const EXTRACT: &str = include_str!("../../../../data/source-extracts/reactive-co2-water-v1.json");
+const IF97_EXTRACT: &str = include_str!("../../../../data/source-extracts/co2-water-if97-v1.json");
 
 pub const CO2_WATER_COMPONENT_IDS: [&str; 2] = ["water", "carbon-dioxide"];
+
+/// IF97 liquid Gibbs equation and the matching ideal-vapor reference.
+#[derive(Debug, Deserialize)]
+pub struct Co2WaterIf97Parameters {
+    schema: String,
+    version: String,
+    source: String,
+    pub specific_gas_constant_j_kg_k: f64,
+    pub region1: Vec<(i32, i32, f64)>,
+    pub region2_ideal: [(i32, f64); 9],
+}
+
+impl Co2WaterIf97Parameters {
+    pub fn metadata(&self) -> DataMetadata {
+        DataMetadata {
+            identifier: "co2-water-if97".into(),
+            version: self.version.clone(),
+            source: self.source.clone(),
+        }
+    }
+}
+
+pub fn co2_water_if97_parameters() -> Result<&'static Co2WaterIf97Parameters, CalculationError> {
+    static PARAMETERS: OnceLock<Result<Co2WaterIf97Parameters, CalculationError>> = OnceLock::new();
+    PARAMETERS
+        .get_or_init(|| {
+            let data: Co2WaterIf97Parameters = serde_json::from_str(IF97_EXTRACT)
+                .map_err(|error| super::missing(format!("CO2-water IF97 dataset: {error}")))?;
+            if data.schema != "co2-water-if97-1"
+                || data.version != "1.0.0"
+                || data.region1.len() != 34
+                || data.specific_gas_constant_j_kg_k != 461.526
+            {
+                return Err(super::missing(
+                    "CO2-water IF97 schema, version or parameters",
+                ));
+            }
+            Ok(data)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Co2WaterParameters {

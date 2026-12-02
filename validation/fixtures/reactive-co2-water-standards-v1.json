@@ -1,0 +1,247 @@
+{
+  "schema": "reactive-co2-water-standards-1",
+  "tolerances": {
+    "water_matched_gibbs_enthalpy_j_mol": 2e-05,
+    "water_matched_entropy_cp_j_mol_k": 2e-05,
+    "water_matched_volume_m3_mol": 2e-12,
+    "water_matched_fugacity_pa": 2e-05,
+    "if97_release_sample_relative": 2e-06,
+    "water_eos_volume_relative": 0.0015,
+    "water_eos_cp_j_mol_k": 2.0,
+    "water_eos_sensible_j_mol": 5.0,
+    "humid_eos_ln_phi": 0.01,
+    "humid_eos_residual_h_j_mol": 30.0,
+    "humid_eos_residual_cp_j_mol_k": 0.5,
+    "humid_eos_volume_relative": 0.005,
+    "dewpoint_water_mole_fraction_relative": 0.0075
+  },
+  "input_sha256": {
+    "validation/electrolytes/reactive-co2-water-standards-inputs-v1.json": "aa45b81ecc4c41158d6c46bb9ad11d1e50ba0f95ad9a1e0ff9856be7890e2418",
+    "data/source-extracts/co2-water-if97-v1.json": "d07bbdf3ebe8bcc7b161f753851a33bbf015c92c087600553082a5aa4e8f8a7d",
+    "data/eos-cg-2021.json": "c88a5b3b4e397727759438829fe54030034ba2eaf9460982e3464378a557003f",
+    "validation/electrolytes/audit-reactive-co2-water-calorics.py": "bde29153c6784b934fe9c80da6529d2b760e11ab96ab270c30bf3cf77f274417",
+    "validation/electrolytes/reactive-co2-water-caloric-inputs-v1.json": "79f383e08a996960d28efb80fdb384f08050f16d4ce5e0ce8a46722e200f802c",
+    "data/source-extracts/components.provisional.json": "072cc688e5b7bd782df43da63426cb542247c3064ba9a7f65d50308b9472b147",
+    "validation/electrolytes/generate-reactive-co2-water-reference.py": "f26892028e7b7f2ff1e5aa169d19121e6b64d7ef59c191cd14212edbf67a2f57",
+    "data/source-extracts/aqueous-speciation-v1.json": "b2d97913ac1e11b167e952c1fac47a2642bb21b83c013be93ccec0abb3cf0bd9",
+    "data/source-extracts/reactive-co2-water-v1.json": "ebd9dc321c6f9ad50945a891ddf6cb173de5b662d62cba7a520013d948283fe8",
+    "validation/electrolytes/check-reactive-co2-water-standards.py": "2330a89bb39b3db8ebd4912c8a96ee71c8266342c233a7fc93fd30c5309d1f84"
+  },
+  "matched_liquid_water": [
+    {
+      "t_k": 298.15,
+      "p_pa": 100000,
+      "gibbs_j_mol": -8558.27638025,
+      "enthalpy_j_mol": -44011.8936071,
+      "entropy_j_mol_k": -118.912014848,
+      "heat_capacity_j_mol_k": 75.3351248042,
+      "volume_m3_mol": 1.80686167578e-05,
+      "fugacity_pa": 3167.04946939
+    },
+    {
+      "t_k": 298.15,
+      "p_pa": 600000,
+      "gibbs_j_mol": -8549.24309129,
+      "enthalpy_j_mol": -44003.5530248,
+      "entropy_j_mol_k": -118.914338197,
+      "heat_capacity_j_mol_k": 75.309149864,
+      "volume_m3_mol": 1.80645400816e-05,
+      "fugacity_pa": 3178.61121138
+    },
+    {
+      "t_k": 300.0,
+      "p_pa": 300000,
+      "gibbs_j_mol": -8335.10528708,
+      "enthalpy_j_mol": -43869.2189646,
+      "entropy_j_mol_k": -118.447045592,
+      "heat_capacity_j_mol_k": 75.3113435894,
+      "volume_m3_mol": 1.80758752469e-05,
+      "fugacity_pa": 3538.27095889
+    },
+    {
+      "t_k": 303.2,
+      "p_pa": 100000,
+      "gibbs_j_mol": -7960.97408195,
+      "enthalpy_j_mol": -43631.5388148,
+      "entropy_j_mol_k": -117.646981309,
+      "heat_capacity_j_mol_k": 75.3031756645,
+      "volume_m3_mol": 1.80942243895e-05,
+      "fugacity_pa": 4253.76534442
+    },
+    {
+      "t_k": 303.2,
+      "p_pa": 600000,
+      "gibbs_j_mol": -7951.92797929,
+      "enthalpy_j_mol": -43623.3252225,
+      "entropy_j_mol_k": -117.649727055,
+      "heat_capacity_j_mol_k": 75.2787921941,
+      "volume_m3_mol": 1.80901872006e-05,
+      "fugacity_pa": 4269.05687994
+    }
+  ],
+  "liquid_water_vs_iapws95": {
+    "sensible_error_j_mol": 0.0278023274559,
+    "max_volume_relative_error": 2.44863428867e-06,
+    "max_cp_error_j_mol_k": 0.00714986402721
+  },
+  "humid_virial_vs_eos_cg": [
+    {
+      "t_k": 298.15,
+      "p_pa": 100000,
+      "y_water": 0.005,
+      "virial": [
+        [
+          -0.0100457034824,
+          -0.00496865424324
+        ],
+        -40.2299489063,
+        0.272222844067,
+        0.024665770203
+      ],
+      "eos_cg": [
+        [
+          -0.00429622938964,
+          -0.00497038504237
+        ],
+        -41.0932606809,
+        0.306946773637,
+        0.024665115382
+      ],
+      "errors": {
+        "humid_eos_ln_phi": 0.00574947409271,
+        "humid_eos_residual_h_j_mol": 0.863311774585,
+        "humid_eos_residual_cp_j_mol_k": 0.0347239295698,
+        "humid_eos_volume_relative": 2.65484667752e-05
+      },
+      "pass": true
+    },
+    {
+      "t_k": 298.15,
+      "p_pa": 600000,
+      "y_water": 0.005,
+      "virial": [
+        [
+          -0.0602742208941,
+          -0.0298119254594
+        ],
+        -241.379693438,
+        1.6333370644,
+        0.00400779495635
+      ],
+      "eos_cg": [
+        [
+          -0.0713257716681,
+          -0.0300857789644
+        ],
+        -252.818255068,
+        1.96299437424,
+        0.00400490190403
+      ],
+      "errors": {
+        "humid_eos_ln_phi": 0.011051550774,
+        "humid_eos_residual_h_j_mol": 11.4385616304,
+        "humid_eos_residual_cp_j_mol_k": 0.329657309835,
+        "humid_eos_volume_relative": 0.000722377825149
+      },
+      "pass": false
+    },
+    {
+      "t_k": 301.0,
+      "p_pa": 300000,
+      "y_water": 0.01,
+      "virial": [
+        [
+          -0.0300685191039,
+          -0.0144446011982
+        ],
+        -119.38364805,
+        0.790446375952,
+        0.00822037469157
+      ],
+      "eos_cg": [
+        [
+          -0.0298100023357,
+          -0.0144945237106
+        ],
+        -123.28096277,
+        0.929166431614,
+        0.00821862994819
+      ],
+      "errors": {
+        "humid_eos_ln_phi": 0.000258516768267,
+        "humid_eos_residual_h_j_mol": 3.89731472013,
+        "humid_eos_residual_cp_j_mol_k": 0.138720055662,
+        "humid_eos_volume_relative": 0.000212291267685
+      },
+      "pass": true
+    },
+    {
+      "t_k": 303.14,
+      "p_pa": 500200,
+      "y_water": 0.0088966,
+      "virial": [
+        [
+          -0.0482692275046,
+          -0.0235393845771
+        ],
+        -195.935900789,
+        1.2579113169,
+        0.00491915617454
+      ],
+      "eos_cg": [
+        [
+          -0.0538967901103,
+          -0.0236818730307
+        ],
+        -203.680679404,
+        1.53906689699,
+        0.00491680609162
+      ],
+      "errors": {
+        "humid_eos_ln_phi": 0.0056275626057,
+        "humid_eos_residual_h_j_mol": 7.74477861496,
+        "humid_eos_residual_cp_j_mol_k": 0.281155580085,
+        "humid_eos_volume_relative": 0.000477969411775
+      },
+      "pass": true
+    },
+    {
+      "t_k": 303.2,
+      "p_pa": 600000,
+      "y_water": 0.005,
+      "virial": [
+        [
+          -0.0562110439882,
+          -0.028229264144
+        ],
+        -233.506649581,
+        1.48381205612,
+        0.00408237989837
+      ],
+      "eos_cg": [
+        [
+          -0.065998235586,
+          -0.0284379431334
+        ],
+        -243.22194092,
+        1.83946151179,
+        0.00407992552328
+      ],
+      "errors": {
+        "humid_eos_ln_phi": 0.00978719159778,
+        "humid_eos_residual_h_j_mol": 9.71529133915,
+        "humid_eos_residual_cp_j_mol_k": 0.355649455674,
+        "humid_eos_volume_relative": 0.000601573503126
+      },
+      "pass": true
+    }
+  ],
+  "observed_dewpoint": {
+    "t_k": 303.14,
+    "p_pa": 500200,
+    "measured_y_water": 0.0088966,
+    "candidate_y_water": 0.00889666538566,
+    "relative_error": 7.34951092474e-06,
+    "pass": true
+  }
+}

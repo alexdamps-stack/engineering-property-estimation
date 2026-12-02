@@ -3,12 +3,14 @@
 //! These are homogeneous evaluators; stability and flash live in `thermo-solvers`.
 mod activity;
 mod co2_water;
+mod co2_water_liquid_water;
 mod cubic;
 mod derivatives;
 mod enrtl;
 mod nrtl;
 pub use activity::*;
 pub use co2_water::Co2WaterVolatility;
+pub use co2_water_liquid_water::Co2WaterLiquidWaterStandard;
 pub use cubic::*;
 pub use enrtl::*;
 mod gerg;

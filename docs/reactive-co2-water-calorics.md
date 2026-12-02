@@ -176,14 +176,11 @@ a separate pressure sensitivity to qualify when adopting the volume
 model. [USGS PHREEQC.DAT](https://pubs.usgs.gov/wri/1995/4227/report.pdf#page=144) ·
 [Harvey et al., ionization volumes](https://doi.org/10.1007/s10765-005-8099-0)
 
-**PH and package registration remain disabled.** The next integration
-gate is a matched water standard that closes the sensible-rise budget,
-a humid vapor free energy with qualified fugacity and caloric derivatives,
-and independent in-envelope mixture evidence for the paired potential.
-After those pass, test phase-crossing TP-to-PH inversion, component and
-energy closure and package/project integration. This audit qualifies
-individual increments as recorded above and leaves the native TP
-inputs, fixture and budgets intact.
+The [component standards follow-up](reactive-co2-water-standards.md)
+adds a native IF97 water standard that closes the pure-water sensible-rise
+budget and tests the humid-vapor potential at matched states. PH and
+package registration remain gated on humid-phase qualification and
+independent coupled mixture evidence.
 
 ## Data provenance and verification
 
