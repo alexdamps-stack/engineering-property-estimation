@@ -3,9 +3,11 @@
 //! These are homogeneous evaluators; stability and flash live in `thermo-solvers`.
 mod activity;
 mod cubic;
+mod enrtl;
 mod nrtl;
 pub use activity::*;
 pub use cubic::*;
+pub use enrtl::*;
 mod gerg;
 pub use gerg::*;
 pub use nrtl::*;
