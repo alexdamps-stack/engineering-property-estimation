@@ -669,6 +669,13 @@
       },
       "domain": "Fixed 298.15 K single aqueous phase: 7 matched binary NaCl cases, 5 matched carbonate cases and 14 held-out NaCl observations",
       "rationale": "Implementation and experimental budgets were fixed before comparison. The experimental budgets include measurement scatter and model error. See validation/electrolytes/README.md for scales and residual normalization."
+    },
+    {
+      "fixture": "validation/fixtures/mixed-enrtl-akula-v1.json",
+      "budget_key": null,
+      "budget_source": "crates/thermo-models/tests/mixed_enrtl.rs::akula_scalar_potential_matches_independent_decimal_calculations",
+      "domain": "Three unloaded molecular MEA-water states and two synthetic multielectrolyte states; docs/mixed-enrtl-status.md",
+      "rationale": "Retains the native test absolute budgets of 1e-12 for excess Gibbs energy over RT, 1e-11 for log activity coefficients, 1e-7 J/mol for excess enthalpy, and 1e-8 J/(mol K) for excess heat capacity. These budgets measure agreement with the independent Decimal calculation."
     }
   ],
   "deferred": [
