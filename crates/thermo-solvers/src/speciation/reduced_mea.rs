@@ -22,6 +22,7 @@ const CO2: usize = 2;
 const MEAH: usize = 3;
 const CARBAMATE: usize = 4;
 const BICARBONATE: usize = 5;
+const FIXED_ACTIVITY_TOLERANCE: f64 = 1e-12;
 const REACTIONS: [&[(usize, f64)]; 2] = [
     &[(MEA, -2.0), (CO2, -1.0), (MEAH, 1.0), (CARBAMATE, 1.0)],
     &[
@@ -253,8 +254,7 @@ fn fixed_activities(inventory: [f64; 3], effective_ln_k: &[f64]) -> Result<[f64;
     // At fixed total bound CO₂, ln(Q₁/Q₂) increases with carbamate.
     // After that split equilibrates, ideal mixing Gibbs energy is
     // strictly convex in bound CO₂, so ln(Q₂/K₂) increases.
-    bisect_log_ratio("total bound CO2", |log_bound_to_free| {
-        let [bound, free_co2] = split_inventory(carbon, log_bound_to_free);
+    let at = |bound: f64, free_co2: f64, amine_excess: f64| {
         if bound == 0.0 {
             return Ok((f64::NEG_INFINITY, None));
         }
@@ -267,10 +267,11 @@ fn fixed_activities(inventory: [f64; 3], effective_ln_k: &[f64]) -> Result<[f64;
         let uncommitted_amine = (amine - carbon) + free_co2;
         let carbamate_limit = bound.min(uncommitted_amine);
         let minimum_water = (water - carbon) + free_co2;
-        // The lower inventories are fixed at the carbamate limit for this
-        // outer trial. Add the independently resolved gap to that limit.
-        let minimum_amine = uncommitted_amine - carbamate_limit;
-        let minimum_bicarbonate = bound - carbamate_limit;
+        // A − 2u sets which inventory vanishes at the carbamate limit,
+        // where A is feed MEA and u is bound CO₂. Resolve that signed
+        // difference in the outer coordinate before splitting carbamate.
+        let minimum_amine = amine_excess.max(0.0);
+        let minimum_bicarbonate = (-amine_excess).max(0.0);
         let (water_free, mea_free, carbamate, bicarbonate) =
             bisect_log_ratio("carbamate partition", |log_carbamate_to_remainder| {
                 let [c, remainder] = split_inventory(carbamate_limit, log_carbamate_to_remainder);
@@ -291,8 +292,35 @@ fn fixed_activities(inventory: [f64; 3], effective_ln_k: &[f64]) -> Result<[f64;
         let ln_x = mole_fractions(amounts)?.map(f64::ln);
         let residual = log_reaction_quotient(REACTIONS[1], &ln_x) - effective_ln_k[1];
         Ok((residual, Some(amounts)))
-    })?
-    .ok_or(InputError::NumericalRange.into())
+    };
+
+    let half_amine = 0.5 * amine;
+    let amounts = if carbon <= half_amine {
+        bisect_log_ratio("total bound CO2", |log_ratio| {
+            let [bound, free_co2] = split_inventory(carbon, log_ratio);
+            at(bound, free_co2, (amine - 2.0 * carbon) + 2.0 * free_co2)
+        })?
+    } else {
+        // For higher loadings, the limiting inventory switches inside the
+        // bracket at u = A/2. Test that point and use it as an endpoint,
+        // resolving the root's distance from it directly.
+        let free_at_half = carbon - half_amine;
+        let (residual, at_half) = at(half_amine, free_at_half, 0.0)?;
+        if residual.abs() <= FIXED_ACTIVITY_TOLERANCE {
+            at_half
+        } else if residual > 0.0 {
+            bisect_log_ratio("total bound CO2 below half amine", |log_ratio| {
+                let [bound, distance] = split_inventory(half_amine, log_ratio);
+                at(bound, free_at_half + distance, 2.0 * distance)
+            })?
+        } else {
+            bisect_log_ratio("total bound CO2 above half amine", |log_ratio| {
+                let [distance, free_co2] = split_inventory(free_at_half, log_ratio);
+                at(half_amine + distance, free_co2, -2.0 * distance)
+            })?
+        }
+    };
+    amounts.ok_or(InputError::NumericalRange.into())
 }
 
 /// Compute both sides directly to retain the smaller side near either limit.
@@ -316,7 +344,7 @@ fn bisect_log_ratio<T>(
     let mut trial = 0.0;
     for _ in 0..96 {
         let (residual, result) = evaluate(trial)?;
-        if residual.abs() <= 1e-12 {
+        if residual.abs() <= FIXED_ACTIVITY_TOLERANCE {
             return Ok(result);
         }
         if residual.is_nan() {

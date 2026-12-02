@@ -216,6 +216,77 @@ fn endpoint_partitions_preserve_trace_reaction_products_and_free_amine() {
 }
 
 #[test]
+fn half_loading_and_interior_carbamate_corner_preserve_trace_inventories() {
+    let model = test_model();
+    let adapter = ReducedMeaEnrtl::new(&model).unwrap();
+    let below_corner = |free_co2| {
+        [
+            7.999_999_99,
+            5e-8,
+            free_co2,
+            0.499_999_98,
+            0.499_999_97,
+            1e-8,
+        ]
+    };
+    for (carbon, target, supplied_ln_k) in [
+        (0.499_999_99, below_corner(1e-8), None),
+        (
+            0.5,
+            below_corner(2e-8),
+            Some([49.884_029_237_246_864, 13.641_217_147_110_163]),
+        ),
+        (0.500_000_01, below_corner(3e-8), None),
+        (
+            0.6,
+            below_corner(0.100_000_02),
+            Some([34.478_691_578_884_76, -1.766_395_951_097_670_1]),
+        ),
+        (
+            0.6,
+            [7.999_999_97, 3e-8, 0.1, 0.5, 0.499_999_97, 3e-8],
+            None,
+        ),
+        (
+            0.6,
+            [
+                7.999_999_95,
+                1e-8,
+                0.099_999_98,
+                0.500_000_02,
+                0.499_999_97,
+                5e-8,
+            ],
+            None,
+        ),
+    ] {
+        let mut constants = constants_for_moles(&model, target);
+        if let Some(ln_k) = supplied_ln_k {
+            constants.native_ln_k = ln_k;
+        }
+        let liquid = adapter.solve([8.0, 1.0, carbon], &constants).unwrap();
+        for (actual, expected) in liquid.species_moles.into_iter().zip(target) {
+            near(actual, expected, 1e-8 * expected);
+        }
+        let [water, mea, co2, meah, carbamate, bicarbonate] = liquid.species_moles;
+        near(water + bicarbonate, 8.0, 1e-14);
+        near(mea + meah + carbamate, 1.0, 1e-14);
+        near(co2 + carbamate + bicarbonate, carbon, 1e-14);
+        near(meah, carbamate + bicarbonate, 1e-14);
+        let ln_activities = std::array::from_fn(|i| liquid.properties.ln_activities[i].unwrap());
+        for (ln_q, ln_k) in native_log_quotients(ln_activities)
+            .into_iter()
+            .zip(constants.native_ln_k)
+        {
+            near(ln_q, ln_k, 1e-10);
+        }
+        for residual in liquid.mass_action_residuals.unwrap() {
+            near(residual, 0.0, 1e-10);
+        }
+    }
+}
+
+#[test]
 fn changing_both_activity_and_constant_standards_preserves_mass_action() {
     let model = test_model();
     let adapter = ReducedMeaEnrtl::new(&model).unwrap();
