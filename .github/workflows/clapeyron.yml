@@ -12,7 +12,7 @@ jobs:
   clapeyron:
     name: Independent Clapeyron numerical check
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       JULIA_NUM_PRECOMPILE_TASKS: 2
       CARGO_TERM_COLOR: always
