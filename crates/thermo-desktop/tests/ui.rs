@@ -6942,6 +6942,12 @@ fn distillation_form_selects_packing_and_displays_solved_stages() {
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Packed bed (HETP)").click();
     h.run();
+    h.get_by_label("Browse local catalog").click();
+    h.run();
+    h.get_by_label("Local internals catalog");
+    h.get_by_label("Load catalog JSON");
+    h.get_by_label("Close").click();
+    h.run();
     h.get_by_label("HETP");
     h.get_by_label("Packed height");
     assert!(matches!(
@@ -7422,6 +7428,11 @@ fn rate_based_absorber_form_and_segment_results() {
     ed.selection = Some(Selection::Unit(column));
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Column diameter");
+    h.get_by_label("Browse local catalog").click();
+    h.run();
+    h.get_by_label("Local internals catalog");
+    h.get_by_label("Close").click();
+    h.run();
     h.get_by_label("Browse packings").click();
     h.run();
     h.get_by_label("Structured").click();

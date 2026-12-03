@@ -935,6 +935,7 @@ fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: DisplayUn
         }
         ColumnInternals::Packed(spec) => packed_form(ui, spec, units),
     }
+    super::column_reference_catalog::browse(ui, !matches!(internals, ColumnInternals::Packed(_)));
 }
 
 fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, units: DisplayUnits) {
@@ -996,6 +997,7 @@ fn rate_based_form(
         units,
     );
     packing_chooser(ui, &mut rate.packing);
+    super::column_reference_catalog::browse(ui, false);
     let data = rate.packing.data();
     note_row(
         ui,
