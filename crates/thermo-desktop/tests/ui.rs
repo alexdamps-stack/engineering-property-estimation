@@ -172,6 +172,143 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
 }
 
 #[test]
+fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
+    use egui::accesskit::Role;
+    use flowsheet_core::{EnergySourceDuty, ThermalSpec, UnitStatus, UtilityService};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection, Project};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Energy stream utility test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-140.0, 0.0));
+    let heater = ed.add_unit_at(UnitKind::Heater, egui::pos2(0.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(140.0, 0.0));
+    let source = ed.add_unit_at(UnitKind::EnergySource, egui::pos2(0.0, -120.0));
+    assert!(ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(5.0e6),
+            molar_flow_mol_s: Some(10.0),
+        }
+    ));
+    ed.feeds.insert(feed, vec![1.0]);
+    assert!(ed.fs.set_spec(
+        heater,
+        UnitSpec::HeatExchange {
+            thermal: ThermalSpec::EnergyStream,
+            pressure_drop_pa: 0.0,
+        }
+    ));
+    assert!(ed.fs.set_spec(
+        source,
+        UnitSpec::EnergySource {
+            duty: EnergySourceDuty::Specified(Some(5_000.0)),
+        }
+    ));
+    let material = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(heater, 0))
+        .unwrap();
+    ed.fs
+        .connect(PortRef::new(heater, 1), PortRef::new(product, 0))
+        .unwrap();
+    let heater_port = PortRef::new(heater, 2);
+    assert_eq!(ed.fs.unit_status(heater), Some(UnitStatus::Underspecified));
+    ed.selection = Some(Selection::Unit(heater));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    let connect = h.get_by_role_and_label(Role::Link, "Q: Required · connect energy…");
+    connect.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::Dialog, "Connect energy stream");
+    let source_field = dropdown_trigger(&h, "Source outlet");
+    assert!(source_field.is_focused());
+    key(&mut h, Key::Enter);
+    assert!(
+        h.query_by_role_and_label(Role::ListBoxOption, "Feed 1 out (material)")
+            .is_none()
+    );
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Connect")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+
+    let ed = h.state().editor();
+    let stream = ed.fs.stream_at(heater_port).unwrap();
+    let id = stream.id;
+    assert_eq!(
+        (stream.from, stream.to),
+        (PortRef::new(source, 0), heater_port)
+    );
+    assert_eq!(ed.fs.unit_status(heater), Some(UnitStatus::Ready));
+    assert_eq!(ed.selection, Some(Selection::Stream(id)));
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+
+    dropdown_trigger(&h, "Service").click();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "LP steam")
+        .click();
+    h.run();
+    h.get_by_label("Required package · IAPWS-IF97 water and steam");
+    h.get_by_label("Service label only. Fluid properties and utility flow are unavailable.");
+
+    let ed = h.state().editor();
+    assert_eq!(
+        ed.fs.stream(id).unwrap().utility,
+        Some(UtilityService::SteamLp)
+    );
+    assert_eq!(
+        ed.results.as_ref().unwrap().energy_streams[&id].duty_w,
+        5_000.0
+    );
+    let project = ed.to_project().unwrap();
+    let json = project.to_json().unwrap();
+    let saved = Project::from_json(&json).unwrap();
+    assert_eq!(
+        saved.flowsheet.stream(id).unwrap().utility,
+        Some(UtilityService::SteamLp)
+    );
+    let mut invalid: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let record = invalid["streams"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|record| record["id"] == material.0)
+        .unwrap();
+    record["utility"] = "steam_lp".into();
+    assert!(Project::from_json(&invalid.to_string()).is_err());
+
+    h.get_by_label("Energy streams").click();
+    h.run();
+    let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
+    results.get_by_label("LP steam");
+    results.get_by_label("5.00000 kW");
+    results.get_by_label_contains("Solved");
+
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Utility package requirements")
+        .click();
+    h.run();
+    h.get_by_label("LP, MP and HP steam");
+    h.get_by_label("Lemmon standard dry-air equation of state");
+    h.get_by_label("ASHRAE RP-1485 humid-air psychrometrics");
+}
+
+#[test]
 fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
     use egui::accesskit::Role;
 

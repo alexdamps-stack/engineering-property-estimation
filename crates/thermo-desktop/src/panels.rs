@@ -10,6 +10,7 @@ use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
 use crate::ui_style;
 
+mod energy;
 mod messages;
 mod presentation;
 mod project;
@@ -35,6 +36,7 @@ pub enum BottomTab {
     #[default]
     Messages,
     StreamTable,
+    EnergyStreams,
 }
 
 /// Glyph, label and colour of a status.
@@ -119,9 +121,14 @@ pub(crate) enum ProjectAction {
     EditComponents(egui::Id),
     ChangeModel(egui::Id),
     ShowCutter(flowsheet_core::UnitId),
+    ConnectEnergy(
+        egui::Id,
+        flowsheet_core::PortRef,
+        flowsheet_core::PortDirection,
+    ),
 }
 
-/// Properties panel. Returns actions that open project setup.
+/// Inspector panel. Returns actions that open a dialog or change the workspace.
 pub(crate) fn properties(
     ui: &mut Ui,
     ed: &mut Editor,
@@ -138,7 +145,7 @@ pub(crate) fn properties(
             ui.add_space(ui_style::PANEL_TOP_SPACE);
             match ed.selection {
                 Some(Selection::Unit(id)) if ed.fs.unit(id).is_some() => {
-                    unit_properties(ui, ed, id, activated, notice)
+                    action = unit_properties(ui, ed, id, activated, notice);
                 }
                 Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
                     stream_properties(ui, ed, id)
@@ -165,6 +172,9 @@ pub(crate) fn bottom_panel(
                 format!("Messages ({})", items.len()),
             );
             ui.selectable_value(tab, BottomTab::StreamTable, "Stream table");
+            if *tab == BottomTab::EnergyStreams || ed.fs.energy_streams().next().is_some() {
+                ui.selectable_value(tab, BottomTab::EnergyStreams, "Energy streams");
+            }
             if *tab == BottomTab::StreamTable
                 && ui
                     .button("Copy")
@@ -188,7 +198,7 @@ pub(crate) fn bottom_panel(
     if focus_messages {
         messages_tab.request_focus();
     }
-    if *tab == BottomTab::StreamTable
+    if *tab != BottomTab::Messages
         && let Some(SolveBlocker::Prerequisite(reason)) = ed.solve_blocker()
     {
         ui.horizontal_wrapped(|ui| {
@@ -207,6 +217,10 @@ pub(crate) fn bottom_panel(
         BottomTab::Messages => messages(ui, items),
         BottomTab::StreamTable => {
             stream_table(ui, ed);
+            None
+        }
+        BottomTab::EnergyStreams => {
+            energy::energy_streams(ui, ed);
             None
         }
     }

@@ -7,7 +7,7 @@ use std::path::Path;
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::{
     FeedCompositions, Flowsheet, PortRef, SolveProgress, Stream, StreamId, Unit, UnitId, UnitKind,
-    UnitSpec,
+    UnitSpec, UtilityService,
 };
 use serde::{Deserialize, Serialize};
 use thermo_types::{
@@ -128,6 +128,8 @@ struct StreamRecord {
     name: String,
     from: PortRecord,
     to: PortRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    utility: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -225,6 +227,7 @@ impl Project {
                     name: s.name.clone(),
                     from: port(s.from),
                     to: port(s.to),
+                    utility: s.utility.map(|service| service.key().to_owned()),
                 })
                 .collect(),
             feeds: self
@@ -371,12 +374,30 @@ impl Project {
                 spec,
             });
         }
-        let streams = file.streams.into_iter().map(|s| Stream {
-            id: StreamId(s.id),
-            name: s.name,
-            from: PortRef::new(UnitId(s.from.unit), s.from.port),
-            to: PortRef::new(UnitId(s.to.unit), s.to.port),
-        });
+        let streams = file
+            .streams
+            .into_iter()
+            .map(|s| {
+                let utility = s
+                    .utility
+                    .map(|key| {
+                        UtilityService::from_key(&key).ok_or_else(|| {
+                            ProjectError::Invalid(format!(
+                                "stream {}: unknown utility '{key}'",
+                                s.name
+                            ))
+                        })
+                    })
+                    .transpose()?;
+                Ok(Stream {
+                    id: StreamId(s.id),
+                    name: s.name,
+                    from: PortRef::new(UnitId(s.from.unit), s.from.port),
+                    to: PortRef::new(UnitId(s.to.unit), s.to.port),
+                    utility,
+                })
+            })
+            .collect::<Result<Vec<_>, ProjectError>>()?;
         let flowsheet =
             Flowsheet::restore(units, streams).map_err(|e| ProjectError::Invalid(e.to_string()))?;
 

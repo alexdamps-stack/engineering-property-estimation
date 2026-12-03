@@ -1722,6 +1722,14 @@ impl UnitSpec {
         }
     }
 
+    /// Whether the current specification requires the port to be connected.
+    pub fn requires_connection(&self, port: &PortSpec) -> bool {
+        !port.optional
+            || (port.medium == PortMedium::Energy
+                && port.direction == PortDirection::Inlet
+                && self.energy_role(port) == EnergyRole::Consumes)
+    }
+
     /// Whether the unit determines or consumes the duty of the energy
     /// stream at `port` (`docs/a17-architecture.md`, energy streams).
     pub fn energy_role(&self, port: &PortSpec) -> EnergyRole {

@@ -1,5 +1,6 @@
 //! Flowsheet topology: units, streams, and structural diagnostics.
 
+use crate::UtilityService;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
@@ -51,6 +52,8 @@ pub struct Stream {
     pub from: PortRef,
     /// Destination inlet port.
     pub to: PortRef,
+    /// Intended utility service on an energy stream, for planning and reporting.
+    pub utility: Option<UtilityService>,
 }
 
 /// Reasons a connection request is rejected.
@@ -138,6 +141,8 @@ pub enum RestoreError {
     InvalidStreamId(StreamId),
     /// A stream fails the ordinary connection checks.
     Connection(StreamId, ConnectError),
+    /// A material stream carries a utility label meant for an energy stream.
+    UtilityOnMaterialStream(StreamId),
 }
 
 impl fmt::Display for RestoreError {
@@ -157,6 +162,12 @@ impl fmt::Display for RestoreError {
                 "stream identifier {s} is not valid (identifiers run from 1 to {MAX_IDENTIFIER})"
             ),
             RestoreError::Connection(s, e) => write!(f, "stream {s}: {e}"),
+            RestoreError::UtilityOnMaterialStream(s) => {
+                write!(
+                    f,
+                    "stream {s}: utility service labels require an energy stream"
+                )
+            }
         }
     }
 }
@@ -455,7 +466,16 @@ impl Flowsheet {
             PortMedium::Material => id.to_string(),
             PortMedium::Energy => format!("Q{}", id.0),
         };
-        self.streams.insert(id, Stream { id, name, from, to });
+        self.streams.insert(
+            id,
+            Stream {
+                id,
+                name,
+                from,
+                to,
+                utility: None,
+            },
+        );
         self.revision += 1;
         Ok(id)
     }
@@ -495,6 +515,20 @@ impl Flowsheet {
         let stream = self.streams.remove(&id)?;
         self.revision += 1;
         Some(stream)
+    }
+
+    /// Sets the intended utility on an energy stream. Returns false for an
+    /// unknown stream or a material stream.
+    pub fn set_stream_utility(&mut self, id: StreamId, utility: Option<UtilityService>) -> bool {
+        if self.stream_medium(id) != Some(PortMedium::Energy) {
+            return false;
+        }
+        let stream = self.streams.get_mut(&id).expect("energy stream exists");
+        if stream.utility != utility {
+            stream.utility = utility;
+            self.revision += 1;
+        }
+        true
     }
 
     /// Renames a stream. Returns `false` if the stream does not exist.
@@ -571,8 +605,12 @@ impl Flowsheet {
             if fs.streams.contains_key(&id) {
                 return Err(RestoreError::DuplicateStream(id));
             }
-            fs.check_connection(stream.from, stream.to, |port| occupied.contains(&port))
+            let medium = fs
+                .check_connection(stream.from, stream.to, |port| occupied.contains(&port))
                 .map_err(|e| RestoreError::Connection(id, e))?;
+            if stream.utility.is_some() && medium != PortMedium::Energy {
+                return Err(RestoreError::UtilityOnMaterialStream(id));
+            }
             occupied.insert(stream.from);
             occupied.insert(stream.to);
             fs.next_stream = fs.next_stream.max(id.0);
@@ -649,11 +687,10 @@ impl Flowsheet {
         plan: &LinkPlan,
         connected: impl Fn(PortRef) -> bool,
     ) -> UnitStatus {
-        let open_port = unit
-            .ports()
-            .iter()
-            .enumerate()
-            .any(|(i, p)| !p.optional && !connected(PortRef::new(unit.id, i)));
+        let open_port =
+            unit.ports().iter().enumerate().any(|(i, p)| {
+                unit.spec.requires_connection(p) && !connected(PortRef::new(unit.id, i))
+            });
         let invalid_spec = unit
             .issues()
             .iter()
@@ -740,10 +777,8 @@ impl Flowsheet {
             }
             for (index, spec) in unit.ports().iter().enumerate() {
                 let port = PortRef::new(unit.id, index);
-                if spec.medium == PortMedium::Energy
-                    && spec.optional
-                    && spec.direction == PortDirection::Inlet
-                    && unit.spec.energy_role(spec) == EnergyRole::Consumes
+                if spec.optional
+                    && unit.spec.requires_connection(spec)
                     && self.stream_at(port).is_none()
                 {
                     out.push(Diagnostic {
@@ -1330,6 +1365,7 @@ mod tests {
             name: "S9".into(),
             from: PortRef::new(split, 2),
             to: PortRef::new(product, 0),
+            utility: None,
         });
         assert_eq!(
             Flowsheet::restore(units, streams),

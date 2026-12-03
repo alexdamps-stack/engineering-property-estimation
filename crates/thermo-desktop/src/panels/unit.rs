@@ -20,7 +20,9 @@ use super::spec::{
     FieldLookup, adjustable_quantity, difference_quantity, measurement_quantity, spec_form,
     spreadsheet, user_unit,
 };
-use super::{numeric_readout, result_warning, status_line, status_style, value_text};
+use super::{
+    ProjectAction, numeric_readout, result_warning, status_line, status_style, value_text,
+};
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::ui_style::{self, inspector_grid, section_heading};
@@ -34,10 +36,8 @@ pub(super) fn unit_properties(
     id: UnitId,
     activated: Option<&Message>,
     notice: &mut Option<Message>,
-) {
-    let Some(unit) = ed.fs.unit(id).cloned() else {
-        return;
-    };
+) -> Option<ProjectAction> {
+    let unit = ed.fs.unit(id)?.clone();
     let theme = Theme::for_ui(ui);
     let mut name = unit.name.clone();
     ui.horizontal_wrapped(|ui| {
@@ -60,7 +60,7 @@ pub(super) fn unit_properties(
         section_heading(ui, "Specifications");
         diagnostic_notice(ui, activated, notice);
         ui.push_id(("spreadsheet", id), |ui| spreadsheet::panel(ui, ed, id));
-        return;
+        return None;
     }
     let mut spec = unit.spec.clone();
     let u = ed.units;
@@ -134,7 +134,9 @@ pub(super) fn unit_properties(
         feed_composition(ui, ed, id);
     }
 
-    let ports = unit.ports();
+    let mut action = None;
+    let updated = ed.fs.unit(id).unwrap_or(&unit);
+    let ports = updated.ports();
     if !ports.is_empty() && !matches!(unit.kind, UnitKind::Set | UnitKind::Adjust) {
         section_heading(ui, "Connections");
         inspector_grid(ui, ("ports", id)).show(ui, |ui| {
@@ -144,11 +146,28 @@ pub(super) fn unit_properties(
                     PortMedium::Energy => format!("{port} (energy)"),
                 };
                 ui.label(label);
-                match ed.fs.stream_at(PortRef::new(id, i)) {
+                let endpoint = PortRef::new(id, i);
+                match ed.fs.stream_at(endpoint) {
                     Some(s) => {
                         let sid = s.id;
                         if ui.link(s.name.clone()).clicked() {
                             ed.selection = Some(Selection::Stream(sid));
+                        }
+                    }
+                    None if port.medium == PortMedium::Energy => {
+                        let label = if updated.spec.requires_connection(port) {
+                            "Required · connect energy…"
+                        } else {
+                            "Optional · connect energy…"
+                        };
+                        let response = ui.link(label).accessible_name(format!("{port}: {label}"));
+                        theme.focus_outline(ui, &response, -1.0);
+                        if response.clicked() {
+                            action = Some(ProjectAction::ConnectEnergy(
+                                response.id,
+                                endpoint,
+                                port.direction,
+                            ));
                         }
                     }
                     None if port.optional => {
@@ -172,6 +191,7 @@ pub(super) fn unit_properties(
     if ui.button("Delete unit").clicked() {
         ed.delete_selection();
     }
+    action
 }
 
 fn diagnostic_notice(ui: &mut Ui, activated: Option<&Message>, notice: &mut Option<Message>) {

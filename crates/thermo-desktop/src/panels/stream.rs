@@ -238,6 +238,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
             }
             ui.end_row();
         });
+    super::energy::utility_field(ui, ed, id);
     let fps = ed.fingerprints();
     let status = ed.stream_status(id, &fps);
     section_heading(ui, "Results");
@@ -269,7 +270,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
     }
 }
 
-fn endpoint(ed: &Editor, port: PortRef) -> (UnitId, String) {
+pub(super) fn endpoint(ed: &Editor, port: PortRef) -> (UnitId, String) {
     let unit_name = ed
         .fs
         .unit(port.unit)

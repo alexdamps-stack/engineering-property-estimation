@@ -138,6 +138,11 @@ pub(crate) fn project_properties(
     project_section(ui, "Property analysis", |ui| {
         analysis.show(ui, ed.units, &cached.built);
     });
+    project_section(
+        ui,
+        "Utility package requirements",
+        super::energy::package_requirements,
+    );
 
     if edit.clicked() {
         Some(ProjectAction::EditComponents(edit.id))

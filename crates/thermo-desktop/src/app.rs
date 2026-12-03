@@ -526,6 +526,12 @@ impl FlowsheetApp {
                 }
                 self.workspace_tab = WorkspaceTab::Properties;
             }
+            Some(ProjectAction::ConnectEnergy(trigger, port, direction)) => {
+                self.canvas_dialog = Some(CanvasDialog::connect_energy(
+                    trigger,
+                    Some((port, direction)),
+                ));
+            }
             Some(ProjectAction::ShowCutter(unit)) => {
                 self.select_workspace_tab(WorkspaceTab::Flowsheet);
                 self.editor.selection = Some(Selection::Unit(unit));
@@ -672,6 +678,11 @@ impl FlowsheetApp {
                     }
                     if menu_bar::command(ui, "Connect…") {
                         self.canvas_dialog = Some(CanvasDialog::connect(trigger));
+                    }
+                    if menu_bar::command(ui, "Connect energy stream…") {
+                        self.select_workspace_tab(WorkspaceTab::Flowsheet);
+                        self.workspace_layout.inspector.visible = true;
+                        self.canvas_dialog = Some(CanvasDialog::connect_energy(trigger, None));
                     }
                 }
                 Menu::View => {
