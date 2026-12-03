@@ -1,4 +1,4 @@
-//! Session-only TP analysis in the Properties workspace.
+//! Session-only analysis with the selected model in the Properties workspace.
 
 #[cfg(test)]
 mod tests;
@@ -12,7 +12,7 @@ use std::sync::{
 
 use eframe::egui::Context;
 use flowsheet_project::{PackageSelection, PreparedPackage};
-use property_packages::EquilibriumState;
+use property_packages::{EquilibriumCo2PartialPressure, EquilibriumState};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity};
@@ -28,6 +28,7 @@ pub(crate) struct PropertyAnalysis {
     plot_quantity: view::PlotQuantity,
     job: Option<Job>,
     result: Option<Report>,
+    amine_result: Option<Result<EquilibriumCo2PartialPressure, String>>,
     error: Option<String>,
 }
 
@@ -53,6 +54,7 @@ impl PropertyAnalysis {
     fn inputs_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.error = None;
+        self.amine_result = None;
     }
 
     fn start(&mut self, package: &PreparedPackage, ctx: &Context) {
@@ -157,7 +159,7 @@ impl Draft {
         }
     }
 
-    fn validate(&self, roster: &[String]) -> Result<Input, String> {
+    fn parse_fractions(&self, roster: &[String]) -> Result<Vec<f64>, String> {
         if roster.is_empty() || self.fractions.len() != roster.len() {
             return Err("Review the project component roster before running analysis.".into());
         }
@@ -179,6 +181,11 @@ impl Draft {
             ));
         }
 
+        Ok(fractions)
+    }
+
+    fn validate(&self, roster: &[String]) -> Result<Input, String> {
+        let fractions = self.parse_fractions(roster)?;
         let pressure_pa = self.pressure.positive("Absolute pressure", "Pa(a)")?;
         let first = self.first_temperature.positive("Temperature", "K")?;
         let temperatures_k = if self.sweep {

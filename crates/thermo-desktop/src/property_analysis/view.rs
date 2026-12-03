@@ -3,7 +3,7 @@ use eframe::egui::{
     vec2,
 };
 use flowsheet_project::{PackageChoice, PreparedPackage};
-use property_packages::EquilibriumState;
+use property_packages::{AminePackage, EquilibriumState};
 use thermo_types::{Phase, ValidityStatus};
 
 use super::{Draft, MAX_SAMPLES, Measurement, PropertyAnalysis, Report};
@@ -25,6 +25,14 @@ impl PropertyAnalysis {
         let theme = Theme::for_ui(ui);
         let mut submitted = false;
         match package {
+            Ok(package)
+                if package
+                    .package()
+                    .supports_equilibrium_co2_partial_pressure() =>
+            {
+                self.show_amine(ui, units, package);
+                return;
+            }
             Ok(package) if package.selection().variant == PackageChoice::EosCg2021 => {
                 ui.label("EOS-CG-2021 provides gas-branch properties only. Select an equilibrium property model to run TP analysis.");
             }
@@ -67,6 +75,70 @@ impl PropertyAnalysis {
         }
         if let Some(report) = &self.result {
             report.show(ui, units, self.is_current(report), &mut self.plot_quantity);
+        }
+    }
+
+    fn show_amine(&mut self, ui: &mut Ui, units: DisplayUnits, prepared: &PreparedPackage) {
+        let theme = Theme::for_ui(ui);
+        ui.colored_label(theme.warning, "Experimental CO₂ partial-pressure screening");
+        ui.label("Use apparent liquid mole fractions at nominal 30 wt% MEA on a CO₂-free water/MEA basis.");
+        ui.label("Enter a mole fraction for each component. The total must equal 1.");
+        let roster = &prepared.selection().components;
+        self.draft.set_units(units);
+        let mut changed = false;
+        inspector_grid(ui, ("amine_conditions", self.project_generation)).show(ui, |ui| {
+            changed |= measurement_row(
+                ui,
+                "Temperature",
+                &mut self.draft.first_temperature,
+                units,
+                Quantity::Temperature,
+            );
+            for (id, value) in roster.iter().zip(&mut self.draft.fractions) {
+                changed |= text_row(ui, &format!("{id} mole fraction"), value);
+            }
+        });
+        if changed {
+            self.inputs_changed();
+        }
+        if ui.button("Estimate CO₂ partial pressure").clicked() {
+            self.amine_result = Some(
+                self.draft
+                    .first_temperature
+                    .positive("Temperature", "K")
+                    .and_then(|temperature| {
+                        let fractions = self.draft.parse_fractions(roster)?;
+                        prepared
+                            .package()
+                            .equilibrium_co2_partial_pressure(&fractions, temperature)
+                            .map_err(|error| error.to_string())
+                    }),
+            );
+        }
+        match &self.amine_result {
+            Some(Ok(result)) => {
+                let estimate = result.estimate;
+                let factor = AminePackage::SCREENING_FACTOR;
+                ui.colored_label(theme.warning, "Experimental result");
+                ui.strong(format!(
+                    "Equilibrium CO₂ partial pressure: {:.3} kPa",
+                    estimate.pressure_pa / 1_000.0
+                ));
+                ui.label(format!(
+                    "{factor}× engineering screening bounds: {:.3}–{:.3} kPa",
+                    estimate.screening_lower_pa / 1_000.0,
+                    estimate.screening_upper_pa / 1_000.0
+                ));
+                ui.label(format!(
+                    "Unloaded MEA: {:.4} wt% · Apparent loading: {:.4} mol CO₂/mol MEA",
+                    100.0 * result.unloaded_mea_mass_fraction,
+                    result.co2_loading_mol_per_mol
+                ));
+            }
+            Some(Err(error)) => {
+                ui.colored_label(theme.error, error);
+            }
+            None => {}
         }
     }
 }

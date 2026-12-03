@@ -99,6 +99,9 @@ impl ModelChange {
         current: &PackageSelection,
         prepared: &PreparedPackage,
     ) {
+        if let Err(error) = prepared.package().require_flowsheet_equilibrium() {
+            self.prerequisites.push(error.to_string());
+        }
         self.check_cutters(ed, current, prepared);
         self.prerequisites
             .extend(ed.fs.recycle_diagnostics().into_iter().map(|d| d.message));
@@ -302,11 +305,17 @@ pub(crate) fn embedded_interactions(choice: PackageChoice) -> Option<&'static st
         PackageChoice::AqueousHenryIdealGas => {
             Some("Sander v5.0.0, freshwater molecular Henry constants")
         }
+        PackageChoice::Amine => {
+            Some("CCSI Aspen Plus numerical rows and approximate AspenTech HYSYS curve reads")
+        }
         _ => None,
     }
 }
 
 fn interaction_effect(current: &PackageSelection, proposed: &PackageSelection) -> String {
+    if proposed.variant == PackageChoice::Amine {
+        return "Pressure estimate · CCSI Aspen Plus and approximate HYSYS curve data.".into();
+    }
     if let Some(data) = embedded_interactions(proposed.variant) {
         let action = if current.variant.uses_kij() {
             "The cubic kij matrix and its source will be discarded."
@@ -330,6 +339,9 @@ fn interaction_effect(current: &PackageSelection, proposed: &PackageSelection) -
 }
 
 fn ph_effect(current: &PackageSelection, proposed: &PackageSelection) -> String {
+    if proposed.variant == PackageChoice::Amine {
+        return "PH search is unavailable. The fixed pressure-screen temperature range is 313.15–393.15 K.".into();
+    }
     let bounds = |package: &PackageSelection| {
         format!(
             "{}–{} K",

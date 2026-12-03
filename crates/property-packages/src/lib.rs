@@ -1,6 +1,8 @@
 //! One immutable model/data/interaction selection for a connected flowsheet.
 //! The flowsheet package interface shares TP/PH states across EOS backends.
 
+mod amine;
+pub use amine::{AminePackage, EquilibriumCo2PartialPressure};
 mod eos_cg;
 pub use eos_cg::EosCgPackage;
 mod flowsheet;

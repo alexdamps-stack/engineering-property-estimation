@@ -430,6 +430,81 @@ fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
 }
 
 #[test]
+fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::PackageChoice;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+    let fill = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.step();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(value.into()));
+        h.step();
+    };
+    h.get_by_label("New").click();
+    h.run();
+    for id in ["water", "monoethanolamine", "carbon-dioxide"] {
+        fill(&mut h, "Filter components", id);
+        h.get_by_label(id).click();
+        h.run();
+    }
+    h.get_by_label("Choose property model").click();
+    h.run();
+    h.get_by_label("Amine Package — Experimental").click();
+    h.run();
+    h.get_by_label_contains("Flowsheet solve requires TP and PH");
+    assert!(h.query_by_label("PH search interval").is_none());
+    h.get_by_label("Create").click();
+    h.run();
+    let project = h.state().editor().to_project().unwrap();
+    assert_eq!(project.package.variant, PackageChoice::Amine);
+
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.get_by_label("Default model · Amine Package — Experimental");
+    assert!(h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::MenuItem, "Flowsheet").click();
+    h.run();
+    assert!(
+        h.query_by_label("MEA CO₂ pressure — Experimental…")
+            .is_none()
+    );
+    key(&mut h, Key::Escape);
+
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Property analysis")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Experimental CO₂ partial-pressure screening");
+    assert!(h.query_by_label("Experimental result").is_none());
+    for (field, value) in [
+        ("Temperature (°C)", "80"),
+        ("water mole fraction", "0.854234703366011"),
+        ("monoethanolamine mole fraction", "0.107974293802955"),
+        ("carbon-dioxide mole fraction", "0.037791002831034"),
+    ] {
+        fill(&mut h, field, value);
+    }
+    h.get_by_label("Estimate CO₂ partial pressure").click();
+    h.run();
+    h.get_by_label("Experimental result");
+    h.get_by_label("Equilibrium CO₂ partial pressure: 2.750 kPa");
+    h.get_by_label("1.5× engineering screening bounds: 1.833–4.124 kPa");
+
+    fill(&mut h, "Temperature (°C)", "20");
+    assert!(h.query_by_label("Experimental result").is_none());
+    h.get_by_label("Estimate CO₂ partial pressure").click();
+    h.run();
+    h.get_by_label_contains("Temperature must be 313.15–393.15 K.");
+    assert!(h.query_by_label("Experimental result").is_none());
+    assert_eq!(h.state().editor().to_project().unwrap(), project);
+}
+
+#[test]
 fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")

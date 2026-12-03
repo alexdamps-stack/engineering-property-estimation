@@ -3,7 +3,8 @@
 use std::sync::{Arc, OnceLock};
 
 use property_packages::{
-    CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage, NrtlPackage,
+    AminePackage, CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage,
+    NrtlPackage,
 };
 use serde::{Deserialize, Serialize};
 use thermo_data::{
@@ -41,13 +42,16 @@ pub enum PackageChoice {
     NrtlIdealGas,
     #[serde(rename = "Aqueous-Henry-IG")]
     AqueousHenryIdealGas,
+    /// Experimental aqueous MEA equilibrium CO₂ partial-pressure estimate.
+    #[serde(rename = "Amine")]
+    Amine,
 }
 
 /// Existing name for the PR and PR-BM selection API.
 pub type CubicVariantChoice = PackageChoice;
 
 impl PackageChoice {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::PengRobinsonBostonMathias,
         Self::PengRobinson,
         Self::SoaveRedlichKwong,
@@ -55,6 +59,7 @@ impl PackageChoice {
         Self::EosCg2021,
         Self::NrtlIdealGas,
         Self::AqueousHenryIdealGas,
+        Self::Amine,
     ];
 
     pub fn label(self) -> &'static str {
@@ -66,6 +71,7 @@ impl PackageChoice {
             Self::EosCg2021 => "EOS-CG-2021",
             Self::NrtlIdealGas => "NRTL-IG",
             Self::AqueousHenryIdealGas => "Aqueous-Henry-IG",
+            Self::Amine => AminePackage::LABEL,
         }
     }
 
@@ -75,6 +81,7 @@ impl PackageChoice {
             Self::EosCg2021 => EosCgPackage::TEMPERATURE_RANGE_K,
             Self::NrtlIdealGas => NrtlPackage::TEMPERATURE_RANGE_K,
             Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
+            Self::Amine => AminePackage::TEMPERATURE_RANGE_K,
             _ => CUBIC_TEMPERATURE_RANGE_K,
         }
     }
@@ -84,9 +91,11 @@ impl PackageChoice {
             Self::PengRobinson => Some(CubicVariant::PengRobinson),
             Self::PengRobinsonBostonMathias => Some(CubicVariant::PengRobinsonBostonMathias),
             Self::SoaveRedlichKwong => Some(CubicVariant::SoaveRedlichKwong),
-            Self::Gerg2008 | Self::EosCg2021 | Self::NrtlIdealGas | Self::AqueousHenryIdealGas => {
-                None
-            }
+            Self::Gerg2008
+            | Self::EosCg2021
+            | Self::NrtlIdealGas
+            | Self::AqueousHenryIdealGas
+            | Self::Amine => None,
         }
     }
 
@@ -116,9 +125,9 @@ pub struct PackageSelection {
     /// Source of the interaction values, or an explicit approximation note.
     #[serde(default)]
     pub interaction_source: String,
-    /// Lower PH search temperature, K.
+    /// Lower PH search temperature, K. For Amine, the fixed screening lower bound.
     pub ph_minimum_temperature_k: f64,
-    /// Upper PH search temperature, K.
+    /// Upper PH search temperature, K. For Amine, the fixed screening upper bound.
     pub ph_maximum_temperature_k: f64,
     /// Characterisation inputs of the petroleum pseudo-components (#229)
     /// listed in `components`, cubic packages only. Every derived constant is
@@ -203,6 +212,7 @@ impl PackageSelection {
             PackageChoice::NrtlIdealGas => Ok(NrtlPackage::COMPONENTS.map(String::from).to_vec()),
             PackageChoice::AqueousHenryIdealGas => NrtlPackage::aqueous_henry_components()
                 .map_err(|error| ProjectError::Package(error.to_string())),
+            PackageChoice::Amine => Ok(AminePackage::COMPONENTS.map(String::from).to_vec()),
             _ => Self::available_components(),
         }
     }
@@ -228,8 +238,17 @@ impl PackageSelection {
                     .join(", ")
             ));
         }
+        if variant == PackageChoice::Amine && !self.has_amine_roster() {
+            return Some(AminePackage::ROSTER_REQUIREMENT.into());
+        }
         // The cubic packages share the embedded component database.
         if variant.uses_kij() {
+            if self.components.iter().any(|id| id == "monoethanolamine") {
+                return Some(format!(
+                    "{} has no cubic or ideal-gas data for monoethanolamine.",
+                    variant.label(),
+                ));
+            }
             return None;
         }
         match Self::available_components_for(variant) {
@@ -257,6 +276,15 @@ impl PackageSelection {
             }
             Err(error) => Some(error.to_string()),
         }
+    }
+
+    fn has_amine_roster(&self) -> bool {
+        self.components.len() == AminePackage::COMPONENTS.len()
+            && AminePackage::COMPONENTS.iter().all(|id| {
+                self.components
+                    .iter()
+                    .any(|component| component.as_str() == *id)
+            })
     }
 
     /// The selection with another model. Pseudo-components are always kept:
@@ -377,6 +405,31 @@ impl PackageSelection {
         }
         let (lo, hi) = (self.ph_minimum_temperature_k, self.ph_maximum_temperature_k);
         let [t_lo, t_hi] = self.variant.temperature_range();
+        if self.variant == PackageChoice::Amine {
+            if !self.kij.is_empty()
+                || !self.interaction_source.is_empty()
+                || [lo, hi] != [t_lo, t_hi]
+            {
+                return Err(ProjectError::Package(format!(
+                    "{} uses a fixed screening interval of {t_lo}–{t_hi} K and accepts no cubic interactions.",
+                    self.variant.label()
+                )));
+            }
+            let amine = AminePackage::new(self.components.clone()).map_err(|e| package(&e))?;
+            let model = AminePackage::model_metadata();
+            let data = AminePackage::data_metadata();
+            return Ok((
+                Arc::new(amine),
+                Provenance {
+                    engine: crate::ENGINE_REVISION.into(),
+                    model: model.identifier,
+                    model_version: model.implementation_version,
+                    data: data.identifier,
+                    data_version: data.version,
+                    caloric_reference: None,
+                },
+            ));
+        }
         if !(lo.is_finite() && hi.is_finite() && (t_lo..=t_hi).contains(&lo))
             || !(t_lo..=t_hi).contains(&hi)
             || lo >= hi
