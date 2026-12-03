@@ -1,5 +1,7 @@
 //! Explicit tear streams and bounded direct substitution for cyclic networks.
-use crate::engine::{empty, molar_thermal_scale, validate_empty_thermal_spec};
+use crate::engine::{
+    PassInputs, RecyclePassCache, empty, molar_thermal_scale, validate_empty_thermal_spec,
+};
 use crate::units::simple_logical::PackageRegions;
 use crate::{
     Calculation, Diagnostic, DiagnosticKind, ExchangerSpec, FeedCompositions, Flowsheet,
@@ -209,7 +211,7 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.solve_outer(progress, |trial, progress| {
+        self.solve_outer(package, None, progress, |trial, progress| {
             trial.solve_automatic_tears(self, package, feeds, progress)
         })
     }
@@ -273,8 +275,17 @@ impl Flowsheet {
             while !linked.is_empty() {
                 let (seed_order, ready) =
                     linked_feed_seed_pass(&order, &upstream, &linked, &guesses)?;
-                let initial =
-                    self.solve_pass(saved, &regions, feeds, seed_order, &guesses, &mut progress)?;
+                let initial = self.solve_pass(
+                    saved,
+                    &regions,
+                    feeds,
+                    &seed_order,
+                    PassInputs {
+                        tears: &guesses,
+                        cache: None,
+                    },
+                    &mut progress,
+                )?;
                 for id in ready {
                     let feed = linked.remove(&id).expect("ready linked feed");
                     let feed_unit = self.unit(feed).expect("feed unit");
@@ -397,7 +408,7 @@ impl Flowsheet {
         options: RecycleOptions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.solve_outer(progress, |trial, progress| {
+        self.solve_outer(package, None, progress, |trial, progress| {
             trial.solve_with_tears(self, package, feeds, guesses, options, progress)
         })
     }
@@ -469,14 +480,25 @@ impl Flowsheet {
                 },
             );
         }
+        let invariant = self.recycle_invariants(&ids);
+        let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant));
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
         for iteration in 1..=options.maximum_iterations {
-            let mut report =
-                self.solve_pass(saved, &regions, feeds, order.clone(), &tears, |mut p| {
+            let mut report = self.solve_pass(
+                saved,
+                &regions,
+                feeds,
+                &order,
+                PassInputs {
+                    tears: &tears,
+                    cache: cache.as_mut(),
+                },
+                |mut p| {
                     p.iteration = iteration;
                     progress(p)
-                })?;
+                },
+            )?;
             let residuals: BTreeMap<_, _> = tears
                 .iter()
                 .map(|(&id, old)| {
@@ -505,6 +527,9 @@ impl Flowsheet {
             for (&id, value) in &mut tears {
                 *value = report.streams[&id].clone();
             }
+            if let Some(cache) = &mut cache {
+                cache.previous = Some(report);
+            }
         }
         Err(error(format!(
             "Recycle did not converge after {} iterations; maximum scaled tear residual {last:.6e} (target {:.6e}); tears: {:?}. {}No results were produced.",
@@ -515,6 +540,43 @@ impl Flowsheet {
                 "Final connected-stream balance: {e}. "
             ))
         )))
+    }
+
+    /// Follow the same physical and logical inputs as a pass. Physical tear
+    /// consumers read guesses, but a logical binding of that stream reads
+    /// this pass's outlet through the link plan's producer edge.
+    fn recycle_invariants(&self, tears: &BTreeSet<StreamId>) -> BTreeSet<UnitId> {
+        let links = self.link_plan();
+        if !links.diagnostics.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut pending = Vec::new();
+        let mut successors = BTreeMap::<UnitId, Vec<UnitId>>::new();
+        for stream in self.streams() {
+            if tears.contains(&stream.id) {
+                pending.push(stream.to.unit);
+            } else {
+                successors
+                    .entry(stream.from.unit)
+                    .or_default()
+                    .push(stream.to.unit);
+            }
+        }
+        // This includes spreadsheet formula producers (including the end that
+        // determines an energy stream) and every supported specification writer.
+        for (from, to) in links.edges {
+            successors.entry(from).or_default().push(to);
+        }
+        let mut varying = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if varying.insert(id) {
+                pending.extend(successors.get(&id).into_iter().flatten().copied());
+            }
+        }
+        self.units()
+            .filter(|u| u.kind != UnitKind::Balance && !varying.contains(&u.id))
+            .map(|u| u.id)
+            .collect()
     }
 
     /// Nearest feed upstream of an outlet along material connections.

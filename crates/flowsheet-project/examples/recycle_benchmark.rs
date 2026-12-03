@@ -1,0 +1,159 @@
+//! Compare the work and results of the same network with and without a tear.
+use flowsheet_core::{PortRef, ThermalSpec, UnitKind, UnitSpec};
+use flowsheet_project::{CubicVariantChoice, Project, recycle_demonstration, solve_project};
+use property_packages::{
+    CubicPackage, EquilibriumPhase, EquilibriumState, FlowsheetPackage, TransportProperties,
+};
+use std::hint::black_box;
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+use thermo_types::CalculationError;
+
+fn case(cyclic: bool) -> Project {
+    let mut project = recycle_demonstration(CubicVariantChoice::PengRobinsonBostonMathias);
+    let fs = &mut project.flowsheet;
+    let fresh = fs.streams().find(|s| s.name == "fresh").unwrap().id;
+    let tear = fs.streams().find(|s| s.name == "recycle").unwrap().id;
+    let fresh = fs.disconnect(fresh).unwrap();
+    let side_feed = fs.add_unit(UnitKind::Feed);
+    fs.set_spec(side_feed, fs.unit(fresh.from.unit).unwrap().spec.clone());
+    project
+        .feeds
+        .insert(side_feed, project.feeds[&fresh.from.unit].clone());
+    let side_product = fs.add_unit(UnitKind::Product);
+    for (start, end, temperatures) in [
+        (fresh.from, fresh.to, &[333.0, 336.0, 339.0, 342.0][..]),
+        (
+            PortRef::new(side_feed, 0),
+            PortRef::new(side_product, 0),
+            &[340.0, 350.0, 360.0],
+        ),
+    ] {
+        let mut outlet = start;
+        for &t in temperatures {
+            let heater = fs.add_unit(UnitKind::Heater);
+            fs.set_spec(
+                heater,
+                UnitSpec::HeatExchange {
+                    thermal: ThermalSpec::OutletTemperature(Some(t)),
+                    pressure_drop_pa: 0.0,
+                },
+            );
+            fs.connect(outlet, PortRef::new(heater, 0)).unwrap();
+            outlet = PortRef::new(heater, 1);
+        }
+        fs.connect(outlet, end).unwrap();
+    }
+    if !cyclic {
+        let tear = fs.disconnect(tear).unwrap();
+        let product = fs.add_unit(UnitKind::Product);
+        fs.connect(tear.from, PortRef::new(product, 0)).unwrap();
+        let zero_feed = fs.add_unit(UnitKind::Feed);
+        fs.set_spec(
+            zero_feed,
+            UnitSpec::Feed {
+                temperature_k: Some(330.0),
+                pressure_pa: Some(5e6),
+                molar_flow_mol_s: Some(0.0),
+            },
+        );
+        project
+            .feeds
+            .insert(zero_feed, project.feeds[&fresh.from.unit].clone());
+        fs.connect(PortRef::new(zero_feed, 0), tear.to).unwrap();
+    }
+    project
+}
+
+#[derive(Debug)]
+struct Counted<'a> {
+    inner: &'a dyn FlowsheetPackage,
+    tp: AtomicUsize,
+    ph: AtomicUsize,
+    transport: AtomicUsize,
+}
+
+impl FlowsheetPackage for Counted<'_> {
+    fn identity(&self) -> &Arc<()> {
+        self.inner.identity()
+    }
+    fn component_ids(&self) -> Vec<&str> {
+        self.inner.component_ids()
+    }
+    fn temperature_interval(&self) -> [f64; 2] {
+        self.inner.temperature_interval()
+    }
+    fn validate_composition(&self, x: &[f64]) -> Result<(), CalculationError> {
+        self.inner.validate_composition(x)
+    }
+    fn tp(&self, x: &[f64], t: f64, p: f64) -> Result<EquilibriumState, CalculationError> {
+        self.tp.fetch_add(1, Ordering::Relaxed);
+        self.inner.tp(x, t, p)
+    }
+    fn ph(&self, x: &[f64], p: f64, h: f64) -> Result<EquilibriumState, CalculationError> {
+        self.ph.fetch_add(1, Ordering::Relaxed);
+        self.inner.ph(x, p, h)
+    }
+    fn cubic(&self) -> Result<&CubicPackage, CalculationError> {
+        self.inner.cubic()
+    }
+    fn transport(&self, phase: &EquilibriumPhase) -> Result<TransportProperties, CalculationError> {
+        self.transport.fetch_add(1, Ordering::Relaxed);
+        self.inner.transport(phase)
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let cyclic = match args.next().as_deref() {
+        Some("recycle") => true,
+        Some("acyclic") => false,
+        _ => return Err("expected recycle or acyclic".into()),
+    };
+    let project = case(cyclic);
+    let package = project.package.prepare()?;
+    let solve = || {
+        solve_project(&project, &package, |_| ControlFlow::Continue(()), 0)
+            .map_err(|error| error.message)
+    };
+    match args.next().as_deref() {
+        Some("report") => println!("{}", serde_json::to_string_pretty(&solve()?)?),
+        Some("work") => {
+            let counted = Counted {
+                inner: package.package(),
+                tp: 0.into(),
+                ph: 0.into(),
+                transport: 0.into(),
+            };
+            let mut visits = 0;
+            let report = project.flowsheet.solve_network_with_progress(
+                &counted,
+                &project.feed_compositions().map_err(|e| format!("{e:?}"))?,
+                |_| {
+                    visits += 1;
+                    ControlFlow::Continue(())
+                },
+            )?;
+            println!(
+                "passes={} visits={visits} tp={} ph={} transport={}",
+                report.recycle.map_or(1, |r| r.iterations),
+                counted.tp.into_inner(),
+                counted.ph.into_inner(),
+                counted.transport.into_inner(),
+            );
+        }
+        Some("time") => {
+            let runs: usize = args.next().ok_or("expected number of solves")?.parse()?;
+            black_box(solve()?);
+            let start = Instant::now();
+            for _ in 0..runs {
+                black_box(solve()?);
+            }
+            println!("{:.6}", start.elapsed().as_secs_f64() / runs as f64);
+        }
+        _ => return Err("expected report, work, or time".into()),
+    }
+    Ok(())
+}
