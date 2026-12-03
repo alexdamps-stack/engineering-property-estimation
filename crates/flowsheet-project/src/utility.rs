@@ -258,7 +258,7 @@ impl UtilityCatalog {
         profile.validate()?;
         if self
             .profiles()
-            .any(|(id, p)| Some(id) != editing && p.name == profile.name)
+            .any(|(id, p)| Some(id) != editing && p.name.trim() == profile.name)
         {
             return Err(ProjectError::Invalid(format!(
                 "utility profile '{}' already exists",

@@ -66,6 +66,57 @@ fn older_project_with_a_planning_label_has_no_implicit_header() {
 }
 
 #[test]
+fn padded_profile_names_conflict_on_create_and_edit_after_load() {
+    let mut project = demonstration(CubicVariantChoice::PengRobinsonBostonMathias);
+    let first = project
+        .utilities
+        .save_profile(None, water("Cooling loop A", true))
+        .unwrap();
+    let second = project
+        .utilities
+        .save_profile(None, water("Cooling loop B", false))
+        .unwrap();
+    let mut file: Value = serde_json::from_str(&project.to_json().unwrap()).unwrap();
+    file["utilities"]["profiles"]["1"]["name"] = json!("  Cooling loop A  ");
+    let mut loaded = Project::from_json(&file.to_string()).unwrap();
+    assert_eq!(
+        loaded.utilities.profile(first).unwrap().name,
+        "  Cooling loop A  "
+    );
+    for editing in [None, Some(second)] {
+        assert!(matches!(
+            loaded.utilities.save_profile(editing, water(" Cooling loop A ", true)),
+            Err(ProjectError::Invalid(message)) if message.contains("already exists")
+        ));
+    }
+    assert_eq!(
+        loaded.utilities.profile(second).unwrap().name,
+        "Cooling loop B"
+    );
+    assert_eq!(
+        loaded.utilities.default_for(UtilityService::Water),
+        Some(first)
+    );
+    assert_eq!(
+        Project::from_json(&loaded.to_json().unwrap())
+            .unwrap()
+            .utilities,
+        loaded.utilities
+    );
+    file["utilities"]["profiles"]["2"]["name"] = json!("Cooling loop A");
+    assert!(
+        matches!(Project::from_json(&file.to_string()), Err(ProjectError::Invalid(message)) if message.contains("appears twice"))
+    );
+    assert_eq!(
+        loaded
+            .utilities
+            .save_profile(Some(first), water("Cooling loop A", true))
+            .unwrap(),
+        first
+    );
+}
+
+#[test]
 fn all_services_round_trip_and_use_their_qualified_evaluator() {
     let (mut project, id) = project_with_duty();
     let dry_air = tp(297.15, 101_325.0);
@@ -584,5 +635,21 @@ fn humid_air_cooling_accounts_for_drain_and_uses_dry_air_rate() {
     assert!(matches!(
         evaluate_utility(&profile),
         Err(CalculationError::OutsideValidityDomain(_))
+    ));
+
+    profile.supply = UtilityState::HumidAir {
+        temperature_k: 283.15,
+        pressure_pa: 101_325.0,
+        humidity_ratio_kg_kg_dry_air: 0.002331,
+    };
+    profile.return_state = UtilityState::HumidAirCoolingReturn {
+        temperature_k: 283.15,
+    };
+    let unchanged = evaluate_utility(&profile).unwrap();
+    assert_eq!(unchanged.supply, unchanged.return_state);
+    assert_eq!(unchanged.condensate, None);
+    assert!(matches!(
+        unchanged.infer_mass_rate(&project.flowsheet, id, &duty(id), &fps),
+        Err(CalculationError::OutsideValidityDomain(message)) if message.contains("equal supply and return enthalpy cannot carry the solved duty")
     ));
 }

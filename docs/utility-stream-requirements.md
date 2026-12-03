@@ -10,7 +10,7 @@ Select an energy stream and choose its **Utility service**. A stream can inherit
 
 The profile editor checks input completeness, finite values, positive absolute temperatures and pressures, applicable state choices, wet-steam quality and glycol fractions strictly between zero and one, and nonnegative humidity ratio. The stored saturation input range follows the IAPWS release below critical pressure. The evaluator applies the narrower implemented envelope, including phase, freezing and humidity checks. [IAPWS R7-97(2012), sections 3 and 8.2](https://iapws.org/public/documents/UWTF-/IF97-Rev.pdf)
 
-The optional version-4 `utilities` object stores profiles by project ID and stream overrides by energy-stream ID. Older files open with their saved service labels and an empty catalog. The duty solver and its result fingerprints use the same inputs as before. Profile changes affect the project save state and planning information.
+The optional version-4 `utilities` object stores profiles by project ID and stream overrides by energy-stream ID. The current reader opens older files with their saved service labels and an empty catalog. Older strict version-4 readers reject files with a populated `utilities` object because they reject unknown fields. The writer omits the object when the catalog and overrides are empty. The duty solver and its result fingerprints use the same inputs as before. Profile changes affect the project save state and planning information.
 
 ## Unit operation acceptance requirements
 

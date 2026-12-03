@@ -172,6 +172,32 @@ fn humid_dry_limit_matches_dry_air_sensible_differences() {
 }
 
 #[test]
+fn unchanged_temperature_preserves_the_validated_inlet() {
+    let t = Temperature::new(283.15).unwrap();
+    let p = Pressure::new(101_325.0).unwrap();
+    let moisture = MoistureSpec::HumidityRatio(0.002331);
+    let inlet = HumidAirPackage.state(t, p, moisture).unwrap();
+    let cooling = HumidAirPackage
+        .cool_at_constant_pressure(t, p, moisture, t)
+        .unwrap();
+    assert_eq!(cooling.inlet, inlet);
+    assert_eq!(cooling.outlet, inlet);
+    assert_eq!(cooling.heat_removed_j_per_kg_dry_air, 0.0);
+    assert_eq!(cooling.condensate, None);
+
+    for (temperature, pressure, moisture) in [
+        (Temperature::new(277.15).unwrap(), p, moisture),
+        (t, Pressure::new(101_326.0).unwrap(), moisture),
+        (t, p, MoistureSpec::HumidityRatio(0.02)),
+    ] {
+        assert!(matches!(
+            HumidAirPackage.cool_at_constant_pressure(temperature, pressure, moisture, temperature),
+            Err(CalculationError::OutsideValidityDomain(_))
+        ));
+    }
+}
+
+#[test]
 fn ashrae_coil_balances_water_and_energy_through_saturation() {
     let reference = fixture();
     let case = &reference["cooling_example_3"];

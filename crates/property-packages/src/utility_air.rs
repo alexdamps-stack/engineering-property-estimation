@@ -140,6 +140,14 @@ impl HumidAirPackage {
             ));
         }
         let inlet = self.state(inlet_temperature, pressure, inlet_moisture)?;
+        if outlet_temperature == inlet_temperature {
+            return Ok(HumidAirCooling {
+                outlet: inlet.clone(),
+                inlet,
+                condensate: None,
+                heat_removed_j_per_kg_dry_air: 0.0,
+            });
+        }
         let w_in = inlet.properties.humidity_ratio_kg_per_kg_dry_air;
         let saturated = self.state(
             outlet_temperature,
