@@ -89,7 +89,7 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
         if ed.utilities.effective_profile(&ed.fs, id).is_none() {
             ui.weak("Assign a profile to evaluate its utility states.");
         }
-        ui.weak("Manage profiles in Properties → Utilities.");
+        ui.weak("Open Utilities in the Properties tab.");
     });
 }
 
