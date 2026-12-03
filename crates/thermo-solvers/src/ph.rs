@@ -101,7 +101,8 @@ pub(crate) fn result(
     })
 }
 
-/// PH equilibrium of a fixed feed composition. No temperature guess is required.
+/// PH equilibrium of a fixed feed composition. Safeguarded Illinois interpolation
+/// narrows the temperature bracket without an initial temperature guess.
 /// When a TP sample indicates a third phase, a VLLE enthalpy can bound the
 /// search, but only a successful ordinary TP sample can satisfy the target.
 /// Other TP or stability failures propagate.
@@ -122,8 +123,8 @@ pub fn ph_flash(
     if let Some(canonical) = crate::saturation::canonical_single_component(model)? {
         return ph_flash(&canonical, pressure, target_enthalpy, options);
     }
-    let mut lo = options.minimum_temperature_k;
-    let mut hi = options.maximum_temperature_k;
+    let lo = options.minimum_temperature_k;
+    let hi = options.maximum_temperature_k;
     if !lo.is_finite()
         || !hi.is_finite()
         || lo < CUBIC_TEMPERATURE_RANGE_K[0]
@@ -253,31 +254,90 @@ pub fn ph_flash(
         )));
     }
     let scale = target_enthalpy.abs().max(1.0);
-    for (h, endpoint) in [(h_lo, low), (h_hi, high)] {
-        if ((h - target_enthalpy) / scale).abs() <= options.energy_tolerance {
+    let (f_lo, f_hi) = (
+        (h_lo - target_enthalpy) / scale,
+        (h_hi - target_enthalpy) / scale,
+    );
+    for (residual, endpoint) in [(f_lo, low), (f_hi, high)] {
+        if residual.abs() <= options.energy_tolerance {
             return accept(endpoint, 0);
         }
     }
+    let mut bracket = TemperatureBracket::new(lo, hi, f_lo, f_hi);
     for iteration in 1..=options.max_iterations {
-        let mid = lo + (hi - lo) / 2.0;
-        let (h, flash) = sample(mid)?;
+        let Some(temperature) = bracket.next(iteration) else {
+            return Err(Error::NonConvergence("PH temperature bracket collapsed without energy convergence; unresolved coexistence or ill-conditioned state".into()));
+        };
+        let (h, flash) = sample(temperature)?;
         let residual = (h - target_enthalpy) / scale;
         if residual.abs() <= options.energy_tolerance {
             return accept(flash, iteration);
         }
-        if mid == lo || mid == hi {
-            return Err(Error::NonConvergence("PH temperature bracket collapsed without energy convergence; unresolved coexistence or ill-conditioned state".into()));
-        }
-        if residual < 0.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+        bracket.update(temperature, residual);
     }
     Err(Error::NonConvergence(format!(
         "PH energy iteration exhausted {} iterations",
         options.max_iterations
     )))
+}
+
+/// Illinois weighting from gamma–phi PH, with the multiphase PH periodic
+/// bisection safeguard. Interpolation weights are only used to propose a
+/// temperature. Callers test convergence against the actual sampled residual.
+pub(crate) struct TemperatureBracket {
+    lo: f64,
+    hi: f64,
+    weighted_lo: f64,
+    weighted_hi: f64,
+    replaced_low: Option<bool>,
+    previous_check_width: f64,
+}
+
+impl TemperatureBracket {
+    pub(crate) fn new(lo: f64, hi: f64, residual_lo: f64, residual_hi: f64) -> Self {
+        Self {
+            lo,
+            hi,
+            weighted_lo: residual_lo,
+            weighted_hi: residual_hi,
+            replaced_low: None,
+            previous_check_width: hi - lo,
+        }
+    }
+
+    pub(crate) fn next(&mut self, iteration: usize) -> Option<f64> {
+        let width = self.hi - self.lo;
+        let secant = self.lo - self.weighted_lo / (self.weighted_hi - self.weighted_lo) * width;
+        let mut bisect = !(self.lo < secant && secant < self.hi);
+        if iteration.is_multiple_of(3) {
+            bisect |= width > 0.5 * self.previous_check_width;
+            self.previous_check_width = width;
+        }
+        let temperature = if bisect {
+            self.lo + 0.5 * width
+        } else {
+            secant
+        };
+        (self.lo < temperature && temperature < self.hi).then_some(temperature)
+    }
+
+    pub(crate) fn update(&mut self, temperature: f64, residual: f64) {
+        let replace_low = residual < 0.0;
+        if replace_low {
+            self.lo = temperature;
+            self.weighted_lo = residual;
+            if self.replaced_low == Some(true) {
+                self.weighted_hi *= 0.5;
+            }
+        } else {
+            self.hi = temperature;
+            self.weighted_hi = residual;
+            if self.replaced_low == Some(false) {
+                self.weighted_lo *= 0.5;
+            }
+        }
+        self.replaced_low = Some(replace_low);
+    }
 }
 
 /// Below 0.95 Tc, a single root lies on the liquid or vapor side of the
@@ -348,4 +408,27 @@ pub(crate) fn pure_coexistence_temperature(
     Err(Error::NonConvergence(
         "PH pure saturation temperature iteration exhausted".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TemperatureBracket;
+
+    #[test]
+    fn temperature_bracket_bisects_when_interpolation_stalls() {
+        let mut bracket = TemperatureBracket::new(200.0, 600.0, -1e-18, 1.0);
+        assert_eq!(bracket.next(1), Some(400.0));
+
+        bracket = TemperatureBracket::new(200.0, 600.0, -0.01, 1.0);
+        for iteration in 1..=2 {
+            let t = bracket.next(iteration).unwrap();
+            assert!(t < 210.0);
+            bracket.update(t, -0.01);
+        }
+        let low = bracket.lo;
+        assert_eq!(bracket.next(3), Some(low + 0.5 * (600.0 - low)));
+
+        bracket = TemperatureBracket::new(low, low.next_up(), -1.0, 1.0);
+        assert_eq!(bracket.next(1), None);
+    }
 }
