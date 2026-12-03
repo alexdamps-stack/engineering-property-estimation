@@ -145,8 +145,8 @@ pub fn ph_flash(
         ));
     }
     let [minimum, maximum] = model.caloric_temperature_range();
-    lo = lo.max(minimum);
-    hi = hi.min(maximum);
+    let lo = lo.max(minimum);
+    let hi = hi.min(maximum);
     if lo >= hi {
         return Err(Error::OutsideValidityDomain(format!(
             "PH bounds do not overlap an ordered caloric interval within {minimum}..={maximum} K"
