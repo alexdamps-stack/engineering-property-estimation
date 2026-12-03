@@ -7422,6 +7422,35 @@ fn rate_based_absorber_form_and_segment_results() {
     ed.selection = Some(Selection::Unit(column));
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Column diameter");
+    h.get_by_label("Browse packings").click();
+    h.run();
+    h.get_by_label("Structured").click();
+    h.run();
+    h.get_by_label("Mellapak 250Y");
+    h.get_by_label(
+        "Reference geometry only. Rate-based methods for this packing are not qualified.",
+    );
+    h.get_by_label("Random").click();
+    h.run();
+    h.get_by_label("Pall rings, metal, 25 mm").click();
+    h.run();
+    h.get_by_label("Use packing").click();
+    h.run();
+    let UnitSpec::Columns(ColumnSpec::Absorber(spec)) =
+        &h.state().editor().fs.unit(column).unwrap().spec
+    else {
+        panic!("expected absorber spec");
+    };
+    let PackedCalculation::RateBased(rate) = &spec.calculation else {
+        panic!("expected rate-based calculation");
+    };
+    assert_eq!(rate.packing, Packing::MetalPallRing25);
+    h.get_by_label("Browse packings").click();
+    h.run();
+    h.get_by_label("Pall rings, metal, 50 mm").click();
+    h.run();
+    h.get_by_label("Use packing").click();
+    h.run();
     h.get_by_label("Segments");
     h.get_by_label("Pressure profile");
     h.get_by_label("Interfacial area factor");

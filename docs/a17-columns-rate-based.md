@@ -85,6 +85,20 @@ report the liquid volume per unit bed volume used by their pressure-drop equatio
 Billet–Schultes reports its pre-loading estimate. Holdup is unavailable when
 the selected pressure-drop method supplies no holdup equation.
 
+### Choosing a packing
+
+Open **Browse packings** in a rate-based absorber or stripper's section
+specification. Filter by random or structured packing and compare surface
+area, void fraction and data sources. **Use packing** assigns the selected
+solver-supported catalog entry. Choose its pressure-drop and flooding
+methods separately in the section settings.
+
+The compiled Rust catalog includes the 25 mm and 50 mm metal Pall rings
+for calculation. Super-Ring No. 0.3 and Mellapak 250Y appear as reference
+geometry for comparison. Their availability for calculation requires
+qualified transfer and hydraulic methods. Existing saved packing choices
+continue to refer to the same geometry and coefficients.
+
 ## Segment model
 
 The bed of height \(Z\) is divided into \(n\) equal segments of height
