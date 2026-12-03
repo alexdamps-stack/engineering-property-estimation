@@ -452,7 +452,7 @@ impl CubicModel {
 
     /// Common temperature range of the EOS and the roster's ideal-gas data.
     pub fn caloric_temperature_range(&self) -> [f64; 2] {
-        self.components
+        self.components()
             .iter()
             .fold(CUBIC_TEMPERATURE_RANGE_K, |[lo, hi], component| {
                 let [minimum, maximum] = component.ideal_gas_temperature_range();
