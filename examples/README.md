@@ -12,6 +12,11 @@ Use **File > Save as** to keep an edited copy.
 
 ## CLI cases
 
+The [aqueous Henry flash](aqueous-henry-flue-gas-tp.json) demonstrates the
+`Aqueous-Henry-IG` package for physical partitioning of flue-gas components
+in dilute water. See also the [homogeneous liquid](aqueous-henry-liquid.json)
+and [HCl reference lookup](aqueous-henry-hcl-reference.json).
+
 CLI case fields carry their SI unit in its own case, as the CLI output and the
 [A12 bridge](../docs/a12-status.md) do: `temperature_K`, `pressure_Pa`
 (absolute), `enthalpy_J_per_mol`, `temperature_bracket_K`,

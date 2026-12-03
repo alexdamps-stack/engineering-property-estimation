@@ -13,7 +13,7 @@ use thermo_data::{
 };
 use thermo_models::{
     ActivityModel, CUBIC_TEMPERATURE_RANGE_K, CubicModel, CubicVariant, GERG_CALORIC_REFERENCE_ID,
-    GERG_DATA_REVISION, GERG_MODEL_VERSION, GergModel, VaporModel,
+    GERG_DATA_REVISION, GERG_MODEL_VERSION, GergModel, HENRY_TEMPERATURE_RANGE_K, VaporModel,
 };
 use thermo_solvers::PhFlashOptions;
 use thermo_types::{ComponentId, Composition, CompositionBasis, DataMetadata, NormalizationPolicy};
@@ -40,6 +40,8 @@ pub enum PackageChoice {
     EosCg2021,
     #[serde(rename = "NRTL-IG")]
     NrtlIdealGas,
+    #[serde(rename = "Aqueous-Henry-IG")]
+    AqueousHenryIdealGas,
     /// Experimental aqueous MEA equilibrium CO₂ partial-pressure estimate.
     #[serde(rename = "Amine")]
     Amine,
@@ -49,13 +51,14 @@ pub enum PackageChoice {
 pub type CubicVariantChoice = PackageChoice;
 
 impl PackageChoice {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::PengRobinsonBostonMathias,
         Self::PengRobinson,
         Self::SoaveRedlichKwong,
         Self::Gerg2008,
         Self::EosCg2021,
         Self::NrtlIdealGas,
+        Self::AqueousHenryIdealGas,
         Self::Amine,
     ];
 
@@ -67,6 +70,7 @@ impl PackageChoice {
             Self::Gerg2008 => "GERG-2008",
             Self::EosCg2021 => "EOS-CG-2021",
             Self::NrtlIdealGas => "NRTL-IG",
+            Self::AqueousHenryIdealGas => "Aqueous-Henry-IG",
             Self::Amine => AminePackage::LABEL,
         }
     }
@@ -76,6 +80,7 @@ impl PackageChoice {
             Self::Gerg2008 => GergPackage::TEMPERATURE_RANGE_K,
             Self::EosCg2021 => EosCgPackage::TEMPERATURE_RANGE_K,
             Self::NrtlIdealGas => NrtlPackage::TEMPERATURE_RANGE_K,
+            Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
             Self::Amine => AminePackage::TEMPERATURE_RANGE_K,
             _ => CUBIC_TEMPERATURE_RANGE_K,
         }
@@ -86,7 +91,11 @@ impl PackageChoice {
             Self::PengRobinson => Some(CubicVariant::PengRobinson),
             Self::PengRobinsonBostonMathias => Some(CubicVariant::PengRobinsonBostonMathias),
             Self::SoaveRedlichKwong => Some(CubicVariant::SoaveRedlichKwong),
-            Self::Gerg2008 | Self::EosCg2021 | Self::NrtlIdealGas | Self::Amine => None,
+            Self::Gerg2008
+            | Self::EosCg2021
+            | Self::NrtlIdealGas
+            | Self::AqueousHenryIdealGas
+            | Self::Amine => None,
         }
     }
 
@@ -201,6 +210,8 @@ impl PackageSelection {
             PackageChoice::Gerg2008 => Ok(GergPackage::COMPONENTS.map(String::from).to_vec()),
             PackageChoice::EosCg2021 => Ok(EosCgPackage::COMPONENTS.map(String::from).to_vec()),
             PackageChoice::NrtlIdealGas => Ok(NrtlPackage::COMPONENTS.map(String::from).to_vec()),
+            PackageChoice::AqueousHenryIdealGas => NrtlPackage::aqueous_henry_components()
+                .map_err(|error| ProjectError::Package(error.to_string())),
             PackageChoice::Amine => Ok(AminePackage::COMPONENTS.map(String::from).to_vec()),
             _ => Self::available_components(),
         }
@@ -248,6 +259,12 @@ impl PackageSelection {
                     .filter(|id| !ids.contains(id))
                     .map(String::as_str)
                     .collect();
+                if missing.is_empty()
+                    && variant == PackageChoice::AqueousHenryIdealGas
+                    && !self.components.iter().any(|id| id == "water")
+                {
+                    return Some("Aqueous-Henry-IG requires water in the component roster.".into());
+                }
                 (!missing.is_empty()).then(|| {
                     format!(
                         "{} has no data for {}. It supports {}.",
@@ -453,6 +470,19 @@ impl PackageSelection {
                 };
                 return Ok((Arc::new(model), provenance));
             }
+            if self.variant == PackageChoice::AqueousHenryIdealGas {
+                let model = ActivityModel::aqueous_henry(&composition).map_err(|e| package(&e))?;
+                let provenance = Provenance {
+                    engine: crate::ENGINE_REVISION.into(),
+                    model: self.variant.label().into(),
+                    model_version: model.metadata().implementation_version,
+                    data: model.data_metadata().identifier.clone(),
+                    data_version: model.data_metadata().version.clone(),
+                    caloric_reference: Some(ActivityModel::caloric_reference().identifier),
+                };
+                let package_model = NrtlPackage::new(model, [lo, hi]).map_err(|e| package(&e))?;
+                return Ok((Arc::new(package_model), provenance));
+            }
             if self.variant == PackageChoice::NrtlIdealGas {
                 let components = ComponentDatabase::embedded().map_err(|e| package(&e))?;
                 let liquids = LiquidDatabase::embedded().map_err(|e| package(&e))?;
@@ -529,22 +559,32 @@ impl PackageSelection {
         )
         .map_err(|e| package(&e))?;
         let data = db.metadata_for(self.components.iter().map(String::as_str));
+        let [minimum, maximum] = model.caloric_temperature_range();
+        if lo.max(minimum) >= hi.min(maximum) {
+            return Err(ProjectError::Package(format!(
+                "PH search bounds do not overlap the component caloric interval {minimum}..={maximum} K"
+            )));
+        }
         let provenance = provenance_of(&model, data);
         // Separately labelled engineering liquid density (#228). It does not
         // change any EOS result, so the provenance and fingerprints of the
         // equilibrium results are unchanged; each density carries its own
         // model and data versions.
         let ids: Vec<&str> = self.components.iter().map(String::as_str).collect();
-        let density = CostaldLiquidDensity::from_databases(
-            &db,
-            &CostaldDatabase::embedded().map_err(|e| package(&e))?,
-            &ChemsepLiquidDensityDatabase::embedded().map_err(|e| package(&e))?,
-            &ids,
-        )
-        .map_err(|e| package(&e))?;
-        let cubic = CubicPackage::new(model, options)
-            .with_engineering_liquid_density(density)
+        let costald = CostaldDatabase::embedded().map_err(|e| package(&e))?;
+        let mut cubic = CubicPackage::new(model, options);
+        if ids.iter().all(|id| costald.get(id).is_ok()) {
+            let density = CostaldLiquidDensity::from_databases(
+                &db,
+                &costald,
+                &ChemsepLiquidDensityDatabase::embedded().map_err(|e| package(&e))?,
+                &ids,
+            )
             .map_err(|e| package(&e))?;
+            cubic = cubic
+                .with_engineering_liquid_density(density)
+                .map_err(|e| package(&e))?;
+        }
         Ok((Arc::new(cubic), provenance))
     }
 }

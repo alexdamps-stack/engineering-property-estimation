@@ -1,0 +1,10 @@
+{
+  "id": "water-with-trace-dissolved-no",
+  "calculation": "homogeneous",
+  "model": "Aqueous-Henry-IG",
+  "components": ["water", "nitric-oxide"],
+  "mole_fractions": [0.99999, 0.00001],
+  "temperature_K": 310.0,
+  "pressure_Pa": 101325.0,
+  "root": "smallest-volume"
+}

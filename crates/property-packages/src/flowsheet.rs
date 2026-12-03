@@ -1,8 +1,9 @@
 use std::{fmt::Debug, sync::Arc};
 
-use thermo_data::Component;
+use thermo_data::{AqueousHenryDatabase, Component};
 use thermo_models::{
-    ACTIVITY_TEMPERATURE_RANGE_K, ActivityModel, CubicModel, CubicVariant, GergModel, RootSelection,
+    ACTIVITY_TEMPERATURE_RANGE_K, ActivityModel, CubicModel, CubicVariant, GergModel,
+    HENRY_TEMPERATURE_RANGE_K, RootSelection,
 };
 use thermo_solvers::{
     ActivityFlashPhase, ActivityOptions, ActivitySaturation, GergPhFlashOptions,
@@ -301,13 +302,26 @@ impl NrtlPackage {
     pub const TEMPERATURE_RANGE_K: [f64; 2] = ACTIVITY_TEMPERATURE_RANGE_K;
     pub const COMPONENTS: [&str; 2] = ["methanol", "water"];
 
+    pub fn aqueous_henry_components() -> Result<Vec<String>, CalculationError> {
+        let database = AqueousHenryDatabase::embedded()?;
+        Ok(std::iter::once("water")
+            .chain(database.phase_equilibrium_ids())
+            .map(String::from)
+            .collect())
+    }
+
     pub fn new(model: ActivityModel, interval: [f64; 2]) -> Result<Self, CalculationError> {
         let [lo, hi] = interval;
-        let range = Self::TEMPERATURE_RANGE_K[0]..=Self::TEMPERATURE_RANGE_K[1];
+        let [min, max] = if model.is_aqueous_henry() {
+            HENRY_TEMPERATURE_RANGE_K
+        } else {
+            Self::TEMPERATURE_RANGE_K
+        };
+        let range = min..=max;
         if !range.contains(&lo) || !range.contains(&hi) || lo >= hi {
-            return Err(CalculationError::OutsideValidityDomain(
-                "NRTL-IG requires ordered temperature bounds within 273.16..=450 K".into(),
-            ));
+            return Err(CalculationError::OutsideValidityDomain(format!(
+                "activity package requires ordered temperature bounds within {min}..={max} K"
+            )));
         }
         let options = ActivityOptions {
             minimum_temperature_k: lo,
@@ -381,7 +395,7 @@ impl NrtlPackage {
 
 impl FlowsheetPackage for NrtlPackage {
     fn supports_multiphase_flash(&self) -> bool {
-        true
+        !self.model.is_aqueous_henry()
     }
 
     fn identity(&self) -> &Arc<()> {
@@ -412,7 +426,7 @@ impl FlowsheetPackage for NrtlPackage {
         let [lo, hi] = self.temperature_interval();
         if !(lo..=hi).contains(&temperature_k) {
             return Err(CalculationError::OutsideValidityDomain(
-                "temperature outside NRTL-IG package search interval".into(),
+                "temperature outside activity package search interval".into(),
             ));
         }
         let r = activity_tp_flash(
@@ -485,6 +499,9 @@ impl FlowsheetPackage for NrtlPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<MultiphaseEquilibrium, CalculationError> {
+        if self.model.is_aqueous_henry() {
+            return Err(unsupported("VLLE TP flash for aqueous Henry"));
+        }
         multiphase::nrtl_tp(self, fractions, temperature_k, pressure_pa)
     }
 
@@ -494,13 +511,15 @@ impl FlowsheetPackage for NrtlPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<MultiphaseEquilibrium, CalculationError> {
+        if self.model.is_aqueous_henry() {
+            return Err(unsupported("VLLE PH flash for aqueous Henry"));
+        }
         multiphase::nrtl_ph(self, fractions, pressure_pa, enthalpy)
     }
 
     fn cubic(&self) -> Result<&CubicPackage, CalculationError> {
         Err(CalculationError::UnsupportedCapability(
-            "this unit's thermodynamic calculation requires a cubic package; selected NRTL-IG"
-                .into(),
+            "this unit's thermodynamic calculation requires a cubic package".into(),
         ))
     }
 
@@ -579,7 +598,7 @@ impl FlowsheetPackage for NrtlPackage {
         let [lo, hi] = self.temperature_interval();
         if !(lo..=hi).contains(&temperature_k) {
             return Err(CalculationError::OutsideValidityDomain(
-                "temperature outside NRTL-IG package search interval".into(),
+                "temperature outside activity package search interval".into(),
             ));
         }
         let model = self.model.with_fractions(fractions)?;
@@ -607,6 +626,11 @@ impl FlowsheetPackage for NrtlPackage {
     }
 
     fn formation_components(&self) -> Result<&[Component], CalculationError> {
+        if self.model.is_aqueous_henry() {
+            return Err(unsupported(
+                "reactors with molecular aqueous Henry equilibrium",
+            ));
+        }
         // NRTL-IG shares the NASA7 ideal-gas caloric zero of the cubic packages.
         Ok(self.model.components())
     }
@@ -683,7 +707,11 @@ impl NrtlPackage {
             diagnostics: vec![Diagnostic {
                 code: "A7-GAMMA-PHI-SATURATION".into(),
                 severity: DiagnosticSeverity::Information,
-                message: "Modified Raoult bubble/dew point: NRTL liquid, ideal-gas vapor, no Poynting factor; liquid stable in finite NRTL tangent-plane trials.".into(),
+                message: if self.model.is_aqueous_henry() {
+                    "Molecular Henry bubble/dew point in dilute water. Chemical reaction and dissociation are excluded."
+                } else {
+                    "Modified Raoult bubble/dew point: NRTL liquid, ideal-gas vapor, no Poynting factor; liquid stable in finite NRTL tangent-plane trials."
+                }.into(),
             }],
         })
     }
@@ -691,7 +719,7 @@ impl NrtlPackage {
 
 impl FlowsheetPackage for CubicPackage {
     fn supports_engineering_liquid_density(&self) -> bool {
-        true
+        self.liquid_density.is_some()
     }
 
     fn supports_multiphase_flash(&self) -> bool {

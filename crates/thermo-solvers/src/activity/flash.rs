@@ -9,7 +9,7 @@ use super::saturation::{bubble_at, dew_at};
 use super::stability::liquid_stability;
 use super::{
     ActivityFlashPhase, ActivityOptions, ActivityTpFlash, LiquidStability, active, diagnostic,
-    excess, flag_inferred_interval, pures,
+    excess, flag_inferred_interval, standard_pressures,
 };
 use crate::rachford_rice::{RACHFORD_RICE_MAX_ITERATIONS, rachford_rice_negative};
 use crate::stability::normalized as normalize;
@@ -73,7 +73,7 @@ pub(super) fn tp_flash(
     let z = model.fractions().to_vec();
     let n = z.len();
     let act = active(&z);
-    let pure = pures(model, t)?;
+    let pure = standard_pressures(model, t)?;
     let (p_bubble, _) = bubble_at(model, t, &z, &pure)?;
     let p_dew = if act.len() == 1 {
         p_bubble
@@ -88,8 +88,16 @@ pub(super) fn tp_flash(
         }
     };
     let mut diagnostics = vec![diagnostic(
-        "A7-GAMMA-PHI",
-        "Modified Raoult with ideal-gas vapor; single-phase classification from exact bubble/dew pressures of the feed; at most one liquid phase.",
+        if model.is_aqueous_henry() {
+            "AQUEOUS-HENRY"
+        } else {
+            "A7-GAMMA-PHI"
+        },
+        if model.is_aqueous_henry() {
+            "Molecular Henry partitioning in dilute water. Chemical reaction and dissociation are excluded."
+        } else {
+            "Modified Raoult with ideal-gas vapor; single-phase classification from exact bubble/dew pressures of the feed; at most one liquid phase."
+        },
         DiagnosticSeverity::Information,
     )];
     let single = |phase: Phase,
@@ -124,7 +132,7 @@ pub(super) fn tp_flash(
         return single(Phase::Vapor, None, diagnostics);
     }
     let z_active: Vec<f64> = act.iter().map(|&i| z[i]).collect();
-    let ln_ps: Vec<f64> = pure.iter().map(|s| s.vapor_pressure.ln()).collect();
+    let ln_ps: Vec<f64> = pure.iter().map(|s| s.pressure.ln()).collect();
     let mut gamma = excess(model, t, &z)?.ln_activity_coefficients;
     let mut converged = None;
     for iteration in 1..=options.max_iterations {

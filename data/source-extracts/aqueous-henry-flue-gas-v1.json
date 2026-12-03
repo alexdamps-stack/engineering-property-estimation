@@ -1,0 +1,148 @@
+{
+  "version": "2026-12-02.1",
+  "citation": "https://doi.org/10.5194/acp-23-10901-2023",
+  "source": {
+    "url": "https://www.henrys-law.org/henry_data/henry_5.0.0_sql.zip",
+    "sha256": "d90b7264a55ebb2c42fcca4b3483d0cc5361caa177224685cc66f3f7d7fb9d1b"
+  },
+  "solvent": "water",
+  "reference_temperature_K": 298.15,
+  "hcp_units": "mol/(m^3 Pa)",
+  "records": [
+    {
+      "id": "nitrogen",
+      "cas": "7727-37-9",
+      "hcp0": 6.5e-06,
+      "slope_K": 1200.0,
+      "reference": "Fernández-Prini et al. (2003)",
+      "reference_key": "2105",
+      "type": "L",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "oxygen",
+      "cas": "7782-44-7",
+      "hcp0": 1.3e-05,
+      "slope_K": 1400.0,
+      "reference": "Fernández-Prini et al. (2003)",
+      "reference_key": "2105",
+      "type": "L",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "carbon-dioxide",
+      "cas": "124-38-9",
+      "hcp0": 0.00033,
+      "slope_K": 2300.0,
+      "reference": "Fernández-Prini et al. (2003)",
+      "reference_key": "2105",
+      "type": "L",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "carbon-monoxide",
+      "cas": "630-08-0",
+      "hcp0": 9.7e-06,
+      "slope_K": 1300.0,
+      "reference": "Fernández-Prini et al. (2003)",
+      "reference_key": "2105",
+      "type": "L",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "argon",
+      "cas": "7440-37-1",
+      "hcp0": 1.4e-05,
+      "slope_K": 1400.0,
+      "reference": "Fernández-Prini et al. (2003)",
+      "reference_key": "2105",
+      "type": "L",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "hydrogen",
+      "cas": "1333-74-0",
+      "hcp0": 7.8e-06,
+      "slope_K": 530.0,
+      "reference": "Fernández-Prini et al. (2003)",
+      "reference_key": "2105",
+      "type": "L",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "methane",
+      "cas": "74-82-8",
+      "hcp0": 1.4e-05,
+      "slope_K": 1500.0,
+      "reference": "Fernández-Prini et al. (2003)",
+      "reference_key": "2105",
+      "type": "L",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "nitric-oxide",
+      "cas": "10102-43-9",
+      "hcp0": 1.9e-05,
+      "slope_K": 1500.0,
+      "reference": "Komiyama and Inoue (1978)",
+      "reference_key": "1138",
+      "type": "M",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "nitrogen-dioxide",
+      "cas": "10102-44-0",
+      "hcp0": 0.00012,
+      "slope_K": 2400.0,
+      "reference": "Cheung et al. (2000)",
+      "reference_key": "1502",
+      "type": "M",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "nitrous-oxide",
+      "cas": "10024-97-2",
+      "hcp0": 0.00024,
+      "slope_K": 2500.0,
+      "reference": "Weiss and Price (1980)",
+      "reference_key": "2832",
+      "type": "M",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "sulfur-dioxide",
+      "cas": "7446-09-5",
+      "hcp0": 0.013,
+      "slope_K": 2900.0,
+      "reference": "Burkholder et al. (2019)",
+      "reference_key": "3500",
+      "type": "L",
+      "phase_equilibrium": true
+    },
+    {
+      "id": "hydrogen-chloride",
+      "cas": "7647-01-0",
+      "hcp0": 0.011,
+      "slope_K": 2300.0,
+      "reference": "Marsh and McElroy (1985)",
+      "reference_key": "167",
+      "type": "T",
+      "phase_equilibrium": false
+    },
+    {
+      "id": "hydrogen-fluoride",
+      "cas": "7664-39-3",
+      "hcp0": 130.0,
+      "slope_K": null,
+      "reference": "Fredenhagen and Wellmann (1932a)",
+      "reference_key": "1914",
+      "type": "M",
+      "phase_equilibrium": false
+    }
+  ],
+  "unavailable": {
+    "sulfur-trioxide": "Sander reports an irreversible hydrolysis estimate and a QSPR prediction (note 99 and 20).",
+    "hydrogen-bromide": "Sander tabulates strong-acid composite equilibria and uncertain or estimated molecular values (notes 146–150).",
+    "hydrogen-iodide": "Sander tabulates strong-acid composite equilibria and estimated molecular values (notes 159–160)."
+  }
+}

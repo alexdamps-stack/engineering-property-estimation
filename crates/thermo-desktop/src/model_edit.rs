@@ -302,6 +302,9 @@ pub(crate) fn embedded_interactions(choice: PackageChoice) -> Option<&'static st
             Some("Embedded EOS-CG-2021 pure-fluid and binary coefficients (Neumann et al., 2023)")
         }
         PackageChoice::NrtlIdealGas => Some("Embedded liquid/NRTL source extracts"),
+        PackageChoice::AqueousHenryIdealGas => {
+            Some("Sander v5.0.0, freshwater molecular Henry constants")
+        }
         PackageChoice::Amine => {
             Some("CCSI Aspen Plus numerical rows and approximate AspenTech HYSYS curve reads")
         }

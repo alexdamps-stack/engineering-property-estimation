@@ -144,26 +144,33 @@ mod tests {
     }
 
     #[test]
-    fn committed_extract_covers_every_database_component() {
+    fn committed_extract_covers_the_base_and_reacting_rosters() {
         let db = CostaldDatabase::embedded().unwrap();
-        let components = ComponentDatabase::embedded().unwrap();
-        // The #224 ChemSep extension (1-butanol) has no COSTALD parameters.
-        for c in components
-            .components()
-            .iter()
-            .filter(|c| c.id() != "1-butanol")
-        {
-            let p = db.get(c.id()).unwrap();
+        for id in [
+            "methane",
+            "ethane",
+            "propane",
+            "nitrogen",
+            "carbon-dioxide",
+            "oxygen",
+            "water",
+            "methanol",
+            "hydrogen",
+            "carbon-monoxide",
+        ] {
+            let p = db.get(id).unwrap();
             assert!(p.characteristic_volume > 0.0);
         }
         // Transcribed values (Hankinson and Thomson 1979, Table 1).
         let water = db.get("water").unwrap();
         assert_eq!(water.characteristic_volume, 4.357e-5);
         assert_eq!(water.omega_srk, 0.3852);
-        assert!(matches!(
-            db.get("ethanol"),
-            Err(CalculationError::MissingParameter(_))
-        ));
+        for id in ["ethanol", "1-butanol", "argon"] {
+            assert!(matches!(
+                db.get(id),
+                Err(CalculationError::MissingParameter(_))
+            ));
+        }
         assert_eq!(db.metadata().version, COSTALD_DATA_VERSION);
     }
 

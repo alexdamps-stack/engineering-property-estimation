@@ -200,6 +200,11 @@ fn model_scope(ui: &mut Ui, package: &PackageSelection) {
             ACTIVITY_PRESSURE_RANGE_PA,
             "NRTL liquid with ideal-gas vapor and no Poynting correction. Pair-specific regression limits also apply.",
         ),
+        PackageChoice::AqueousHenryIdealGas => (
+            thermo_models::HENRY_TEMPERATURE_RANGE_K,
+            thermo_models::HENRY_PRESSURE_RANGE_PA,
+            "Water required. Ideal-gas vapor and molecular solubility in liquid with at least 99 mol% water. Reaction and dissociation are excluded.",
+        ),
         _ => {
             let [t_lo, t_hi] = CUBIC_TEMPERATURE_RANGE_K;
             let [p_lo, p_hi] = CUBIC_PRESSURE_RANGE_PA;

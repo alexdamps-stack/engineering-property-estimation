@@ -1,9 +1,11 @@
 //! Gamma–phi bubble and dew pressure and temperature.
 
-use thermo_models::{ActivityModel, ExcessState, PureLiquidState};
+use thermo_models::{ActivityModel, ExcessState, LiquidStandardPressure};
 use thermo_types::{CalculationError as Error, Pressure, Temperature};
 
-use super::{ActivityOptions, ActivitySaturation, SaturationKind, check_pressure, excess, pures};
+use super::{
+    ActivityOptions, ActivitySaturation, SaturationKind, check_pressure, excess, standard_pressures,
+};
 use crate::stability::normalized as normalize;
 
 /// Bubble pressure at T of the model composition: p = Σ x_i γ_i p_i^sat (explicit).
@@ -14,9 +16,10 @@ pub fn activity_bubble_pressure(
     let t = temperature.value();
     model.check_temperature(temperature)?;
     let x = model.fractions().to_vec();
-    let pure = pures(model, t)?;
+    let pure = standard_pressures(model, t)?;
     let (p, y) = bubble_at(model, t, &x, &pure)?;
     check_pressure(p)?;
+    check_molecular_henry_point(model, t, p, &x)?;
     Ok(ActivitySaturation {
         kind: SaturationKind::Bubble,
         temperature_k: t,
@@ -32,13 +35,13 @@ pub(super) fn bubble_at(
     model: &ActivityModel,
     t: f64,
     x: &[f64],
-    pure: &[PureLiquidState],
+    pure: &[LiquidStandardPressure],
 ) -> Result<(f64, Vec<f64>), Error> {
     let ex = excess(model, t, x)?;
     let partial: Vec<f64> = (0..x.len())
         .map(|i| {
             if x[i] > 0.0 {
-                x[i] * ex.ln_activity_coefficients[i].exp() * pure[i].vapor_pressure
+                x[i] * ex.ln_activity_coefficients[i].exp() * pure[i].pressure
             } else {
                 0.0
             }
@@ -54,7 +57,7 @@ pub(super) fn bubble_at(
 /// max_i |ln(y_i p) − ln(x_i γ_i p_i^sat)| over components present in both phases.
 fn residual_with(
     ln_gamma: &[f64],
-    pure: &[PureLiquidState],
+    pure: &[LiquidStandardPressure],
     p: f64,
     x: &[f64],
     y: &[f64],
@@ -62,9 +65,7 @@ fn residual_with(
     let mut r: f64 = 0.0;
     for i in 0..x.len() {
         if x[i] > 0.0 && y[i] > 0.0 {
-            r = r.max(
-                (y[i].ln() + p.ln() - x[i].ln() - ln_gamma[i] - pure[i].vapor_pressure.ln()).abs(),
-            );
+            r = r.max((y[i].ln() + p.ln() - x[i].ln() - ln_gamma[i] - pure[i].pressure.ln()).abs());
         }
     }
     if !r.is_finite() {
@@ -81,7 +82,7 @@ fn residual(
     p: f64,
     x: &[f64],
     y: &[f64],
-    pure: &[PureLiquidState],
+    pure: &[LiquidStandardPressure],
 ) -> Result<f64, Error> {
     let ex = excess(model, t, x)?;
     residual_with(&ex.ln_activity_coefficients, pure, p, x, y)
@@ -97,8 +98,9 @@ pub fn activity_dew_pressure(
     model.check_temperature(temperature)?;
     let y = model.fractions().to_vec();
     let t = temperature.value();
-    let d = dew_at(model, t, &y, &pures(model, t)?, options)?;
+    let d = dew_at(model, t, &y, &standard_pressures(model, t)?, options)?;
     check_pressure(d.pressure)?;
+    check_molecular_henry_point(model, t, d.pressure, &d.liquid)?;
     Ok(ActivitySaturation {
         kind: SaturationKind::Dew,
         temperature_k: t,
@@ -123,7 +125,7 @@ pub(super) fn dew_at(
     model: &ActivityModel,
     t: f64,
     y: &[f64],
-    pure: &[PureLiquidState],
+    pure: &[LiquidStandardPressure],
     options: ActivityOptions,
 ) -> Result<DewPoint, Error> {
     let n = y.len();
@@ -131,7 +133,7 @@ pub(super) fn dew_at(
         let terms: Vec<f64> = (0..n)
             .map(|i| {
                 if y[i] > 0.0 {
-                    y[i] / (ln_gamma[i].exp() * pure[i].vapor_pressure)
+                    y[i] / (ln_gamma[i].exp() * pure[i].pressure)
                 } else {
                     0.0
                 }
@@ -230,19 +232,29 @@ pub fn activity_bubble_temperature(
     pressure: Pressure,
     options: ActivityOptions,
 ) -> Result<ActivitySaturation, Error> {
+    let point = bubble_temperature_in_bracket(model, pressure, options)?;
+    check_molecular_henry_point(model, point.temperature_k, point.pressure_pa, &point.liquid)?;
+    Ok(point)
+}
+
+pub(super) fn bubble_temperature_in_bracket(
+    model: &ActivityModel,
+    pressure: Pressure,
+    options: ActivityOptions,
+) -> Result<ActivitySaturation, Error> {
     options.validate()?;
     let p = pressure.value();
     check_pressure(p)?;
     let x = model.fractions().to_vec();
     let f = |t: f64| -> Result<(f64, f64), Error> {
         let ex = excess(model, t, &x)?;
-        let pure = pures(model, t)?;
+        let pure = standard_pressures(model, t)?;
         let (mut sum, mut slope) = (0.0, 0.0);
         for i in 0..x.len() {
             if x[i] > 0.0 {
-                let w = x[i] * ex.ln_activity_coefficients[i].exp() * pure[i].vapor_pressure;
+                let w = x[i] * ex.ln_activity_coefficients[i].exp() * pure[i].pressure;
                 sum += w;
-                slope += w * (ex.d_ln_activity_coefficients_dt[i] + pure[i].d_ln_vapor_pressure_dt);
+                slope += w * (ex.d_ln_activity_coefficients_dt[i] + pure[i].d_ln_pressure_dt);
             }
         }
         Ok((sum.ln() - p.ln(), slope / sum))
@@ -255,7 +267,7 @@ pub fn activity_bubble_temperature(
         f,
         "bubble temperature",
     )?;
-    let pure = pures(model, t)?;
+    let pure = standard_pressures(model, t)?;
     let (pb, y) = bubble_at(model, t, &x, &pure)?;
     Ok(ActivitySaturation {
         kind: SaturationKind::Bubble,
@@ -275,18 +287,27 @@ pub fn activity_dew_temperature(
     pressure: Pressure,
     options: ActivityOptions,
 ) -> Result<ActivitySaturation, Error> {
+    let point = dew_temperature_in_bracket(model, pressure, options)?;
+    check_molecular_henry_point(model, point.temperature_k, point.pressure_pa, &point.liquid)?;
+    Ok(point)
+}
+
+pub(super) fn dew_temperature_in_bracket(
+    model: &ActivityModel,
+    pressure: Pressure,
+    options: ActivityOptions,
+) -> Result<ActivitySaturation, Error> {
     options.validate()?;
     let p = pressure.value();
     check_pressure(p)?;
     let y = model.fractions().to_vec();
-    let mut last: Option<(f64, Vec<PureLiquidState>, DewPoint)> = None;
+    let mut last: Option<(f64, Vec<LiquidStandardPressure>, DewPoint)> = None;
     let mut f = |t: f64| -> Result<(f64, f64), Error> {
-        let pure = pures(model, t)?;
+        let pure = standard_pressures(model, t)?;
         let d = dew_at(model, t, &y, &pure, options)?;
         let slope = (0..y.len())
             .map(|i| {
-                d.liquid[i]
-                    * (d.excess.d_ln_activity_coefficients_dt[i] + pure[i].d_ln_vapor_pressure_dt)
+                d.liquid[i] * (d.excess.d_ln_activity_coefficients_dt[i] + pure[i].d_ln_pressure_dt)
             })
             .sum::<f64>();
         let value = d.pressure.ln() - p.ln();
@@ -304,7 +325,7 @@ pub fn activity_dew_temperature(
     let (pure, d) = match last {
         Some((at, pure, d)) if at == t => (pure, d),
         _ => {
-            let pure = pures(model, t)?;
+            let pure = standard_pressures(model, t)?;
             let d = dew_at(model, t, &y, &pure, options)?;
             (pure, d)
         }
@@ -319,4 +340,17 @@ pub fn activity_dew_temperature(
         vapor: y,
         iterations: outer + d.iterations,
     })
+}
+
+fn check_molecular_henry_point(
+    model: &ActivityModel,
+    t: f64,
+    p: f64,
+    liquid: &[f64],
+) -> Result<(), Error> {
+    if model.is_aqueous_henry() {
+        model.check_domain(Temperature::new(t)?, Pressure::new(p)?)?;
+        model.validate_liquid_fractions(liquid)?;
+    }
+    Ok(())
 }

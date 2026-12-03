@@ -11,7 +11,10 @@
 //! Saturated-liquid density is a separately labelled correlation, combined by ideal
 //! (Amagat) mixing, and is not coupled into fugacities or caloric properties.
 use crate::nrtl::{ExcessState, NrtlModel, NrtlParameters};
-use thermo_data::{Component, ComponentDatabase, LiquidDatabase, PureLiquid, REFERENCE_PRESSURE};
+use thermo_data::{
+    AqueousHenryDatabase, AqueousHenryRecord, Component, ComponentDatabase, LiquidDatabase,
+    PureLiquid, REFERENCE_PRESSURE,
+};
 use thermo_types::{
     COMPOSITION_SUM_TOLERANCE, CalculationError as Error, CaloricReference, ComponentId,
     Composition, CompositionBasis, DataMetadata, InputError, MOLAR_GAS_CONSTANT as R,
@@ -84,11 +87,34 @@ pub struct ActivityPhaseState {
 pub struct ActivityModel {
     vapor: VaporModel,
     components: Vec<Component>,
-    liquids: Vec<PureLiquid>,
+    standards: Vec<LiquidStandard>,
+    water_index: Option<usize>,
     nrtl: NrtlModel,
     fractions: Vec<f64>,
     data: DataMetadata,
 }
+
+#[derive(Debug, Clone)]
+enum LiquidStandard {
+    Pure(Box<PureLiquid>),
+    Henry(AqueousHenryRecord),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LiquidStandardPressure {
+    pub pressure: f64,
+    pub ln_pressure: f64,
+    pub d_ln_pressure_dt: f64,
+    d2_ln_pressure_dt2: f64,
+}
+
+/// Bounded molecular dilute-water model, with the ideal-gas vapor convention.
+pub const HENRY_TEMPERATURE_RANGE_K: [f64; 2] = [300.0, 320.0];
+pub const HENRY_PRESSURE_RANGE_PA: [f64; 2] = [1_000.0, 120_000.0];
+const MAX_HENRY_SOLUTE_FRACTION: f64 = 0.01;
+// Fixed 298.15 K water molar concentration for the local concentration-to-x
+// conversion. Density for the reported liquid volume is evaluated separately.
+const HENRY_WATER_MOLAR_CONCENTRATION: f64 = 997.047 / 0.018_015_28;
 
 impl ActivityModel {
     /// Parameter component order must equal the composition order exactly.
@@ -120,7 +146,11 @@ impl ActivityModel {
             .collect::<Result<Vec<_>, _>>()?;
         let pure = ids
             .iter()
-            .map(|id| liquids.pure(id.as_str()).cloned())
+            .map(|id| {
+                liquids
+                    .pure(id.as_str())
+                    .map(|liquid| LiquidStandard::Pure(Box::new(liquid.clone())))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let names: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
         let (d, l) = (
@@ -130,7 +160,8 @@ impl ActivityModel {
         Ok(Self {
             vapor,
             components,
-            liquids: pure,
+            standards: pure,
+            water_index: None,
             nrtl: NrtlModel::new(parameters),
             fractions: composition.entries().iter().map(|(_, x)| *x).collect(),
             data: DataMetadata {
@@ -155,6 +186,95 @@ impl ActivityModel {
             .collect();
         let parameters = NrtlParameters::from_database(liquids, &ids)?;
         Self::new(database, liquids, composition, vapor, parameters)
+    }
+
+    /// Ideal dilute molecular solutes in pure water, with water on the Raoult
+    /// standard and all solutes on their freshwater Henry standards.
+    pub fn aqueous_henry(composition: &Composition) -> Result<Self, Error> {
+        if composition.basis() != CompositionBasis::Mole {
+            return Err(Error::UnsupportedCapability(
+                "aqueous Henry requires mole fractions".into(),
+            ));
+        }
+        let db = ComponentDatabase::embedded()?;
+        let liquids = LiquidDatabase::embedded()?;
+        let henry = AqueousHenryDatabase::embedded()?;
+        let ids: Vec<_> = composition
+            .entries()
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        let water_index = ids
+            .iter()
+            .position(|id| id.as_str() == "water")
+            .ok_or_else(|| {
+                Error::UnsupportedCapability(
+                    "aqueous Henry equilibrium requires water in the component roster".into(),
+                )
+            })?;
+        let components = ids
+            .iter()
+            .map(|id| db.get(id.as_str()).cloned())
+            .collect::<Result<Vec<_>, _>>()?;
+        let standards = ids.iter().map(|id| {
+            if id.as_str() == "water" {
+                return Ok(LiquidStandard::Pure(Box::new(liquids.pure("water")?.clone())));
+            }
+            let record = henry.get(id.as_str())?;
+            if !record.phase_equilibrium() {
+                return Err(Error::UnsupportedCapability(format!(
+                    "{} has reference Henry data only. Aqueous equilibrium requires a matched reactive electrolyte model",
+                    id.as_str()
+                )));
+            }
+            Ok(LiquidStandard::Henry(record.clone()))
+        }).collect::<Result<Vec<_>, Error>>()?;
+        let component_data = db.metadata_for(ids.iter().map(ComponentId::as_str));
+        let liquid_data = liquids.metadata_for(["water"]);
+        let henry_data = henry.metadata();
+        let parameters = NrtlParameters::ideal_dilute(ids)?;
+        Ok(Self {
+            vapor: VaporModel::IdealGas,
+            components,
+            standards,
+            water_index: Some(water_index),
+            nrtl: NrtlModel::new(parameters),
+            fractions: composition.entries().iter().map(|(_, x)| *x).collect(),
+            data: DataMetadata {
+                identifier: format!(
+                    "{}+{}+{}",
+                    component_data.identifier, liquid_data.identifier, henry_data.identifier
+                ),
+                version: format!(
+                    "{}+{}+{}",
+                    component_data.version, liquid_data.version, henry_data.version
+                ),
+                source: format!(
+                    "{}; {}; {}",
+                    component_data.source, liquid_data.source, henry_data.source
+                ),
+            },
+        })
+    }
+
+    pub fn is_aqueous_henry(&self) -> bool {
+        self.water_index.is_some()
+    }
+
+    pub fn data_metadata(&self) -> &DataMetadata {
+        &self.data
+    }
+
+    pub fn validate_liquid_fractions(&self, fractions: &[f64]) -> Result<(), Error> {
+        if let Some(water) = self.water_index
+            && fractions.get(water).ok_or(InputError::ComponentMismatch)?
+                < &(1.0 - MAX_HENRY_SOLUTE_FRACTION)
+        {
+            return Err(Error::OutsideValidityDomain(
+                "molecular Henry liquid requires at least 0.99 mole fraction water".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Same model at another mole-fraction vector in model order (finite, ≥ 0, Σ = 1 ± 1e-10).
@@ -194,6 +314,13 @@ impl ActivityModel {
     }
 
     pub fn metadata(&self) -> ModelMetadata {
+        if self.is_aqueous_henry() {
+            return ModelMetadata {
+                identifier: "aqueous-henry/IdealGas".into(),
+                implementation_version: "aqueous-henry-v1".into(),
+                formulation: "Ideal dilute molecular solutes in water: y p = x H, water y p = x psat; no reaction, dissociation, or pressure corrections. Caloric properties use the temperature derivative of the same liquid standards. Liquid volume follows saturated water.".into(),
+            };
+        }
         let nrtl = self.nrtl.metadata();
         ModelMetadata {
             identifier: format!("gamma-phi/{}/{:?}", nrtl.identifier, self.vapor),
@@ -214,7 +341,11 @@ impl ActivityModel {
     /// also cover T. Returns `OutsideValidityDomain` otherwise.
     pub fn check_domain(&self, temperature: Temperature, pressure: Pressure) -> Result<(), Error> {
         self.check_temperature(temperature)?;
-        let [lo, hi] = ACTIVITY_PRESSURE_RANGE_PA;
+        let [lo, hi] = if self.is_aqueous_henry() {
+            HENRY_PRESSURE_RANGE_PA
+        } else {
+            ACTIVITY_PRESSURE_RANGE_PA
+        };
         if !(lo..=hi).contains(&pressure.value()) {
             return Err(Error::OutsideValidityDomain(format!(
                 "gamma-phi ideal-gas vapor package: {lo}..={hi} Pa"
@@ -225,13 +356,20 @@ impl ActivityModel {
 
     pub fn check_temperature(&self, temperature: Temperature) -> Result<(), Error> {
         let t = temperature.value();
-        let [lo, hi] = ACTIVITY_TEMPERATURE_RANGE_K;
+        let [lo, hi] = if self.is_aqueous_henry() {
+            HENRY_TEMPERATURE_RANGE_K
+        } else {
+            ACTIVITY_TEMPERATURE_RANGE_K
+        };
         if !(lo..=hi).contains(&t) {
             return Err(Error::OutsideValidityDomain(format!(
                 "gamma-phi package: {lo}..={hi} K"
             )));
         }
-        for l in &self.liquids {
+        for standard in &self.standards {
+            let LiquidStandard::Pure(l) = standard else {
+                continue;
+            };
             let [a, b] = l.vapor_pressure_range();
             let [c, d] = l.liquid_density_range();
             if !(a..=b).contains(&t) || !(c..=d).contains(&t) {
@@ -276,21 +414,85 @@ impl ActivityModel {
         i: usize,
         temperature: Temperature,
     ) -> Result<PureLiquidState, Error> {
+        let standard = &self.standards[i];
+        let LiquidStandard::Pure(_) = standard else {
+            return Err(Error::UnsupportedCapability(format!(
+                "{} has an infinite-dilution Henry standard",
+                self.components[i].id()
+            )));
+        };
+        self.liquid_reference(
+            i,
+            temperature,
+            self.standard_pressure(standard, temperature)?,
+        )
+    }
+
+    /// Liquid fugacity standard pressures in component order. A value for a
+    /// Henry solute is a volatility constant, in Pa per mole fraction.
+    pub fn liquid_standard_pressures(
+        &self,
+        temperature: Temperature,
+    ) -> Result<Vec<LiquidStandardPressure>, Error> {
+        self.check_temperature(temperature)?;
+        self.standards
+            .iter()
+            .map(|standard| self.standard_pressure(standard, temperature))
+            .collect()
+    }
+
+    fn standard_pressure(
+        &self,
+        standard: &LiquidStandard,
+        temperature: Temperature,
+    ) -> Result<LiquidStandardPressure, Error> {
+        match standard {
+            LiquidStandard::Pure(liquid) => {
+                let vp = liquid.vapor_pressure(temperature)?;
+                Ok(LiquidStandardPressure {
+                    pressure: vp.pressure,
+                    ln_pressure: vp.ln_pressure,
+                    d_ln_pressure_dt: vp.d_ln_pressure_dt,
+                    d2_ln_pressure_dt2: vp.d2_ln_pressure_dt2,
+                })
+            }
+            LiquidStandard::Henry(record) => {
+                let t = temperature.value();
+                let pressure = HENRY_WATER_MOLAR_CONCENTRATION / record.solubility(temperature)?;
+                let slope = record.slope_kelvin().expect("checked Henry standard");
+                Ok(LiquidStandardPressure {
+                    pressure,
+                    ln_pressure: pressure.ln(),
+                    d_ln_pressure_dt: slope / t.powi(2),
+                    d2_ln_pressure_dt2: -2.0 * slope / t.powi(3),
+                })
+            }
+        }
+    }
+
+    fn liquid_reference(
+        &self,
+        i: usize,
+        temperature: Temperature,
+        standard: LiquidStandardPressure,
+    ) -> Result<PureLiquidState, Error> {
         let t = temperature.value();
         let ideal = self.components[i].ideal_gas(temperature)?;
-        let vp = self.liquids[i].vapor_pressure(temperature)?;
-        let dh = R * t * t * vp.d_ln_pressure_dt;
+        let LiquidStandardPressure {
+            pressure,
+            ln_pressure,
+            d_ln_pressure_dt: first,
+            d2_ln_pressure_dt2: second,
+        } = standard;
+        let dh = R * t * t * first;
         Ok(PureLiquidState {
-            vapor_pressure: vp.pressure,
-            d_ln_vapor_pressure_dt: vp.d_ln_pressure_dt,
-            d2_ln_vapor_pressure_dt2: vp.d2_ln_pressure_dt2,
+            vapor_pressure: pressure,
+            d_ln_vapor_pressure_dt: first,
+            d2_ln_vapor_pressure_dt2: second,
             enthalpy_of_vaporization: dh,
             enthalpy: ideal.enthalpy - dh,
-            entropy: ideal.entropy
-                - R * (vp.ln_pressure - REFERENCE_PRESSURE.ln())
-                - R * t * vp.d_ln_pressure_dt,
-            heat_capacity: ideal.heat_capacity
-                - R * (2.0 * t * vp.d_ln_pressure_dt + t * t * vp.d2_ln_pressure_dt2),
+            entropy: ideal.entropy - R * (ln_pressure - REFERENCE_PRESSURE.ln()) - R * t * first,
+            heat_capacity: ideal.heat_capacity - R * (2.0 * t * first + t * t * second),
         })
     }
 
@@ -303,11 +505,13 @@ impl ActivityModel {
         self.check_domain(temperature, pressure)?;
         let (t, p) = (temperature.value(), pressure.value());
         let x = &self.fractions;
+        self.validate_liquid_fractions(x)?;
         let ex = self.nrtl.excess_at(temperature, x)?;
         let (mut h, mut s, mut cp, mut v, mut mass) = (0.0, 0.0, 0.0, 0.0, 0.0);
         let mut ln_phi = Vec::with_capacity(x.len());
         for (i, xi) in x.iter().enumerate() {
-            let pure = self.pure_liquid_in_domain(i, temperature)?;
+            let standard = self.standard_pressure(&self.standards[i], temperature)?;
+            let pure = self.liquid_reference(i, temperature, standard)?;
             ln_phi.push(ex.ln_activity_coefficients[i] + pure.vapor_pressure.ln() - p.ln());
             h += xi * pure.enthalpy;
             s += xi * pure.entropy;
@@ -315,7 +519,11 @@ impl ActivityModel {
             if *xi > 0.0 {
                 s -= R * xi * xi.ln();
             }
-            v += xi / self.liquids[i].saturated_liquid_molar_density(temperature)?;
+            let volume_index = self.water_index.unwrap_or(i);
+            let LiquidStandard::Pure(liquid) = &self.standards[volume_index] else {
+                unreachable!("liquid volume reference is a pure liquid");
+            };
+            v += xi / liquid.saturated_liquid_molar_density(temperature)?;
             mass += xi * self.components[i].molar_mass().value();
         }
         h += ex.excess_enthalpy;

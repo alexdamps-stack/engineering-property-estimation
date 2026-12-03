@@ -107,6 +107,11 @@ the unit and the operation.
 | Engineering liquid density | Liquid-phase kinetics, pump hydraulics, relief and pipe sizing | ✔ (COSTALD + ChemSep water/methanol; qualified components, see [status](liquid-density-status.md)) | — | — | — | #228 |
 | Pseudo-components from assay data | Petroleum fractionator | ✔ ([status](pseudo-components-status.md)) | — | — | — | #229 |
 
+[Aqueous-Henry-IG](aqueous-henry-status.md) supports TP, PH and PS, homogeneous
+vapor and dilute water, fugacities and K-values, and bounded bubble and dew
+calculations. Reactive formation operations, three-phase flash, independent
+engineering liquid density and pseudo-component characterisation are unsupported.
+
 Since #226 these operations are `FlowsheetPackage` methods (`ps`,
 `homogeneous`, `ln_fugacity_coefficients`, `k_values`,
 `saturation_temperature_interval`, `saturation_pressure`,

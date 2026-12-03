@@ -248,6 +248,9 @@ fn flash_phases_json(phases: &[thermo_solvers::FlashPhase]) -> Vec<Value> {
 
 fn calculate_input(input: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let header: Value = serde_json::from_str(input)?;
+    if header["calculation"] == "aqueous-henry-coefficient" {
+        return activity::henry_coefficient(input);
+    }
     if header["model"] == "GERG-2008" {
         calculate_gerg(serde_json::from_str(input)?)
     } else {
@@ -302,7 +305,7 @@ fn calculate(case: Case) -> Result<Value, Box<dyn std::error::Error>> {
         || case.saturation_pressure_bounds_pa.is_some()
         || case.envelope_step_k.is_some()
         || case.envelope_maximum_points.is_some();
-    let is_cubic_saturation = case.model != "NRTL-IG"
+    let is_cubic_saturation = !matches!(case.model.as_str(), "NRTL-IG" | "Aqueous-Henry-IG")
         && case
             .calculation
             .as_deref()
@@ -317,8 +320,12 @@ fn calculate(case: Case) -> Result<Value, Box<dyn std::error::Error>> {
         "PR" => CubicVariant::PengRobinson,
         "PR-BM" => CubicVariant::PengRobinsonBostonMathias,
         "SRK" => CubicVariant::SoaveRedlichKwong,
-        "NRTL-IG" => return activity::calculate(case),
-        _ => return Err("model must be PR, PR-BM, SRK, GERG-2008 or NRTL-IG".into()),
+        "NRTL-IG" | "Aqueous-Henry-IG" => return activity::calculate(case),
+        _ => {
+            return Err(
+                "model must be PR, PR-BM, SRK, GERG-2008, NRTL-IG or Aqueous-Henry-IG".into(),
+            );
+        }
     };
     let calculation = case.calculation.as_deref().unwrap_or("homogeneous");
     let flash = match calculation {
@@ -446,7 +453,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().is_some_and(|a| a == "--help" || a == "-h") {
         println!(
             "Usage: thermo-cli [case.json]\nDefault: embedded dry natural-gas PR-BM homogeneous example.\nSchema/examples: examples/homogeneous-*.json, examples/tp-flash-*.json, examples/ph-flash-*.json, examples/gerg-*.json.\nCubic calculation: homogeneous (requires root), tp-flash (requires temperature_K) or ph-flash (requires enthalpy_J_per_mol; temperature is an output). Flashes support at most two phases.\nCubic saturation (A13, PR/PR-BM): bubble-pressure, dew-pressure (temperature_K; pressure is an output), bubble-temperature, dew-temperature (pressure_Pa; temperature is an output), bubble-envelope, dew-envelope (omit temperature_K and pressure_Pa; envelope_step_K default 5, envelope_maximum_points default 100). Optional saturation_temperature_bounds_K and saturation_pressure_bounds_Pa as [min, max]. See examples/a13-*.json.\nGERG-2008: homogeneous-trho requires temperature_K and molar_density_mol_per_m3; homogeneous-tp requires temperature_K, pressure_Pa and density_bracket_mol_per_m3. GERG tp-flash and ph-flash support the dry five-component fluid domain, 230..350 K and 0.1..10 MPa. PH uses native GERG enthalpy, optionally temperature_bracket_K.
-model NRTL-IG (NRTL liquid, ideal-gas vapor; embedded methanol/water data, no kij): tp-flash, ph-flash, bubble-pressure, dew-pressure (temperature_K), bubble-temperature, dew-temperature. See examples/nrtl-*.json."
+NRTL-IG (NRTL liquid, ideal-gas vapor; embedded methanol/water data, no kij): tp-flash, ph-flash, bubble-pressure, dew-pressure (temperature_K), bubble-temperature, dew-temperature. See examples/nrtl-*.json.
+Aqueous-Henry-IG (molecular solutes in dilute water): homogeneous, tp-flash, ph-flash, bubble/dew pressure or temperature. The aqueous-henry-coefficient lookup takes component and temperature_K. See examples/aqueous-henry-*.json."
         );
         return Ok(());
     }
