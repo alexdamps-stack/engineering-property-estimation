@@ -73,6 +73,7 @@ pub struct FlowsheetApp {
     workspace_tab: WorkspaceTab,
     project_setup: Option<ProjectSetup>,
     property_analysis: PropertyAnalysis,
+    utility_manager: panels::UtilityManager,
     component_editor: Option<ComponentEditor>,
     component_editor_origin: WorkspaceTab,
     model_editor: Option<ModelEditor>,
@@ -493,6 +494,7 @@ impl FlowsheetApp {
                             ui,
                             &mut self.editor,
                             &mut self.property_analysis,
+                            &mut self.utility_manager,
                         )
                     })
                     .inner;

@@ -3,7 +3,9 @@
 
 mod amine;
 pub use amine::{AminePackage, EquilibriumCo2PartialPressure};
+pub use thermo_models::aqueous_glycol::{AqueousGlycol, GlycolKind, GlycolState};
 mod eos_cg;
+pub mod utility_air;
 pub use eos_cg::EosCgPackage;
 mod flowsheet;
 pub use flowsheet::{FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage, PhaseRole};
@@ -12,6 +14,7 @@ mod liquid_density;
 pub use thermo_models::{CostaldLiquidDensity, EngineeringLiquidDensity};
 mod operations;
 pub use operations::{SaturationKind, SaturationSecondLiquid, SaturationState};
+pub mod water_utility;
 // Root selection of the homogeneous package operations.
 pub use thermo_models::RootSelection;
 mod transport;

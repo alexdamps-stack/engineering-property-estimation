@@ -52,6 +52,19 @@ impl Jet {
             dd: e * (self.dd + self.d * self.d),
         }
     }
+
+    /// Real power of a strictly positive value.
+    pub(crate) fn powf(self, exponent: f64) -> Self {
+        let value = self.v.powf(exponent);
+        let scaled_first = self.d / self.v;
+        Self {
+            v: value,
+            d: value * exponent * scaled_first,
+            dd: value
+                * exponent
+                * (self.dd / self.v + (exponent - 1.0) * scaled_first * scaled_first),
+        }
+    }
 }
 
 impl Add for Jet {

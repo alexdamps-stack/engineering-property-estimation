@@ -175,7 +175,7 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
 fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     use egui::accesskit::Role;
     use flowsheet_core::{EnergySourceDuty, ThermalSpec, UnitStatus, UtilityService};
-    use flowsheet_project::{CubicVariantChoice, PackageSelection, Project};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection, Project, UtilityAssignment};
 
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
@@ -263,7 +263,7 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
         .click();
     h.run();
     h.get_by_label("Required package · IAPWS-IF97 water and steam");
-    h.get_by_label("Service label only. Fluid properties and utility flow are unavailable.");
+    h.get_by_label("Assign a profile to evaluate its utility states.");
 
     let ed = h.state().editor();
     assert_eq!(
@@ -300,12 +300,100 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
 
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
-    h.get_by_role_and_label(Role::DisclosureTriangle, "Utility package requirements")
-        .click();
-    h.run();
+    let click = |h: &mut Harness<FlowsheetApp>, role, label: &str| {
+        h.get_by_role_and_label(role, label).scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(role, label).click();
+        h.run();
+    };
+    click(&mut h, Role::DisclosureTriangle, "Utilities");
+    click(
+        &mut h,
+        Role::DisclosureTriangle,
+        "Utility package requirements",
+    );
     h.get_by_label("LP, MP and HP steam");
     h.get_by_label("Lemmon standard dry-air equation of state");
     h.get_by_label("ASHRAE RP-1485 humid-air psychrometrics");
+    click(
+        &mut h,
+        Role::DisclosureTriangle,
+        "Utility package requirements",
+    );
+
+    click(&mut h, Role::Button, "New profile");
+    click(&mut h, Role::TextInput, "Profile name");
+    h.event(Event::Text("Site steam".into()));
+    h.run();
+    dropdown_trigger(&h, "Profile service").scroll_to_me();
+    h.run();
+    dropdown_trigger(&h, "Profile service").click();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "LP steam")
+        .click();
+    h.run();
+    click(&mut h, Role::Button, "Save profile");
+    h.get_by_label("Supply absolute pressure is required.");
+    assert!(h.state().editor().utilities.profiles().next().is_none());
+    for (field, value) in [
+        ("Supply absolute pressure (Pa)", "300000"),
+        ("Return absolute pressure (Pa)", "150000"),
+    ] {
+        click(&mut h, Role::TextInput, field);
+        h.event(Event::Text(value.into()));
+        h.run();
+    }
+    click(
+        &mut h,
+        Role::CheckBox,
+        "Use as project default for this service",
+    );
+    click(&mut h, Role::Button, "Save profile");
+    let ed = h.state().editor();
+    let profile = ed.utilities.default_for(UtilityService::SteamLp).unwrap();
+    assert_eq!(ed.utilities.effective_profile(&ed.fs, id), Some(profile));
+    click(&mut h, Role::Button, "Delete Site steam");
+    h.get_by_label_contains("Change that stream's profile first");
+
+    click(&mut h, Role::Tab, "Flowsheet");
+    let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
+    results.get_by_label("Site steam");
+    results.get_by_label("5.00000 kW");
+    results.get_by_label_contains("Solved");
+    h.get_by_label("Utility results");
+    h.get_by_label("Quality (kg/kg)");
+    h.get_by_label_contains("Utility mass rate ·");
+    dropdown_trigger(&h, "Utility profile").scroll_to_me();
+    h.run();
+    dropdown_trigger(&h, "Utility profile").click();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "Site steam")
+        .click();
+    h.run();
+    let ed = h.state().editor();
+    assert_eq!(
+        ed.utilities.assignment(id),
+        UtilityAssignment::Profile(profile)
+    );
+    let path = std::env::temp_dir().join(format!(
+        "thermo-utility-profile-{}.json",
+        std::process::id()
+    ));
+    let ed = h.state_mut().editor_mut();
+    ed.save_to(&path).unwrap();
+    assert!(!ed.is_modified());
+    let reopened = Project::load(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(reopened.utilities, ed.utilities);
+    dropdown_trigger(&h, "Utility profile").click();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "No profile")
+        .click();
+    h.run();
+    assert!(h.state().editor().is_modified());
+    click(&mut h, Role::Tab, "Properties");
+    click(&mut h, Role::Button, "Delete Site steam");
+    assert!(h.state().editor().utilities.profiles().next().is_none());
 }
 
 #[test]

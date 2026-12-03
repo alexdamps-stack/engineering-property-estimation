@@ -16,7 +16,8 @@ use thermo_types::{
 
 use crate::records::{KindRecord, SpecRecord};
 use crate::{
-    Fingerprints, InventoryControlStudy, PackageSelection, PreparedPackage, ProjectError, ResultSet,
+    Fingerprints, InventoryControlStudy, PackageSelection, PreparedPackage, ProjectError,
+    ResultSet, UtilityCatalog,
 };
 
 /// Project file format version written by this program.
@@ -103,6 +104,8 @@ pub struct Project {
     pub results: Option<ResultSet>,
     /// An isolated dynamic study and its committed cursor, if configured.
     pub inventory_control: Option<InventoryControlStudy>,
+    /// Utility profiles and energy-stream planning assignments.
+    pub utilities: UtilityCatalog,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -167,6 +170,8 @@ struct ProjectFile {
     results: Option<ResultSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inventory_control: Option<InventoryControlStudy>,
+    #[serde(default, skip_serializing_if = "UtilityCatalog::is_empty")]
+    utilities: UtilityCatalog,
 }
 
 impl Project {
@@ -180,11 +185,13 @@ impl Project {
             display_units: DisplayUnitSet::default(),
             results: None,
             inventory_control: None,
+            utilities: UtilityCatalog::default(),
         }
     }
 
     /// Serializes to the versioned JSON project format. Results for units
-    /// and streams that no longer exist are omitted.
+    /// and streams that no longer exist are omitted, along with utility
+    /// assignments for deleted streams.
     ///
     /// JSON has no NaN or infinity (serde would write `null`, which then
     /// fails to load or silently reads as "unset"), so any non-finite
@@ -195,6 +202,9 @@ impl Project {
         let fs = &self.flowsheet;
         check_topology_size(fs.units().count(), fs.streams().count())?;
         self.check_serializable_inputs()?;
+        let mut utilities = self.utilities.clone();
+        utilities.retain_existing_streams(fs);
+        utilities.validate(fs)?;
         let port = |p: PortRef| PortRecord {
             unit: p.unit.0,
             port: p.port,
@@ -254,6 +264,7 @@ impl Project {
             },
             results,
             inventory_control: self.inventory_control,
+            utilities,
         };
         let mut text =
             serde_json::to_string_pretty(&file).map_err(|e| ProjectError::Format(e.to_string()))?;
@@ -400,6 +411,12 @@ impl Project {
             .collect::<Result<Vec<_>, ProjectError>>()?;
         let flowsheet =
             Flowsheet::restore(units, streams).map_err(|e| ProjectError::Invalid(e.to_string()))?;
+        if version < 4 && !file.utilities.is_empty() {
+            return Err(ProjectError::Invalid(
+                "utility profiles require project format version 4 or later".into(),
+            ));
+        }
+        file.utilities.validate(&flowsheet)?;
 
         let n = file.package.components.len();
         let mut feeds = FeedFractions::new();
@@ -445,6 +462,7 @@ impl Project {
             display_units: file.display.unit_set,
             results: file.results,
             inventory_control: file.inventory_control,
+            utilities: file.utilities,
         })
     }
 

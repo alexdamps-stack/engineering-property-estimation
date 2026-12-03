@@ -264,6 +264,15 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
                 ui.end_row();
             });
     });
+    let current_duty = ed
+        .result_values()
+        .and_then(|results| results.energy_streams.get(&id))
+        .filter(|_| {
+            status == Some(ItemStatus::Solved)
+                && !ed.unit_failed(from_unit, &fps)
+                && !ed.unit_failed(to_unit, &fps)
+        });
+    super::energy::utility_results(ui, ed, id, &fps, current_duty);
     ui.add_space(12.0);
     if ui.button("Delete stream").clicked() {
         ed.delete_selection();

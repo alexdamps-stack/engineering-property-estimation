@@ -1,0 +1,100 @@
+{
+  "schema": "aqueous-glycol-qualification-v1",
+  "tsurko_2026": {
+    "doi": "10.1021/acs.jced.5c00403",
+    "license": "CC-BY-4.0",
+    "pressure_pa": 100000,
+    "temperature_c": [5, 25, 45, 65],
+    "calorimetry_temperature_c": [25, 45, 65],
+    "solutions": [
+      {
+        "glycol": "ethylene_glycol",
+        "molar_mass_g_per_mol": 62.07,
+        "molality_mol_per_kg_water": 3.9979,
+        "freezing_temperature_c": -8.29,
+        "density_g_per_cm3": [1.028, 1.022, 1.013, 1.003],
+        "viscosity_mpa_s": [2.678, 1.439, 0.888, 0.598],
+        "cp_j_per_g_k": [3.768, 3.828, 3.894]
+      },
+      {
+        "glycol": "ethylene_glycol",
+        "molar_mass_g_per_mol": 62.07,
+        "molality_mol_per_kg_water": 7.9963,
+        "freezing_temperature_c": -17.71,
+        "density_g_per_cm3": [1.048, 1.040, 1.030, 1.018],
+        "viscosity_mpa_s": [3.891, 2.002, 1.194, 0.777],
+        "cp_j_per_g_k": [3.517, 3.613, 3.667]
+      },
+      {
+        "glycol": "ethylene_glycol",
+        "molar_mass_g_per_mol": 62.07,
+        "molality_mol_per_kg_water": 12.0414,
+        "extension_only": true,
+        "freezing_temperature_c": -26.92,
+        "density_g_per_cm3": [1.062, 1.053, 1.041, 1.029],
+        "viscosity_mpa_s": [4.749, 2.578, 1.501, 0.954],
+        "cp_j_per_g_k": [3.298, 3.410, 3.477]
+      },
+      {
+        "glycol": "propylene_glycol",
+        "molar_mass_g_per_mol": 76.09,
+        "molality_mol_per_kg_water": 3.9957,
+        "freezing_temperature_c": -8.99,
+        "density_g_per_cm3": [1.022, 1.016, 1.006, 0.994],
+        "viscosity_mpa_s": [4.165, 1.971, 1.125, 0.715],
+        "cp_j_per_g_k": [3.878, 3.934, 3.976]
+      },
+      {
+        "glycol": "propylene_glycol",
+        "molar_mass_g_per_mol": 76.09,
+        "molality_mol_per_kg_water": 7.9993,
+        "freezing_temperature_c": -20.12,
+        "density_g_per_cm3": [1.038, 1.027, 1.015, 1.002],
+        "viscosity_mpa_s": [7.664, 3.423, 1.759, 1.031],
+        "cp_j_per_g_k": [3.608, 3.717, 3.782]
+      },
+      {
+        "glycol": "propylene_glycol",
+        "molar_mass_g_per_mol": 76.09,
+        "molality_mol_per_kg_water": 11.9923,
+        "freezing_temperature_c": -30.76,
+        "density_g_per_cm3": [1.046, 1.034, 1.020, 1.006],
+        "viscosity_mpa_s": [11.43, 4.746, 2.332, 1.319],
+        "cp_j_per_g_k": [3.466, 3.587, 3.682]
+      }
+    ]
+  },
+  "conductivity": [
+    {
+      "glycol": "ethylene_glycol",
+      "doi": "10.1016/j.molliq.2023.122268",
+      "locator": "Supporting information Table 3s",
+      "pressure_pa": 100000,
+      "glycol_mass_fraction": 0.25,
+      "samples": [
+        [273.93, 0.4635], [283.40, 0.4751], [293.25, 0.4852],
+        [312.60, 0.5031], [332.82, 0.5169], [343.40, 0.5214]
+      ]
+    },
+    {
+      "glycol": "propylene_glycol",
+      "doi": "10.1007/s10765-021-02837-6",
+      "locator": "arXiv:1711.07189v4 Table 6",
+      "pressure_pa": 97000,
+      "glycol_mass_fraction": 0.5143,
+      "samples": [
+        [254.17, 0.3358], [273.50, 0.3466], [293.25, 0.3588],
+        [313.08, 0.3691], [332.89, 0.3792], [352.41, 0.3849]
+      ]
+    }
+  ],
+  "qualification_limits": {
+    "density_relative": 0.01,
+    "cp_relative": 0.05,
+    "viscosity_relative": 0.15,
+    "conductivity_relative": 0.05,
+    "freezing_absolute_k": 5.0,
+    "enthalpy_difference_relative": 0.05,
+    "duty_relative": 0.05
+  }
+}

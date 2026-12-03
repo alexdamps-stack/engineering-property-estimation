@@ -52,6 +52,7 @@ pub(crate) fn project_properties(
     ui: &mut Ui,
     ed: &mut Editor,
     analysis: &mut PropertyAnalysis,
+    utilities: &mut super::UtilityManager,
 ) -> Option<ProjectAction> {
     let package = ed.package.as_ref()?;
 
@@ -138,11 +139,7 @@ pub(crate) fn project_properties(
     project_section(ui, "Property analysis", |ui| {
         analysis.show(ui, ed.units, &cached.built);
     });
-    project_section(
-        ui,
-        "Utility package requirements",
-        super::energy::package_requirements,
-    );
+    project_section(ui, "Utilities", |ui| utilities.show(ui, ed));
 
     if edit.clicked() {
         Some(ProjectAction::EditComponents(edit.id))

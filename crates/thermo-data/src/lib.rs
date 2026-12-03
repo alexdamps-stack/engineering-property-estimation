@@ -11,7 +11,10 @@ pub use transport::*;
 mod assay;
 pub use assay::*;
 pub mod aqueous;
+pub mod aqueous_glycol;
 mod henry;
+pub mod lemmon_air;
+pub mod rp1485;
 pub use henry::*;
 mod distillation_curves;
 pub use distillation_curves::*;
@@ -21,6 +24,7 @@ pub use pseudo::*;
 mod petroleum_light_ends;
 pub use petroleum_light_ends::{PetroleumLightEnd, petroleum_light_end};
 pub mod enrtl;
+pub mod if97;
 pub mod mea_pressure_screen;
 
 use serde::Deserialize;

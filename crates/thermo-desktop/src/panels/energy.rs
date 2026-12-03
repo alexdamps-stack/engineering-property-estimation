@@ -2,6 +2,10 @@
 
 use eframe::egui::{self, RichText, ScrollArea, Ui, accesskit::Role};
 use flowsheet_core::{StreamId, UtilityService};
+use flowsheet_project::{
+    EnergyStreamResult, Fingerprints, UtilityAssignment, UtilityMassBasis, UtilityPhase,
+    UtilityStateResult, evaluate_utility, required_utility_package,
+};
 
 use super::stream::endpoint;
 use super::{finish_row, set_cell_role, status_style, value_text};
@@ -9,20 +13,7 @@ use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
-use crate::units::{Quantity, format_quantity};
-
-fn required_package(service: UtilityService) -> &'static str {
-    match service {
-        UtilityService::SteamLp
-        | UtilityService::SteamMp
-        | UtilityService::SteamHp
-        | UtilityService::Water => "IAPWS-IF97 water and steam",
-        UtilityService::EthyleneGlycol => "Aqueous ethylene glycol liquid correlations",
-        UtilityService::PropyleneGlycol => "Aqueous propylene glycol liquid correlations",
-        UtilityService::DryAir => "Lemmon standard dry-air equation of state",
-        UtilityService::HumidAir => "ASHRAE RP-1485 humid-air psychrometrics",
-    }
-}
+use crate::units::{Quantity, format_quantity, format_value};
 
 fn service_label(service: Option<UtilityService>) -> &'static str {
     service.map_or("Duty only", UtilityService::label)
@@ -30,36 +21,214 @@ fn service_label(service: Option<UtilityService>) -> &'static str {
 
 pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let mut service = ed.fs.stream(id).and_then(|stream| stream.utility);
+    let assigned = ed.utilities.assignment(id);
     section_heading(ui, "Utility service");
-    let selected = ui
-        .push_id(id, |ui| {
-            dropdown(
-                ui,
-                "utility_service",
-                "Service",
-                service,
-                service_label,
-                std::iter::once((None, None))
-                    .chain(UtilityService::ALL.map(|service| (Some(service), None))),
-            )
-        })
-        .inner;
-    if let Some(selected) = selected
-        && ed.fs.set_stream_utility(id, selected)
-    {
-        service = selected;
+    ui.push_id(id, |ui| {
+        let selected = dropdown(
+            ui,
+            "utility_service",
+            "Service",
+            service,
+            service_label,
+            std::iter::once(None)
+                .chain(UtilityService::ALL.map(Some))
+                .map(|choice| {
+                    let refusal = (matches!(assigned, UtilityAssignment::Profile(_))
+                        && choice != service)
+                        .then(|| {
+                            "Clear the explicit utility profile before changing the service.".into()
+                        });
+                    (choice, refusal)
+                }),
+        );
+        if let Some(selected) = selected {
+            match ed.utilities.set_service(&mut ed.fs, id, selected) {
+                Ok(()) => service = selected,
+                Err(error) => ed.status = Some(error.to_string()),
+            }
+        }
+        let Some(service) = service else { return };
+        let label = |assignment| match assignment {
+            UtilityAssignment::ProjectDefault => ed
+                .utilities
+                .default_for(service)
+                .and_then(|id| ed.utilities.profile(id))
+                .map_or_else(
+                    || "Project default (unset)".into(),
+                    |profile| format!("Project default ({})", profile.name),
+                ),
+            UtilityAssignment::NoProfile => "No profile".into(),
+            UtilityAssignment::Profile(id) => ed.utilities.profile(id).map_or_else(
+                || "Unavailable profile".into(),
+                |profile| profile.name.clone(),
+            ),
+        };
+        let choices = [
+            UtilityAssignment::ProjectDefault,
+            UtilityAssignment::NoProfile,
+        ]
+        .into_iter()
+        .chain(ed.utilities.profiles().filter_map(|(id, profile)| {
+            (profile.service == service).then_some(UtilityAssignment::Profile(id))
+        }));
+        if let Some(selected) = dropdown(
+            ui,
+            "utility_profile",
+            "Utility profile",
+            assigned,
+            label,
+            choices.map(|choice| (choice, None)),
+        ) && let Err(error) = ed.utilities.set_assignment(&ed.fs, id, selected)
+        {
+            ed.status = Some(error.to_string());
+        }
+        ui.label(format!(
+            "Required package · {}",
+            required_utility_package(service)
+        ));
+        if ed.utilities.effective_profile(&ed.fs, id).is_none() {
+            ui.weak("Assign a profile to evaluate its utility states.");
+        }
+        ui.weak("Open Utilities in the Properties tab.");
+    });
+}
+
+pub(super) fn utility_results(
+    ui: &mut Ui,
+    ed: &Editor,
+    id: StreamId,
+    fingerprints: &Fingerprints,
+    current_duty: Option<&EnergyStreamResult>,
+) {
+    let Some(profile) = ed
+        .utilities
+        .effective_profile(&ed.fs, id)
+        .and_then(|id| ed.utilities.profile(id))
+    else {
+        return;
+    };
+    section_heading(ui, "Utility results");
+    let result = match evaluate_utility(profile) {
+        Ok(result) => result,
+        Err(error) => {
+            ui.colored_label(
+                Theme::for_ui(ui).warning,
+                format!("Utility states unavailable · {error}"),
+            );
+            return;
+        }
+    };
+    let mass = match result.mass_basis {
+        UtilityMassBasis::TotalFluid => "kg",
+        UtilityMassBasis::DryAir => "kg dry air",
+    };
+    ui.weak(format!(
+        "{} {} · {} {} · {}",
+        result.model.identifier,
+        result.model.implementation_version,
+        result.data.identifier,
+        result.data.version,
+        result.caloric_reference.identifier,
+    ));
+    egui::Grid::new(("utility_state_results", id))
+        .num_columns(3)
+        .show(ui, |ui| {
+            ui.label("Property");
+            ui.strong("Supply");
+            ui.strong("Return");
+            ui.end_row();
+            let mut row = |label: &str, values: [&str; 2]| {
+                ui.label(label);
+                ui.label(values[0]);
+                ui.label(values[1]);
+                ui.end_row();
+            };
+            let endpoints = [result.supply, result.return_state];
+            row(
+                "Phase",
+                endpoints.map(|state| match state.phase {
+                    UtilityPhase::Liquid => "Liquid",
+                    UtilityPhase::WetSteam => "Wet steam",
+                    UtilityPhase::Vapor => "Vapor",
+                }),
+            );
+            let mut state_row = |label: &str, text: &dyn Fn(UtilityStateResult) -> String| {
+                let [supply, return_state] = endpoints.map(text);
+                row(label, [&supply, &return_state]);
+            };
+            state_row("Temperature", &|state| {
+                format_quantity(ed.units, Quantity::Temperature, state.temperature.value())
+            });
+            state_row("Absolute pressure", &|state| {
+                format_quantity(ed.units, Quantity::Pressure, state.pressure.value())
+            });
+            state_row(&format!("Enthalpy (J/{mass})"), &|state| {
+                format_value(state.enthalpy.value())
+            });
+            state_row("Density (kg/m³)", &|state| {
+                format_value(state.density_kg_m3)
+            });
+            if endpoints.iter().any(|state| state.cp_j_kg_k.is_some()) {
+                state_row(&format!("Heat capacity (J/({mass}·K))"), &|state| {
+                    optional_value(state.cp_j_kg_k)
+                });
+            }
+            if endpoints
+                .iter()
+                .any(|state| state.quality_mass_fraction.is_some())
+            {
+                state_row("Quality (kg/kg)", &|state| {
+                    optional_value(state.quality_mass_fraction)
+                });
+            }
+            if result.supply.humidity_ratio_kg_kg_dry_air.is_some() {
+                state_row("Humidity ratio (kg water/kg dry air)", &|state| {
+                    optional_value(state.humidity_ratio_kg_kg_dry_air)
+                });
+            }
+        });
+    if let Some(drain) = result.condensate {
+        ui.label(format!(
+            "Condensate at return conditions · {} kg water/kg dry air · {} J/kg water",
+            format_value(drain.mass_kg_per_kg_dry_air),
+            format_value(drain.enthalpy_j_per_kg_water),
+        ));
     }
-    if let Some(service) = service {
-        ui.label(format!("Required package · {}", required_package(service)));
-        ui.weak("Service label only. Fluid properties and utility flow are unavailable.");
+    let Some(duty) = current_duty else {
+        ui.weak("Utility mass rate requires a current solved duty.");
+        return;
+    };
+    match result.infer_mass_rate(&ed.fs, id, duty, fingerprints) {
+        Ok(rates) => {
+            ui.label(format!(
+                "Utility mass rate · {} {mass}/s",
+                format_value(rates.utility.value())
+            ));
+            if let Some(drain) = rates.condensate {
+                ui.label(format!(
+                    "Condensate mass rate · {} kg water/s",
+                    format_value(drain.value())
+                ));
+            }
+        }
+        Err(error) => {
+            ui.colored_label(
+                Theme::for_ui(ui).warning,
+                format!("Utility mass rate unavailable · {error}"),
+            );
+        }
     }
+}
+
+fn optional_value(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".into(), format_value)
 }
 
 pub(super) fn package_requirements(ui: &mut Ui) {
     ui.label("Energy connections calculate duty. Utility fluid calculations require a qualified package.");
     for (service, label) in [
         (UtilityService::SteamLp, "LP, MP and HP steam"),
-        (UtilityService::Water, "Water"),
+        (UtilityService::Water, UtilityService::Water.label()),
         (
             UtilityService::EthyleneGlycol,
             UtilityService::EthyleneGlycol.label(),
@@ -72,7 +241,7 @@ pub(super) fn package_requirements(ui: &mut Ui) {
         (UtilityService::HumidAir, "Humid air"),
     ] {
         ui.strong(label);
-        ui.label(required_package(service));
+        ui.label(required_utility_package(service));
     }
 }
 
@@ -94,6 +263,7 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                     "From",
                     "To",
                     "Utility service",
+                    "Utility profile",
                     "Duty (+ along stream)",
                     "Status",
                 ];
@@ -120,6 +290,11 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                         selection = Some(item);
                     }
                     let (glyph, label, color) = status_style(status, &theme);
+                    let profile = ed
+                        .utilities
+                        .effective_profile(&ed.fs, stream.id)
+                        .and_then(|id| ed.utilities.profile(id))
+                        .map_or("—", |profile| profile.name.as_str());
                     let duty = ed
                         .result_values()
                         .and_then(|values| values.energy_streams.get(&stream.id))
@@ -139,6 +314,7 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                         ui.label(&to).accessible_name(&to),
                         ui.label(service_label(stream.utility))
                             .accessible_name(service_label(stream.utility)),
+                        ui.label(profile).accessible_name(profile),
                         ui.label(value.clone()).accessible_name(value.text()),
                         ui.colored_label(color, format!("{glyph} {label}"))
                             .accessible_name(label),

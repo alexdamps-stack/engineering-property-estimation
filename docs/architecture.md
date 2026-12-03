@@ -33,6 +33,8 @@ from a library target plus a thin `main.rs`.
   also carry a separately labelled engineering liquid density
   ([#228 status](liquid-density-status.md)). New models and packages follow the
   [property-model requirements](property-model-requirements.md).
+  The independent [utility air packages](utility-air-status.md) expose dry-air
+  thermodynamics and humid-air psychrometrics on their own mass and caloric bases.
 - `flowsheet-core` holds a GUI-independent topology and sequential calculation
   engine: units, ports, material streams, specifications, balances and
   diagnostics ([A8 record](a8-status.md)), with tear-stream recycle solving
@@ -79,6 +81,8 @@ not calls to the software projects from which they were transcribed.
 - `thermo-data` owns parameter access and provenance; `thermo-models` implements thermodynamic formulations.
 - `thermo-solvers` owns iteration and convergence diagnostics, keeping numerical algorithms separate from formulations.
 - `property-packages` assembles supported combinations of data, models, and solvers.
+  The [aqueous glycol utility API](aqueous-glycol-status.md) evaluates fixed binary
+  coolant compositions independently of the flowsheet process package.
   The experimental Amine Package exposes a bounded CO₂ partial-pressure
   capability without TP/PH flowsheet solving.
   [Amine Package](mea-pressure-estimate.md)
