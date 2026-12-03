@@ -143,6 +143,14 @@ pub fn ph_flash(
             "PH temperature iteration limit is zero".into(),
         ));
     }
+    let [minimum, maximum] = model.caloric_temperature_range();
+    lo = lo.max(minimum);
+    hi = hi.min(maximum);
+    if lo >= hi {
+        return Err(Error::OutsideValidityDomain(format!(
+            "PH bounds do not overlap an ordered caloric interval within {minimum}..={maximum} K"
+        )));
+    }
     let sample = |temperature| -> Result<(f64, Option<TpFlash>), Error> {
         let temperature = Temperature::new(temperature)?;
         match tp_flash(model, temperature, pressure, options.tp) {

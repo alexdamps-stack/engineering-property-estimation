@@ -1,0 +1,6 @@
+{
+  "id": "hcl-water-reference",
+  "calculation": "aqueous-henry-coefficient",
+  "component": "hydrogen-chloride",
+  "temperature_K": 298.15
+}

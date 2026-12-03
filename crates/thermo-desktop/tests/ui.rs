@@ -4942,13 +4942,12 @@ fn unavailable_model_reasons_are_available_before_pointer_hover() {
     }
 
     key(&mut h, Key::ArrowUp);
-    assert!(h.get_by_label("NRTL-IG").is_focused());
-    let reason = package
-        .model_change_refusal(PackageChoice::NrtlIdealGas)
-        .unwrap();
+    let final_model = *PackageChoice::ALL.last().unwrap();
+    assert!(h.get_by_label(final_model.label()).is_focused());
+    let reason = package.model_change_refusal(final_model).unwrap();
     h.get_by_role_and_label(Role::Label, &reason);
     key(&mut h, Key::Enter);
-    assert!(h.get_by_label("NRTL-IG").is_focused());
+    assert!(h.get_by_label(final_model.label()).is_focused());
     key(&mut h, Key::Escape);
     assert!(dropdown_has_focus(&h, "Proposed model"));
     assert_eq!(

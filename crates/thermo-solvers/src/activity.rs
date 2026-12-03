@@ -25,7 +25,8 @@ pub use stability::liquid_stability;
 
 use thermo_models::{
     ACTIVITY_TEMPERATURE_RANGE_K, ActivityModel, ActivityPhaseState, ExcessState,
-    INFERRED_REGRESSION_INTERVAL_CODE, INFERRED_REGRESSION_INTERVAL_WARNING, PureLiquidState,
+    INFERRED_REGRESSION_INTERVAL_CODE, INFERRED_REGRESSION_INTERVAL_WARNING,
+    LiquidStandardPressure,
 };
 use thermo_types::{CalculationError as Error, Diagnostic, DiagnosticSeverity, Phase, Temperature};
 
@@ -251,8 +252,8 @@ fn active(z: &[f64]) -> Vec<usize> {
 }
 
 /// Pure-liquid states of every component at T.
-fn pures(model: &ActivityModel, t: f64) -> Result<Vec<PureLiquidState>, Error> {
-    model.pure_liquids(Temperature::new(t)?)
+fn standard_pressures(model: &ActivityModel, t: f64) -> Result<Vec<LiquidStandardPressure>, Error> {
+    model.liquid_standard_pressures(Temperature::new(t)?)
 }
 
 /// NRTL excess state at a solver temperature iterate in K.

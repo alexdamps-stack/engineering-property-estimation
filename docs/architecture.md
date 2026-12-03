@@ -22,8 +22,9 @@ from a library target plus a thin `main.rs`.
   inventory with eNRTL and solves reduced reactive systems with a caller-provided
   aqueous activity law.
 - `property-packages` supplies the immutable flowsheet packages behind the
-  `FlowsheetPackage` interface: cubic (PR, PR-BM, SRK), NRTL-IG, GERG-2008 and
-  EOS-CG-2021. Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`
+  `FlowsheetPackage` interface: cubic (PR, PR-BM, SRK), NRTL-IG, GERG-2008,
+  EOS-CG-2021 and [Aqueous-Henry-IG](aqueous-henry-status.md) for molecular gas
+  solubility in dilute water. Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`
   operations; the others return `UnsupportedCapability`. The cubic packages also accept characterised petroleum
   pseudo-components (#229). Each retains model, interaction, data and caloric-reference
   metadata. Phase viscosity, thermal conductivity and surface tension come

@@ -41,6 +41,22 @@ const ZERO_TAU: TauTerms = TauTerms {
 const ZERO_ALPHA: AlphaTerms = AlphaTerms { a0: 0.0, a1: 0.0 };
 
 impl NrtlParameters {
+    pub(crate) fn ideal_dilute(ids: Vec<ComponentId>) -> Result<Self, Error> {
+        let n = ids.len();
+        // The ideal model is exactly the zero-tau limit. With tau = 0 the
+        // positive off-diagonal alpha has no effect on G or its derivatives.
+        let mut alpha = vec![vec![AlphaTerms { a0: 1.0, a1: 0.0 }; n]; n];
+        for (i, row) in alpha.iter_mut().enumerate() {
+            row[i] = ZERO_ALPHA;
+        }
+        Self::new(
+            ids,
+            vec![vec![ZERO_TAU; n]; n],
+            alpha,
+            "Ideal dilute solution on explicit aqueous Henry standard states",
+        )
+    }
+
     /// Explicit matrices: `tau[i][j]` holds τ_ij terms. Diagonals must be exactly zero;
     /// α must be symmetric. A nonblank source or explicit approximation note is required.
     pub fn new(

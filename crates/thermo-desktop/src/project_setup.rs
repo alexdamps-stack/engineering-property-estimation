@@ -130,6 +130,9 @@ impl ProjectSetup {
                 PackageChoice::NrtlIdealGas => {
                     "Embedded methanol–water interactions. Ideal-gas vapor. Flash pressure range: 100–500,000 Pa."
                 }
+                PackageChoice::AqueousHenryIdealGas => {
+                    "Requires water. Molecular solubility in dilute water, 300–320 K and 1–120 kPa. No reaction chemistry."
+                }
                 _ => "Binary interactions: all kij = 0, recorded as a synthetic approximation.",
             };
             ui.label(RichText::new(interactions).small());

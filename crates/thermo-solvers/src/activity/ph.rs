@@ -11,12 +11,12 @@ use thermo_types::{
 
 use super::flash::{activity_tp_flash, phase_state, require_stable_liquid, tp_flash};
 use super::saturation::{
-    activity_bubble_temperature, activity_dew_temperature, bubble_at, dew_at, solve_temperature,
+    bubble_at, bubble_temperature_in_bracket, dew_at, dew_temperature_in_bracket, solve_temperature,
 };
 use super::{
     ActivityFlashPhase, ActivityOptions, ActivityPhFlash, ActivityPsFlash, ActivitySaturation,
     ActivityTpFlash, SaturationKind, active, check_pressure, diagnostic, flag_inferred_interval,
-    pures,
+    standard_pressures,
 };
 
 /// Position of a feed saturation temperature at p relative to the option bracket.
@@ -45,7 +45,7 @@ fn locate_saturation(
 ) -> Result<Saturation, Error> {
     let z = model.fractions();
     let ln_ratio = |t: f64| -> Result<f64, Error> {
-        let pure = pures(model, t)?;
+        let pure = standard_pressures(model, t)?;
         let ps = match kind {
             SaturationKind::Bubble => bubble_at(model, t, z, &pure)?.0,
             SaturationKind::Dew => dew_at(model, t, z, &pure, options)?.pressure,
@@ -59,8 +59,8 @@ fn locate_saturation(
         return Ok(Saturation::Above);
     }
     Ok(Saturation::At(match kind {
-        SaturationKind::Bubble => activity_bubble_temperature(model, pressure, options)?,
-        SaturationKind::Dew => activity_dew_temperature(model, pressure, options)?,
+        SaturationKind::Bubble => bubble_temperature_in_bracket(model, pressure, options)?,
+        SaturationKind::Dew => dew_temperature_in_bracket(model, pressure, options)?,
     }))
 }
 
@@ -216,6 +216,10 @@ fn caloric_flash(
     check_pressure(p)?;
     let z = model.fractions().to_vec();
     let (t_min, t_max) = (options.minimum_temperature_k, options.maximum_temperature_k);
+    if model.is_aqueous_henry() {
+        model.check_domain(Temperature::new(t_min)?, pressure)?;
+        model.check_temperature(Temperature::new(t_max)?)?;
+    }
     let pure_feed = active(&z).len() == 1;
     let bubble = locate_saturation(model, pressure, options, SaturationKind::Bubble)?;
     let dew = if pure_feed {
@@ -240,17 +244,25 @@ fn caloric_flash(
         Saturation::Above => None,
     };
     let (flash, residual, unit) = (spec.flash(), spec.residual(), spec.unit());
-    let mut diagnostics = vec![match spec {
-        Spec::Enthalpy => diagnostic(
-            "A7-PH-GAMMA-PHI",
-            "PH energy uses phase-weighted gamma-phi enthalpy (NASA7 ideal gas; saturation-pressure slope for pure liquids; NRTL excess); single-phase scale max(|h_target|, 1 J/mol), two-phase mixture scale max(|h_target|, two-phase enthalpy span, 1 J/mol).",
+    let mut diagnostics = vec![if model.is_aqueous_henry() {
+        diagnostic(
+            "AQUEOUS-HENRY",
+            "Caloric flash for molecular Henry partitioning in dilute water. Dissolved-species enthalpy uses the temperature derivative of the same fugacity standard. Chemical reaction and dissociation are excluded.",
             DiagnosticSeverity::Information,
-        ),
-        Spec::Entropy => diagnostic(
-            "A14-PS-GAMMA-PHI",
-            "PS entropy uses phase-weighted gamma-phi entropy (NASA7 ideal gas with ideal mixing; Clausius-Clapeyron pure liquids without pressure dependence; NRTL excess); single-phase scale max(|s_target|, 1 J/(mol K)), two-phase mixture scale max(|s_target|, two-phase entropy span, 1 J/(mol K)).",
-            DiagnosticSeverity::Information,
-        ),
+        )
+    } else {
+        match spec {
+            Spec::Enthalpy => diagnostic(
+                "A7-PH-GAMMA-PHI",
+                "PH energy uses phase-weighted gamma-phi enthalpy (NASA7 ideal gas; saturation-pressure slope for pure liquids; NRTL excess); single-phase scale max(|h_target|, 1 J/mol), two-phase mixture scale max(|h_target|, two-phase enthalpy span, 1 J/mol).",
+                DiagnosticSeverity::Information,
+            ),
+            Spec::Entropy => diagnostic(
+                "A14-PS-GAMMA-PHI",
+                "PS entropy uses phase-weighted gamma-phi entropy (NASA7 ideal gas with ideal mixing; Clausius-Clapeyron pure liquids without pressure dependence; NRTL excess); single-phase scale max(|s_target|, 1 J/(mol K)), two-phase mixture scale max(|s_target|, two-phase entropy span, 1 J/(mol K)).",
+                DiagnosticSeverity::Information,
+            ),
+        }
     }];
     if tb.is_none() || td.is_none() {
         diagnostics.push(diagnostic(

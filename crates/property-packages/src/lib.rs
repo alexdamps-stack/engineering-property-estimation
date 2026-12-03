@@ -252,7 +252,16 @@ pub struct CubicPackage {
 }
 
 impl CubicPackage {
-    pub fn new(model: CubicModel, options: PhFlashOptions) -> Self {
+    pub fn new(model: CubicModel, mut options: PhFlashOptions) -> Self {
+        let [lo, hi] = model.caloric_temperature_range();
+        if (CUBIC_TEMPERATURE_RANGE_K[0]..=CUBIC_TEMPERATURE_RANGE_K[1])
+            .contains(&options.minimum_temperature_k)
+            && (CUBIC_TEMPERATURE_RANGE_K[0]..=CUBIC_TEMPERATURE_RANGE_K[1])
+                .contains(&options.maximum_temperature_k)
+        {
+            options.minimum_temperature_k = options.minimum_temperature_k.max(lo);
+            options.maximum_temperature_k = options.maximum_temperature_k.min(hi);
+        }
         Self {
             model,
             options,

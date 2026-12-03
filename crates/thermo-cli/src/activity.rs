@@ -1,11 +1,12 @@
 //! NRTL-IG (NRTL liquid + ideal-gas vapor) CLI cases. Interactions come only from
 //! the embedded dataset; a missing pair or pure-liquid correlation is an error.
 use crate::{Case, phase_label};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use thermo_data::{ComponentDatabase, LiquidDatabase};
+use thermo_data::{AqueousHenryDatabase, ComponentDatabase, LiquidDatabase};
 use thermo_models::{
-    ActivityModel, ActivityPhaseState, INFERRED_REGRESSION_INTERVAL_CODE,
-    INFERRED_REGRESSION_INTERVAL_WARNING, VaporModel,
+    ActivityModel, ActivityPhaseState, HENRY_TEMPERATURE_RANGE_K,
+    INFERRED_REGRESSION_INTERVAL_CODE, INFERRED_REGRESSION_INTERVAL_WARNING, VaporModel,
 };
 use thermo_solvers::{
     ActivityFlashPhase, ActivityOptions, ActivitySaturation, activity_bubble_pressure,
@@ -18,6 +19,37 @@ use thermo_types::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub(crate) fn henry_coefficient(input: &str) -> Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HenryCase {
+        id: String,
+        calculation: String,
+        component: String,
+        #[serde(rename = "temperature_K")]
+        temperature_k: f64,
+    }
+
+    let case: HenryCase = serde_json::from_str(input)?;
+    let database = AqueousHenryDatabase::embedded()?;
+    let component_db = ComponentDatabase::embedded()?;
+    let component = component_db.get(&case.component)?;
+    let record = database.get(component.id())?;
+    let temperature = Temperature::new(case.temperature_k)?;
+    let provenance = database.metadata();
+    Ok(json!({
+        "case": case.id, "calculation": case.calculation,
+        "component": component.id(), "cas": component.cas(), "solvent": "water",
+        "temperature_K": temperature.value(),
+        "Hscp_mol_per_m3_Pa": record.solubility(temperature)?,
+        "d_ln_Hscp_d_inverse_T_K": record.slope_kelvin(),
+        "available_for_molecular_flash": record.phase_equilibrium(),
+        "reference": record.reference(), "reference_key": record.reference_key(),
+        "source_type": record.source_type(),
+        "data": {"id":provenance.identifier,"version":provenance.version,"source":provenance.source},
+    }))
+}
 
 fn state_json(s: &ActivityPhaseState) -> Value {
     json!({
@@ -74,12 +106,17 @@ fn provenance(model: &ActivityModel) -> Result<Value> {
     let m = model.metadata();
     let c = ActivityModel::caloric_reference();
     let data = |d: thermo_types::DataMetadata| json!({"id":d.identifier,"version":d.version,"source":d.source});
-    Ok(json!({
-        "model":{"id":m.identifier,"implementation":m.implementation_version,"formulation":m.formulation},
-        "data":{
+    let data_json = if model.is_aqueous_henry() {
+        data(model.data_metadata().clone())
+    } else {
+        json!({
             "components": data(ComponentDatabase::embedded()?.metadata()),
             "liquid_and_nrtl": data(LiquidDatabase::embedded()?.metadata()),
-        },
+        })
+    };
+    Ok(json!({
+        "model":{"id":m.identifier,"implementation":m.implementation_version,"formulation":m.formulation},
+        "data":data_json,
         "caloric_reference":{"id":c.identifier,"definition":c.definition},
     }))
 }
@@ -96,6 +133,15 @@ fn saturation_json(
     s: &ActivitySaturation,
     model: &ActivityModel,
 ) -> Result<Value> {
+    if model.is_aqueous_henry() {
+        return Ok(json!({
+            "case": case.id, "calculation": kind, "components": case.components,
+            "temperature_K": s.temperature_k, "pressure_Pa_absolute": s.pressure_pa,
+            "liquid_mole_fractions": s.liquid, "vapor_mole_fractions": s.vapor,
+            "convergence": {"iterations": s.iterations, "max_abs_ln_fugacity_residual": s.max_ln_fugacity_residual},
+            "provenance": provenance(model)?,
+        }));
+    }
     // NRTL validity of the saturated liquid (feed for bubble, incipient for dew).
     let liquid = model
         .nrtl()
@@ -115,13 +161,15 @@ fn saturation_json(
 }
 
 pub(crate) fn calculate(case: Case) -> Result<Value> {
+    let is_henry = case.model == "Aqueous-Henry-IG";
     if case.kij.is_some() || case.interaction_source.is_some() {
-        return Err(
-            "NRTL-IG takes interactions from the embedded dataset; omit kij and interaction_source"
-                .into(),
-        );
+        return Err(format!(
+            "{} takes data from embedded sources; omit kij and interaction_source",
+            case.model
+        )
+        .into());
     }
-    if case.root.is_some() {
+    if case.root.is_some() && !(is_henry && case.calculation.as_deref() == Some("homogeneous")) {
         return Err("root is not an input of NRTL-IG calculations; omit it".into());
     }
     let entries = case
@@ -135,13 +183,26 @@ pub(crate) fn calculate(case: Case) -> Result<Value> {
         entries,
         NormalizationPolicy::RequireUnitSum,
     )?;
-    let model = ActivityModel::from_databases(
-        &ComponentDatabase::embedded()?,
-        &LiquidDatabase::embedded()?,
-        &composition,
-        VaporModel::IdealGas,
-    )?;
-    let o = ActivityOptions::default();
+    let model = if is_henry {
+        ActivityModel::aqueous_henry(&composition)?
+    } else {
+        ActivityModel::from_databases(
+            &ComponentDatabase::embedded()?,
+            &LiquidDatabase::embedded()?,
+            &composition,
+            VaporModel::IdealGas,
+        )?
+    };
+    let o = if is_henry {
+        let [minimum_temperature_k, maximum_temperature_k] = HENRY_TEMPERATURE_RANGE_K;
+        ActivityOptions {
+            minimum_temperature_k,
+            maximum_temperature_k,
+            ..ActivityOptions::default()
+        }
+    } else {
+        ActivityOptions::default()
+    };
     let calculation = case.calculation.as_deref().unwrap_or("homogeneous");
     let temperature = || -> Result<Temperature> {
         Ok(Temperature::new(
@@ -160,6 +221,20 @@ pub(crate) fn calculate(case: Case) -> Result<Value> {
         Ok(())
     };
     match calculation {
+        "homogeneous" if is_henry => {
+            enthalpy_only_ph(calculation)?;
+            let (t, p) = (temperature()?, pressure()?);
+            let state = match case.root.as_deref() {
+                Some("smallest-volume") => model.liquid(t, p)?,
+                Some("largest-volume") => model.vapor(t, p)?,
+                _ => return Err("Aqueous-Henry-IG homogeneous root must be smallest-volume or largest-volume".into()),
+            };
+            Ok(json!({
+                "case":case.id, "calculation":calculation,"components":case.components,
+                "mole_fractions":model.fractions(),"temperature_K":t.value(),"pressure_Pa_absolute":p.value(),
+                "label":phase_label(state.phase),"properties":state_json(&state),"provenance":provenance(&model)?,
+            }))
+        }
         "bubble-pressure" | "dew-pressure" => {
             enthalpy_only_ph(calculation)?;
             if case.pressure_pa.is_some() {
@@ -195,7 +270,8 @@ pub(crate) fn calculate(case: Case) -> Result<Value> {
                 "temperature_K": r.temperature_k, "pressure_Pa_absolute": r.pressure_pa,
                 "enthalpy_J_per_mol": r.enthalpy(), "phase_count": r.phases.len(),
                 "molar_vapor_fraction": r.vapor_fraction(),
-                "bubble_pressure_Pa": r.bubble_pressure_pa, "dew_pressure_Pa": r.dew_pressure_pa,
+                "bubble_pressure_Pa": (!is_henry).then_some(r.bubble_pressure_pa),
+                "dew_pressure_Pa": (!is_henry).then_some(r.dew_pressure_pa),
                 "phases": phases_json(&r.phases),
                 "convergence": {"successive_substitution_iterations": r.iterations,
                     "max_abs_ln_fugacity_residual": r.max_ln_fugacity_residual,
@@ -227,7 +303,7 @@ pub(crate) fn calculate(case: Case) -> Result<Value> {
             }))
         }
         other => Err(format!(
-            "NRTL-IG calculation must be tp-flash, ph-flash, bubble-pressure, dew-pressure, bubble-temperature or dew-temperature (got {other})"
+            "{} calculation must be tp-flash, ph-flash, bubble-pressure, dew-pressure, bubble-temperature or dew-temperature (got {other})", case.model
         )
         .into()),
     }

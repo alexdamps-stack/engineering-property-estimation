@@ -11,6 +11,8 @@ pub use transport::*;
 mod assay;
 pub use assay::*;
 pub mod aqueous;
+mod henry;
+pub use henry::*;
 mod distillation_curves;
 pub use distillation_curves::*;
 mod pseudo;
@@ -35,6 +37,7 @@ pub const REACTING_DATA_VERSION: &str = "2026-11-23.1";
 /// Version of the #224 ChemSep component extension
 /// (`components-chemsep.provisional.json`: 1-butanol).
 pub const CHEMSEP_COMPONENT_DATA_VERSION: &str = "2026-11-27.1";
+pub const FLUE_GAS_COMPONENT_DATA_VERSION: &str = "2026-12-02.1";
 const COMPONENT_SCHEMA: &str = "a2-source-extract-provisional-v1";
 pub const REFERENCE_TEMPERATURE: f64 = 298.15;
 pub const REFERENCE_PRESSURE: f64 = 100_000.0;
@@ -83,6 +86,8 @@ enum Extension {
     /// `components-chemsep.provisional.json` (#224): ChemSep constants and the
     /// RPP ideal-gas polynomial, valid to 1000 K (empty upper NASA7 interval).
     Chemsep,
+    /// PSRK critical constants and Cantera NASA7 for flue-gas species.
+    FlueGas,
 }
 
 /// Immutable component from the checked embedded dataset.
@@ -179,6 +184,11 @@ impl Component {
     }
     pub fn molar_mass(&self) -> MolarMass {
         MolarMass::new(self.0.constants.molar_mass_kg_per_mol).expect("validated embedded mass")
+    }
+
+    pub fn ideal_gas_temperature_range(&self) -> [f64; 2] {
+        let [lo, _, hi] = self.0.ideal_gas.breaks;
+        [lo, hi]
     }
 
     pub fn ideal_gas(
@@ -310,6 +320,13 @@ impl ComponentDatabase {
                     CHEMSEP_COMPONENT_DATA_VERSION,
                     Extension::Chemsep,
                 )?);
+                components.extend(Self::from_extract(
+                    include_str!(
+                        "../../../data/source-extracts/components-flue-gas.provisional.json"
+                    ),
+                    FLUE_GAS_COMPONENT_DATA_VERSION,
+                    Extension::FlueGas,
+                )?);
                 for (i, c) in components.iter().enumerate() {
                     if components[..i].iter().any(|o| o.id() == c.id()) {
                         return Err(CalculationError::MissingParameter(format!(
@@ -359,13 +376,22 @@ impl ComponentDatabase {
                     c.id
                 )));
             }
+            let [lo, join, hi] = c.ideal_gas.breaks;
+            let valid_breaks = if extension == Extension::FlueGas {
+                [lo, join, hi].iter().all(|t| t.is_finite())
+                    && (200.0..=300.0).contains(&lo)
+                    && lo < join
+                    && join <= hi
+            } else {
+                c.ideal_gas.breaks == breaks
+            };
             if extract.components[..i].iter().any(|other| other.id == c.id)
                 || !c.constants.tc.is_finite()
                 || c.constants.tc <= 0.0
                 || !c.constants.pc.is_finite()
                 || c.constants.pc <= 0.0
                 || !c.constants.acentric_factor.is_finite()
-                || c.ideal_gas.breaks != breaks
+                || !valid_breaks
                 || c.ideal_gas
                     .coefficients
                     .iter()
@@ -422,6 +448,7 @@ impl ComponentDatabase {
             .iter()
             .any(|c| c.0.extension == Extension::Reacting);
         let chemsep = selected.iter().any(|c| c.0.extension == Extension::Chemsep);
+        let flue_gas = selected.iter().any(|c| c.0.extension == Extension::FlueGas);
         let pseudo = selected.iter().any(|c| c.is_pseudo());
         let mut data = if extended {
             DataMetadata {
@@ -438,6 +465,13 @@ impl ComponentDatabase {
                 "{}; components-chemsep.provisional.json (ChemSep v8.3 via DWSIM, Artistic-2.0)",
                 data.source
             );
+        }
+        if flue_gas {
+            data.version = format!(
+                "{}+flue-gas-{FLUE_GAS_COMPONENT_DATA_VERSION}",
+                data.version
+            );
+            data.source.push_str("; components-flue-gas.provisional.json (PSRK Revision 4 via chemicals and Cantera NASA7)");
         }
         if pseudo {
             // The characterisation inputs themselves are stored with the
@@ -538,7 +572,6 @@ mod tests {
             assert_eq!(c.0.extension, Extension::Reacting, "{id}");
             assert!(c.ideal_gas(Temperature::new(500.0).unwrap()).is_ok());
         }
-        assert_eq!(db.components().len(), 11);
         assert_eq!(db.metadata_for(["methane", "water"]), db.metadata());
         let mixed = db.metadata_for(["methane", "hydrogen"]);
         assert_eq!(

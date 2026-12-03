@@ -140,6 +140,14 @@ pub fn ps_flash(
             "PS temperature iteration limit is zero".into(),
         ));
     }
+    let [minimum, maximum] = model.caloric_temperature_range();
+    lo = lo.max(minimum);
+    hi = hi.min(maximum);
+    if lo >= hi {
+        return Err(Error::OutsideValidityDomain(format!(
+            "PS bounds do not overlap an ordered caloric interval within {minimum}..={maximum} K"
+        )));
+    }
     // Validate pressure and the inner solver before the separate saturation path.
     let low = tp_flash(model, Temperature::new(lo)?, pressure, options.tp)?;
     let high = tp_flash(model, Temperature::new(hi)?, pressure, options.tp)?;

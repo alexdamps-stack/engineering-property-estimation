@@ -211,3 +211,153 @@ fn nrtl_separator_keeps_inferred_regression_provenance_and_the_reference_split()
         Some("unassessed")
     );
 }
+
+#[test]
+fn henry_separator_closes_fugacity_components_and_energy_after_reload() {
+    let ids = [
+        "nitric-oxide",
+        "water",
+        "sulfur-dioxide",
+        "nitrogen-dioxide",
+    ];
+    let fractions = [0.098, 0.9, 0.001, 0.001];
+    let mut project = Project::new(PackageSelection::default_for(
+        PackageChoice::AqueousHenryIdealGas,
+        ids.map(String::from).to_vec(),
+        "",
+    ));
+    let fs = &mut project.flowsheet;
+    let feed = fs.add_unit(UnitKind::Feed);
+    let separator = fs.add_unit(UnitKind::Separator);
+    let gas = fs.add_unit(UnitKind::Product);
+    let water = fs.add_unit(UnitKind::Product);
+    fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(310.0),
+            pressure_pa: Some(101_325.0),
+            molar_flow_mol_s: Some(10.0),
+        },
+    );
+    project.feeds.insert(feed, fractions.to_vec());
+    let inlet = fs
+        .connect(PortRef::new(feed, 0), PortRef::new(separator, 0))
+        .unwrap();
+    let vapor = fs
+        .connect(PortRef::new(separator, 1), PortRef::new(gas, 0))
+        .unwrap();
+    let liquid = fs
+        .connect(PortRef::new(separator, 2), PortRef::new(water, 0))
+        .unwrap();
+    let project = Project::from_json(&project.to_json().unwrap()).unwrap();
+    let prepared = project.package.prepare().unwrap();
+    let package = prepared.package();
+    let result = solve_project(&project, &prepared, |_| ControlFlow::Continue(()), 0).unwrap();
+    assert_eq!(result.provenance.model, "Aqueous-Henry-IG");
+    let inlet = &result.streams[&inlet];
+    let vapor = &result.streams[&vapor];
+    let liquid = &result.streams[&liquid];
+    let x = &liquid.state.as_ref().unwrap().phases[0].mole_fractions;
+    let y = &vapor.state.as_ref().unwrap().phases[0].mole_fractions;
+    for (i, z) in fractions.into_iter().enumerate() {
+        let out = vapor.molar_flow_mol_s * y[i] + liquid.molar_flow_mol_s * x[i];
+        assert!((out / (10.0 * z) - 1.0).abs() < 1e-8, "{}", ids[i]);
+    }
+    let input_h = 10.0 * inlet.state.as_ref().unwrap().enthalpy_j_mol;
+    let output_h = liquid.molar_flow_mol_s * liquid.state.as_ref().unwrap().enthalpy_j_mol
+        + vapor.molar_flow_mol_s * vapor.state.as_ref().unwrap().enthalpy_j_mol;
+    assert!(((output_h - input_h) / input_h).abs() < 2e-9);
+
+    // Independent Sander rows: evaluate c = Hscp(T) p, then x = c / c_water.
+    for (i, hcp0, slope) in [
+        (0, 1.9e-5, 1500.0),
+        (2, 1.3e-2, 2900.0),
+        (3, 1.2e-4, 2400.0),
+    ] {
+        let hcp = hcp0 * (slope * (1.0_f64 / 310.0 - 1.0 / 298.15)).exp();
+        let expected = hcp * 101_325.0 * y[i] / (997.047 / 0.018_015_28);
+        assert!((x[i] / expected - 1.0).abs() < 1e-8, "{}", ids[i]);
+    }
+    let tp = package.tp(&fractions, 310.0, 101_325.0).unwrap();
+    let ph = package.ph(&fractions, 101_325.0, tp.enthalpy()).unwrap();
+    assert!((ph.temperature_k - 310.0).abs() < 1e-6);
+    let ps = package.ps(&fractions, 101_325.0, tp.entropy()).unwrap();
+    assert!((ps.temperature_k - 310.0).abs() < 1e-6);
+    assert!(!package.supports_multiphase_flash());
+    assert!(package.tp(&fractions, 310.0, 200_000.0).is_err());
+}
+
+#[test]
+fn cubic_flue_gas_ph_search_starts_inside_the_component_caloric_domain() {
+    let selection = PackageSelection::default_for(
+        PackageChoice::PengRobinson,
+        vec![
+            "nitrogen".into(),
+            "sulfur-trioxide".into(),
+            "hydrogen-bromide".into(),
+        ],
+        "Zero interactions for a dilute gas reference-state round trip",
+    );
+    let prepared = selection.prepare().unwrap();
+    let package = prepared.package();
+    assert_eq!(package.temperature_interval(), [300.0, 600.0]);
+    assert!(!package.supports_engineering_liquid_density());
+    let fractions = [0.9998, 0.0001, 0.0001];
+    let tp = package.tp(&fractions, 350.0, 101_325.0).unwrap();
+    let ph = package.ph(&fractions, 101_325.0, tp.enthalpy()).unwrap();
+    assert!((ph.temperature_k - 350.0).abs() < 1e-6);
+}
+
+#[test]
+fn flue_gas_catalog_includes_molecular_species_with_explicit_henry_limits() {
+    use thermo_data::{AqueousHenryDatabase, ComponentDatabase};
+    use thermo_types::{CalculationError, Temperature};
+
+    let db = ComponentDatabase::embedded().unwrap();
+    for (id, formula) in [
+        ("argon", "Ar"),
+        ("nitric-oxide", "NO"),
+        ("nitrogen-dioxide", "NO2"),
+        ("nitrous-oxide", "N2O"),
+        ("sulfur-dioxide", "SO2"),
+        ("sulfur-trioxide", "SO3"),
+        ("hydrogen-fluoride", "HF"),
+        ("hydrogen-chloride", "HCl"),
+        ("hydrogen-bromide", "HBr"),
+        ("hydrogen-iodide", "HI"),
+    ] {
+        let component = db.get(id).unwrap();
+        assert_eq!(component.formula(), formula);
+        assert!(
+            component
+                .ideal_gas(Temperature::new(310.0).unwrap())
+                .unwrap()
+                .heat_capacity
+                > 0.0
+        );
+    }
+    let henry = AqueousHenryDatabase::embedded().unwrap();
+    for id in ["sulfur-trioxide", "hydrogen-bromide", "hydrogen-iodide"] {
+        assert!(matches!(
+            henry.get(id),
+            Err(CalculationError::UnsupportedCapability(_))
+        ));
+    }
+    let hf = henry.get("hydrogen-fluoride").unwrap();
+    assert_eq!(
+        hf.solubility(Temperature::new(298.15).unwrap()).unwrap(),
+        130.0
+    );
+    assert!(hf.solubility(Temperature::new(300.0).unwrap()).is_err());
+    for ids in [vec!["water", "hydrogen-chloride"], vec!["nitric-oxide"]] {
+        assert!(
+            PackageSelection::default_for(
+                PackageChoice::AqueousHenryIdealGas,
+                ids.into_iter().map(String::from).collect(),
+                "",
+            )
+            .prepare()
+            .is_err()
+        );
+    }
+}
