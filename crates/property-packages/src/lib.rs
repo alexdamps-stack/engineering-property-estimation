@@ -12,6 +12,7 @@ mod liquid_density;
 pub use thermo_models::{CostaldLiquidDensity, EngineeringLiquidDensity};
 mod operations;
 pub use operations::{SaturationKind, SaturationSecondLiquid, SaturationState};
+pub mod water_utility;
 // Root selection of the homogeneous package operations.
 pub use thermo_models::RootSelection;
 mod transport;

@@ -61,6 +61,12 @@ quantity!(
     Negative
 );
 quantity!(
+    SpecificEnthalpy,
+    "Finite mass-specific enthalpy in J/kg on the calling package's caloric reference.",
+    |_: f64| true,
+    NonFinite
+);
+quantity!(
     PositiveDimensionless,
     "Strictly positive finite dimensionless scalar (for example Z).",
     |v| v > 0.0,

@@ -5,6 +5,7 @@ mod activity;
 mod cubic;
 mod derivatives;
 mod enrtl;
+pub mod if97;
 pub mod mea_pressure_screen;
 mod nrtl;
 pub use activity::*;

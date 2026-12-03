@@ -15,6 +15,7 @@ mod flash;
 mod gerg_density;
 mod gerg_flash;
 mod gerg_ph;
+pub mod if97;
 mod mixture_saturation;
 mod multiphase;
 mod ph;

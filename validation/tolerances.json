@@ -698,6 +698,26 @@
       },
       "domain": "Experimental CO2 partial-pressure screening for nominal ternary 30 wt% unloaded MEA at 313.15–393.15 K and 0.30–0.40 apparent loading.",
       "rationale": "Replay and continuity budgets are numerical. The factor and graph reading allowance describe screening against sparse simulator data, separately from experimental qualification."
+    },
+    {
+      "fixture": "validation/fixtures/utility-if97-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "release_relative": 5.1e-9,
+        "table_temperature_k": 0.00051,
+        "table_enthalpy_j_kg": 5.1,
+        "table_volume_relative": 0.0000051,
+        "table_cp_j_kg_k": 0.051,
+        "table_ph_temperature_k": 0.003,
+        "table_ph_quality_absolute": 0.00001,
+        "round_trip_temperature_k": 1e-8,
+        "round_trip_enthalpy_j_kg": 1e-7,
+        "round_trip_quality_absolute": 2e-15,
+        "saturation_inverse_relative": 1e-12,
+        "scaled_energy_balance": 2e-9
+      },
+      "domain": "IAPWS-IF97 stable utility water and steam in Regions 1, 2 and 4, with fixed release and independently tabulated cases, lever rule, PH and duty.",
+      "rationale": "Release and independent table budgets cover printed precision. PH inverse budgets propagate table enthalpy rounding. Round trips and duty closure use separate numerical budgets, with the established 2e-9 scaled energy-balance criterion."
     }
   ],
   "deferred": [
