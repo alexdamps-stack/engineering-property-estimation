@@ -101,3 +101,25 @@ explicitly selected ideal-gas vapor; embedded methanol/water data only, no
 `pressure_Pa`). See the [TP example](nrtl-tp-flash-methanol-water.json), the
 [bubble-temperature example](nrtl-bubble-temperature-methanol-water.json) and
 [A7 status](../docs/a7-status.md).
+
+## Cubic solver timing
+
+Run in release mode on the same machine and toolchain for both revisions.
+The benchmark reports the median and range of seven timed batches.
+
+```sh
+cargo run --release --locked -p flowsheet-core --example cubic_benchmark
+```
+
+First comparison for #253 and #254, against `506f77b4` on WSL2 (Ryzen 7 PRO
+4750U, Rust 1.99.1). Both builds used the same benchmark source.
+
+| Workload | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Five-component cubic model with new fractions | 0.531 µs | 0.029 µs | 18.3× |
+| PR-BM fugacity evaluation | 1.862 µs | 1.212 µs | 1.54× |
+| A8 PR-BM flowsheet solve | 27.452 ms | 15.526 ms | 1.77× |
+
+The full A8 `demonstration` JSON was byte-identical between revisions.
+These measurements cover the A8 mixer, cooler, valve and separator train.
+Recycle and column timings and per-solve work counters are tracked in #251.
