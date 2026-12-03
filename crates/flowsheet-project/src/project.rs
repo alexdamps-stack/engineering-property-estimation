@@ -686,6 +686,15 @@ pub fn solve_project(
             cancelled: false,
         });
     }
+    package
+        .package()
+        .require_flowsheet_equilibrium()
+        .map_err(|error| SolveFailure {
+            unit: None,
+            field: None,
+            message: error.to_string(),
+            cancelled: false,
+        })?;
     let feeds = project.feed_compositions().map_err(|issues| SolveFailure {
         unit: issues.first().map(|i| i.unit),
         field: None,

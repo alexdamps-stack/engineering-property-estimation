@@ -6,7 +6,8 @@ use flowsheet_core::units::simple_logical::CutterDestination;
 use flowsheet_core::{Flowsheet, UnitId, UnitSpec};
 use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage, Provenance};
 use property_packages::{
-    CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage, NrtlPackage,
+    AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage,
+    NrtlPackage,
 };
 use thermo_data::{ComponentDatabase, LiquidDatabase};
 use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
@@ -34,6 +35,9 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
     ui.label("Select a unit or stream to inspect it.");
     ui.separator();
     ui.strong(format!("Default model · {}", package.variant.label()));
+    if package.variant == PackageChoice::Amine {
+        ui.label("Pressure screening only. Open Property analysis from the Properties menu.");
+    }
     let change = ui.button("Change model");
     let edit = ui.button("Edit components");
     if change.clicked() {
@@ -78,10 +82,12 @@ pub(crate) fn project_properties(
             None
         }
     };
-    ui.label(format!(
-        "Interaction data · {}",
-        interaction_source(package)
-    ));
+    let data_label = if package.variant == PackageChoice::Amine {
+        "Pressure data"
+    } else {
+        "Interaction data"
+    };
+    ui.label(format!("{data_label} · {}", interaction_source(package)));
     if let Some(status) = &ed.status {
         ui.colored_label(crate::symbols::Theme::for_ui(ui).warning, status);
     }
@@ -102,10 +108,17 @@ pub(crate) fn project_properties(
     ui.horizontal(|ui| units_dropdown(ui, &mut ed.units));
 
     section_heading(ui, "Reference data");
-    project_section(ui, "Binary interactions", |ui| {
-        binary_interactions(ui, package)
-    });
-    project_section(ui, "PH bounds, model and data identity", |ui| {
+    if package.variant != PackageChoice::Amine {
+        project_section(ui, "Binary interactions", |ui| {
+            binary_interactions(ui, package)
+        });
+    }
+    let identity_label = if package.variant == PackageChoice::Amine {
+        "Model and data identity"
+    } else {
+        "PH bounds, model and data identity"
+    };
+    project_section(ui, identity_label, |ui| {
         package_identity(ui, package, cached.provenance.as_ref());
     });
     project_section(ui, "Pure-component database", |ui| {
@@ -158,6 +171,19 @@ pub(crate) fn units_dropdown(ui: &mut Ui, units: &mut DisplayUnits) {
 }
 
 fn model_scope(ui: &mut Ui, package: &PackageSelection) {
+    if package.variant == PackageChoice::Amine {
+        let [lo, hi] = AminePackage::TEMPERATURE_RANGE_K;
+        let [min_loading, max_loading] = AminePackage::LOADING_RANGE;
+        ui.label("Roster · Water, monoethanolamine and carbon dioxide.");
+        ui.label(format!(
+            "Nominal 30 wt% unloaded MEA · {lo:.2}–{hi:.2} K · {min_loading:.2}–{max_loading:.2} mol CO₂/mol MEA."
+        ));
+        ui.colored_label(
+            crate::symbols::Theme::for_ui(ui).warning,
+            AminePackage::SOLVE_LIMITATION,
+        );
+        return;
+    }
     let (temperature, pressure, note) = match package.variant {
         PackageChoice::EosCg2021 => (
             EosCgPackage::TEMPERATURE_RANGE_K,
@@ -287,10 +313,12 @@ fn nrtl_sources(ui: &mut Ui, components: &[String]) {
 }
 
 fn package_identity(ui: &mut Ui, package: &PackageSelection, provenance: Option<&Provenance>) {
-    ui.label(format!(
-        "PH temperature search bounds · {}–{} K",
-        package.ph_minimum_temperature_k, package.ph_maximum_temperature_k
-    ));
+    if package.variant != PackageChoice::Amine {
+        ui.label(format!(
+            "PH temperature search bounds · {}–{} K",
+            package.ph_minimum_temperature_k, package.ph_maximum_temperature_k
+        ));
+    }
     if let Some(prov) = provenance {
         ui.label(format!("Model · {} ({})", prov.model, prov.model_version));
         let data = if package.variant == PackageChoice::EosCg2021 {

@@ -737,10 +737,15 @@ impl Editor {
                     .into(),
             );
         };
-        if let Err(e) = &self.package_cache.get(package).built {
-            return Some(format!("The property package cannot be built: {e}"));
-        }
-        None
+        let prepared = match &self.package_cache.get(package).built {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(format!("The property package cannot be built: {error}")),
+        };
+        prepared
+            .package()
+            .require_flowsheet_equilibrium()
+            .err()
+            .map(|error| error.to_string())
     }
 
     /// Why a solve cannot start now, if it cannot.

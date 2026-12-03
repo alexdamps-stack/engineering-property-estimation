@@ -826,7 +826,13 @@ fn status_bar(ui: &mut Ui, ed: &mut Editor, messages_enabled: bool) -> bool {
     let fps = ed.fingerprints();
     let failure = ed.failure.as_ref();
     let failed = failure.is_some_and(|f| f.inputs == fps.combined());
-    let status = if let Some((done, total, iteration)) = ed.solve_progress() {
+    let status = if ed
+        .package
+        .as_ref()
+        .is_some_and(|p| p.variant == flowsheet_project::PackageChoice::Amine)
+    {
+        RichText::new("Pressure screening · Solve unavailable").color(theme.warning)
+    } else if let Some((done, total, iteration)) = ed.solve_progress() {
         let mut text = format!("Solving {done}/{total}…");
         if iteration > 0 {
             text.push_str(&format!(" Recycle iteration {iteration}"));

@@ -78,6 +78,9 @@ not calls to the software projects from which they were transcribed.
 - `thermo-data` owns parameter access and provenance; `thermo-models` implements thermodynamic formulations.
 - `thermo-solvers` owns iteration and convergence diagnostics, keeping numerical algorithms separate from formulations.
 - `property-packages` assembles supported combinations of data, models, and solvers.
+  The experimental Amine Package exposes a bounded CO₂ partial-pressure
+  capability without TP/PH flowsheet solving.
+  [Amine Package](mea-pressure-estimate.md)
 - `flowsheet-core` consumes property capabilities and owns stream/unit-operation calculations.
 - `flowsheet-project` owns persistence and result currency; it does not depend on a GUI framework.
 - `thermo-bridge` translates between the foreign-host JSON contract and `property-packages`; it adds no calculations.
