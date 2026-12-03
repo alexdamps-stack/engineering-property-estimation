@@ -32,9 +32,11 @@
 //! can instead use Kister–Gill, Stichlmair, or a vendor rating.
 //! Bravo–Rocha–Fair (structured packings) is not implemented.
 
+mod catalog;
 #[cfg(test)]
 mod pall_ring_hydraulics;
 mod stichlmair;
+pub use catalog::{PackingCatalogEntry, PackingFamily, packing_catalog};
 pub(super) use stichlmair::StichlmairBed;
 
 /// Standard acceleration of gravity, m/s².

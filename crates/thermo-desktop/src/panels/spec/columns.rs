@@ -1,13 +1,16 @@
 //! Specification forms of the columns group; owned by the columns work
 //! package.
 
-use eframe::egui::{ComboBox, DragValue, FontSelection, RichText, TextWrapMode, Ui, WidgetText};
+use eframe::egui::{
+    self, ComboBox, DragValue, FontSelection, RichText, TextWrapMode, Ui, WidgetText,
+};
 use flowsheet_core::units::columns::packing::{
     MAX_RATE_SEGMENTS, PackedCalculation, PackedSectionBasis, PackedSectionSpec, RateBasedSpec,
     StageRounding,
 };
 use flowsheet_core::units::columns::packing_data::{
-    FloodingCorrelation, Packing, PressureDropCorrelation, WettingSurface,
+    FloodingCorrelation, Packing, PackingFamily, PressureDropCorrelation, WettingSurface,
+    packing_catalog,
 };
 use flowsheet_core::units::columns::{
     BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget, CurveBasis,
@@ -992,14 +995,7 @@ fn rate_based_form(
         Quantity::Length,
         units,
     );
-    let names: Vec<&str> = Packing::ALL.iter().map(|p| p.data().name).collect();
-    let current = Packing::ALL
-        .iter()
-        .position(|p| *p == rate.packing)
-        .expect("library packing");
-    if let Some(index) = choice(ui, "Packing", current, &names) {
-        rate.packing = Packing::ALL[index];
-    }
+    packing_chooser(ui, &mut rate.packing);
     let data = rate.packing.data();
     note_row(
         ui,
@@ -1207,6 +1203,118 @@ fn rate_based_form(
         ui,
         "Trace components (at most 1 mol%) may be left out of a phase's transport properties. Coupled pressure requires the gas inlet pressure to reach the calculated bed bottom pressure.",
     );
+}
+
+#[derive(Clone)]
+struct PackingBrowser {
+    filter: Option<PackingFamily>,
+    selected: &'static str,
+}
+
+fn packing_chooser(ui: &mut Ui, packing: &mut Packing) {
+    let id = ui.make_persistent_id("rate based packing catalog");
+    let mut browser = ui.data_mut(|data| data.get_temp::<PackingBrowser>(id));
+
+    ui.label("Packing");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(packing.data().name);
+        if ui.button("Browse packings").clicked() {
+            browser = Some(PackingBrowser {
+                filter: None,
+                selected: packing.data().name,
+            });
+        }
+    });
+    ui.end_row();
+
+    if let Some(state) = &mut browser {
+        let dialog = egui::Modal::new(id).show(ui.ctx(), |ui| {
+            ui.set_min_width(440.0);
+            ui.heading("Packing catalog");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut state.filter, None, "All packings");
+                ui.selectable_value(&mut state.filter, Some(PackingFamily::Random), "Random");
+                ui.selectable_value(
+                    &mut state.filter,
+                    Some(PackingFamily::Structured),
+                    "Structured",
+                );
+            });
+
+            let filter = state.filter;
+            let visible = || {
+                packing_catalog().filter(move |entry| filter.is_none_or(|f| f == entry.family))
+            };
+            if !visible().any(|entry| entry.name == state.selected)
+                && let Some(entry) = visible().next()
+            {
+                state.selected = entry.name;
+            }
+            egui::Grid::new("packing catalog entries")
+                .striped(true)
+                .show(ui, |ui| {
+                    for heading in ["Packing", "Area (m2/m3)", "Void (%)", "Use"] {
+                        ui.strong(heading);
+                    }
+                    ui.end_row();
+                    for entry in visible() {
+                        if ui.selectable_label(state.selected == entry.name, entry.name).clicked() {
+                            state.selected = entry.name;
+                        }
+                        ui.label(format!("{}", entry.specific_area_m2_m3));
+                        ui.label(format!("{:.1}", 100.0 * entry.void_fraction));
+                        ui.label(if entry.packing.is_some() {
+                            "Rate-based"
+                        } else {
+                            "Reference"
+                        });
+                        ui.end_row();
+                    }
+                });
+
+            let entry = visible().find(|entry| entry.name == state.selected);
+            ui.separator();
+            if let Some(entry) = entry {
+                ui.label(format!("{} packing, {}", entry.family.label(), entry.material));
+                if let Some(size) = entry.nominal_size_m {
+                    ui.label(format!("Nominal size: {:.0} mm", size * 1000.0));
+                }
+                if let Some(url) = entry.reference_url {
+                    ui.hyperlink_to(entry.source, url);
+                } else {
+                    ui.label(entry.source);
+                }
+                ui.label(if entry.packing.is_some() {
+                    "Onda mass transfer. Choose the pressure-drop and flooding methods in the section settings."
+                } else {
+                    "Reference geometry only. Rate-based methods for this packing are not qualified."
+                });
+            }
+
+            ui.horizontal(|ui| {
+                let selection = entry.and_then(|entry| entry.packing);
+                if ui.add_enabled(selection.is_some(), egui::Button::new("Use packing")).clicked()
+                    && let Some(selection) = selection
+                {
+                    *packing = selection;
+                    true
+                } else {
+                    ui.button("Cancel").clicked()
+                }
+            }).inner
+        });
+        if dialog.inner || dialog.should_close() {
+            browser = None;
+        }
+    }
+
+    ui.data_mut(|data| {
+        if let Some(browser) = browser {
+            data.insert_temp(id, browser);
+        } else {
+            data.remove::<PackingBrowser>(id);
+        }
+    });
 }
 
 fn key_field(ui: &mut Ui, label: &str, key: &mut Option<String>, components: &[String]) {
