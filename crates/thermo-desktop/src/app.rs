@@ -119,7 +119,7 @@ impl FlowsheetApp {
     /// Restores application-wide panel and appearance preferences from desktop storage.
     pub fn with_saved_workspace_layout(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
         self.workspace_layout = WorkspaceLayout::load(storage);
-        self.theme_preset = ThemePreset::load(storage);
+        self.theme_preset = Some(ThemePreset::load(storage).unwrap_or(ThemePreset::LightClassic));
         self
     }
 

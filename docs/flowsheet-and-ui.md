@@ -209,7 +209,7 @@ Each unit and stream has one status. Status uses **color, shape and text**. Equi
 
 Messages with an associated unit link to it. Click a link or activate it with the keyboard to select the unit, bring it into view and open its inspector. When the message names a specification the inspector can identify, it scrolls to the corresponding control and gives it keyboard focus. Other linked messages show the diagnostic alongside the unit's specifications. Flowsheet-wide messages stay in the Messages pane.
 
-Open **View → Theme** to choose Light Classic, Dark Classic, Blueprint, Drafting Paper or High Contrast. The setting applies to Flowsheet and Properties and is saved as a desktop preference. Before a preset is selected, the app uses the system's light or dark appearance.
+Open **View → Theme** to choose Light Classic, Dark Classic, Blueprint, Drafting Paper or High Contrast. The setting applies to Flowsheet and Properties and is saved as a desktop preference. Light Classic is the default until a different preset is saved.
 
 Use **View → Stream overlay** to color solved material streams by absolute pressure, temperature or phase. The pressure and temperature legends show the range of current results in the active display units. Stale, failed and unavailable results use status marks.
 

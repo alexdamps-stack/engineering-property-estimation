@@ -93,11 +93,13 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
     let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/demonstration.flowsheet.json");
     let mut h = harness_at_scale(
-        FlowsheetApp::with_file(example),
+        FlowsheetApp::with_file(example)
+            .with_saved_workspace_layout(Some(&LayoutStorage::default())),
         egui::Theme::Dark,
         vec2(800.0, 500.0),
         1.25,
     );
+    assert_eq!(h.ctx.theme(), egui::Theme::Light);
     let project = h.state().editor().to_project().unwrap().to_json().unwrap();
     let choose = |h: &mut Harness<FlowsheetApp>, label: &str| {
         h.get_by_role_and_label(Role::MenuItem, "View").click();
