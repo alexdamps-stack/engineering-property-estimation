@@ -93,8 +93,8 @@ The package provides gas state points for future evaporative-equipment
 balances and a bounded prescribed-temperature cooling balance. Wet-bulb,
 fog, frost, transport, PS, PH, cooling-tower and installed equipment
 modes are outside the delivered capabilities. The warm-liquid IF97 slice
-is scoped to humid-air calculations. A general water utility still needs
-its own package and qualification.
+is scoped to humid-air calculations. General water uses the separately
+verified [water and steam utility package](utility-if97-water.md).
 
 ## Hosted checks
 

@@ -2,8 +2,9 @@ use std::ops::ControlFlow;
 
 use flowsheet_core::{PortRef, StreamId, ThermalSpec, UnitKind, UnitSpec, UtilityService};
 use flowsheet_project::{
-    CubicVariantChoice, Currency, Project, ProjectError, UtilityAssignment, UtilityProfile,
-    UtilityState, demonstration, require_utility_evaluator, solve_project,
+    CubicVariantChoice, Currency, EnergyStreamResult, Project, ProjectError, UtilityAssignment,
+    UtilityMassBasis, UtilityPhase, UtilityProfile, UtilityState, demonstration, evaluate_utility,
+    solve_project,
 };
 use serde_json::{Value, json};
 use thermo_types::CalculationError;
@@ -65,7 +66,7 @@ fn older_project_with_a_planning_label_has_no_implicit_header() {
 }
 
 #[test]
-fn all_services_round_trip_and_require_a_qualified_evaluator() {
+fn all_services_round_trip_and_use_their_qualified_evaluator() {
     let (mut project, id) = project_with_duty();
     let dry_air = tp(297.15, 101_325.0);
     let humid_air = UtilityState::HumidAir {
@@ -111,17 +112,17 @@ fn all_services_round_trip_and_require_a_qualified_evaluator() {
         ),
         (
             UtilityService::EthyleneGlycol,
-            tp(258.0, 250_000.0),
-            tp(270.0, 180_000.0),
+            tp(285.0, 250_000.0),
+            tp(305.0, 180_000.0),
             Some(0.35),
         ),
         (
             UtilityService::PropyleneGlycol,
-            tp(259.0, 200_000.0),
-            tp(270.0, 150_000.0),
+            tp(285.0, 200_000.0),
+            tp(305.0, 150_000.0),
             Some(0.4),
         ),
-        (UtilityService::DryAir, dry_air, tp(315.0, 101_000.0), None),
+        (UtilityService::DryAir, dry_air, tp(315.0, 101_325.0), None),
         (UtilityService::HumidAir, humid_air, humid_air, None),
     ];
     for (service, supply, return_state, glycol_mass_fraction) in cases {
@@ -133,11 +134,22 @@ fn all_services_round_trip_and_require_a_qualified_evaluator() {
             glycol_mass_fraction,
             project_default: true,
         };
+        let result = evaluate_utility(&profile).unwrap();
+        let (model, phase, quality) = match service {
+            UtilityService::SteamLp => ("iapws", UtilityPhase::Vapor, Some(1.0)),
+            UtilityService::SteamMp => ("iapws", UtilityPhase::WetSteam, Some(0.9)),
+            UtilityService::SteamHp => ("iapws", UtilityPhase::Vapor, None),
+            UtilityService::Water => ("iapws", UtilityPhase::Liquid, None),
+            UtilityService::EthyleneGlycol | UtilityService::PropyleneGlycol => {
+                ("aqueous-glycol", UtilityPhase::Liquid, None)
+            }
+            UtilityService::DryAir => ("lemmon", UtilityPhase::Vapor, None),
+            UtilityService::HumidAir => ("ashrae", UtilityPhase::Vapor, None),
+        };
+        assert!(result.model.identifier.starts_with(model));
+        assert_eq!(result.supply.phase, phase);
+        assert_eq!(result.supply.quality_mass_fraction, quality);
         project.utilities.save_profile(None, profile).unwrap();
-        assert!(matches!(
-            require_utility_evaluator(service),
-            Err(CalculationError::UnsupportedCapability(_))
-        ));
     }
     let water = project
         .utilities
@@ -355,5 +367,222 @@ fn invalid_utility_inputs_and_references_are_rejected() {
     assert!(matches!(
         Project::from_json(&dangling.to_string()),
         Err(ProjectError::Invalid(_))
+    ));
+}
+
+#[test]
+fn current_heat_duty_infers_a_signed_balance_without_altering_duty() {
+    let (mut project, id) = project_with_duty();
+    let mut profile = water("Cooling loop", false);
+    let evaluation = evaluate_utility(&profile).unwrap();
+    let fps = project.fingerprints();
+    let fs = &project.flowsheet;
+    let original = project.results.as_ref().unwrap().energy_streams[&id].clone();
+    assert!(original.duty_w > 0.0);
+    let rates = evaluation.infer_mass_rate(fs, id, &original, &fps).unwrap();
+    assert_eq!(
+        rates.utility.value(),
+        original.duty_w
+            / (evaluation.return_state.enthalpy.value() - evaluation.supply.enthalpy.value())
+    );
+    assert_eq!(rates.condensate, None);
+    let duty = |duty_w| EnergyStreamResult {
+        duty_w,
+        ..original.clone()
+    };
+    assert!(matches!(
+        evaluation.infer_mass_rate(fs, id, &duty(-1.0), &fps),
+        Err(CalculationError::OutsideValidityDomain(_))
+    ));
+    assert_eq!(
+        evaluation
+            .infer_mass_rate(fs, id, &duty(0.0), &fps)
+            .unwrap()
+            .utility
+            .value(),
+        0.0
+    );
+    assert!(matches!(
+        evaluation.infer_mass_rate(fs, id, &duty(f64::NAN), &fps),
+        Err(CalculationError::InvalidInput(_))
+    ));
+    profile.return_state = profile.supply;
+    let equal = evaluate_utility(&profile).unwrap();
+    assert!(
+        equal
+            .infer_mass_rate(fs, id, &original, &fps)
+            .unwrap_err()
+            .to_string()
+            .contains("cannot carry")
+    );
+    assert!(
+        equal
+            .infer_mass_rate(fs, id, &duty(0.0), &fps)
+            .unwrap_err()
+            .to_string()
+            .contains("indeterminate")
+    );
+    let cooler = fs.stream(id).unwrap().from.unit;
+    assert!(project.flowsheet.set_spec(
+        cooler,
+        UnitSpec::HeatExchange {
+            thermal: ThermalSpec::OutletTemperature(Some(250.0)),
+            pressure_drop_pa: 0.0,
+        }
+    ));
+    assert!(matches!(
+        evaluation.infer_mass_rate(&project.flowsheet, id, &original, &project.fingerprints()),
+        Err(CalculationError::UnsupportedCapability(_))
+    ));
+    assert_eq!(
+        project.results.as_ref().unwrap().energy_streams[&id],
+        original
+    );
+}
+
+#[test]
+fn evaluation_enforces_backend_domains_and_phase_intent() {
+    let mut profile = water("Water", false);
+    for bad_state in [
+        tp(500.0, 100_000.0),
+        tp(300.0, 17_000_000.0),
+        UtilityState::SaturatedCondensate { pressure_pa: 900.0 },
+    ] {
+        profile.supply = bad_state;
+        assert!(matches!(
+            evaluate_utility(&profile),
+            Err(CalculationError::OutsideValidityDomain(_))
+        ));
+    }
+    profile.service = UtilityService::SteamHp;
+    profile.supply = UtilityState::SuperheatedSteam {
+        temperature_k: 300.0,
+        pressure_pa: 1_000_000.0,
+    };
+    assert!(matches!(
+        evaluate_utility(&profile),
+        Err(CalculationError::OutsideValidityDomain(_))
+    ));
+    profile.service = UtilityService::EthyleneGlycol;
+    profile.glycol_mass_fraction = Some(0.4277);
+    profile.supply = tp(290.0, 100_000.0);
+    assert!(matches!(
+        evaluate_utility(&profile),
+        Err(CalculationError::OutsideValidityDomain(_))
+    ));
+    profile.glycol_mass_fraction = Some(0.15);
+    profile.supply = tp(255.0, 100_000.0);
+    assert!(matches!(
+        evaluate_utility(&profile),
+        Err(CalculationError::OutsideValidityDomain(_))
+    ));
+    profile.service = UtilityService::DryAir;
+    profile.glycol_mass_fraction = None;
+    profile.supply = tp(290.0, 101_324.0);
+    assert!(matches!(
+        evaluate_utility(&profile),
+        Err(CalculationError::OutsideValidityDomain(_))
+    ));
+}
+
+#[test]
+fn humid_air_cooling_accounts_for_drain_and_uses_dry_air_rate() {
+    use property_packages::utility_air::{HumidAirPackage, MoistureSpec};
+    use thermo_types::{Pressure, Temperature};
+
+    let (mut project, _) = project_with_duty();
+    let source = project.flowsheet.add_unit(UnitKind::EnergySource);
+    let heater = project.flowsheet.add_unit(UnitKind::Heater);
+    let pump = project.flowsheet.add_unit(UnitKind::Pump);
+    let shaft_source = project.flowsheet.add_unit(UnitKind::EnergySource);
+    let shaft_port = project
+        .flowsheet
+        .unit(pump)
+        .unwrap()
+        .ports()
+        .iter()
+        .position(|p| p.name == "power")
+        .unwrap();
+    let id = project
+        .flowsheet
+        .connect(PortRef::new(source, 0), PortRef::new(heater, 2))
+        .unwrap();
+    let shaft = project
+        .flowsheet
+        .connect(
+            PortRef::new(shaft_source, 0),
+            PortRef::new(pump, shaft_port),
+        )
+        .unwrap();
+    let fps = project.fingerprints();
+    let duty = |stream| EnergyStreamResult {
+        fingerprint: fps.stream(&project.flowsheet, stream).unwrap(),
+        duty_w: 197_000.0,
+    };
+    let mut profile = UtilityProfile {
+        name: "Humid heat recovery".into(),
+        service: UtilityService::HumidAir,
+        supply: UtilityState::HumidAir {
+            temperature_k: 303.15,
+            pressure_pa: 101_325.0,
+            humidity_ratio_kg_kg_dry_air: 0.0133,
+        },
+        return_state: UtilityState::HumidAirCoolingReturn {
+            temperature_k: 283.15,
+        },
+        glycol_mass_fraction: None,
+        project_default: false,
+    };
+    let result = evaluate_utility(&profile).unwrap();
+    let backend = HumidAirPackage
+        .cool_at_constant_pressure(
+            Temperature::new(303.15).unwrap(),
+            Pressure::new(101_325.0).unwrap(),
+            MoistureSpec::HumidityRatio(0.0133),
+            Temperature::new(283.15).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(result.mass_basis, UtilityMassBasis::DryAir);
+    assert_eq!(result.condensate, backend.condensate);
+    assert_eq!(result.return_state.pressure.value(), 101_325.0);
+    let rates = result
+        .infer_mass_rate(&project.flowsheet, id, &duty(id), &fps)
+        .unwrap();
+    assert_eq!(
+        rates.utility.value(),
+        197_000.0 / backend.heat_removed_j_per_kg_dry_air
+    );
+    assert_eq!(
+        rates.condensate.unwrap().value(),
+        rates.utility.value() * backend.condensate.unwrap().mass_kg_per_kg_dry_air
+    );
+    assert!(matches!(
+        result.infer_mass_rate(&project.flowsheet, shaft, &duty(shaft), &fps),
+        Err(CalculationError::UnsupportedCapability(_))
+    ));
+    project
+        .utilities
+        .save_profile(None, profile.clone())
+        .unwrap();
+    let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert_eq!(loaded.utilities, project.utilities);
+
+    profile.return_state = UtilityState::HumidAir {
+        temperature_k: 283.15,
+        pressure_pa: 101_325.0,
+        humidity_ratio_kg_kg_dry_air: 0.006,
+    };
+    let unbalanced = evaluate_utility(&profile).unwrap();
+    assert_eq!(unbalanced.condensate, None);
+    assert!(matches!(
+        unbalanced.infer_mass_rate(&project.flowsheet, id, &duty(id), &fps),
+        Err(CalculationError::UnsupportedCapability(_))
+    ));
+    profile.return_state = UtilityState::HumidAirCoolingReturn {
+        temperature_k: 310.0,
+    };
+    assert!(matches!(
+        evaluate_utility(&profile),
+        Err(CalculationError::OutsideValidityDomain(_))
     ));
 }

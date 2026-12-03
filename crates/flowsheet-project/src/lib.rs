@@ -36,6 +36,7 @@ mod results;
 mod spreadsheet_csv;
 mod time;
 mod utility;
+mod utility_evaluation;
 
 pub use acceptance::{AcceptanceReport, run_acceptance};
 pub use demonstration::{
@@ -69,7 +70,11 @@ pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
 pub use time::format_utc;
 pub use utility::{
     UtilityAssignment, UtilityCatalog, UtilityProfile, UtilityProfileId, UtilityState,
-    require_utility_evaluator, required_utility_package,
+    required_utility_package,
+};
+pub use utility_evaluation::{
+    UtilityEvaluation, UtilityMassBasis, UtilityPhase, UtilityRates, UtilityStateResult,
+    evaluate_utility,
 };
 
 /// Revision of the flowsheet engine numerics recorded in result provenance.

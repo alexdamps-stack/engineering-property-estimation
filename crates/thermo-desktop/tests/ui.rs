@@ -263,7 +263,7 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
         .click();
     h.run();
     h.get_by_label("Required package · IAPWS-IF97 water and steam");
-    h.get_by_label("Fluid properties and utility flow are unavailable.");
+    h.get_by_label("Assign a profile to evaluate its utility states.");
 
     let ed = h.state().editor();
     assert_eq!(
@@ -360,6 +360,9 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     results.get_by_label("Site steam");
     results.get_by_label("5.00000 kW");
     results.get_by_label_contains("Solved");
+    h.get_by_label("Utility results");
+    h.get_by_label("Quality (kg/kg)");
+    h.get_by_label_contains("Utility mass rate ·");
     dropdown_trigger(&h, "Utility profile").scroll_to_me();
     h.run();
     dropdown_trigger(&h, "Utility profile").click();

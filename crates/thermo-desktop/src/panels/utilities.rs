@@ -2,9 +2,7 @@
 
 use eframe::egui::{self, Ui};
 use flowsheet_core::UtilityService;
-use flowsheet_project::{
-    UtilityCatalog, UtilityProfile, UtilityProfileId, UtilityState, require_utility_evaluator,
-};
+use flowsheet_project::{UtilityCatalog, UtilityProfile, UtilityProfileId, UtilityState};
 
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
@@ -192,9 +190,6 @@ impl Draft {
         }
         self.supply.show(ui, "Supply", self.service, true);
         self.return_state.show(ui, "Return", self.service, false);
-        if let Err(error) = require_utility_evaluator(self.service) {
-            ui.weak(error.to_string());
-        }
     }
 
     fn uses_glycol(&self) -> bool {
@@ -230,6 +225,7 @@ enum StateKind {
     SuperheatedSteam,
     SaturatedCondensate,
     HumidAir,
+    HumidAirCoolingReturn,
 }
 
 impl StateKind {
@@ -247,26 +243,32 @@ impl StateKind {
                 Self::WetSteam,
                 Self::SuperheatedSteam,
             ],
-            UtilityService::HumidAir => &[Self::HumidAir],
+            UtilityService::HumidAir if is_supply => &[Self::HumidAir],
+            UtilityService::HumidAir => &[Self::HumidAir, Self::HumidAirCoolingReturn],
+            UtilityService::Water => &[Self::TemperaturePressure, Self::SaturatedCondensate],
             _ => &[Self::TemperaturePressure],
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::TemperaturePressure => "Liquid condensate at specified temperature",
+            Self::TemperaturePressure => "Liquid at specified temperature",
             Self::SaturatedSteam => "Saturated steam (quality = 1)",
             Self::WetSteam => "Wet steam (specified quality)",
             Self::SuperheatedSteam => "Superheated steam",
             Self::SaturatedCondensate => "Saturated condensate (quality = 0)",
-            Self::HumidAir => "Humid air",
+            Self::HumidAir => "Specified humidity ratio",
+            Self::HumidAirCoolingReturn => "Equilibrium cooling at supply pressure",
         }
     }
 
     fn uses_temperature(self) -> bool {
         matches!(
             self,
-            Self::TemperaturePressure | Self::SuperheatedSteam | Self::HumidAir
+            Self::TemperaturePressure
+                | Self::SuperheatedSteam
+                | Self::HumidAir
+                | Self::HumidAirCoolingReturn
         )
     }
 }
@@ -333,6 +335,11 @@ impl StateDraft {
                 Some(temperature_k),
                 Some(humidity_ratio_kg_kg_dry_air),
             ),
+            HumidAirCoolingReturn { temperature_k } => {
+                let mut draft = Self::new(StateKind::HumidAirCoolingReturn);
+                draft.temperature = temperature_k.to_string();
+                return draft;
+            }
         };
         Self {
             kind,
@@ -359,13 +366,18 @@ impl StateDraft {
             {
                 self.kind = kind;
             }
-            text_field(
-                ui,
-                &format!("{endpoint} absolute pressure (Pa)"),
-                &mut self.pressure,
-            );
+            if self.kind != StateKind::HumidAirCoolingReturn {
+                text_field(
+                    ui,
+                    &format!("{endpoint} absolute pressure (Pa)"),
+                    &mut self.pressure,
+                );
+            }
             if self.kind.uses_temperature() {
-                let temperature = if self.kind == StateKind::HumidAir {
+                let temperature = if matches!(
+                    self.kind,
+                    StateKind::HumidAir | StateKind::HumidAirCoolingReturn
+                ) {
                     "dry-bulb temperature"
                 } else {
                     "temperature"
@@ -387,36 +399,48 @@ impl StateDraft {
                     &format!("{endpoint} humidity ratio (kg water/kg dry air)"),
                     &mut self.extra,
                 ),
+                StateKind::HumidAirCoolingReturn => {
+                    ui.weak(
+                        "Return humidity and any condensate are calculated from the supply state.",
+                    );
+                }
                 _ => {}
             }
         });
     }
 
     fn state(&self, endpoint: &str) -> Result<UtilityState, String> {
-        let pressure_pa = number(&self.pressure, &format!("{endpoint} absolute pressure"))?;
+        let pressure = || number(&self.pressure, &format!("{endpoint} absolute pressure"));
         let temperature = || number(&self.temperature, &format!("{endpoint} temperature"));
         Ok(match self.kind {
             StateKind::TemperaturePressure => UtilityState::TemperaturePressure {
                 temperature_k: temperature()?,
-                pressure_pa,
+                pressure_pa: pressure()?,
             },
-            StateKind::SaturatedSteam => UtilityState::SaturatedSteam { pressure_pa },
+            StateKind::SaturatedSteam => UtilityState::SaturatedSteam {
+                pressure_pa: pressure()?,
+            },
             StateKind::WetSteam => UtilityState::WetSteam {
-                pressure_pa,
+                pressure_pa: pressure()?,
                 quality_mass_fraction: number(&self.extra, &format!("{endpoint} quality"))?,
             },
             StateKind::SuperheatedSteam => UtilityState::SuperheatedSteam {
                 temperature_k: temperature()?,
-                pressure_pa,
+                pressure_pa: pressure()?,
             },
-            StateKind::SaturatedCondensate => UtilityState::SaturatedCondensate { pressure_pa },
+            StateKind::SaturatedCondensate => UtilityState::SaturatedCondensate {
+                pressure_pa: pressure()?,
+            },
             StateKind::HumidAir => UtilityState::HumidAir {
                 temperature_k: temperature()?,
-                pressure_pa,
+                pressure_pa: pressure()?,
                 humidity_ratio_kg_kg_dry_air: number(
                     &self.extra,
                     &format!("{endpoint} humidity ratio"),
                 )?,
+            },
+            StateKind::HumidAirCoolingReturn => UtilityState::HumidAirCoolingReturn {
+                temperature_k: temperature()?,
             },
         })
     }

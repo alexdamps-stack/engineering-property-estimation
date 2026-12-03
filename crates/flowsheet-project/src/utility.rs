@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flowsheet_core::{Flowsheet, PortMedium, StreamId, UtilityService};
 use serde::{Deserialize, Serialize};
-use thermo_types::CalculationError;
 
 use crate::ProjectError;
 
@@ -44,6 +43,10 @@ pub enum UtilityState {
         pressure_pa: f64,
         humidity_ratio_kg_kg_dry_air: f64,
     },
+    /// Return from cooling at the supply pressure, with equilibrium drainage.
+    HumidAirCoolingReturn {
+        temperature_k: f64,
+    },
 }
 
 impl UtilityState {
@@ -60,6 +63,7 @@ impl UtilityState {
             (SteamLp | SteamMp | SteamHp, SaturatedCondensate { pressure_pa }) if !is_supply => {
                 saturation_pressure(pressure_pa)
             }
+            (Water, SaturatedCondensate { pressure_pa }) => saturation_pressure(pressure_pa),
             (
                 SteamLp | SteamMp | SteamHp,
                 WetSteam {
@@ -106,6 +110,9 @@ impl UtilityState {
                     .then_some(())
                     .ok_or("humidity ratio must be finite and at least 0 kg water/kg dry air")
             }
+            (UtilityService::HumidAir, HumidAirCoolingReturn { temperature_k }) if !is_supply => {
+                validate_temperature(temperature_k)
+            }
             _ => Err("state condition is incompatible with the utility service"),
         }
     }
@@ -125,24 +132,18 @@ pub fn required_utility_package(service: UtilityService) -> &'static str {
     }
 }
 
-/// Checks whether an independently qualified native state evaluator is
-/// registered for this service. The planning-only manager ships no evaluators.
-pub fn require_utility_evaluator(service: UtilityService) -> Result<(), CalculationError> {
-    Err(CalculationError::UnsupportedCapability(format!(
-        "{} utility properties require a qualified {} evaluator",
-        service.label(),
-        required_utility_package(service)
-    )))
-}
-
 fn validate_tp(temperature_k: f64, pressure_pa: f64) -> Result<(), &'static str> {
-    if !temperature_k.is_finite() || temperature_k <= 0.0 {
-        return Err("temperature must be finite and greater than 0 K");
-    }
+    validate_temperature(temperature_k)?;
     if !pressure_pa.is_finite() || pressure_pa <= 0.0 {
         return Err("absolute pressure must be finite and greater than 0 Pa");
     }
     Ok(())
+}
+
+fn validate_temperature(temperature_k: f64) -> Result<(), &'static str> {
+    (temperature_k.is_finite() && temperature_k > 0.0)
+        .then_some(())
+        .ok_or("temperature must be finite and greater than 0 K")
 }
 
 fn saturation_pressure(pressure_pa: f64) -> Result<(), &'static str> {
