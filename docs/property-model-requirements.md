@@ -15,6 +15,8 @@ It builds on the [calculation contract](calculation-contract.md), the
 calculation contract governs units, identities, metadata and failures. The
 planned capabilities are tracked in #230 (#224–#229).
 
+Package requirements for steam, water, glycol coolant, and dry and humid air are defined separately. [Utility and energy stream requirements](utility-stream-requirements.md)
+
 ## 1. Fixed constraints
 
 1. **Native and in-process.** Every model, solver and correlation runs in

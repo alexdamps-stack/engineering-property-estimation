@@ -10,6 +10,9 @@ Only the unit operations and palette objects are compared. Analysis tools
 out of scope. The Aspen names are given so that users recognise the operation;
 they do not imply compatibility with either product.
 
+Each unit operation must define its energy closure and any required utility
+connections. [Utility and energy stream requirements](utility-stream-requirements.md)
+
 ## Current palette (12 items)
 
 | Palette item | Engine status | HYSYS equivalent | Aspen Plus equivalent |

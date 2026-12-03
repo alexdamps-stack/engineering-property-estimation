@@ -119,7 +119,7 @@ impl FlowsheetApp {
     /// Restores application-wide panel and appearance preferences from desktop storage.
     pub fn with_saved_workspace_layout(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
         self.workspace_layout = WorkspaceLayout::load(storage);
-        self.theme_preset = ThemePreset::load(storage);
+        self.theme_preset = Some(ThemePreset::load(storage).unwrap_or(ThemePreset::LightClassic));
         self
     }
 
@@ -526,6 +526,12 @@ impl FlowsheetApp {
                 }
                 self.workspace_tab = WorkspaceTab::Properties;
             }
+            Some(ProjectAction::ConnectEnergy(trigger, port, direction)) => {
+                self.canvas_dialog = Some(CanvasDialog::connect_energy(
+                    trigger,
+                    Some((port, direction)),
+                ));
+            }
             Some(ProjectAction::ShowCutter(unit)) => {
                 self.select_workspace_tab(WorkspaceTab::Flowsheet);
                 self.editor.selection = Some(Selection::Unit(unit));
@@ -672,6 +678,11 @@ impl FlowsheetApp {
                     }
                     if menu_bar::command(ui, "Connect…") {
                         self.canvas_dialog = Some(CanvasDialog::connect(trigger));
+                    }
+                    if menu_bar::command(ui, "Connect energy stream…") {
+                        self.select_workspace_tab(WorkspaceTab::Flowsheet);
+                        self.workspace_layout.inspector.visible = true;
+                        self.canvas_dialog = Some(CanvasDialog::connect_energy(trigger, None));
                     }
                 }
                 Menu::View => {

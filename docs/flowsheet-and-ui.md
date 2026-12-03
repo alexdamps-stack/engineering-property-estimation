@@ -36,7 +36,9 @@ A material stream holds:
 | Properties | Molar enthalpy and entropy, molar mass, mass flow, per-phase density, Z, and further properties the package supports |
 | Provenance | Property package, model and data versions, calculation status, solver diagnostics |
 
-Energy streams (#171, A17) carry a duty in W, positive in the stream direction, that is, into the destination unit; unit duties keep the convention "positive into the unit" (section 2.3). An energy stream connects energy ports only and is determined by exactly one end: an energy source (specified, or reporting the duty its unit calculates), a heater or cooler that calculates its duty, or a heater set to take its duty from the stream. Details: [A17 architecture](a17-architecture.md), section 7. Feeds use the default property package. A [stream cutter](stream-cutter.md) can switch a downstream region between PR and PR-BM on an acyclic flowsheet.
+Energy streams (#171, A17) carry a duty in W, positive in the stream direction, that is, into the destination unit; unit duties keep the convention "positive into the unit" (section 2.3). An energy stream connects energy ports only and is determined by exactly one end: an energy source (specified, or reporting the duty its unit calculates), a heater or cooler that calculates its duty, or a heater set to take its duty from the stream. Details: [A17 architecture](a17-architecture.md), section 7. Use the **Energy streams** results tab and the energy connection inspector to review duty and assign the intended utility service. Equipment that takes its duty from a stream requires a connected energy inlet. Utility fluid calculations require qualified packages as specified in the [utility stream requirements](utility-stream-requirements.md).
+
+Feeds use the default property package. A [stream cutter](stream-cutter.md) can switch a downstream region between PR and PR-BM on an acyclic flowsheet.
 
 ### 2.3 Unit operations and specifications — *implemented (A8)*
 
@@ -209,7 +211,7 @@ Each unit and stream has one status. Status uses **color, shape and text**. Equi
 
 Messages with an associated unit link to it. Click a link or activate it with the keyboard to select the unit, bring it into view and open its inspector. When the message names a specification the inspector can identify, it scrolls to the corresponding control and gives it keyboard focus. Other linked messages show the diagnostic alongside the unit's specifications. Flowsheet-wide messages stay in the Messages pane.
 
-Open **View → Theme** to choose Light Classic, Dark Classic, Blueprint, Drafting Paper or High Contrast. The setting applies to Flowsheet and Properties and is saved as a desktop preference. Before a preset is selected, the app uses the system's light or dark appearance.
+Open **View → Theme** to choose Light Classic, Dark Classic, Blueprint, Drafting Paper or High Contrast. The setting applies to Flowsheet and Properties and is saved as a desktop preference. Light Classic is the default until a different preset is saved.
 
 Use **View → Stream overlay** to color solved material streams by absolute pressure, temperature or phase. The pressure and temperature legends show the range of current results in the active display units. Stale, failed and unavailable results use status marks.
 

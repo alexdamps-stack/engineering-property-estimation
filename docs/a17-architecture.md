@@ -170,8 +170,9 @@ The result preserves the boundary contribution separately from heat duty.
   same identity (`PortSpec::same_port`) and re-indexes it; a change that
   would remove a connected port returns `SpecChangeError::ConnectedPortRemoved`
   and changes nothing (the desktop shows it in the status line).
-- Optional ports produce no "not connected" diagnostic. Every energy port of
-  an equipment unit is optional; the energy source/sink ports are required.
+- An equipment energy outlet or a locally calculated duty may leave an
+  optional port open. A specification that consumes stream duty requires
+  a connected energy inlet. Energy boundary ports are required.
 - `connect` rejects mixing media (`ConnectError::MediumMismatch`). Material
   streams are named `S<n>`, energy streams `Q<n>`.
 - Desktop: material inlets on the left, outlets on the right, energy inlets
@@ -206,6 +207,11 @@ Each energy stream must be determined by exactly one end
 - both determine: `DiagnosticKind::EnergyOverspecified`;
 - neither: `DiagnosticKind::EnergyUnderspecified`;
 - a consuming unit without its stream: `DiagnosticKind::EnergyStreamMissing`.
+
+Each unit operation defines its energy closure and connection requirements.
+The optional utility service label records the intended utility in the project.
+Fluid-backed modes also require explicit utility states, a qualified package,
+and independent evidence. [Utility stream requirements](utility-stream-requirements.md)
 
 The engine checks that a delivered duty equals the duty the unit used
 (relative 1e-9), stores `Calculation::energy_streams`, and the project keeps

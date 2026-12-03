@@ -28,10 +28,12 @@ mod reactors;
 mod recycle;
 mod unit;
 pub mod units;
+mod utility;
 
 pub use engine::*;
 pub use reaction::{ReactionBalance, ReactionTerms};
 pub use recycle::*;
+pub use utility::UtilityService;
 
 pub use flowsheet::{
     ConnectError, Diagnostic, DiagnosticKind, Flowsheet, MAX_IDENTIFIER, RestoreError,

@@ -39,6 +39,27 @@ impl CanvasDialog {
         }
     }
 
+    pub(crate) fn connect_energy(
+        return_focus: Id,
+        anchor: Option<(PortRef, PortDirection)>,
+    ) -> Self {
+        let mut form = ConnectionForm {
+            medium: Some(PortMedium::Energy),
+            ..ConnectionForm::default()
+        };
+        match anchor {
+            Some((port, PortDirection::Outlet)) => form.source = Some(port),
+            Some((port, PortDirection::Inlet)) => form.destination = Some(port),
+            None => {}
+        }
+        Self {
+            content: Content::Connect(form),
+            return_focus,
+            entering: true,
+            closing: false,
+        }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         !self.closing
     }
@@ -54,6 +75,9 @@ impl CanvasDialog {
         }
         let title = match self.content {
             Content::Select => "Equipment and streams",
+            Content::Connect(ref form) if form.medium == Some(PortMedium::Energy) => {
+                "Connect energy stream"
+            }
             Content::Connect(_) => "Connect ports",
         };
         let id = Id::unique(title);
@@ -147,20 +171,30 @@ fn select_item(ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
 struct ConnectionForm {
     source: Option<PortRef>,
     destination: Option<PortRef>,
+    medium: Option<PortMedium>,
     error: Option<String>,
 }
 
 impl ConnectionForm {
     fn show(&mut self, ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
         const SOURCE_ID: &str = "source_outlet";
+        const DESTINATION_ID: &str = "destination_inlet";
         ui.spacing_mut().combo_width = 270.0;
-        let source = port_selector(ui, &ed.fs, SOURCE_ID, PortDirection::Outlet, self.source);
+        let source = port_selector(
+            ui,
+            &ed.fs,
+            SOURCE_ID,
+            PortDirection::Outlet,
+            self.source,
+            self.medium,
+        );
         let destination = port_selector(
             ui,
             &ed.fs,
-            "destination_inlet",
+            DESTINATION_ID,
             PortDirection::Inlet,
             self.destination,
+            self.medium,
         );
         if let Some(source) = source {
             self.source = source;
@@ -173,7 +207,12 @@ impl ConnectionForm {
         let pair = self.source.zip(self.destination);
         let connect = ui.add_enabled(pair.is_some(), egui::Button::new("Connect"));
         if entering {
-            ui.memory_mut(|mem| mem.request_focus(trigger_id(ui, SOURCE_ID)));
+            let first_open_port = if self.source.is_some() && self.destination.is_none() {
+                DESTINATION_ID
+            } else {
+                SOURCE_ID
+            };
+            ui.memory_mut(|mem| mem.request_focus(trigger_id(ui, first_open_port)));
             ui.request_repaint();
         }
         if connect.clicked()
@@ -203,6 +242,7 @@ fn port_selector(
     id: &str,
     direction: PortDirection,
     selected: Option<PortRef>,
+    medium: Option<PortMedium>,
 ) -> Option<Option<PortRef>> {
     let (label, placeholder) = match direction {
         PortDirection::Outlet => ("Source outlet", "Choose an outlet"),
@@ -212,7 +252,9 @@ fn port_selector(
         unit.ports()
             .into_iter()
             .enumerate()
-            .filter(move |(_, spec)| spec.direction == direction)
+            .filter(move |(_, spec)| {
+                spec.direction == direction && medium.is_none_or(|medium| spec.medium == medium)
+            })
             .map(move |(index, _)| (Some(PortRef::new(unit.id, index)), None))
     });
     dropdown(
