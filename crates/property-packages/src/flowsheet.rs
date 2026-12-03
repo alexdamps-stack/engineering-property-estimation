@@ -18,8 +18,9 @@ use thermo_types::{
 };
 
 use crate::{
-    Convergence, CubicPackage, CubicSaturationKind, EngineeringLiquidDensity, EquilibriumPhase,
-    EquilibriumState, PhaseEnvelope, PhaseProperties, SaturationKind, SaturationState,
+    Convergence, CubicPackage, CubicSaturationKind, EngineeringLiquidDensity,
+    EquilibriumCo2PartialPressure, EquilibriumPhase, EquilibriumState, PhaseEnvelope,
+    PhaseProperties, SaturationKind, SaturationState,
 };
 
 mod multiphase;
@@ -43,6 +44,27 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError>;
+
+    /// Whether this package can be used to start a flowsheet solve. Pressure
+    /// screening models without TP/PH return `UnsupportedCapability`.
+    fn require_flowsheet_equilibrium(&self) -> Result<(), CalculationError> {
+        Ok(())
+    }
+
+    /// Whether the package provides the standalone CO₂ partial-pressure operation.
+    fn supports_equilibrium_co2_partial_pressure(&self) -> bool {
+        false
+    }
+
+    /// Equilibrium CO₂ partial pressure from apparent liquid mole fractions in
+    /// package order at T (K). No total pressure or phase state is calculated.
+    fn equilibrium_co2_partial_pressure(
+        &self,
+        _fractions: &[f64],
+        _temperature_k: f64,
+    ) -> Result<EquilibriumCo2PartialPressure, CalculationError> {
+        Err(unsupported("equilibrium CO₂ partial-pressure screening"))
+    }
 
     /// Opt-in to the PR/PR-BM stream cutter. The component IDs must refer to
     /// the canonical embedded records, and TP/PH must use this caloric basis.

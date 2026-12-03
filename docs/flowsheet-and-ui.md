@@ -143,10 +143,12 @@ use less space so the canvas stays usable. **Fit view** frames the equipment in
 the available canvas and keeps it framed as the canvas resizes, until you pan or
 zoom.
 
-Open **Flowsheet → MEA CO₂ pressure — Experimental…** for a standalone
-estimate of equilibrium CO₂ partial pressure in nominal 30 wt% aqueous MEA.
-The tool uses two manually entered screening inputs and keeps results in the
-desktop session. [Scope and comparison evidence](mea-pressure-estimate.md)
+Select **Amine Package — Experimental** for a water/MEA/CO₂ project and
+open **Properties → Property analysis** to evaluate equilibrium CO₂ partial
+pressure for an apparent liquid composition. The project saves the package
+selection and the analysis stays in the desktop session. Flowsheet solving
+requires TP and PH, which this pressure screen cannot provide.
+[Scope and comparison evidence](mea-pressure-estimate.md)
 
 ## 4. Proposals for the open items
 

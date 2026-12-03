@@ -19,7 +19,6 @@ use crate::canvas_dialog::CanvasDialog;
 use crate::component_editor::ComponentEditor;
 use crate::editor::{Editor, Selection, SolveBlocker};
 use crate::inventory_control;
-use crate::mea_pressure_screen::{self, MeaPressureScreen};
 use crate::menu_bar::{self, Menu};
 use crate::model_editor::ModelEditor;
 use crate::panels::{self, BottomTab, ProjectAction};
@@ -82,7 +81,6 @@ pub struct FlowsheetApp {
     canvas_dialog: Option<CanvasDialog>,
     allow_close: bool,
     inventory_control_open: bool,
-    mea_pressure_screen: MeaPressureScreen,
     title: String,
     /// Palette categories toggled away from [`palette_open_by_default`].
     palette_toggled: BTreeSet<PaletteCategory>,
@@ -344,14 +342,12 @@ impl eframe::App for FlowsheetApp {
         {
             self.canvas_dialog = None;
         }
-        if !self.dialog_open()
+        if self.inventory_control_open
+            && !self.dialog_open()
             && !self.allow_close
             && !ctx.input(|i| i.viewport().close_requested())
         {
-            if self.inventory_control_open {
-                inventory_control::show(&ctx, &mut self.inventory_control_open, &mut self.editor);
-            }
-            self.mea_pressure_screen.show(&ctx);
+            inventory_control::show(&ctx, &mut self.inventory_control_open, &mut self.editor);
         }
 
         if self.allow_close {
@@ -670,9 +666,6 @@ impl FlowsheetApp {
                     if menu_bar::item(ui, &inventory, Role::MenuItem) {
                         self.inventory_control_open = true;
                     }
-                    if menu_bar::command(ui, mea_pressure_screen::MENU_LABEL) {
-                        self.mea_pressure_screen.open();
-                    }
                     ui.separator();
                     if menu_bar::command(ui, "Equipment and streams…") {
                         self.canvas_dialog = Some(CanvasDialog::select(trigger));
@@ -833,7 +826,13 @@ fn status_bar(ui: &mut Ui, ed: &mut Editor, messages_enabled: bool) -> bool {
     let fps = ed.fingerprints();
     let failure = ed.failure.as_ref();
     let failed = failure.is_some_and(|f| f.inputs == fps.combined());
-    let status = if let Some((done, total, iteration)) = ed.solve_progress() {
+    let status = if ed
+        .package
+        .as_ref()
+        .is_some_and(|p| p.variant == flowsheet_project::PackageChoice::Amine)
+    {
+        RichText::new("Pressure screening · Solve unavailable").color(theme.warning)
+    } else if let Some((done, total, iteration)) = ed.solve_progress() {
         let mut text = format!("Solving {done}/{total}…");
         if iteration > 0 {
             text.push_str(&format!(" Recycle iteration {iteration}"));

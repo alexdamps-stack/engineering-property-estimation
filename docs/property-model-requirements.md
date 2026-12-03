@@ -59,6 +59,14 @@ Every unit in the core palette needs TP and PH: mixer, splitter, heater,
 cooler, heat exchanger, valve, separator, tank, fired heater, air cooler,
 multi-stream exchanger and component splitter.
 
+The experimental Amine Package participates in the package selection and
+project persistence workflow for pressure screening. Its capability is
+`equilibrium_co2_partial_pressure` for apparent H₂O/MEA/CO₂ composition
+and temperature. `require_flowsheet_equilibrium`, TP and PH return
+`UnsupportedCapability`, and the project and desktop prevent flowsheet
+solving with that selection. The phase and caloric operations below are
+unavailable for this package. [Amine scope and verification](mea-pressure-estimate.md)
+
 ### 2.2 Returned states
 
 `EquilibriumState` and each `EquilibriumPhase` must carry:

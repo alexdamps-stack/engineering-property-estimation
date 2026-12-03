@@ -308,6 +308,14 @@ impl SolventDataset {
         &self.metadata
     }
 
+    /// Molar masses of apparent water and amine, respectively, in kg/mol.
+    pub fn solvent_molar_masses_kg_per_mol(&self) -> [f64; 2] {
+        [
+            self.catalog.extract.water_molar_mass_kg_per_mol,
+            self.amine.molar_mass_kg_per_mol,
+        ]
+    }
+
     pub fn chemistry_domain(&self) -> SolventChemistryDomain {
         self.domain
     }

@@ -1,5 +1,6 @@
 use eframe::egui::{self, Key, Modifiers, RichText, ScrollArea, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
+use property_packages::AminePackage;
 
 use crate::app::DIALOG_INTERACTIONS;
 use crate::component_picker::{ComponentPicker, component_database};
@@ -119,6 +120,12 @@ impl ProjectSetup {
         if has_unsupported {
             ui.label("Choose a different model or edit the mixture.");
         }
+        let is_amine = self.model == Some(PackageChoice::Amine);
+        let incomplete_amine_roster =
+            is_amine && self.picker.selected.len() != AminePackage::COMPONENTS.len();
+        if incomplete_amine_roster {
+            ui.colored_label(Theme::for_ui(ui).error, AminePackage::ROSTER_REQUIREMENT);
+        }
         if let Some(model) = self.model {
             let interactions = match model {
                 PackageChoice::Gerg2008 => {
@@ -130,25 +137,33 @@ impl ProjectSetup {
                 PackageChoice::NrtlIdealGas => {
                     "Embedded methanol–water interactions. Ideal-gas vapor. Flash pressure range: 100–500,000 Pa."
                 }
+                PackageChoice::Amine => AminePackage::SOLVE_LIMITATION,
                 _ => "Binary interactions: all kij = 0, recorded as a synthetic approximation.",
             };
             ui.label(RichText::new(interactions).small());
             let [minimum, maximum] = model.temperature_range();
-            let [lo, hi] = &mut self.ph_interval;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("PH search interval");
-                ui.add(
-                    egui::DragValue::new(lo)
-                        .range(minimum..=maximum)
-                        .suffix(" K"),
-                );
-                ui.label("to");
-                ui.add(
-                    egui::DragValue::new(hi)
-                        .range(minimum..=maximum)
-                        .suffix(" K"),
-                );
-            });
+            if is_amine {
+                let [loading_min, loading_max] = AminePackage::LOADING_RANGE;
+                ui.label(format!(
+                    "Nominal 30 wt% unloaded MEA · {minimum:.2}–{maximum:.2} K · {loading_min:.2}–{loading_max:.2} mol CO₂/mol MEA."
+                ));
+            } else {
+                let [lo, hi] = &mut self.ph_interval;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("PH search interval");
+                    ui.add(
+                        egui::DragValue::new(lo)
+                            .range(minimum..=maximum)
+                            .suffix(" K"),
+                    );
+                    ui.label("to");
+                    ui.add(
+                        egui::DragValue::new(hi)
+                            .range(minimum..=maximum)
+                            .suffix(" K"),
+                    );
+                });
+            }
         }
         self.show_error(ui);
         ui.add_space(8.0);
@@ -163,7 +178,7 @@ impl ProjectSetup {
                 }
                 if ui
                     .add_enabled(
-                        self.supported.is_some() && !has_unsupported,
+                        self.supported.is_some() && !has_unsupported && !incomplete_amine_roster,
                         egui::Button::new("Create"),
                     )
                     .clicked()

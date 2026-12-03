@@ -1,4 +1,4 @@
-# Experimental MEA equilibrium CO₂ pressure estimate
+# Amine Package — Experimental
 
 ## Scope and predeclared comparison
 
@@ -45,19 +45,43 @@ versus **61.71 Pa** reported. The three other checks are readings from
 the same HYSYS traces used for construction. In particular, the exact
 matches at the warm construction points are interpolation endpoints.
 
-In Flowsheet Simulation, open **Flowsheet → MEA CO₂ pressure —
-Experimental…**. Enter temperature in kelvin and apparent loading in
-mol CO₂/mol MEA, then select **Estimate CO₂ partial pressure**.
-For 353.15 K and 0.35 mol/mol the central result is **2.750 kPa**,
-with engineering bounds of **1.833–4.124 kPa**.
+In Flowsheet Simulation, create a **New** project with exactly
+`water`, `monoethanolamine` and `carbon-dioxide`. Choose
+**Amine Package — Experimental**, then open **Properties → Property
+analysis**. Enter temperature and the three apparent liquid mole
+fractions, then select **Estimate CO₂ partial pressure**. For 80 °C
+(353.15 K in SI) enter the following mole fractions by component.
 
-The [native calculation](../crates/thermo-models/src/mea_pressure_screen.rs)
-returns the central pressure and both bounds in Pa, with
-`OutsideValidityDomain` for values outside either closed interval.
-The tool is session-only and independent of the project's selected model.
+| Component | Apparent mole fraction |
+|---|---:|
+| Water | 0.854234703366011 |
+| Monoethanolamine | 0.107974293802955 |
+| Carbon dioxide | 0.037791002831034 |
+
+This is 30 wt% unloaded MEA and 0.35 mol/mol loading. The central result
+is **2.750 kPa**, with engineering bounds of **1.833–4.124 kPa**.
+
+The [native package](../crates/property-packages/src/amine.rs) uses total
+apparent CO₂ divided by apparent MEA for loading, and MEA mass divided by
+MEA plus water mass for the unloaded weight basis. It reuses the apparent
+monoethanolamine identity (CAS 141-43-5) and water/MEA molar masses in the
+aqueous feed data. Mixture order follows the project. The roster must
+contain exactly the three named components. The mole fractions must be
+finite and nonnegative and sum to 1 within 1e-10. The unloaded MEA mass
+fraction must be within 1e-6 of 0.30 (±0.0001 weight percentage points).
+A computed loading within 1e-12 mol/mol of an endpoint may be rounded to
+that endpoint. These tolerances accommodate input and arithmetic rounding.
+
+The `Amine` package selection is saved in the project. This version uses
+the existing project temperature-bound fields for the fixed screening limits.
+The analysis input and result stay in the desktop session.
+The package operation returns pressures in Pa with model and data provenance.
+Out-of-domain states are refused. TP and PH are unavailable, so the app
+disables Solve and the project solve entry point refuses to run.
 The estimate covers pressure screening only. Species distributions,
 reactive flashes, enthalpy, acid gas blends and equipment sizing
 require separate models and evidence.
+[Apparent feed identity and molar masses](../data/source-extracts/aqueous-mea-v1.json)
 
 ### Numerical Aspen Plus comparison at 313.15 K
 
