@@ -11,6 +11,7 @@ use thermo_types::{
 use crate::ComponentDatabase;
 use crate::enrtl::ENRTL_NACL_V1;
 
+pub mod co2_water;
 pub mod solvent;
 
 const SCHEMA: &str = "aqueous-speciation-1";

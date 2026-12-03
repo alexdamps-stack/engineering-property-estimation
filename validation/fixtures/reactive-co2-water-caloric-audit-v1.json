@@ -1,0 +1,208 @@
+{
+  "schema": "reactive-co2-water-caloric-audit-1",
+  "tolerances": {
+    "finite_difference_enthalpy_j_mol": 0.02,
+    "finite_difference_cp_j_mol_k": 0.02,
+    "co2_dissolution_enthalpy_j_mol": 334.72,
+    "aqueous_co2_cp_j_mol_k": 14.0,
+    "pure_water_volume_relative": 0.0015,
+    "pure_water_cp_j_mol_k": 2.0,
+    "pure_water_sensible_enthalpy_j_mol": 5.0,
+    "pure_water_vaporization_enthalpy_j_mol": 150.0,
+    "pure_co2_vapor_volume_relative": 0.02,
+    "pure_co2_vapor_isothermal_enthalpy_j_mol": 50.0
+  },
+  "input_sha256": {
+    "validation/electrolytes/reactive-co2-water-caloric-inputs-v1.json": "79f383e08a996960d28efb80fdb384f08050f16d4ce5e0ce8a46722e200f802c",
+    "data/source-extracts/components.provisional.json": "072cc688e5b7bd782df43da63426cb542247c3064ba9a7f65d50308b9472b147",
+    "validation/electrolytes/generate-reactive-co2-water-reference.py": "f26892028e7b7f2ff1e5aa169d19121e6b64d7ef59c191cd14212edbf67a2f57",
+    "validation/electrolytes/reactive-co2-water-inputs-v1.json": "f16868fbcec08f97b1eba25fb3149b012126761b864558e382603a883a763d86",
+    "data/source-extracts/aqueous-speciation-v1.json": "b2d97913ac1e11b167e952c1fac47a2642bb21b83c013be93ccec0abb3cf0bd9",
+    "data/source-extracts/reactive-co2-water-v1.json": "ebd9dc321c6f9ad50945a891ddf6cb173de5b662d62cba7a520013d948283fe8",
+    "validation/electrolytes/audit-reactive-co2-water-calorics.py": "bde29153c6784b934fe9c80da6529d2b760e11ab96ab270c30bf3cf77f274417"
+  },
+  "results": {
+    "derivatives": [
+      {
+        "temperature_k": 298.15,
+        "standard": "psat",
+        "enthalpy_j_mol": -44064.2538055,
+        "cp_j_mol_k": 39.9323301602
+      },
+      {
+        "temperature_k": 298.15,
+        "standard": "henry",
+        "enthalpy_j_mol": -19063.6241511,
+        "cp_j_mol_k": 156.601337979
+      },
+      {
+        "temperature_k": 300.0,
+        "standard": "psat",
+        "enthalpy_j_mol": -43990.460328,
+        "cp_j_mol_k": 39.8433294268
+      },
+      {
+        "temperature_k": 300.0,
+        "standard": "henry",
+        "enthalpy_j_mol": -18774.2650111,
+        "cp_j_mol_k": 156.218703695
+      },
+      {
+        "temperature_k": 303.2,
+        "standard": "psat",
+        "enthalpy_j_mol": -43863.2270246,
+        "cp_j_mol_k": 39.6743325388
+      },
+      {
+        "temperature_k": 303.2,
+        "standard": "henry",
+        "enthalpy_j_mol": -18275.4355209,
+        "cp_j_mol_k": 155.547873235
+      }
+    ],
+    "co2_298_15_k_standard_comparisons": {
+      "g7_saturation_path": {
+        "henry_pa": 165644589.179,
+        "transfer_gibbs_on_molal_basis_j_mol": 8418.27505179,
+        "dissolution_h_j_mol": -19063.6241511,
+        "h_minus_berg_j_mol": 684.855848903,
+        "aqueous_co2_cp_j_mol_k": 193.736513287,
+        "within_h_budget": false,
+        "within_cp_budget": false
+      },
+      "g7_at_1_atm": {
+        "henry_pa": 165869050.571,
+        "transfer_gibbs_on_molal_basis_j_mol": 8421.63195879,
+        "dissolution_h_j_mol": -19058.3402573,
+        "h_minus_berg_j_mol": 690.139742721,
+        "aqueous_co2_cp_j_mol_k": 193.836725181,
+        "within_h_budget": false,
+        "within_cp_budget": false
+      },
+      "carroll_no_pressure_correction": {
+        "henry_pa": 161968000.815,
+        "transfer_gibbs_on_molal_basis_j_mol": 8362.63319007,
+        "dissolution_h_j_mol": -19426.4016482,
+        "h_minus_berg_j_mol": 322.07835182,
+        "aqueous_co2_cp_j_mol_k": 177.659770584,
+        "within_h_budget": true,
+        "within_cp_budget": false
+      },
+      "weiss_at_1_atm": {
+        "henry_pa": 165126970.447,
+        "transfer_gibbs_on_molal_basis_j_mol": 8410.5164909,
+        "dissolution_h_j_mol": -19795.3488493,
+        "h_minus_berg_j_mol": -46.8688493197,
+        "aqueous_co2_cp_j_mol_k": 231.348550374,
+        "within_h_budget": true,
+        "within_cp_budget": true
+      }
+    },
+    "state_and_fit_sensitivity": {
+      "hydrated_pool_minus_molecular_h_j_mol": 14.9775336995,
+      "g7_minus_berg_after_pressure_and_hydration_sensitivity_j_mol": 675.162209022,
+      "ln_h_change_to_match_fixed_slope_gap_over_envelope": 0.00453629519261,
+      "reported_low_temperature_ln_h_rmsd": 0.0189
+    },
+    "pressure_sensitivity": [
+      {
+        "temperature_k": 298.15,
+        "pressure_pa": 100000.0,
+        "g7_pressure_adjustment_ln_h": 0.00133588116414,
+        "g7_pressure_adjustment_h_j_mol": 5.23857881853,
+        "weiss_relative_henry_change_from_tp": -0.00314309816208
+      },
+      {
+        "temperature_k": 298.15,
+        "pressure_pa": 600000.0,
+        "g7_pressure_adjustment_ln_h": 0.00823394345236,
+        "g7_pressure_adjustment_h_j_mol": 22.3385788185,
+        "weiss_relative_henry_change_from_tp": 0.00375705431908
+      },
+      {
+        "temperature_k": 303.2,
+        "pressure_pa": 100000.0,
+        "g7_pressure_adjustment_ln_h": 0.00129885333622,
+        "g7_pressure_adjustment_h_j_mol": 5.80878796358,
+        "weiss_relative_henry_change_from_tp": 0.00112883708027
+      },
+      {
+        "temperature_k": 303.2,
+        "pressure_pa": 600000.0,
+        "g7_pressure_adjustment_ln_h": 0.00808202375584,
+        "g7_pressure_adjustment_h_j_mol": 22.9087879636,
+        "weiss_relative_henry_change_from_tp": 0.00794274842869
+      }
+    ],
+    "constant_volume_water_screen": [
+      {
+        "temperature_k": 298.15,
+        "volume_relative_error": 0.000223647427947,
+        "cp_error_j_mol_k": -1.72920673193,
+        "saturation_h_vap_error_j_mol": 76.7538055033,
+        "model_liquid_h_j_mol": -44052.451835,
+        "within_volume_budget": true,
+        "within_cp_budget": true,
+        "within_vaporization_budget": true
+      },
+      {
+        "temperature_k": 303.2,
+        "volume_relative_error": -0.00119052861552,
+        "cp_error_j_mol_k": -1.92262779043,
+        "saturation_h_vap_error_j_mol": 92.1270246235,
+        "model_liquid_h_j_mol": -43681.4448535,
+        "within_volume_budget": true,
+        "within_cp_budget": true,
+        "within_vaporization_budget": true
+      }
+    ],
+    "water_sensible_error_j_mol": -9.19301852215,
+    "water_within_sensible_budget": false,
+    "pure_co2_vapor_screen": [
+      {
+        "temperature_k": 298.15,
+        "model": "ideal",
+        "max_volume_relative_error": 0.0313517347322,
+        "isothermal_h_error_j_mol": 210.0,
+        "within_volume_budget": false,
+        "within_h_budget": false
+      },
+      {
+        "temperature_k": 298.15,
+        "model": "pure_co2_pressure_virial",
+        "max_volume_relative_error": 0.000599070788219,
+        "isothermal_h_error_j_mol": 10.3736836181,
+        "within_volume_budget": true,
+        "within_h_budget": true
+      },
+      {
+        "temperature_k": 303.2,
+        "model": "ideal",
+        "max_volume_relative_error": 0.0295707098206,
+        "isothermal_h_error_j_mol": 201.0,
+        "within_volume_budget": false,
+        "within_h_budget": false
+      },
+      {
+        "temperature_k": 303.2,
+        "model": "pure_co2_pressure_virial",
+        "max_volume_relative_error": 0.000501229224563,
+        "isothermal_h_error_j_mol": 7.81691738025,
+        "within_volume_budget": true,
+        "within_h_budget": true
+      }
+    ],
+    "weiss_poynting_ideal_vapor_tp_screen": [
+      {
+        "id": "VLE-1-303.1K",
+        "candidate_apparent_x_co2": 0.00104704216025,
+        "error_in_reported_uncertainties": 0.219718931688
+      },
+      {
+        "id": "VLE-2-303.1K",
+        "candidate_apparent_x_co2": 0.000876233574971,
+        "error_in_reported_uncertainties": 0.10389291618
+      }
+    ]
+  }
+}

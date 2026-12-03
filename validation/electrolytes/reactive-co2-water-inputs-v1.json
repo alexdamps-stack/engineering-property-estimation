@@ -1,0 +1,38 @@
+{
+  "schema": "reactive-co2-water-inputs-1",
+  "tolerances": {
+    "matched_apparent_moles": [2e-12, 1e-9],
+    "matched_species_moles": [2e-13, 2e-8],
+    "matched_fugacity_pa": [2e-8, 2e-9],
+    "component_or_element_balance_mol": [2e-12, 1e-10],
+    "charge_balance_equivalents": [2e-14, 0],
+    "ln_mass_action_or_fugacity": [2e-10, 0],
+    "observed_apparent_x_co2_in_standard_uncertainties": [1.5, 0]
+  },
+  "matched_states": [
+    {"id": "pure-water", "temperature_k": 298.15, "pressure_pa": 100000.0, "feed_moles": [1.0, 0.0]},
+    {"id": "trace-co2-liquid", "temperature_k": 298.15, "pressure_pa": 100000.0, "feed_moles": [1.0, 1e-10]},
+    {"id": "fixed-feed-vapor-appears", "temperature_k": 298.15, "pressure_pa": 100000.0, "feed_moles": [1.0, 0.0015]},
+    {"id": "fixed-feed-vapor-disappears", "temperature_k": 298.15, "pressure_pa": 600000.0, "feed_moles": [1.0, 0.0015]},
+    {"id": "bubble-side-liquid", "temperature_k": 300.0, "pressure_pa": 300000.0, "vapor_fraction_on_tie_line": -0.000001},
+    {"id": "bubble-side-split", "temperature_k": 300.0, "pressure_pa": 300000.0, "vapor_fraction_on_tie_line": 0.000001},
+    {"id": "dew-side-split", "temperature_k": 303.2, "pressure_pa": 600000.0, "vapor_fraction_on_tie_line": 0.999999},
+    {"id": "dew-side-vapor", "temperature_k": 303.2, "pressure_pa": 600000.0, "vapor_fraction_on_tie_line": 1.000001},
+    {"id": "pure-co2", "temperature_k": 303.2, "pressure_pa": 600000.0, "feed_moles": [0.0, 1.0]}
+  ],
+  "observed_source": {
+    "citation": "Skylogianni, Perinu, Cervantes Gameros and Knuutila (2020), J. Chem. Thermodynamics 151, 106176, Table A.1, first pure-water point of VLE 1 and VLE 2",
+    "doi": "10.1016/j.jct.2020.106176",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "basis": "Liquid apparent CO2 mole fraction from bulk uptake. Pressure input is absolute Ptot. Pres predates CO2 injection, and PCO2 is the authors' difference, not a sampled equilibrium vapor composition.",
+    "reported_uncertainty_temperature_k": 0.1,
+    "reported_uncertainty_total_pressure_kpa": 0.9,
+    "reported_uncertainty_partial_pressure_kpa": 1.3,
+    "changes": "Two rows transcribed, pressure converted to Pa for TP, reported 100*x divided by 100. Feed [1,1] mol is synthetic to access the tie line."
+  },
+  "observations": [
+    {"id": "VLE-1-303.1K", "temperature_k": 303.1, "total_pressure_kpa": 200.3, "residual_pressure_kpa": 4.6, "co2_partial_pressure_kpa": 195.7, "x_co2_times_100": 0.108, "u_x_co2_times_100": 0.015},
+    {"id": "VLE-2-303.1K", "temperature_k": 303.1, "total_pressure_kpa": 168.2, "residual_pressure_kpa": 5.3, "co2_partial_pressure_kpa": 162.9, "x_co2_times_100": 0.087, "u_x_co2_times_100": 0.006}
+  ]
+}

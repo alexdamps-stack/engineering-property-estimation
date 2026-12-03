@@ -1,0 +1,36 @@
+{
+  "schema": "reactive-co2-water-standards-inputs-1",
+  "scope": "Liquid-water standard and CO2-rich humid vapor component screens; coupled PH remains gated.",
+  "tolerances": {
+    "water_matched_gibbs_enthalpy_j_mol": 0.00002,
+    "water_matched_entropy_cp_j_mol_k": 0.00002,
+    "water_matched_volume_m3_mol": 2e-12,
+    "water_matched_fugacity_pa": 0.00002,
+    "if97_release_sample_relative": 2e-6,
+    "water_eos_volume_relative": 0.0015,
+    "water_eos_cp_j_mol_k": 2.0,
+    "water_eos_sensible_j_mol": 5.0,
+    "humid_eos_ln_phi": 0.01,
+    "humid_eos_residual_h_j_mol": 30.0,
+    "humid_eos_residual_cp_j_mol_k": 0.5,
+    "humid_eos_volume_relative": 0.005,
+    "dewpoint_water_mole_fraction_relative": 0.0075
+  },
+  "if97_region1_release_sample": {
+    "t_k": 300.0, "p_pa": 3000000.0, "h_j_kg": 115331.273,
+    "s_j_kg_k": 392.294792, "cp_j_kg_k": 4173.01218, "v_m3_kg": 0.00100215168
+  },
+  "water_cases": [[298.15,100000], [298.15,600000], [300.0,300000], [303.2,100000], [303.2,600000]],
+  "if97_region2_pressure_linear_terms": [[0,-0.0017731742473213], [1,-0.017834862292358], [2,-0.045996013696365], [3,-0.057581259083432], [6,-0.050325278727930]],
+  "hellmann_b12_terms_cm3_mol": [[0,15.244], [-0.5,149.51], [-1,-534.35], [-3,-2243.2], [-6,-13200], [-10.5,-41246]],
+  "gas_cases": [[298.15,100000,0.005], [298.15,600000,0.005], [301.0,300000,0.01], [303.14,500200,0.0088966], [303.2,600000,0.005]],
+  "dewpoint": {"t_k":303.14, "p_pa":500200, "y_water":0.0088966, "enhancement_factor":1.0482},
+  "sources": {
+    "if97": "https://iapws.org/relguide/IF97-Rev.pdf, Tables 2, 5, 10 and 11",
+    "cross_virial": "https://doi.org/10.1016/j.fluid.2018.11.033, Hellmann Eq. (10), T*=T/(100 K)",
+    "wheatley_harvey_erratum": "https://doi.org/10.1063/1.4967488, supersedes the original table/potential comparison",
+    "dewpoint": "https://doi.org/10.1002/aic.14818, Meyer and Harvey Table 2, 303.14 K row; published y_water times 1000 converted to mole fraction, pressure to Pa; Table 5 isotherm expanded relative uncertainty 0.75%",
+    "residual_eos": "https://doi.org/10.1007/s10765-023-03263-6; repository data/eos-cg-2021.json, CO2/H2O blocks",
+    "nist_water": "https://doi.org/10.18434/T4D303; selected IAPWS-95-derived values and query URLs already retained in reactive-co2-water-caloric-inputs-v1.json"
+  }
+}
