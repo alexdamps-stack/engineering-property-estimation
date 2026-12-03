@@ -21,6 +21,7 @@ mod component_picker;
 mod dropdown;
 pub mod editor;
 mod inventory_control;
+mod mea_pressure_screen;
 mod menu_bar;
 mod model_edit;
 mod model_editor;

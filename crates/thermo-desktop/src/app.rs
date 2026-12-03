@@ -19,6 +19,7 @@ use crate::canvas_dialog::CanvasDialog;
 use crate::component_editor::ComponentEditor;
 use crate::editor::{Editor, Selection, SolveBlocker};
 use crate::inventory_control;
+use crate::mea_pressure_screen::{self, MeaPressureScreen};
 use crate::menu_bar::{self, Menu};
 use crate::model_editor::ModelEditor;
 use crate::panels::{self, BottomTab, ProjectAction};
@@ -81,6 +82,7 @@ pub struct FlowsheetApp {
     canvas_dialog: Option<CanvasDialog>,
     allow_close: bool,
     inventory_control_open: bool,
+    mea_pressure_screen: MeaPressureScreen,
     title: String,
     /// Palette categories toggled away from [`palette_open_by_default`].
     palette_toggled: BTreeSet<PaletteCategory>,
@@ -342,12 +344,14 @@ impl eframe::App for FlowsheetApp {
         {
             self.canvas_dialog = None;
         }
-        if self.inventory_control_open
-            && !self.dialog_open()
+        if !self.dialog_open()
             && !self.allow_close
             && !ctx.input(|i| i.viewport().close_requested())
         {
-            inventory_control::show(&ctx, &mut self.inventory_control_open, &mut self.editor);
+            if self.inventory_control_open {
+                inventory_control::show(&ctx, &mut self.inventory_control_open, &mut self.editor);
+            }
+            self.mea_pressure_screen.show(&ctx);
         }
 
         if self.allow_close {
@@ -665,6 +669,9 @@ impl FlowsheetApp {
                     );
                     if menu_bar::item(ui, &inventory, Role::MenuItem) {
                         self.inventory_control_open = true;
+                    }
+                    if menu_bar::command(ui, mea_pressure_screen::MENU_LABEL) {
+                        self.mea_pressure_screen.open();
                     }
                     ui.separator();
                     if menu_bar::command(ui, "Equipment and streams…") {

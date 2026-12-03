@@ -685,6 +685,19 @@
       },
       "domain": "Prospective pointwise budget for 19 measured 30 wt% unloaded MEA rows at 313.15 and 373.15 K, within the historical Akula loading interval of 0.003–0.5 mol/mol. Other source rows are recorded for possible envelope expansion.",
       "rationale": "Engineering allowance declared before model comparison. The article reports pressures in whole kPa and an approximate 16.18% deviation from interpolated Jou data above 10 kPa at 313.15 K. The combined absolute and relative allowance accounts for pressure scale and inter-study scatter. Per-row uncertainty and total pressure are unavailable in Tables 2–3."
+    },
+    {
+      "fixture": "validation/fixtures/mea-pressure-estimate-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "relative_replay": 1e-12,
+        "absolute_replay": 1e-12,
+        "relative_knot_continuity": 1e-12,
+        "nominal_screening_factor": 1.5,
+        "hysys_graph_reading_log10": 0.05
+      },
+      "domain": "Experimental CO2 partial-pressure screening for nominal ternary 30 wt% unloaded MEA at 313.15–393.15 K and 0.30–0.40 apparent loading.",
+      "rationale": "Replay and continuity budgets are numerical. The factor and graph reading allowance describe screening against sparse simulator data, separately from experimental qualification."
     }
   ],
   "deferred": [

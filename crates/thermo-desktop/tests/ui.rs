@@ -430,6 +430,52 @@ fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
 }
 
 #[test]
+fn experimental_mea_pressure_is_opt_in_and_session_only() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let project = h.state().editor().to_project().unwrap();
+    assert!(h.query_by_label("Experimental screening").is_none());
+    h.get_by_role_and_label(Role::MenuItem, "Flowsheet").click();
+    h.run();
+    h.get_by_role_and_label(Role::MenuItem, "PI inventory study…");
+    h.get_by_role_and_label(Role::MenuItem, "MEA CO₂ pressure — Experimental…")
+        .click();
+    h.run();
+    assert!(h.output().shapes.iter().any(|entry| matches!(
+        &entry.shape,
+        egui::Shape::Text(text) if text.galley.text() == "MEA CO₂ pressure — Experimental"
+    )));
+    h.get_by_label("Experimental screening");
+    h.get_by_label("Nominal 30 wt% MEA on a CO₂-free water/MEA basis.");
+    assert!(h.query_by_label("Experimental result").is_none());
+
+    let fill = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.step();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(value.into()));
+        h.step();
+    };
+    let loading_label = "Apparent CO₂ loading (mol CO₂/mol MEA)";
+    fill(&mut h, "Temperature (K)", "353.15");
+    fill(&mut h, loading_label, "0.35");
+    h.get_by_label("Estimate CO₂ partial pressure").click();
+    h.run();
+    h.get_by_label("Experimental result");
+    h.get_by_label("Equilibrium CO₂ partial pressure: 2.750 kPa");
+    h.get_by_label("1.5× engineering screening bounds: 1.833–4.124 kPa");
+
+    fill(&mut h, loading_label, "0.45");
+    assert!(h.query_by_label("Experimental result").is_none());
+    h.get_by_label("Estimate CO₂ partial pressure").click();
+    h.run();
+    h.get_by_label_contains("Apparent loading must be 0.30–0.40 mol CO₂/mol MEA.");
+    assert!(h.query_by_label("Experimental result").is_none());
+    assert_eq!(h.state().editor().to_project().unwrap(), project);
+}
+
+#[test]
 fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")

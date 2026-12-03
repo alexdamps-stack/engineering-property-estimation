@@ -1,0 +1,240 @@
+{
+  "schema": "mea-pressure-estimate-1",
+  "inputs_sha256": {
+    "ccsi_tutorial": "8deee4ea38fb0f2166dda79d2f2b40a98018c4b171e7ff8c469760f065a220b9",
+    "hysys_pdf": "8888065c16547b9652a93f1f5145672e6ff613a5097ea6fd45842f4b95b21622"
+  },
+  "tolerances": {
+    "relative_replay": 1e-12,
+    "absolute_replay": 1e-12,
+    "relative_knot_continuity": 1e-12,
+    "nominal_screening_factor": 1.5,
+    "hysys_graph_reading_log10": 0.05
+  },
+  "basis": {
+    "unloaded_mea_mass_fraction_nominal": 0.3,
+    "temperature_range_k": [
+      313.15,
+      393.15
+    ],
+    "apparent_loading_range_mol_per_mol": [
+      0.3,
+      0.4
+    ]
+  },
+  "nominal_allowance_applied_to_supported_queries": true,
+  "nominal_withheld_checks_meet_screening_factor": true,
+  "max_symmetric_error_factor": {
+    "all_inside": {
+      "estimate_pa": 1.2589855826323508,
+      "xu_rochelle_pa": 1.6966610990497815
+    },
+    "withheld_inside": {
+      "estimate_pa": 1.2589855826323508,
+      "xu_rochelle_pa": 1.535966809990234
+    },
+    "reserved_outside": {
+      "estimate_pa": 2.6933694079254407,
+      "xu_rochelle_pa": 1.5151912293865637
+    }
+  },
+  "worked_example_353_15_k_0_35": {
+    "pressure_pa": 2749.545416973503,
+    "screening_lower_pa": 1833.0302779823353,
+    "screening_upper_pa": 4124.318125460255
+  },
+  "comparisons": [
+    {
+      "source": "CCSI Table 1 row 5",
+      "role": "construction_bracket",
+      "temperature_k_nominal": 313.15,
+      "loading_mol_per_mol": 0.27713393396,
+      "inside_callable_domain": false,
+      "reported_pressure_pa": 23.39,
+      "estimate_pa": 20.027383612014507,
+      "xu_rochelle_pa": 23.166705283937073,
+      "estimate_signed_error_percent": -14.37629922182767,
+      "xu_rochelle_signed_error_percent": -0.9546588972335512
+    },
+    {
+      "source": "CCSI Table 1 row 6",
+      "role": "withheld_cold_row",
+      "temperature_k_nominal": 313.15,
+      "loading_mol_per_mol": 0.3438773793733334,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 61.71,
+      "estimate_pa": 60.30852719185303,
+      "xu_rochelle_pa": 72.596358659409,
+      "estimate_signed_error_percent": -2.271062725890405,
+      "xu_rochelle_signed_error_percent": 17.641158093354402
+    },
+    {
+      "source": "CCSI Table 1 row 7",
+      "role": "construction_bracket",
+      "temperature_k_nominal": 313.15,
+      "loading_mol_per_mol": 0.4106208247866667,
+      "inside_callable_domain": false,
+      "reported_pressure_pa": 212.95,
+      "estimate_pa": 181.60726945223877,
+      "xu_rochelle_pa": 276.44331708705647,
+      "estimate_signed_error_percent": -14.718351982982492,
+      "xu_rochelle_signed_error_percent": 29.816068131982387
+    },
+    {
+      "source": "CCSI Table 1 row 8",
+      "role": "reserved_extrapolation_diagnostic",
+      "temperature_k_nominal": 313.15,
+      "loading_mol_per_mol": 0.47734390917333336,
+      "inside_callable_domain": false,
+      "reported_pressure_pa": 1472.44,
+      "estimate_pa": 546.6906974094364,
+      "xu_rochelle_pa": 1278.5631172754486,
+      "estimate_signed_error_percent": -62.871784425210095,
+      "xu_rochelle_signed_error_percent": -13.16704807832927
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "construction",
+      "temperature_k_nominal": 313.15,
+      "loading_mol_per_mol": 0.3,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 25.0,
+      "estimate_pa": 29.21755031171531,
+      "xu_rochelle_pa": 33.517981944970245,
+      "estimate_signed_error_percent": 16.87020124686125,
+      "xu_rochelle_signed_error_percent": 34.07192777988097
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "construction",
+      "temperature_k_nominal": 313.15,
+      "loading_mol_per_mol": 0.4,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 130.0,
+      "estimate_pa": 152.38753787183032,
+      "xu_rochelle_pa": 220.56594287647158,
+      "estimate_signed_error_percent": 17.22118297833102,
+      "xu_rochelle_signed_error_percent": 69.66610990497814
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "withheld_same_curve",
+      "temperature_k_nominal": 313.15,
+      "loading_mol_per_mol": 0.35,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 53.0,
+      "estimate_pa": 66.72623587951459,
+      "xu_rochelle_pa": 81.4062409294824,
+      "estimate_signed_error_percent": 25.89855826323508,
+      "xu_rochelle_signed_error_percent": 53.59668099902339
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "reserved_extrapolation_diagnostic",
+      "temperature_k_nominal": 313.15,
+      "loading_mol_per_mol": 0.45,
+      "inside_callable_domain": false,
+      "reported_pressure_pa": 440.0,
+      "estimate_pa": 348.01845769585543,
+      "xu_rochelle_pa": 666.684140930088,
+      "estimate_signed_error_percent": -20.904895978214675,
+      "xu_rochelle_signed_error_percent": 51.519122938656366
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "construction",
+      "temperature_k_nominal": 353.15,
+      "loading_mol_per_mol": 0.3,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 1200.0,
+      "estimate_pa": 1200.0,
+      "xu_rochelle_pa": 1590.7523174644243,
+      "estimate_signed_error_percent": 0.0,
+      "xu_rochelle_signed_error_percent": 32.56269312203537
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "construction",
+      "temperature_k_nominal": 353.15,
+      "loading_mol_per_mol": 0.4,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 6300.0,
+      "estimate_pa": 6299.999999999996,
+      "xu_rochelle_pa": 7273.741237188637,
+      "estimate_signed_error_percent": -5.551115123125783e-14,
+      "xu_rochelle_signed_error_percent": 15.456210114105339
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "withheld_same_curve",
+      "temperature_k_nominal": 353.15,
+      "loading_mol_per_mol": 0.35,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 2600.0,
+      "estimate_pa": 2749.545416973503,
+      "xu_rochelle_pa": 3258.0402430520076,
+      "estimate_signed_error_percent": 5.751746806673186,
+      "xu_rochelle_signed_error_percent": 25.309240117384913
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "reserved_extrapolation_diagnostic",
+      "temperature_k_nominal": 353.15,
+      "loading_mol_per_mol": 0.45,
+      "inside_callable_domain": false,
+      "reported_pressure_pa": 17000.0,
+      "estimate_pa": 14435.113439110883,
+      "xu_rochelle_pa": 17701.365619574994,
+      "estimate_signed_error_percent": -15.0875680052301,
+      "xu_rochelle_signed_error_percent": 4.1256801151470235
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "construction",
+      "temperature_k_nominal": 393.15,
+      "loading_mol_per_mol": 0.3,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 32000.0,
+      "estimate_pa": 32000.000000000007,
+      "xu_rochelle_pa": 34420.79361026347,
+      "estimate_signed_error_percent": 2.220446049250313e-14,
+      "xu_rochelle_signed_error_percent": 7.564980032073354
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "construction",
+      "temperature_k_nominal": 393.15,
+      "loading_mol_per_mol": 0.4,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 140000.0,
+      "estimate_pa": 139999.9999999999,
+      "xu_rochelle_pa": 117772.21944704873,
+      "estimate_signed_error_percent": -6.661338147750939e-14,
+      "xu_rochelle_signed_error_percent": -15.876986109250913
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "withheld_same_curve",
+      "temperature_k_nominal": 393.15,
+      "loading_mol_per_mol": 0.35,
+      "inside_callable_domain": true,
+      "reported_pressure_pa": 67000.0,
+      "estimate_pa": 66932.80212272603,
+      "xu_rochelle_pa": 61547.71706516821,
+      "estimate_signed_error_percent": -0.1002953392148731,
+      "xu_rochelle_signed_error_percent": -8.137735723629536
+    },
+    {
+      "source": "HYSYS Figure 4 curve read",
+      "role": "reserved_extrapolation_diagnostic",
+      "temperature_k_nominal": 393.15,
+      "loading_mol_per_mol": 0.45,
+      "inside_callable_domain": false,
+      "reported_pressure_pa": 300000.0,
+      "estimate_pa": 292831.0092869261,
+      "xu_rochelle_pa": 241164.62930001714,
+      "estimate_signed_error_percent": -2.389663571024625,
+      "xu_rochelle_signed_error_percent": -19.611790233327618
+    }
+  ]
+}

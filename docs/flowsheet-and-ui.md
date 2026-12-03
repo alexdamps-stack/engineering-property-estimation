@@ -143,6 +143,11 @@ use less space so the canvas stays usable. **Fit view** frames the equipment in
 the available canvas and keeps it framed as the canvas resizes, until you pan or
 zoom.
 
+Open **Flowsheet → MEA CO₂ pressure — Experimental…** for a standalone
+estimate of equilibrium CO₂ partial pressure in nominal 30 wt% aqueous MEA.
+The tool uses two manually entered screening inputs and keeps results in the
+desktop session. [Scope and comparison evidence](mea-pressure-estimate.md)
+
 ## 4. Proposals for the open items
 
 ### 4.1 Demonstration workflow
