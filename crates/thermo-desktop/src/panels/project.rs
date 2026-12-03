@@ -36,7 +36,7 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
     ui.separator();
     ui.strong(format!("Default model · {}", package.variant.label()));
     if package.variant == PackageChoice::Amine {
-        ui.label("Pressure screening only. Open Properties → Property analysis to evaluate the selected package.");
+        ui.label("Pressure screening only. Open Property analysis from the Properties menu.");
     }
     let change = ui.button("Change model");
     let edit = ui.button("Edit components");
