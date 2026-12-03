@@ -1,0 +1,63 @@
+{
+  "handbook": {
+    "source": "2025 ASHRAE Handbook—Fundamentals (SI), Ch. 1, Table 2, Section 9 and Examples 1 and 3",
+    "url": "https://handbook.ashrae.org/Handbooks/F25/SI/F25_Ch01/F25_Ch01_si.aspx",
+    "retrieved_html_sha256": "5d643961ead15ee7d1264b51f10425edd7f919f1ba4e0f6c7ccdc0306b259f44"
+  },
+  "condensate": {
+    "source": "NIST Chemistry WebBook SRD 69, fluid properties of water, default reference, isoBar",
+    "url": "https://webbook.nist.gov/cgi/fluid.cgi?P=0.101325&TLow=283.15&THigh=283.16&TInc=0.01&Digits=8&ID=C7732185&Action=Data&Type=IsoBar&RefState=DEF&TUnit=K&PUnit=MPa&DUnit=kg%2Fm3&HUnit=kJ%2Fkg",
+    "response_sha256": "228f81eed664079ffd680cd1c2fe868413ad121f017c703e4b136a2cb99e1c03",
+    "T_K": 283.15,
+    "p_Pa": 101325,
+    "h_J_per_kg_water": 42118.895
+  },
+  "tolerances": {
+    "table_w": [0.0000001, 0.0002],
+    "table_h_J_per_kg_dry_air": [10, 0.0001],
+    "table_v_m3_per_kg_dry_air": [0.00006, 0.00003],
+    "table_dew_K": [0.005, 0],
+    "chart_rh": [0.008, 0],
+    "chart_w": [0.0001, 0],
+    "chart_h_J_per_kg_dry_air": [250, 0],
+    "chart_v_m3_per_kg_dry_air": [0.001, 0],
+    "drain_h_J_per_kg_water": [2, 0],
+    "coil_Q_W": [1500, 0]
+  },
+  "table_2": {
+    "p_Pa": 101325,
+    "columns": ["T_K", "W_sat_kg_per_kg_dry_air", "v_dry_m3_per_kg_dry_air", "v_sat_m3_per_kg_dry_air", "h_dry_J_per_kg_dry_air", "h_sat_J_per_kg_dry_air"],
+    "rows": [
+      [278.15, 0.0054247, 0.7875, 0.7944, 5028.5, 18639],
+      [283.15, 0.0076627, 0.8017, 0.8116, 10058, 29354],
+      [293.15, 0.014761, 0.8301, 0.8498, 20117, 57558],
+      [303.15, 0.027333, 0.8585, 0.8961, 30180, 100010],
+      [313.15, 0.049145, 0.8869, 0.9567, 40247, 166680],
+      [323.15, 0.086863, 0.9153, 1.0425, 50319, 275340]
+    ]
+  },
+  "chart_rows": [
+    { "locator": "Example 1, Chart 1", "T_K": 313.15, "p_Pa": 101325, "W": 0.0065, "rh": 0.14, "v": 0.896 },
+    { "locator": "Section 9, Chart 6", "T_K": 313.15, "p_Pa": 84540, "W": 0.0286, "rh": 0.50, "h": 114100, "v": 1.111 }
+  ],
+  "exploratory_chart_values": {
+    "locator": "Example 1 rounded chart readings before converting reported W to a state",
+    "h_J_per_kg_dry_air": 56700,
+    "dew_K": 280.15,
+    "computed_using_reported_W": {"h_J_per_kg_dry_air": 56983.4, "dew_K": 280.745},
+    "note": "The input is rounded W from a chart originally specified by wet-bulb temperature. Use the independent Table 2 saturation humidity ratios for quantitative dew-point verification."
+  },
+  "cooling_example_3": {
+    "T_in_K": 303.15,
+    "T_out_K": 283.15,
+    "p_Pa": 101325,
+    "rh_in": 0.5,
+    "volume_rate_in_m3_per_s": 5,
+    "W_in": 0.0133,
+    "W_out": 0.00766,
+    "v_in": 0.877,
+    "h_in": 64300,
+    "h_out_chart": 29500,
+    "heat_removed_W": 197000
+  }
+}

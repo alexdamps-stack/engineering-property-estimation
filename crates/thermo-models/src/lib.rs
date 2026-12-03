@@ -10,6 +10,11 @@ pub use dry_air::{
     DRY_AIR_PRESSURE_RANGE_PA, DRY_AIR_TEMPERATURE_RANGE_K, DryAirProperties, lemmon_dry_air,
 };
 mod enrtl;
+mod humid_air;
+pub use humid_air::{
+    HUMID_AIR_PRESSURE_RANGE_PA, HUMID_AIR_TEMPERATURE_RANGE_K, HumidAirDewPoint,
+    HumidAirProperties, MoistureSpec, rp1485_condensate_enthalpy, rp1485_humid_air,
+};
 pub mod if97;
 pub mod mea_pressure_screen;
 mod nrtl;

@@ -106,6 +106,30 @@ fn ideal_thermal(tau: f64) -> Jet {
         + (x * n13 + ((x * -n13).exp() * (2.0 / 3.0)).ln_1p()) * n10
 }
 
+pub(crate) fn dry_air_ideal_enthalpy_j_per_mol(t: f64) -> f64 {
+    let tau = T_J / t;
+    R * t * (1.0 + tau * ideal_thermal(tau).d)
+}
+
+/// B and C in molar-density form, including temperature derivatives.
+pub(crate) fn dry_air_virials(temperature_k: Jet) -> (Jet, Jet) {
+    let tau = Jet::constant(T_J) / temperature_k;
+    let mut b = Jet::constant(0.0);
+    let mut c = Jet::constant(0.0);
+    for (n, d, exponent, l) in RESIDUAL {
+        let value = tau.powf(exponent) * n;
+        if d == 1 {
+            b = b + value;
+            if l == 1 {
+                c = c - value;
+            }
+        } else if d == 2 {
+            c = c + value;
+        }
+    }
+    (b * (1.0 / RHO_J), c * (2.0 / RHO_J.powi(2)))
+}
+
 #[derive(Default)]
 struct ResidualDerivatives {
     density_first: f64,

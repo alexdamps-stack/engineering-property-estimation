@@ -5,6 +5,24 @@
   "comparison": "abs(actual-expected) <= atol + rtol*abs(expected); reject nonfinite values",
   "reference_sets": [
     {
+      "fixture": "validation/fixtures/utility-humid-air-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "table_w": [0.0000001, 0.0002],
+        "table_h_J_per_kg_dry_air": [10, 0.0001],
+        "table_v_m3_per_kg_dry_air": [0.00006, 0.00003],
+        "table_dew_K": [0.005, 0],
+        "chart_rh": [0.008, 0],
+        "chart_w": [0.0001, 0],
+        "chart_h_J_per_kg_dry_air": [250, 0],
+        "chart_v_m3_per_kg_dry_air": [0.001, 0],
+        "drain_h_J_per_kg_water": [2, 0],
+        "coil_Q_W": [1500, 0]
+      },
+      "domain": "ASHRAE 2025 SI Fundamentals Ch. 1, Table 2, ambient psychrometric chart points at 84.54 and 101.325 kPa and Example 3; NIST WebBook liquid water at 283.15 K and 101.325 kPa",
+      "rationale": "Table budgets include printed precision and backend variation in liquid pressure correction. Chart and coil budgets reflect graphical reading of published examples. Drain budget covers IF97 versus IAPWS-95 model difference. Internal conservation checks use the repository component and scaled energy budgets."
+    },
+    {
       "fixture": "validation/fixtures/utility-dry-air-v1.json",
       "budget_key": "tolerances",
       "budgets": {

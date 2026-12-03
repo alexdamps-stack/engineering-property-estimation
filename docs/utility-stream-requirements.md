@@ -29,6 +29,8 @@ The optional version-4 `utilities` object stores profiles by project ID and stre
 | Dry air | Lemmon standard dry-air equation of state | Specify the standard-air composition basis, temperature and absolute pressure. Qualify enthalpy, density and heat capacity, plus the transport properties used for rating. Require PS for compression or expansion modes that use it. [NIST dry-air EOS](https://www.nist.gov/publications/thermodynamic-properties-air-and-mixtures-nitrogen-argon-and-oxygen-60-2000-k-pressures) · [NIST transport correlations](https://www.nist.gov/publications/viscosity-and-thermal-conductivity-equations-nitrogen-oxygen-argon-and-air) |
 | Humid air | ASHRAE RP-1485 psychrometrics | Specify dry-bulb temperature, absolute pressure, and a humidity input such as relative humidity, humidity ratio or dew point. Use a declared dry-air mass basis for humidity ratio and enthalpy. Qualify saturation and dew point, and explicitly account for condensate in modes that cross saturation. A humid-air property calculation supplies states for a cooling tower model. [ASHRAE RP-1485 author presentation](https://thermofluidprop.com/fileadmin/Dateien/KCE-Dateien/Herrmann_et_al_ASHRAE_Conference_Orlando_2010.pdf) |
 
+The [utility air status](utility-air-status.md) records the available engine interfaces and verification scope for dry and humid air.
+
 ## Native evaluator contract
 
 The project adapter resolves the profile to a fluid and passes a single specified state to a native evaluator. The capability lookup in `flowsheet-project::require_utility_evaluator` currently returns `UnsupportedCapability` for every service. Register each fluid and operation only once its domain and qualification evidence are available.
