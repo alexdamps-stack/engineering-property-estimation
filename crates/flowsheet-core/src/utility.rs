@@ -61,7 +61,7 @@ impl UtilityService {
             Self::SteamLp => "LP steam",
             Self::SteamMp => "MP steam",
             Self::SteamHp => "HP steam",
-            Self::Water => "Water",
+            Self::Water => "Water / condensate",
             Self::EthyleneGlycol => "Cooling water with ethylene glycol",
             Self::PropyleneGlycol => "Cooling water with propylene glycol",
             Self::DryAir => "Dry air",

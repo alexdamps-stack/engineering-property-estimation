@@ -19,6 +19,7 @@ mod spec;
 mod stream;
 mod stream_table;
 mod unit;
+mod utilities;
 
 use messages::messages;
 pub(crate) use messages::{Message, messages_of};
@@ -29,6 +30,7 @@ use stream_table::stream_table;
 pub use stream_table::stream_table_tsv;
 pub(crate) use stream_table::{accessibility_bounds, finish_row, set_cell_role};
 use unit::unit_properties;
+pub(crate) use utilities::UtilityManager;
 
 /// Tabs of the bottom panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

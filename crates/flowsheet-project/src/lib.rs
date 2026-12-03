@@ -35,6 +35,7 @@ mod records;
 mod results;
 mod spreadsheet_csv;
 mod time;
+mod utility;
 
 pub use acceptance::{AcceptanceReport, run_acceptance};
 pub use demonstration::{
@@ -66,6 +67,10 @@ pub use results::{
 pub use spreadsheet_csv::{export_spreadsheet_csv, parse_spreadsheet_csv, read_spreadsheet_csv};
 pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
 pub use time::format_utc;
+pub use utility::{
+    UtilityAssignment, UtilityCatalog, UtilityProfile, UtilityProfileId, UtilityState,
+    require_utility_evaluator, required_utility_package,
+};
 
 /// Revision of the flowsheet engine numerics recorded in result provenance.
 /// Change it whenever `flowsheet-core` unit-operation equations, balances or
