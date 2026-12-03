@@ -1,13 +1,17 @@
 //! Pressure/entropy flash (A14) with the structure of the PH flash: a
 //! bracketed outer temperature iteration around TP flash, and a separate
 //! phase-fraction (lever-rule) path at the saturation temperature for a pure
-//! component. Narrow-boiling mixtures are resolved by the same bisection, since
-//! their equilibrium entropy is continuous (but steep) in temperature.
+//! component. The safeguarded Illinois iteration also handles narrow-boiling
+//! mixtures, whose equilibrium entropy is continuous but steep in temperature.
 //!
 //! Molar entropy is the phase-weighted total EOS entropy on the model's
 //! caloric reference (ideal gas at 298.15 K and 1 bar, including the ideal
 //! mixing term), the same reference as [`crate::TpFlash`] phase states.
-use crate::{FlashPhase, PhFlashOptions, PureSaturation, TpFlash, tp_flash};
+use crate::{
+    FlashPhase, PhFlashOptions, PureSaturation, TpFlash,
+    ph::{TemperatureBracket, pure_coexistence_temperature},
+    tp_flash,
+};
 use thermo_models::{CUBIC_TEMPERATURE_RANGE_K, CubicModel, RootSelection};
 use thermo_types::{
     CalculationError as Error, Diagnostic, DiagnosticSeverity, Phase, Pressure, Temperature,
@@ -119,8 +123,8 @@ pub fn ps_flash(
     if let Some(canonical) = crate::saturation::canonical_single_component(model)? {
         return ps_flash(&canonical, pressure, target_entropy, options);
     }
-    let mut lo = options.minimum_temperature_k;
-    let mut hi = options.maximum_temperature_k;
+    let lo = options.minimum_temperature_k;
+    let hi = options.maximum_temperature_k;
     if !lo.is_finite()
         || !hi.is_finite()
         || lo < CUBIC_TEMPERATURE_RANGE_K[0]
@@ -141,8 +145,8 @@ pub fn ps_flash(
         ));
     }
     let [minimum, maximum] = model.caloric_temperature_range();
-    lo = lo.max(minimum);
-    hi = hi.min(maximum);
+    let lo = lo.max(minimum);
+    let hi = hi.min(maximum);
     if lo >= hi {
         return Err(Error::OutsideValidityDomain(format!(
             "PS bounds do not overlap an ordered caloric interval within {minimum}..={maximum} K"
@@ -154,7 +158,7 @@ pub fn ps_flash(
     if let Some(index) = crate::saturation::single_active_component(model.fractions()) {
         let top = hi.min(0.95 * model.components()[index].critical_temperature());
         if top >= lo
-            && let Some(sat) = crate::ph::pure_coexistence_temperature(
+            && let Some(sat) = pure_coexistence_temperature(
                 model,
                 index,
                 pressure,
@@ -198,15 +202,15 @@ pub fn ps_flash(
             }
         }
     }
-    if target_entropy < low.entropy() || target_entropy > high.entropy() {
+    let (s_lo, s_hi) = (low.entropy(), high.entropy());
+    if target_entropy < s_lo || target_entropy > s_hi {
         return Err(Error::OutsideValidityDomain(format!(
-            "PS target {target_entropy} J/(mol K) is outside endpoint entropies [{}, {}] J/(mol K) at [{lo}, {hi}] K",
-            low.entropy(),
-            high.entropy()
+            "PS target {target_entropy} J/(mol K) is outside endpoint entropies [{s_lo}, {s_hi}] J/(mol K) at [{lo}, {hi}] K"
         )));
     }
-    for endpoint in [low, high] {
-        if scaled(endpoint.entropy(), target_entropy).abs() <= options.energy_tolerance {
+    let (f_lo, f_hi) = (scaled(s_lo, target_entropy), scaled(s_hi, target_entropy));
+    for (residual, endpoint) in [(f_lo, low), (f_hi, high)] {
+        if residual.abs() <= options.energy_tolerance {
             return result(
                 target_entropy,
                 endpoint.phases.clone(),
@@ -216,9 +220,12 @@ pub fn ps_flash(
             );
         }
     }
+    let mut bracket = TemperatureBracket::new(lo, hi, f_lo, f_hi);
     for iteration in 1..=options.max_iterations {
-        let mid = lo + (hi - lo) / 2.0;
-        let flash = tp_flash(model, Temperature::new(mid)?, pressure, options.tp)?;
+        let Some(temperature) = bracket.next(iteration) else {
+            return Err(Error::NonConvergence("PS temperature bracket collapsed without entropy convergence; unresolved coexistence or ill-conditioned state".into()));
+        };
+        let flash = tp_flash(model, Temperature::new(temperature)?, pressure, options.tp)?;
         let residual = scaled(flash.entropy(), target_entropy);
         if residual.abs() <= options.energy_tolerance {
             return result(
@@ -229,14 +236,7 @@ pub fn ps_flash(
                 None,
             );
         }
-        if mid == lo || mid == hi {
-            return Err(Error::NonConvergence("PS temperature bracket collapsed without entropy convergence; unresolved coexistence or ill-conditioned state".into()));
-        }
-        if residual < 0.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+        bracket.update(temperature, residual);
     }
     Err(Error::NonConvergence(format!(
         "PS entropy iteration exhausted {} iterations",

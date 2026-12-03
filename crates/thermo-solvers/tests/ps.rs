@@ -4,10 +4,10 @@ mod common;
 use serde_json::Value;
 use thermo_data::ComponentDatabase;
 use thermo_models::{CubicModel, CubicVariant};
-use thermo_solvers::{PsFlashOptions, ps_flash};
+use thermo_solvers::{FlashOptions, PsFlashOptions, StabilityOptions, ps_flash, tp_flash};
 use thermo_types::{
     CalculationError, ComponentId, Composition, CompositionBasis, NormalizationPolicy, Phase,
-    Pressure,
+    Pressure, Temperature,
 };
 
 fn number(value: &Value) -> f64 {
@@ -162,6 +162,35 @@ fn pressure_entropy_flash_rejects_invalid_and_unbracketed_targets() {
                 ..options
             }
         ),
+        Err(CalculationError::NonConvergence(_))
+    ));
+}
+
+#[test]
+fn pressure_entropy_flash_accepts_regular_endpoints_and_propagates_inner_errors() {
+    let database = ComponentDatabase::embedded().unwrap();
+    let model = model(&fixture()["ps"][0], &database);
+    let pressure = Pressure::new(3e6).unwrap();
+    let options = PsFlashOptions::default();
+    for bound in [options.minimum_temperature_k, options.maximum_temperature_k] {
+        let temperature = Temperature::new(bound).unwrap();
+        let tp = tp_flash(&model, temperature, pressure, options.tp).unwrap();
+        let ps = ps_flash(&model, pressure, tp.entropy(), options).unwrap();
+        assert_eq!(ps.temperature_k, bound);
+        assert_eq!(ps.iterations, 0);
+    }
+    let options = PsFlashOptions {
+        tp: FlashOptions {
+            stability: StabilityOptions {
+                max_iterations: 0,
+                ..options.tp.stability
+            },
+            ..options.tp
+        },
+        ..options
+    };
+    assert!(matches!(
+        ps_flash(&model, pressure, 0.0, options),
         Err(CalculationError::NonConvergence(_))
     ));
 }

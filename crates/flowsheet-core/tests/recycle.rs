@@ -1,14 +1,21 @@
 #[path = "../examples/support/mod.rs"]
 mod support;
 
+use flowsheet_core::units::simple_logical::{
+    CalculatorSpec, CutterDestination, SetSource, SetSpec, SetStreamProperty, SetTarget,
+    SetTargetField, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec, StreamCutterSpec,
+    UserUnitSpec,
+};
 use flowsheet_core::*;
-use property_packages::{CubicPackage, EquilibriumState, FlowsheetPackage};
+use property_packages::{
+    CubicPackage, EquilibriumPhase, EquilibriumState, FlowsheetPackage, TransportProperties,
+};
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use thermo_models::CubicVariant;
-use thermo_types::CalculationError;
+use thermo_types::{CalculationError, CaloricReference};
 
 fn network(
     variant: CubicVariant,
@@ -77,6 +84,21 @@ fn start(pkg: &CubicPackage, flow: f64, temperature: f64) -> MaterialStream {
 struct CountingPackage {
     inner: CubicPackage,
     tp_calls: AtomicUsize,
+    transport_calls: AtomicUsize,
+}
+
+impl CountingPackage {
+    fn new(inner: CubicPackage) -> Self {
+        Self {
+            inner,
+            tp_calls: 0.into(),
+            transport_calls: 0.into(),
+        }
+    }
+
+    fn assert_transport_calls(&self, count: usize) {
+        assert_eq!(self.transport_calls.load(Ordering::Relaxed), count);
+    }
 }
 
 impl FlowsheetPackage for CountingPackage {
@@ -108,6 +130,254 @@ impl FlowsheetPackage for CountingPackage {
     fn cubic(&self) -> Result<&CubicPackage, CalculationError> {
         Ok(&self.inner)
     }
+
+    fn stream_cutter_basis(&self) -> Option<(CubicVariant, CaloricReference)> {
+        self.inner.stream_cutter_basis()
+    }
+
+    fn transport(&self, phase: &EquilibriumPhase) -> Result<TransportProperties, CalculationError> {
+        self.transport_calls.fetch_add(1, Ordering::Relaxed);
+        self.inner.transport(phase)
+    }
+}
+
+#[test]
+fn reuse_preserves_energy_writers_and_tear_driven_logical_branches() {
+    let (mut fs, inner, mut feeds, tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let mixer = fs.stream(tear).unwrap().to.unit;
+    let fresh = fs
+        .disconnect(fs.stream_at(PortRef::new(mixer, 0)).unwrap().id)
+        .unwrap();
+    let loop_heater = fs.units().find(|u| u.kind == UnitKind::Heater).unwrap().id;
+    let loop_product = fs.units().find(|u| u.kind == UnitKind::Product).unwrap().id;
+    let loop_outlet = fs
+        .disconnect(fs.stream_at(PortRef::new(loop_product, 0)).unwrap().id)
+        .unwrap();
+    let cooler = fs.add_unit(UnitKind::Cooler);
+    let sink = fs.add_unit(UnitKind::EnergySink);
+    let first = fs.add_unit(UnitKind::Heater);
+    let second = fs.add_unit(UnitKind::Heater);
+    let side_feed = fs.add_unit(UnitKind::Feed);
+    let virtual_stream = fs.add_unit(UnitKind::VirtualStream);
+    let side_heater = fs.add_unit(UnitKind::Heater);
+    let side_product = fs.add_unit(UnitKind::Product);
+    let set = fs.add_unit(UnitKind::Set);
+    let calculator = fs.add_unit(UnitKind::UserUnit);
+    let connect = |fs: &mut Flowsheet, from, out, to, inlet| {
+        fs.connect(PortRef::new(from, out), PortRef::new(to, inlet))
+            .unwrap()
+    };
+    let source = |fs: &mut Flowsheet, heater, duty| {
+        let id = fs.add_unit(UnitKind::EnergySource);
+        fs.set_spec(id, UnitSpec::EnergySource { duty });
+        connect(fs, id, 0, heater, 2)
+    };
+    for (heater, thermal) in [
+        (first, ThermalSpec::EnergyStream),
+        (second, ThermalSpec::OutletTemperature(Some(338.0))),
+        (side_heater, ThermalSpec::Duty(None)),
+    ] {
+        fs.set_spec(
+            heater,
+            UnitSpec::HeatExchange {
+                thermal,
+                pressure_drop_pa: 0.0,
+            },
+        );
+    }
+    let q1 = source(&mut fs, first, EnergySourceDuty::Specified(Some(500.0)));
+    let q2 = source(&mut fs, second, EnergySourceDuty::Calculated);
+    let q_loop = source(&mut fs, loop_heater, EnergySourceDuty::Calculated);
+    let q_side = source(&mut fs, side_heater, EnergySourceDuty::Calculated);
+    fs.set_spec(
+        cooler,
+        UnitSpec::HeatExchange {
+            thermal: ThermalSpec::OutletTemperature(Some(344.0)),
+            pressure_drop_pa: 0.0,
+        },
+    );
+    fs.connect(loop_outlet.from, PortRef::new(cooler, 0))
+        .unwrap();
+    fs.connect(PortRef::new(cooler, 1), loop_outlet.to).unwrap();
+    let q_removed = connect(&mut fs, cooler, 2, sink, 0);
+    connect(&mut fs, fresh.from.unit, 0, first, 0);
+    connect(&mut fs, first, 1, second, 0);
+    connect(&mut fs, second, 1, mixer, 0);
+    fs.set_spec(
+        side_feed,
+        UnitSpec::Feed {
+            temperature_k: Some(305.0),
+            pressure_pa: Some(5e6),
+            molar_flow_mol_s: None,
+        },
+    );
+    feeds.insert(side_feed, feeds[&fresh.from.unit].clone());
+    connect(&mut fs, side_feed, 0, virtual_stream, 0);
+    let side_inlet = connect(&mut fs, virtual_stream, 1, side_heater, 0);
+    connect(&mut fs, side_heater, 1, side_product, 0);
+    fs.set_spec(
+        set,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Set(SetSpec {
+            source: Some(SetSource::MaterialStream {
+                stream: tear,
+                property: SetStreamProperty::MolarFlow,
+            }),
+            target: Some(SetTarget {
+                unit: side_feed,
+                field: SetTargetField::MolarFlow,
+            }),
+        })),
+    );
+    let a1 = "A1".parse().unwrap();
+    let a2 = "A2".parse().unwrap();
+    fs.set_spec(
+        calculator,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::Calculator(
+            CalculatorSpec {
+                sheet: SpreadsheetSpec {
+                    cells: [
+                        (
+                            a1,
+                            SpreadsheetCell::Energy {
+                                stream: Some(q_loop),
+                            },
+                        ),
+                        (a2, SpreadsheetCell::Formula("A1/2".into())),
+                    ]
+                    .into(),
+                },
+                outputs: [(
+                    a2,
+                    SetTarget {
+                        unit: side_heater,
+                        field: SetTargetField::Duty,
+                    },
+                )]
+                .into(),
+            },
+        ))),
+    );
+    let package = CountingPackage::new(inner);
+    let mut visits = Vec::new();
+    let report = fs
+        .solve_network_with_progress(&package, &feeds, |step| {
+            visits.push(step);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    let passes = report.recycle.as_ref().unwrap().iterations;
+    assert!(passes > 2);
+    assert_eq!(report.order.len(), fs.units().count());
+    assert_eq!(
+        visits[0],
+        SolveProgress {
+            iteration: 0,
+            completed: 0,
+            total: report.order.len(),
+            unit: mixer,
+        },
+    );
+    let visits = &visits[1..];
+    for (i, step) in visits.iter().enumerate() {
+        let completed = i % report.order.len();
+        assert_eq!(
+            (step.iteration, step.completed, step.total, step.unit),
+            (
+                i / report.order.len() + 1,
+                completed,
+                report.order.len(),
+                report.order[completed]
+            )
+        );
+    }
+    assert_eq!(visits.len(), passes * report.order.len());
+    assert_eq!(package.tp_calls.load(Ordering::Relaxed), 3 * passes + 2);
+    assert_eq!(report.energy_streams[&q1].duty_w, 500.0);
+    assert_eq!(
+        report.energy_streams[&q2].duty_w.to_bits(),
+        report.units[&second].duty_w.to_bits()
+    );
+    assert_eq!(
+        report.energy_streams[&q_removed].duty_w.to_bits(),
+        (-report.units[&cooler].duty_w).to_bits()
+    );
+    assert_eq!(
+        report.streams[&tear].molar_flow_mol_s.to_bits(),
+        report.streams[&side_inlet].molar_flow_mol_s.to_bits()
+    );
+    let expected = (report.energy_streams[&q_loop].duty_w / 2.0).to_bits();
+    assert_eq!(report.energy_streams[&q_side].duty_w.to_bits(), expected);
+    assert_eq!(report.units[&side_heater].duty_w.to_bits(), expected);
+    assert_eq!(
+        report.units[&calculator].spreadsheet.as_ref().unwrap()[&a2]
+            .as_ref()
+            .unwrap()
+            .to_bits(),
+        expected
+    );
+    assert!(
+        report.units[&side_heater]
+            .balance
+            .as_ref()
+            .unwrap()
+            .scaled_energy_residual
+            .abs()
+            <= 2e-9
+    );
+    let mut phases = report
+        .streams
+        .values()
+        .filter_map(|s| s.state.as_ref())
+        .flat_map(|s| &s.phases);
+    package.assert_transport_calls(phases.clone().count());
+    assert!(phases.all(|p| p.state.transport.is_some()));
+
+    package.transport_calls.store(0, Ordering::Relaxed);
+    let failure = fs
+        .solve_network_with_progress(&package, &feeds, |step| {
+            if step.iteration == 2 && step.unit == first {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_err();
+    assert!(failure.cancelled);
+    package.assert_transport_calls(0);
+}
+
+#[test]
+fn deferred_transport_uses_the_package_on_each_side_of_a_cutter() {
+    let (mut fs, pr, feeds) = support::demonstration(CubicVariant::PengRobinson, 1.0);
+    let (_, alternate, _) = support::demonstration(CubicVariant::PengRobinsonBostonMathias, 1.0);
+    let product = fs.units().find(|u| u.kind == UnitKind::Product).unwrap().id;
+    let before = fs
+        .disconnect(fs.stream_at(PortRef::new(product, 0)).unwrap().id)
+        .unwrap();
+    let cutter = fs.add_unit(UnitKind::StreamCutter);
+    fs.set_spec(
+        cutter,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::StreamCutter(StreamCutterSpec {
+            destination: Some(CutterDestination::Alternate),
+        })),
+    );
+    fs.connect(before.from, PortRef::new(cutter, 0)).unwrap();
+    fs.connect(PortRef::new(cutter, 1), before.to).unwrap();
+    let pr = CountingPackage::new(pr);
+    let alternate = CountingPackage::new(alternate);
+    let report = fs
+        .solve_with_stream_cutters(&pr, &alternate, &feeds, |_| ControlFlow::Continue(()))
+        .unwrap();
+    let mut count = [0; 2];
+    for (id, stream) in &report.streams {
+        let Some(state) = &stream.state else { continue };
+        let source = fs.stream(*id).unwrap().from.unit;
+        count[usize::from(report.unit_uses_alternate_package(source))] += state.phases.len();
+        assert!(state.phases.iter().all(|p| p.state.transport.is_some()));
+    }
+    assert!(count[0] > 1 && count[1] == 1);
+    pr.assert_transport_calls(count[0]);
+    alternate.assert_transport_calls(count[1]);
 }
 
 #[test]
@@ -131,10 +401,7 @@ fn cancellation_between_initial_tear_flashes_stops_the_second_tp() {
         .unwrap();
     assert_eq!(fs.automatic_tears(), [first, second].into());
 
-    let package = CountingPackage {
-        inner,
-        tp_calls: AtomicUsize::new(0),
-    };
+    let package = CountingPackage::new(inner);
     let error = fs
         .solve_network_with_progress(&package, &feeds, |step| {
             if package.tp_calls.load(Ordering::Relaxed) == 0 {

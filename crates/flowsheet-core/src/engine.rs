@@ -252,17 +252,39 @@ pub struct SolveError {
     pub cancelled: bool,
 }
 
-/// Progress of a running solve, reported before each unit is calculated.
+/// Progress of a running solve, reported before each unit is processed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SolveProgress {
     /// Recycle pass (1-based), or zero for an acyclic solve/initialization.
     pub iteration: usize,
-    /// Units already calculated.
+    /// Units already processed (including reused results).
     pub completed: usize,
     /// Units in the calculation order.
     pub total: usize,
-    /// The unit about to be calculated.
+    /// The unit about to be calculated or reused.
     pub unit: UnitId,
+}
+
+/// Solve-local state for replaying invariant results in the original pass order.
+pub(crate) struct RecyclePassCache {
+    invariant: BTreeSet<UnitId>,
+    pub(crate) previous: Option<Calculation>,
+    energy_values: BTreeMap<UnitId, Vec<Option<f64>>>,
+}
+
+impl RecyclePassCache {
+    pub(crate) fn new(invariant: BTreeSet<UnitId>) -> Self {
+        Self {
+            invariant,
+            previous: None,
+            energy_values: BTreeMap::new(),
+        }
+    }
+}
+
+pub(crate) struct PassInputs<'a> {
+    pub(crate) tears: &'a BTreeMap<StreamId, MaterialStream>,
+    pub(crate) cache: Option<&'a mut RecyclePassCache>,
 }
 
 impl SolveError {
@@ -372,24 +394,41 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.solve_outer(progress, |trial, progress| {
+        self.solve_outer(package, None, progress, |trial, progress| {
             trial.solve_acyclic(self, package, feeds, progress)
         })
     }
 
     pub(crate) fn solve_outer(
         &self,
+        project: &dyn FlowsheetPackage,
+        alternate: Option<&dyn FlowsheetPackage>,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
         mut solve: impl FnMut(
             &Flowsheet,
             &mut dyn FnMut(SolveProgress) -> ControlFlow<()>,
         ) -> Result<Calculation, SolveError>,
     ) -> Result<Calculation, SolveError> {
-        match self.outer_units().next() {
+        let mut report = match self.outer_units().next() {
             Some(unit) if unit.kind == UnitKind::Adjust => self.solve_adjust(unit, progress, solve),
             Some(unit) => self.solve_balance(unit, progress, solve),
             None => solve(self, &mut progress),
+        }?;
+        // All trials, balance closures and logical cells use equilibrium
+        // values. Only the returned streams need report-side transport.
+        for (&id, stream) in &mut report.streams {
+            let Some(state) = stream.state.as_mut() else {
+                continue;
+            };
+            let source = self.stream(id).expect("reported material stream").from.unit;
+            let package = if report.alternate_units.contains(&source) {
+                alternate.expect("alternate region has a package")
+            } else {
+                project
+            };
+            property_packages::annotate_transport(package, state);
         }
+        Ok(report)
     }
 
     pub(crate) fn solve_acyclic(
@@ -420,7 +459,7 @@ impl Flowsheet {
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         self.check_cutter_cycle()?;
-        self.solve_outer(progress, |trial, progress| {
+        self.solve_outer(project, Some(alternate), progress, |trial, progress| {
             let order = trial.calculation_order()?;
             let regions = PackageRegions::assign(trial, &order, project, alternate)?;
             trial.solve_order(self, &regions, feeds, order, progress)
@@ -467,8 +506,11 @@ impl Flowsheet {
             saved,
             regions,
             feeds,
-            order,
-            &BTreeMap::new(),
+            &order,
+            PassInputs {
+                tears: &BTreeMap::new(),
+                cache: None,
+            },
             &mut progress,
         )?;
         self.audit_balances(&mut report, regions.project.component_ids().len(), progress)?;
@@ -550,8 +592,8 @@ impl Flowsheet {
         saved: &Flowsheet,
         regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
-        order: Vec<UnitId>,
-        tears: &BTreeMap<StreamId, MaterialStream>,
+        order: &[UnitId],
+        PassInputs { tears, mut cache }: PassInputs<'_>,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let fail = |id: UnitId, message: String| SolveError {
@@ -573,8 +615,9 @@ impl Flowsheet {
             units: BTreeMap::new(),
             recycle: None,
         };
+        let mut previous = cache.as_deref_mut().and_then(|c| c.previous.take());
         let total = order.len();
-        for id in order {
+        for &id in order {
             let u = self.unit(id).expect("checked topology");
             if u.kind == UnitKind::Balance {
                 continue;
@@ -589,6 +632,8 @@ impl Flowsheet {
                 return Err(SolveError::cancelled());
             }
             report.order.push(id);
+            // Repeat specification writes in their original order, including
+            // interleaved writes to different fields of the same target.
             for (source, target) in SetSpec::writes(u) {
                 let Some(source) = source else { continue };
                 let value = source.read(&report).map_err(|e| fail(id, e))?;
@@ -612,8 +657,31 @@ impl Flowsheet {
                     ));
                 }
             }
-            let spec = report.effective_spec(u);
             let ports = self.unit_ports(u);
+            let reusable = cache.as_deref_mut().filter(|c| c.invariant.contains(&id));
+            if let (Some(cache), Some(previous)) = (reusable.as_deref(), previous.as_mut()) {
+                let result = previous.units.remove(&id).expect("invariant unit result");
+                let energy = cache.energy_values.get(&id).map_or(&[][..], Vec::as_slice);
+                // Replay the original port values. A calculated source leaves
+                // the stream write to its receiver.
+                transfer_energy(
+                    &ports.energy,
+                    result.duty_w,
+                    energy,
+                    &mut report.energy_streams,
+                )
+                .map_err(|e| fail(id, e))?;
+                for s in ports.material_outlets.iter().flatten() {
+                    let result = previous
+                        .streams
+                        .remove(s)
+                        .expect("invariant material outlet");
+                    report.streams.insert(*s, result);
+                }
+                report.units.insert(id, result);
+                continue;
+            }
+            let spec = report.effective_spec(u);
             let inlets: Vec<MaterialStream> = ports
                 .material_inlets
                 .iter()
@@ -715,15 +783,15 @@ impl Flowsheet {
                     .map_err(|e| fail(id, e))?,
                 )
             };
-            transfer_energy(&ports.energy, duty_w, energy, &mut report.energy_streams)
+            transfer_energy(&ports.energy, duty_w, &energy, &mut report.energy_streams)
                 .map_err(|e| fail(id, e))?;
-            for (stream, mut result) in ports.material_outlets.iter().zip(outlets) {
+            if let Some(cache) = reusable
+                && !energy.is_empty()
+            {
+                cache.energy_values.insert(id, energy);
+            }
+            for (stream, result) in ports.material_outlets.iter().zip(outlets) {
                 if let Some(s) = stream {
-                    // Side properties of the stored stream (#225); they never
-                    // change the state, balances or recycle convergence.
-                    if let Some(state) = result.state.as_mut() {
-                        property_packages::annotate_transport(package, state);
-                    }
                     report.streams.insert(*s, result);
                 }
             }
@@ -836,28 +904,26 @@ const ENERGY_TOLERANCE: f64 = 1e-9;
 fn transfer_energy(
     ports: &[EnergyPort],
     duty_w: f64,
-    values: Vec<Option<f64>>,
+    values: &[Option<f64>],
     streams: &mut BTreeMap<StreamId, EnergyStream>,
 ) -> Result<(), String> {
-    let values = if !values.is_empty() {
-        values
-    } else if let [port] = ports {
-        vec![Some(match port.direction {
-            PortDirection::Inlet => duty_w,
-            PortDirection::Outlet => -duty_w,
-        })]
-    } else {
-        vec![None; ports.len()]
-    };
-    if values.len() != ports.len() {
+    if !values.is_empty() && values.len() != ports.len() {
         return Err(format!(
             "calculation returned {} energy values for {} energy ports",
             values.len(),
             ports.len()
         ));
     }
-    for (port, value) in ports.iter().zip(values) {
+    for (index, port) in ports.iter().enumerate() {
         let Some(id) = port.stream else { continue };
+        let value = if values.is_empty() {
+            (ports.len() == 1).then_some(match port.direction {
+                PortDirection::Inlet => duty_w,
+                PortDirection::Outlet => -duty_w,
+            })
+        } else {
+            values[index]
+        };
         match (port.direction, streams.get(&id), value) {
             // An energy source left to the connected unit leaves no value.
             (PortDirection::Outlet, _, None) => {}

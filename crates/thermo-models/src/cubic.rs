@@ -1,4 +1,5 @@
 use std::f64::consts::SQRT_2;
+use std::sync::Arc;
 use thermo_data::{Component, ComponentDatabase, REFERENCE_PRESSURE};
 use thermo_types::{
     CalculationError as Error, CaloricReference, Composition, CompositionBasis, DataMetadata,
@@ -96,12 +97,17 @@ pub struct FugacityState {
     pub root_count: usize,
 }
 
-/// Private immutable data and fully specified symmetric, constant interactions.
 #[derive(Debug, Clone)]
 pub struct CubicModel {
     variant: CubicVariant,
-    components: Vec<Component>,
     fractions: Vec<f64>,
+    mixture: Arc<CubicMixture>,
+}
+
+/// Immutable data shared by all compositions of the same model.
+#[derive(Debug)]
+struct CubicMixture {
+    components: Vec<Component>,
     kij: Vec<Vec<f64>>,
     interaction_source: String,
     data: DataMetadata,
@@ -184,16 +190,19 @@ impl CubicModel {
         }
         Ok(Self {
             variant,
-            components,
             fractions: composition.entries().iter().map(|(_, x)| *x).collect(),
-            kij,
-            interaction_source,
-            data: database.metadata_for(composition.entries().iter().map(|(id, _)| id.as_str())),
+            mixture: Arc::new(CubicMixture {
+                components,
+                kij,
+                interaction_source,
+                data: database
+                    .metadata_for(composition.entries().iter().map(|(id, _)| id.as_str())),
+            }),
         })
     }
 
     pub fn component_ids(&self) -> Vec<&str> {
-        self.components.iter().map(Component::id).collect()
+        self.mixture.components.iter().map(Component::id).collect()
     }
 
     pub fn metadata(&self) -> ModelMetadata {
@@ -208,9 +217,9 @@ impl CubicModel {
             .into(),
             formulation: format!(
                 "OmegaA={omega_a}; OmegaB={omega_b}; R={R}; quadratic attraction; linear b; no translation; caloric EOS departures at same T,p,x; constant symmetric kij: {}; ordered components={:?}; kij={:?}",
-                self.interaction_source,
+                self.mixture.interaction_source,
                 self.component_ids(),
-                self.kij
+                self.mixture.kij
             ),
         }
     }
@@ -225,7 +234,7 @@ impl CubicModel {
         let mut g = Vec::new();
         let mut dg = Vec::new();
         let mut d2g = Vec::new();
-        for c in &self.components {
+        for c in &self.mixture.components {
             let (alpha, d, d2) = alpha_derivatives(
                 self.variant,
                 t / c.critical_temperature(),
@@ -248,11 +257,11 @@ impl CubicModel {
         let mut cross = vec![0.0; g.len()];
         for i in 0..g.len() {
             for j in 0..g.len() {
-                let weight = fractions[i] * fractions[j] * (1.0 - self.kij[i][j]);
+                let weight = fractions[i] * fractions[j] * (1.0 - self.mixture.kij[i][j]);
                 a += weight * g[i] * g[j];
                 da += weight * (dg[i] * g[j] + g[i] * dg[j]);
                 d2a += weight * (d2g[i] * g[j] + 2.0 * dg[i] * dg[j] + g[i] * d2g[j]);
-                cross[i] += fractions[j] * (1.0 - self.kij[i][j]) * g[i] * g[j];
+                cross[i] += fractions[j] * (1.0 - self.mixture.kij[i][j]) * g[i] * g[j];
             }
         }
         let b = bi.iter().zip(fractions).map(|(b, x)| b * x).sum();
@@ -304,9 +313,13 @@ impl CubicModel {
         let (t, p) = (temperature.value(), pressure.value());
         Self::check_domain(t, p)?;
         let par = self.parameters(t)?;
+        Self::roots_with(&par, t, p)
+    }
+
+    fn roots_with(par: &Parameters, t: f64, p: f64) -> Result<Vec<f64>, Error> {
         let a = par.a * p / (R * t).powi(2);
         let b = par.b * p / (R * t);
-        let (c2, c1, c0) = match self.variant {
+        let (c2, c1, c0) = match par.variant {
             CubicVariant::SoaveRedlichKwong => (-1.0, a - b - b * b, -a * b),
             _ => (
                 b - 1.0,
@@ -331,9 +344,12 @@ impl CubicModel {
         selection: RootSelection,
     ) -> Result<HomogeneousState, Error> {
         let (t, p) = (temperature.value(), pressure.value());
-        let roots = self.compressibility_roots(temperature, pressure)?;
+        Self::check_domain(t, p)?;
+        let par = self.parameters(t)?;
+        let roots = Self::roots_with(&par, t, p)?;
         if self.variant == CubicVariant::PengRobinsonBostonMathias
             && self
+                .mixture
                 .components
                 .iter()
                 .zip(&self.fractions)
@@ -341,7 +357,6 @@ impl CubicModel {
         {
             return Err(Error::UnsupportedCapability("BM second temperature derivative has one-sided values at T=Tc; cp/cv not defined there".into()));
         }
-        let par = self.parameters(t)?;
         let (z, ln_phi) = self.select_root(&roots, selection, &par, t, p);
         let v = z * R * t / p;
         let pv = accepted_root_slope(&par, t, v)?;
@@ -354,7 +369,7 @@ impl CubicModel {
         let mut s0 = -R * (p / REFERENCE_PRESSURE).ln();
         let mut cp0 = 0.0;
         let mut mass = 0.0;
-        for (c, x) in self.components.iter().zip(&self.fractions) {
+        for (c, x) in self.mixture.components.iter().zip(&self.fractions) {
             let ideal = c.ideal_gas(temperature)?;
             h0 += x * ideal.enthalpy;
             s0 += x * ideal.entropy;
@@ -396,7 +411,7 @@ impl CubicModel {
             dp_dt: pt,
             dp_dv: pv,
             model: self.metadata(),
-            data: self.data.clone(),
+            data: self.mixture.data.clone(),
             caloric_reference: Self::caloric_reference(),
             validity: ValidityStatus::Unassessed,
             selection,
@@ -412,7 +427,7 @@ impl CubicModel {
     /// Fractions must be finite, nonnegative and sum to one within 1e-10; zero entries
     /// keep the component present at infinite dilution for fugacity evaluation.
     pub fn with_fractions(&self, fractions: &[f64]) -> Result<Self, Error> {
-        if fractions.len() != self.components.len() {
+        if fractions.len() != self.mixture.components.len() {
             return Err(InputError::ComponentMismatch.into());
         }
         if fractions.iter().any(|x| !x.is_finite()) {
@@ -425,18 +440,19 @@ impl CubicModel {
             return Err(InputError::NotNormalized.into());
         }
         Ok(Self {
+            variant: self.variant,
             fractions: fractions.to_vec(),
-            ..self.clone()
+            mixture: Arc::clone(&self.mixture),
         })
     }
 
     pub fn components(&self) -> &[Component] {
-        &self.components
+        &self.mixture.components
     }
 
     /// Common temperature range of the EOS and the roster's ideal-gas data.
     pub fn caloric_temperature_range(&self) -> [f64; 2] {
-        self.components
+        self.components()
             .iter()
             .fold(CUBIC_TEMPERATURE_RANGE_K, |[lo, hi], component| {
                 let [minimum, maximum] = component.ideal_gas_temperature_range();
@@ -456,7 +472,8 @@ impl CubicModel {
     /// Mixture covolume b in m³/mol at the model fractions (temperature independent).
     pub fn covolume(&self) -> f64 {
         let (_, omega_b) = self.variant.constants();
-        self.components
+        self.mixture
+            .components
             .iter()
             .zip(&self.fractions)
             .map(|(c, x)| x * omega_b * R * c.critical_temperature() / c.critical_pressure())
@@ -475,8 +492,9 @@ impl CubicModel {
         selection: RootSelection,
     ) -> Result<FugacityState, Error> {
         let (t, p) = (temperature.value(), pressure.value());
-        let roots = self.compressibility_roots(temperature, pressure)?;
+        Self::check_domain(t, p)?;
         let par = self.parameters(t)?;
+        let roots = Self::roots_with(&par, t, p)?;
         let (z, ln_fugacity_coefficients) = self.select_root(&roots, selection, &par, t, p);
         let v = z * R * t / p;
         accepted_root_slope(&par, t, v)?;
