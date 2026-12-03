@@ -1785,10 +1785,14 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
     let sheet = unit_of_kind(&h, UnitKind::Spreadsheet);
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(sheet)));
 
+    h.get_by_label("Open worksheet").click();
+    h.run();
+    h.get_by_label("Close worksheet window");
+    for key in ["Aa Text", "123 Number", "fx Formula", "link Bound value"] {
+        h.get_by_label(key);
+    }
     for (cell, expression) in [("A1", "=2 * (3 + 4)"), ("B1", "=A1 / 0")] {
-        h.get_by_label("Add cell").click();
-        h.run();
-        h.get_by_label(cell).click();
+        h.get_by_label(&format!("Cell {cell}")).click();
         h.run();
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, cell)
             .click();
@@ -1796,12 +1800,16 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
         h.event(Event::Text(expression.into()));
         h.run();
     }
+    h.get_by_label("Back to flowsheet").click();
+    h.run();
     h.get_by_label("Solve (F5)").click();
     h.step();
     finish_solve(&mut h);
     assert_eq!(statuses(&mut h)[0].1, ItemStatus::Warning);
-    h.get_by_label("1.40000000e1");
     h.get_by_label("Division by zero");
+    h.get_by_label("Cell A1").click();
+    h.run();
+    h.get_by_label("A1 = 14.0000");
 }
 
 #[test]
@@ -2066,14 +2074,12 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     std::fs::remove_file(&input).unwrap();
 
     let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Open worksheet").click();
+    h.run();
     h.get_by_label("Replace cells from CSV…");
     h.get_by_label("Export values to CSV…");
-    for cell in ["B1", "C1"] {
-        h.get_by_label("Add cell").click();
-        h.run();
-        h.get_by_label(cell).click();
-        h.run();
-    }
+    h.get_by_label("Cell B1").click();
+    h.run();
     h.get_by_label("B1 input type").click();
     h.run();
     h.get_by_label("Process input").click();
@@ -2082,12 +2088,14 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     h.run();
     h.get_by_label(&format!("{feed_tag} · temperature")).click();
     h.run();
+    h.get_by_label("Cell C1").click();
+    h.run();
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "C1")
         .click();
     h.run();
     h.event(Event::Text("=A1 * B1".into()));
     h.run();
-    h.get_by_label("3.00000000e0");
+    h.get_by_label("C1 = 3.00000");
 
     h.get_by_label("Export cell via Set").click();
     h.run();

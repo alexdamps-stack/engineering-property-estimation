@@ -57,7 +57,7 @@ pub(super) fn unit_properties(
     status_line(ui, status);
 
     if unit.kind == UnitKind::Spreadsheet {
-        section_heading(ui, "Specifications");
+        section_heading(ui, "Worksheet");
         diagnostic_notice(ui, activated, notice);
         ui.push_id(("spreadsheet", id), |ui| spreadsheet::panel(ui, ed, id));
         return None;
