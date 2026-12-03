@@ -1,19 +1,20 @@
-//! Small dense numerics for the reactors: linear solves, null spaces,
-//! constrained Gibbs minimization, bracketed root finding and an adaptive
-//! Runge–Kutta integrator. Sizes are the number of package components
-//! (tens at most), so dense O(n^3) algebra is adequate.
+//! Shared dense and block-tridiagonal linear solves, null spaces, constrained
+//! Gibbs minimization, bracketed root finding and adaptive integration.
+
+pub(crate) type Block = Vec<Vec<f64>>;
+
+/// Minimum pivot accepted by the dense solve for a matrix of this scale.
+pub(crate) fn dense_pivot_floor(max_entry: f64) -> f64 {
+    1e-14 * max_entry.max(f64::MIN_POSITIVE)
+}
 
 /// Solves `a x = b` by Gaussian elimination with partial pivoting.
 pub(crate) fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
-    let scale = a
-        .iter()
-        .flatten()
-        .fold(0.0_f64, |m, v| m.max(v.abs()))
-        .max(f64::MIN_POSITIVE);
+    let min_pivot = dense_pivot_floor(a.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs())));
     for col in 0..n {
         let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
-        if a[pivot][col].abs().partial_cmp(&(1e-14 * scale)) != Some(std::cmp::Ordering::Greater) {
+        if a[pivot][col].abs().partial_cmp(&min_pivot) != Some(std::cmp::Ordering::Greater) {
             return None;
         }
         a.swap(col, pivot);
@@ -35,6 +36,113 @@ pub(crate) fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f
         x[row] = (b[row] - s) / a[row][row];
     }
     x.iter().all(|v| v.is_finite()).then_some(x)
+}
+
+/// Solves `a X = b` (b with any number of columns) by Gaussian elimination
+/// with partial pivoting.
+#[allow(clippy::needless_range_loop)] // dense elimination reads clearest with indices
+fn solve_block(mut a: Block, mut b: Block, min_pivot: Option<f64>) -> Option<Block> {
+    let n = a.len();
+    let min_pivot = min_pivot.unwrap_or_else(|| {
+        let scale = a.iter().flatten().map(|x| x.abs()).fold(0.0, f64::max);
+        1e-300 * scale.max(f64::MIN_POSITIVE)
+    });
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
+        if a[pivot][col].abs() <= min_pivot || !a[pivot][col].is_finite() {
+            return None;
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+        for row in col + 1..n {
+            let f = a[row][col] / a[col][col];
+            if f != 0.0 {
+                for k in col..n {
+                    a[row][k] -= f * a[col][k];
+                }
+                for k in 0..b[row].len() {
+                    b[row][k] -= f * b[col][k];
+                }
+            }
+        }
+    }
+    for row in (0..n).rev() {
+        for k in 0..b[row].len() {
+            let mut value = b[row][k];
+            for j in row + 1..n {
+                value -= a[row][j] * b[j][k];
+            }
+            b[row][k] = value / a[row][row];
+        }
+    }
+    Some(b)
+}
+
+/// Block Thomas algorithm for L_j x_{j−1} + D_j x_j + U_j x_{j+1} = rhs_j.
+/// The first lower and last upper block are unused. Pivots stay within each
+/// diagonal block. A caller with a dense fallback can supply a stricter
+/// absolute pivot floor to reject weak Schur-complement pivots.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn block_tridiagonal_solve(
+    lower: &[Block],
+    diag: &[Block],
+    upper: &[Block],
+    rhs: &[f64],
+    min_pivot: Option<f64>,
+) -> Option<Vec<f64>> {
+    let n = diag.len();
+    let w = diag[0].len();
+    // Z_j = D'_j^{-1} U_j, Y_j = D'_j^{-1} g_j.
+    let mut z: Vec<Block> = Vec::with_capacity(n);
+    let mut y: Vec<Vec<f64>> = Vec::with_capacity(n);
+    for j in 0..n {
+        let mut d = diag[j].clone();
+        let mut g = rhs[j * w..(j + 1) * w].to_vec();
+        if j > 0 {
+            let l = &lower[j];
+            for row in 0..w {
+                for col in 0..w {
+                    let mut sum = 0.0;
+                    for k in 0..w {
+                        sum += l[row][k] * z[j - 1][k][col];
+                    }
+                    d[row][col] -= sum;
+                }
+                let mut sum = 0.0;
+                for k in 0..w {
+                    sum += l[row][k] * y[j - 1][k];
+                }
+                g[row] -= sum;
+            }
+        }
+        let columns = if j + 1 < n { w + 1 } else { 1 };
+        let b: Block = (0..w)
+            .map(|row| {
+                let mut line = Vec::with_capacity(columns);
+                if j + 1 < n {
+                    line.extend_from_slice(&upper[j][row]);
+                }
+                line.push(g[row]);
+                line
+            })
+            .collect();
+        let x = solve_block(d, b, min_pivot)?;
+        y.push(x.iter().map(|line| line[columns - 1]).collect());
+        z.push(x.iter().map(|line| line[..columns - 1].to_vec()).collect());
+    }
+    let mut out = vec![vec![0.0; w]; n];
+    out[n - 1] = y[n - 1].clone();
+    for j in (0..n - 1).rev() {
+        for row in 0..w {
+            let mut value = y[j][row];
+            for k in 0..w {
+                value -= z[j][row][k] * out[j + 1][k];
+            }
+            out[j][row] = value;
+        }
+    }
+    let flat: Vec<f64> = out.into_iter().flatten().collect();
+    flat.iter().all(|x| x.is_finite()).then_some(flat)
 }
 
 /// Reduced row echelon form; returns the pivot columns.

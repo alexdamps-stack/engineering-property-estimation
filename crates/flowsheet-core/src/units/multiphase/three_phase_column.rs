@@ -55,8 +55,9 @@ use property_packages::{
 };
 use thermo_types::{CalculationError, Phase};
 
-use super::extractor::{block_tridiagonal_solve, thomas};
+use super::extractor::thomas;
 use crate::MaterialStream;
+use crate::numerics::block_tridiagonal_solve;
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional};
 use crate::units::columns::stages::StageFeed;
 use crate::units::columns::{ColumnInternals, MAX_COLUMN_STAGES, packing::PackedStages};
@@ -708,7 +709,8 @@ impl Column<'_, '_> {
                 break;
             }
             let (lower, diag, upper) = self.jacobian(&v, &props, &r).map_err(failed)?;
-            let step = block_tridiagonal_solve(lower, diag, upper, r.iter().map(|x| -x).collect())
+            let rhs: Vec<_> = r.iter().map(|x| -x).collect();
+            let step = block_tridiagonal_solve(&lower, &diag, &upper, &rhs, None)
                 .ok_or_else(|| failed("three-phase column stage Jacobian is singular (vanishing phase or decanter plait point)".into()))?;
             let mut limit = 1.0_f64;
             for (index, d) in step.iter().enumerate() {

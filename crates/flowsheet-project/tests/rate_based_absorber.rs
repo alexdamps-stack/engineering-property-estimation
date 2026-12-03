@@ -345,6 +345,34 @@ fn segment_profiles_match_independent_references() {
         vector("vapor_z", &rate.vapor_mole_fractions, "composition");
         vector("liquid_z", &rate.liquid_mole_fractions, "composition");
         vector("fluxes_mol_s", &rate.fluxes_mol_s, "flux_mol_s");
+        let (gas_z, [_, _, gas_flow]) = inlet(&case["gas"]);
+        let (liquid_z, [_, _, liquid_flow]) = inlet(&case["liquid"]);
+        let segments = rate.fluxes_mol_s.len();
+        let balance_tol = 2e-10 * (gas_flow + liquid_flow);
+        for (j, fluxes) in rate.fluxes_mol_s.iter().enumerate() {
+            for (i, &flux) in fluxes.iter().enumerate() {
+                let v_out = rate.vapor_mole_fractions[j][i] * rate.vapor_flows_mol_s[j];
+                let v_in = if j + 1 == segments {
+                    gas_z[i] * gas_flow
+                } else {
+                    rate.vapor_mole_fractions[j + 1][i] * rate.vapor_flows_mol_s[j + 1]
+                };
+                let l_out = rate.liquid_mole_fractions[j][i] * rate.liquid_flows_mol_s[j];
+                let l_in = if j == 0 {
+                    liquid_z[i] * liquid_flow
+                } else {
+                    rate.liquid_mole_fractions[j - 1][i] * rate.liquid_flows_mol_s[j - 1]
+                };
+                assert!(
+                    (v_in - v_out - flux).abs() <= balance_tol,
+                    "{id} vapor {j}/{i}"
+                );
+                assert!(
+                    (l_in - l_out + flux).abs() <= balance_tol,
+                    "{id} liquid {j}/{i}"
+                );
+            }
+        }
         scalar(
             "interfacial_area_m2_m3",
             &rate.interfacial_area_m2_m3,
@@ -489,6 +517,38 @@ fn segment_profiles_match_independent_references() {
             rig.project.flowsheet.unit(rig.column).unwrap().spec
         );
     }
+}
+
+#[test]
+fn rating_warnings_identify_the_controlling_segments() {
+    let fixture: Value = serde_json::from_str(SPECIFIED_FIXTURE).unwrap();
+    let mut rig = fixture_rig(&fixture["cases"][0]);
+    rig.edit_rate(|rate| {
+        rate.max_pressure_drop_pa_m = Some(1.0);
+        rate.max_flooding_fraction = Some(0.001);
+    });
+    let result = rig.solve().unwrap();
+    let unit = &result.units[&rig.column];
+    let rate = unit.absorber.as_ref().unwrap().rate_based.as_ref().unwrap();
+    assert!(rate.pressure_drop_margin_pa_m.unwrap() < 0.0);
+    assert!(rate.flooding_margin.unwrap() < 0.0);
+    // The supplied pressure drop is uniform, so the top segment wins the tie.
+    assert!(
+        unit.warnings
+            .iter()
+            .any(|w| { w.contains("segment 1: pressure drop exceeds the rating target") })
+    );
+    let peak = rate
+        .flooding_fractions
+        .iter()
+        .position(|&value| value == rate.max_flooding_fraction)
+        .unwrap()
+        + 1;
+    assert!(unit.warnings.iter().any(|w| {
+        w.contains(&format!(
+            "segment {peak}: flood fraction exceeds the rating target"
+        ))
+    }));
 }
 
 #[test]

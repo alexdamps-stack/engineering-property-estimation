@@ -38,7 +38,7 @@ use super::packing_data::{
 };
 use super::stages::{Stage, StageCascade, StageFeed};
 use crate::MaterialStream;
-use crate::numerics::solve_dense;
+use crate::numerics::{Block, block_tridiagonal_solve, dense_pivot_floor, solve_dense};
 use crate::units::CalcContext;
 
 const ENTHALPY_SCALE: f64 = 10_000.0;
@@ -105,6 +105,29 @@ struct BedHydraulics {
     liquid_holdup_fractions: Vec<f64>,
 }
 
+struct BoundaryFeed {
+    component_flows: Vec<f64>,
+    enthalpy_rate: f64,
+    film_reference: usize,
+}
+
+impl BoundaryFeed {
+    fn new(feed: &StageFeed, active: &[usize]) -> Self {
+        Self {
+            component_flows: feed.z.iter().map(|z| z * feed.molar_flow_mol_s).collect(),
+            enthalpy_rate: feed.molar_flow_mol_s * feed.molar_enthalpy_j_mol,
+            film_reference: *active
+                .iter()
+                .max_by(|&&a, &&b| feed.z[a].total_cmp(&feed.z[b]))
+                .expect("active components"),
+        }
+    }
+
+    fn inflow(&self) -> (&[f64], f64) {
+        (&self.component_flows, self.enthalpy_rate)
+    }
+}
+
 /// Inputs shared by every segment.
 pub(super) struct RateColumn<'a, 'p> {
     pub ctx: &'a CalcContext<'p>,
@@ -112,8 +135,8 @@ pub(super) struct RateColumn<'a, 'p> {
     pub pressure: f64,
     pub temperature_range: [f64; 2],
     pub height_m: f64,
-    pub gas: StageFeed,
-    pub liquid: StageFeed,
+    gas: BoundaryFeed,
+    liquid: BoundaryFeed,
     pub active: Vec<usize>,
     pub total_flow: f64,
     diffusivity: DiffusivityModel,
@@ -161,8 +184,8 @@ impl<'a, 'p> RateColumn<'a, 'p> {
             pressure: inputs.pressure,
             temperature_range: inputs.temperature_range,
             height_m: inputs.height_m,
-            gas: inputs.gas,
-            liquid: inputs.liquid,
+            gas: BoundaryFeed::new(&inputs.gas, &inputs.active),
+            liquid: BoundaryFeed::new(&inputs.liquid, &inputs.active),
             active: inputs.active,
             total_flow: inputs.total_flow,
         })
@@ -230,6 +253,71 @@ impl Unknowns {
     }
 }
 
+/// One diagonal block per segment, plus the two neighboring block bands.
+struct SegmentJacobian {
+    lower: Vec<Block>,
+    diagonal: Vec<Block>,
+    upper: Vec<Block>,
+}
+
+impl SegmentJacobian {
+    fn new(segments: usize, width: usize) -> Self {
+        let band = vec![vec![vec![0.0; width]; width]; segments];
+        Self {
+            lower: band.clone(),
+            diagonal: band.clone(),
+            upper: band,
+        }
+    }
+
+    fn dense(&self) -> Block {
+        let n = self.diagonal.len();
+        let width = self.diagonal[0].len();
+        let mut matrix = vec![vec![0.0; n * width]; n * width];
+        for (j, rows) in matrix.chunks_exact_mut(width).enumerate() {
+            for (i, row) in rows.iter_mut().enumerate() {
+                if j > 0 {
+                    row[(j - 1) * width..j * width].copy_from_slice(&self.lower[j][i]);
+                }
+                row[j * width..(j + 1) * width].copy_from_slice(&self.diagonal[j][i]);
+                if j + 1 < n {
+                    row[(j + 1) * width..(j + 2) * width].copy_from_slice(&self.upper[j][i]);
+                }
+            }
+        }
+        matrix
+    }
+
+    fn try_step<T>(
+        &self,
+        rhs: Vec<f64>,
+        mut accept: impl FnMut(&[f64]) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        if self.diagonal.len() > 1 {
+            // Same pivot floor as the baseline dense solve, without modifying
+            // the row or variable scales. Dense pivoting can cross segments.
+            let max_entry = [&self.lower, &self.diagonal, &self.upper]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .flatten()
+                .fold(0.0_f64, |m, v| m.max(v.abs()));
+            if let Some(step) = block_tridiagonal_solve(
+                &self.lower,
+                &self.diagonal,
+                &self.upper,
+                &rhs,
+                Some(dense_pivot_floor(max_entry)),
+            ) && let Some(next) = accept(&step)
+            {
+                return Ok(Some(next));
+            }
+        }
+        let step = solve_dense(self.dense(), rhs).ok_or("rate-based Jacobian is singular")?;
+        Ok(accept(&step))
+    }
+}
+
 fn phase_of(
     ctx: &CalcContext<'_>,
     composition: &[f64],
@@ -291,6 +379,8 @@ fn partial_molar_enthalpies(
     active: &[usize],
     root: RootSelection,
 ) -> Result<Vec<f64>, String> {
+    // Forward difference of total enthalpy starting from one mole, at
+    // fixed T/P on the same phase root and caloric reference as the bulk.
     let mut out = vec![0.0; composition.len()];
     for &i in active {
         let mut shifted = composition.to_vec();
@@ -323,14 +413,6 @@ impl RateColumn<'_, '_> {
 
     fn packing(&self) -> PackingData {
         self.spec.packing.data()
-    }
-
-    fn reference(&self, z: &[f64]) -> usize {
-        *self
-            .active
-            .iter()
-            .max_by(|&&a, &&b| z[a].total_cmp(&z[b]))
-            .expect("active components")
     }
 
     fn decode(&self, block: &[f64]) -> Segment {
@@ -467,7 +549,7 @@ impl RateColumn<'_, '_> {
             })?;
         let d_l = self
             .diffusivity
-            .liquid_in_solvent(self.reference(&self.liquid.z), s.t_l, mu_l)
+            .liquid_in_solvent(self.liquid.film_reference, s.t_l, mu_l)
             .map_err(|e| context(e.to_string()))?;
 
         // Hydraulic loads.
@@ -492,8 +574,8 @@ impl RateColumn<'_, '_> {
         let wetted = pd::onda_wetted_area(&packing, &liquid_film, sigma, sigma_c);
         let area_m2_m3 = factor * wetted;
         let interface_m2 = area_m2_m3 * area * self.height_m / self.segments() as f64;
-        let ref_v = self.reference(&self.gas.z);
-        let ref_l = self.reference(&self.liquid.z);
+        let ref_v = self.gas.film_reference;
+        let ref_l = self.liquid.film_reference;
         let n = ids.len();
         let mut ka_v = vec![0.0; n];
         let mut ka_l = vec![0.0; n];
@@ -548,34 +630,12 @@ impl RateColumn<'_, '_> {
     /// Residual block of segment `j` from its own state and its neighbours'.
     fn block(
         &self,
-        above: Option<(&Segment, &Props)>,
+        (l_in, hl_in): (&[f64], f64),
         (s, pr): (&Segment, &Props),
-        below: Option<(&Segment, &Props)>,
+        (v_in, hv_in): (&[f64], f64),
     ) -> Vec<f64> {
         let f = self.total_flow;
         let scale = f * ENTHALPY_SCALE;
-        let (l_in, hl_in): (Vec<f64>, f64) = match above {
-            Some((a, ap)) => (a.l.clone(), a.liquid() * ap.h_l),
-            None => (
-                self.liquid
-                    .z
-                    .iter()
-                    .map(|z| z * self.liquid.molar_flow_mol_s)
-                    .collect(),
-                self.liquid.molar_flow_mol_s * self.liquid.molar_enthalpy_j_mol,
-            ),
-        };
-        let (v_in, hv_in): (Vec<f64>, f64) = match below {
-            Some((b, bp)) => (b.v.clone(), b.vapor() * bp.h_v),
-            None => (
-                self.gas
-                    .z
-                    .iter()
-                    .map(|z| z * self.gas.molar_flow_mol_s)
-                    .collect(),
-                self.gas.molar_flow_mol_s * self.gas.molar_enthalpy_j_mol,
-            ),
-        };
         let mut out = Vec::with_capacity(self.unknowns().size());
         for &i in &self.active {
             out.push((v_in[i] - s.v[i] - s.flux[i]) / f);
@@ -598,8 +658,8 @@ impl RateColumn<'_, '_> {
             out.push(s.y_i[i].ln() - s.x_i[i].ln() - pr.ln_k[i]);
         }
         let total: f64 = s.flux.iter().sum();
-        let ref_v = self.reference(&self.gas.z);
-        let ref_l = self.reference(&self.liquid.z);
+        let ref_v = self.gas.film_reference;
+        let ref_l = self.liquid.film_reference;
         for &i in self.active.iter().filter(|&&i| i != ref_v) {
             let mean = 0.5 * (pr.y[i] + s.y_i[i]);
             let conductance = pr.c_v * pr.ka_v[i];
@@ -653,80 +713,109 @@ impl RateColumn<'_, '_> {
             Some((m, s, p)) if m == k => (s, p),
             _ => (&segments[k], &props[k]),
         };
-        let above = (j > 0).then(|| get(j - 1));
-        let below = (j + 1 < segments.len()).then(|| get(j + 1));
-        self.block(above, get(j), below)
+        let liquid = if j > 0 {
+            let (s, p) = get(j - 1);
+            (s.l.as_slice(), s.liquid() * p.h_l)
+        } else {
+            self.liquid.inflow()
+        };
+        let vapor = if j + 1 < segments.len() {
+            let (s, p) = get(j + 1);
+            (s.v.as_slice(), s.vapor() * p.h_v)
+        } else {
+            self.gas.inflow()
+        };
+        self.block(liquid, get(j), vapor)
+    }
+
+    fn jacobian(
+        &self,
+        values: &[f64],
+        (segments, props, residual): &Evaluation,
+        factor: f64,
+    ) -> Result<SegmentJacobian, String> {
+        let size = self.unknowns().size();
+        let n = self.segments();
+        let mut jacobian = SegmentJacobian::new(n, size);
+        // Eligible by construction: only the two terminal feeds, and fixed
+        // boundary pressures during this Newton solve. A wider topology needs
+        // a full Jacobian with its extra derivatives and the dense solver.
+        for (j, base) in values.chunks_exact(size).enumerate() {
+            let mut trial = base.to_vec();
+            for k in 0..size {
+                let h = 1e-6 * base[k].abs().max(1.0);
+                let mut evaluate = |delta: f64| {
+                    trial[k] = base[k] + delta;
+                    let segment = self.decode(&trial);
+                    self.props(j, &segment, factor).map(|p| (segment, p))
+                };
+                let (delta, (s, p)) = match evaluate(h) {
+                    Ok(v) => (h, v),
+                    Err(_) => (
+                        -h,
+                        evaluate(-h).map_err(|e| format!("rate-based Jacobian: {e}"))?,
+                    ),
+                };
+                trial[k] = base[k];
+                for row_segment in j.saturating_sub(1)..(j + 2).min(n) {
+                    let shifted = self.block_at(row_segment, segments, props, Some((j, &s, &p)));
+                    let block = match row_segment.cmp(&j) {
+                        std::cmp::Ordering::Less => &mut jacobian.upper[row_segment],
+                        std::cmp::Ordering::Equal => &mut jacobian.diagonal[row_segment],
+                        std::cmp::Ordering::Greater => &mut jacobian.lower[row_segment],
+                    };
+                    let start = row_segment * size;
+                    for ((row, value), base_value) in block
+                        .iter_mut()
+                        .zip(shifted)
+                        .zip(&residual[start..start + size])
+                    {
+                        row[k] = (value - base_value) / delta;
+                    }
+                }
+            }
+        }
+        Ok(jacobian)
     }
 
     fn solve_at(&self, mut values: Vec<f64>, factor: f64) -> Result<(Vec<f64>, usize), String> {
-        let size = self.unknowns().size();
-        let n = self.segments();
-        let (mut segments, mut props, mut r) = self.evaluate(&values, factor)?;
+        let mut current = self.evaluate(&values, factor)?;
         for iteration in 0..=MAX_ITERATIONS {
-            let error = norm(&r);
+            let error = norm(&current.2);
             if error <= RESIDUAL_TOLERANCE {
                 return Ok((values, iteration));
             }
             if iteration == MAX_ITERATIONS {
                 break;
             }
-            let total = n * size;
-            let mut jacobian = vec![vec![0.0; total]; total];
-            for j in 0..n {
-                let base = &values[j * size..(j + 1) * size];
-                for k in 0..size {
-                    let mut trial = base.to_vec();
-                    let h = 1e-6 * base[k].abs().max(1.0);
-                    let mut evaluate = |delta: f64| {
-                        trial[k] = base[k] + delta;
-                        let s = self.decode(&trial);
-                        self.props(j, &s, factor).map(|p| (s, p))
-                    };
-                    let (delta, (s, p)) = match evaluate(h) {
-                        Ok(v) => (h, v),
-                        Err(_) => (
-                            -h,
-                            evaluate(-h).map_err(|e| format!("rate-based Jacobian: {e}"))?,
-                        ),
-                    };
-                    let col = j * size + k;
-                    for row_segment in j.saturating_sub(1)..(j + 2).min(n) {
-                        let shifted =
-                            self.block_at(row_segment, &segments, &props, Some((j, &s, &p)));
-                        for (q, value) in shifted.iter().enumerate() {
-                            let row = row_segment * size + q;
-                            jacobian[row][col] = (value - r[row]) / delta;
-                        }
+            let jacobian = self.jacobian(&values, &current, factor)?;
+            let rhs = current.2.iter().map(|v| -v).collect();
+            let mut trial = values.clone();
+            let accepted = jacobian.try_step(rhs, |step| {
+                for backtrack in 0..30 {
+                    let scale = 0.5_f64.powi(backtrack);
+                    for ((t, v), d) in trial.iter_mut().zip(&values).zip(step) {
+                        *t = v + scale * d;
+                    }
+                    if let Ok(next) = self.evaluate(&trial, factor)
+                        && norm(&next.2) < error
+                    {
+                        return Some(next);
                     }
                 }
-            }
-            let step = solve_dense(jacobian, r.iter().map(|v| -v).collect())
-                .ok_or("rate-based Jacobian is singular")?;
-            let mut accepted = None;
-            let mut trial = values.clone();
-            for backtrack in 0..30 {
-                let scale = 0.5_f64.powi(backtrack);
-                for ((t, v), d) in trial.iter_mut().zip(&values).zip(&step) {
-                    *t = v + scale * d;
-                }
-                if let Ok(next) = self.evaluate(&trial, factor)
-                    && norm(&next.2) < error
-                {
-                    accepted = Some(next);
-                    break;
-                }
-            }
+                None
+            })?;
             let Some(next) = accepted else {
                 return Err(format!(
                     "rate-based line search stalled (scaled residual {error:.3e})"
                 ));
             };
             values = trial;
-            (segments, props, r) = next;
+            current = next;
         }
         Err(format!(
             "rate-based column did not converge in {MAX_ITERATIONS} iterations (scaled residual {:.3e})",
-            norm(&r)
+            norm(&current.2)
         ))
     }
 
@@ -741,11 +830,7 @@ impl RateColumn<'_, '_> {
                 let below = &cascade.stages[j + 1];
                 below.y.iter().map(|y| y * below.vapor_mol_s).collect()
             } else {
-                self.gas
-                    .z
-                    .iter()
-                    .map(|z| z * self.gas.molar_flow_mol_s)
-                    .collect()
+                self.gas.component_flows.clone()
             };
             let flux = v_in.iter().zip(&v).map(|(a, b)| a - b).collect();
             out.extend(self.encode(&Segment {
@@ -942,7 +1027,8 @@ impl RateColumn<'_, '_> {
             let p = self.boundary_pressures_pa[j].midpoint(self.boundary_pressures_pa[j + 1]);
             let fraction = match self.spec.flooding_correlation {
                 pd::FloodingCorrelation::KisterGill => {
-                    pd::flooding_fraction(&packing, &pr.gas_film, &pr.liquid_film, p)?
+                    pd::flooding_fraction(&packing, &pr.gas_film, &pr.liquid_film, p)
+                        .map_err(|e| annotate(format!("Kister–Gill flood capacity: {e}")))?
                 }
                 pd::FloodingCorrelation::Stichlmair1989 => stichlmair
                     .as_ref()
@@ -969,7 +1055,8 @@ impl RateColumn<'_, '_> {
             }
             let (drop_per_m, liquid_holdup) = match self.spec.pressure_drop_correlation {
                 PressureDropCorrelation::Robbins1991 => (
-                    pd::robbins_pressure_drop_pa_m(&packing, &pr.gas_film, &pr.liquid_film, p)?,
+                    pd::robbins_pressure_drop_pa_m(&packing, &pr.gas_film, &pr.liquid_film, p)
+                        .map_err(|e| annotate(format!("Robbins pressure drop: {e}")))?,
                     None,
                 ),
                 PressureDropCorrelation::BilletSchultes1999 => {
@@ -1119,8 +1206,8 @@ impl RateColumn<'_, '_> {
             } else {
                 hydraulics.drops_pa_m.iter().sum::<f64>() * dz
             };
-        let max_flooding_fraction = hydraulics.flooding.iter().copied().fold(0.0, f64::max);
-        let max_drop = hydraulics.drops_pa_m.iter().copied().fold(0.0, f64::max);
+        let (flood_segment, max_flooding_fraction) = hydraulic_peak(&hydraulics.flooding);
+        let (drop_segment, max_drop) = hydraulic_peak(&hydraulics.drops_pa_m);
         let pressure_drop_margin_pa_m = self
             .spec
             .max_pressure_drop_pa_m
@@ -1131,13 +1218,13 @@ impl RateColumn<'_, '_> {
             .map(|target| target - max_flooding_fraction);
         if let Some(margin) = pressure_drop_margin_pa_m.filter(|margin| *margin < 0.0) {
             warnings.push(format!(
-                "rate-based pressure drop exceeds the rating target by {:.1} Pa/m",
+                "rate-based segment {drop_segment}: pressure drop exceeds the rating target by {:.1} Pa/m",
                 -margin
             ));
         }
         if let Some(margin) = flooding_margin.filter(|margin| *margin < 0.0) {
             warnings.push(format!(
-                "rate-based flood fraction exceeds the rating target by {:.2} percentage points",
+                "rate-based segment {flood_segment}: flood fraction exceeds the rating target by {:.2} percentage points",
                 -100.0 * margin
             ));
         }
@@ -1182,4 +1269,59 @@ fn check_gas_inlet_pressure(bottom: f64, gas_inlet: f64) -> Result<(), String> {
 
 fn norm(values: &[f64]) -> f64 {
     values.iter().map(|x| x.abs()).fold(0.0, f64::max)
+}
+
+/// One-based peak segment, choosing the first segment on a tie.
+fn hydraulic_peak(values: &[f64]) -> (usize, f64) {
+    values.iter().enumerate().fold(
+        (1, 0.0),
+        |peak, (j, &v)| {
+            if v > peak.1 { (j + 1, v) } else { peak }
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_step_can_pivot_across_segments() {
+        for pivot in [0.0, 1e-16] {
+            let mut jacobian = SegmentJacobian::new(2, 1);
+            jacobian.diagonal[0][0][0] = pivot;
+            jacobian.diagonal[1][0][0] = 2.0;
+            jacobian.upper[0][0][0] = 1.0;
+            jacobian.lower[1][0][0] = 1.0;
+            let mut attempts = 0;
+            let step = jacobian
+                .try_step(vec![1.0, 5.0], |step| {
+                    attempts += 1;
+                    Some(step.to_vec())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(attempts, 1);
+            assert!((step[0] - 3.0).abs() < 1e-14);
+            assert!((step[1] - 1.0).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn rejected_block_step_retries_the_dense_step() {
+        let mut jacobian = SegmentJacobian::new(2, 1);
+        jacobian.diagonal[0][0][0] = 4.0;
+        jacobian.diagonal[1][0][0] = 5.0;
+        jacobian.upper[0][0][0] = 1.0;
+        jacobian.lower[1][0][0] = 2.0;
+        let mut attempts = 0;
+        let step = jacobian
+            .try_step(vec![6.0, 12.0], |step| {
+                attempts += 1;
+                (attempts == 2).then(|| step.to_vec())
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(step, vec![1.0, 2.0]);
+    }
 }

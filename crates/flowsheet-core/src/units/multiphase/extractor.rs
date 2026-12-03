@@ -32,6 +32,7 @@ use property_packages::{
 use thermo_types::Phase;
 
 use crate::MaterialStream;
+use crate::numerics::{Block, block_tridiagonal_solve};
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional};
 use crate::units::columns::packing::{PackedSectionSpec, PackedStages};
 use crate::units::{CalcContext, UnitOutput};
@@ -522,7 +523,8 @@ impl Cascade<'_, '_> {
                 break;
             }
             let (lower, diag, upper) = self.jacobian(&v, &props, &r)?;
-            let step = block_tridiagonal_solve(lower, diag, upper, r.iter().map(|x| -x).collect())
+            let rhs: Vec<_> = r.iter().map(|x| -x).collect();
+            let step = block_tridiagonal_solve(&lower, &diag, &upper, &rhs, None)
                 .ok_or("liquid-liquid extractor stage Jacobian is singular (plait point or vanishing phase)")?;
             let mut limit = 1.0_f64;
             for (index, d) in step.iter().enumerate() {
@@ -565,8 +567,6 @@ impl Cascade<'_, '_> {
     }
 }
 
-type Block = Vec<Vec<f64>>;
-
 fn zero_block(w: usize) -> Block {
     vec![vec![0.0; w]; w]
 }
@@ -606,110 +606,6 @@ pub(super) fn thomas(diag: &[f64], factor: &[f64], rhs: &[f64]) -> Option<Vec<f6
         x[j] = d[j] - c[j] * x[j + 1];
     }
     Some(x)
-}
-
-/// Solves `a X = b` (b with any number of columns) by Gaussian elimination
-/// with partial pivoting.
-#[allow(clippy::needless_range_loop)] // dense elimination reads clearest with indices
-fn solve_dense(mut a: Block, mut b: Block) -> Option<Block> {
-    let n = a.len();
-    let scale = a
-        .iter()
-        .flatten()
-        .map(|x| x.abs())
-        .fold(0.0, f64::max)
-        .max(f64::MIN_POSITIVE);
-    for col in 0..n {
-        let pivot = (col..n).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
-        if a[pivot][col].abs() <= 1e-300 * scale || !a[pivot][col].is_finite() {
-            return None;
-        }
-        a.swap(col, pivot);
-        b.swap(col, pivot);
-        for row in col + 1..n {
-            let f = a[row][col] / a[col][col];
-            if f != 0.0 {
-                for k in col..n {
-                    a[row][k] -= f * a[col][k];
-                }
-                for k in 0..b[row].len() {
-                    b[row][k] -= f * b[col][k];
-                }
-            }
-        }
-    }
-    for row in (0..n).rev() {
-        for k in 0..b[row].len() {
-            let mut value = b[row][k];
-            for j in row + 1..n {
-                value -= a[row][j] * b[j][k];
-            }
-            b[row][k] = value / a[row][row];
-        }
-    }
-    Some(b)
-}
-
-/// Block Thomas algorithm for L_j x_{j−1} + D_j x_j + U_j x_{j+1} = rhs_j.
-#[allow(clippy::needless_range_loop)]
-pub(super) fn block_tridiagonal_solve(
-    lower: Vec<Block>,
-    mut diag: Vec<Block>,
-    upper: Vec<Block>,
-    rhs: Vec<f64>,
-) -> Option<Vec<f64>> {
-    let n = diag.len();
-    let w = diag[0].len();
-    let mut g: Vec<Vec<f64>> = rhs.chunks(w).map(<[f64]>::to_vec).collect();
-    // Z_j = D'_j^{-1} U_j, Y_j = D'_j^{-1} g_j.
-    let mut z: Vec<Block> = Vec::with_capacity(n);
-    let mut y: Vec<Vec<f64>> = Vec::with_capacity(n);
-    for j in 0..n {
-        if j > 0 {
-            let l = &lower[j];
-            for row in 0..w {
-                for col in 0..w {
-                    let mut sum = 0.0;
-                    for k in 0..w {
-                        sum += l[row][k] * z[j - 1][k][col];
-                    }
-                    diag[j][row][col] -= sum;
-                }
-                let mut sum = 0.0;
-                for k in 0..w {
-                    sum += l[row][k] * y[j - 1][k];
-                }
-                g[j][row] -= sum;
-            }
-        }
-        let columns = if j + 1 < n { w + 1 } else { 1 };
-        let b: Block = (0..w)
-            .map(|row| {
-                let mut line = Vec::with_capacity(columns);
-                if j + 1 < n {
-                    line.extend_from_slice(&upper[j][row]);
-                }
-                line.push(g[j][row]);
-                line
-            })
-            .collect();
-        let x = solve_dense(diag[j].clone(), b)?;
-        y.push(x.iter().map(|line| line[columns - 1]).collect());
-        z.push(x.iter().map(|line| line[..columns - 1].to_vec()).collect());
-    }
-    let mut out = vec![vec![0.0; w]; n];
-    out[n - 1] = y[n - 1].clone();
-    for j in (0..n - 1).rev() {
-        for row in 0..w {
-            let mut value = y[j][row];
-            for k in 0..w {
-                value -= z[j][row][k] * out[j + 1][k];
-            }
-            out[j][row] = value;
-        }
-    }
-    let flat: Vec<f64> = out.into_iter().flatten().collect();
-    flat.iter().all(|x| x.is_finite()).then_some(flat)
 }
 
 fn product(
@@ -1029,10 +925,10 @@ mod tests {
                 }
             }
         }
-        let expected = solve_dense(dense, rhs.iter().map(|x| vec![*x]).collect()).unwrap();
-        let x = block_tridiagonal_solve(lower, diag, upper, rhs).unwrap();
+        let expected = crate::numerics::solve_dense(dense, rhs.clone()).unwrap();
+        let x = block_tridiagonal_solve(&lower, &diag, &upper, &rhs, None).unwrap();
         for (a, b) in x.iter().zip(expected) {
-            assert!((a - b[0]).abs() < 1e-13);
+            assert!((a - b).abs() < 1e-13);
         }
     }
 
