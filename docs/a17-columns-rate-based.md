@@ -62,10 +62,12 @@ and the liquid feed must supply at least the specified top pressure. The
 pressure limit depends on the selected pressure-drop model and the property
 domains.
 
-The solver starts at fixed pressure. It then integrates the segment pressure
-drops from the top down, resolves the transfer equations at those boundary
-pressures, and repeats until each boundary pressure changes by at most
-1e-6 Pa. It reports failure if the profile fails to converge within 30 updates.
+For coupled predictive pressure drop, the solver starts at uniform pressure.
+It integrates segment pressure drops from the top down, resolves the
+transfer equations at those boundary pressures, and repeats until each
+boundary pressure changes by at most 1e-6 Pa. It reports failure if the
+profile fails to converge within 30 updates. Coupled supplied pressure
+drop sets the boundary pressures before the first transfer solve.
 
 Pressure-drop and flooding methods are separate. The pressure profile can
 also be fixed or coupled independently. Vendor pressure drop is distributed
@@ -75,45 +77,69 @@ conditions.
 
 Results include bed drop divided by top absolute pressure and, when a target
 is set, the target minus the largest segment value. Negative margins are
-reported as rating warnings. The targets leave the pressure update and
-actual flooding limit in effect. Stichlmair and Billet–Schultes report the
-liquid volume per unit bed volume used by their pressure-drop equations.
+reported as rating warnings naming the controlling segment for each target,
+counted from the top. The topmost segment is reported on a tie. The supplied
+diameter and height are inputs to the rating. The targets leave the pressure
+update and actual flooding limit in effect. Stichlmair and Billet–Schultes
+report the liquid volume per unit bed volume used by their pressure-drop equations.
 Billet–Schultes reports its pre-loading estimate. Holdup is unavailable when
 the selected pressure-drop method supplies no holdup equation.
 
 ## Segment model
 
 The bed of height \(Z\) is divided into \(n\) equal segments of height
-\(\Delta z\), numbered from the top. Each segment is a mixed-flow cell (the
-"mixed" flow model of nonequilibrium-stage models after Krishnamurthy and
-Taylor, 1985): bulk vapor and bulk liquid are at the
+\(\Delta z\), numbered from the top. Each segment is a mixed-flow cell in
+the nonequilibrium-stage formulation. Bulk vapor and bulk liquid are at the
 segment's outlet states, and an interface at phase equilibrium separates two
-films. Unknowns per segment: vapor and liquid component flows, \(T_V\),
-\(T_L\), \(T_I\), interface \(x_I\) and \(y_I\), and component fluxes
-\(N_i\) (vapor → liquid).
+films. [Krishnamurthy and Taylor (1985)](https://doi.org/10.1002/aic.690310312).
 
-* Component balances of each phase:
+The segment unknowns are vapor and liquid component flows, \(T_V\),
+\(T_L\), \(T_I\), interface \(x_I\) and \(y_I\), and component fluxes
+\(N_i\) (signed **rates**, mol/s, positive toward liquid). The package
+provides fluid thermodynamics. Packing geometry and the transfer and
+hydraulic correlations are evaluated separately from the cell balances.
+
+* The phase component balances share the same signed rates.
   \(v_{i,j+1} - v_{i,j} - N_{i,j} = 0\), \(l_{i,j-1} - l_{i,j} + N_{i,j} = 0\).
+  The top liquid and bottom vapor inlet terms are fixed feed flows and
+  enthalpy rates. The interior inlet terms come from the neighboring outlets.
 * Energy balances of each phase with the film energy fluxes
   \(E_V = h_V A (T_V - T_I) + \sum_i N_i \bar H_i^V(T_I, y_I)\),
   \(E_L = h_L A (T_I - T_L) + \sum_i N_i \bar H_i^L(T_I, x_I)\), and
-  \(E_V = E_L\) at the interface. Partial molar enthalpies are forward
-  differences of the package phase enthalpy in mole numbers.
+  \(E_V = E_L\) at the interface. The vapor balance loses \(E_V\) and the
+  liquid balance gains \(E_L\). With interface closure the film terms
+  cancel from the adiabatic bed's overall energy balance.
+  The species enthalpies approximate
+  \(\partial(nH)/\partial n_i\) with forward differences in mole numbers
+  at fixed interface temperature and pressure on the requested phase root.
+  This requires a package with homogeneous phase enthalpy at the original
+  and perturbed compositions on the same molar caloric reference as the bulk
+  and feed enthalpies. A direct partial molar enthalpy capability would need
+  to return the same derivative, phase basis and reference.
 * Interface equilibrium \(\ln y_{I,i} - \ln x_{I,i} = \ln K_i(T_I, x_I, y_I)\)
-  with the package fugacity coefficients.
+  uses the package fugacity coefficients at common interface temperature and
+  pressure. Feed-absent species stay at zero and are omitted from logarithmic
+  equations and perturbations. Feed-present species must be admissible in both
+  phases. Supporting a liquid-only species requires a package phase-species
+  mask and consistent changes to the seed, equations, and stability checks.
 * **Film model (effective diffusivity)**, for every component except one
   reference per phase (the most abundant in that phase's feed):
   \(N_i = c_V k_{V,i} A (y_i - y_{I,i}) + \bar y_i N_t\),
   \(N_i = c_L k_{L,i} A (x_{I,i} - x_i) + \bar x_i N_t\), with
   \(N_t = \sum N_i\), \(\bar y = (y + y_I)/2\) and \(A = f a_w A_c \Delta z\).
+  The effective wetted area per bed volume is \(f a_w\) in m²/m³. Multiplying
+  it by the segment volume \(A_c\Delta z\) gives m². The cell uses
+  \(kA\) in m³/s and \(hA\) in W/K, each with one factor of \(A\).
   This is a documented first step: no Maxwell–Stefan multicomponent films,
   no high-flux correction.
 * **Heat transfer.** Chilton–Colburn analogy \(j_H = j_D\) in both phases,
-  \(h = \bar k\,c\,c_p\,\mathrm{Le}^{2/3}\), \(\mathrm{Le} = \lambda/(c\,c_p \bar D)\),
-  with \(\bar k\) the correlation's coefficient at the mean effective
-  diffusivity \(\bar D\) of the non-reference components. (The first version
-  used a penetration analogy with \(\mathrm{Le}^{1/2}\) in the liquid; it was
-  replaced because its source could not be checked.)
+  \(h = \bar k\,c\,c_p(\mathrm{Sc}/\mathrm{Pr})^{2/3}\), with
+  \(\mathrm{Sc}/\mathrm{Pr} = \mathrm{Le} = \lambda/(c\,c_p \bar D)\).
+  Here \(\bar k\) is the correlation's coefficient at the mean effective
+  diffusivity \(\bar D\) of the non-reference components. The volumetric
+  heat capacity uses molar concentration \(c\) and molar \(c_p\). On a mass
+  basis the equivalent product is \(\rho c_{p,\mathrm{mass}}\).
+  [Chilton and Colburn (1934)](https://doi.org/10.1021/ie50299a012).
 
 Concentrations: vapor \(1/v\) from the package EOS; liquid from the
 package's **engineering liquid density** (#228), which fails explicitly when
@@ -125,11 +151,25 @@ viscosity as the solvent viscosity.
 ### Solver
 
 All segment unknowns are solved simultaneously by Newton's method with a
-finite-difference Jacobian assembled segment by segment, dense LU and a
-max-norm line search, to a scaled residual of 1e-10 (film rate and energy
-residuals are scaled by their own conductances so that the equilibrium limit
-stays well scaled). Seed: the equilibrium-stage absorber with one ideal
-stage per segment (the infinite-rate limit of the segment equations). If the
+finite-difference Jacobian and a max-norm line search to a scaled residual
+of 1e-10. The variables use log flows relative to feed, scaled temperatures,
+interface log ratios and feed-scaled transfer rates. Film conductances enter
+the rate and energy row scales so the equilibrium limit stays well scaled.
+
+The terminal-fed bed has a block-tridiagonal Jacobian at each fixed pressure
+profile. Perturbing one segment changes its own rows and its immediate
+neighbors' rows. Predictively coupled pressure is updated outside this
+Newton solve. The shared block Thomas solver factors the diagonal and
+successive Schur complements with partial pivoting within each block.
+The same pivot floor as the dense solver, 1e-14 times the maximum absolute
+Jacobian entry, guards weak local pivots. A rejected pivot, nonfinite block
+step, or stalled block line search retries with the baseline dense solve,
+which can pivot across segments. A single cell uses the dense solve directly.
+Any future topology with nonlocal dependencies needs those derivatives
+assembled into a full Jacobian before choosing a solver.
+
+The equilibrium-stage absorber seeds Newton with one ideal stage per
+segment, the infinite-rate limit of the segment equations. If the
 package's PH flash of the feed blend fails, the seed cascade starts from a
 TP flash of the blend at the flow-weighted inlet temperature instead (a
 starting point only). The nitrogen/methanol/water case in #243 now solves
@@ -138,6 +178,23 @@ fails, a continuation in the area factor (10⁴ … 1 times the specified value)
 is used. Nonconvergence is an explicit error. After convergence every
 interface is checked with the package TP flash of its tie-line midpoint and
 the VLLE flash, as for equilibrium stages.
+
+For \(n\) segments and block width \(s\), the normal linear solve costs
+\(O(ns^3)\) and the three bands store \(3ns^2\) entries including the unused
+boundary blocks. The dense fallback stores \(n^2s^2\) entries and has a cubic
+worst case in \(ns\). At 24 segments and three active species
+(\(s=16\)), the matrix counts are 18,432 and 147,456 entries, respectively.
+These counts exclude temporary storage and property calculations. To time
+the integration case on a hosted runner, build and run the following command
+once on each revision, then collect at least seven warm samples per revision
+on the same runner. Alternate revisions with separate build directories.
+Report median and range, runner and toolchain, and which cases passed. This
+times the fixture checks and the entire solve, including equilibrium seeding,
+property evaluations and pressure updates.
+
+```sh
+cargo test -p flowsheet-project --locked --release --test rate_based_absorber segment_profiles_match_independent_references -- --exact --test-threads=1
+```
 
 ## Verification of constants
 
@@ -165,7 +222,7 @@ the original.
 | Wilke (1950) mixture rule | \(D_{i,m} = (1-y_i)/\sum_{j\ne i}y_j/D_{ij}\) | Getzinger, "Steady-state diffusion in ternary gas mixtures", LBNL 1962, eq. 13 p. 5 (<https://escholarship.org/uc/item/0w40t47j>), citing Wilke (1950) | verified (secondary) (previously labelled "Blanc's law") |
 | Wilke–Chang | \(D = 7.4\times10^{-8}(\phi_BM_B)^{1/2}T/(\mu_BV_A^{0.6})\), cm²/s; φ water 2.6, methanol 1.9, others 1.0 | U. Jordan slides 34 and 37, citing Wilke and Chang, AIChE J. 1 (1955) 264 | verified; the unverified mixed-solvent φM rule was **removed** (single solvent = liquid reference component) |
 | Tyn–Calus V_b | 0.285 V_c^1.048 (cm³/mol) | Thesis, Al-Nahrain University (<https://nahrainuniv.edu.iq/sites/default/files/Thesis_68.pdf>), eq. 2-36 §2.10.2, citing Tyn and Calus (1975) | verified (secondary) |
-| Chilton–Colburn | \(j_H = (h/c_pG)Pr^{2/3} = j_D = (k_c/\bar v)Sc^{2/3}\) | Wikipedia "Chilton and Colburn J-factor analogy", citing Geankoplis 4th ed. p. 475 (secondary) | verified; liquid penetration analogy **removed** |
+| Chilton–Colburn | \(j_H = (h/c_pG)Pr^{2/3} = j_D = (k_c/\bar v)Sc^{2/3}\) | [Chilton and Colburn (1934)](https://doi.org/10.1021/ie50299a012) | implemented in both films |
 | Fuller domain ≤ 2 MPa, liquid 250–500 K | declared limits | — | declared (not literature constants) |
 
 Published worked examples reproduced (in `thermo-models` and
@@ -281,7 +338,8 @@ the actual phase.
   above. Budgets are declared in the generator before any comparison.
   `flowsheet-project/tests/rate_based_absorber.rs` compares every segment
   temperature, flow, composition, flux, area, flooding fraction and
-  pressure drop, the outlets, balance closure and the project round trip.
+  pressure drop, the outlets, overall component and energy closure, both
+  phases' signed transfer balances in each segment and the project round trip.
 * Stichlmair's Appendix A provides an independent worked example for
   irrigated pressure drop and flood velocity. The project test exercises
   both metal Pall-ring sizes at 8 bar absolute and the 50 mm rings at
@@ -312,16 +370,15 @@ the actual phase.
 
 ## Next steps
 
-* Rate-based packed bed of the rigorous distillation column (#186).
+* For wider column topology, define condenser and reboiler boundary
+  equations, feed and draw balances, and any side-circuit or global
+  specification couplings. Verify the Jacobian structure and qualify phase,
+  component and energy closure for the new topology (#186).
 * A verified σc table (Onda et al. 1967) as library data; complete
   Billet–Schultes loading-region and dense-gas capacity validation; structured
-  packings and Bravo–Rocha–Fair with verified geometry;
-  Maxwell–Stefan films, further high-pressure hydraulic validation, and
-  additional pressure-drop methods such as GPDC. For GPDC-85, verify the
-  pressure-drop fit and ordinate against the original Norton chart in Ludwig,
-  Volume 2, Figure 9-21E. The HYSYS reference identifies that chart as the
-  fit source, while Tsai (2010), Eq. 7.12, expresses the fit using a capacity
-  parameter defined for a different GPDC chart in §3.6.4.
+  packings and Bravo–Rocha–Fair with independently verified geometry,
+  equations and measured validation. For additional pressure-drop methods
+  such as GPDC, verify the chart basis and fit against the original source.
 * Resolve the liquid-load discrepancy in the published 11.6 bar flood
   point and obtain a matched pressurized pressure-drop sweep through
   loading and near flood. The measurement requirements and source leads
@@ -330,3 +387,10 @@ the actual phase.
   properties for an end-to-end packed-bed case beyond the existing Fuller
   envelope. The [tracer reference](../validation/transport/dense-gas-diffusivity-v1.md)
   records the measured basis and open dependencies.
+* Maxwell–Stefan films require pair diffusivities, a defined flux reference
+  frame and independent multicomponent transport cases. Reactive films also
+  require phase-specific species admissibility, reaction and energy source
+  terms, and independent closure and transfer evidence. Rate-based trays
+  need their own validated interfacial area, holdup and hydraulic limits.
+* Diameter or height sizing requires a separate design problem with target
+  constraints, feasible bounds and independent sizing cases.
