@@ -368,6 +368,20 @@ the actual phase.
   neglected component, spec issues (including the missing σc); legacy
   records load as the equilibrium mode.
 
+### Independent packing benchmarks
+
+| Packing and measurements | What the comparison supports |
+|---|---|
+| Mellapak 250Y, atmospheric air and water, 13 pressure-drop observations | Rocha–Bravo–Fair reproduces the dry gradient within 9.7%. With measured liquid holdup supplied, it still underpredicts the two highest irrigated gradients by 21.8–22.7%. This screens the pressure-drop closure with imposed holdup. Prediction of irrigated holdup, flood and film transfer still needs separate checks. [Reproducible benchmark](../validation/columns/mellapak-250y-hydraulics-v1.md) |
+| Metal Super-Ring No. 0.3, isobutane and n-butane at total reflux, 6.9 and 11.4 bar absolute | The reported flood capacity factors are 0.066 and 0.063 m/s. A separate Billet–Schultes screen with geometry-specific constants and estimated mixture viscosities underpredicted the highest selected pre-flood gradients by approximately 73% and 79%, respectively. The comparison is specific to that geometry and fluid pair. [Test report, summary and Tables IV–V](https://raschig-usa.com/wp-content/uploads/2020/pdf/RASCHIG%20SUPER-RING%200_3%20-%20FRI%20Test%20Results.pdf#page=3) |
+
+Use the library entry and coefficients for the selected packing and method.
+Keep specific area, void fraction and dimensions on their stated geometry
+basis, and keep measured holdup, pressure drop and flood criteria on their
+original operating basis. A geometry record alone supplies no qualified wet
+hydraulics or mass-transfer coefficients. Structured-packing film transfer
+and pressurized Pall-ring qualification remain separate.
+
 ## Next steps
 
 * For wider column topology, define condenser and reboiler boundary
