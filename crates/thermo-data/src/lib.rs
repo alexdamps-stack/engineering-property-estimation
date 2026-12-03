@@ -13,6 +13,7 @@ pub use assay::*;
 pub mod aqueous;
 pub mod aqueous_glycol;
 mod henry;
+pub mod lemmon_air;
 pub use henry::*;
 mod distillation_curves;
 pub use distillation_curves::*;

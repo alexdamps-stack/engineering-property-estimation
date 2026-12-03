@@ -5,6 +5,17 @@
   "comparison": "abs(actual-expected) <= atol + rtol*abs(expected); reject nonfinite values",
   "reference_sets": [
     {
+      "fixture": "validation/fixtures/utility-dry-air-v1.json",
+      "budget_key": "tolerances",
+      "budgets": {
+        "molar_density_mol_per_dm3": [0.000006, 0],
+        "h_J_per_mol": [0.6, 0],
+        "cp_J_per_mol_K": [0.01, 0]
+      },
+      "domain": "Lemmon et al. (2000), Table A2, 250 to 500 K at 101325, 500000 and 1000000 Pa absolute",
+      "rationale": "Comparison to the authors' independently published EOS outputs, at their printed precision; separate from experimental uncertainty. The absolute budgets cover the coarsest half-last-digit rounding of the selected rows plus transcription precision of the published coefficients."
+    },
+    {
       "fixture": "validation/fixtures/cubic-v1.json",
       "budget_key": "tolerances",
       "budgets": {

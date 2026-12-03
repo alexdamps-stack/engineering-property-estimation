@@ -5,6 +5,10 @@ mod activity;
 pub mod aqueous_glycol;
 mod cubic;
 mod derivatives;
+mod dry_air;
+pub use dry_air::{
+    DRY_AIR_PRESSURE_RANGE_PA, DRY_AIR_TEMPERATURE_RANGE_K, DryAirProperties, lemmon_dry_air,
+};
 mod enrtl;
 pub mod if97;
 pub mod mea_pressure_screen;
