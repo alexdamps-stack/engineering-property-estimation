@@ -718,6 +718,28 @@
       },
       "domain": "IAPWS-IF97 stable utility water and steam in Regions 1, 2 and 4, with fixed release and independently tabulated cases, lever rule, PH and duty.",
       "rationale": "Release and independent table budgets cover printed precision. PH inverse budgets propagate table enthalpy rounding. Round trips and duty closure use separate numerical budgets, with the established 2e-9 scaled energy-balance criterion."
+    },
+    {
+      "fixture": "validation/fixtures/aqueous-glycol-reproduction-v1.json",
+      "budget_key": null,
+      "budget_source": "crates/property-packages/tests/aqueous_glycol.rs::reproduces_pinned_formulations",
+      "domain": "75 liquid TP states and 6 freezing points for aqueous EG and PG using the pinned Melinder/CoolProp data and the utility caloric reference.",
+      "rationale": "Numerical agreement with a separate direct-power evaluator, Simpson integration, and finite-difference density derivatives. The small absolute allowances cover derivative cancellation and the different polynomial accumulation order."
+    },
+    {
+      "fixture": "validation/fixtures/aqueous-glycol-qualification-v1.json",
+      "budget_key": "qualification_limits",
+      "budgets": {
+        "density_relative": 0.01,
+        "cp_relative": 0.05,
+        "viscosity_relative": 0.15,
+        "conductivity_relative": 0.05,
+        "freezing_absolute_k": 5.0,
+        "enthalpy_difference_relative": 0.05,
+        "duty_relative": 0.05
+      },
+      "domain": "Published binary aqueous EG/PG measurements near atmospheric pressure. Heat duty and enthalpy reference changes use integration of measured Cp. See docs/aqueous-glycol-status.md.",
+      "rationale": "Engineering screen against held-out experiments. The 42.8 wt% EG calorimetry exceeded the pre-comparison allowance, so the EG range ends at 40 wt% and the excluded observations remain in the fixture."
     }
   ],
   "deferred": [

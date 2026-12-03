@@ -11,6 +11,7 @@ pub use transport::*;
 mod assay;
 pub use assay::*;
 pub mod aqueous;
+pub mod aqueous_glycol;
 mod henry;
 pub use henry::*;
 mod distillation_curves;

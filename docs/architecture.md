@@ -79,6 +79,8 @@ not calls to the software projects from which they were transcribed.
 - `thermo-data` owns parameter access and provenance; `thermo-models` implements thermodynamic formulations.
 - `thermo-solvers` owns iteration and convergence diagnostics, keeping numerical algorithms separate from formulations.
 - `property-packages` assembles supported combinations of data, models, and solvers.
+  The [aqueous glycol utility API](aqueous-glycol-status.md) evaluates fixed binary
+  coolant compositions independently of the flowsheet process package.
   The experimental Amine Package exposes a bounded CO₂ partial-pressure
   capability without TP/PH flowsheet solving.
   [Amine Package](mea-pressure-estimate.md)
