@@ -407,6 +407,18 @@ original operating basis. A geometry record alone supplies no qualified wet
 hydraulics or mass-transfer coefficients. Structured-packing film transfer
 and pressurized Pall-ring qualification remain separate.
 
+## Experimental effective area
+
+The mass-transfer selector includes an experimental option that combines
+Onda film coefficients with the Billet–Schultes (1999) pre-loading
+effective area (equations 9–10). The area uses the paper's geometry for
+the selected metal Pall ring and its 0.03 N/m surface-tension floor.
+The option omits the Onda critical surface-tension input and is bounded
+to 70% of the selected flood criterion as a pre-loading screen. It is
+an equation-level reference for comparison. Experimental performance
+against measured separation remains unverified.
+[Billet and Schultes (1999)](https://doi.org/10.1205/026387699526520)
+
 ## Next steps
 
 * For wider column topology, define condenser and reboiler boundary

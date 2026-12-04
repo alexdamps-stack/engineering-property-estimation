@@ -9,8 +9,8 @@ use flowsheet_core::units::columns::packing::{
     StageRounding,
 };
 use flowsheet_core::units::columns::packing_data::{
-    FloodingCorrelation, Packing, PackingFamily, PressureDropCorrelation, WettingSurface,
-    packing_catalog,
+    FloodingCorrelation, MassTransferCorrelation, Packing, PackingFamily, PressureDropCorrelation,
+    WettingSurface, packing_catalog,
 };
 use flowsheet_core::units::columns::{
     BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget, CurveBasis,
@@ -1010,28 +1010,52 @@ fn rate_based_form(
             data.source
         ),
     );
-    let label = ui.label("Packing critical surface tension (N/m)");
-    ui.horizontal(|ui| match &mut rate.critical_surface_tension_n_m {
-        Some(value) => {
-            ui.add(
-                DragValue::new(value)
-                    .speed(0.001)
-                    .range(0.001..=0.5)
-                    .clamp_existing_to_range(false),
-            )
-            .labelled_by(label.id);
-            if ui.small_button("×").on_hover_text("Clear").clicked() {
-                rate.critical_surface_tension_n_m = None;
+    let methods = [
+        MassTransferCorrelation::Onda1968,
+        MassTransferCorrelation::OndaWithBilletSchultesArea,
+    ];
+    let current =
+        usize::from(rate.correlation == MassTransferCorrelation::OndaWithBilletSchultesArea);
+    if let Some(selected) = choice(
+        ui,
+        "Mass transfer",
+        current,
+        &[
+            "Onda (1968)",
+            "Onda films with Billet-Schultes area (experimental)",
+        ],
+    ) {
+        rate.correlation = methods[selected];
+    }
+    if rate.correlation == MassTransferCorrelation::Onda1968 {
+        let label = ui.label("Packing critical surface tension (N/m)");
+        ui.horizontal(|ui| match &mut rate.critical_surface_tension_n_m {
+            Some(value) => {
+                ui.add(
+                    DragValue::new(value)
+                        .speed(0.001)
+                        .range(0.001..=0.5)
+                        .clamp_existing_to_range(false),
+                )
+                .labelled_by(label.id);
+                if ui.small_button("×").on_hover_text("Clear").clicked() {
+                    rate.critical_surface_tension_n_m = None;
+                }
             }
-        }
-        None => {
-            ui.label("required (σc of the packing material, Onda 1968)");
-            if ui.small_button("Enter value").clicked() {
-                rate.critical_surface_tension_n_m = Some(0.05);
+            None => {
+                ui.label("required (σc of the packing material, Onda 1968)");
+                if ui.small_button("Enter value").clicked() {
+                    rate.critical_surface_tension_n_m = Some(0.05);
+                }
             }
-        }
-    });
-    ui.end_row();
+        });
+        ui.end_row();
+    } else {
+        note_row(
+            ui,
+            "Pre-loading area. Limited to 70% of the selected flood capacity.",
+        );
+    }
     let surfaces: Vec<&str> = WettingSurface::ALL.iter().map(|s| s.name()).collect();
     let current = WettingSurface::ALL
         .iter()
@@ -1167,7 +1191,6 @@ fn rate_based_form(
         units,
         false,
     );
-    choice(ui, "Mass transfer", 0, &["Onda (1968)"]);
     choice(ui, "Film model", 0, &["Effective diffusivity"]);
     value_field(
         ui,
@@ -1287,7 +1310,7 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Packing) {
                     ui.label(entry.source);
                 }
                 ui.label(if entry.packing.is_some() {
-                    "Onda mass transfer. Choose the pressure-drop and flooding methods in the section settings."
+                    "Choose mass transfer, pressure drop and flooding in the section settings."
                 } else {
                     "Reference geometry only. Rate-based methods for this packing are not qualified."
                 });

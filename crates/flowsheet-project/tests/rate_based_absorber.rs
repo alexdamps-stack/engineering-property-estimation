@@ -10,7 +10,9 @@ use flowsheet_core::units::{
             PackedCalculation, PackedSectionBasis, PackedSectionSpec, RateBasedSpec,
             SpecifiedPackedHydraulics, StageRounding,
         },
-        packing_data::{FloodingCorrelation, Packing, PressureDropCorrelation},
+        packing_data::{
+            FloodingCorrelation, MassTransferCorrelation, Packing, PressureDropCorrelation,
+        },
     },
 };
 use flowsheet_core::{PortRef, StreamId, UnitId, UnitKind, UnitSpec};
@@ -1040,6 +1042,53 @@ fn large_transfer_rates_approach_the_equilibrium_stages() {
     assert!(
         finite_co2 > limit_co2 * (1.0 + 1e-6),
         "{finite_co2} {limit_co2}"
+    );
+}
+
+#[test]
+fn experimental_billet_schultes_area_solves_and_survives_reload() {
+    let mut rig = co2_wash(true);
+    rig.edit_rate(|rate| {
+        rate.correlation = MassTransferCorrelation::OndaWithBilletSchultesArea;
+        rate.critical_surface_tension_n_m = None;
+    });
+    let result = rig.solve().unwrap();
+    let unit = &result.units[&rig.column];
+    assert!(
+        unit.warnings
+            .iter()
+            .any(|w| w.contains("Experimental mass transfer"))
+    );
+    let area = &unit
+        .absorber
+        .as_ref()
+        .unwrap()
+        .rate_based
+        .as_ref()
+        .unwrap()
+        .interfacial_area_m2_m3;
+    assert_eq!(area.len(), 4);
+    assert!(area.iter().all(|a| a.is_finite() && *a > 0.0));
+
+    let saved = rig.project.to_json().unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(
+        reopened.flowsheet.unit(rig.column).unwrap().spec,
+        rig.project.flowsheet.unit(rig.column).unwrap().spec
+    );
+
+    rig.edit_rate(|rate| {
+        rate.flooding_correlation = FloodingCorrelation::VendorRating;
+        rate.specified_hydraulics = Some(SpecifiedPackedHydraulics {
+            pressure_drop_pa: None,
+            flood_gas_flow_kg_s: Some(0.39),
+        });
+    });
+    let error = rig.solve().unwrap_err();
+    assert!(
+        error.message.contains("experimental Billet-Schultes area"),
+        "{}",
+        error.message
     );
 }
 

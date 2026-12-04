@@ -223,6 +223,8 @@ pub enum MassTransferCorrelation {
     /// Onda, Takeuchi and Okumoto (1968), random packings.
     #[default]
     Onda1968,
+    /// Onda film coefficients with Billet–Schultes (1999) pre-loading area.
+    OndaWithBilletSchultesArea,
 }
 
 /// Pressure-drop model used independently of the flooding-capacity model.
@@ -278,6 +280,22 @@ pub fn onda_wetted_area(
     let we = l * l / (rho * surface_tension_n_m * a);
     let ratio = critical_surface_tension_n_m / surface_tension_n_m;
     a * (1.0 - (-1.45 * ratio.powf(0.75) * re.powf(0.1) * fr.powf(-0.05) * we.powf(0.2)).exp())
+}
+
+/// Effective area in m²/m³ from Billet–Schultes (1999), equations 9–10.
+/// The paper uses a 0.03 N/m surface-tension floor in this expression.
+pub(super) fn billet_schultes_effective_area(
+    packing: BilletSchultesData,
+    liquid: &FilmProperties,
+    surface_tension_n_m: f64,
+) -> f64 {
+    let a = packing.specific_area_m2_m3;
+    let diameter = 4.0 * packing.void_fraction / a;
+    let velocity = liquid.mass_flux_kg_m2_s / liquid.density_kg_m3;
+    let re = liquid.mass_flux_kg_m2_s * diameter / liquid.viscosity_pa_s;
+    let we = liquid.mass_flux_kg_m2_s * velocity * diameter / surface_tension_n_m.max(0.03);
+    let fr = velocity * velocity / (GRAVITY_M_S2 * diameter);
+    1.5 * a * (a * diameter).powf(-0.5) * re.powf(-0.2) * we.powf(0.75) * fr.powf(-0.45)
 }
 
 /// Onda eq. (2) liquid-side coefficient k_L, m/s, for diffusivity `d_m2_s`
@@ -634,6 +652,22 @@ mod tests {
             ..d
         };
         assert!(flood_pressure_drop_pa_m(&coarse).is_err());
+    }
+
+    #[test]
+    fn billet_schultes_area_uses_the_published_geometry_and_tension_floor() {
+        let packing = Packing::MetalPallRing50.billet_schultes_data();
+        let film = FilmProperties {
+            mass_flux_kg_m2_s: 6.0,
+            density_kg_m3: 1_000.0,
+            viscosity_pa_s: 0.001,
+        };
+        let area = billet_schultes_effective_area(packing, &film, 0.072);
+        assert!((area - 85.243).abs() < 0.002);
+        assert_eq!(
+            billet_schultes_effective_area(packing, &film, 0.015),
+            billet_schultes_effective_area(packing, &film, 0.03),
+        );
     }
 
     #[test]

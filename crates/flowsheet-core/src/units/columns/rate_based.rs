@@ -34,7 +34,8 @@ use thermo_types::Phase;
 use super::mesh::{self, TEMPERATURE_SCALE};
 use super::packing::{MAX_NEGLECTED_TRANSPORT_FRACTION, RateBasedSpec};
 use super::packing_data::{
-    self as pd, FilmProperties, Packing, PackingData, PressureDropCorrelation,
+    self as pd, FilmProperties, MassTransferCorrelation, Packing, PackingData,
+    PressureDropCorrelation,
 };
 use super::stages::{Stage, StageCascade, StageFeed};
 use crate::MaterialStream;
@@ -566,11 +567,22 @@ impl RateColumn<'_, '_> {
             viscosity_pa_s: mu_l,
         };
         let packing = self.packing();
-        let sigma_c = self
-            .spec
-            .critical_surface_tension_n_m
-            .expect("checked critical surface tension");
-        let wetted = pd::onda_wetted_area(&packing, &liquid_film, sigma, sigma_c);
+        let wetted = match self.spec.correlation {
+            MassTransferCorrelation::Onda1968 => {
+                let sigma_c = self
+                    .spec
+                    .critical_surface_tension_n_m
+                    .expect("checked critical surface tension");
+                pd::onda_wetted_area(&packing, &liquid_film, sigma, sigma_c)
+            }
+            MassTransferCorrelation::OndaWithBilletSchultesArea => {
+                pd::billet_schultes_effective_area(
+                    self.spec.packing.billet_schultes_data(),
+                    &liquid_film,
+                    sigma,
+                )
+            }
+        };
         let area_m2_m3 = factor * wetted;
         let interface_m2 = area_m2_m3 * area * self.height_m / self.segments() as f64;
         let ref_v = self.gas.film_reference;
@@ -1084,6 +1096,14 @@ impl RateColumn<'_, '_> {
                     j + 1
                 ));
             }
+            if self.spec.correlation == MassTransferCorrelation::OndaWithBilletSchultesArea
+                && fraction > 0.70
+            {
+                return Err(format!(
+                    "rate-based segment {}: experimental Billet-Schultes area uses the pre-loading equation and is limited to 70% of the selected flood criterion (calculated {fraction:.3})",
+                    j + 1
+                ));
+            }
             let load = pr.liquid_velocity_m_s * 3600.0;
             let minimum = pd::minimum_wetting_rate_m_h(
                 &packing,
@@ -1145,6 +1165,12 @@ impl RateColumn<'_, '_> {
             feeds: Vec::new(),
         };
         let mut warnings = mesh::check_liquid_liquid(ctx, &interfaces)?;
+        if self.spec.correlation == MassTransferCorrelation::OndaWithBilletSchultesArea {
+            warnings.push(
+                "Experimental mass transfer uses Billet-Schultes pre-loading area with Onda films"
+                    .into(),
+            );
+        }
         mesh::verify_phases(ctx, &interfaces).map_err(|e| format!("rate-based interface: {e}"))?;
         let hydraulics_specified = self.spec.pressure_drop_correlation
             == PressureDropCorrelation::VendorRating

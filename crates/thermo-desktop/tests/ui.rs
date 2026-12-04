@@ -7465,6 +7465,13 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Segments");
     h.get_by_label("Pressure profile");
     h.get_by_label("Interfacial area factor");
+    h.get_by_label("Onda films with Billet-Schultes area (experimental)")
+        .click();
+    h.run();
+    h.get_by_label("Pre-loading area. Limited to 70% of the selected flood capacity.");
+    h.get_by_label("Onda (1968)").click();
+    h.run();
+    h.get_by_label("Packing critical surface tension (N/m)");
     h.get_by_label("Stichlmair (1989)").click();
     h.run();
     h.get_by_label("Stichlmair flood point (1989)").click();
