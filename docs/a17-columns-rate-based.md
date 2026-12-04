@@ -99,6 +99,14 @@ geometry for comparison. Their availability for calculation requires
 qualified transfer and hydraulic methods. Existing saved packing choices
 continue to refer to the same geometry and coefficients.
 
+**Browse local catalog** is available from equilibrium and rate-based
+column specifications. Load a version 1 JSON file containing an `entries`
+array. Each entry has a unique string `id`, a `name`, a `kind` of
+`packing`, `tray` or `method`, and an optional `data` object. The
+browser shows the supplied values and keeps the file's contents in memory
+for the current desktop session. Solver assignments still use the
+qualified choices in the section specification.
+
 ## Segment model
 
 The bed of height \(Z\) is divided into \(n\) equal segments of height

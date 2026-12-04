@@ -18,6 +18,7 @@ use crate::symbols::Theme;
 use crate::ui_style::{NUMBER_WIDTH, right_aligned};
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, starting_value};
 
+mod column_reference_catalog;
 mod columns;
 mod heat_transport;
 mod multiphase;
