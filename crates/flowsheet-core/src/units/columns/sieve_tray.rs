@@ -133,21 +133,45 @@ pub struct SieveTrayRating {
 }
 
 impl SieveTrayGeometry {
+    fn valid_dry_geometry(self) -> bool {
+        positive(self.bubbling_area_m2)
+            && positive(self.hole_area_fraction)
+            && self.hole_area_fraction < 1.0
+            && positive(self.discharge_coefficient)
+            && self.discharge_coefficient <= 1.0
+    }
+
+    /// Gas-only deck loss in Pa at an actual vapor flow in m³/s.
+    ///
+    /// Uses vapor mass density in kg/m³ and the total open hole area.
+    /// Liquid geometry, froth properties and wet operating limits do not enter.
+    pub fn dry_pressure_drop_pa(
+        self,
+        vapor_flow_m3_s: f64,
+        vapor_density_kg_m3: f64,
+    ) -> Result<f64, String> {
+        if !self.valid_dry_geometry() {
+            return Err("invalid sieve-tray dry-deck geometry or discharge coefficient".into());
+        }
+        if !positive(vapor_flow_m3_s) || !positive(vapor_density_kg_m3) {
+            return Err("dry-deck loss requires positive finite vapor flow and density".into());
+        }
+        let hole_velocity = (vapor_flow_m3_s / self.bubbling_area_m2) / self.hole_area_fraction;
+        let pressure_drop_pa =
+            0.5 * vapor_density_kg_m3 * (hole_velocity / self.discharge_coefficient).powi(2);
+        if !positive(pressure_drop_pa) {
+            return Err("sieve-tray dry-deck loss is outside the numerical range".into());
+        }
+        Ok(pressure_drop_pa)
+    }
+
     /// Estimate hydraulic and transfer quantities at the supplied local loads.
     pub fn rate(self, point: SieveTrayOperatingPoint) -> Result<SieveTrayRating, String> {
         let area = self.bubbling_area_m2;
-        if ![
-            area,
-            self.hole_pitch_m,
-            self.weir_length_m,
-            self.weir_height_m,
-            self.discharge_coefficient,
-            self.hole_area_fraction,
-        ]
-        .into_iter()
-        .all(positive)
-            || self.hole_area_fraction >= 1.0
-            || self.discharge_coefficient > 1.0
+        if !self.valid_dry_geometry()
+            || ![self.hole_pitch_m, self.weir_length_m, self.weir_height_m]
+                .into_iter()
+                .all(positive)
         {
             return Err("invalid single-pass sieve-tray geometry or discharge coefficient".into());
         }
@@ -199,9 +223,8 @@ impl SieveTrayGeometry {
         let interfacial_area_m2 =
             area_constant * area * weber.powf(exponent) / self.hole_area_fraction.powf(0.3);
 
-        let hole_velocity = velocity / self.hole_area_fraction;
         let dry_pressure_drop_pa =
-            0.5 * point.vapor_density_kg_m3 * (hole_velocity / self.discharge_coefficient).powi(2);
+            self.dry_pressure_drop_pa(point.vapor_flow_m3_s, point.vapor_density_kg_m3)?;
         let pressure_drop_pa = dry_pressure_drop_pa
             + point.liquid_density_kg_m3 * GRAVITY_M_S2 * clear_liquid_height_m;
         let f_factor = velocity * point.vapor_density_kg_m3.sqrt();
@@ -219,7 +242,6 @@ impl SieveTrayGeometry {
             clear_liquid_height_m,
             interfacial_area_m2,
             flood_fraction,
-            dry_pressure_drop_pa,
             pressure_drop_pa,
             liquid_film_factor,
             vapor_film_factor,
@@ -341,6 +363,46 @@ mod tests {
             assert!((rating.dry_pressure_drop_pa - 113.609467455621).abs() < 1e-10);
             assert!((rating.flood_fraction - 0.5).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn dry_deck_rating_uses_hole_velocity_without_liquid() {
+        let (mut geometry, mut point) = example();
+        geometry.bubbling_area_m2 = 0.3;
+        geometry.discharge_coefficient = 0.8;
+        point.vapor_flow_m3_s = 0.12;
+        point.vapor_density_kg_m3 = 2.0;
+        point.liquid_flow_m3_s = 0.0;
+        // 0.12 m³/s through 0.03 m² of holes gives 4 m/s at the holes.
+        // With Cd = 0.8 and rho = 2 kg/m³ the velocity head is 25 Pa.
+        let dry_deck = SieveTrayGeometry {
+            bubbling_area_m2: geometry.bubbling_area_m2,
+            hole_area_fraction: geometry.hole_area_fraction,
+            discharge_coefficient: geometry.discharge_coefficient,
+            ..Default::default()
+        };
+        let dry = dry_deck
+            .dry_pressure_drop_pa(point.vapor_flow_m3_s, point.vapor_density_kg_m3)
+            .unwrap();
+        assert!((dry - 25.0).abs() < 1e-12);
+        assert!(geometry.rate(point).is_err());
+        point.liquid_flow_m3_s = 0.00005;
+        let wet = geometry.rate(point).unwrap();
+        assert_eq!(wet.dry_pressure_drop_pa, dry);
+        assert!(
+            (wet.pressure_drop_pa
+                - dry
+                - point.liquid_density_kg_m3 * GRAVITY_M_S2 * wet.clear_liquid_height_m)
+                .abs()
+                < 1e-12
+        );
+        assert!(dry_deck.dry_pressure_drop_pa(0.12, f64::NAN).is_err());
+        assert!(dry_deck.dry_pressure_drop_pa(-0.12, 2.0).is_err());
+        let invalid = SieveTrayGeometry {
+            hole_area_fraction: 1.0,
+            ..dry_deck
+        };
+        assert!(invalid.dry_pressure_drop_pa(0.12, 2.0).is_err());
     }
 
     #[test]

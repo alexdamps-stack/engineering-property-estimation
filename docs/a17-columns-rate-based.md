@@ -574,6 +574,10 @@ They provide neither a transferable discharge coefficient nor wet
 hydraulic qualification for the experimental solver.
 [Schulz, Schäfer and Bart (2020), Section 5.2](https://doi.org/10.1002/cite.201900112)
 
+The [reproducible sieve-tray diagnostic](../validation/columns/sieve-tray-hydraulics.md)
+also compares absolute dry and wet losses without fitting the dry coefficient
+and checks clear-liquid head separately on the Dresden tray.
+
 ## Next steps
 
 * For wider column topology, define condenser and reboiler boundary
