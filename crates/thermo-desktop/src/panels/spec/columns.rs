@@ -2,7 +2,7 @@
 //! package.
 
 use eframe::egui::{
-    self, ComboBox, DragValue, FontSelection, RichText, TextWrapMode, Ui, WidgetText,
+    self, Color32, ComboBox, DragValue, FontSelection, RichText, TextWrapMode, Ui, WidgetText,
 };
 use flowsheet_core::units::columns::packing::{
     MAX_RATE_SEGMENTS, PackedCalculation, PackedSectionBasis, PackedSectionSpec, RateBasedSpec,
@@ -24,8 +24,9 @@ use flowsheet_core::units::{ColumnSpec, GroupSpec};
 
 use super::{
     FieldLookup, choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
-    value_field,
+    quantity_input, value_field,
 };
+use crate::symbols::Theme;
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity};
 
 const CUT_POINT_CHOICE: usize = 6;
@@ -1018,8 +1019,59 @@ fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, units: DisplayUnits) {
     }
 }
 
-/// Rate-based packed section (#241): packed height, column diameter,
-/// packing, segments, area factor and the trace transport basis.
+enum RateSection {
+    Geometry,
+    Methods,
+    Operating,
+}
+
+impl RateSection {
+    fn heading(self, ui: &mut Ui) {
+        let (label, light, dark) = match self {
+            Self::Geometry => ("Geometry and internals", [0, 91, 134], [139, 213, 255]),
+            Self::Methods => ("Calculation methods", [105, 47, 134], [224, 176, 255]),
+            Self::Operating => (
+                "Operating limits and transport",
+                [23, 99, 70],
+                [139, 222, 181],
+            ),
+        };
+        let [red, green, blue] = if ui.visuals().dark_mode { dark } else { light };
+        ui.label(
+            RichText::new(label)
+                .strong()
+                .color(Color32::from_rgb(red, green, blue)),
+        );
+        ui.label("");
+        ui.end_row();
+    }
+}
+
+fn required_positive_input(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f64,
+    q: Quantity,
+    units: DisplayUnits,
+) {
+    let warning = Theme::for_ui(ui).warning;
+    let caption = if *value <= 0.0 || !value.is_finite() {
+        RichText::new(label).color(warning)
+    } else {
+        RichText::new(label)
+    };
+    let caption = ui.label(caption);
+    ui.horizontal(|ui| {
+        let response = quantity_input(ui, caption.id, value, q, units);
+        FieldLookup::record(ui, label, &response);
+        if *value <= 0.0 || !value.is_finite() {
+            ui.label(RichText::new("Required").small().strong().color(warning));
+        }
+    });
+    ui.end_row();
+}
+
+/// Rate-based absorber and stripper inputs for packed sections or sieve trays.
 fn rate_based_form(
     ui: &mut Ui,
     internals: &mut ColumnInternals,
@@ -1027,6 +1079,7 @@ fn rate_based_form(
     units: DisplayUnits,
     components: &[String],
 ) {
+    RateSection::Geometry.heading(ui);
     if let Some(tray) = &mut rate.sieve_tray {
         opt_field(
             ui,
@@ -1058,6 +1111,24 @@ fn rate_based_form(
                 Quantity::Factor,
             ),
             ("Tray spacing", &mut tray.spacing_m, Quantity::Length),
+        ] {
+            required_positive_input(ui, label, value, quantity, units);
+        }
+        RateSection::Methods.heading(ui);
+        if let Some(index) = choice(
+            ui,
+            "Pressure profile",
+            usize::from(rate.couple_pressure_drop),
+            &["Fixed column pressure", "Coupled tray pressure drop"],
+        ) {
+            rate.couple_pressure_drop = index == 1;
+        }
+        note_row(
+            ui,
+            "Experimental single-pass trays. Pressure drop covers the deck and liquid head.",
+        );
+        RateSection::Operating.heading(ui);
+        for (label, value, quantity) in [
             (
                 "Relative froth density",
                 &mut tray.relative_froth_density,
@@ -1069,31 +1140,19 @@ fn rate_based_form(
                 Quantity::Time,
             ),
             (
-                "Minimum active-area vapor velocity (m/s)",
+                "Minimum active-area vapor velocity",
                 &mut tray.minimum_vapor_velocity_m_s,
-                Quantity::Factor,
+                Quantity::Velocity,
             ),
             (
-                "Flood active-area vapor velocity (m/s)",
+                "Flood active-area vapor velocity",
                 &mut tray.flood_vapor_velocity_m_s,
-                Quantity::Factor,
+                Quantity::Velocity,
             ),
         ] {
-            value_field(ui, label, value, quantity, units);
-        }
-        if let Some(index) = choice(
-            ui,
-            "Pressure profile",
-            usize::from(rate.couple_pressure_drop),
-            &["Fixed column pressure", "Coupled tray pressure drop"],
-        ) {
-            rate.couple_pressure_drop = index == 1;
+            required_positive_input(ui, label, value, quantity, units);
         }
         rate_transport_fields(ui, rate, units, components);
-        note_row(
-            ui,
-            "Experimental single-pass trays. Pressure drop covers the deck and liquid head.",
-        );
         return;
     }
     if let ColumnInternals::Packed(PackedSectionSpec {
@@ -1129,6 +1188,8 @@ fn rate_based_form(
             ),
         );
     }
+    count_field(ui, "Segments", &mut rate.segments, 1..=MAX_RATE_SEGMENTS);
+    RateSection::Methods.heading(ui);
     method_choice(
         ui,
         "Mass transfer",
@@ -1203,7 +1264,6 @@ fn rate_based_form(
             .labelled_by(text.id);
         ui.end_row();
     }
-    count_field(ui, "Segments", &mut rate.segments, 1..=MAX_RATE_SEGMENTS);
     if let Some(index) = choice(
         ui,
         "Pressure profile",
@@ -1307,6 +1367,7 @@ fn rate_based_form(
             "Stichlmair covers the loading region. Liquid viscosity must be at or below 5 mPa·s.",
         );
     }
+    RateSection::Operating.heading(ui);
     optional_field(
         ui,
         "Pressure-drop rating target",

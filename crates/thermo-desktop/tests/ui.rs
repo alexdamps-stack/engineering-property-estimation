@@ -7443,6 +7443,9 @@ fn rate_based_absorber_form_and_segment_results() {
     ed.selection = Some(Selection::Unit(column));
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Column diameter");
+    h.get_by_label("Geometry and internals");
+    h.get_by_label("Calculation methods");
+    h.get_by_label("Operating limits and transport");
     h.get_by_label("Browse local catalog").click();
     h.run();
     h.get_by_label("Local internals catalog");
@@ -7560,7 +7563,9 @@ fn rate_based_absorber_form_and_segment_results() {
         .click();
     h.run();
     h.get_by_label("Active bubbling area");
-    h.get_by_label("Flood active-area vapor velocity (m/s)");
+    h.get_by_label("Flood active-area vapor velocity");
+    assert_eq!(h.get_all_by_label("m/s").count(), 2);
+    assert!(h.get_all_by_label("Required").count() >= 10);
     h.get_by_label("Coupled tray pressure drop").click();
     h.run();
     h.get_by_label("Top tray pressure");
