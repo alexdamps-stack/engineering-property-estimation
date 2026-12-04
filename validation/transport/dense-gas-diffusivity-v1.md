@@ -112,6 +112,15 @@ solver.
   modes. A finite-composition comparison needs the per-state table, phase
   assignments and rows identified as mutual diffusion with uncertainties.
   [Piszko et al. (2020)](https://doi.org/10.1021/acs.jced.9b00495)
+- The NIST ThermoML archive for Bogatyrev and Nezovitina (2013) provides
+  five hydrogen-mixture series at a reported mass fraction of 0.5.
+  Their pressure grids start at 0.1 MPa, with the next measurement at
+  3.5 or 4 MPa depending on the pair. Verify the pressure and coefficient
+  scales against the original tables before quantitative use. For example,
+  at 300 K the archive's H₂/N₂ values give a pressure–diffusivity product
+  at 4 MPa that is 10.2 times its value at 0.1 MPa. The archived uncertainty
+  fields also need a unit check against the paper.
+  [NIST ThermoML data](https://trc.nist.gov/ThermoML/10.1007/s10765-013-1539-3.html)
 - Guevara-Carrion et al., Table 1, measure a Fick coefficient of
   `(2.40 ± 0.18) × 10⁻⁸ m²/s` at 313.45 K and 9.0 MPa by Taylor
   dispersion into pure CO₂. The reported uncertainty here is the sample
