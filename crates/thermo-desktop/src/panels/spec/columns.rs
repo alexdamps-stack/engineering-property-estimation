@@ -1010,12 +1010,11 @@ fn rate_based_form(
             data.source
         ),
     );
-    let methods = [
-        MassTransferCorrelation::Onda1968,
-        MassTransferCorrelation::OndaWithBilletSchultesArea,
-    ];
-    let current =
-        usize::from(rate.correlation == MassTransferCorrelation::OndaWithBilletSchultesArea);
+    let current = match rate.correlation {
+        MassTransferCorrelation::Onda1968 => 0,
+        MassTransferCorrelation::OndaWithBilletSchultesArea => 1,
+        MassTransferCorrelation::BilletSchultes1999 => 2,
+    };
     if let Some(selected) = choice(
         ui,
         "Mass transfer",
@@ -1023,9 +1022,14 @@ fn rate_based_form(
         &[
             "Onda (1968)",
             "Onda films with Billet-Schultes area (experimental)",
+            "Billet-Schultes films and area (experimental)",
         ],
     ) {
-        rate.correlation = methods[selected];
+        rate.correlation = match selected {
+            0 => MassTransferCorrelation::Onda1968,
+            1 => MassTransferCorrelation::OndaWithBilletSchultesArea,
+            _ => MassTransferCorrelation::BilletSchultes1999,
+        };
     }
     if rate.correlation == MassTransferCorrelation::Onda1968 {
         let label = ui.label("Packing critical surface tension (N/m)");

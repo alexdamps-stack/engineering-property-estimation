@@ -1093,6 +1093,35 @@ fn experimental_billet_schultes_area_solves_and_survives_reload() {
 }
 
 #[test]
+fn experimental_billet_schultes_films_change_transfer_and_survive_reload() {
+    let mut rig = co2_wash(true);
+    rig.edit_rate(|rate| {
+        rate.correlation = MassTransferCorrelation::OndaWithBilletSchultesArea;
+        rate.critical_surface_tension_n_m = None;
+    });
+    let hybrid = rig.solve().unwrap();
+    rig.edit_rate(|rate| rate.correlation = MassTransferCorrelation::BilletSchultes1999);
+    let billet = rig.solve().unwrap();
+    let unit = &billet.units[&rig.column];
+    assert!(
+        unit.warnings
+            .iter()
+            .any(|w| w.contains("pre-loading films and area"))
+    );
+    let gas_out = rig.outlets[0];
+    let hybrid_vapor = hybrid.streams[&gas_out].molar_flow_mol_s;
+    let billet_vapor = billet.streams[&gas_out].molar_flow_mol_s;
+    assert!((hybrid_vapor - billet_vapor).abs() > 1e-6);
+
+    let saved = rig.project.to_json().unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(
+        reopened.flowsheet.unit(rig.column).unwrap().spec,
+        rig.project.flowsheet.unit(rig.column).unwrap().spec
+    );
+}
+
+#[test]
 fn hydraulic_and_transport_limits_fail_explicitly() {
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
     let case = &fixture["cases"][0];

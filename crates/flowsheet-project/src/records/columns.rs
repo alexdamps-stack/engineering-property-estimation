@@ -101,6 +101,7 @@ pub(crate) enum CorrelationRecord {
     #[default]
     Onda1968,
     OndaWithBilletSchultesArea,
+    BilletSchultes1999,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +231,9 @@ impl From<&RateBasedSpec> for RateBasedRecord {
                 MassTransferCorrelation::OndaWithBilletSchultesArea => {
                     CorrelationRecord::OndaWithBilletSchultesArea
                 }
+                MassTransferCorrelation::BilletSchultes1999 => {
+                    CorrelationRecord::BilletSchultes1999
+                }
             },
             pressure_drop_correlation: Some(r.pressure_drop_correlation.into()),
             flooding_correlation: Some(r.flooding_correlation.into()),
@@ -267,6 +271,9 @@ impl From<RateBasedRecord> for RateBasedSpec {
                 CorrelationRecord::Onda1968 => MassTransferCorrelation::Onda1968,
                 CorrelationRecord::OndaWithBilletSchultesArea => {
                     MassTransferCorrelation::OndaWithBilletSchultesArea
+                }
+                CorrelationRecord::BilletSchultes1999 => {
+                    MassTransferCorrelation::BilletSchultes1999
                 }
             },
             pressure_drop_correlation: r.pressure_drop_correlation.map(Into::into).unwrap_or_else(

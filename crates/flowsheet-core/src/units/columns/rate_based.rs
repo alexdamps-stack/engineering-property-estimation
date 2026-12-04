@@ -567,6 +567,7 @@ impl RateColumn<'_, '_> {
             viscosity_pa_s: mu_l,
         };
         let packing = self.packing();
+        let billet = self.spec.packing.billet_schultes_data();
         let wetted = match self.spec.correlation {
             MassTransferCorrelation::Onda1968 => {
                 let sigma_c = self
@@ -575,13 +576,24 @@ impl RateColumn<'_, '_> {
                     .expect("checked critical surface tension");
                 pd::onda_wetted_area(&packing, &liquid_film, sigma, sigma_c)
             }
-            MassTransferCorrelation::OndaWithBilletSchultesArea => {
-                pd::billet_schultes_effective_area(
-                    self.spec.packing.billet_schultes_data(),
-                    &liquid_film,
-                    sigma,
-                )
+            MassTransferCorrelation::OndaWithBilletSchultesArea
+            | MassTransferCorrelation::BilletSchultes1999 => {
+                pd::billet_schultes_effective_area(billet, &liquid_film, sigma)
             }
+        };
+        let billet_films = (self.spec.correlation == MassTransferCorrelation::BilletSchultes1999)
+            .then(|| {
+                pd::BilletSchultesFilms::pre_loading(self.spec.packing, &gas_film, &liquid_film)
+            })
+            .transpose()
+            .map_err(context)?;
+        let gas_coefficient = |diffusivity| match &billet_films {
+            Some(films) => films.vapor_coefficient(diffusivity),
+            None => pd::onda_gas_coefficient(&packing, &gas_film, diffusivity),
+        };
+        let liquid_coefficient = |diffusivity| match &billet_films {
+            Some(films) => films.liquid_coefficient(diffusivity),
+            None => pd::onda_liquid_coefficient(&packing, &liquid_film, wetted, diffusivity),
         };
         let area_m2_m3 = factor * wetted;
         let interface_m2 = area_m2_m3 * area * self.height_m / self.segments() as f64;
@@ -594,19 +606,18 @@ impl RateColumn<'_, '_> {
         let c = self.active.len() as f64;
         for &i in &self.active {
             if i != ref_v {
-                ka_v[i] = pd::onda_gas_coefficient(&packing, &gas_film, d_v[i]) * interface_m2;
+                ka_v[i] = gas_coefficient(d_v[i]) * interface_m2;
                 dv_mean += d_v[i] / (c - 1.0);
             }
             if i != ref_l {
-                ka_l[i] = pd::onda_liquid_coefficient(&packing, &liquid_film, wetted, d_l[i])
-                    * interface_m2;
+                ka_l[i] = liquid_coefficient(d_l[i]) * interface_m2;
                 dl_mean += d_l[i] / (c - 1.0);
             }
         }
         let c_v = 1.0 / bulk_v.molar_volume;
         let c_l = 1.0 / density.molar_volume;
-        let k_v = pd::onda_gas_coefficient(&packing, &gas_film, dv_mean);
-        let k_l = pd::onda_liquid_coefficient(&packing, &liquid_film, wetted, dl_mean);
+        let k_v = gas_coefficient(dv_mean);
+        let k_l = liquid_coefficient(dl_mean);
         let le_v = lambda_v / (c_v * bulk_v.cp * dv_mean);
         let le_l = lambda_l / (c_l * bulk_l.cp * dl_mean);
         let ha_v = k_v * c_v * bulk_v.cp * le_v.powf(2.0 / 3.0) * interface_m2;
@@ -1096,9 +1107,7 @@ impl RateColumn<'_, '_> {
                     j + 1
                 ));
             }
-            if self.spec.correlation == MassTransferCorrelation::OndaWithBilletSchultesArea
-                && fraction > 0.70
-            {
+            if self.spec.correlation != MassTransferCorrelation::Onda1968 && fraction > 0.70 {
                 return Err(format!(
                     "rate-based segment {}: experimental Billet-Schultes area uses the pre-loading equation and is limited to 70% of the selected flood criterion (calculated {fraction:.3})",
                     j + 1
@@ -1165,11 +1174,15 @@ impl RateColumn<'_, '_> {
             feeds: Vec::new(),
         };
         let mut warnings = mesh::check_liquid_liquid(ctx, &interfaces)?;
-        if self.spec.correlation == MassTransferCorrelation::OndaWithBilletSchultesArea {
-            warnings.push(
+        match self.spec.correlation {
+            MassTransferCorrelation::Onda1968 => {}
+            MassTransferCorrelation::OndaWithBilletSchultesArea => warnings.push(
                 "Experimental mass transfer uses Billet-Schultes pre-loading area with Onda films"
                     .into(),
-            );
+            ),
+            MassTransferCorrelation::BilletSchultes1999 => warnings.push(
+                "Experimental mass transfer uses Billet-Schultes pre-loading films and area".into(),
+            ),
         }
         mesh::verify_phases(ctx, &interfaces).map_err(|e| format!("rate-based interface: {e}"))?;
         let hydraulics_specified = self.spec.pressure_drop_correlation
