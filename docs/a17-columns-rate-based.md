@@ -22,9 +22,9 @@ methods described in [Experimental Mellapak 250Y](#experimental-mellapak-250y).
 
 * `Equilibrium` (default): ideal trays or an HETP bed, unchanged. Records
   without the new field load as this mode.
-* `RateBased(RateBasedSpec)`: needs packed internals with a **height** basis
-  (the HETP field is not used; trays or the stage basis report
-  "packed height is missing").
+* `RateBased(RateBasedSpec)`: the packed option needs a **height** basis.
+  The experimental sieve-tray option uses the tray count, geometry,
+  and operating inputs described below.
 
 | `RateBasedSpec` field | Meaning | Validation |
 |---|---|---|
@@ -500,6 +500,24 @@ and separation requires matched load, wetting and separation data.
 
 ### First sieve-tray path
 
+Select **Rate-based sieve trays (experimental)** in the absorber or
+stripper. The solver uses one mixed-flow cell per uniform, single-pass
+tray. It solves the countercurrent component and enthalpy balances with
+whole-tray conductances and supports fixed or coupled pressure. For
+coupled pressure it adds each dry-deck loss and clear-liquid head from
+the top tray down. The local gas pressure must stay within the package
+and Fuller applicability ranges. The solve rejects tray states
+outside the supplied velocity limits, or when the estimated froth
+height reaches the tray spacing.
+
+Projects save the tray geometry and operating inputs in an optional
+rate-based field. Packed and equilibrium cases retain their existing
+records. The result uses one tray pitch to convert the stored
+pressure gradient to pressure drop per tray, and shell area times
+the pitch to convert area density to whole-tray effective area for
+display. Liquid holdup is clear-liquid volume divided by shell area
+times pitch.
+
 The experimental single-pass reference in
 `crates/flowsheet-core/src/units/columns/sieve_tray.rs` evaluates one tray
 at a prescribed phase state. It uses Almoslh et al. equations (17)–(25)
@@ -511,8 +529,9 @@ forming the film conductances. The dry-deck loss uses the hole velocity
 and an explicit discharge coefficient. The reported total adds the
 clear-liquid head. Froth density, residence time, and active-area weeping
 and flood velocity bounds are case inputs. This calculation covers the
-deck and liquid head. Downcomer backup, entrainment, and coupled
-countercurrent stage balances are outside this reference calculation.
+deck and liquid head. Downcomer backup and entrainment remain outside
+the rating. The velocity bounds are supplied for each uniform tray
+configuration.
 
 An arithmetic check exercises both area regimes at a common active
 area of 0.2 m² and a vapor volume rate of 0.16 m³/s. With liquid rates

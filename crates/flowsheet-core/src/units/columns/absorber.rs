@@ -20,9 +20,8 @@ pub struct AbsorberSpec {
     pub pressure_pa: Option<f64>,
     /// Ideal trays or a packed bed sized by HETP.
     pub internals: ColumnInternals,
-    /// Equilibrium stages (default) or rate-based segments over the packed
-    /// height (#241). The rate-based mode needs packed internals with a
-    /// height basis; their HETP is not used.
+    /// Equilibrium stages (default), rate-based segments over a packed
+    /// height, or experimental rate-based sieve trays.
     pub calculation: PackedCalculation,
 }
 
@@ -48,12 +47,14 @@ impl AbsorberSpec {
         match &self.calculation {
             PackedCalculation::Equilibrium => issues.extend(self.internals.issues()),
             PackedCalculation::RateBased(rate) => {
-                check_optional(
-                    &mut issues,
-                    "packed height",
-                    self.rate_based_height(),
-                    Sign::Positive,
-                );
+                if rate.sieve_tray.is_none() {
+                    check_optional(
+                        &mut issues,
+                        "packed height",
+                        self.rate_based_height(),
+                        Sign::Positive,
+                    );
+                }
                 issues.extend(rate.issues());
             }
         }
@@ -350,7 +351,10 @@ fn rate_based(
         .or_else(|_| solve(Some(blend_temperature_k)))
         .map_err(|e| format!("rate-based seed (one equilibrium stage per segment): {e}"))?;
     let seed = column.decode(&solved);
-    let height_m = spec.rate_based_height().expect("checked packed height");
+    let height_m = match &rate.sieve_tray {
+        Some(tray) => tray.spacing_m * f64::from(rate.segments),
+        None => spec.rate_based_height().expect("checked packed height"),
+    };
     let rate_column = RateColumn::new(RateInputs {
         ctx: column.ctx,
         spec: rate,
@@ -367,7 +371,7 @@ fn rate_based(
         UnitOutput::new(outlets, 0.0, warnings),
         AbsorberResult {
             stage_temperatures_k: profile.liquid_temperatures_k.clone(),
-            packed_height_m: Some(height_m),
+            packed_height_m: rate.sieve_tray.is_none().then_some(height_m),
             iterations: profile.iterations,
             rate_based: Some(profile),
         },

@@ -5,9 +5,10 @@
 //! velocity bounds. This module evaluates one tray at a specified state.
 
 use super::packing_data::GRAVITY_M_S2;
+use crate::unit::{Sign, SpecIssue, SpecProblem, check_value};
 
 /// Geometry and dry-deck loss coefficient for a single-pass sieve tray.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SieveTrayGeometry {
     /// Total active bubbling area, m².
     pub bubbling_area_m2: f64,
@@ -21,6 +22,74 @@ pub struct SieveTrayGeometry {
     pub weir_height_m: f64,
     /// Orifice discharge coefficient for gas flow on the hole-area basis.
     pub discharge_coefficient: f64,
+}
+
+/// Uniform single-pass tray specification for the rate-based column.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SieveTraySpec {
+    pub geometry: SieveTrayGeometry,
+    /// Vertical pitch of the trays, m.
+    pub spacing_m: f64,
+    pub relative_froth_density: f64,
+    pub liquid_residence_s: f64,
+    pub minimum_vapor_velocity_m_s: f64,
+    pub flood_vapor_velocity_m_s: f64,
+}
+
+impl SieveTraySpec {
+    pub(super) fn issues(self, shell_diameter_m: Option<f64>, out: &mut Vec<SpecIssue>) {
+        let geometry = self.geometry;
+        for (field, value) in [
+            ("tray bubbling area", geometry.bubbling_area_m2),
+            ("tray open area fraction", geometry.hole_area_fraction),
+            ("tray hole pitch", geometry.hole_pitch_m),
+            ("tray weir length", geometry.weir_length_m),
+            ("tray weir height", geometry.weir_height_m),
+            ("tray discharge coefficient", geometry.discharge_coefficient),
+            ("tray spacing", self.spacing_m),
+            ("tray relative froth density", self.relative_froth_density),
+            ("tray liquid residence time", self.liquid_residence_s),
+            (
+                "tray minimum vapor velocity",
+                self.minimum_vapor_velocity_m_s,
+            ),
+            ("tray flood vapor velocity", self.flood_vapor_velocity_m_s),
+        ] {
+            check_value(out, field, value, Sign::Positive);
+        }
+        for (field, outside) in [
+            (
+                "tray open area fraction",
+                geometry.hole_area_fraction >= 1.0,
+            ),
+            (
+                "tray discharge coefficient",
+                geometry.discharge_coefficient > 1.0,
+            ),
+            (
+                "tray relative froth density",
+                self.relative_froth_density >= 1.0,
+            ),
+            (
+                "tray minimum vapor velocity",
+                self.minimum_vapor_velocity_m_s >= self.flood_vapor_velocity_m_s,
+            ),
+            ("tray weir height", geometry.weir_height_m >= self.spacing_m),
+            (
+                "tray bubbling area",
+                shell_diameter_m.is_some_and(|d| {
+                    d > 0.0 && geometry.bubbling_area_m2 > std::f64::consts::PI * d.powi(2) / 4.0
+                }),
+            ),
+        ] {
+            if outside {
+                out.push(SpecIssue {
+                    field,
+                    problem: SpecProblem::OutOfRange,
+                });
+            }
+        }
+    }
 }
 
 /// Local operating data on actual volume and active-area bases.
@@ -179,14 +248,22 @@ impl SieveTrayRating {
         liquid_diffusivity_m2_s: f64,
         vapor_diffusivity_m2_s: f64,
     ) -> Result<[f64; 2], String> {
-        let liquid = self.liquid_film_factor * liquid_diffusivity_m2_s.sqrt();
-        let vapor = self.vapor_film_factor * vapor_diffusivity_m2_s.sqrt();
+        let liquid = self.liquid_conductance(liquid_diffusivity_m2_s);
+        let vapor = self.vapor_conductance(vapor_diffusivity_m2_s);
         if !positive(liquid) || !positive(vapor) {
             return Err(
                 "sieve-tray film conductances require positive finite diffusivities".into(),
             );
         }
         Ok([liquid, vapor])
+    }
+
+    pub(super) fn liquid_conductance(&self, diffusivity_m2_s: f64) -> f64 {
+        self.liquid_film_factor * diffusivity_m2_s.sqrt()
+    }
+
+    pub(super) fn vapor_conductance(&self, diffusivity_m2_s: f64) -> f64 {
+        self.vapor_film_factor * diffusivity_m2_s.sqrt()
     }
 }
 

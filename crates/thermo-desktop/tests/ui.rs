@@ -7556,4 +7556,12 @@ fn rate_based_absorber_form_and_segment_results() {
     h.run();
     h.get_by_label("Bed pressure drop");
     h.get_by_label("Rated gas flow at flooding");
+    h.get_by_label("Rate-based sieve trays (experimental)")
+        .click();
+    h.run();
+    h.get_by_label("Active bubbling area");
+    h.get_by_label("Flood active-area vapor velocity (m/s)");
+    h.get_by_label("Coupled tray pressure drop").click();
+    h.run();
+    h.get_by_label("Top tray pressure");
 }

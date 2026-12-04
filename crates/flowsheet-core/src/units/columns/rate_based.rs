@@ -37,6 +37,7 @@ use super::packing_data::{
     self as pd, FilmProperties, MassTransferCorrelation, Packing, PressureDropCorrelation,
     RochaBravoFair,
 };
+use super::sieve_tray::{SieveTrayOperatingPoint, SieveTrayRating};
 use super::stages::{Stage, StageCascade, StageFeed};
 use crate::MaterialStream;
 use crate::numerics::{Block, block_tridiagonal_solve, dense_pivot_floor, solve_dense};
@@ -57,7 +58,8 @@ const MAX_CONTINUATION_RETRIES: usize = 32;
 /// from the top (liquid inlet) to the bottom (gas inlet).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RateBasedProfile {
-    pub packing: Packing,
+    /// Packing identity, absent for a tray column.
+    pub packing: Option<Packing>,
     pub diameter_m: f64,
     pub segment_height_m: f64,
     pub vapor_temperatures_k: Vec<f64>,
@@ -234,6 +236,7 @@ struct Props {
     gas_film: FilmProperties,
     liquid_film: FilmProperties,
     rocha_bravo_fair: Option<RochaBravoFair>,
+    sieve_tray: Option<SieveTrayRating>,
     liquid_velocity_m_s: f64,
     surface_tension_n_m: f64,
     neglected: f64,
@@ -563,76 +566,116 @@ impl RateColumn<'_, '_> {
             density_kg_m3: density.mass_density,
             viscosity_pa_s: mu_l,
         };
+        let sieve_tray = self
+            .spec
+            .sieve_tray
+            .as_ref()
+            .map(|tray| {
+                tray.geometry.rate(SieveTrayOperatingPoint {
+                    liquid_flow_m3_s: liquid * density.molar_volume,
+                    vapor_flow_m3_s: vapor * bulk_v.molar_volume,
+                    liquid_density_kg_m3: density.mass_density,
+                    vapor_density_kg_m3: bulk_v.mass_density,
+                    surface_tension_n_m: sigma,
+                    relative_froth_density: tray.relative_froth_density,
+                    liquid_residence_s: tray.liquid_residence_s,
+                    minimum_vapor_velocity_m_s: tray.minimum_vapor_velocity_m_s,
+                    flood_vapor_velocity_m_s: tray.flood_vapor_velocity_m_s,
+                })
+            })
+            .transpose()
+            .map_err(context)?;
+        let volume_m3 = area * self.height_m / self.segments() as f64;
         let packing = self.spec.packing.data();
-        let rocha_bravo_fair =
-            if self.spec.correlation == MassTransferCorrelation::RochaBravoFair1996 {
-                Some(
-                    RochaBravoFair::evaluate(
-                        &gas_film,
-                        &liquid_film,
-                        sigma,
-                        self.spec
-                            .packing_contact_angle_deg
-                            .expect("checked contact angle"),
-                    )
-                    .map_err(context)?,
-                )
-            } else {
-                None
-            };
-        let wetted = match self.spec.correlation {
-            MassTransferCorrelation::Onda1968 => {
-                let sigma_c = self
-                    .spec
-                    .critical_surface_tension_n_m
-                    .expect("checked critical surface tension");
-                pd::onda_wetted_area(
-                    &packing.expect("checked Onda packing"),
+        let rocha_bravo_fair = if sieve_tray.is_none()
+            && self.spec.correlation == MassTransferCorrelation::RochaBravoFair1996
+        {
+            Some(
+                RochaBravoFair::evaluate(
+                    &gas_film,
                     &liquid_film,
                     sigma,
-                    sigma_c,
+                    self.spec
+                        .packing_contact_angle_deg
+                        .expect("checked contact angle"),
                 )
-            }
-            MassTransferCorrelation::OndaWithBilletSchultesArea
-            | MassTransferCorrelation::BilletSchultes1999 => pd::billet_schultes_effective_area(
-                self.spec
-                    .packing
-                    .billet_schultes_data()
-                    .expect("checked Billet–Schultes packing"),
-                &liquid_film,
-                sigma,
-            ),
-            MassTransferCorrelation::RochaBravoFair1996 => {
-                rocha_bravo_fair
-                    .as_ref()
-                    .expect("evaluated Rocha–Bravo–Fair films")
-                    .area_m2_m3
+                .map_err(context)?,
+            )
+        } else {
+            None
+        };
+        let wetted = if let Some(tray) = sieve_tray {
+            tray.interfacial_area_m2 / volume_m3
+        } else {
+            match self.spec.correlation {
+                MassTransferCorrelation::Onda1968 => {
+                    let sigma_c = self
+                        .spec
+                        .critical_surface_tension_n_m
+                        .expect("checked critical surface tension");
+                    pd::onda_wetted_area(
+                        &packing.expect("checked Onda packing"),
+                        &liquid_film,
+                        sigma,
+                        sigma_c,
+                    )
+                }
+                MassTransferCorrelation::OndaWithBilletSchultesArea
+                | MassTransferCorrelation::BilletSchultes1999 => {
+                    pd::billet_schultes_effective_area(
+                        self.spec
+                            .packing
+                            .billet_schultes_data()
+                            .expect("checked Billet–Schultes packing"),
+                        &liquid_film,
+                        sigma,
+                    )
+                }
+                MassTransferCorrelation::RochaBravoFair1996 => {
+                    rocha_bravo_fair
+                        .as_ref()
+                        .expect("evaluated Rocha–Bravo–Fair films")
+                        .area_m2_m3
+                }
             }
         };
-        let billet_films = (self.spec.correlation == MassTransferCorrelation::BilletSchultes1999)
+        let billet_films = (sieve_tray.is_none()
+            && self.spec.correlation == MassTransferCorrelation::BilletSchultes1999)
             .then(|| {
                 pd::BilletSchultesFilms::pre_loading(self.spec.packing, &gas_film, &liquid_film)
             })
             .transpose()
             .map_err(context)?;
-        let gas_coefficient = |diffusivity| match (&billet_films, &rocha_bravo_fair) {
-            (Some(films), _) => films.vapor_coefficient(diffusivity),
-            (_, Some(films)) => films.gas_coefficient(diffusivity),
-            _ => pd::onda_gas_coefficient(
-                &packing.expect("checked Onda packing"),
-                &gas_film,
-                diffusivity,
-            ),
+        let gas_coefficient = |diffusivity| {
+            if let Some(tray) = sieve_tray {
+                tray.vapor_conductance(diffusivity) / tray.interfacial_area_m2
+            } else {
+                match (&billet_films, &rocha_bravo_fair) {
+                    (Some(films), _) => films.vapor_coefficient(diffusivity),
+                    (_, Some(films)) => films.gas_coefficient(diffusivity),
+                    _ => pd::onda_gas_coefficient(
+                        &packing.expect("checked Onda packing"),
+                        &gas_film,
+                        diffusivity,
+                    ),
+                }
+            }
         };
-        let liquid_coefficient = |diffusivity| match (&billet_films, &rocha_bravo_fair) {
-            (Some(films), _) => films.liquid_coefficient(diffusivity),
-            (_, Some(films)) => films.liquid_coefficient(diffusivity),
-            _ => pd::onda_liquid_coefficient(
-                &packing.expect("checked Onda packing"),
-                &liquid_film,
-                wetted,
-                diffusivity,
-            ),
+        let liquid_coefficient = |diffusivity| {
+            if let Some(tray) = sieve_tray {
+                tray.liquid_conductance(diffusivity) / tray.interfacial_area_m2
+            } else {
+                match (&billet_films, &rocha_bravo_fair) {
+                    (Some(films), _) => films.liquid_coefficient(diffusivity),
+                    (_, Some(films)) => films.liquid_coefficient(diffusivity),
+                    _ => pd::onda_liquid_coefficient(
+                        &packing.expect("checked Onda packing"),
+                        &liquid_film,
+                        wetted,
+                        diffusivity,
+                    ),
+                }
+            }
         };
         let area_m2_m3 = factor * wetted;
         let interface_m2 = area_m2_m3 * area * self.height_m / self.segments() as f64;
@@ -683,6 +726,7 @@ impl RateColumn<'_, '_> {
             gas_film,
             liquid_film,
             rocha_bravo_fair,
+            sieve_tray,
             liquid_velocity_m_s: liquid * density.molar_volume / area,
             surface_tension_n_m: sigma,
             neglected: gas_dropped.max(liquid_dropped),
@@ -910,11 +954,13 @@ impl RateColumn<'_, '_> {
     }
 
     fn uses_robbins_drop(&self) -> bool {
-        self.spec.pressure_drop_correlation == PressureDropCorrelation::Robbins1991
+        self.spec.sieve_tray.is_none()
+            && self.spec.pressure_drop_correlation == PressureDropCorrelation::Robbins1991
     }
 
     fn uses_kister_gill(&self) -> bool {
-        self.spec.flooding_correlation == pd::FloodingCorrelation::KisterGill
+        self.spec.sieve_tray.is_none()
+            && self.spec.flooding_correlation == pd::FloodingCorrelation::KisterGill
     }
 
     fn check_pressure_applicability(&self, pressures: &[f64]) -> Result<(), String> {
@@ -969,8 +1015,8 @@ impl RateColumn<'_, '_> {
         seed: &StageCascade,
         gas_inlet_pressure_pa: f64,
     ) -> Result<Solved, String> {
-        let vendor_drop =
-            self.spec.pressure_drop_correlation == PressureDropCorrelation::VendorRating;
+        let vendor_drop = self.spec.sieve_tray.is_none()
+            && self.spec.pressure_drop_correlation == PressureDropCorrelation::VendorRating;
         if vendor_drop && self.spec.couple_pressure_drop {
             let drop = self
                 .spec
@@ -1073,6 +1119,22 @@ impl RateColumn<'_, '_> {
         let mut liquid_holdup_fractions = Vec::new();
         for (j, pr) in props.iter().enumerate() {
             let annotate = |error| format!("rate-based segment {}: {error}", j + 1);
+            if let Some(tray) = pr.sieve_tray {
+                let spec = self.spec.sieve_tray.as_ref().expect("tray rating");
+                let froth_height = tray.clear_liquid_height_m / spec.relative_froth_density;
+                if froth_height >= spec.spacing_m {
+                    return Err(annotate(
+                        "sieve-tray froth height reaches the tray spacing".into(),
+                    ));
+                }
+                flooding.push(tray.flood_fraction);
+                drops.push(tray.pressure_drop_pa / spec.spacing_m);
+                liquid_holdup_fractions.push(
+                    tray.clear_liquid_height_m * spec.geometry.bubbling_area_m2
+                        / (self.cross_section_m2() * spec.spacing_m),
+                );
+                continue;
+            }
             let stichlmair = if self.spec.flooding_correlation
                 == pd::FloodingCorrelation::Stichlmair1989
                 || self.spec.pressure_drop_correlation == PressureDropCorrelation::Stichlmair1989
@@ -1261,7 +1323,10 @@ impl RateColumn<'_, '_> {
             feeds: Vec::new(),
         };
         let mut warnings = mesh::check_liquid_liquid(ctx, &interfaces)?;
-        match self.spec.correlation {
+        if self.spec.sieve_tray.is_some() {
+            warnings.push("Experimental sieve trays use specified froth density, residence time and velocity limits.".into());
+        } else {
+            match self.spec.correlation {
             MassTransferCorrelation::Onda1968 => {}
             MassTransferCorrelation::OndaWithBilletSchultesArea => warnings.push(
                 "Experimental mass transfer uses Billet-Schultes pre-loading area with Onda films"
@@ -1274,16 +1339,19 @@ impl RateColumn<'_, '_> {
                 "Experimental Mellapak 250Y film velocities and effective area use Rocha–Bravo–Fair.".into(),
             ),
         }
+        }
         mesh::verify_phases(ctx, &interfaces).map_err(|e| format!("rate-based interface: {e}"))?;
-        let hydraulics_specified = self.spec.pressure_drop_correlation
-            == PressureDropCorrelation::VendorRating
+        let hydraulics_specified = self.spec.sieve_tray.is_some()
+            || self.spec.pressure_drop_correlation == PressureDropCorrelation::VendorRating
             || self.spec.flooding_correlation == pd::FloodingCorrelation::VendorRating;
-        if hydraulics_specified {
+        if hydraulics_specified && self.spec.sieve_tray.is_none() {
             warnings.push(
                 "rate-based hydraulics include at least one specified vendor or measured rating for this operating point".into(),
             );
         }
-        if self.spec.pressure_drop_correlation == PressureDropCorrelation::BilletSchultes1999 {
+        if self.spec.sieve_tray.is_none()
+            && self.spec.pressure_drop_correlation == PressureDropCorrelation::BilletSchultes1999
+        {
             warnings.push("Billet-Schultes pressure drop uses pre-loading holdup (up to 70% of the selected flood capacity)".into());
             if self.spec.packing == Packing::Mellapak250Y {
                 warnings.push("Experimental Mellapak 250Y pressure drop and reported holdup use the Billet–Schultes Table 2b geometry (void fraction 0.970). Film velocities still use Rocha–Bravo–Fair holdup and geometry.".into());
@@ -1320,15 +1388,16 @@ impl RateColumn<'_, '_> {
                 self.spec.gas_transport_neglected, self.spec.liquid_transport_neglected
             ));
         }
-        let pressure_drop_pa =
-            if self.spec.pressure_drop_correlation == PressureDropCorrelation::VendorRating {
-                self.spec
-                    .specified_hydraulics
-                    .and_then(|rating| rating.pressure_drop_pa)
-                    .expect("specified drop checked")
-            } else {
-                hydraulics.drops_pa_m.iter().sum::<f64>() * dz
-            };
+        let pressure_drop_pa = if self.spec.sieve_tray.is_none()
+            && self.spec.pressure_drop_correlation == PressureDropCorrelation::VendorRating
+        {
+            self.spec
+                .specified_hydraulics
+                .and_then(|rating| rating.pressure_drop_pa)
+                .expect("specified drop checked")
+        } else {
+            hydraulics.drops_pa_m.iter().sum::<f64>() * dz
+        };
         let (flood_segment, max_flooding_fraction) = hydraulic_peak(&hydraulics.flooding);
         let (drop_segment, max_drop) = hydraulic_peak(&hydraulics.drops_pa_m);
         let pressure_drop_margin_pa_m = self
@@ -1352,7 +1421,7 @@ impl RateColumn<'_, '_> {
             ));
         }
         let profile = RateBasedProfile {
-            packing: self.spec.packing,
+            packing: self.spec.sieve_tray.is_none().then_some(self.spec.packing),
             diameter_m: self.spec.diameter_m.expect("checked diameter"),
             segment_height_m: dz,
             vapor_temperatures_k: segments.iter().map(|s| s.t_v).collect(),
