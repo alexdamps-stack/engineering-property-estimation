@@ -11,8 +11,9 @@ use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
 use super::{
     choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
-    process_thermal_fields, value_field,
+    process_thermal_fields, section_row, value_field,
 };
+use crate::symbols::Theme;
 use crate::units::{DisplayUnits, Quantity};
 
 /// Form of a [`HeatTransportSpec`].
@@ -273,6 +274,25 @@ fn relief_form(ui: &mut Ui, spec: &mut ReliefValveSpec, u: DisplayUnits) {
 }
 
 fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
+    let theme = Theme::for_ui(ui);
+    section_row(ui, "Pipe geometry", theme.numeric_ink);
+    opt_field(ui, "Pipe length", &mut spec.length_m, Quantity::Length, u);
+    opt_field(
+        ui,
+        "Inside diameter",
+        &mut spec.inside_diameter_m,
+        Quantity::Length,
+        u,
+    );
+    value_field(
+        ui,
+        "Elevation change (+ uphill)",
+        &mut spec.elevation_change_m,
+        Quantity::ElevationChange,
+        u,
+    );
+
+    section_row(ui, "Flow calculation", theme.method_ink);
     let current = match spec.flow_model {
         PipeFlowModel::IncompressibleLiquid { .. } => 0,
         PipeFlowModel::LowMachGas => 1,
@@ -297,26 +317,12 @@ fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
         ui,
         "Adiabatic, constant-diameter pipe at uniform grade. Enter the Darcy factor for the operating flow.",
     );
-    opt_field(ui, "Pipe length", &mut spec.length_m, Quantity::Length, u);
-    opt_field(
-        ui,
-        "Inside diameter",
-        &mut spec.inside_diameter_m,
-        Quantity::Length,
-        u,
-    );
+    section_row(ui, "Operating inputs", theme.operating_ink);
     opt_field(
         ui,
         "Darcy friction factor",
         &mut spec.darcy_friction_factor,
         Quantity::Factor,
-        u,
-    );
-    value_field(
-        ui,
-        "Elevation change (+ uphill)",
-        &mut spec.elevation_change_m,
-        Quantity::ElevationChange,
         u,
     );
     match &mut spec.flow_model {
@@ -351,6 +357,8 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
     use ExchangerPassDirection::{Cold, Hot};
     use ExchangerPassThermal::{AutomaticDuty, Balance, Duty, OutletTemperature, TerminalApproach};
 
+    let theme = Theme::for_ui(ui);
+    section_row(ui, "Pass setup", theme.numeric_ink);
     let mut count = spec.passes.len() as u16;
     if count_field(ui, "Passes", &mut count, 2..=MAX_PASSES) {
         spec.passes.resize(
@@ -371,6 +379,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
             "Countercurrent flow. Numbered inlets feed matching outlets. Assign one pass to heat balance."
         },
     );
+    section_row(ui, "Approach limits", theme.operating_ink);
     if automatic {
         note_row(
             ui,
@@ -398,6 +407,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: Displa
         );
     }
 
+    section_row(ui, "Pass specifications", theme.method_ink);
     for i in 0..spec.passes.len() {
         let number = i + 1;
         let cold = spec.passes[i].direction == Cold;

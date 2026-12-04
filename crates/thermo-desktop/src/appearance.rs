@@ -88,6 +88,9 @@ impl ThemePreset {
                 selected: rgb(0x22445d),
                 hovered: rgb(0x2f4d66),
                 focus: rgb(0xb9ebff),
+                numeric_ink: rgb(0x93ddff),
+                method_ink: rgb(0xe3c5ff),
+                operating_ink: rgb(0x9ff0d5),
             }),
             Self::DraftingPaper => Some(Colors {
                 panel: rgb(0xf5efe1),
@@ -103,6 +106,9 @@ impl ThemePreset {
                 selected: rgb(0xd1e5df),
                 hovered: rgb(0xe0d3bb),
                 focus: rgb(0x004552),
+                numeric_ink: rgb(0x005d66),
+                method_ink: rgb(0x643781),
+                operating_ink: rgb(0x256346),
             }),
             Self::HighContrast => Some(Colors {
                 panel: rgb(0x0a0b0d),
@@ -118,6 +124,9 @@ impl ThemePreset {
                 selected: rgb(0x263645),
                 hovered: rgb(0x343b42),
                 focus: rgb(0xf4fcff),
+                numeric_ink: rgb(0xa2e3ff),
+                method_ink: rgb(0xf0ccff),
+                operating_ink: rgb(0xadf8ca),
             }),
         }
     }
@@ -137,6 +146,9 @@ struct Colors {
     selected: Color32,
     hovered: Color32,
     focus: Color32,
+    numeric_ink: Color32,
+    method_ink: Color32,
+    operating_ink: Color32,
 }
 
 impl Colors {
@@ -178,9 +190,62 @@ impl Colors {
         theme.select_fill = self.selected;
         theme.hover_fill = self.hovered;
         theme.focus = self.focus;
+        theme.numeric_ink = self.numeric_ink;
+        theme.method_ink = self.method_ink;
+        theme.operating_ink = self.operating_ink;
     }
 }
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Color32) -> f64 {
+        [color.r(), color.g(), color.b()]
+            .into_iter()
+            .zip([0.2126, 0.7152, 0.0722])
+            .map(|(channel, weight)| {
+                let srgb = f64::from(channel) / 255.0;
+                let linear = if srgb <= 0.04045 {
+                    srgb / 12.92
+                } else {
+                    ((srgb + 0.055) / 1.055).powf(2.4)
+                };
+                linear * weight
+            })
+            .sum()
+    }
+
+    #[test]
+    fn semantic_inks_have_text_contrast_in_every_preset() {
+        for preset in ThemePreset::ALL {
+            let mut visuals = preset.base().default_visuals();
+            let theme = preset.style(&mut visuals);
+            for ink in [theme.numeric_ink, theme.method_ink, theme.operating_ink] {
+                for surface in [
+                    visuals.panel_fill,
+                    visuals.extreme_bg_color,
+                    visuals.selection.bg_fill,
+                ] {
+                    let foreground = luminance(ink);
+                    let background = luminance(surface);
+                    let ratio =
+                        (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
+                    let minimum = if preset == ThemePreset::HighContrast {
+                        7.0
+                    } else {
+                        4.5
+                    };
+                    assert!(
+                        ratio >= minimum,
+                        "{preset:?}: {ink:?} on {surface:?} has {ratio:.2}:1 contrast"
+                    );
+                }
+            }
+        }
+    }
 }

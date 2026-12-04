@@ -22,7 +22,10 @@ fn service_label(service: Option<UtilityService>) -> &'static str {
 pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let mut service = ed.fs.stream(id).and_then(|stream| stream.utility);
     let assigned = ed.utilities.assignment(id);
-    section_heading(ui, "Utility service");
+    section_heading(
+        ui,
+        RichText::new("Utility service").color(Theme::for_ui(ui).operating_ink),
+    );
     ui.push_id(id, |ui| {
         let selected = dropdown(
             ui,
@@ -107,7 +110,8 @@ pub(super) fn utility_results(
     else {
         return;
     };
-    section_heading(ui, "Utility results");
+    let theme = Theme::for_ui(ui);
+    section_heading(ui, RichText::new("Utility results").color(theme.method_ink));
     let result = match evaluate_utility(profile) {
         Ok(result) => result,
         Err(error) => {

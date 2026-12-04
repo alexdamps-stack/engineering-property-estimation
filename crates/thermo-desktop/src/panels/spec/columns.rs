@@ -2,7 +2,7 @@
 //! package.
 
 use eframe::egui::{
-    self, Color32, ComboBox, DragValue, FontSelection, RichText, TextWrapMode, Ui, WidgetText,
+    self, ComboBox, DragValue, FontSelection, RichText, TextWrapMode, Ui, WidgetText,
 };
 use flowsheet_core::units::columns::packing::{
     MAX_RATE_SEGMENTS, PackedCalculation, PackedSectionBasis, PackedSectionSpec, RateBasedSpec,
@@ -24,7 +24,7 @@ use flowsheet_core::units::{ColumnSpec, GroupSpec};
 
 use super::{
     FieldLookup, choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
-    quantity_input, value_field,
+    quantity_input, section_row, value_field,
 };
 use crate::symbols::Theme;
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity};
@@ -1027,23 +1027,13 @@ enum RateSection {
 
 impl RateSection {
     fn heading(self, ui: &mut Ui) {
-        let (label, light, dark) = match self {
-            Self::Geometry => ("Geometry and internals", [0, 91, 134], [139, 213, 255]),
-            Self::Methods => ("Calculation methods", [105, 47, 134], [224, 176, 255]),
-            Self::Operating => (
-                "Operating limits and transport",
-                [23, 99, 70],
-                [139, 222, 181],
-            ),
+        let theme = Theme::for_ui(ui);
+        let (label, ink) = match self {
+            Self::Geometry => ("Geometry and internals", theme.numeric_ink),
+            Self::Methods => ("Calculation methods", theme.method_ink),
+            Self::Operating => ("Operating limits and transport", theme.operating_ink),
         };
-        let [red, green, blue] = if ui.visuals().dark_mode { dark } else { light };
-        ui.label(
-            RichText::new(label)
-                .strong()
-                .color(Color32::from_rgb(red, green, blue)),
-        );
-        ui.label("");
-        ui.end_row();
+        section_row(ui, label, ink);
     }
 }
 

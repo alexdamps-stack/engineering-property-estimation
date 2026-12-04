@@ -72,9 +72,9 @@ pub(crate) fn menu(style: &mut Style) {
     inactive.bg_stroke = Stroke::NONE;
 }
 
-pub(crate) fn section_heading(ui: &mut Ui, title: &str) {
+pub(crate) fn section_heading(ui: &mut Ui, title: impl Into<RichText>) {
     ui.add_space(SECTION_SPACE);
-    ui.heading(RichText::new(title).strong());
+    ui.heading(title.into().strong());
 }
 
 /// Keep long labels from taking the space needed by values and controls.
