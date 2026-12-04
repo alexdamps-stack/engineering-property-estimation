@@ -453,50 +453,40 @@ The equations here use side length (S) and angle (alpha) directly.
 The base and crimp identify the geometry.
 [Tsai (2010), Tables 6.1 and B.9](https://sites.utexas.edu/rochelle/wp-content/uploads/sites/3310/2015/02/Mass_Transfer_Area_of_Structured_Packing.pdf)
 
-The 1993 equations use (Re_L=
-ho_L u_L S/mu_L),
-(We_L=
-ho_L u_L^2 S/sigma_L) and (Fr_L=u_L^2/(gS)) on superficial
-liquid velocity. The simplified holdup is
-(h_L=(4F_t/S)^{2/3}[3mu_L u_L/(
-ho_L arepsilonsinalpha,g_mathrm{eff})]^{1/3}),
-where (F_t) is Eq. (18), evaluated using the entered contact angle, and
-(g_mathrm{eff}=g(1-
-ho_G/
-ho_L)(1-p/1025)). Here (p) is the
-irrigated pressure gradient in Pa/m, and 1025 Pa/m is the authors'
-effective-gravity reference. The dry gradient in Eqs. (20)–(23) uses
-(u_G/(arepsilonsinalpha)) and (S). Equation (29) multiplies the dry
-gradient by ([1-(0.614+71.35S)h_L]^{-5}). The solver takes the low-pressure
-root continuous with zero gas load. The maximum admissible dry gradient of
-the coupled equations locates the hydraulic fold at the segment's liquid
-load. The reported flood fraction is actual superficial gas velocity divided
-by the superficial gas velocity there. At and above that fold the films
-lack a sub-flood holdup solution, even if a vendor flood flow was selected
-for the reported fraction of capacity.
+The 1993 equations use $\mathrm{Re}_L=\rho_Lu_LS/\mu_L$,
+$\mathrm{We}_L=\rho_Lu_L^2S/\sigma_L$ and $\mathrm{Fr}_L=u_L^2/(gS)$.
+With the wetting factor $F_t$ from Eq. (18), the holdup is
+$h_L=(4F_t/S)^{2/3}[3\mu_Lu_L/(\rho_L\varepsilon\sin\alpha\,g_\mathrm{eff})]^{1/3}$,
+where $g_\mathrm{eff}=g(1-\rho_G/\rho_L)(1-p/1025)$ and $p$ is the
+irrigated pressure gradient in Pa/m. The dry gradient in Eqs. (20)–(23)
+uses $u_G/(\varepsilon\sin\alpha)$ and $S$. Eq. (29) multiplies the dry
+gradient by $[1-(0.614+71.35S)h_L]^{-5}$. The solver follows the low-pressure
+root from zero gas load. The maximum admissible dry gradient of the coupled
+equations locates the hydraulic fold at the segment liquid load. The flood
+fraction is the ratio of actual superficial gas velocity to its value at
+the fold. At or above that fold the films lack a sub-flood holdup solution,
+even when a vendor flow sets the reported fraction of capacity.
 [Rocha, Bravo and Fair (1993), Eqs. 6–7, 18–23 and 29](https://doi.org/10.1021/ie00016a010)
 
-The 1996 area uses (a_e=0.35F_t a_p) with the Mellapak surface
-enhancement factor. The vapor film uses (Sh_G=0.054Re_G^{0.8}Sc_G^{1/3})
+The 1996 area uses $a_e=0.35F_t a_p$ with the Mellapak surface
+enhancement factor. The vapor film uses $\mathrm{Sh}_G=0.054\mathrm{Re}_G^{0.8}\mathrm{Sc}_G^{1/3}$
 on side length and relative channel velocity. The liquid film uses
-(k_L=2sqrt{0.9D_Lu_{Le}/(pi S)}). These equations use
-(u_{Le}=u_L/(arepsilon h_Lsinalpha)) and
-(u_{Ge}=u_G/[arepsilon(1-h_L)sinalpha]) with the Rocha–Bravo–Fair
-holdup. Film coefficients in m/s are converted to component conductances
-using the effective area once, with the existing case area multiplier and
-effective diffusivities.
+$k_L=2\sqrt{0.9D_Lu_{Le}/(\pi S)}$. The channel velocities are
+$u_{Le}=u_L/(\varepsilon h_L\sin\alpha)$ and
+$u_{Ge}=u_G/[\varepsilon(1-h_L)\sin\alpha]$. Film coefficients in m/s
+are converted to component conductances using the effective area once,
+with the existing area multiplier and effective diffusivities.
 [Rocha, Bravo and Fair (1996)](https://doi.org/10.1021/ie940406i) ·
 [Olujić and Seibert (2014), Eq. 8](https://hrcak.srce.hr/file/195538)
 
-The optional **Billet–Schultes pre-loading drop** uses the separate metal
-Mellapak 250Y Table 2b row, (a_p=250) m²/m³, (arepsilon=0.970),
-(C_{P,0}=0.292). The rating uses equations (11), (24)–(25) and
-(28)–(30) with Eq. (28)'s (1/arepsilon) factor and the pre-loading
-holdup. The existing 70% screen against the selected capacity and
-28 kg/m³ vapor-density limit apply. Reported holdup comes from the
-pressure-drop method. The film velocities use the Rocha–Bravo–Fair
-holdup in every combination. The Mellapak row leaves the Billet–Schultes
-(C_L) and (C_V) film constants blank.
+The optional **Billet–Schultes pre-loading drop** uses the metal
+Mellapak 250Y Table 2b row, $a_p=250$ m²/m³, $\varepsilon=0.970$ and
+$C_{P,0}=0.292$. The rating uses equations (11), (24)–(25) and (28)–(30)
+with the $1/\varepsilon$ factor and the pre-loading holdup. The 70%
+screen against the selected capacity and 28 kg/m³ vapor-density limit
+apply. Reported holdup comes from the pressure-drop method. The film
+velocities use Rocha–Bravo–Fair holdup in every combination. The Mellapak
+row leaves the Billet–Schultes $C_L$ and $C_V$ film constants blank.
 [Billet and Schultes (1999), Table 2b](https://doi.org/10.1205/026387699526520)
 
 Equation-level tests check the low-load branch, fold, area and film
