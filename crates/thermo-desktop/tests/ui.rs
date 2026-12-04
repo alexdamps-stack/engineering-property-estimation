@@ -322,6 +322,9 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     );
 
     click(&mut h, Role::Button, "New profile");
+    h.get_by_label("Profile inputs");
+    h.get_by_label("Supply state");
+    h.get_by_label("Return state");
     click(&mut h, Role::TextInput, "Profile name");
     h.event(Event::Text("Site steam".into()));
     h.run();
@@ -3770,6 +3773,9 @@ fn pipe_segment_switches_to_the_gas_model_and_solves() {
     ed.selection = Some(Selection::Unit(pipe));
 
     let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Pipe geometry");
+    h.get_by_label("Flow calculation");
+    h.get_by_label("Operating inputs");
     h.get_by_label("Reference density");
     h.get_by_label("Low-Mach compressible gas").click();
     h.run();
@@ -4115,6 +4121,9 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_prope
     ed.selection = Some(Selection::Unit(exchanger));
 
     let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Pass setup");
+    h.get_by_label("Approach limits");
+    h.get_by_label("Pass specifications");
     h.get_all_by_label("Fixed approach").nth(1).unwrap().click();
     h.run();
     h.get_by_label("Hot inlet − cold outlet");

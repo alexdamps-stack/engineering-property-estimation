@@ -6,7 +6,8 @@
 //! `count_field`, `note_row`, `drawn_only_note`).
 
 use eframe::egui::{
-    Align, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder, accesskit::Action, vec2,
+    Align, Color32, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder,
+    accesskit::Action, vec2,
 };
 use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
@@ -371,6 +372,12 @@ pub(super) fn choice(ui: &mut Ui, label: &str, current: usize, options: &[&str])
 pub(super) fn note_row(ui: &mut Ui, text: &str) {
     ui.label("");
     ui.label(RichText::new(text).small().weak());
+    ui.end_row();
+}
+
+fn section_row(ui: &mut Ui, title: &str, ink: Color32) {
+    ui.label(RichText::new(title).strong().color(ink));
+    ui.label("");
     ui.end_row();
 }
 

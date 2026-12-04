@@ -64,6 +64,12 @@ pub struct Theme {
     pub ok: Color32,
     /// Stale results (neutral dashed badges and labels).
     pub stale: Color32,
+    /// Geometry headings and worksheet numbers.
+    pub(crate) numeric_ink: Color32,
+    /// Calculation headings and worksheet formulas.
+    pub(crate) method_ink: Color32,
+    /// Operating headings and worksheet bindings.
+    pub(crate) operating_ink: Color32,
     /// Low and high temperature inks, in increasing order of luminance.
     pub(crate) temperature_ink: [Color32; 2],
     /// Low and high absolute-pressure inks, in increasing order of luminance.
@@ -109,6 +115,9 @@ impl Theme {
                 error: Color32::from_rgb(255, 141, 141),
                 ok: Color32::from_rgb(107, 203, 157),
                 stale: Color32::from_rgb(173, 184, 199),
+                numeric_ink: Color32::from_rgb(139, 213, 255),
+                method_ink: Color32::from_rgb(224, 176, 255),
+                operating_ink: Color32::from_rgb(139, 222, 181),
                 temperature_ink: [
                     Color32::from_rgb(76, 141, 196),
                     Color32::from_rgb(255, 221, 128),
@@ -140,6 +149,9 @@ impl Theme {
                 error: Color32::from_rgb(174, 37, 53),
                 ok: Color32::from_rgb(23, 110, 69),
                 stale: Color32::from_rgb(88, 101, 121),
+                numeric_ink: Color32::from_rgb(0, 91, 134),
+                method_ink: Color32::from_rgb(105, 47, 134),
+                operating_ink: Color32::from_rgb(23, 99, 70),
                 temperature_ink: [
                     Color32::from_rgb(10, 42, 80),
                     Color32::from_rgb(176, 111, 30),

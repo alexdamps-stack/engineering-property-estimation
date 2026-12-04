@@ -1,12 +1,13 @@
 //! Project utility profile list and editor.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::UtilityService;
 use flowsheet_project::{UtilityCatalog, UtilityProfile, UtilityProfileId, UtilityState};
 
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::symbols::Theme;
+use crate::ui_style::section_heading;
 
 #[derive(Default)]
 pub(crate) struct UtilityManager {
@@ -39,7 +40,7 @@ impl UtilityManager {
                         ui.strong(&profile.name);
                         ui.label(profile.service.label());
                         if profile.project_default {
-                            ui.weak("Project default");
+                            ui.colored_label(Theme::for_ui(ui).operating_ink, "Project default");
                         }
                         if ui
                             .button("Edit")
@@ -144,6 +145,8 @@ impl Draft {
     }
 
     fn show(&mut self, ui: &mut Ui, utilities: &UtilityCatalog) {
+        let theme = Theme::for_ui(ui);
+        section_heading(ui, RichText::new("Profile inputs").color(theme.numeric_ink));
         text_field(ui, "Profile name", &mut self.name);
         if self.id.is_some() {
             ui.label(self.service.label());
@@ -176,7 +179,7 @@ impl Draft {
         }
         ui.checkbox(
             &mut self.project_default,
-            "Use as project default for this service",
+            RichText::new("Use as project default for this service").color(theme.operating_ink),
         );
         if self.project_default
             && let Some(previous) = utilities.default_for(self.service)
@@ -352,7 +355,11 @@ impl StateDraft {
     fn show(&mut self, ui: &mut Ui, endpoint: &str, service: UtilityService, is_supply: bool) {
         ui.push_id(endpoint, |ui| {
             ui.add_space(8.0);
-            ui.strong(format!("{endpoint} state"));
+            ui.label(
+                RichText::new(format!("{endpoint} state"))
+                    .strong()
+                    .color(Theme::for_ui(ui).numeric_ink),
+            );
             let choices = StateKind::choices(service, is_supply);
             if choices.len() > 1
                 && let Some(kind) = dropdown(

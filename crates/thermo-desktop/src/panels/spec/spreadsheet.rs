@@ -1,6 +1,6 @@
 //! Cell editor for the Spreadsheet specification.
 
-use eframe::egui::{self, Button, Color32, ComboBox, DragValue, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Button, ComboBox, DragValue, RichText, TextEdit, Ui, vec2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     CellAddress, MaterialCellProperty, SPREADSHEET_COLUMNS, SPREADSHEET_ROWS, SetQuantity,
@@ -230,29 +230,23 @@ impl CellStyle {
         }
     }
 
-    fn text(self, value: &str, dark: bool) -> RichText {
-        let ink = |light, dark_color| {
-            let [r, g, b] = if dark { dark_color } else { light };
-            Color32::from_rgb(r, g, b)
-        };
+    fn text(self, value: &str, theme: &Theme) -> RichText {
         match self {
             Self::Text => RichText::new(value),
-            Self::Number => RichText::new(value)
-                .monospace()
-                .color(ink([0, 91, 134], [139, 213, 255])),
+            Self::Number => RichText::new(value).monospace().color(theme.numeric_ink),
             Self::Formula => RichText::new(format!("fx {value}"))
                 .monospace()
                 .strong()
-                .color(ink([105, 47, 134], [224, 176, 255])),
+                .color(theme.method_ink),
             Self::Linked => RichText::new(format!("link {value}"))
                 .monospace()
-                .color(ink([23, 99, 70], [139, 222, 181])),
+                .color(theme.operating_ink),
         }
     }
 }
 
 fn worksheet_legend(ui: &mut Ui) {
-    let dark = ui.visuals().dark_mode;
+    let theme = Theme::for_ui(ui);
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), ui.spacing().interact_size.y),
         egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
@@ -263,7 +257,7 @@ fn worksheet_legend(ui: &mut Ui) {
                 (CellStyle::Number, "123 Number"),
                 (CellStyle::Text, "Aa Text"),
             ] {
-                ui.label(style.text(example, dark).small());
+                ui.label(style.text(example, &theme).small());
             }
             ui.label(RichText::new("Legend").small().strong());
         },
@@ -283,7 +277,6 @@ fn worksheet_grid(
         .clamp(120.0, 180.0);
     let mut next = active;
     let theme = Theme::for_ui(ui);
-    let dark = ui.visuals().dark_mode;
     let border = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
     let header = ui.visuals().faint_bg_color;
     let background = ui.visuals().extreme_bg_color;
@@ -321,21 +314,22 @@ fn worksheet_grid(
                             let address_label = address.to_string();
                             let (display, detail) = match spec.cells.get(&address) {
                                 Some(SpreadsheetCell::Text(text)) => {
-                                    (CellStyle::Text.text(text, dark), text.clone())
+                                    (CellStyle::Text.text(text, &theme), text.clone())
                                 }
                                 Some(cell) => {
                                     let style = CellStyle::of(cell);
                                     match value(address) {
                                         Some(Ok(value)) => (
-                                            style.text(&format_value(value), dark),
+                                            style.text(&format_value(value), &theme),
                                             value.to_string(),
                                         ),
                                         Some(Err(error)) => {
-                                            (style.text("#ERR", dark).color(theme.error), error)
+                                            (style.text("#ERR", &theme).color(theme.error), error)
                                         }
-                                        None => {
-                                            (style.text("Pending", dark), "No current value".into())
-                                        }
+                                        None => (
+                                            style.text("Pending", &theme),
+                                            "No current value".into(),
+                                        ),
                                     }
                                 }
                                 None => (RichText::new(""), String::new()),
