@@ -50,10 +50,10 @@ fn fri_pressure_drop_through_loading() {
         let bed = StichlmairBed::new(PACKING, gas, &liquid).unwrap();
         let stichlmair_fraction = bed.flooding_fraction().unwrap();
         let kister_gill_fraction =
-            flooding_fraction(&PACKING.data(), &gas, &liquid, pressure_pa).unwrap();
+            flooding_fraction(&PACKING.data().unwrap(), &gas, &liquid, pressure_pa).unwrap();
         let billet = if stichlmair_fraction <= 0.70 {
             let drop = billet_schultes_pressure_drop_pa_m(
-                PACKING.billet_schultes_data(),
+                PACKING.billet_schultes_data().unwrap(),
                 &gas,
                 &liquid,
                 diameter_m,
@@ -64,7 +64,8 @@ fn fri_pressure_drop_through_loading() {
             "pre-loading guard".to_owned()
         };
         let robbins =
-            robbins_pressure_drop_pa_m(&PACKING.data(), &gas, &liquid, pressure_pa).unwrap();
+            robbins_pressure_drop_pa_m(&PACKING.data().unwrap(), &gas, &liquid, pressure_pa)
+                .unwrap();
         let (stichlmair, _) = bed
             .irrigated_hydraulics()
             .expect("Stichlmair sub-flood pressure drop for the FRI series");
@@ -104,17 +105,23 @@ fn billet_measured_flood_capacity() {
             let liquid = film(measured_flux * ratio, rho_l, mu_l);
             let bed = StichlmairBed::new(PACKING, gas, &liquid).unwrap();
             let stichlmair = measured_flux / bed.flooding_fraction().unwrap();
-            let kister_gill = flooding_fraction(&PACKING.data(), &gas, &liquid, pressure_pa);
+            let kister_gill =
+                flooding_fraction(&PACKING.data().unwrap(), &gas, &liquid, pressure_pa);
             let capacity = if pressure_pa > 300_000.0 {
                 assert!(kister_gill.unwrap_err().contains("3 bar absolute"));
                 assert!(
-                    robbins_pressure_drop_pa_m(&PACKING.data(), &gas, &liquid, pressure_pa)
-                        .unwrap_err()
-                        .contains("3 bar absolute")
+                    robbins_pressure_drop_pa_m(
+                        &PACKING.data().unwrap(),
+                        &gas,
+                        &liquid,
+                        pressure_pa
+                    )
+                    .unwrap_err()
+                    .contains("3 bar absolute")
                 );
                 assert!(
                     billet_schultes_pressure_drop_pa_m(
-                        PACKING.billet_schultes_data(),
+                        PACKING.billet_schultes_data().unwrap(),
                         &gas,
                         &liquid,
                         1.2,

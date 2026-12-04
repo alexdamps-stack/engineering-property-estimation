@@ -391,6 +391,7 @@ fn packed_internals_reproduce_the_equivalent_tray_column() {
         BUTANOL_FEED,
         ThreePhaseColumnSpec {
             internals: ColumnInternals::Packed(PackedSectionSpec {
+                packing: None,
                 hetp_m: Some(0.5),
                 basis: PackedSectionBasis::TheoreticalStages(6),
             }),

@@ -13,7 +13,8 @@ or coupled bed pressure and the two metal Pall-ring sizes. Robbins pressure
 drop and Kister–Gill flood capacity are limited to **3 bar absolute**. The
 Fuller gas diffusivity is limited to **20 bar absolute**. These limits apply
 at the states described below. The rigorous distillation column still uses
-the HETP bed.
+the HETP bed. The standard metal Mellapak 250Y has experimental rate-based
+methods described in [Experimental Mellapak 250Y](#experimental-mellapak-250y).
 
 ## Calculation mode
 
@@ -30,17 +31,18 @@ the HETP bed.
 | `diameter_m` | column inside diameter, m | required, > 0 |
 | `segments` | mixed-flow segments over the height | 1–24 (`MAX_RATE_SEGMENTS`) |
 | `packing` | library entry | see below |
-| `correlation` | Onda, Onda with Billet–Schultes area, or Billet–Schultes films and area | Onda default. The other options are experimental and screened at 70% of the selected flood criterion. |
+| `correlation` | Onda, Onda with Billet–Schultes area, Billet–Schultes films and area, or Rocha–Bravo–Fair films and area | Onda default. The Billet–Schultes options use a 70% pre-loading screen. Rocha–Bravo–Fair is experimental for Mellapak 250Y. |
 | `film_model` | film model | `EffectiveDiffusivity` |
-| `pressure_drop_correlation` | Robbins (1991), Billet–Schultes (1999), Stichlmair (1989), or vendor rating | Robbins default; vendor mode requires total bed drop |
-| `flooding_correlation` | Kister–Gill, Stichlmair flood point (1989), or vendor-rated flood gas flow | Kister–Gill default; vendor mode requires rated flow |
+| `pressure_drop_correlation` | Robbins (1991), Billet–Schultes (1999), Stichlmair (1989), Rocha–Bravo–Fair (1993), or vendor rating | Robbins default; vendor mode requires total bed drop |
+| `flooding_correlation` | Kister–Gill, Stichlmair flood point (1989), Rocha–Bravo–Fair (1993), or vendor-rated flood gas flow | Kister–Gill default; vendor mode requires rated flow |
 | `couple_pressure_drop` | feed the selected calculated pressure profile back into the segment equations | opt-in, default false |
 | `specified_hydraulics` | pressure drop and flood flow supplied independently from measurements/vendor rating | opt-in; each field required only for its selected rating method |
 | `max_pressure_drop_pa_m` | rating target for peak segment pressure drop per metre | optional, positive |
 | `max_flooding_fraction` | rating target for peak segment fraction of flood | optional, greater than zero and at most 1 |
 | `interfacial_area_factor` | multiplier of the correlated area | 0 < f ≤ 1e6, default 1 |
 | `critical_surface_tension_n_m` | σc of the packing material (Onda wetted area), N/m | **Required for Onda wetted area**, > 0 |
-| `wetting_surface` | packing surface class of the minimum-wetting rule | Perry's Table 14-16 classes, default bright metal |
+| `packing_contact_angle_deg` | liquid contact angle on metal packing, in degrees | Required for Rocha–Bravo–Fair, 0 to 180 inclusive |
+| `wetting_surface` | random packing surface class of the minimum-wetting rule | Perry's Table 14-16 classes, default bright metal |
 | `gas_transport_neglected`, `liquid_transport_neglected` | components left out of that phase's transport properties (approximation, opt-in) | package ids, no duplicates; each ≤ 1 mol% in the phase |
 
 Project records: `rate_based` on the absorber record (snake-case packing,
@@ -82,8 +84,10 @@ counted from the top. The topmost segment is reported on a tie. The supplied
 diameter and height are inputs to the rating. The targets leave the pressure
 update and actual flooding limit in effect. Stichlmair and Billet–Schultes
 report the liquid volume per unit bed volume used by their pressure-drop equations.
-Billet–Schultes reports its pre-loading estimate. Holdup is unavailable when
-the selected pressure-drop method supplies no holdup equation.
+Billet–Schultes reports its pre-loading estimate. Mellapak 250Y with a vendor
+pressure-drop rating displays the Rocha–Bravo–Fair holdup used for film
+velocities. For the other packings, a pressure-drop selection without a holdup
+equation leaves the holdup profile empty.
 
 ### Choosing a packing
 
@@ -93,11 +97,10 @@ area, void fraction and data sources. **Use packing** assigns the selected
 solver-supported catalog entry. Choose its pressure-drop and flooding
 methods separately in the section settings.
 
-The compiled Rust catalog includes the 25 mm and 50 mm metal Pall rings
-for calculation. Super-Ring No. 0.3 and Mellapak 250Y appear as reference
-geometry for comparison. Their availability for calculation requires
-qualified transfer and hydraulic methods. Existing saved packing choices
-continue to refer to the same geometry and coefficients.
+The compiled catalog offers 25 mm and 50 mm metal Pall rings and experimental
+standard metal Mellapak 250Y. Super-Ring No. 0.3 is reference geometry. In an
+equilibrium packed section, use the same catalog to assign a packing and
+enter the HETP for the case.
 
 **Browse local catalog** is available from equilibrium and rate-based
 column specifications. Load a version 1 JSON file containing an `entries`
@@ -280,9 +283,8 @@ and coefficients 0.05, 1, 3. For 50 mm rings, the [University of Adelaide
 hot potassium carbonate study](https://digital.library.adelaide.edu.au/server/api/core/bitstreams/aa34a568-2e8d-4abe-8507-ba99e54d356e/content),
 Table 2.2.5, fits 2-inch Pall/Flexiring dry curves with 102 m²/m³, voidage
 0.96, and coefficients 15.98, −1.56, 2.54.
-Not included: ceramic Raschig rings (F_p 587 1/m exceeds the Kister–Gill
-limit of 60 1/ft) and structured packings (Bravo–Rocha–Fair geometry not
-verified).
+Ceramic Raschig rings have a packing factor of 587 1/m, above the Kister–Gill
+limit of 60 1/ft.
 
 ### Hydraulics
 
@@ -403,9 +405,8 @@ the actual phase.
 Use the library entry and coefficients for the selected packing and method.
 Keep specific area, void fraction and dimensions on their stated geometry
 basis, and keep measured holdup, pressure drop and flood criteria on their
-original operating basis. A geometry record alone supplies no qualified wet
-hydraulics or mass-transfer coefficients. Structured-packing film transfer
-and pressurized Pall-ring qualification remain separate.
+original operating basis. Qualification of structured-packing film transfer and pressurized Pall-ring
+hydraulics requires measurements at matched operating conditions.
 
 ## Experimental mass transfer
 
@@ -428,6 +429,109 @@ pre-loading screen applies. Hydraulic rating and its reported holdup
 follow the separately selected pressure-drop and flooding methods.
 [Billet and Schultes (1999)](https://doi.org/10.1205/026387699526520)
 
+## Experimental Mellapak 250Y
+
+Select standard metal **Mellapak 250Y** under **Browse packings**. Enter the
+column diameter, packed height and the contact angle of the working liquid
+on the sheet metal. The contact angle is a case input in degrees. Use a
+representative value for the actual liquid and surface finish. Sulzer gives
+an approximate minimum liquid load of 0.2 m³/(m² h) for sheet-metal Mellapak,
+which is the operating-load screen. The usual phase, transport and pressure
+checks still apply.
+[Sulzer structured packing brochure, p. 6](https://www.sulzer.com/en/-/media/files/products/separation-technology/brochures/english/structured_packings_e10686_en_web.pdf#page=6)
+
+| Independent setting | Available Mellapak methods |
+|---|---|
+| Mass transfer | Rocha–Bravo–Fair (1996) films and area |
+| Pressure drop | Rocha–Bravo–Fair (1993), Billet–Schultes (1999) pre-loading, or a supplied total bed drop |
+| Flooding capacity | Rocha–Bravo–Fair (1993) hydraulic fold, or a supplied flood gas mass flow |
+
+The Rocha–Bravo–Fair geometry is Tsai's Table 6.1 standard stainless sheet
+packing, with 250 m²/m³ area, 0.95 void fraction, 45° channel inclination
+from horizontal, 17 mm channel side, 24.1 mm base and 11.9 mm crimp height.
+The equations here use side length (S) and angle (alpha) directly.
+The base and crimp identify the geometry.
+[Tsai (2010), Tables 6.1 and B.9](https://sites.utexas.edu/rochelle/wp-content/uploads/sites/3310/2015/02/Mass_Transfer_Area_of_Structured_Packing.pdf)
+
+The 1993 equations use (Re_L=
+ho_L u_L S/mu_L),
+(We_L=
+ho_L u_L^2 S/sigma_L) and (Fr_L=u_L^2/(gS)) on superficial
+liquid velocity. The simplified holdup is
+(h_L=(4F_t/S)^{2/3}[3mu_L u_L/(
+ho_L arepsilonsinalpha,g_mathrm{eff})]^{1/3}),
+where (F_t) is Eq. (18), evaluated using the entered contact angle, and
+(g_mathrm{eff}=g(1-
+ho_G/
+ho_L)(1-p/1025)). Here (p) is the
+irrigated pressure gradient in Pa/m, and 1025 Pa/m is the authors'
+effective-gravity reference. The dry gradient in Eqs. (20)–(23) uses
+(u_G/(arepsilonsinalpha)) and (S). Equation (29) multiplies the dry
+gradient by ([1-(0.614+71.35S)h_L]^{-5}). The solver takes the low-pressure
+root continuous with zero gas load. The maximum admissible dry gradient of
+the coupled equations locates the hydraulic fold at the segment's liquid
+load. The reported flood fraction is actual superficial gas velocity divided
+by the superficial gas velocity there. At and above that fold the films
+lack a sub-flood holdup solution, even if a vendor flood flow was selected
+for the reported fraction of capacity.
+[Rocha, Bravo and Fair (1993), Eqs. 6–7, 18–23 and 29](https://doi.org/10.1021/ie00016a010)
+
+The 1996 area uses (a_e=0.35F_t a_p) with the Mellapak surface
+enhancement factor. The vapor film uses (Sh_G=0.054Re_G^{0.8}Sc_G^{1/3})
+on side length and relative channel velocity. The liquid film uses
+(k_L=2sqrt{0.9D_Lu_{Le}/(pi S)}). These equations use
+(u_{Le}=u_L/(arepsilon h_Lsinalpha)) and
+(u_{Ge}=u_G/[arepsilon(1-h_L)sinalpha]) with the Rocha–Bravo–Fair
+holdup. Film coefficients in m/s are converted to component conductances
+using the effective area once, with the existing case area multiplier and
+effective diffusivities.
+[Rocha, Bravo and Fair (1996)](https://doi.org/10.1021/ie940406i) ·
+[Olujić and Seibert (2014), Eq. 8](https://hrcak.srce.hr/file/195538)
+
+The optional **Billet–Schultes pre-loading drop** uses the separate metal
+Mellapak 250Y Table 2b row, (a_p=250) m²/m³, (arepsilon=0.970),
+(C_{P,0}=0.292). The rating uses equations (11), (24)–(25) and
+(28)–(30) with Eq. (28)'s (1/arepsilon) factor and the pre-loading
+holdup. The existing 70% screen against the selected capacity and
+28 kg/m³ vapor-density limit apply. Reported holdup comes from the
+pressure-drop method. The film velocities use the Rocha–Bravo–Fair
+holdup in every combination. The Mellapak row leaves the Billet–Schultes
+(C_L) and (C_V) film constants blank.
+[Billet and Schultes (1999), Table 2b](https://doi.org/10.1205/026387699526520)
+
+Equation-level tests check the low-load branch, fold, area and film
+coefficients against a separate pressure-parameterized calculation.
+Project tests use a coupled nitrogen/CO₂/water absorber, exercise all six
+pressure-drop and flood choices, and solve after saving and reopening
+each case. The atmospheric hydraulic benchmark substitutes measured
+holdup. Quantitative validation of the predicted wet gradients, flood
+and separation requires matched load, wetting and separation data.
+[Mellapak 250Y hydraulic benchmark](../validation/columns/mellapak-250y-hydraulics-v1.md)
+
+### First sieve-tray path
+
+A single-pass sieve section needs an explicit active bubbling area, hole
+diameter, pitch and open area, deck thickness, weir length and height,
+tray spacing, and downcomer inlet/outlet areas and clearance. The Almoslh
+et al. test gives the shell and deck diameters, hole diameter, hole area
+fraction, weir height, tray spacing, phase feeds and outlet CO₂
+measurements. For a matched case, obtain the active area, pitch pattern,
+weir length, deck thickness and downcomer dimensions. Its Eqs. (17)–(25)
+give the liquid film, Chan–Fair gas film, Zuiderweg area and clear-liquid
+height correlations. They still need a liquid residence time per pass,
+relative froth density, and flooding vapor velocity on the active-area
+basis.
+[Almoslh et al. (2020), §2.1 and Eqs. 17–25](https://www.mdpi.com/2076-3417/10/13/4617) ·
+[Chan and Fair (1984)](https://doi.org/10.1021/i200027a032)
+
+A hydraulic rating also needs a deck orifice coefficient on the
+hole-velocity basis, a downcomer outlet-loss relation, and a separate
+weeping criterion. Use measured pressure drop and limit points at
+the matched geometry and loads to check those closures. A first
+rate-based stage must consume gas and liquid conductances on a whole-tray
+basis.
+[Tray holdup and hydraulic limits (2023)](https://doi.org/10.3390/pr11041131)
+
 ## Next steps
 
 * For wider column topology, define condenser and reboiler boundary
@@ -435,9 +539,8 @@ follow the separately selected pressure-drop and flooding methods.
   specification couplings. Verify the Jacobian structure and qualify phase,
   component and energy closure for the new topology (#186).
 * A verified σc table (Onda et al. 1967) as library data; complete
-  Billet–Schultes loading-region and dense-gas capacity validation; structured
-  packings and Bravo–Rocha–Fair with independently verified geometry,
-  equations and measured validation. For additional pressure-drop methods
+  Billet–Schultes loading-region and dense-gas capacity validation. For
+  additional pressure-drop methods
   such as GPDC, verify the chart basis and fit against the original source.
 * Resolve the liquid-load discrepancy in the published 11.6 bar flood
   point and obtain a matched pressurized pressure-drop sweep through

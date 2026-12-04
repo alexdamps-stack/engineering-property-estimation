@@ -149,6 +149,7 @@ fn packed(height_m: f64, rate: RateBasedSpec) -> AbsorberSpec {
     AbsorberSpec {
         pressure_pa: None,
         internals: ColumnInternals::Packed(PackedSectionSpec {
+            packing: None,
             hetp_m: None,
             basis: PackedSectionBasis::PackedHeight {
                 height_m: Some(height_m),
@@ -1119,6 +1120,132 @@ fn experimental_billet_schultes_films_change_transfer_and_survive_reload() {
         reopened.flowsheet.unit(rig.column).unwrap().spec,
         rig.project.flowsheet.unit(rig.column).unwrap().spec
     );
+}
+
+#[test]
+fn mellapak_rate_based_method_combinations_solve_and_survive_reload() {
+    let mut rig = co2_wash(true);
+    rig.project.flowsheet.set_spec(
+        rig.gas,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(3.05e5),
+            molar_flow_mol_s: Some(10.0),
+        },
+    );
+    rig.edit_rate(|rate| {
+        rate.packing = Packing::Mellapak250Y;
+        rate.critical_surface_tension_n_m = None;
+    });
+    for field in [
+        "mass-transfer method for this packing",
+        "pressure-drop method for this packing",
+        "flooding method for this packing",
+    ] {
+        assert!(rig.issue_fields().contains(&field));
+    }
+    rig.edit_rate(|rate| {
+        rate.correlation = MassTransferCorrelation::RochaBravoFair1996;
+        rate.pressure_drop_correlation = PressureDropCorrelation::RochaBravoFair1993;
+        rate.flooding_correlation = FloodingCorrelation::RochaBravoFair1993;
+        rate.couple_pressure_drop = true;
+    });
+    assert!(
+        rig.issue_fields()
+            .contains(&"packing contact angle (degrees)")
+    );
+    rig.edit_rate(|rate| rate.packing_contact_angle_deg = Some(50.0));
+    assert!(rig.issue_fields().is_empty());
+
+    for drop in [
+        PressureDropCorrelation::RochaBravoFair1993,
+        PressureDropCorrelation::BilletSchultes1999,
+        PressureDropCorrelation::VendorRating,
+    ] {
+        for flood in [
+            FloodingCorrelation::RochaBravoFair1993,
+            FloodingCorrelation::VendorRating,
+        ] {
+            rig.edit_rate(|rate| {
+                rate.pressure_drop_correlation = drop;
+                rate.flooding_correlation = flood;
+                rate.specified_hydraulics = Some(SpecifiedPackedHydraulics {
+                    pressure_drop_pa: (drop == PressureDropCorrelation::VendorRating)
+                        .then_some(18.0),
+                    flood_gas_flow_kg_s: (flood == FloodingCorrelation::VendorRating)
+                        .then_some(1.0),
+                });
+            });
+            let saved = rig.project.to_json().unwrap();
+            let before = rig.spec();
+            rig.project = Project::from_json(&saved).unwrap();
+            assert_eq!(rig.spec(), before);
+            let result = rig.solve().unwrap();
+            let unit = &result.units[&rig.column];
+            assert!(
+                unit.warnings
+                    .iter()
+                    .any(|w| w.contains("Experimental Mellapak 250Y"))
+            );
+            let bed = unit.absorber.as_ref().unwrap().rate_based.as_ref().unwrap();
+            assert_eq!(bed.packing, "Mellapak 250Y");
+            assert_eq!(bed.liquid_holdup_fractions.len(), 4);
+            assert!(
+                bed.liquid_holdup_fractions
+                    .iter()
+                    .all(|h| (0.0..0.95).contains(h))
+            );
+            assert!(bed.interfacial_area_m2_m3.iter().all(|area| *area > 0.0));
+            assert!(
+                bed.flooding_fractions
+                    .iter()
+                    .all(|f| (0.0..1.0).contains(f))
+            );
+            assert!(bed.pressure_drop_coupled);
+            assert!(bed.pressure_drop_pa > 0.0);
+            if drop == PressureDropCorrelation::VendorRating {
+                assert!((bed.pressure_drop_pa - 18.0).abs() < 1e-8);
+            }
+            if flood == FloodingCorrelation::VendorRating {
+                assert!(
+                    bed.flooding_fractions
+                        .iter()
+                        .all(|f| (0.21..0.32).contains(f))
+                );
+            }
+            let total_out: f64 = rig
+                .outlets
+                .iter()
+                .map(|id| result.streams[id].molar_flow_mol_s)
+                .sum();
+            assert!((total_out - 210.0).abs() < 1e-7);
+        }
+    }
+}
+
+#[test]
+fn mellapak_equilibrium_assignment_requires_case_hetp_and_survives_reload() {
+    let mut rig = co2_wash(false);
+    rig.edit(|spec| {
+        let ColumnInternals::Packed(section) = &mut spec.internals else {
+            panic!("expected packed section");
+        };
+        section.packing = Some(Packing::Mellapak250Y);
+    });
+    assert!(rig.issue_fields().contains(&"HETP"));
+    rig.edit(|spec| {
+        let ColumnInternals::Packed(section) = &mut spec.internals else {
+            panic!("expected packed section");
+        };
+        section.hetp_m = Some(0.5);
+    });
+    let before = rig.spec();
+    rig.project = Project::from_json(&rig.project.to_json().unwrap()).unwrap();
+    assert_eq!(rig.spec(), before);
+    let result = rig.solve().unwrap();
+    let profile = result.units[&rig.column].absorber.as_ref().unwrap();
+    assert_eq!(profile.stage_temperatures_k.len(), 4);
+    assert!(profile.rate_based.is_none());
 }
 
 #[test]

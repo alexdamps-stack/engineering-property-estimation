@@ -6955,6 +6955,7 @@ fn distillation_form_selects_packing_and_displays_solved_stages() {
         UnitSpec::Columns(ColumnSpec::Distillation(s)) if matches!(s.internals, ColumnInternals::Packed(_))
     ));
     spec.internals = ColumnInternals::Packed(PackedSectionSpec {
+        packing: None,
         hetp_m: Some(0.4),
         basis: PackedSectionBasis::TheoreticalStages(4),
     });
@@ -6963,6 +6964,19 @@ fn distillation_form_selects_packing_and_displays_solved_stages() {
         .fs
         .set_spec(column, UnitSpec::Columns(ColumnSpec::Distillation(spec)));
     h.run();
+    h.get_by_label("Browse packings").click();
+    h.run();
+    h.get_by_label("Mellapak 250Y").click();
+    h.run();
+    h.get_by_label("Use packing").click();
+    h.run();
+    assert!(matches!(
+        &h.state().editor().fs.unit(column).unwrap().spec,
+        UnitSpec::Columns(ColumnSpec::Distillation(s))
+            if matches!(s.internals, ColumnInternals::Packed(section)
+                if section.packing == Some(flowsheet_core::units::columns::packing_data::Packing::Mellapak250Y)
+                    && section.hetp_m == Some(0.4))
+    ));
     key(&mut h, Key::F5);
     finish_solve(&mut h);
     let results = h.state().editor().results.as_ref().unwrap();
@@ -7367,7 +7381,7 @@ fn rate_based_absorber_form_and_segment_results() {
                 PackedCalculation, PackedSectionBasis, PackedSectionSpec, RateBasedSpec,
                 StageRounding,
             },
-            packing_data::Packing,
+            packing_data::{MassTransferCorrelation, Packing},
         },
     };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
@@ -7385,6 +7399,7 @@ fn rate_based_absorber_form_and_segment_results() {
         UnitSpec::Columns(ColumnSpec::Absorber(AbsorberSpec {
             pressure_pa: Some(2.5e5),
             internals: ColumnInternals::Packed(PackedSectionSpec {
+                packing: None,
                 hetp_m: None,
                 basis: PackedSectionBasis::PackedHeight {
                     height_m: Some(2.0),
@@ -7438,9 +7453,31 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Structured").click();
     h.run();
     h.get_by_label("Mellapak 250Y");
-    h.get_by_label(
-        "Reference geometry only. Rate-based methods for this packing are not qualified.",
+    h.get_by_label("Use packing").click();
+    h.run();
+    h.get_by_label("Rocha–Bravo–Fair films and area (experimental)");
+    h.get_by_label("Rocha–Bravo–Fair flood point (experimental)");
+    h.get_by_label("Billet–Schultes pre-loading drop (experimental)");
+    h.get_by_label("Packing contact angle (degrees)").click();
+    h.run();
+    h.event(Event::Text("55".into()));
+    h.run();
+    let UnitSpec::Columns(ColumnSpec::Absorber(spec)) =
+        &h.state().editor().fs.unit(column).unwrap().spec
+    else {
+        panic!("expected absorber spec");
+    };
+    let PackedCalculation::RateBased(rate) = &spec.calculation else {
+        panic!("expected rate-based calculation");
+    };
+    assert_eq!(rate.packing, Packing::Mellapak250Y);
+    assert_eq!(
+        rate.correlation,
+        MassTransferCorrelation::RochaBravoFair1996
     );
+    assert_eq!(rate.packing_contact_angle_deg, Some(55.0));
+    h.get_by_label("Browse packings").click();
+    h.run();
     h.get_by_label("Random").click();
     h.run();
     h.get_by_label("Pall rings, metal, 25 mm").click();

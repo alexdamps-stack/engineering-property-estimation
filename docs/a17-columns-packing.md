@@ -72,9 +72,10 @@ and an interfacial-area factor, and reports hydraulics (pressure drop,
 flooding fraction). Rate-based segments are not theoretical stages, and no
 HETP applies there. It is implemented for the absorber / stripper; the
 distillation column continues to use the equilibrium HETP path. The
-rate-based absorber offers Robbins, pre-loading Billet–Schultes, Stichlmair,
-and vendor or measured pressure drops. Structured-packing mass transfer
-and a correlation for the HETP input remain open.
+rate-based absorber offers experimental Rocha–Bravo–Fair Mellapak 250Y
+methods alongside the metal Pall-ring methods. Equilibrium packed sections
+can record a packing assignment from **Browse packings** and require an
+explicit case HETP.
 
 ## Integration needs
 

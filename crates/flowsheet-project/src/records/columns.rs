@@ -40,6 +40,27 @@ fn is_unit_factor(v: &f64) -> bool {
 pub(crate) enum PackingTypeRecord {
     MetalPallRing25,
     MetalPallRing50,
+    Mellapak250Y,
+}
+
+impl From<Packing> for PackingTypeRecord {
+    fn from(packing: Packing) -> Self {
+        match packing {
+            Packing::MetalPallRing25 => Self::MetalPallRing25,
+            Packing::MetalPallRing50 => Self::MetalPallRing50,
+            Packing::Mellapak250Y => Self::Mellapak250Y,
+        }
+    }
+}
+
+impl From<PackingTypeRecord> for Packing {
+    fn from(packing: PackingTypeRecord) -> Self {
+        match packing {
+            PackingTypeRecord::MetalPallRing25 => Self::MetalPallRing25,
+            PackingTypeRecord::MetalPallRing50 => Self::MetalPallRing50,
+            PackingTypeRecord::Mellapak250Y => Self::Mellapak250Y,
+        }
+    }
 }
 
 /// Packing surface of the minimum-wetting rule (#241).
@@ -102,6 +123,7 @@ pub(crate) enum CorrelationRecord {
     Onda1968,
     OndaWithBilletSchultesArea,
     BilletSchultes1999,
+    RochaBravoFair1996,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +134,7 @@ pub(crate) enum PressureDropCorrelationRecord {
     BilletSchultes1999,
     Stichlmair1989,
     VendorRating,
+    RochaBravoFair1993,
 }
 
 impl From<PressureDropCorrelation> for PressureDropCorrelationRecord {
@@ -121,6 +144,7 @@ impl From<PressureDropCorrelation> for PressureDropCorrelationRecord {
             PressureDropCorrelation::BilletSchultes1999 => Self::BilletSchultes1999,
             PressureDropCorrelation::Stichlmair1989 => Self::Stichlmair1989,
             PressureDropCorrelation::VendorRating => Self::VendorRating,
+            PressureDropCorrelation::RochaBravoFair1993 => Self::RochaBravoFair1993,
         }
     }
 }
@@ -132,6 +156,7 @@ impl From<PressureDropCorrelationRecord> for PressureDropCorrelation {
             PressureDropCorrelationRecord::BilletSchultes1999 => Self::BilletSchultes1999,
             PressureDropCorrelationRecord::Stichlmair1989 => Self::Stichlmair1989,
             PressureDropCorrelationRecord::VendorRating => Self::VendorRating,
+            PressureDropCorrelationRecord::RochaBravoFair1993 => Self::RochaBravoFair1993,
         }
     }
 }
@@ -143,6 +168,7 @@ pub(crate) enum FloodingCorrelationRecord {
     KisterGill,
     Stichlmair1989,
     VendorRating,
+    RochaBravoFair1993,
 }
 
 impl From<FloodingCorrelation> for FloodingCorrelationRecord {
@@ -151,6 +177,7 @@ impl From<FloodingCorrelation> for FloodingCorrelationRecord {
             FloodingCorrelation::KisterGill => Self::KisterGill,
             FloodingCorrelation::Stichlmair1989 => Self::Stichlmair1989,
             FloodingCorrelation::VendorRating => Self::VendorRating,
+            FloodingCorrelation::RochaBravoFair1993 => Self::RochaBravoFair1993,
         }
     }
 }
@@ -161,6 +188,7 @@ impl From<FloodingCorrelationRecord> for FloodingCorrelation {
             FloodingCorrelationRecord::KisterGill => Self::KisterGill,
             FloodingCorrelationRecord::Stichlmair1989 => Self::Stichlmair1989,
             FloodingCorrelationRecord::VendorRating => Self::VendorRating,
+            FloodingCorrelationRecord::RochaBravoFair1993 => Self::RochaBravoFair1993,
         }
     }
 }
@@ -202,6 +230,8 @@ pub(crate) struct RateBasedRecord {
     interfacial_area_factor: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     critical_surface_tension_n_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packing_contact_angle_deg: Option<f64>,
     #[serde(default, skip_serializing_if = "is_default_surface")]
     wetting_surface: WettingSurfaceRecord,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -222,10 +252,7 @@ impl From<&RateBasedSpec> for RateBasedRecord {
         Self {
             diameter_m: r.diameter_m,
             segments: r.segments,
-            packing: match r.packing {
-                Packing::MetalPallRing25 => PackingTypeRecord::MetalPallRing25,
-                Packing::MetalPallRing50 => PackingTypeRecord::MetalPallRing50,
-            },
+            packing: r.packing.into(),
             correlation: match r.correlation {
                 MassTransferCorrelation::Onda1968 => CorrelationRecord::Onda1968,
                 MassTransferCorrelation::OndaWithBilletSchultesArea => {
@@ -233,6 +260,9 @@ impl From<&RateBasedSpec> for RateBasedRecord {
                 }
                 MassTransferCorrelation::BilletSchultes1999 => {
                     CorrelationRecord::BilletSchultes1999
+                }
+                MassTransferCorrelation::RochaBravoFair1996 => {
+                    CorrelationRecord::RochaBravoFair1996
                 }
             },
             pressure_drop_correlation: Some(r.pressure_drop_correlation.into()),
@@ -251,6 +281,7 @@ impl From<&RateBasedSpec> for RateBasedRecord {
                 }
             }),
             critical_surface_tension_n_m: r.critical_surface_tension_n_m,
+            packing_contact_angle_deg: r.packing_contact_angle_deg,
             wetting_surface: r.wetting_surface.into(),
             gas_transport_neglected: r.gas_transport_neglected.clone(),
             liquid_transport_neglected: r.liquid_transport_neglected.clone(),
@@ -263,10 +294,7 @@ impl From<RateBasedRecord> for RateBasedSpec {
         Self {
             diameter_m: r.diameter_m,
             segments: r.segments,
-            packing: match r.packing {
-                PackingTypeRecord::MetalPallRing25 => Packing::MetalPallRing25,
-                PackingTypeRecord::MetalPallRing50 => Packing::MetalPallRing50,
-            },
+            packing: r.packing.into(),
             correlation: match r.correlation {
                 CorrelationRecord::Onda1968 => MassTransferCorrelation::Onda1968,
                 CorrelationRecord::OndaWithBilletSchultesArea => {
@@ -274,6 +302,9 @@ impl From<RateBasedRecord> for RateBasedSpec {
                 }
                 CorrelationRecord::BilletSchultes1999 => {
                     MassTransferCorrelation::BilletSchultes1999
+                }
+                CorrelationRecord::RochaBravoFair1996 => {
+                    MassTransferCorrelation::RochaBravoFair1996
                 }
             },
             pressure_drop_correlation: r.pressure_drop_correlation.map(Into::into).unwrap_or_else(
@@ -307,6 +338,7 @@ impl From<RateBasedRecord> for RateBasedSpec {
                     flood_gas_flow_kg_s: rating.flood_gas_flow_kg_s,
                 }),
             critical_surface_tension_n_m: r.critical_surface_tension_n_m,
+            packing_contact_angle_deg: r.packing_contact_angle_deg,
             wetting_surface: r.wetting_surface.into(),
             gas_transport_neglected: r.gas_transport_neglected,
             liquid_transport_neglected: r.liquid_transport_neglected,
@@ -319,6 +351,7 @@ impl RateBasedRecord {
         self.diameter_m
             .into_iter()
             .chain(self.critical_surface_tension_n_m)
+            .chain(self.packing_contact_angle_deg)
             .chain(self.max_pressure_drop_pa_m)
             .chain(self.max_flooding_fraction)
             .chain([self.interfacial_area_factor])
@@ -403,6 +436,8 @@ impl From<ShortcutCondenserRecord> for ShortcutCondenser {
 pub(crate) enum InternalsRecord {
     Trays(u16),
     Packed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        packing: Option<PackingTypeRecord>,
         hetp_m: Option<f64>,
         basis: PackingRecord,
     },
@@ -412,7 +447,7 @@ impl InternalsRecord {
     fn numbers(self) -> impl Iterator<Item = f64> {
         let (hetp, height) = match self {
             Self::Trays(_) => (None, None),
-            Self::Packed { hetp_m, basis } => (
+            Self::Packed { hetp_m, basis, .. } => (
                 hetp_m,
                 match basis {
                     PackingRecord::Height { height_m, .. } => height_m,
@@ -1011,6 +1046,7 @@ impl From<ColumnInternals> for InternalsRecord {
         match value {
             ColumnInternals::Trays(count) => Self::Trays(count),
             ColumnInternals::Packed(spec) => Self::Packed {
+                packing: spec.packing.map(Into::into),
                 hetp_m: spec.hetp_m,
                 basis: match spec.basis {
                     PackedSectionBasis::TheoreticalStages(count) => {
@@ -1036,7 +1072,12 @@ impl From<InternalsRecord> for ColumnInternals {
     fn from(value: InternalsRecord) -> Self {
         match value {
             InternalsRecord::Trays(count) => Self::Trays(count),
-            InternalsRecord::Packed { hetp_m, basis } => Self::Packed(PackedSectionSpec {
+            InternalsRecord::Packed {
+                packing,
+                hetp_m,
+                basis,
+            } => Self::Packed(PackedSectionSpec {
+                packing: packing.map(Into::into),
                 hetp_m,
                 basis: match basis {
                     PackingRecord::TheoreticalStages(count) => {

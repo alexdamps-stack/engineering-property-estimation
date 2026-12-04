@@ -23,7 +23,8 @@ use flowsheet_core::units::columns::{
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
 
 use super::{
-    choice, count_field, drawn_only_note, note_row, opt_field, optional_field, value_field,
+    FieldLookup, choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
+    value_field,
 };
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity};
 
@@ -45,9 +46,21 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: DisplayUnits, componen
                 rate,
                 &["Equilibrium stages", "Rate-based (packed)"],
             ) {
-                Some(0) => s.calculation = PackedCalculation::Equilibrium,
+                Some(0) => {
+                    if let (PackedCalculation::RateBased(rate), ColumnInternals::Packed(section)) =
+                        (&s.calculation, &mut s.internals)
+                    {
+                        section.packing = Some(rate.packing);
+                    }
+                    s.calculation = PackedCalculation::Equilibrium;
+                }
                 Some(_) => {
-                    s.calculation = PackedCalculation::RateBased(RateBasedSpec::default());
+                    let mut rate = RateBasedSpec::default();
+                    if let ColumnInternals::Packed(section) = s.internals
+                        && let Some(packing) = section.packing
+                    {
+                        select_rate_packing(&mut rate, packing);
+                    }
                     if !matches!(
                         s.internals,
                         ColumnInternals::Packed(PackedSectionSpec {
@@ -57,6 +70,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: DisplayUnits, componen
                     ) {
                         s.internals = ColumnInternals::Packed(PackedSectionSpec::default());
                     }
+                    s.calculation = PackedCalculation::RateBased(rate);
                 }
                 None => {}
             }
@@ -939,6 +953,7 @@ fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: DisplayUn
 }
 
 fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, units: DisplayUnits) {
+    packing_chooser(ui, &mut spec.packing, true);
     opt_field(ui, "HETP", &mut spec.hetp_m, Quantity::Length, units);
     let stages = matches!(spec.basis, PackedSectionBasis::TheoreticalStages(_)) as usize;
     match choice(
@@ -996,41 +1011,46 @@ fn rate_based_form(
         Quantity::Length,
         units,
     );
-    packing_chooser(ui, &mut rate.packing);
+    let mut selected = Some(rate.packing);
+    packing_chooser(ui, &mut selected, false);
+    if let Some(packing) = selected.filter(|packing| *packing != rate.packing) {
+        select_rate_packing(rate, packing);
+    }
     super::column_reference_catalog::browse(ui, false);
-    let data = rate.packing.data();
-    note_row(
-        ui,
-        &format!(
-            "a = {} m²/m³, ε = {}, Fp = {} 1/m, Fpd = {} 1/m ({})",
-            data.specific_area_m2_m3,
-            data.void_fraction,
-            data.packing_factor_m,
-            data.dry_packing_factor_m,
-            data.source
-        ),
-    );
-    let current = match rate.correlation {
-        MassTransferCorrelation::Onda1968 => 0,
-        MassTransferCorrelation::OndaWithBilletSchultesArea => 1,
-        MassTransferCorrelation::BilletSchultes1999 => 2,
-    };
-    if let Some(selected) = choice(
+    if let Some(data) = rate.packing.data() {
+        note_row(
+            ui,
+            &format!(
+                "a = {} m²/m³, ε = {}, Fp = {} 1/m, Fpd = {} 1/m ({})",
+                data.specific_area_m2_m3,
+                data.void_fraction,
+                data.packing_factor_m,
+                data.dry_packing_factor_m,
+                data.source
+            ),
+        );
+    }
+    method_choice(
         ui,
         "Mass transfer",
-        current,
-        &[
-            "Onda (1968)",
-            "Onda films with Billet-Schultes area (experimental)",
-            "Billet-Schultes films and area (experimental)",
+        &mut rate.correlation,
+        [
+            (MassTransferCorrelation::Onda1968, "Onda (1968)"),
+            (
+                MassTransferCorrelation::OndaWithBilletSchultesArea,
+                "Onda films with Billet-Schultes area (experimental)",
+            ),
+            (
+                MassTransferCorrelation::BilletSchultes1999,
+                "Billet-Schultes films and area (experimental)",
+            ),
+            (
+                MassTransferCorrelation::RochaBravoFair1996,
+                "Rocha–Bravo–Fair films and area (experimental)",
+            ),
         ],
-    ) {
-        rate.correlation = match selected {
-            0 => MassTransferCorrelation::Onda1968,
-            1 => MassTransferCorrelation::OndaWithBilletSchultesArea,
-            _ => MassTransferCorrelation::BilletSchultes1999,
-        };
-    }
+        |method| method.supports(rate.packing),
+    );
     if rate.correlation == MassTransferCorrelation::Onda1968 {
         let label = ui.label("Packing critical surface tension (N/m)");
         ui.horizontal(|ui| match &mut rate.critical_surface_tension_n_m {
@@ -1054,28 +1074,36 @@ fn rate_based_form(
             }
         });
         ui.end_row();
+    } else if rate.correlation == MassTransferCorrelation::RochaBravoFair1996 {
+        contact_angle_field(ui, &mut rate.packing_contact_angle_deg);
+        note_row(
+            ui,
+            "Metal Mellapak 250Y, Tsai Table 6.1 geometry. Minimum liquid load 0.2 m³/(m² h).",
+        );
     } else {
         note_row(
             ui,
             "Pre-loading area. Limited to 70% of the selected flood capacity.",
         );
     }
-    let surfaces: Vec<&str> = WettingSurface::ALL.iter().map(|s| s.name()).collect();
-    let current = WettingSurface::ALL
-        .iter()
-        .position(|s| *s == rate.wetting_surface)
-        .expect("listed surface");
-    let text = ui.label("Packing surface (minimum wetting)");
-    ComboBox::from_id_salt("rate-based wetting surface")
-        .selected_text(surfaces[current])
-        .show_ui(ui, |ui| {
-            for (surface, name) in WettingSurface::ALL.iter().zip(&surfaces) {
-                ui.selectable_value(&mut rate.wetting_surface, *surface, *name);
-            }
-        })
-        .response
-        .labelled_by(text.id);
-    ui.end_row();
+    if rate.packing != Packing::Mellapak250Y {
+        let surfaces: Vec<&str> = WettingSurface::ALL.iter().map(|s| s.name()).collect();
+        let current = WettingSurface::ALL
+            .iter()
+            .position(|s| *s == rate.wetting_surface)
+            .expect("listed surface");
+        let text = ui.label("Packing surface (minimum wetting)");
+        ComboBox::from_id_salt("rate-based wetting surface")
+            .selected_text(surfaces[current])
+            .show_ui(ui, |ui| {
+                for (surface, name) in WettingSurface::ALL.iter().zip(&surfaces) {
+                    ui.selectable_value(&mut rate.wetting_surface, *surface, *name);
+                }
+            })
+            .response
+            .labelled_by(text.id);
+        ui.end_row();
+    }
     count_field(ui, "Segments", &mut rate.segments, 1..=MAX_RATE_SEGMENTS);
     if let Some(index) = choice(
         ui,
@@ -1085,53 +1113,54 @@ fn rate_based_form(
     ) {
         rate.couple_pressure_drop = index == 1;
     }
-    let pressure_models = [
-        "Robbins (1991)",
-        "Billet–Schultes (1999)",
-        "Stichlmair (1989)",
-        "Vendor or measured rating",
-    ];
-    let current_pressure_model = match rate.pressure_drop_correlation {
-        PressureDropCorrelation::Robbins1991 => 0,
-        PressureDropCorrelation::BilletSchultes1999 => 1,
-        PressureDropCorrelation::Stichlmair1989 => 2,
-        PressureDropCorrelation::VendorRating => 3,
-    };
-    if let Some(index) = choice(
+    method_choice(
         ui,
         "Pressure-drop method",
-        current_pressure_model,
-        &pressure_models,
-    ) {
-        rate.pressure_drop_correlation = match index {
-            0 => PressureDropCorrelation::Robbins1991,
-            1 => PressureDropCorrelation::BilletSchultes1999,
-            2 => PressureDropCorrelation::Stichlmair1989,
-            _ => PressureDropCorrelation::VendorRating,
-        };
-        if rate.pressure_drop_correlation == PressureDropCorrelation::VendorRating {
-            rate.specified_hydraulics.get_or_insert(Default::default());
-        }
-    }
-    let flood_models = [
-        "Kister–Gill",
-        "Stichlmair flood point (1989)",
-        "Vendor-rated capacity",
-    ];
-    let current_flood_model = match rate.flooding_correlation {
-        FloodingCorrelation::KisterGill => 0,
-        FloodingCorrelation::Stichlmair1989 => 1,
-        FloodingCorrelation::VendorRating => 2,
-    };
-    if let Some(index) = choice(ui, "Flooding capacity", current_flood_model, &flood_models) {
-        rate.flooding_correlation = match index {
-            0 => FloodingCorrelation::KisterGill,
-            1 => FloodingCorrelation::Stichlmair1989,
-            _ => FloodingCorrelation::VendorRating,
-        };
-        if rate.flooding_correlation == FloodingCorrelation::VendorRating {
-            rate.specified_hydraulics.get_or_insert(Default::default());
-        }
+        &mut rate.pressure_drop_correlation,
+        [
+            (PressureDropCorrelation::Robbins1991, "Robbins (1991)"),
+            (
+                PressureDropCorrelation::BilletSchultes1999,
+                if rate.packing == Packing::Mellapak250Y {
+                    "Billet–Schultes pre-loading drop (experimental)"
+                } else {
+                    "Billet–Schultes (1999)"
+                },
+            ),
+            (PressureDropCorrelation::Stichlmair1989, "Stichlmair (1989)"),
+            (
+                PressureDropCorrelation::RochaBravoFair1993,
+                "Rocha–Bravo–Fair drop (experimental)",
+            ),
+            (
+                PressureDropCorrelation::VendorRating,
+                "Vendor or measured rating",
+            ),
+        ],
+        |method| method.supports(rate.packing),
+    );
+    method_choice(
+        ui,
+        "Flooding capacity",
+        &mut rate.flooding_correlation,
+        [
+            (FloodingCorrelation::KisterGill, "Kister–Gill"),
+            (
+                FloodingCorrelation::Stichlmair1989,
+                "Stichlmair flood point (1989)",
+            ),
+            (
+                FloodingCorrelation::RochaBravoFair1993,
+                "Rocha–Bravo–Fair flood point (experimental)",
+            ),
+            (FloodingCorrelation::VendorRating, "Vendor-rated capacity"),
+        ],
+        |method| method.supports(rate.packing),
+    );
+    if rate.pressure_drop_correlation == PressureDropCorrelation::VendorRating
+        || rate.flooding_correlation == FloodingCorrelation::VendorRating
+    {
+        rate.specified_hydraulics.get_or_insert_default();
     }
     if let Some(rating) = &mut rate.specified_hydraulics {
         if rate.pressure_drop_correlation == PressureDropCorrelation::VendorRating {
@@ -1240,17 +1269,94 @@ struct PackingBrowser {
     selected: &'static str,
 }
 
-fn packing_chooser(ui: &mut Ui, packing: &mut Packing) {
-    let id = ui.make_persistent_id("rate based packing catalog");
+fn select_rate_packing(rate: &mut RateBasedSpec, packing: Packing) {
+    rate.packing = packing;
+    let structured = packing == Packing::Mellapak250Y;
+    if !rate.correlation.supports(packing) {
+        rate.correlation = if structured {
+            MassTransferCorrelation::RochaBravoFair1996
+        } else {
+            MassTransferCorrelation::default()
+        };
+    }
+    if !rate.pressure_drop_correlation.supports(packing) {
+        rate.pressure_drop_correlation = if structured {
+            PressureDropCorrelation::RochaBravoFair1993
+        } else {
+            PressureDropCorrelation::default()
+        };
+    }
+    if !rate.flooding_correlation.supports(packing) {
+        rate.flooding_correlation = if structured {
+            FloodingCorrelation::RochaBravoFair1993
+        } else {
+            FloodingCorrelation::default()
+        };
+    }
+    // A vendor rating belongs to the previous packing and operating point.
+    rate.specified_hydraulics = None;
+}
+
+fn method_choice<T: Copy + PartialEq, const N: usize>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    methods: [(T, &str); N],
+    supports: impl Fn(T) -> bool,
+) {
+    let available: Vec<_> = methods
+        .into_iter()
+        .filter(|(method, _)| supports(*method))
+        .collect();
+    let labels: Vec<_> = available.iter().map(|(_, label)| *label).collect();
+    let current = available.iter().position(|(method, _)| method == value);
+    if let Some(index) = choice(ui, label, current.unwrap_or(usize::MAX), &labels) {
+        *value = available[index].0;
+    }
+}
+
+fn contact_angle_field(ui: &mut Ui, angle_deg: &mut Option<f64>) {
+    let caption = ui.label("Packing contact angle (degrees)");
+    let id = ui.make_persistent_id("Mellapak contact angle");
+    let mut draft = ui
+        .data_mut(|data| data.get_temp::<String>(id))
+        .unwrap_or_default();
+    if !ui.memory(|memory| memory.has_focus(id)) {
+        draft = angle_deg.map(|angle| angle.to_string()).unwrap_or_default();
+    }
+    let response = ui
+        .add(
+            egui::TextEdit::singleline(&mut draft)
+                .id(id)
+                .hint_text("Required, 0 to 180"),
+        )
+        .labelled_by(caption.id);
+    FieldLookup::record(ui, "packing contact angle (degrees)", &response);
+    if response.changed() {
+        *angle_deg = draft
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|angle| angle.is_finite());
+    }
+    ui.data_mut(|data| data.insert_temp(id, draft));
+    ui.end_row();
+}
+
+fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool) {
+    let id = ui.make_persistent_id(("packing catalog", equilibrium));
     let mut browser = ui.data_mut(|data| data.get_temp::<PackingBrowser>(id));
 
     ui.label("Packing");
     ui.horizontal_wrapped(|ui| {
-        ui.label(packing.data().name);
+        ui.label(packing.map_or("Unspecified", Packing::name));
+        if equilibrium && packing.is_some() && ui.small_button("Clear packing").clicked() {
+            *packing = None;
+        }
         if ui.button("Browse packings").clicked() {
             browser = Some(PackingBrowser {
                 filter: None,
-                selected: packing.data().name,
+                selected: packing.map_or("", Packing::name),
             });
         }
     });
@@ -1292,10 +1398,11 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Packing) {
                         }
                         ui.label(format!("{}", entry.specific_area_m2_m3));
                         ui.label(format!("{:.1}", 100.0 * entry.void_fraction));
-                        ui.label(if entry.packing.is_some() {
-                            "Rate-based"
-                        } else {
-                            "Reference"
+                        ui.label(match entry.packing {
+                            None => "Reference",
+                            Some(_) if equilibrium => "HETP",
+                            Some(Packing::Mellapak250Y) => "Experimental",
+                            Some(_) => "Rate-based",
                         });
                         ui.end_row();
                     }
@@ -1313,7 +1420,11 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Packing) {
                 } else {
                     ui.label(entry.source);
                 }
-                ui.label(if entry.packing.is_some() {
+                ui.label(if entry.packing.is_some() && equilibrium {
+                    "Enter the HETP for this case in the section settings."
+                } else if entry.packing == Some(Packing::Mellapak250Y) {
+                    "Experimental methods require a liquid contact angle on the sheet metal."
+                } else if entry.packing.is_some() {
                     "Choose mass transfer, pressure drop and flooding in the section settings."
                 } else {
                     "Reference geometry only. Rate-based methods for this packing are not qualified."
@@ -1325,7 +1436,7 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Packing) {
                 if ui.add_enabled(selection.is_some(), egui::Button::new("Use packing")).clicked()
                     && let Some(selection) = selection
                 {
-                    *packing = selection;
+                    *packing = Some(selection);
                     true
                 } else {
                     ui.button("Cancel").clicked()

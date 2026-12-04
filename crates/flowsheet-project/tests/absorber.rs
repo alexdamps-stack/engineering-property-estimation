@@ -57,6 +57,7 @@ impl AbsorberCase {
                         u16::try_from(case["stages"].as_u64().unwrap()).unwrap(),
                     ),
                     Some(height_m) => ColumnInternals::Packed(PackedSectionSpec {
+                        packing: None,
                         hetp_m: Some(number(&case["hetp_m"])),
                         basis: PackedSectionBasis::PackedHeight {
                             height_m: Some(height_m),
