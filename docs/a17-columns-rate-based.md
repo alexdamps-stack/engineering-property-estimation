@@ -561,6 +561,19 @@ rate-based stage must consume gas and liquid conductances on a whole-tray
 basis.
 [Tray holdup and hydraulic limits (2023)](https://doi.org/10.3390/pr11041131)
 
+Schulz et al. report dry sieve-tray losses of 130 and 280 Pa at gas
+F-factors of 1.0 and 1.5 Pa^0.5. Anchoring the dry orifice model at the
+first point gives 292.5 Pa at the second, 4.5% above the measurement.
+At the same reported liquid load, the wet totals are 580 and 920 Pa,
+so the measured wet-minus-dry increment rises from 450 to 640 Pa.
+At fixed geometry, liquid rate and phase densities, Eq. (24) instead
+scales liquid head with the inverse fourth root of gas F-factor.
+Anchoring the wet increment at the first point gives 407 Pa at the
+second. These two dry and wet pairs screen the pressure-drop trends.
+They provide neither a transferable discharge coefficient nor wet
+hydraulic qualification for the experimental solver.
+[Schulz, Schäfer and Bart (2020), Section 5.2](https://doi.org/10.1002/cite.201900112)
+
 ## Next steps
 
 * For wider column topology, define condenser and reboiler boundary
