@@ -10,6 +10,7 @@ use flowsheet_core::units::columns::packing::{
 use flowsheet_core::units::columns::packing_data::{
     FloodingCorrelation, MassTransferCorrelation, Packing, PressureDropCorrelation, WettingSurface,
 };
+use flowsheet_core::units::columns::sieve_tray::{SieveTrayGeometry, SieveTraySpec};
 use flowsheet_core::units::columns::{
     AbsorberSpec, BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget,
     CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate,
@@ -209,6 +210,8 @@ pub(crate) struct RateBasedRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diameter_m: Option<f64>,
     segments: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sieve_tray: Option<SieveTrayRecord>,
     packing: PackingTypeRecord,
     #[serde(default)]
     correlation: CorrelationRecord,
@@ -247,11 +250,67 @@ struct SpecifiedPackedHydraulicsRecord {
     flood_gas_flow_kg_s: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SieveTrayRecord {
+    bubbling_area_m2: f64,
+    hole_area_fraction: f64,
+    hole_pitch_m: f64,
+    weir_length_m: f64,
+    weir_height_m: f64,
+    discharge_coefficient: f64,
+    spacing_m: f64,
+    relative_froth_density: f64,
+    liquid_residence_s: f64,
+    minimum_vapor_velocity_m_s: f64,
+    flood_vapor_velocity_m_s: f64,
+}
+
+impl From<SieveTraySpec> for SieveTrayRecord {
+    fn from(spec: SieveTraySpec) -> Self {
+        let g = spec.geometry;
+        Self {
+            bubbling_area_m2: g.bubbling_area_m2,
+            hole_area_fraction: g.hole_area_fraction,
+            hole_pitch_m: g.hole_pitch_m,
+            weir_length_m: g.weir_length_m,
+            weir_height_m: g.weir_height_m,
+            discharge_coefficient: g.discharge_coefficient,
+            spacing_m: spec.spacing_m,
+            relative_froth_density: spec.relative_froth_density,
+            liquid_residence_s: spec.liquid_residence_s,
+            minimum_vapor_velocity_m_s: spec.minimum_vapor_velocity_m_s,
+            flood_vapor_velocity_m_s: spec.flood_vapor_velocity_m_s,
+        }
+    }
+}
+
+impl From<SieveTrayRecord> for SieveTraySpec {
+    fn from(record: SieveTrayRecord) -> Self {
+        Self {
+            geometry: SieveTrayGeometry {
+                bubbling_area_m2: record.bubbling_area_m2,
+                hole_area_fraction: record.hole_area_fraction,
+                hole_pitch_m: record.hole_pitch_m,
+                weir_length_m: record.weir_length_m,
+                weir_height_m: record.weir_height_m,
+                discharge_coefficient: record.discharge_coefficient,
+            },
+            spacing_m: record.spacing_m,
+            relative_froth_density: record.relative_froth_density,
+            liquid_residence_s: record.liquid_residence_s,
+            minimum_vapor_velocity_m_s: record.minimum_vapor_velocity_m_s,
+            flood_vapor_velocity_m_s: record.flood_vapor_velocity_m_s,
+        }
+    }
+}
+
 impl From<&RateBasedSpec> for RateBasedRecord {
     fn from(r: &RateBasedSpec) -> Self {
         Self {
             diameter_m: r.diameter_m,
             segments: r.segments,
+            sieve_tray: r.sieve_tray.as_deref().copied().map(Into::into),
             packing: r.packing.into(),
             correlation: match r.correlation {
                 MassTransferCorrelation::Onda1968 => CorrelationRecord::Onda1968,
@@ -294,6 +353,7 @@ impl From<RateBasedRecord> for RateBasedSpec {
         Self {
             diameter_m: r.diameter_m,
             segments: r.segments,
+            sieve_tray: r.sieve_tray.map(|tray| Box::new(tray.into())),
             packing: r.packing.into(),
             correlation: match r.correlation {
                 CorrelationRecord::Onda1968 => MassTransferCorrelation::Onda1968,
@@ -355,6 +415,21 @@ impl RateBasedRecord {
             .chain(self.max_pressure_drop_pa_m)
             .chain(self.max_flooding_fraction)
             .chain([self.interfacial_area_factor])
+            .chain(self.sieve_tray.into_iter().flat_map(|tray| {
+                [
+                    tray.bubbling_area_m2,
+                    tray.hole_area_fraction,
+                    tray.hole_pitch_m,
+                    tray.weir_length_m,
+                    tray.weir_height_m,
+                    tray.discharge_coefficient,
+                    tray.spacing_m,
+                    tray.relative_froth_density,
+                    tray.liquid_residence_s,
+                    tray.minimum_vapor_velocity_m_s,
+                    tray.flood_vapor_velocity_m_s,
+                ]
+            }))
             .chain(self.specified_hydraulics.into_iter().flat_map(|rating| {
                 [rating.pressure_drop_pa, rating.flood_gas_flow_kg_s]
                     .into_iter()

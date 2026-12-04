@@ -39,14 +39,27 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: DisplayUnits, componen
         ColumnSpec::Distillation(s) => distillation_form(ui, s, u, components),
         ColumnSpec::PetroleumFractionator(s) => petroleum_form(ui, s, u, components),
         ColumnSpec::Absorber(s) => {
-            let rate = matches!(s.calculation, PackedCalculation::RateBased(_)) as usize;
+            let rate = match &s.calculation {
+                PackedCalculation::Equilibrium => 0,
+                PackedCalculation::RateBased(rate) if rate.sieve_tray.is_some() => 2,
+                PackedCalculation::RateBased(_) => 1,
+            };
             match choice(
                 ui,
                 "Calculation",
                 rate,
-                &["Equilibrium stages", "Rate-based (packed)"],
+                &[
+                    "Equilibrium stages",
+                    "Rate-based (packed)",
+                    "Rate-based sieve trays (experimental)",
+                ],
             ) {
                 Some(0) => {
+                    if let PackedCalculation::RateBased(rate) = &s.calculation
+                        && rate.sieve_tray.is_some()
+                    {
+                        s.internals = ColumnInternals::Trays(rate.segments);
+                    }
                     if let (PackedCalculation::RateBased(rate), ColumnInternals::Packed(section)) =
                         (&s.calculation, &mut s.internals)
                     {
@@ -54,7 +67,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: DisplayUnits, componen
                     }
                     s.calculation = PackedCalculation::Equilibrium;
                 }
-                Some(_) => {
+                Some(1) => {
                     let mut rate = RateBasedSpec::default();
                     if let ColumnInternals::Packed(section) = s.internals
                         && let Some(packing) = section.packing
@@ -72,7 +85,19 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: DisplayUnits, componen
                     }
                     s.calculation = PackedCalculation::RateBased(rate);
                 }
-                None => {}
+                Some(2) => {
+                    let segments = match s.internals {
+                        ColumnInternals::Trays(count) => count.clamp(1, MAX_RATE_SEGMENTS),
+                        ColumnInternals::Packed(_) => RateBasedSpec::default().segments,
+                    };
+                    s.internals = ColumnInternals::Trays(segments);
+                    s.calculation = PackedCalculation::RateBased(RateBasedSpec {
+                        segments,
+                        sieve_tray: Some(Default::default()),
+                        ..RateBasedSpec::default()
+                    });
+                }
+                _ => {}
             }
             match &mut s.calculation {
                 PackedCalculation::Equilibrium => internals_form(ui, &mut s.internals, u),
@@ -81,6 +106,11 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: DisplayUnits, componen
                 }
             }
             let pressure_label = match &s.calculation {
+                PackedCalculation::RateBased(rate)
+                    if rate.sieve_tray.is_some() && rate.couple_pressure_drop =>
+                {
+                    "Top tray pressure"
+                }
                 PackedCalculation::RateBased(rate) if rate.couple_pressure_drop => {
                     "Bed top pressure"
                 }
@@ -997,6 +1027,75 @@ fn rate_based_form(
     units: DisplayUnits,
     components: &[String],
 ) {
+    if let Some(tray) = &mut rate.sieve_tray {
+        opt_field(
+            ui,
+            "Column diameter",
+            &mut rate.diameter_m,
+            Quantity::Length,
+            units,
+        );
+        count_field(ui, "Sieve trays", &mut rate.segments, 1..=MAX_RATE_SEGMENTS);
+        *internals = ColumnInternals::Trays(rate.segments);
+        let g = &mut tray.geometry;
+        for (label, value, quantity) in [
+            (
+                "Active bubbling area",
+                &mut g.bubbling_area_m2,
+                Quantity::Area,
+            ),
+            (
+                "Hole area fraction",
+                &mut g.hole_area_fraction,
+                Quantity::Fraction,
+            ),
+            ("Hole pitch", &mut g.hole_pitch_m, Quantity::Length),
+            ("Weir length", &mut g.weir_length_m, Quantity::Length),
+            ("Weir height", &mut g.weir_height_m, Quantity::Length),
+            (
+                "Dry deck discharge coefficient",
+                &mut g.discharge_coefficient,
+                Quantity::Factor,
+            ),
+            ("Tray spacing", &mut tray.spacing_m, Quantity::Length),
+            (
+                "Relative froth density",
+                &mut tray.relative_froth_density,
+                Quantity::Fraction,
+            ),
+            (
+                "Liquid residence time",
+                &mut tray.liquid_residence_s,
+                Quantity::Time,
+            ),
+            (
+                "Minimum active-area vapor velocity (m/s)",
+                &mut tray.minimum_vapor_velocity_m_s,
+                Quantity::Factor,
+            ),
+            (
+                "Flood active-area vapor velocity (m/s)",
+                &mut tray.flood_vapor_velocity_m_s,
+                Quantity::Factor,
+            ),
+        ] {
+            value_field(ui, label, value, quantity, units);
+        }
+        if let Some(index) = choice(
+            ui,
+            "Pressure profile",
+            usize::from(rate.couple_pressure_drop),
+            &["Fixed column pressure", "Coupled tray pressure drop"],
+        ) {
+            rate.couple_pressure_drop = index == 1;
+        }
+        rate_transport_fields(ui, rate, units, components);
+        note_row(
+            ui,
+            "Experimental single-pass trays. Pressure drop covers the deck and liquid head.",
+        );
+        return;
+    }
     if let ColumnInternals::Packed(PackedSectionSpec {
         basis: PackedSectionBasis::PackedHeight { height_m, .. },
         ..
@@ -1225,6 +1324,19 @@ fn rate_based_form(
         false,
     );
     choice(ui, "Film model", 0, &["Effective diffusivity"]);
+    rate_transport_fields(ui, rate, units, components);
+    note_row(
+        ui,
+        "Coupled pressure requires gas inlet pressure to reach the calculated bed bottom pressure.",
+    );
+}
+
+fn rate_transport_fields(
+    ui: &mut Ui,
+    rate: &mut RateBasedSpec,
+    units: DisplayUnits,
+    components: &[String],
+) {
     value_field(
         ui,
         "Interfacial area factor",
@@ -1259,7 +1371,7 @@ fn rate_based_form(
     }
     note_row(
         ui,
-        "Trace components (at most 1 mol%) may be left out of a phase's transport properties. Coupled pressure requires the gas inlet pressure to reach the calculated bed bottom pressure.",
+        "Trace components (at most 1 mol%) may be left out of a phase's transport properties.",
     );
 }
 

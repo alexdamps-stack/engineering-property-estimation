@@ -22,9 +22,9 @@ methods described in [Experimental Mellapak 250Y](#experimental-mellapak-250y).
 
 * `Equilibrium` (default): ideal trays or an HETP bed, unchanged. Records
   without the new field load as this mode.
-* `RateBased(RateBasedSpec)`: needs packed internals with a **height** basis
-  (the HETP field is not used; trays or the stage basis report
-  "packed height is missing").
+* `RateBased(RateBasedSpec)`: the packed option needs a **height** basis.
+  The experimental sieve-tray option uses the tray count, geometry,
+  and operating inputs described below.
 
 | `RateBasedSpec` field | Meaning | Validation |
 |---|---|---|
@@ -500,6 +500,45 @@ and separation requires matched load, wetting and separation data.
 
 ### First sieve-tray path
 
+Select **Rate-based sieve trays (experimental)** in the absorber or
+stripper. The solver uses one mixed-flow cell per uniform, single-pass
+tray. It solves the countercurrent component and enthalpy balances with
+whole-tray conductances and supports fixed or coupled pressure. For
+coupled pressure it adds each dry-deck loss and clear-liquid head from
+the top tray down. The local gas pressure must stay within the package
+and Fuller applicability ranges. The solve rejects tray states
+outside the supplied velocity limits, or when the estimated froth
+height reaches the tray spacing.
+
+Projects save the tray geometry and operating inputs in an optional
+rate-based field. Packed and equilibrium cases retain their existing
+records. The result uses one tray pitch to convert the stored
+pressure gradient to pressure drop per tray, and shell area times
+the pitch to convert area density to whole-tray effective area for
+display. Liquid holdup is clear-liquid volume divided by shell area
+times pitch.
+
+The experimental single-pass reference in
+`crates/flowsheet-core/src/units/columns/sieve_tray.rs` evaluates one tray
+at a prescribed phase state. It uses Almoslh et al. equations (17)–(25)
+for clear-liquid height, the spray and mixed froth–emulsion area branches,
+and whole-tray liquid and vapor film conductances in m³/s. Actual phase
+volumetric rates enter in m³/s. For Eq. (17), the ratio of liquid molar flow
+to molar density is the liquid volumetric flow. The area cancels when
+forming the film conductances. The dry-deck loss uses the hole velocity
+and an explicit discharge coefficient. The reported total adds the
+clear-liquid head. Froth density, residence time, and active-area weeping
+and flood velocity bounds are case inputs. This calculation covers the
+deck and liquid head. Downcomer backup and entrainment remain outside
+the rating. The velocity bounds are supplied for each uniform tray
+configuration.
+
+An arithmetic check exercises both area regimes at a common active
+area of 0.2 m² and a vapor volume rate of 0.16 m³/s. With liquid rates
+of 0.00005 and 0.001 m³/s, the calculated interfacial areas are 1.289
+and 3.395 m² and the total pressure drops are 214.9 and 327.8 Pa.
+The test uses prescribed phase properties and operating bounds.
+
 A single-pass sieve section needs an explicit active bubbling area, hole
 diameter, pitch and open area, deck thickness, weir length and height,
 tray spacing, and downcomer inlet/outlet areas and clearance. The Almoslh
@@ -521,6 +560,19 @@ the matched geometry and loads to check those closures. A first
 rate-based stage must consume gas and liquid conductances on a whole-tray
 basis.
 [Tray holdup and hydraulic limits (2023)](https://doi.org/10.3390/pr11041131)
+
+Schulz et al. report dry sieve-tray losses of 130 and 280 Pa at gas
+F-factors of 1.0 and 1.5 Pa^0.5. Anchoring the dry orifice model at the
+first point gives 292.5 Pa at the second, 4.5% above the measurement.
+At the same reported liquid load, the wet totals are 580 and 920 Pa,
+so the measured wet-minus-dry increment rises from 450 to 640 Pa.
+At fixed geometry, liquid rate and phase densities, Eq. (24) instead
+scales liquid head with the inverse fourth root of gas F-factor.
+Anchoring the wet increment at the first point gives 407 Pa at the
+second. These two dry and wet pairs screen the pressure-drop trends.
+They provide neither a transferable discharge coefficient nor wet
+hydraulic qualification for the experimental solver.
+[Schulz, Schäfer and Bart (2020), Section 5.2](https://doi.org/10.1002/cite.201900112)
 
 ## Next steps
 

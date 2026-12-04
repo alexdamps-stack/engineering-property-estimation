@@ -40,6 +40,9 @@ pub mod packing;
 pub mod packing_data;
 // Rate-based packed absorber / stripper segments (#241).
 mod rate_based;
+
+/// Experimental single-pass sieve-tray hydraulic and film calculations.
+pub mod sieve_tray;
 pub use rate_based::RateBasedProfile;
 // Equilibrium-stage (MESH) foundation for #186 and #187.
 pub mod stages;

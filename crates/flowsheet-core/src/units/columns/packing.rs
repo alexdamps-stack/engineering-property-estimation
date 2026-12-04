@@ -256,7 +256,7 @@ pub enum PackedCalculation {
     /// above). Legacy records load as this mode.
     #[default]
     Equilibrium,
-    /// Rate-based (mass-transfer) segments over the packed height.
+    /// Rate-based mass transfer over packed segments or experimental trays.
     RateBased(RateBasedSpec),
 }
 
@@ -287,6 +287,8 @@ pub struct RateBasedSpec {
     pub diameter_m: Option<f64>,
     /// Number of mixed-flow segments, 1 to [`MAX_RATE_SEGMENTS`].
     pub segments: u16,
+    /// Experimental single-pass sieve trays in place of packed-bed internals.
+    pub sieve_tray: Option<Box<super::sieve_tray::SieveTraySpec>>,
     /// Packing of the library.
     pub packing: super::packing_data::Packing,
     /// Mass-transfer correlation.
@@ -348,6 +350,7 @@ impl Default for RateBasedSpec {
             interfacial_area_factor: 1.0,
             critical_surface_tension_n_m: None,
             packing_contact_angle_deg: None,
+            sieve_tray: None,
             wetting_surface: Default::default(),
             gas_transport_neglected: Vec::new(),
             liquid_transport_neglected: Vec::new(),
@@ -364,46 +367,50 @@ impl RateBasedSpec {
 
         let mut out = Vec::new();
         check_optional(&mut out, "column diameter", self.diameter_m, Sign::Positive);
-        for (field, supported) in [
-            (
-                "mass-transfer method for this packing",
-                self.correlation.supports(self.packing),
-            ),
-            (
-                "pressure-drop method for this packing",
-                self.pressure_drop_correlation.supports(self.packing),
-            ),
-            (
-                "flooding method for this packing",
-                self.flooding_correlation.supports(self.packing),
-            ),
-        ] {
-            if !supported {
-                out.push(SpecIssue {
-                    field,
-                    problem: SpecProblem::OutOfRange,
-                });
+        if let Some(tray) = &self.sieve_tray {
+            tray.issues(self.diameter_m, &mut out);
+        } else {
+            for (field, supported) in [
+                (
+                    "mass-transfer method for this packing",
+                    self.correlation.supports(self.packing),
+                ),
+                (
+                    "pressure-drop method for this packing",
+                    self.pressure_drop_correlation.supports(self.packing),
+                ),
+                (
+                    "flooding method for this packing",
+                    self.flooding_correlation.supports(self.packing),
+                ),
+            ] {
+                if !supported {
+                    out.push(SpecIssue {
+                        field,
+                        problem: SpecProblem::OutOfRange,
+                    });
+                }
             }
-        }
-        if self.correlation == MassTransferCorrelation::RochaBravoFair1996
-            || self.pressure_drop_correlation == PressureDropCorrelation::RochaBravoFair1993
-            || self.flooding_correlation == FloodingCorrelation::RochaBravoFair1993
-        {
-            let field = "packing contact angle (degrees)";
-            check_optional(
-                &mut out,
-                field,
-                self.packing_contact_angle_deg,
-                Sign::NonNegative,
-            );
-            if self
-                .packing_contact_angle_deg
-                .is_some_and(|angle| angle.is_finite() && angle > 180.0)
+            if self.correlation == MassTransferCorrelation::RochaBravoFair1996
+                || self.pressure_drop_correlation == PressureDropCorrelation::RochaBravoFair1993
+                || self.flooding_correlation == FloodingCorrelation::RochaBravoFair1993
             {
-                out.push(SpecIssue {
+                let field = "packing contact angle (degrees)";
+                check_optional(
+                    &mut out,
                     field,
-                    problem: SpecProblem::OutOfRange,
-                });
+                    self.packing_contact_angle_deg,
+                    Sign::NonNegative,
+                );
+                if self
+                    .packing_contact_angle_deg
+                    .is_some_and(|angle| angle.is_finite() && angle > 180.0)
+                {
+                    out.push(SpecIssue {
+                        field,
+                        problem: SpecProblem::OutOfRange,
+                    });
+                }
             }
         }
         if let Some(target) = self.max_pressure_drop_pa_m {
@@ -428,7 +435,9 @@ impl RateBasedSpec {
                 });
             }
         }
-        if self.pressure_drop_correlation == PressureDropCorrelation::VendorRating {
+        if self.sieve_tray.is_none()
+            && self.pressure_drop_correlation == PressureDropCorrelation::VendorRating
+        {
             check_optional(
                 &mut out,
                 "specified bed pressure drop",
@@ -436,7 +445,9 @@ impl RateBasedSpec {
                 Sign::NonNegative,
             );
         }
-        if self.flooding_correlation == FloodingCorrelation::VendorRating {
+        if self.sieve_tray.is_none()
+            && self.flooding_correlation == FloodingCorrelation::VendorRating
+        {
             check_optional(
                 &mut out,
                 "rated gas flow at flooding",
@@ -445,7 +456,7 @@ impl RateBasedSpec {
                 Sign::Positive,
             );
         }
-        if self.correlation == MassTransferCorrelation::Onda1968 {
+        if self.sieve_tray.is_none() && self.correlation == MassTransferCorrelation::Onda1968 {
             check_optional(
                 &mut out,
                 "packing critical surface tension",

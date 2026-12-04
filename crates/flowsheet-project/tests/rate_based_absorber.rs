@@ -2,6 +2,7 @@
 
 use std::ops::ControlFlow;
 
+use flowsheet_core::units::columns::sieve_tray::{SieveTrayGeometry, SieveTraySpec};
 use flowsheet_core::units::{
     ColumnSpec,
     columns::{
@@ -1044,6 +1045,70 @@ fn large_transfer_rates_approach_the_equilibrium_stages() {
         finite_co2 > limit_co2 * (1.0 + 1e-6),
         "{finite_co2} {limit_co2}"
     );
+}
+
+#[test]
+fn experimental_sieve_trays_solve_with_coupled_pressure_and_reload() {
+    let mut rig = co2_wash(true);
+    rig.edit(|spec| {
+        spec.internals = ColumnInternals::Trays(4);
+        spec.pressure_pa = Some(2.95e5);
+    });
+    rig.edit_rate(|rate| {
+        rate.sieve_tray = Some(Box::new(SieveTraySpec {
+            geometry: SieveTrayGeometry {
+                bubbling_area_m2: 0.2,
+                hole_area_fraction: 0.1,
+                hole_pitch_m: 0.012,
+                weir_length_m: 0.35,
+                weir_height_m: 0.04,
+                discharge_coefficient: 0.65,
+            },
+            spacing_m: 0.5,
+            relative_froth_density: 0.4,
+            liquid_residence_s: 2.0,
+            minimum_vapor_velocity_m_s: 0.05,
+            flood_vapor_velocity_m_s: 1.6,
+        }));
+        rate.critical_surface_tension_n_m = None;
+        rate.couple_pressure_drop = true;
+    });
+    let result = rig.solve().unwrap();
+    let unit = &result.units[&rig.column];
+    assert!(unit.max_scaled_component_residual.unwrap() < 1e-9);
+    assert!(unit.scaled_energy_residual.unwrap().abs() < 1e-9);
+    let absorber = unit.absorber.as_ref().unwrap();
+    assert_eq!(absorber.packed_height_m, None);
+    let profile = absorber.rate_based.as_ref().unwrap();
+    assert!(profile.sieve_trays);
+    assert_eq!(profile.pressure_drops_pa_m.len(), 4);
+    assert_eq!(profile.liquid_holdup_fractions.len(), 4);
+    assert!(profile.interfacial_area_m2_m3.iter().all(|v| *v > 0.0));
+    for (p, drop) in profile
+        .estimated_boundary_pressures_pa
+        .windows(2)
+        .zip(&profile.pressure_drops_pa_m)
+    {
+        assert!(p[1] > p[0]);
+        assert!((p[1] - p[0] - drop * 0.5).abs() < 2e-6);
+    }
+    rig.project.results = Some(result);
+    let saved = rig.project.to_json().unwrap();
+    rig.project = Project::from_json(&saved).unwrap();
+    assert_eq!(rig.project.to_json().unwrap(), saved);
+    let reopened = rig.solve().unwrap();
+    assert!(
+        reopened.units[&rig.column]
+            .absorber
+            .as_ref()
+            .unwrap()
+            .rate_based
+            .as_ref()
+            .unwrap()
+            .sieve_trays
+    );
+    rig.edit_rate(|rate| rate.sieve_tray.as_mut().unwrap().flood_vapor_velocity_m_s = 0.08);
+    assert!(rig.solve().unwrap_err().message.contains("flood limit"));
 }
 
 #[test]

@@ -595,6 +595,8 @@ pub struct AbsorberProfile {
 #[serde(deny_unknown_fields)]
 pub struct RateBasedSegmentsProfile {
     pub packing: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sieve_trays: bool,
     pub diameter_m: f64,
     pub segment_height_m: f64,
     pub vapor_temperatures_k: Vec<f64>,
@@ -632,7 +634,11 @@ pub struct RateBasedSegmentsProfile {
 impl From<&flowsheet_core::units::columns::RateBasedProfile> for RateBasedSegmentsProfile {
     fn from(r: &flowsheet_core::units::columns::RateBasedProfile) -> Self {
         Self {
-            packing: r.packing.name().to_owned(),
+            sieve_trays: r.packing.is_none(),
+            packing: r
+                .packing
+                .map_or("Sieve trays (experimental)", |p| p.name())
+                .to_owned(),
             diameter_m: r.diameter_m,
             segment_height_m: r.segment_height_m,
             vapor_temperatures_k: r.vapor_temperatures_k.clone(),

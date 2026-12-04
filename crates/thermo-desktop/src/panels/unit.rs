@@ -916,7 +916,17 @@ fn rate_based_rows(
             format_quantity(units, Quantity::Length, height),
         );
     }
-    row("Packing".into(), rate.packing.clone());
+    let (contact, column) = if rate.sieve_trays {
+        ("Tray", "Column")
+    } else {
+        ("Segment", "Bed")
+    };
+    let internals_label = if rate.sieve_trays {
+        "Internals"
+    } else {
+        "Packing"
+    };
+    row(internals_label.into(), rate.packing.clone());
     row(
         "Column diameter".into(),
         format_quantity(units, Quantity::Length, rate.diameter_m),
@@ -952,7 +962,7 @@ fn rate_based_rows(
             && let Some((j, _)) = values.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
         {
             row(
-                format!("{label} (segment {})", j + 1),
+                format!("{label} ({} {})", contact.to_lowercase(), j + 1),
                 format_quantity(units, quantity, margin),
             );
         }
@@ -966,18 +976,18 @@ fn rate_based_rows(
     let boundary_pressures = &rate.estimated_boundary_pressures_pa;
     if let Some(&top) = boundary_pressures.first() {
         row(
-            format!("Bed top {pressure_label}"),
+            format!("{column} top {pressure_label}"),
             format_quantity(units, Quantity::Pressure, top),
         );
         row(
-            "Bed drop / top pressure".into(),
+            format!("{column} drop / top pressure"),
             format_quantity(units, Quantity::Fraction, rate.pressure_drop_pa / top),
         );
     }
     for (j, t) in rate.liquid_temperatures_k.iter().enumerate() {
         let temperature = |t: f64| format_quantity(units, Quantity::Temperature, t);
         row(
-            format!("Segment {} T vapor / interface / liquid", j + 1),
+            format!("{contact} {} T vapor / interface / liquid", j + 1),
             format!(
                 "{} / {} / {}",
                 temperature(rate.vapor_temperatures_k[j]),
@@ -987,31 +997,53 @@ fn rate_based_rows(
         );
         if let Some(&pressure) = boundary_pressures.get(j + 1) {
             row(
-                format!("Segment {} bottom {pressure_label}", j + 1),
+                format!("{contact} {} bottom {pressure_label}", j + 1),
                 format_quantity(units, Quantity::Pressure, pressure),
             );
         }
-        row(
-            format!("Segment {} flood / ΔP per m / a_e", j + 1),
-            format!(
-                "{} / {} / {:.1} m²/m³",
-                format_quantity(units, Quantity::Fraction, rate.flooding_fractions[j]),
-                format_quantity(
-                    units,
-                    Quantity::PressureGradient,
-                    rate.pressure_drops_pa_m[j]
+        if rate.sieve_trays {
+            let tray_volume =
+                std::f64::consts::PI * rate.diameter_m.powi(2) / 4.0 * rate.segment_height_m;
+            row(
+                format!("Tray {} flood / pressure drop / effective area", j + 1),
+                format!(
+                    "{} / {} / {}",
+                    format_quantity(units, Quantity::Fraction, rate.flooding_fractions[j]),
+                    format_quantity(
+                        units,
+                        Quantity::PressureDrop,
+                        rate.pressure_drops_pa_m[j] * rate.segment_height_m
+                    ),
+                    format_quantity(
+                        units,
+                        Quantity::Area,
+                        rate.interfacial_area_m2_m3[j] * tray_volume
+                    ),
                 ),
-                rate.interfacial_area_m2_m3[j]
-            ),
-        );
+            );
+        } else {
+            row(
+                format!("Segment {} flood / ΔP per m / a_e", j + 1),
+                format!(
+                    "{} / {} / {:.1} m²/m³",
+                    format_quantity(units, Quantity::Fraction, rate.flooding_fractions[j]),
+                    format_quantity(
+                        units,
+                        Quantity::PressureGradient,
+                        rate.pressure_drops_pa_m[j]
+                    ),
+                    rate.interfacial_area_m2_m3[j]
+                ),
+            );
+        }
         if let Some(&holdup) = rate.liquid_holdup_fractions.get(j) {
             row(
-                format!("Segment {} liquid holdup", j + 1),
+                format!("{contact} {} liquid holdup", j + 1),
                 format_quantity(units, Quantity::Fraction, holdup),
             );
         }
         row(
-            format!("Segment {} transfer to liquid", j + 1),
+            format!("{contact} {} transfer to liquid", j + 1),
             rate.fluxes_mol_s[j]
                 .iter()
                 .map(|n| format_quantity(units, Quantity::MolarFlow, *n))
