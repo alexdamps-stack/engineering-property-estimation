@@ -196,8 +196,11 @@ package's PH flash of the feed blend fails, the seed cascade starts from a
 TP flash of the blend at the flow-weighted inlet temperature instead (a
 starting point only). The nitrogen/methanol/water case in #243 now solves
 in equilibrium mode using the corrected cubic PH flash. If the direct solve
-fails, a continuation in the area factor (10⁴ … 1 times the specified value)
-is used. Nonconvergence is an explicit error. After convergence every
+fails, continuation reduces the area multiplier from 10⁴ to 1 in decade
+steps. A failed step is halved in log space and retried from the last
+converged state. The minimum step is 1/64 of a decade, with at most 32
+subdivision retries. A successful solve reaches the specified area factor.
+Nonconvergence is an explicit error. After convergence every
 interface is checked with the package TP flash of its tie-line midpoint and
 the VLLE flash, as for equilibrium stages.
 

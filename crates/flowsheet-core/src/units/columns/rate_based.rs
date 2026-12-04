@@ -48,10 +48,9 @@ const MAX_PRESSURE_ITERATIONS: usize = 30;
 const PRESSURE_TOLERANCE_PA: f64 = 1e-6;
 /// Relative mole-number step of the partial molar enthalpies.
 const PARTIAL_MOLAR_STEP: f64 = 1e-6;
-/// Area factors of the continuation from near-equilibrium rates, as
-/// multiples of the specified factor (used only when the direct solve from
-/// the equilibrium-stage seed fails).
-const CONTINUATION: [f64; 5] = [1e4, 1e3, 1e2, 1e1, 1.0];
+const CONTINUATION_START_DECADE: u32 = 4;
+const MIN_CONTINUATION_STEP_DECADES: f64 = 1.0 / 64.0;
+const MAX_CONTINUATION_RETRIES: usize = 32;
 
 /// Profiles and hydraulics of a solved rate-based packed section, segments
 /// from the top (liquid inlet) to the bottom (gas inlet).
@@ -933,18 +932,10 @@ impl RateColumn<'_, '_> {
         let initial = self.seed(seed);
         let (mut values, mut iterations) = match self.solve_at(initial.clone(), target) {
             Ok(solved) => solved,
-            Err(direct) => {
-                let mut values = initial;
-                let mut total = 0;
-                for multiple in CONTINUATION {
-                    let (next, used) = self
-                        .solve_at(values, target * multiple)
-                        .map_err(|e| format!("{e}; direct solve: {direct}"))?;
-                    values = next;
-                    total += used;
-                }
-                (values, total)
-            }
+            Err(direct) => continue_area_factor(initial, target, |values, factor| {
+                self.solve_at(values, factor)
+            })
+            .map_err(|error| format!("{error}; direct solve: {direct}"))?,
         };
         let mut pressure_updates = 0;
         loop {
@@ -1258,6 +1249,46 @@ impl RateColumn<'_, '_> {
     }
 }
 
+/// Start near equilibrium, then reduce the multiplier by a decade at a
+/// time. Subdivide a failed step without discarding the last converged state.
+fn continue_area_factor(
+    initial: Vec<f64>,
+    target: f64,
+    mut solve: impl FnMut(Vec<f64>, f64) -> Result<(Vec<f64>, usize), String>,
+) -> Result<(Vec<f64>, usize), String> {
+    let mut accepted = f64::from(CONTINUATION_START_DECADE);
+    let (mut values, mut iterations) = solve(initial, target * 10_f64.powf(accepted))
+        .map_err(|error| format!("rate-based continuation seed: {error}"))?;
+    let mut retries = 0;
+    for waypoint in (0..CONTINUATION_START_DECADE).rev().map(f64::from) {
+        let mut trial = waypoint;
+        while accepted > waypoint {
+            let factor = target * 10_f64.powf(trial);
+            match solve(values.clone(), factor) {
+                Ok((next, used)) => {
+                    accepted = trial;
+                    values = next;
+                    iterations += used;
+                    trial = waypoint;
+                }
+                Err(error) => {
+                    let smaller_step = 0.5 * (accepted - trial);
+                    if retries == MAX_CONTINUATION_RETRIES
+                        || smaller_step < MIN_CONTINUATION_STEP_DECADES
+                    {
+                        return Err(format!(
+                            "rate-based continuation stalled at area factor {factor:.6e}: {error}"
+                        ));
+                    }
+                    retries += 1;
+                    trial = accepted - smaller_step;
+                }
+            }
+        }
+    }
+    Ok((values, iterations))
+}
+
 fn check_gas_inlet_pressure(bottom: f64, gas_inlet: f64) -> Result<(), String> {
     if bottom > gas_inlet + PRESSURE_TOLERANCE_PA {
         return Err(format!(
@@ -1284,6 +1315,40 @@ fn hydraulic_peak(values: &[f64]) -> (usize, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuation_recovers_from_failed_decade_steps_and_reaches_target() {
+        let target = 2.0;
+        let mut rejected = 0;
+        let (values, iterations) = continue_area_factor(vec![4.0], target, |values, factor| {
+            let trial = (factor / target).log10();
+            if values[0] - trial > 0.75 {
+                rejected += 1;
+                return Err("step too large".to_owned());
+            }
+            Ok((vec![trial], 1))
+        })
+        .unwrap();
+        assert_eq!(values, vec![0.0]);
+        assert_eq!(rejected, 4);
+        assert_eq!(iterations, 9);
+    }
+
+    #[test]
+    fn continuation_reports_persistent_failure() {
+        let mut attempts = 0;
+        let error = continue_area_factor(vec![], 1.0, |values, _| {
+            attempts += 1;
+            if attempts == 1 {
+                return Ok((values, 0));
+            }
+            Err("invalid trial state".to_owned())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 8);
+        assert!(error.contains("continuation stalled at area factor"));
+        assert!(error.contains("invalid trial state"));
+    }
 
     #[test]
     fn dense_step_can_pivot_across_segments() {
