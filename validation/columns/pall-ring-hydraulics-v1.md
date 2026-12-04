@@ -117,9 +117,16 @@ properties as inputs.
   for the metal Pall-ring row of Table 4-4b, with data including Billet's
   *Industrielle Destillation* (1973). The 11.6 bar point appears in the
   separate flood chart. Maćkowiak (2018), Table 4, reports stage
-  density for the 50 mm rings at 11.4 bar, without a hydraulic sweep.
+  density for the 50 mm rings at 11.4 bar. Table 1 specifies total reflux
+  for isobutane/n-butane, a gas capacity factor of 0.85 Pa½, and a
+  measured 2.44 theoretical stages per metre (about 0.410 m HETP).
+  This is a separation-efficiency reference below loading. The cited
+  2014 paper's Fig. 7 compares pressure-drop curves for Super-Ring
+  No. 2 with two distributors. The Pall-ring hydraulic comparison
+  still needs its own run records and observed flood criterion.
   [Maćkowiak (2010), Fig. 2-4b and Table 4-4b](https://ndl.ethernet.edu.et/bitstream/123456789/23765/1/190.pdf)
-  [Maćkowiak (2018), Table 4](https://www.aidic.it/cet/18/69/133.pdf)
+  [Maćkowiak (2018), Tables 1 and 4](https://www.aidic.it/cet/18/69/133.pdf)
+  [Schultes (2014), Fig. 7](https://doi.org/10.1002/cite.201300166)
 - Cai and King, FRI, *Report of Raschig Super-Ring No. 0.3 Test*, April
   1, 2009, gives a matched pressurized campaign for that packing. The
   isobutane/n-butane tests use a 4 ft ID column, 8 ft bed and DT-S
