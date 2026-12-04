@@ -500,6 +500,26 @@ and separation requires matched load, wetting and separation data.
 
 ### First sieve-tray path
 
+The experimental single-pass reference in
+`crates/flowsheet-core/src/units/columns/sieve_tray.rs` evaluates one tray
+at a prescribed phase state. It uses Almoslh et al. equations (17)–(25)
+for clear-liquid height, the spray and mixed froth–emulsion area branches,
+and whole-tray liquid and vapor film conductances in m³/s. Actual phase
+volumetric rates enter in m³/s. For Eq. (17), the ratio of liquid molar flow
+to molar density is the liquid volumetric flow. The area cancels when
+forming the film conductances. The dry-deck loss uses the hole velocity
+and an explicit discharge coefficient. The reported total adds the
+clear-liquid head. Froth density, residence time, and active-area weeping
+and flood velocity bounds are case inputs. This calculation covers the
+deck and liquid head. Downcomer backup, entrainment, and coupled
+countercurrent stage balances are outside this reference calculation.
+
+An arithmetic check exercises both area regimes at a common active
+area of 0.2 m² and a vapor volume rate of 0.16 m³/s. With liquid rates
+of 0.00005 and 0.001 m³/s, the calculated interfacial areas are 1.289
+and 3.395 m² and the total pressure drops are 214.9 and 327.8 Pa.
+The test uses prescribed phase properties and operating bounds.
+
 A single-pass sieve section needs an explicit active bubbling area, hole
 diameter, pitch and open area, deck thickness, weir length and height,
 tray spacing, and downcomer inlet/outlet areas and clearance. The Almoslh
