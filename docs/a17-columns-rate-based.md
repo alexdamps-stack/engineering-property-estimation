@@ -30,7 +30,7 @@ the HETP bed.
 | `diameter_m` | column inside diameter, m | required, > 0 |
 | `segments` | mixed-flow segments over the height | 1–24 (`MAX_RATE_SEGMENTS`) |
 | `packing` | library entry | see below |
-| `correlation` | mass-transfer correlation | `Onda1968` |
+| `correlation` | Onda, Onda with Billet–Schultes area, or Billet–Schultes films and area | Onda default. The other options are experimental and screened at 70% of the selected flood criterion. |
 | `film_model` | film model | `EffectiveDiffusivity` |
 | `pressure_drop_correlation` | Robbins (1991), Billet–Schultes (1999), Stichlmair (1989), or vendor rating | Robbins default; vendor mode requires total bed drop |
 | `flooding_correlation` | Kister–Gill, Stichlmair flood point (1989), or vendor-rated flood gas flow | Kister–Gill default; vendor mode requires rated flow |
@@ -39,7 +39,7 @@ the HETP bed.
 | `max_pressure_drop_pa_m` | rating target for peak segment pressure drop per metre | optional, positive |
 | `max_flooding_fraction` | rating target for peak segment fraction of flood | optional, greater than zero and at most 1 |
 | `interfacial_area_factor` | multiplier of the correlated area | 0 < f ≤ 1e6, default 1 |
-| `critical_surface_tension_n_m` | σc of the packing material (Onda wetted area), N/m | **required user input**, > 0 |
+| `critical_surface_tension_n_m` | σc of the packing material (Onda wetted area), N/m | **Required for Onda wetted area**, > 0 |
 | `wetting_surface` | packing surface class of the minimum-wetting rule | Perry's Table 14-16 classes, default bright metal |
 | `gas_transport_neglected`, `liquid_transport_neglected` | components left out of that phase's transport properties (approximation, opt-in) | package ids, no duplicates; each ≤ 1 mol% in the phase |
 
@@ -196,8 +196,11 @@ package's PH flash of the feed blend fails, the seed cascade starts from a
 TP flash of the blend at the flow-weighted inlet temperature instead (a
 starting point only). The nitrogen/methanol/water case in #243 now solves
 in equilibrium mode using the corrected cubic PH flash. If the direct solve
-fails, a continuation in the area factor (10⁴ … 1 times the specified value)
-is used. Nonconvergence is an explicit error. After convergence every
+fails, continuation reduces the area multiplier from 10⁴ to 1 in decade
+steps. A failed step is halved in log space and retried from the last
+converged state. The minimum step is 1/64 of a decade, with at most 32
+subdivision retries. A successful solve reaches the specified area factor.
+Nonconvergence is an explicit error. After convergence every
 interface is checked with the package TP flash of its tie-line midpoint and
 the VLLE flash, as for equilibrium stages.
 
@@ -403,6 +406,27 @@ basis, and keep measured holdup, pressure drop and flood criteria on their
 original operating basis. A geometry record alone supplies no qualified wet
 hydraulics or mass-transfer coefficients. Structured-packing film transfer
 and pressurized Pall-ring qualification remain separate.
+
+## Experimental mass transfer
+
+The mass-transfer selector includes an experimental option that combines
+Onda film coefficients with the Billet–Schultes (1999) pre-loading
+effective area (equations 9–10). The area uses the paper's geometry for
+the selected metal Pall ring and its 0.03 N/m surface-tension floor.
+The option omits the Onda critical surface-tension input and is bounded
+to 70% of the selected flood criterion as a pre-loading screen. It is
+an equation-level reference for comparison. Experimental performance
+against measured separation remains unverified.
+
+The **Billet-Schultes films and area** option also uses the authors'
+liquid and vapor film coefficients and theoretical liquid holdup
+(equations 6–11 and Table 2a). It uses the published constants for each
+supported metal Pall-ring size. Film coefficients are on a velocity
+basis, with the area applied once in the segment balances. The existing
+heat-transfer analogy uses the selected film coefficients. The same
+pre-loading screen applies. Hydraulic rating and its reported holdup
+follow the separately selected pressure-drop and flooding methods.
+[Billet and Schultes (1999)](https://doi.org/10.1205/026387699526520)
 
 ## Next steps
 

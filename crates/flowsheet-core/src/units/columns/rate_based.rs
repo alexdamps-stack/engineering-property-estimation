@@ -34,7 +34,8 @@ use thermo_types::Phase;
 use super::mesh::{self, TEMPERATURE_SCALE};
 use super::packing::{MAX_NEGLECTED_TRANSPORT_FRACTION, RateBasedSpec};
 use super::packing_data::{
-    self as pd, FilmProperties, Packing, PackingData, PressureDropCorrelation,
+    self as pd, FilmProperties, MassTransferCorrelation, Packing, PackingData,
+    PressureDropCorrelation,
 };
 use super::stages::{Stage, StageCascade, StageFeed};
 use crate::MaterialStream;
@@ -48,10 +49,9 @@ const MAX_PRESSURE_ITERATIONS: usize = 30;
 const PRESSURE_TOLERANCE_PA: f64 = 1e-6;
 /// Relative mole-number step of the partial molar enthalpies.
 const PARTIAL_MOLAR_STEP: f64 = 1e-6;
-/// Area factors of the continuation from near-equilibrium rates, as
-/// multiples of the specified factor (used only when the direct solve from
-/// the equilibrium-stage seed fails).
-const CONTINUATION: [f64; 5] = [1e4, 1e3, 1e2, 1e1, 1.0];
+const CONTINUATION_START_DECADE: u32 = 4;
+const MIN_CONTINUATION_STEP_DECADES: f64 = 1.0 / 64.0;
+const MAX_CONTINUATION_RETRIES: usize = 32;
 
 /// Profiles and hydraulics of a solved rate-based packed section, segments
 /// from the top (liquid inlet) to the bottom (gas inlet).
@@ -567,11 +567,34 @@ impl RateColumn<'_, '_> {
             viscosity_pa_s: mu_l,
         };
         let packing = self.packing();
-        let sigma_c = self
-            .spec
-            .critical_surface_tension_n_m
-            .expect("checked critical surface tension");
-        let wetted = pd::onda_wetted_area(&packing, &liquid_film, sigma, sigma_c);
+        let billet = self.spec.packing.billet_schultes_data();
+        let wetted = match self.spec.correlation {
+            MassTransferCorrelation::Onda1968 => {
+                let sigma_c = self
+                    .spec
+                    .critical_surface_tension_n_m
+                    .expect("checked critical surface tension");
+                pd::onda_wetted_area(&packing, &liquid_film, sigma, sigma_c)
+            }
+            MassTransferCorrelation::OndaWithBilletSchultesArea
+            | MassTransferCorrelation::BilletSchultes1999 => {
+                pd::billet_schultes_effective_area(billet, &liquid_film, sigma)
+            }
+        };
+        let billet_films = (self.spec.correlation == MassTransferCorrelation::BilletSchultes1999)
+            .then(|| {
+                pd::BilletSchultesFilms::pre_loading(self.spec.packing, &gas_film, &liquid_film)
+            })
+            .transpose()
+            .map_err(context)?;
+        let gas_coefficient = |diffusivity| match &billet_films {
+            Some(films) => films.vapor_coefficient(diffusivity),
+            None => pd::onda_gas_coefficient(&packing, &gas_film, diffusivity),
+        };
+        let liquid_coefficient = |diffusivity| match &billet_films {
+            Some(films) => films.liquid_coefficient(diffusivity),
+            None => pd::onda_liquid_coefficient(&packing, &liquid_film, wetted, diffusivity),
+        };
         let area_m2_m3 = factor * wetted;
         let interface_m2 = area_m2_m3 * area * self.height_m / self.segments() as f64;
         let ref_v = self.gas.film_reference;
@@ -583,19 +606,18 @@ impl RateColumn<'_, '_> {
         let c = self.active.len() as f64;
         for &i in &self.active {
             if i != ref_v {
-                ka_v[i] = pd::onda_gas_coefficient(&packing, &gas_film, d_v[i]) * interface_m2;
+                ka_v[i] = gas_coefficient(d_v[i]) * interface_m2;
                 dv_mean += d_v[i] / (c - 1.0);
             }
             if i != ref_l {
-                ka_l[i] = pd::onda_liquid_coefficient(&packing, &liquid_film, wetted, d_l[i])
-                    * interface_m2;
+                ka_l[i] = liquid_coefficient(d_l[i]) * interface_m2;
                 dl_mean += d_l[i] / (c - 1.0);
             }
         }
         let c_v = 1.0 / bulk_v.molar_volume;
         let c_l = 1.0 / density.molar_volume;
-        let k_v = pd::onda_gas_coefficient(&packing, &gas_film, dv_mean);
-        let k_l = pd::onda_liquid_coefficient(&packing, &liquid_film, wetted, dl_mean);
+        let k_v = gas_coefficient(dv_mean);
+        let k_l = liquid_coefficient(dl_mean);
         let le_v = lambda_v / (c_v * bulk_v.cp * dv_mean);
         let le_l = lambda_l / (c_l * bulk_l.cp * dl_mean);
         let ha_v = k_v * c_v * bulk_v.cp * le_v.powf(2.0 / 3.0) * interface_m2;
@@ -933,18 +955,10 @@ impl RateColumn<'_, '_> {
         let initial = self.seed(seed);
         let (mut values, mut iterations) = match self.solve_at(initial.clone(), target) {
             Ok(solved) => solved,
-            Err(direct) => {
-                let mut values = initial;
-                let mut total = 0;
-                for multiple in CONTINUATION {
-                    let (next, used) = self
-                        .solve_at(values, target * multiple)
-                        .map_err(|e| format!("{e}; direct solve: {direct}"))?;
-                    values = next;
-                    total += used;
-                }
-                (values, total)
-            }
+            Err(direct) => continue_area_factor(initial, target, |values, factor| {
+                self.solve_at(values, factor)
+            })
+            .map_err(|error| format!("{error}; direct solve: {direct}"))?,
         };
         let mut pressure_updates = 0;
         loop {
@@ -1093,6 +1107,12 @@ impl RateColumn<'_, '_> {
                     j + 1
                 ));
             }
+            if self.spec.correlation != MassTransferCorrelation::Onda1968 && fraction > 0.70 {
+                return Err(format!(
+                    "rate-based segment {}: experimental Billet-Schultes area uses the pre-loading equation and is limited to 70% of the selected flood criterion (calculated {fraction:.3})",
+                    j + 1
+                ));
+            }
             let load = pr.liquid_velocity_m_s * 3600.0;
             let minimum = pd::minimum_wetting_rate_m_h(
                 &packing,
@@ -1154,6 +1174,16 @@ impl RateColumn<'_, '_> {
             feeds: Vec::new(),
         };
         let mut warnings = mesh::check_liquid_liquid(ctx, &interfaces)?;
+        match self.spec.correlation {
+            MassTransferCorrelation::Onda1968 => {}
+            MassTransferCorrelation::OndaWithBilletSchultesArea => warnings.push(
+                "Experimental mass transfer uses Billet-Schultes pre-loading area with Onda films"
+                    .into(),
+            ),
+            MassTransferCorrelation::BilletSchultes1999 => warnings.push(
+                "Experimental mass transfer uses Billet-Schultes pre-loading films and area".into(),
+            ),
+        }
         mesh::verify_phases(ctx, &interfaces).map_err(|e| format!("rate-based interface: {e}"))?;
         let hydraulics_specified = self.spec.pressure_drop_correlation
             == PressureDropCorrelation::VendorRating
@@ -1258,6 +1288,46 @@ impl RateColumn<'_, '_> {
     }
 }
 
+/// Start near equilibrium, then reduce the multiplier by a decade at a
+/// time. Subdivide a failed step without discarding the last converged state.
+fn continue_area_factor(
+    initial: Vec<f64>,
+    target: f64,
+    mut solve: impl FnMut(Vec<f64>, f64) -> Result<(Vec<f64>, usize), String>,
+) -> Result<(Vec<f64>, usize), String> {
+    let mut accepted = f64::from(CONTINUATION_START_DECADE);
+    let (mut values, mut iterations) = solve(initial, target * 10_f64.powf(accepted))
+        .map_err(|error| format!("rate-based continuation seed: {error}"))?;
+    let mut retries = 0;
+    for waypoint in (0..CONTINUATION_START_DECADE).rev().map(f64::from) {
+        let mut trial = waypoint;
+        while accepted > waypoint {
+            let factor = target * 10_f64.powf(trial);
+            match solve(values.clone(), factor) {
+                Ok((next, used)) => {
+                    accepted = trial;
+                    values = next;
+                    iterations += used;
+                    trial = waypoint;
+                }
+                Err(error) => {
+                    let smaller_step = 0.5 * (accepted - trial);
+                    if retries == MAX_CONTINUATION_RETRIES
+                        || smaller_step < MIN_CONTINUATION_STEP_DECADES
+                    {
+                        return Err(format!(
+                            "rate-based continuation stalled at area factor {factor:.6e}: {error}"
+                        ));
+                    }
+                    retries += 1;
+                    trial = accepted - smaller_step;
+                }
+            }
+        }
+    }
+    Ok((values, iterations))
+}
+
 fn check_gas_inlet_pressure(bottom: f64, gas_inlet: f64) -> Result<(), String> {
     if bottom > gas_inlet + PRESSURE_TOLERANCE_PA {
         return Err(format!(
@@ -1284,6 +1354,40 @@ fn hydraulic_peak(values: &[f64]) -> (usize, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuation_recovers_from_failed_decade_steps_and_reaches_target() {
+        let target = 2.0;
+        let mut rejected = 0;
+        let (values, iterations) = continue_area_factor(vec![4.0], target, |values, factor| {
+            let trial = (factor / target).log10();
+            if values[0] - trial > 0.75 {
+                rejected += 1;
+                return Err("step too large".to_owned());
+            }
+            Ok((vec![trial], 1))
+        })
+        .unwrap();
+        assert_eq!(values, vec![0.0]);
+        assert_eq!(rejected, 4);
+        assert_eq!(iterations, 9);
+    }
+
+    #[test]
+    fn continuation_reports_persistent_failure() {
+        let mut attempts = 0;
+        let error = continue_area_factor(vec![], 1.0, |values, _| {
+            attempts += 1;
+            if attempts == 1 {
+                return Ok((values, 0));
+            }
+            Err("invalid trial state".to_owned())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 8);
+        assert!(error.contains("continuation stalled at area factor"));
+        assert!(error.contains("invalid trial state"));
+    }
 
     #[test]
     fn dense_step_can_pivot_across_segments() {

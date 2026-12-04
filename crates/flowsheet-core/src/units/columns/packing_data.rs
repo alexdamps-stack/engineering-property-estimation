@@ -223,6 +223,10 @@ pub enum MassTransferCorrelation {
     /// Onda, Takeuchi and Okumoto (1968), random packings.
     #[default]
     Onda1968,
+    /// Onda film coefficients with Billet–Schultes (1999) pre-loading area.
+    OndaWithBilletSchultesArea,
+    /// Billet–Schultes (1999) pre-loading area and film coefficients.
+    BilletSchultes1999,
 }
 
 /// Pressure-drop model used independently of the flooding-capacity model.
@@ -278,6 +282,77 @@ pub fn onda_wetted_area(
     let we = l * l / (rho * surface_tension_n_m * a);
     let ratio = critical_surface_tension_n_m / surface_tension_n_m;
     a * (1.0 - (-1.45 * ratio.powf(0.75) * re.powf(0.1) * fr.powf(-0.05) * we.powf(0.2)).exp())
+}
+
+/// Effective area in m²/m³ from Billet–Schultes (1999), equations 9–10.
+/// The paper uses a 0.03 N/m surface-tension floor in this expression.
+pub(super) fn billet_schultes_effective_area(
+    packing: BilletSchultesData,
+    liquid: &FilmProperties,
+    surface_tension_n_m: f64,
+) -> f64 {
+    let a = packing.specific_area_m2_m3;
+    let diameter = 4.0 * packing.void_fraction / a;
+    let velocity = liquid.mass_flux_kg_m2_s / liquid.density_kg_m3;
+    let re = liquid.mass_flux_kg_m2_s * diameter / liquid.viscosity_pa_s;
+    let we = liquid.mass_flux_kg_m2_s * velocity * diameter / surface_tension_n_m.max(0.03);
+    let fr = velocity * velocity / (GRAVITY_M_S2 * diameter);
+    1.5 * a * (a * diameter).powf(-0.5) * re.powf(-0.2) * we.powf(0.75) * fr.powf(-0.45)
+}
+
+/// Diffusivity-independent factors in the velocity-basis film coefficients.
+pub(super) struct BilletSchultesFilms {
+    liquid_factor: f64,
+    vapor_factor: f64,
+}
+
+impl BilletSchultesFilms {
+    /// Equations 6–8 and 10–11, with the interfacial area factored out.
+    pub(super) fn pre_loading(
+        packing: Packing,
+        gas: &FilmProperties,
+        liquid: &FilmProperties,
+    ) -> Result<Self, String> {
+        // Film constants (C_L, C_V) from Table 2a for the same geometry.
+        let (liquid_constant, vapor_constant) = match packing {
+            Packing::MetalPallRing25 => (1.440, 0.336),
+            Packing::MetalPallRing50 => (1.192, 0.410),
+        };
+        let geometry = packing.billet_schultes_data();
+        let area = geometry.specific_area_m2_m3;
+        let void = geometry.void_fraction;
+        let diameter = 4.0 * void / area;
+        let holdup = billet_schultes_preloading_holdup(area, liquid);
+        if !(holdup > 0.0 && holdup < void) {
+            return Err("Billet-Schultes film holdup is outside the packing void fraction".into());
+        }
+        let liquid_velocity = liquid.mass_flux_kg_m2_s / liquid.density_kg_m3 / holdup;
+        let gas_viscosity = gas.viscosity_pa_s / gas.density_kg_m3;
+        let gas_reynolds = gas.mass_flux_kg_m2_s / (area * gas.viscosity_pa_s);
+        Ok(Self {
+            liquid_factor: liquid_constant
+                * 12.0_f64.powf(1.0 / 6.0)
+                * (liquid_velocity / diameter).sqrt(),
+            vapor_factor: vapor_constant
+                * (area / (diameter * (void - holdup))).sqrt()
+                * gas_reynolds.powf(0.75)
+                * gas_viscosity.cbrt(),
+        })
+    }
+
+    pub(super) fn liquid_coefficient(&self, diffusivity_m2_s: f64) -> f64 {
+        self.liquid_factor * diffusivity_m2_s.sqrt()
+    }
+
+    pub(super) fn vapor_coefficient(&self, diffusivity_m2_s: f64) -> f64 {
+        self.vapor_factor * diffusivity_m2_s.powf(2.0 / 3.0)
+    }
+}
+
+fn billet_schultes_preloading_holdup(area: f64, liquid: &FilmProperties) -> f64 {
+    let velocity = liquid.mass_flux_kg_m2_s / liquid.density_kg_m3;
+    (12.0 * liquid.viscosity_pa_s * velocity * area * area / (GRAVITY_M_S2 * liquid.density_kg_m3))
+        .cbrt()
 }
 
 /// Onda eq. (2) liquid-side coefficient k_L, m/s, for diffusivity `d_m2_s`
@@ -414,8 +489,7 @@ pub(super) fn billet_schultes_irrigated_hydraulics(
     let wall_inverse = 1.0 + (2.0 / 3.0) / (1.0 - eps) * d_p / column_diameter_m;
     let nu_g = gas.viscosity_pa_s / gas.density_kg_m3;
     let re_g = u_g * d_p / ((1.0 - eps) * nu_g) / wall_inverse;
-    let h_l =
-        (12.0 * liquid.viscosity_pa_s * u_l * a * a / (GRAVITY_M_S2 * liquid.density_kg_m3)).cbrt();
+    let h_l = billet_schultes_preloading_holdup(a, liquid);
     if !(u_g.is_finite()
         && u_g > 0.0
         && u_l.is_finite()
@@ -634,6 +708,42 @@ mod tests {
             ..d
         };
         assert!(flood_pressure_drop_pa_m(&coarse).is_err());
+    }
+
+    #[test]
+    fn billet_schultes_area_uses_the_published_geometry_and_tension_floor() {
+        let packing = Packing::MetalPallRing50.billet_schultes_data();
+        let film = FilmProperties {
+            mass_flux_kg_m2_s: 6.0,
+            density_kg_m3: 1_000.0,
+            viscosity_pa_s: 0.001,
+        };
+        let area = billet_schultes_effective_area(packing, &film, 0.072);
+        assert!((area - 85.243).abs() < 0.002);
+        assert_eq!(
+            billet_schultes_effective_area(packing, &film, 0.015),
+            billet_schultes_effective_area(packing, &film, 0.03),
+        );
+    }
+
+    #[test]
+    fn billet_schultes_film_coefficients_match_the_velocity_basis_equations() {
+        let packing = Packing::MetalPallRing50;
+        let gas = FilmProperties {
+            mass_flux_kg_m2_s: 1.2,
+            density_kg_m3: 1.2,
+            viscosity_pa_s: 1.8e-5,
+        };
+        let mut liquid = FilmProperties {
+            mass_flux_kg_m2_s: 6.0,
+            density_kg_m3: 1_000.0,
+            viscosity_pa_s: 0.001,
+        };
+        let films = BilletSchultesFilms::pre_loading(packing, &gas, &liquid).unwrap();
+        assert!((films.liquid_coefficient(2e-9) - 0.000_159_672_917_343).abs() < 1e-14);
+        assert!((films.vapor_coefficient(2e-5) - 0.054_247_068_624_584).abs() < 1e-14);
+        liquid.mass_flux_kg_m2_s = 0.0;
+        assert!(BilletSchultesFilms::pre_loading(packing, &gas, &liquid).is_err());
     }
 
     #[test]

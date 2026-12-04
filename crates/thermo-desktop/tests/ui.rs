@@ -7465,6 +7465,28 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Segments");
     h.get_by_label("Pressure profile");
     h.get_by_label("Interfacial area factor");
+    h.get_by_label("Onda films with Billet-Schultes area (experimental)")
+        .click();
+    h.run();
+    h.get_by_label("Pre-loading area. Limited to 70% of the selected flood capacity.");
+    h.get_by_label("Billet-Schultes films and area (experimental)")
+        .click();
+    h.run();
+    let UnitSpec::Columns(ColumnSpec::Absorber(spec)) =
+        &h.state().editor().fs.unit(column).unwrap().spec
+    else {
+        panic!("expected absorber spec");
+    };
+    let PackedCalculation::RateBased(rate) = &spec.calculation else {
+        panic!("expected rate-based calculation");
+    };
+    assert_eq!(
+        rate.correlation,
+        flowsheet_core::units::columns::packing_data::MassTransferCorrelation::BilletSchultes1999
+    );
+    h.get_by_label("Onda (1968)").click();
+    h.run();
+    h.get_by_label("Packing critical surface tension (N/m)");
     h.get_by_label("Stichlmair (1989)").click();
     h.run();
     h.get_by_label("Stichlmair flood point (1989)").click();

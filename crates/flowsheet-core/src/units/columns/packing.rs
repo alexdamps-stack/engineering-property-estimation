@@ -394,12 +394,14 @@ impl RateBasedSpec {
                 Sign::Positive,
             );
         }
-        check_optional(
-            &mut out,
-            "packing critical surface tension",
-            self.critical_surface_tension_n_m,
-            Sign::Positive,
-        );
+        if self.correlation == super::packing_data::MassTransferCorrelation::Onda1968 {
+            check_optional(
+                &mut out,
+                "packing critical surface tension",
+                self.critical_surface_tension_n_m,
+                Sign::Positive,
+            );
+        }
         if !(1..=MAX_RATE_SEGMENTS).contains(&self.segments) {
             out.push(SpecIssue {
                 field: "segments",
