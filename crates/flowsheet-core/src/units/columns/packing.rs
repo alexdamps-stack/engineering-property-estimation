@@ -89,6 +89,9 @@ impl Default for PackedSectionBasis {
 /// (ideal theoretical-stage) path.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PackedSectionSpec {
+    /// Optional packing identity for equilibrium/HETP sections. HETP remains
+    /// a case input regardless of the packing.
+    pub packing: Option<super::packing_data::Packing>,
     /// Height equivalent to a theoretical plate in m (strictly positive,
     /// required).
     pub hetp_m: Option<f64>,
@@ -309,6 +312,9 @@ pub struct RateBasedSpec {
     /// wetted area). A required user input: the library carries no σc
     /// because no σc table could be verified.
     pub critical_surface_tension_n_m: Option<f64>,
+    /// Case-specific liquid contact angle on the metal sheet for
+    /// Rocha–Bravo–Fair wetting and holdup, in degrees.
+    pub packing_contact_angle_deg: Option<f64>,
     /// Packing surface class of the minimum-wetting rule (Perry's Table
     /// 14-16).
     pub wetting_surface: super::packing_data::WettingSurface,
@@ -341,6 +347,7 @@ impl Default for RateBasedSpec {
             max_flooding_fraction: None,
             interfacial_area_factor: 1.0,
             critical_surface_tension_n_m: None,
+            packing_contact_angle_deg: None,
             wetting_surface: Default::default(),
             gas_transport_neglected: Vec::new(),
             liquid_transport_neglected: Vec::new(),
@@ -351,8 +358,54 @@ impl Default for RateBasedSpec {
 impl RateBasedSpec {
     /// Missing and invalid fields, in the group-spec convention.
     pub fn issues(&self) -> Vec<SpecIssue> {
+        use super::packing_data::{
+            FloodingCorrelation, MassTransferCorrelation, PressureDropCorrelation,
+        };
+
         let mut out = Vec::new();
         check_optional(&mut out, "column diameter", self.diameter_m, Sign::Positive);
+        for (field, supported) in [
+            (
+                "mass-transfer method for this packing",
+                self.correlation.supports(self.packing),
+            ),
+            (
+                "pressure-drop method for this packing",
+                self.pressure_drop_correlation.supports(self.packing),
+            ),
+            (
+                "flooding method for this packing",
+                self.flooding_correlation.supports(self.packing),
+            ),
+        ] {
+            if !supported {
+                out.push(SpecIssue {
+                    field,
+                    problem: SpecProblem::OutOfRange,
+                });
+            }
+        }
+        if self.correlation == MassTransferCorrelation::RochaBravoFair1996
+            || self.pressure_drop_correlation == PressureDropCorrelation::RochaBravoFair1993
+            || self.flooding_correlation == FloodingCorrelation::RochaBravoFair1993
+        {
+            let field = "packing contact angle (degrees)";
+            check_optional(
+                &mut out,
+                field,
+                self.packing_contact_angle_deg,
+                Sign::NonNegative,
+            );
+            if self
+                .packing_contact_angle_deg
+                .is_some_and(|angle| angle.is_finite() && angle > 180.0)
+            {
+                out.push(SpecIssue {
+                    field,
+                    problem: SpecProblem::OutOfRange,
+                });
+            }
+        }
         if let Some(target) = self.max_pressure_drop_pa_m {
             check_value(
                 &mut out,
@@ -375,9 +428,7 @@ impl RateBasedSpec {
                 });
             }
         }
-        if self.pressure_drop_correlation
-            == super::packing_data::PressureDropCorrelation::VendorRating
-        {
+        if self.pressure_drop_correlation == PressureDropCorrelation::VendorRating {
             check_optional(
                 &mut out,
                 "specified bed pressure drop",
@@ -385,7 +436,7 @@ impl RateBasedSpec {
                 Sign::NonNegative,
             );
         }
-        if self.flooding_correlation == super::packing_data::FloodingCorrelation::VendorRating {
+        if self.flooding_correlation == FloodingCorrelation::VendorRating {
             check_optional(
                 &mut out,
                 "rated gas flow at flooding",
@@ -394,7 +445,7 @@ impl RateBasedSpec {
                 Sign::Positive,
             );
         }
-        if self.correlation == super::packing_data::MassTransferCorrelation::Onda1968 {
+        if self.correlation == MassTransferCorrelation::Onda1968 {
             check_optional(
                 &mut out,
                 "packing critical surface tension",
@@ -451,6 +502,7 @@ mod tests {
 
     fn by_height(height: f64, hetp: f64, rounding: StageRounding) -> PackedSectionSpec {
         PackedSectionSpec {
+            packing: None,
             hetp_m: Some(hetp),
             basis: PackedSectionBasis::PackedHeight {
                 height_m: Some(height),
@@ -580,6 +632,7 @@ mod tests {
     #[test]
     fn stage_basis_derives_height_exactly() {
         let spec = PackedSectionSpec {
+            packing: None,
             hetp_m: Some(0.6),
             basis: PackedSectionBasis::TheoreticalStages(8),
         };
@@ -590,6 +643,7 @@ mod tests {
         assert_eq!(s.effective_hetp_m(), 0.6);
         for n in [0, MAX_PACKED_STAGES + 1] {
             let bad = PackedSectionSpec {
+                packing: None,
                 hetp_m: Some(0.6),
                 basis: PackedSectionBasis::TheoreticalStages(n),
             };

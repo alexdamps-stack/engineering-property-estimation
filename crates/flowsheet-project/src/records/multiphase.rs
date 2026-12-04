@@ -21,7 +21,7 @@ use flowsheet_core::units::multiphase::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::columns::InternalsRecord;
+use super::columns::{InternalsRecord, PackingTypeRecord};
 use super::{ThermalRecord, separator_thermal, thermal_record};
 
 /// Multiphase specification, tagged by unit kind.
@@ -155,6 +155,8 @@ fn internals_numbers(internals: Option<InternalsRecord>) -> Vec<f64> {
 pub(crate) enum ExtractorInternalsRecord {
     Stages(u16),
     Packed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        packing: Option<PackingTypeRecord>,
         hetp_m: Option<f64>,
         basis: ExtractorPackingRecord,
     },
@@ -216,6 +218,7 @@ impl From<&ExtractorInternals> for ExtractorInternalsRecord {
         match *value {
             ExtractorInternals::Stages(count) => Self::Stages(count),
             ExtractorInternals::Packed(spec) => Self::Packed {
+                packing: spec.packing.map(Into::into),
                 hetp_m: spec.hetp_m,
                 basis: match spec.basis {
                     PackedSectionBasis::TheoreticalStages(count) => {
@@ -241,7 +244,12 @@ impl From<ExtractorInternalsRecord> for ExtractorInternals {
     fn from(value: ExtractorInternalsRecord) -> Self {
         match value {
             ExtractorInternalsRecord::Stages(count) => Self::Stages(count),
-            ExtractorInternalsRecord::Packed { hetp_m, basis } => Self::Packed(PackedSectionSpec {
+            ExtractorInternalsRecord::Packed {
+                packing,
+                hetp_m,
+                basis,
+            } => Self::Packed(PackedSectionSpec {
+                packing: packing.map(Into::into),
                 hetp_m,
                 basis: match basis {
                     ExtractorPackingRecord::TheoreticalStages(count) => {
@@ -280,7 +288,7 @@ impl MultiphaseRecord {
                 {
                     out.push(*t);
                 }
-                if let ExtractorInternalsRecord::Packed { hetp_m, basis } = internals {
+                if let ExtractorInternalsRecord::Packed { hetp_m, basis, .. } = internals {
                     out.extend(hetp_m);
                     if let ExtractorPackingRecord::Height {
                         height_m: Some(h), ..
@@ -448,6 +456,7 @@ mod tests {
         });
         round_trip(LiquidExtractorSpec {
             internals: ExtractorInternals::Packed(PackedSectionSpec {
+                packing: None,
                 hetp_m: Some(0.5),
                 basis: PackedSectionBasis::PackedHeight {
                     height_m: Some(3.2),
@@ -497,6 +506,7 @@ mod tests {
         });
         let spec = ThreePhaseColumnSpec {
             internals: ColumnInternals::Packed(PackedSectionSpec {
+                packing: None,
                 hetp_m: Some(0.4),
                 basis: PackedSectionBasis::PackedHeight {
                     height_m: Some(2.0),

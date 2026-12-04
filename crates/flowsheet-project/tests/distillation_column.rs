@@ -66,6 +66,7 @@ impl ColumnCase {
             internals: match case["packed_height_m"].as_f64() {
                 None => ColumnInternals::Trays(count(&case["internal_stages"])),
                 Some(height_m) => ColumnInternals::Packed(PackedSectionSpec {
+                    packing: None,
                     hetp_m: Some(number(&case["hetp_m"])),
                     basis: PackedSectionBasis::PackedHeight {
                         height_m: Some(height_m),

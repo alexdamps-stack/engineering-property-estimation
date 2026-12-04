@@ -963,11 +963,13 @@ mod tests {
         };
         assert_eq!(spec.issues()[0].problem, SpecProblem::CountOutOfRange);
         let packed = ExtractorInternals::Packed(PackedSectionSpec {
+            packing: None,
             hetp_m: Some(0.5),
             basis: crate::units::columns::packing::PackedSectionBasis::TheoreticalStages(60),
         });
         assert_eq!(packed.issues()[0].problem, SpecProblem::CountOutOfRange);
         let packed = ExtractorInternals::Packed(PackedSectionSpec {
+            packing: None,
             hetp_m: Some(0.5),
             basis: crate::units::columns::packing::PackedSectionBasis::PackedHeight {
                 height_m: Some(2.0),

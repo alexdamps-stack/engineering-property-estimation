@@ -632,7 +632,7 @@ pub struct RateBasedSegmentsProfile {
 impl From<&flowsheet_core::units::columns::RateBasedProfile> for RateBasedSegmentsProfile {
     fn from(r: &flowsheet_core::units::columns::RateBasedProfile) -> Self {
         Self {
-            packing: r.packing.data().name.to_owned(),
+            packing: r.packing.name().to_owned(),
             diameter_m: r.diameter_m,
             segment_height_m: r.segment_height_m,
             vapor_temperatures_k: r.vapor_temperatures_k.clone(),

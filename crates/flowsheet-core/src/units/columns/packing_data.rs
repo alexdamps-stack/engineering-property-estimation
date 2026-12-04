@@ -30,13 +30,15 @@
 //! The reported pressure-drop gas-density range is 0.06–28 kg/m³; the
 //! separate loading/flooding data reach only 1.37 kg/m³. Capacity therefore
 //! can instead use Kister–Gill, Stichlmair, or a vendor rating.
-//! Bravo–Rocha–Fair (structured packings) is not implemented.
+//! Standard metal Mellapak 250Y uses experimental Rocha–Bravo–Fair methods.
 
 mod catalog;
 #[cfg(test)]
 mod pall_ring_hydraulics;
+mod rocha_bravo_fair;
 mod stichlmair;
 pub use catalog::{PackingCatalogEntry, PackingFamily, packing_catalog};
+pub(super) use rocha_bravo_fair::RochaBravoFair;
 pub(super) use stichlmair::StichlmairBed;
 
 /// Standard acceleration of gravity, m/s².
@@ -136,6 +138,8 @@ pub enum Packing {
     MetalPallRing25,
     /// Metal Pall rings, 50 mm.
     MetalPallRing50,
+    /// Standard metal Sulzer Mellapak 250Y (Tsai 2010 geometry).
+    Mellapak250Y,
 }
 
 /// Cited data of one packing.
@@ -157,7 +161,7 @@ pub struct PackingData {
     pub source: &'static str,
 }
 
-/// Billet–Schultes pressure-drop parameters for a specific random packing.
+/// Billet–Schultes pressure-drop parameters for a specific packing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BilletSchultesData {
     /// Geometric surface area, m²/m³.
@@ -172,13 +176,26 @@ const PERRY_14_13: &str = "Perry's Chemical Engineers' Handbook, 8th ed. (2008),
 
 impl Packing {
     /// Every packing of the library.
-    pub const ALL: [Packing; 2] = [Packing::MetalPallRing25, Packing::MetalPallRing50];
+    pub const ALL: [Packing; 3] = [
+        Self::MetalPallRing25,
+        Self::MetalPallRing50,
+        Self::Mellapak250Y,
+    ];
 
-    /// Cited data of the packing.
-    pub fn data(self) -> PackingData {
+    /// Display name.
+    pub fn name(self) -> &'static str {
         match self {
+            Self::MetalPallRing25 => "Pall rings, metal, 25 mm",
+            Self::MetalPallRing50 => "Pall rings, metal, 50 mm",
+            Self::Mellapak250Y => "Mellapak 250Y",
+        }
+    }
+
+    /// Perry Table 14-13 data used by Onda, Robbins and Kister–Gill.
+    pub fn data(self) -> Option<PackingData> {
+        Some(match self {
             Self::MetalPallRing25 => PackingData {
-                name: "Pall rings, metal, 25 mm",
+                name: self.name(),
                 nominal_size_m: 0.025,
                 specific_area_m2_m3: 205.0,
                 void_fraction: 0.94,
@@ -187,7 +204,7 @@ impl Packing {
                 source: PERRY_14_13,
             },
             Self::MetalPallRing50 => PackingData {
-                name: "Pall rings, metal, 50 mm",
+                name: self.name(),
                 nominal_size_m: 0.050,
                 specific_area_m2_m3: 105.0,
                 void_fraction: 0.96,
@@ -195,14 +212,15 @@ impl Packing {
                 dry_packing_factor_m: 79.0,
                 source: PERRY_14_13,
             },
-        }
+            Self::Mellapak250Y => return None,
+        })
     }
 
     /// Billet–Schultes (1999) Table 2a constants. These are the source's
     /// geometry values and intentionally remain separate from Perry's
     /// Onda/Robbins packing data above.
-    pub fn billet_schultes_data(self) -> BilletSchultesData {
-        match self {
+    pub fn billet_schultes_data(self) -> Option<BilletSchultesData> {
+        Some(match self {
             Self::MetalPallRing25 => BilletSchultesData {
                 specific_area_m2_m3: 223.5,
                 void_fraction: 0.954,
@@ -213,7 +231,8 @@ impl Packing {
                 void_fraction: 0.951,
                 dry_resistance: 0.763,
             },
-        }
+            Self::Mellapak250Y => return None,
+        })
     }
 }
 
@@ -227,6 +246,14 @@ pub enum MassTransferCorrelation {
     OndaWithBilletSchultesArea,
     /// Billet–Schultes (1999) pre-loading area and film coefficients.
     BilletSchultes1999,
+    /// Experimental Rocha–Bravo–Fair (1996) films and effective area.
+    RochaBravoFair1996,
+}
+
+impl MassTransferCorrelation {
+    pub fn supports(self, packing: Packing) -> bool {
+        (self == Self::RochaBravoFair1996) == (packing == Packing::Mellapak250Y)
+    }
 }
 
 /// Pressure-drop model used independently of the flooding-capacity model.
@@ -235,12 +262,22 @@ pub enum PressureDropCorrelation {
     /// Robbins (1991), limited to 3 bar absolute.
     #[default]
     Robbins1991,
-    /// Billet and Schultes (1999), random packings with tabulated constants.
+    /// Billet and Schultes (1999), pre-loading with tabulated constants.
     BilletSchultes1999,
     /// Stichlmair, Bravo and Fair (1989), irrigated pressure drop through loading.
     Stichlmair1989,
     /// Measured or vendor-rated total-bed pressure drop.
     VendorRating,
+    /// Experimental Rocha–Bravo–Fair (1993) coupled drop and holdup.
+    RochaBravoFair1993,
+}
+
+impl PressureDropCorrelation {
+    pub fn supports(self, packing: Packing) -> bool {
+        self == Self::VendorRating
+            || self == Self::BilletSchultes1999
+            || (self == Self::RochaBravoFair1993) == (packing == Packing::Mellapak250Y)
+    }
 }
 
 /// Capacity model used independently of the pressure-drop model.
@@ -253,6 +290,15 @@ pub enum FloodingCorrelation {
     Stichlmair1989,
     /// Measured or vendor-rated gas flow at flooding.
     VendorRating,
+    /// Experimental Rocha–Bravo–Fair (1993) hydraulic fold.
+    RochaBravoFair1993,
+}
+
+impl FloodingCorrelation {
+    pub fn supports(self, packing: Packing) -> bool {
+        self == Self::VendorRating
+            || (self == Self::RochaBravoFair1993) == (packing == Packing::Mellapak250Y)
+    }
 }
 
 /// Phase properties the correlations need, SI units.
@@ -317,8 +363,15 @@ impl BilletSchultesFilms {
         let (liquid_constant, vapor_constant) = match packing {
             Packing::MetalPallRing25 => (1.440, 0.336),
             Packing::MetalPallRing50 => (1.192, 0.410),
+            Packing::Mellapak250Y => {
+                return Err(
+                    "Billet–Schultes film constants are unavailable for Mellapak 250Y".into(),
+                );
+            }
         };
-        let geometry = packing.billet_schultes_data();
+        let geometry = packing
+            .billet_schultes_data()
+            .expect("Billet–Schultes geometry for metal Pall rings");
         let area = geometry.specific_area_m2_m3;
         let void = geometry.void_fraction;
         let diameter = 4.0 * void / area;
@@ -518,6 +571,22 @@ pub(super) fn billet_schultes_irrigated_hydraulics(
     }
 }
 
+/// Table 2b Mellapak rating with the explicit 1/ε factor of Eq. (28).
+/// The existing Pall ring ratings retain their established pressure basis.
+pub(super) fn billet_schultes_mellapak_drop(
+    gas: &FilmProperties,
+    liquid: &FilmProperties,
+    diameter_m: f64,
+) -> Result<(f64, f64), String> {
+    let data = BilletSchultesData {
+        specific_area_m2_m3: 250.0,
+        void_fraction: 0.970,
+        dry_resistance: 0.292,
+    };
+    billet_schultes_irrigated_hydraulics(data, gas, liquid, diameter_m)
+        .map(|(drop, holdup)| (drop / data.void_fraction, holdup))
+}
+
 /// Kister–Gill flood pressure drop, Pa/m (Perry's eq. 14-142).
 pub fn flood_pressure_drop_pa_m(packing: &PackingData) -> Result<f64, String> {
     let fp = packing.packing_factor_m * FT;
@@ -605,7 +674,7 @@ mod tests {
 
     #[test]
     fn billet_schultes_pressure_drop_uses_source_constants_and_density() {
-        let constants = Packing::MetalPallRing25.billet_schultes_data();
+        let constants = Packing::MetalPallRing25.billet_schultes_data().unwrap();
         assert_eq!(
             (
                 constants.specific_area_m2_m3,
@@ -637,7 +706,7 @@ mod tests {
 
     #[test]
     fn library_entries_match_perrys_table() {
-        let p25 = Packing::MetalPallRing25.data();
+        let p25 = Packing::MetalPallRing25.data().unwrap();
         assert_eq!(
             (
                 p25.specific_area_m2_m3,
@@ -647,7 +716,7 @@ mod tests {
             (205.0, 0.94, 183.0)
         );
         assert_eq!(p25.dry_packing_factor_m, 174.0);
-        let p50 = Packing::MetalPallRing50.data();
+        let p50 = Packing::MetalPallRing50.data().unwrap();
         assert_eq!(
             (
                 p50.specific_area_m2_m3,
@@ -657,8 +726,8 @@ mod tests {
             (105.0, 0.96, 89.0)
         );
         assert_eq!(p50.dry_packing_factor_m, 79.0);
-        for packing in Packing::ALL {
-            assert!(packing.data().source.contains("Table 14-13"));
+        for data in Packing::ALL.into_iter().filter_map(Packing::data) {
+            assert!(data.source.contains("Table 14-13"));
         }
     }
 
@@ -670,7 +739,7 @@ mod tests {
         // Lf = 9859 and ΔP = 0.40 inH2O/ft read from the Robbins chart.
         let packing = PackingData {
             dry_packing_factor_m: 24.0 / FT,
-            ..Packing::MetalPallRing50.data()
+            ..Packing::MetalPallRing50.data().unwrap()
         };
         let gas = FilmProperties {
             mass_flux_kg_m2_s: 1500.0 / LB_FT2_H_PER_KG_M2_S,
@@ -695,7 +764,7 @@ mod tests {
 
     #[test]
     fn kister_gill_flood_and_flooding_fraction() {
-        let d = Packing::MetalPallRing50.data();
+        let d = Packing::MetalPallRing50.data().unwrap();
         let flood = flood_pressure_drop_pa_m(&d).unwrap() / PA_M_PER_INH2O_FT;
         assert!((flood - 0.12 * (89.0 * FT).powf(0.7)).abs() < 1e-12);
         let f = flooding_fraction(&d, &air(1.0), &water(), ATMOSPHERE_PA).unwrap();
@@ -712,7 +781,7 @@ mod tests {
 
     #[test]
     fn billet_schultes_area_uses_the_published_geometry_and_tension_floor() {
-        let packing = Packing::MetalPallRing50.billet_schultes_data();
+        let packing = Packing::MetalPallRing50.billet_schultes_data().unwrap();
         let film = FilmProperties {
             mass_flux_kg_m2_s: 6.0,
             density_kg_m3: 1_000.0,
@@ -748,7 +817,7 @@ mod tests {
 
     #[test]
     fn onda_area_and_coefficients() {
-        let d = Packing::MetalPallRing25.data();
+        let d = Packing::MetalPallRing25.data().unwrap();
         let aw = onda_wetted_area(&d, &water(), 0.072, 0.075);
         assert!(aw > 0.0 && aw < d.specific_area_m2_m3);
         // A better-wetting packing (higher σc) wets more area.
@@ -761,7 +830,7 @@ mod tests {
 
     #[test]
     fn minimum_wetting_follows_the_glitsch_rule() {
-        let d = Packing::MetalPallRing50.data();
+        let d = Packing::MetalPallRing50.data().unwrap();
         let low = minimum_wetting_rate_m_h(&d, WettingSurface::BrightMetal, 0.02);
         assert!((low - 3.0 * (200.0_f64 / 105.0).sqrt()).abs() < 1e-12);
         assert_eq!(

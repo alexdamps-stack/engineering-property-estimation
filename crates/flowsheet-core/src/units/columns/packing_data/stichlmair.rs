@@ -12,9 +12,11 @@ struct PackingConstants {
     friction: [f64; 3],
 }
 
-impl From<Packing> for PackingConstants {
-    fn from(packing: Packing) -> Self {
-        match packing {
+impl TryFrom<Packing> for PackingConstants {
+    type Error = String;
+
+    fn try_from(packing: Packing) -> Result<Self, Self::Error> {
+        Ok(match packing {
             // Stichlmair et al. (1989), Table 1, dumped metal Pall rings.
             Packing::MetalPallRing25 => Self {
                 area: 215.0,
@@ -28,7 +30,10 @@ impl From<Packing> for PackingConstants {
                 voidage: 0.96,
                 friction: [15.98, -1.56, 2.54],
             },
-        }
+            Packing::Mellapak250Y => {
+                return Err("Stichlmair coefficients are unavailable for Mellapak 250Y".into());
+            }
+        })
     }
 }
 
@@ -46,7 +51,7 @@ impl StichlmairBed {
         gas: FilmProperties,
         liquid: &FilmProperties,
     ) -> Result<Self, String> {
-        Self::with_constants(packing.into(), gas, liquid)
+        Self::with_constants(packing.try_into()?, gas, liquid)
     }
 
     fn with_constants(

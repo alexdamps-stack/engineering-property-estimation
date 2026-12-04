@@ -743,6 +743,7 @@ mod tests {
     fn packed_sections_place_ideal_stages_in_column_numbering() {
         // 4 m of packing at HETP 1 m: four ideal stages.
         let packed = PackedSectionSpec {
+            packing: None,
             hetp_m: Some(1.0),
             basis: PackedSectionBasis::PackedHeight {
                 height_m: Some(4.0),

@@ -312,6 +312,7 @@ fn packed_section_resolves_its_stages_by_hetp() {
     let (t, p) = (298.15, 101_325.0);
     let mut spec = isothermal(1, t, p);
     spec.internals = ExtractorInternals::Packed(packing::PackedSectionSpec {
+        packing: None,
         hetp_m: Some(0.6),
         basis: packing::PackedSectionBasis::PackedHeight {
             height_m: Some(1.8),
