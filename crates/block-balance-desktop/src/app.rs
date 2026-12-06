@@ -1,0 +1,1396 @@
+use std::path::PathBuf;
+
+use block_balance::{
+    Balance, BuiltinTemplate, Chart, Direction, Document, Endpoint, EnergyKind, EnergySpec,
+    Evaluation, FlowMedium, FlowSpec, Id, MassSpec, ProcessExample, Quantity, Rate, Role, Status,
+    UtilityMassBasis, write_atomically,
+};
+use eframe::egui::{self, ComboBox, Panel, ScrollArea, Ui, ViewportCommand};
+use rfd::FileDialog;
+
+use crate::{diagram, sankey, templates, thermo};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Diagram,
+    Mass,
+    Energy,
+    Table,
+}
+
+enum Action {
+    New,
+    Open,
+    Example,
+    ProcessExample(ProcessExample),
+    UnitExample(BuiltinTemplate),
+    Close,
+}
+
+pub struct App {
+    document: Document,
+    saved: Document,
+    path: Option<PathBuf>,
+    selected: Option<Id>,
+    start: Option<Id>,
+    end: Option<Id>,
+    start_port: Option<usize>,
+    end_port: Option<usize>,
+    view: View,
+    sankey: sankey::SankeyView,
+    pending: Option<Action>,
+    feedback: Option<String>,
+    allow_close: bool,
+    properties_open: bool,
+    property_worker: thermo::PropertyWorker,
+    library: templates::Library,
+}
+
+impl App {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        let mut app = Self {
+            document: Document::default(),
+            saved: Document::default(),
+            path: None,
+            selected: None,
+            start: None,
+            end: None,
+            start_port: None,
+            end_port: None,
+            view: View::Diagram,
+            sankey: sankey::SankeyView::default(),
+            pending: None,
+            feedback: None,
+            allow_close: false,
+            properties_open: false,
+            property_worker: thermo::PropertyWorker::default(),
+            library: templates::Library::default(),
+        };
+        if let Some(path) = path {
+            app.open(path);
+        }
+        app
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        match Document::open(&path) {
+            Ok(document) => self.replace(document, Some(path), true),
+            Err(error) => self.feedback = Some(format!("Open failed: {error}")),
+        }
+    }
+
+    fn replace(&mut self, document: Document, path: Option<PathBuf>, saved: bool) {
+        self.saved = if saved {
+            document.clone()
+        } else {
+            Document::default()
+        };
+        self.document = document;
+        self.path = path;
+        self.selected = None;
+        self.start = None;
+        self.end = None;
+        self.start_port = None;
+        self.end_port = None;
+        self.view = View::Diagram;
+        self.sankey = sankey::SankeyView::default();
+        self.feedback = None;
+        self.properties_open = false;
+        self.library.open = false;
+    }
+
+    fn request(&mut self, action: Action, ctx: &egui::Context) {
+        if self.saved == self.document {
+            self.perform(action, ctx);
+        } else {
+            self.pending = Some(action);
+        }
+    }
+
+    fn perform(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::New => self.replace(Document::default(), None, true),
+            Action::Open => {
+                if let Some(path) = FileDialog::new()
+                    .add_filter("Balance document", &["balance.json"])
+                    .pick_file()
+                {
+                    self.open(path);
+                }
+            }
+            Action::Example => self.replace(Document::example(), None, false),
+            Action::ProcessExample(example) => {
+                self.replace(example.document(), None, false);
+                self.view = View::Energy;
+            }
+            Action::UnitExample(template) => self.replace(template.example(), None, false),
+            Action::Close => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn save(&mut self, choose: bool) -> bool {
+        let path = if choose || self.path.is_none() {
+            FileDialog::new()
+                .set_file_name("project.balance.json")
+                .add_filter("Balance document", &["balance.json"])
+                .save_file()
+        } else {
+            self.path.clone()
+        };
+        let Some(path) = path else { return false };
+        match self.document.save(&path) {
+            Ok(()) => {
+                self.saved = self.document.clone();
+                self.feedback = Some(format!("Saved {}", path.display()));
+                self.path = Some(path);
+                true
+            }
+            Err(error) => {
+                self.feedback = Some(format!("Save failed: {error}"));
+                false
+            }
+        }
+    }
+
+    fn export(&mut self, quantity: Option<Quantity>, system_dark: bool) {
+        let evaluation = self
+            .document
+            .evaluate_with_properties(self.property_worker.result());
+        let (contents, name, extension) = match quantity {
+            Some(quantity) => {
+                match Chart::new(&self.document, &evaluation, quantity).svg_for_theme(system_dark) {
+                    Ok(svg) => (
+                        svg,
+                        if quantity == Quantity::Mass {
+                            "mass.svg"
+                        } else {
+                            "energy.svg"
+                        },
+                        "svg",
+                    ),
+                    Err(error) => {
+                        self.feedback = Some(error.into());
+                        return;
+                    }
+                }
+            }
+            None => (evaluation.csv(&self.document), "balances.csv", "csv"),
+        };
+        if let Some(path) = FileDialog::new()
+            .set_file_name(name)
+            .add_filter(extension, &[extension])
+            .save_file()
+        {
+            self.feedback = Some(match write_atomically(&path, contents.as_bytes()) {
+                Ok(()) => format!("Exported {}", path.display()),
+                Err(error) => format!("Export failed: {error}"),
+            });
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("New").clicked() {
+                self.request(Action::New, &ctx);
+            }
+            if ui.button("Open…").clicked() {
+                self.request(Action::Open, &ctx);
+            }
+            if ui.button("Save").clicked() {
+                self.save(false);
+            }
+            if ui.button("Save as…").clicked() {
+                self.save(true);
+            }
+            ui.menu_button("Examples", |ui| {
+                if ui.button("Basic balance").clicked() {
+                    ui.close();
+                    self.request(Action::Example, &ctx);
+                }
+                ui.separator();
+                for example in ProcessExample::PLANTS
+                    .into_iter()
+                    .chain(ProcessExample::power_to_liquid())
+                {
+                    if ui.button(example.label()).clicked() {
+                        ui.close();
+                        self.request(Action::ProcessExample(example), &ctx);
+                    }
+                }
+            });
+            if ui.button("Block library…").clicked() {
+                self.library.open = true;
+            }
+            ui.separator();
+            let name = self
+                .path
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy());
+            ui.strong(name.as_deref().unwrap_or("Untitled balance"));
+            if self.saved != self.document {
+                ui.label("Unsaved");
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (view, label) in [
+                (View::Diagram, "Block Flow"),
+                (View::Mass, "Mass Sankey"),
+                (View::Energy, "Energy Sankey"),
+                (View::Table, "Balance Table"),
+            ] {
+                ui.selectable_value(&mut self.view, view, label);
+            }
+            ui.separator();
+            if ui.button("Export CSV…").clicked() {
+                self.export(None, ui.visuals().dark_mode);
+            }
+        });
+    }
+
+    fn palette(&mut self, ui: &mut Ui) {
+        ui.heading("Diagram");
+        for role in [Role::Process, Role::Source, Role::Sink] {
+            if ui
+                .button(format!("Add {}", role.label().to_lowercase()))
+                .clicked()
+            {
+                let count = self.document.blocks.len();
+                let position = block_position(count);
+                match self.document.add_block(
+                    role,
+                    format!("{} {}", role.label(), count + 1),
+                    position,
+                ) {
+                    Ok(id) => self.selected = Some(id),
+                    Err(error) => self.feedback = Some(error),
+                }
+                self.view = View::Diagram;
+            }
+        }
+        ui.separator();
+        ui.strong("Connect");
+        let previous = [self.start, self.end];
+        endpoint(ui, "From", &self.document, &mut self.start, |role| {
+            role != Role::Sink
+        });
+        endpoint(ui, "To", &self.document, &mut self.end, |role| {
+            role != Role::Source
+        });
+        if self.start != previous[0] {
+            self.start_port = None;
+        }
+        if self.end != previous[1] {
+            self.end_port = None;
+        }
+        let from = port_endpoint(
+            ui,
+            &self.document,
+            self.start,
+            &mut self.start_port,
+            Direction::Outlet,
+        );
+        let to = port_endpoint(
+            ui,
+            &self.document,
+            self.end,
+            &mut self.end_port,
+            Direction::Inlet,
+        );
+        for (label, medium) in [
+            ("Add material flow", FlowMedium::Material),
+            ("Add energy flow", FlowMedium::Energy),
+        ] {
+            let endpoints = from
+                .zip(to)
+                .filter(|&(from, to)| self.document.can_connect_ports(from, to, medium));
+            if ui
+                .add_enabled(endpoints.is_some(), egui::Button::new(label))
+                .clicked()
+                && let Some((from, to)) = endpoints
+            {
+                match self.document.connect_ports(from, to, medium) {
+                    Ok(id) => {
+                        self.selected = Some(id);
+                        self.view = View::Diagram;
+                    }
+                    Err(error) => self.feedback = Some(error),
+                }
+            }
+        }
+        ui.separator();
+        ui.checkbox(&mut self.document.energy_enabled, "Track energy");
+        if self.document.energy_enabled {
+            let label = ui.label("Material energy reference");
+            ui.text_edit_singleline(&mut self.document.energy_reference)
+                .labelled_by(label.id)
+                .on_hover_text("Use this basis for every manual material energy value. Review those values whenever you change the reference.");
+            if ui.button("Process properties…").clicked() {
+                self.properties_open = true;
+            }
+        }
+    }
+
+    fn inspector(&mut self, ui: &mut Ui, evaluation: &Evaluation) {
+        ui.heading("Details");
+        ComboBox::from_label("Item")
+            .selected_text(
+                self.selected
+                    .and_then(|id| {
+                        self.document
+                            .blocks
+                            .iter()
+                            .find(|block| block.id == id)
+                            .map(|block| block.name.as_str())
+                            .or_else(|| {
+                                self.document
+                                    .flows
+                                    .iter()
+                                    .find(|flow| flow.id == id)
+                                    .map(|flow| flow.name.as_str())
+                            })
+                    })
+                    .unwrap_or("Select a block or flow"),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.selected, None, "None");
+                for block in &self.document.blocks {
+                    ui.selectable_value(
+                        &mut self.selected,
+                        Some(block.id),
+                        format!("{} · #{}", block.name, block.id),
+                    );
+                }
+                for flow in &self.document.flows {
+                    ui.selectable_value(
+                        &mut self.selected,
+                        Some(flow.id),
+                        format!("{} · #{}", flow.name, flow.id),
+                    );
+                }
+            });
+        let Some(id) = self.selected else { return };
+        ui.separator();
+        if let Some(block) = self.document.blocks.iter_mut().find(|block| block.id == id) {
+            ui.label(block.role.label());
+            let label = ui.label("Block name");
+            ui.text_edit_singleline(&mut block.name)
+                .labelled_by(label.id);
+            for quantity in [Quantity::Mass, Quantity::Energy] {
+                if let Some(balance) = evaluation.block(quantity, id) {
+                    show_balance(ui, quantity, balance);
+                }
+                for (direction, port) in evaluation.missing_ports(quantity, id) {
+                    ui.label(format!(
+                        "{} · Connect {} {port}",
+                        quantity.label(),
+                        direction.label().to_lowercase()
+                    ));
+                }
+            }
+            if let Some(template) = &block.template {
+                ui.separator();
+                ui.strong(&template.name);
+                for port in &template.ports {
+                    ui.label(format!(
+                        "{} · {} · {}",
+                        port.direction.label(),
+                        port.specification.medium().label(),
+                        port.name
+                    ));
+                }
+                if ui.button("Edit template copy…").clicked() {
+                    self.library.edit(template.clone());
+                }
+            }
+        }
+        let inferred_utility = self
+            .document
+            .flows
+            .iter()
+            .find(|flow| flow.id == id)
+            .and_then(|flow| evaluation.infer_utility_rate(&self.document, flow));
+        if let Some(flow) = self.document.flows.iter_mut().find(|flow| flow.id == id) {
+            let previous = flow.spec.clone();
+            let previous_kind = flow.energy_kind;
+            let process_outlet = self
+                .document
+                .blocks
+                .iter()
+                .any(|block| block.id == flow.from && block.role == Role::Process);
+            let boundary_utility = !process_outlet
+                || self
+                    .document
+                    .blocks
+                    .iter()
+                    .any(|block| block.id == flow.to && block.role == Role::Sink);
+            let label = ui.label("Flow name");
+            ui.text_edit_singleline(&mut flow.name)
+                .labelled_by(label.id);
+            match &mut flow.spec {
+                FlowSpec::Material { mass, energy } => {
+                    mass_editor(ui, mass, process_outlet);
+                    show_rate(ui, Quantity::Mass, evaluation.rate(Quantity::Mass, id));
+                    if self.document.energy_enabled {
+                        energy_editor(ui, energy, FlowMedium::Material, process_outlet, false);
+                        if *energy == Some(EnergySpec::FromState) {
+                            thermo::stream_editor(
+                                ui,
+                                &mut flow.state,
+                                self.document.process_package.as_ref(),
+                            );
+                            show_property(ui, evaluation, id, &mut self.document.energy_reference);
+                        }
+                        show_rate(ui, Quantity::Energy, evaluation.rate(Quantity::Energy, id));
+                    }
+                }
+                FlowSpec::Energy { energy } => {
+                    energy_kind_editor(ui, &mut flow.energy_kind);
+                    let boundary_utility =
+                        boundary_utility && flow.energy_kind.allows_thermal_utility();
+                    energy_editor(
+                        ui,
+                        energy,
+                        FlowMedium::Energy,
+                        process_outlet,
+                        boundary_utility,
+                    );
+                    show_rate(ui, Quantity::Energy, evaluation.rate(Quantity::Energy, id));
+                    if self.document.energy_enabled && boundary_utility {
+                        let from_rate = *energy == Some(EnergySpec::FromUtility);
+                        thermo::utility_editor(ui, &mut flow.utility, from_rate);
+                        if let Some(result) = evaluation.properties().utility(id) {
+                            match result {
+                                Ok(result) => {
+                                    ui.label(format!(
+                                        "{} · {}",
+                                        result.model.identifier,
+                                        result.model.implementation_version
+                                    ));
+                                    ui.label(format!(
+                                        "{} · {}",
+                                        result.data.identifier, result.data.version
+                                    ));
+                                    let basis = if result.mass_basis == UtilityMassBasis::DryAir {
+                                        "kg dry air"
+                                    } else {
+                                        "kg"
+                                    };
+                                    if let Some(heat) = result.heat_to_process_j_kg() {
+                                        ui.label(format!(
+                                            "Heat into process: {:.5} kJ/{basis}",
+                                            heat / 1000.0
+                                        ));
+                                    }
+                                    let condensate = if from_rate {
+                                        result
+                                            .condensate
+                                            .zip(
+                                                flow.utility
+                                                    .as_ref()
+                                                    .and_then(|utility| utility.mass_rate_kg_s),
+                                            )
+                                            .map(|(drain, rate)| {
+                                                drain.mass_kg_per_kg_dry_air * rate
+                                            })
+                                    } else {
+                                        match inferred_utility {
+                                            Some(Ok(rates)) => {
+                                                ui.label(format!(
+                                                    "Utility flow: {:.5} {basis}/h",
+                                                    rates.utility.value() * 3600.0
+                                                ));
+                                                rates.condensate.map(|rate| rate.value())
+                                            }
+                                            Some(Err(error)) => {
+                                                ui.label(error);
+                                                None
+                                            }
+                                            None => None,
+                                        }
+                                    };
+                                    if let Some(rate) = condensate {
+                                        ui.label(format!("Condensate: {:.5} kg/h", rate * 3600.0));
+                                    }
+                                }
+                                Err(error) => {
+                                    ui.label(error);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if flow.spec != previous || flow.energy_kind != previous_kind {
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.separator();
+        if ui.button("Delete selected").clicked() {
+            self.document.remove(id);
+            self.selected = None;
+            if self.start == Some(id) {
+                self.start = None;
+            }
+            if self.end == Some(id) {
+                self.end = None;
+            }
+        }
+    }
+
+    fn table(&mut self, ui: &mut Ui, evaluation: &Evaluation) {
+        ui.heading("Plant boundary");
+        for quantity in [Quantity::Mass, Quantity::Energy] {
+            show_balance(ui, quantity, evaluation.boundary(quantity));
+        }
+        ui.separator();
+        if !evaluation.energy_boundary_rates().is_empty() {
+            ui.collapsing("Boundary energy by type", |ui| {
+                egui::Grid::new("boundary_energy_types")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Energy type");
+                        ui.strong("In (kW)");
+                        ui.strong("Out (kW)");
+                        ui.end_row();
+                        for row in evaluation.energy_boundary_rates() {
+                            ui.label(
+                                row.kind
+                                    .map_or(EnergyKind::MATERIAL_LABEL, EnergyKind::label),
+                            );
+                            for rate in [row.inlet, row.outlet] {
+                                ui.label(rate.map_or_else(
+                                    || "Incomplete".into(),
+                                    |value| format!("{:.5}", Quantity::Energy.to_display(value)),
+                                ));
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        }
+        egui::Grid::new("balance_flows")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("Flow");
+                ui.strong("Mass (kg/h)");
+                ui.strong("Energy (kW)");
+                if self.document.energy_enabled {
+                    ui.strong("Energy type");
+                }
+                ui.end_row();
+                for flow in &self.document.flows {
+                    if ui
+                        .selectable_label(self.selected == Some(flow.id), &flow.name)
+                        .clicked()
+                    {
+                        self.selected = Some(flow.id);
+                    }
+                    for quantity in [Quantity::Mass, Quantity::Energy] {
+                        let rate = evaluation.rate(quantity, flow.id);
+                        ui.label(rate.value().map_or_else(
+                            || rate.status().into(),
+                            |value| format!("{:.5}", quantity.to_display(value)),
+                        ));
+                    }
+                    if self.document.energy_enabled {
+                        ui.label(flow.energy_label());
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) {
+        if self.pending.is_none() {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("confirm_document")).show(ctx, |ui| {
+            ui.heading("Save changes?");
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked()
+                    && self.save(false)
+                    && let Some(action) = self.pending.take()
+                {
+                    self.perform(action, ctx);
+                }
+                if ui.button("Discard").clicked()
+                    && let Some(action) = self.pending.take()
+                {
+                    self.perform(action, ctx);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.pending = None;
+                }
+            });
+            if let Some(message) = &self.feedback {
+                ui.label(message);
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|input| input.viewport().close_requested())
+            && !self.allow_close
+            && self.saved != self.document
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.pending = Some(Action::Close);
+        }
+        Panel::top("commands").show(ui, |ui| self.toolbar(ui));
+        Panel::bottom("status").show(ui, |ui| {
+            if let Some(message) = self.feedback.as_deref().or(self.property_worker.error()) {
+                ui.label(message);
+            }
+        });
+        let viewing_sankey = matches!(self.view, View::Mass | View::Energy);
+        if !viewing_sankey {
+            Panel::left("tools").default_size(178.0).show(ui, |ui| {
+                ScrollArea::vertical().show(ui, |ui| self.palette(ui));
+            });
+        }
+        self.property_worker.update(&self.document, &ctx);
+        let evaluation = self
+            .document
+            .evaluate_with_properties(self.property_worker.result());
+        if !viewing_sankey {
+            Panel::right("details").default_size(258.0).show(ui, |ui| {
+                ScrollArea::vertical().show(ui, |ui| self.inspector(ui, &evaluation));
+            });
+        }
+        egui::CentralPanel::default().show(ui, |ui| match self.view {
+            View::Diagram => {
+                diagram::draw_bfd(ui, &mut self.document, &evaluation, &mut self.selected)
+            }
+            View::Mass | View::Energy => {
+                let quantity = if self.view == View::Mass {
+                    Quantity::Mass
+                } else {
+                    Quantity::Energy
+                };
+                let chart = Chart::new(&self.document, &evaluation, quantity);
+                match self.sankey.show(
+                    ui,
+                    &chart,
+                    &mut self.selected,
+                    &mut self.document.sankey_appearance,
+                ) {
+                    Some(sankey::Action::Export) => {
+                        self.export(Some(quantity), ui.visuals().dark_mode)
+                    }
+                    Some(sankey::Action::OpenBlockFlow) => self.view = View::Diagram,
+                    None => {}
+                }
+            }
+            View::Table => {
+                ScrollArea::both().show(ui, |ui| self.table(ui, &evaluation));
+            }
+        });
+        thermo::package_window(&ctx, &mut self.properties_open, &mut self.document);
+        match self.library.show(&ctx) {
+            Some(templates::LibraryAction::Place(template)) => {
+                let position = block_position(self.document.blocks.len());
+                match self.document.place_template(template, position) {
+                    Ok(id) => {
+                        self.selected = Some(id);
+                        self.view = View::Diagram;
+                    }
+                    Err(error) => self.feedback = Some(error),
+                }
+                ctx.request_repaint();
+            }
+            Some(templates::LibraryAction::Example(template)) => {
+                self.request(Action::UnitExample(template), &ctx);
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+        self.confirm(&ctx);
+    }
+}
+
+fn block_position(count: usize) -> [f32; 2] {
+    [
+        30.0 + (count % 3) as f32 * 195.0,
+        40.0 + (count / 3) as f32 * 105.0,
+    ]
+}
+
+fn port_endpoint(
+    ui: &mut Ui,
+    document: &Document,
+    block: Option<Id>,
+    chosen: &mut Option<usize>,
+    direction: Direction,
+) -> Option<Endpoint> {
+    let block = document
+        .blocks
+        .iter()
+        .find(|candidate| Some(candidate.id) == block)?;
+    let Some(template) = &block.template else {
+        return Some(Endpoint::block(block.id));
+    };
+    let available: Vec<_> = template
+        .ports
+        .iter()
+        .enumerate()
+        .filter(|(index, port)| {
+            port.direction == direction
+                && document.port_is_free(
+                    Endpoint {
+                        block: block.id,
+                        port: Some(*index),
+                    },
+                    direction,
+                )
+        })
+        .collect();
+    if let [(index, _)] = available.as_slice() {
+        *chosen = Some(*index);
+    } else if chosen
+        .is_some_and(|index| !available.iter().any(|(candidate, _)| *candidate == index))
+    {
+        *chosen = None;
+    }
+    let label = match direction {
+        Direction::Inlet => "Inlet port",
+        Direction::Outlet => "Outlet port",
+    };
+    let current = chosen
+        .and_then(|index| template.ports.get(index))
+        .map_or_else(
+            || {
+                if available.is_empty() {
+                    "All ports connected".into()
+                } else {
+                    "Choose a port".into()
+                }
+            },
+            |port| format!("{} · {}", port.name, port.specification.medium().label()),
+        );
+    ComboBox::from_label(label)
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for (index, port) in available {
+                ui.selectable_value(
+                    chosen,
+                    Some(index),
+                    format!("{} · {}", port.name, port.specification.medium().label()),
+                );
+            }
+        });
+    Some(Endpoint {
+        block: block.id,
+        port: Some((*chosen)?),
+    })
+}
+
+fn endpoint(
+    ui: &mut Ui,
+    label: &str,
+    doc: &Document,
+    value: &mut Option<Id>,
+    allowed: impl Fn(Role) -> bool,
+) {
+    let name = value
+        .and_then(|id| doc.blocks.iter().find(|block| block.id == id))
+        .map_or(label, |block| block.name.as_str());
+    ComboBox::from_label(label)
+        .selected_text(name)
+        .show_ui(ui, |ui| {
+            for block in doc.blocks.iter().filter(|block| allowed(block.role)) {
+                ui.selectable_value(
+                    value,
+                    Some(block.id),
+                    format!("{} · #{}", block.name, block.id),
+                );
+            }
+        });
+}
+
+pub(crate) fn mass_editor(ui: &mut Ui, mass: &mut Option<MassSpec>, process_outlet: bool) {
+    let choices = [
+        ("Unspecified", None),
+        ("Fixed rate", Some(MassSpec::Fixed(0.0))),
+        ("Share of inlet mass", Some(MassSpec::Share(0.5))),
+        ("Remainder", Some(MassSpec::Remainder)),
+    ];
+    let kind = match mass {
+        None => 0,
+        Some(MassSpec::Fixed(_)) => 1,
+        Some(MassSpec::Share(_)) => 2,
+        Some(MassSpec::Remainder) => 3,
+    };
+    ComboBox::from_label("Mass")
+        .selected_text(choices[kind].0)
+        .show_ui(ui, |ui| {
+            for (index, (label, spec)) in choices.into_iter().enumerate() {
+                if spec.is_some_and(MassSpec::is_outlet_rule) && !process_outlet {
+                    continue;
+                }
+                let choice = ui.selectable_label(kind == index, label);
+                let choice = match spec {
+                    Some(MassSpec::Share(_)) => choice.on_hover_text("Apply the percentage to the total material inlet rate."),
+                    Some(MassSpec::Remainder) => choice.on_hover_text("Subtract the other outlets from the total inlet mass. Use one mass remainder per block."),
+                    _ => choice,
+                };
+                if choice.clicked() && index != kind {
+                    *mass = spec;
+                }
+            }
+        });
+    match mass {
+        Some(MassSpec::Fixed(value)) => {
+            number(ui, "Mass rate", value, 3600.0, " kg/h", 0.0..=1e300)
+        }
+        Some(MassSpec::Share(value)) => number(ui, "Inlet share", value, 100.0, " %", 0.0..=100.0),
+        _ => {}
+    }
+}
+
+pub(crate) fn energy_kind_editor(ui: &mut Ui, current: &mut EnergyKind) {
+    ComboBox::from_label("Energy type")
+        .selected_text(current.label())
+        .show_ui(ui, |ui| {
+            for kind in EnergyKind::ALL {
+                ui.selectable_value(current, kind, kind.label());
+            }
+        });
+}
+
+pub(crate) fn energy_editor(
+    ui: &mut Ui,
+    energy: &mut Option<EnergySpec>,
+    medium: FlowMedium,
+    process_outlet: bool,
+    boundary_utility: bool,
+) {
+    let material = medium == FlowMedium::Material;
+    let choices = [
+        ("Unspecified", None),
+        ("Fixed rate", Some(EnergySpec::Fixed(0.0))),
+        ("Specific enthalpy", Some(EnergySpec::SpecificEnthalpy(0.0))),
+        ("From stream state", Some(EnergySpec::FromState)),
+        ("From utility mass rate", Some(EnergySpec::FromUtility)),
+        (
+            "Share of total inlet energy",
+            Some(EnergySpec::InletShare(0.5)),
+        ),
+        ("Follow mass split", Some(EnergySpec::FollowMassSplit)),
+        ("Remainder", Some(EnergySpec::Remainder)),
+    ];
+    let kind = match energy {
+        None => 0,
+        Some(EnergySpec::Fixed(_)) => 1,
+        Some(EnergySpec::SpecificEnthalpy(_)) => 2,
+        Some(EnergySpec::FromState) => 3,
+        Some(EnergySpec::FromUtility) => 4,
+        Some(EnergySpec::InletShare(_)) => 5,
+        Some(EnergySpec::FollowMassSplit) => 6,
+        Some(EnergySpec::Remainder) => 7,
+    };
+    ComboBox::from_label("Energy")
+        .selected_text(choices[kind].0)
+        .show_ui(ui, |ui| {
+            for (index, (label, spec)) in choices.into_iter().enumerate() {
+                if spec.is_some_and(EnergySpec::is_outlet_rule) && !process_outlet {
+                    continue;
+                }
+                let allowed = match spec {
+                    Some(EnergySpec::SpecificEnthalpy(_) | EnergySpec::FromState | EnergySpec::FollowMassSplit) => material,
+                    Some(EnergySpec::FromUtility) => !material && boundary_utility,
+                    _ => true,
+                };
+                if !allowed {
+                    continue;
+                }
+                let choice = ui.selectable_label(kind == index, label);
+                let choice = match spec {
+                    Some(EnergySpec::InletShare(_)) => choice.on_hover_text("Apply the percentage to inlet material energy plus incoming heat and work."),
+                    Some(EnergySpec::FollowMassSplit) => choice.on_hover_text("Apply the outlet mass fraction to inlet material energy. Use for an ideal split or to carry forward the mixed inlet specific enthalpy."),
+                    Some(EnergySpec::Remainder) => choice.on_hover_text("Subtract the other outlets from total inlet energy. Use one energy remainder per block."),
+                    Some(EnergySpec::SpecificEnthalpy(_)) => choice.on_hover_text("Multiply mass rate by specific enthalpy on the document reference."),
+                    _ => choice,
+                };
+                if choice.clicked() && index != kind {
+                    *energy = spec;
+                }
+            }
+        });
+    match energy {
+        Some(EnergySpec::Fixed(value)) => number(
+            ui,
+            "Energy rate",
+            value,
+            0.001,
+            " kW",
+            (if material { -1e300 } else { 0.0 })..=1e300,
+        ),
+        Some(EnergySpec::SpecificEnthalpy(value)) => number(
+            ui,
+            "Specific enthalpy",
+            value,
+            0.001,
+            " kJ/kg",
+            -1e300..=1e300,
+        ),
+        Some(EnergySpec::InletShare(value)) => {
+            number(ui, "Inlet energy share", value, 100.0, " %", 0.0..=100.0)
+        }
+        _ => {}
+    }
+}
+
+fn show_property(ui: &mut Ui, evaluation: &Evaluation, id: Id, reference: &mut String) {
+    let results = evaluation.properties();
+    if let Some(error) = &results.setup_error {
+        ui.label(error);
+    }
+    let Some(state) = results.state(id) else {
+        return;
+    };
+    match state {
+        Ok(state) => {
+            ui.label(format!(
+                "{:.6} kJ/kg · {} phase(s)",
+                state.specific_enthalpy_j_kg / 1000.0,
+                state.phases
+            ));
+            if let Some(metadata) = &results.package {
+                ui.label(format!("{} · {}", metadata.model, metadata.model_version));
+                ui.label(format!("{} · {}", metadata.data, metadata.data_version));
+            }
+            ui.label(format!("Reference: {}", state.caloric_reference));
+            if reference.trim() != state.caloric_reference
+                && ui
+                    .button("Use this energy reference")
+                    .on_hover_text(
+                        "Confirm that manually entered material energy uses this reference.",
+                    )
+                    .clicked()
+            {
+                *reference = state.caloric_reference.clone();
+                ui.ctx().request_repaint();
+            }
+            for warning in &state.diagnostics {
+                ui.label(warning);
+            }
+        }
+        Err(error) => {
+            ui.label(error);
+        }
+    }
+}
+
+fn number(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f64,
+    scale: f64,
+    unit: &str,
+    range: std::ops::RangeInclusive<f64>,
+) {
+    let mut displayed = *value * scale;
+    if thermo::named_number(ui, label, &mut displayed, unit, range) {
+        *value = displayed / scale;
+    }
+}
+
+fn show_rate(ui: &mut Ui, quantity: Quantity, rate: Rate) {
+    ui.label(rate.value().map_or_else(
+        || rate.status().into(),
+        |value| format!("{:.5} {}", quantity.to_display(value), quantity.unit()),
+    ));
+}
+
+fn show_balance(ui: &mut Ui, quantity: Quantity, balance: Balance) {
+    ui.strong(format!("{} · {}", quantity.label(), balance.status.label()));
+    if balance.status == Status::Empty {
+        return;
+    }
+    for (label, value) in [
+        ("In", balance.inlet),
+        ("Out", balance.outlet),
+        ("Residual", balance.residual),
+    ] {
+        if let Some(value) = value {
+            ui.label(format!(
+                "{label}  {:.5} {}",
+                quantity.to_display(value),
+                quantity.unit()
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    use super::*;
+
+    #[test]
+    fn plant_examples_open_live_sankeys_from_the_menu() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        for example in ProcessExample::PLANTS {
+            harness.get_by_label("Examples").click();
+            harness.run();
+            harness.get_by_label(example.label()).click();
+            harness.run();
+            if let Some(discard) = harness.query_by_label("Discard") {
+                discard.click();
+                harness.run();
+            }
+            assert_eq!(harness.state().document, example.document());
+            harness.get_by_label("kW · Closed");
+            harness.get_by_label("Mass Sankey").click();
+            harness.run();
+            harness.get_by_label("kg/h · Closed");
+        }
+    }
+
+    #[test]
+    fn sankey_appearance_controls_update_the_project_and_preview() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .with_max_steps(20)
+            .build_eframe(|_| App::new(None));
+        harness.state_mut().document = Document::example();
+        harness.get_by_label("Energy Sankey").click();
+        harness.run();
+        harness.get_by_label("Material energy");
+        harness.get_by_label("Appearance…").click();
+        harness.run();
+        harness.get_by_label("Show energy legend").click();
+        harness.run();
+        assert!(!harness.state().document.sankey_appearance.show_legend);
+        assert!(harness.query_by_label("Material energy").is_none());
+        harness.get_by_label("Layout spacing").click();
+        harness.run();
+        harness.get_by_label("Spacious").click();
+        harness.run();
+        assert_eq!(
+            harness.state().document.sankey_appearance.spacing,
+            block_balance::SankeySpacing::Spacious,
+        );
+        harness.get_by_label("Colors").click();
+        harness.run();
+        harness.get_by_label("Mass ribbons");
+        harness.get_by_label("Reset appearance").click();
+        harness.run();
+        assert_eq!(
+            harness.state().document.sankey_appearance,
+            block_balance::SankeyAppearance::default()
+        );
+    }
+
+    #[test]
+    fn editing_an_energy_type_preserves_the_fixed_rate() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        let app = harness.state_mut();
+        app.document = Document::example();
+        let id = app
+            .document
+            .flows
+            .iter()
+            .find(|flow| flow.name == "Utility heat")
+            .unwrap()
+            .id;
+        app.selected = Some(id);
+        harness.run();
+        harness.get_by_label("Energy type").click();
+        harness.run();
+        harness.get_by_label("Electrical power").click();
+        harness.run();
+        let document = &harness.state().document;
+        assert_eq!(
+            document
+                .flows
+                .iter()
+                .find(|flow| flow.id == id)
+                .unwrap()
+                .duty_kind(),
+            Some(EnergyKind::ElectricalPower),
+        );
+        let evaluation = document.evaluate();
+        assert_eq!(evaluation.rate(Quantity::Energy, id), Rate::Value(15_000.0));
+        assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
+        harness.get_by_label("Energy Sankey").click();
+        harness.run();
+        assert_eq!(harness.get_all_by_label("Electrical power").count(), 2);
+    }
+
+    #[test]
+    fn balance_options_match_the_selected_link() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        let app = harness.state_mut();
+        app.document = Document::example();
+        let feed = app
+            .document
+            .flows
+            .iter()
+            .find(|flow| flow.name == "Feed")
+            .unwrap();
+        let feed_id = feed.id;
+        let heat = app
+            .document
+            .flows
+            .iter()
+            .find(|flow| flow.name == "Utility heat")
+            .unwrap()
+            .id;
+        let preheat = feed.to;
+        let split = app
+            .document
+            .blocks
+            .iter()
+            .find(|block| block.name == "Product split")
+            .unwrap()
+            .id;
+        let internal = app
+            .document
+            .add_flow(
+                preheat,
+                split,
+                "Heat recovery".into(),
+                FlowSpec::Energy { energy: None },
+            )
+            .unwrap();
+        for (flow, menu, available, unavailable) in [
+            (feed_id, "Mass", "Fixed rate", "Share of inlet mass"),
+            (feed_id, "Energy", "Specific enthalpy", "Follow mass split"),
+            (heat, "Energy", "From utility mass rate", "Remainder"),
+            (
+                internal,
+                "Energy",
+                "Share of total inlet energy",
+                "From utility mass rate",
+            ),
+        ] {
+            harness.state_mut().selected = Some(flow);
+            harness.run();
+            harness.get_by_label(menu).click();
+            harness.run();
+            harness.get_by_role_and_label(egui::Role::Button, available);
+            assert!(harness.query_by_label(unavailable).is_none());
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+        }
+    }
+
+    #[test]
+    fn examples_menu_opens_the_ptl_energy_sankey_and_can_switch_to_mass() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Examples").click();
+        harness.run();
+        harness.get_by_label("Methanol-to-Jet").click();
+        harness.run();
+        harness.get_by_label("kW · Closed");
+        harness.get_by_label("Mass Sankey").click();
+        harness.run();
+        harness.get_by_label("kg/h · Closed");
+    }
+
+    #[test]
+    fn sankey_selection_can_follow_a_block_connection_into_the_editor() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Examples").click();
+        harness.run();
+        harness.get_by_label("Basic balance").click();
+        harness.run();
+        harness.get_by_label("Mass Sankey").click();
+        harness.run();
+
+        harness.get_by_label("Find in Sankey").click();
+        harness.run();
+        harness.get_by_label("Product split").click();
+        harness.run();
+        harness.get_by_label("Connected flows").click();
+        harness.run();
+        harness.get_by_label("Out · Product · 950 kg/h").click();
+        harness.run();
+        harness.get_by_label("950 kg/h");
+        harness.get_by_label("Energy Sankey").click();
+        harness.run();
+        harness.get_by_label("107.5 kW");
+        harness.get_by_label("Open in Block Flow").click();
+        harness.run();
+        assert!(harness.state().view == View::Diagram);
+        harness.get_by_label("Flow name");
+    }
+
+    #[test]
+    fn block_library_opens_a_balanced_unit_example() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Block library…").click();
+        harness.run();
+        harness.get_by_label("Open unit example").click();
+        harness.run();
+        assert_eq!(harness.state().document.flows.len(), 3);
+        assert!(harness.state().document.blocks.iter().any(|block| {
+            block
+                .template
+                .as_ref()
+                .is_some_and(|template| template.name == "Mixer")
+        }));
+        harness.get_by_label("Energy Sankey").click();
+        harness.run();
+        harness.get_by_label("kW · Closed");
+    }
+
+    #[test]
+    fn custom_modeler_places_a_block_with_named_ports_and_outlet_rules() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Block library…").click();
+        harness.run();
+        harness.get_by_label("Custom Modeler").click();
+        harness.run();
+        harness.get_by_label("Insert custom block").click();
+        harness.run();
+        let app = harness.state_mut();
+        let block = app.document.blocks[0].id;
+        app.start = Some(block);
+        app.end = Some(
+            app.document
+                .add_block(Role::Sink, "Sink".into(), [200.0, 40.0])
+                .unwrap(),
+        );
+        harness.run();
+        harness.get_by_label("Add material flow").click();
+        harness.run();
+        let flow = &harness.state().document.flows[0];
+        assert_eq!(flow.name, "Product");
+        assert_eq!(flow.from_port, Some(1));
+        assert_eq!(
+            flow.spec,
+            FlowSpec::Material {
+                mass: Some(MassSpec::Remainder),
+                energy: Some(EnergySpec::Remainder),
+            }
+        );
+    }
+
+    #[test]
+    fn example_opens_both_closed_sankeys_and_the_balance_table() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Examples").click();
+        harness.run();
+        harness.get_by_label("Basic balance").click();
+        harness.run();
+        assert_eq!(harness.state().document.flows.len(), 6);
+
+        harness.get_by_label("Mass Sankey").click();
+        harness.run();
+        harness.get_by_label("kg/h · Closed");
+        harness.get_by_label("Export SVG…");
+
+        harness.get_by_label("Energy Sankey").click();
+        harness.run();
+        harness.get_by_label("kW · Closed");
+
+        harness.get_by_label("Balance Table").click();
+        harness.run();
+        harness.get_by_label("107.50000");
+    }
+
+    #[test]
+    fn editing_a_blank_diagram_has_an_unsaved_changes_prompt() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Add process block").click();
+        harness.run();
+        assert_eq!(harness.state().document.blocks.len(), 1);
+        harness.get_by_label("New").click();
+        harness.run();
+        harness.get_by_label("Save changes?");
+        harness.get_by_label("Discard").click();
+        harness.run();
+        assert!(harness.state().document.blocks.is_empty());
+    }
+
+    #[test]
+    fn app_adopts_a_calculated_reference_and_updates_the_energy_sankey() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Examples").click();
+        harness.run();
+        harness.get_by_label("Basic balance").click();
+        harness.run();
+        harness.get_by_label("Process properties…").click();
+        harness.run();
+        harness.get_by_label("Select a process package").click();
+        harness.run();
+        let app = harness.state_mut();
+        app.properties_open = false;
+        app.document.energy_reference.clear();
+        let package = app.document.process_package.as_mut().unwrap();
+        package.components = vec!["methane".into()];
+        package.use_zero_interactions();
+        let feed = app
+            .document
+            .flows
+            .iter_mut()
+            .find(|flow| flow.name == "Feed")
+            .unwrap();
+        let FlowSpec::Material { energy, .. } = &mut feed.spec else {
+            unreachable!()
+        };
+        *energy = Some(EnergySpec::FromState);
+        feed.state = Some(block_balance::StreamState {
+            temperature_k: Some(350.0),
+            pressure_pa: Some(200_000.0),
+            mole_fractions: [("methane".into(), 1.0)].into(),
+        });
+        app.selected = Some(feed.id);
+        let id = feed.id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            harness.run();
+            if let Some(result) = harness
+                .state()
+                .property_worker
+                .result()
+                .and_then(|result| result.state(id))
+            {
+                assert!(result.is_ok(), "{result:?}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Property worker did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        harness.get_by_label("Use this energy reference").click();
+        harness.run();
+        assert!(!harness.state().document.energy_reference.is_empty());
+        harness.get_by_label("Energy Sankey").click();
+        harness.run();
+        harness.get_by_label("kW · Closed");
+    }
+}

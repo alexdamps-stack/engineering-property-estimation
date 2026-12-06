@@ -1,15 +1,13 @@
 //! Shared egui typography and dimensions for the desktop controls.
 
 use eframe::egui::{
-    Align, AsIdSalt, Color32, FontId, Grid, Id, Layout, RichText, Stroke, Style, TextStyle, Theme,
-    ThemePreference, Ui, vec2,
+    Align, AsIdSalt, Color32, Grid, Id, Layout, RichText, Stroke, Style, Theme, ThemePreference,
+    Ui, vec2,
 };
 
 use crate::appearance::ThemePreset;
 use crate::symbols::Theme as Palette;
 
-const CONTROL_HEIGHT: f32 = 22.0;
-const BODY_SIZE: f32 = 13.0;
 pub(crate) const PANEL_TOP_SPACE: f32 = 6.0;
 pub(crate) const SECTION_SPACE: f32 = 8.0;
 pub(crate) const TAG_WIDTH: f32 = 110.0;
@@ -22,7 +20,7 @@ pub(crate) fn install(ui: &mut Ui, preset: Option<ThemePreset>) {
     let previous = ctx.data(|data| data.get_temp::<Option<ThemePreset>>(installed));
     if previous != Some(preset) {
         if previous.is_none() {
-            ctx.all_styles_mut(apply);
+            ctx.all_styles_mut(engineering_desktop_style::apply);
         }
         let mut palette = None;
         for base in [Theme::Light, Theme::Dark] {
@@ -48,22 +46,6 @@ pub(crate) fn install(ui: &mut Ui, preset: Option<ThemePreset>) {
     }
     // Both the root UI and context-owned popups use the selected style.
     ui.set_style(ctx.global_style());
-}
-
-fn apply(style: &mut Style) {
-    for (role, font) in [
-        (TextStyle::Small, FontId::proportional(11.0)),
-        (TextStyle::Body, FontId::proportional(BODY_SIZE)),
-        (TextStyle::Button, FontId::proportional(BODY_SIZE)),
-        (TextStyle::Monospace, FontId::monospace(BODY_SIZE)),
-        (TextStyle::Heading, FontId::proportional(16.0)),
-    ] {
-        style.text_styles.insert(role, font);
-    }
-    style.drag_value_text_style = TextStyle::Monospace;
-    style.spacing.item_spacing = vec2(6.0, 4.0);
-    style.spacing.button_padding = vec2(6.0, 2.0);
-    style.spacing.interact_size = vec2(64.0, CONTROL_HEIGHT);
 }
 
 pub(crate) fn menu(style: &mut Style) {

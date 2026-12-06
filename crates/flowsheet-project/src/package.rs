@@ -2,114 +2,19 @@
 
 use std::sync::{Arc, OnceLock};
 
-use property_packages::{
-    AminePackage, CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage,
-    NrtlPackage,
-};
+pub use property_packages::PackageChoice;
+use property_packages::{AminePackage, FlowsheetPackage, PackageInput};
 use serde::{Deserialize, Serialize};
-use thermo_data::{
-    COMPONENT_DATASET_ID, ChemsepLiquidDensityDatabase, ComponentDatabase, CostaldDatabase,
-    LiquidDatabase, PseudoComponentInput,
-};
-use thermo_models::{
-    ActivityModel, CUBIC_TEMPERATURE_RANGE_K, CubicModel, CubicVariant, GERG_CALORIC_REFERENCE_ID,
-    GERG_DATA_REVISION, GERG_MODEL_VERSION, GergModel, HENRY_TEMPERATURE_RANGE_K, VaporModel,
-};
-use thermo_solvers::PhFlashOptions;
-use thermo_types::{ComponentId, Composition, CompositionBasis, DataMetadata, NormalizationPolicy};
+use thermo_data::{COMPONENT_DATASET_ID, PseudoComponentInput};
+use thermo_models::{CUBIC_TEMPERATURE_RANGE_K, CubicVariant};
 
 use crate::{Fingerprint, ProjectError};
 
 const LEGACY_PR_BM_ID: &str = "PR-exact-BM-Clapeyron-0.6.30";
 const LEGACY_COMPONENT_DATASET_ID: &str = "coolprop-7.2-cubic-cantera-3.2-nasa7";
 
-/// Property model supported by the flowsheet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PackageChoice {
-    /// Peng–Robinson (1976).
-    #[serde(rename = "PR")]
-    PengRobinson,
-    /// Peng–Robinson with the Boston–Mathias alpha extrapolation.
-    #[serde(rename = "PR-BM")]
-    PengRobinsonBostonMathias,
-    #[serde(rename = "SRK")]
-    SoaveRedlichKwong,
-    #[serde(rename = "GERG-2008")]
-    Gerg2008,
-    #[serde(rename = "EOS-CG-2021")]
-    EosCg2021,
-    #[serde(rename = "NRTL-IG")]
-    NrtlIdealGas,
-    #[serde(rename = "Aqueous-Henry-IG")]
-    AqueousHenryIdealGas,
-    /// Experimental aqueous MEA equilibrium CO₂ partial-pressure estimate.
-    #[serde(rename = "Amine")]
-    Amine,
-}
-
 /// Existing name for the PR and PR-BM selection API.
 pub type CubicVariantChoice = PackageChoice;
-
-impl PackageChoice {
-    pub const ALL: [Self; 8] = [
-        Self::PengRobinsonBostonMathias,
-        Self::PengRobinson,
-        Self::SoaveRedlichKwong,
-        Self::Gerg2008,
-        Self::EosCg2021,
-        Self::NrtlIdealGas,
-        Self::AqueousHenryIdealGas,
-        Self::Amine,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::PengRobinson => "PR",
-            Self::PengRobinsonBostonMathias => "PR-BM",
-            Self::SoaveRedlichKwong => "SRK",
-            Self::Gerg2008 => "GERG-2008",
-            Self::EosCg2021 => "EOS-CG-2021",
-            Self::NrtlIdealGas => "NRTL-IG",
-            Self::AqueousHenryIdealGas => "Aqueous-Henry-IG",
-            Self::Amine => AminePackage::LABEL,
-        }
-    }
-
-    pub fn temperature_range(self) -> [f64; 2] {
-        match self {
-            Self::Gerg2008 => GergPackage::TEMPERATURE_RANGE_K,
-            Self::EosCg2021 => EosCgPackage::TEMPERATURE_RANGE_K,
-            Self::NrtlIdealGas => NrtlPackage::TEMPERATURE_RANGE_K,
-            Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
-            Self::Amine => AminePackage::TEMPERATURE_RANGE_K,
-            _ => CUBIC_TEMPERATURE_RANGE_K,
-        }
-    }
-
-    fn cubic_model(self) -> Option<CubicVariant> {
-        match self {
-            Self::PengRobinson => Some(CubicVariant::PengRobinson),
-            Self::PengRobinsonBostonMathias => Some(CubicVariant::PengRobinsonBostonMathias),
-            Self::SoaveRedlichKwong => Some(CubicVariant::SoaveRedlichKwong),
-            Self::Gerg2008
-            | Self::EosCg2021
-            | Self::NrtlIdealGas
-            | Self::AqueousHenryIdealGas
-            | Self::Amine => None,
-        }
-    }
-
-    pub fn uses_kij(self) -> bool {
-        self.cubic_model().is_some()
-    }
-
-    /// Whether the package can carry petroleum pseudo-components (#229).
-    /// Only the cubic packages characterise them; the others have fixed
-    /// component sets with embedded data.
-    pub fn supports_pseudo_components(self) -> bool {
-        self.cubic_model().is_some()
-    }
-}
 
 /// The project package and component roster. Stream cutters can assign
 /// a compatible alternate model downstream.
@@ -201,20 +106,12 @@ impl PackageSelection {
 
     /// Identifiers of all components in the embedded database.
     pub fn available_components() -> Result<Vec<String>, ProjectError> {
-        let db = ComponentDatabase::embedded().map_err(|e| ProjectError::Package(e.to_string()))?;
-        Ok(db.components().iter().map(|c| c.id().to_string()).collect())
+        property_packages::available_components().map_err(|error| ProjectError::Package(error.0))
     }
 
     pub fn available_components_for(variant: PackageChoice) -> Result<Vec<String>, ProjectError> {
-        match variant {
-            PackageChoice::Gerg2008 => Ok(GergPackage::COMPONENTS.map(String::from).to_vec()),
-            PackageChoice::EosCg2021 => Ok(EosCgPackage::COMPONENTS.map(String::from).to_vec()),
-            PackageChoice::NrtlIdealGas => Ok(NrtlPackage::COMPONENTS.map(String::from).to_vec()),
-            PackageChoice::AqueousHenryIdealGas => NrtlPackage::aqueous_henry_components()
-                .map_err(|error| ProjectError::Package(error.to_string())),
-            PackageChoice::Amine => Ok(AminePackage::COMPONENTS.map(String::from).to_vec()),
-            _ => Self::available_components(),
-        }
+        property_packages::available_components_for(variant)
+            .map_err(|error| ProjectError::Package(error.0))
     }
 
     /// Why this selection cannot switch to `variant` without losing or
@@ -391,213 +288,28 @@ impl PackageSelection {
     }
 
     fn build_with_model(&self) -> Result<(Arc<dyn FlowsheetPackage>, Provenance), ProjectError> {
-        let package = |e: &dyn std::fmt::Display| ProjectError::Package(e.to_string());
-        if self.components.is_empty() {
-            return Err(ProjectError::Package(
-                "select at least one component".into(),
-            ));
+        let (package, metadata) = PackageInput {
+            variant: self.variant,
+            components: &self.components,
+            kij: &self.kij,
+            interaction_source: &self.interaction_source,
+            ph_minimum_temperature_k: self.ph_minimum_temperature_k,
+            ph_maximum_temperature_k: self.ph_maximum_temperature_k,
+            pseudo_components: &self.pseudo_components,
         }
-        if !self.pseudo_components.is_empty() && !self.variant.supports_pseudo_components() {
-            return Err(ProjectError::Package(format!(
-                "{} does not support petroleum pseudo-components; select PR, PR-BM or SRK",
-                self.variant.label()
-            )));
-        }
-        let (lo, hi) = (self.ph_minimum_temperature_k, self.ph_maximum_temperature_k);
-        let [t_lo, t_hi] = self.variant.temperature_range();
-        if self.variant == PackageChoice::Amine {
-            if !self.kij.is_empty()
-                || !self.interaction_source.is_empty()
-                || [lo, hi] != [t_lo, t_hi]
-            {
-                return Err(ProjectError::Package(format!(
-                    "{} uses a fixed screening interval of {t_lo}–{t_hi} K and accepts no cubic interactions.",
-                    self.variant.label()
-                )));
-            }
-            let amine = AminePackage::new(self.components.clone()).map_err(|e| package(&e))?;
-            let model = AminePackage::model_metadata();
-            let data = AminePackage::data_metadata();
-            return Ok((
-                Arc::new(amine),
-                Provenance {
-                    engine: crate::ENGINE_REVISION.into(),
-                    model: model.identifier,
-                    model_version: model.implementation_version,
-                    data: data.identifier,
-                    data_version: data.version,
-                    caloric_reference: None,
-                },
-            ));
-        }
-        if !(lo.is_finite() && hi.is_finite() && (t_lo..=t_hi).contains(&lo))
-            || !(t_lo..=t_hi).contains(&hi)
-            || lo >= hi
-        {
-            return Err(ProjectError::Package(format!(
-                "PH search interval must be ordered and within {t_lo}..{t_hi} K"
-            )));
-        }
-        let entries = self
-            .components
-            .iter()
-            .map(|id| Ok((ComponentId::new(id.clone()).map_err(|e| package(&e))?, 1.0)))
-            .collect::<Result<Vec<_>, ProjectError>>()?;
-        // The fractions only seed the model; each calculation supplies its own.
-        let composition = Composition::new(
-            CompositionBasis::Mole,
-            entries,
-            NormalizationPolicy::Normalize,
-        )
-        .map_err(|e| package(&e))?;
-        let Some(cubic_variant) = self.variant.cubic_model() else {
-            if !self.kij.is_empty() || !self.interaction_source.is_empty() {
-                return Err(ProjectError::Package(format!(
-                    "{} uses embedded interactions. Clear the cubic matrix and source.",
-                    self.variant.label()
-                )));
-            }
-            if self.variant == PackageChoice::EosCg2021 {
-                let model = EosCgPackage::new(self.components.clone(), [lo, hi])
-                    .map_err(|e| package(&e))?;
-                let provenance = Provenance {
-                    engine: crate::ENGINE_REVISION.into(),
-                    model: self.variant.label().into(),
-                    model_version: EosCgPackage::VERSION.into(),
-                    data: EosCgPackage::DATA.into(),
-                    data_version: EosCgPackage::DATA_VERSION.into(),
-                    caloric_reference: Some(EosCgPackage::REFERENCE.into()),
-                };
-                return Ok((Arc::new(model), provenance));
-            }
-            if self.variant == PackageChoice::AqueousHenryIdealGas {
-                let model = ActivityModel::aqueous_henry(&composition).map_err(|e| package(&e))?;
-                let provenance = Provenance {
-                    engine: crate::ENGINE_REVISION.into(),
-                    model: self.variant.label().into(),
-                    model_version: model.metadata().implementation_version,
-                    data: model.data_metadata().identifier.clone(),
-                    data_version: model.data_metadata().version.clone(),
-                    caloric_reference: Some(ActivityModel::caloric_reference().identifier),
-                };
-                let package_model = NrtlPackage::new(model, [lo, hi]).map_err(|e| package(&e))?;
-                return Ok((Arc::new(package_model), provenance));
-            }
-            if self.variant == PackageChoice::NrtlIdealGas {
-                let components = ComponentDatabase::embedded().map_err(|e| package(&e))?;
-                let liquids = LiquidDatabase::embedded().map_err(|e| package(&e))?;
-                let model = ActivityModel::from_databases(
-                    &components,
-                    &liquids,
-                    &composition,
-                    VaporModel::IdealGas,
-                )
-                .map_err(|e| package(&e))?;
-                let metadata = model.metadata();
-                let component_data =
-                    components.metadata_for(self.components.iter().map(String::as_str));
-                let liquid_data = liquids.metadata();
-                let provenance = Provenance {
-                    engine: crate::ENGINE_REVISION.into(),
-                    model: self.variant.label().into(),
-                    model_version: metadata.implementation_version,
-                    data: format!("{} + {}", component_data.identifier, liquid_data.identifier),
-                    data_version: format!("{} + {}", component_data.version, liquid_data.version),
-                    caloric_reference: Some(ActivityModel::caloric_reference().identifier),
-                };
-                let nrtl = NrtlPackage::new(model, [lo, hi]).map_err(|e| package(&e))?;
-                return Ok((Arc::new(nrtl), provenance));
-            }
-            let model = GergModel::new(&composition).map_err(|e| package(&e))?;
-            let gerg = GergPackage::new(model, [lo, hi]).map_err(|e| package(&e))?;
-            let provenance = Provenance {
+        .build()
+        .map_err(|error| ProjectError::Package(error.0))?;
+        Ok((
+            package,
+            Provenance {
                 engine: crate::ENGINE_REVISION.into(),
-                model: self.variant.label().into(),
-                model_version: GERG_MODEL_VERSION.into(),
-                data: "NIST AGA8 GERG2008 2.01".into(),
-                data_version: GERG_DATA_REVISION.into(),
-                caloric_reference: Some(GERG_CALORIC_REFERENCE_ID.into()),
-            };
-            return Ok((Arc::new(gerg), provenance));
-        };
-        let options = PhFlashOptions {
-            minimum_temperature_k: lo,
-            maximum_temperature_k: hi,
-            ..Default::default()
-        };
-        if !self.pseudo_components.is_empty()
-            || self
-                .components
-                .iter()
-                .any(|id| id.starts_with(thermo_data::PSEUDO_COMPONENT_PREFIX))
-        {
-            let cubic = property_packages::cubic_package_with_pseudo_components(
-                cubic_variant,
-                &self.components,
-                &self.pseudo_components,
-                self.kij.clone(),
-                self.interaction_source.clone(),
-                options,
-            )
-            .map_err(|e| package(&e))?;
-            let db = property_packages::pseudo_component_database(
-                &self.components,
-                &self.pseudo_components,
-            )
-            .map_err(|e| package(&e))?;
-            let data = db.metadata_for(self.components.iter().map(String::as_str));
-            let provenance = provenance_of(cubic.model(), data);
-            return Ok((Arc::new(cubic), provenance));
-        }
-        let db = ComponentDatabase::embedded().map_err(|e| package(&e))?;
-        let model = CubicModel::new(
-            &db,
-            &composition,
-            cubic_variant,
-            self.kij.clone(),
-            self.interaction_source.clone(),
-        )
-        .map_err(|e| package(&e))?;
-        let data = db.metadata_for(self.components.iter().map(String::as_str));
-        let [minimum, maximum] = model.caloric_temperature_range();
-        if lo.max(minimum) >= hi.min(maximum) {
-            return Err(ProjectError::Package(format!(
-                "PH search bounds do not overlap the component caloric interval {minimum}..={maximum} K"
-            )));
-        }
-        let provenance = provenance_of(&model, data);
-        // Separately labelled engineering liquid density (#228). It does not
-        // change any EOS result, so the provenance and fingerprints of the
-        // equilibrium results are unchanged; each density carries its own
-        // model and data versions.
-        let ids: Vec<&str> = self.components.iter().map(String::as_str).collect();
-        let costald = CostaldDatabase::embedded().map_err(|e| package(&e))?;
-        let mut cubic = CubicPackage::new(model, options);
-        if ids.iter().all(|id| costald.get(id).is_ok()) {
-            let density = CostaldLiquidDensity::from_databases(
-                &db,
-                &costald,
-                &ChemsepLiquidDensityDatabase::embedded().map_err(|e| package(&e))?,
-                &ids,
-            )
-            .map_err(|e| package(&e))?;
-            cubic = cubic
-                .with_engineering_liquid_density(density)
-                .map_err(|e| package(&e))?;
-        }
-        Ok((Arc::new(cubic), provenance))
-    }
-}
-
-fn provenance_of(model: &CubicModel, data: DataMetadata) -> Provenance {
-    let m = model.metadata();
-    Provenance {
-        engine: crate::ENGINE_REVISION.into(),
-        model: m.identifier,
-        model_version: m.implementation_version,
-        data: data.identifier,
-        data_version: data.version,
-        caloric_reference: None,
+                model: metadata.model,
+                model_version: metadata.model_version,
+                data: metadata.data,
+                data_version: metadata.data_version,
+                caloric_reference: metadata.caloric_reference,
+            },
+        ))
     }
 }
 

@@ -44,13 +44,9 @@ impl MaterialStream {
     /// Mass flow from the phase molar masses (rho * molar volume), kg/s.
     /// The empty outlet carries zero mass without a fabricated molar mass.
     pub fn mass_flow_kg_s(&self) -> f64 {
-        self.state.as_ref().map_or(0.0, |s| {
-            self.molar_flow_mol_s
-                * s.phases
-                    .iter()
-                    .map(|p| p.phase_fraction * p.state.mass_density * p.state.molar_volume)
-                    .sum::<f64>()
-        })
+        self.state
+            .as_ref()
+            .map_or(0.0, |s| self.molar_flow_mol_s * s.molar_mass_kg_mol())
     }
 
     pub fn enthalpy_flow_w(&self) -> f64 {

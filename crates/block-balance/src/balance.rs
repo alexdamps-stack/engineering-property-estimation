@@ -1,0 +1,893 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use property_packages::utility::UtilityRates;
+
+use crate::{
+    Direction, Document, EnergyKind, EnergySpec, Flow, FlowMedium, FlowSpec, Id, MassSpec,
+    PropertyResults, Role,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quantity {
+    Mass,
+    Energy,
+}
+
+impl Quantity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mass => "Mass",
+            Self::Energy => "Energy",
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Mass => "kg/h",
+            Self::Energy => "kW",
+        }
+    }
+
+    pub fn to_display(self, value: f64) -> f64 {
+        match self {
+            Self::Mass => value * 3600.0,
+            Self::Energy => value / 1000.0,
+        }
+    }
+
+    pub fn from_display(self, value: f64) -> f64 {
+        match self {
+            Self::Mass => value / 3600.0,
+            Self::Energy => value * 1000.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Rate {
+    Value(f64),
+    Missing,
+    Unresolved,
+    Invalid(&'static str),
+    NotApplicable,
+}
+
+impl Rate {
+    pub fn value(self) -> Option<f64> {
+        match self {
+            Self::Value(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Value(_) => "Known",
+            Self::Missing => "Missing input",
+            Self::Unresolved => "Needs other rates",
+            Self::Invalid(message) => message,
+            Self::NotApplicable => "—",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Empty,
+    Incomplete,
+    Unbalanced,
+    Closed,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Empty => "No flows",
+            Self::Incomplete => "Incomplete",
+            Self::Unbalanced => "Unbalanced",
+            Self::Closed => "Closed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Balance {
+    pub inlet: Option<f64>,
+    pub outlet: Option<f64>,
+    pub residual: Option<f64>,
+    pub status: Status,
+}
+
+/// External transfers on each side of the plant boundary, in watts.
+#[derive(Debug)]
+pub struct EnergyBoundaryRates {
+    pub kind: Option<EnergyKind>,
+    pub inlet: Option<f64>,
+    pub outlet: Option<f64>,
+}
+
+#[derive(Debug)]
+pub struct Evaluation {
+    mass: QuantityResult,
+    energy: QuantityResult,
+    properties: PropertyResults,
+}
+
+#[derive(Debug)]
+struct QuantityResult {
+    rates: BTreeMap<Id, Rate>,
+    blocks: BTreeMap<Id, Balance>,
+    boundary: Balance,
+    energy_boundary_rates: Vec<EnergyBoundaryRates>,
+    missing_ports: BTreeMap<Id, Vec<(Direction, String)>>,
+}
+
+#[derive(Debug, Default)]
+struct Ports {
+    inlet: Vec<usize>,
+    outlet: Vec<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum Rule {
+    Value(f64),
+    Share(f64),
+    MaterialShare(f64),
+    Remainder,
+    Missing,
+    Pending,
+    Invalid(&'static str),
+    NotApplicable,
+}
+
+impl Document {
+    pub fn evaluate(&self) -> Evaluation {
+        let results = self.property_request().calculate();
+        self.evaluate_with_properties(Some(&results))
+    }
+
+    /// Builds both balances from the current inputs and an optional completed
+    /// property calculation. Results from older inputs are discarded.
+    pub fn evaluate_with_properties(&self, results: Option<&PropertyResults>) -> Evaluation {
+        let request = self.property_request();
+        let properties = results
+            .filter(|results| results.is_current(&request))
+            .cloned()
+            .unwrap_or_default();
+        let mut ports: BTreeMap<_, _> = self
+            .blocks
+            .iter()
+            .map(|block| (block.id, Ports::default()))
+            .collect();
+        for (index, flow) in self.flows.iter().enumerate() {
+            ports.entry(flow.from).or_default().outlet.push(index);
+            ports.entry(flow.to).or_default().inlet.push(index);
+        }
+        let source: BTreeMap<_, _> = self
+            .blocks
+            .iter()
+            .map(|block| (block.id, block.role))
+            .collect();
+        let mass = resolve(self, Quantity::Mass, &ports, &source, None, &properties);
+        let energy = resolve(
+            self,
+            Quantity::Energy,
+            &ports,
+            &source,
+            Some(&mass),
+            &properties,
+        );
+        Evaluation {
+            mass,
+            energy,
+            properties,
+        }
+    }
+}
+
+impl Evaluation {
+    pub fn properties(&self) -> &PropertyResults {
+        &self.properties
+    }
+
+    pub fn infer_utility_rate(
+        &self,
+        document: &Document,
+        flow: &Flow,
+    ) -> Option<Result<UtilityRates, String>> {
+        if !flow.energy_kind.allows_thermal_utility() {
+            return None;
+        }
+        let result = self.properties.utility(flow.id)?;
+        let value = self.rate(Quantity::Energy, flow.id).value()?;
+        Some(result.as_ref().map_err(Clone::clone).and_then(|utility| {
+            let sign = utility_sign(document, flow)
+                .ok_or("Assign a utility to a boundary energy flow.")?;
+            utility
+                .infer_mass_rate(sign * value)
+                .map_err(|error| error.to_string())
+        }))
+    }
+
+    fn result(&self, quantity: Quantity) -> &QuantityResult {
+        match quantity {
+            Quantity::Mass => &self.mass,
+            Quantity::Energy => &self.energy,
+        }
+    }
+
+    pub fn rate(&self, quantity: Quantity, id: Id) -> Rate {
+        self.result(quantity)
+            .rates
+            .get(&id)
+            .copied()
+            .unwrap_or(Rate::NotApplicable)
+    }
+
+    pub fn block(&self, quantity: Quantity, id: Id) -> Option<Balance> {
+        self.result(quantity).blocks.get(&id).copied()
+    }
+
+    pub fn missing_ports(&self, quantity: Quantity, id: Id) -> &[(Direction, String)] {
+        self.result(quantity)
+            .missing_ports
+            .get(&id)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn boundary(&self, quantity: Quantity) -> Balance {
+        self.result(quantity).boundary
+    }
+
+    pub fn energy_boundary_rates(&self) -> &[EnergyBoundaryRates] {
+        &self.energy.energy_boundary_rates
+    }
+
+    pub fn status(&self, quantity: Quantity) -> Status {
+        let result = self.result(quantity);
+        let statuses = std::iter::once(result.boundary.status)
+            .chain(result.blocks.values().map(|balance| balance.status));
+        let mut status = Status::Empty;
+        for next in statuses {
+            match (status, next) {
+                (_, Status::Incomplete) => return Status::Incomplete,
+                (_, Status::Unbalanced) => status = Status::Unbalanced,
+                (Status::Empty, Status::Closed) => status = Status::Closed,
+                _ => {}
+            }
+        }
+        status
+    }
+
+    pub fn csv(&self, document: &Document) -> String {
+        let names: BTreeMap<_, _> = document
+            .blocks
+            .iter()
+            .map(|block| (block.id, block.name.as_str()))
+            .collect();
+        let mut csv = String::from(
+            "type,id,name,from,to,quantity,unit,value,inflow,outflow,residual,status,origin,energy_reference,model,model_version,data,data_version,energy_type\r\n",
+        );
+        for quantity in [Quantity::Mass, Quantity::Energy] {
+            let unit = quantity.unit();
+            let label = quantity.label();
+            let reference = if quantity == Quantity::Energy {
+                &document.energy_reference
+            } else {
+                ""
+            };
+            for flow in &document.flows {
+                let rate = self.rate(quantity, flow.id);
+                if rate == Rate::NotApplicable {
+                    continue;
+                }
+                let from = names.get(&flow.from).copied().unwrap_or_default();
+                let to = names.get(&flow.to).copied().unwrap_or_default();
+                let value = rate
+                    .value()
+                    .map(|value| quantity.to_display(value).to_string())
+                    .unwrap_or_default();
+                let property_backed = quantity == Quantity::Energy
+                    && matches!(
+                        flow.spec,
+                        FlowSpec::Material {
+                            energy: Some(EnergySpec::FromState),
+                            ..
+                        }
+                    );
+                let metadata = self.properties.package.as_ref().filter(|_| property_backed);
+                let utility = (quantity == Quantity::Energy)
+                    .then(|| self.properties.utility(flow.id))
+                    .flatten();
+                let state_reference = if property_backed {
+                    self.properties
+                        .state(flow.id)
+                        .and_then(|state| state.as_ref().ok())
+                        .map_or(reference, |state| &state.caloric_reference)
+                } else {
+                    reference
+                };
+                let (reference, model, model_version, data, data_version) =
+                    if let Some(Ok(utility)) = utility {
+                        (
+                            utility.caloric_reference.identifier.as_str(),
+                            utility.model.identifier.as_str(),
+                            utility.model.implementation_version.as_str(),
+                            utility.data.identifier.as_str(),
+                            utility.data.version.as_str(),
+                        )
+                    } else if let Some(metadata) = metadata {
+                        (
+                            state_reference,
+                            metadata.model.as_str(),
+                            metadata.model_version.as_str(),
+                            metadata.data.as_str(),
+                            metadata.data_version.as_str(),
+                        )
+                    } else {
+                        (state_reference, "", "", "", "")
+                    };
+                let details = if property_backed && rate.value().is_none() {
+                    self.properties
+                        .state(flow.id)
+                        .and_then(|state| state.as_ref().err())
+                        .or(self.properties.setup_error.as_ref())
+                        .map_or_else(|| rate.status(), String::as_str)
+                } else if let Some(Err(error)) = utility
+                    && rate.value().is_none()
+                {
+                    error
+                } else {
+                    rate.status()
+                };
+                let energy_type = if quantity == Quantity::Energy {
+                    flow.energy_label()
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    csv,
+                    "flow,{},{},{},{},{label},{unit},{value},,,,{},{},{},{},{},{},{},{}\r\n",
+                    flow.id,
+                    csv_text(&flow.name),
+                    csv_text(from),
+                    csv_text(to),
+                    csv_text(details),
+                    origin(flow, quantity),
+                    csv_text(reference),
+                    csv_text(model),
+                    csv_text(model_version),
+                    csv_text(data),
+                    csv_text(data_version),
+                    csv_text(energy_type)
+                );
+            }
+            let boundary = std::iter::once((0, "Plant boundary", self.boundary(quantity)));
+            let blocks = document.blocks.iter().filter_map(|block| {
+                self.block(quantity, block.id)
+                    .map(|balance| (block.id, block.name.as_str(), balance))
+            });
+            for (id, name, balance) in boundary.chain(blocks) {
+                let mut status = balance.status.label().to_owned();
+                for (direction, port) in self.missing_ports(quantity, id) {
+                    let _ = write!(status, " · {} {} is unconnected", direction.label(), port);
+                }
+                let [inlet, outlet, residual] = [balance.inlet, balance.outlet, balance.residual]
+                    .map(|value| {
+                        value
+                            .map(|value| quantity.to_display(value).to_string())
+                            .unwrap_or_default()
+                    });
+                let _ = write!(
+                    csv,
+                    "balance,{id},{},,,{label},{unit},,{inlet},{outlet},{residual},{},,{},,,,,\r\n",
+                    csv_text(name),
+                    csv_text(&status),
+                    csv_text(reference)
+                );
+            }
+        }
+        csv
+    }
+}
+
+fn csv_text(value: &str) -> String {
+    let prefix = if value.trim_start().starts_with(['=', '+', '-', '@'])
+        || value.starts_with(['\t', '\r', '\n'])
+    {
+        "'"
+    } else {
+        ""
+    };
+    format!("\"{prefix}{}\"", value.replace('"', "\"\""))
+}
+
+fn origin(flow: &Flow, quantity: Quantity) -> &'static str {
+    match (quantity, &flow.spec) {
+        (
+            Quantity::Mass,
+            FlowSpec::Material {
+                mass: Some(MassSpec::Fixed(_)),
+                ..
+            },
+        ) => "Fixed rate",
+        (
+            Quantity::Mass,
+            FlowSpec::Material {
+                mass: Some(MassSpec::Share(_)),
+                ..
+            },
+        ) => "Inlet share",
+        (
+            Quantity::Mass,
+            FlowSpec::Material {
+                mass: Some(MassSpec::Remainder),
+                ..
+            },
+        ) => "Remainder",
+        (Quantity::Energy, FlowSpec::Material { energy, .. } | FlowSpec::Energy { energy }) => {
+            match energy {
+                Some(EnergySpec::Fixed(_)) => "Fixed rate",
+                Some(EnergySpec::SpecificEnthalpy(_)) => "Specific enthalpy",
+                Some(EnergySpec::FromState) => "Temperature-pressure flash",
+                Some(EnergySpec::FromUtility) => "Utility flow and enthalpy change",
+                Some(EnergySpec::InletShare(_)) => "Inlet energy share",
+                Some(EnergySpec::FollowMassSplit) => "Energy proportional to outlet mass",
+                Some(EnergySpec::Remainder) => "Remainder",
+                None => "",
+            }
+        }
+        _ => "",
+    }
+}
+
+fn rule(
+    document: &Document,
+    flow: &Flow,
+    quantity: Quantity,
+    mass: Option<&QuantityResult>,
+    properties: &PropertyResults,
+) -> Rule {
+    if quantity == Quantity::Mass {
+        return match flow.spec {
+            FlowSpec::Material { mass, .. } => match mass {
+                Some(MassSpec::Fixed(value)) if value >= 0.0 => Rule::Value(value),
+                Some(MassSpec::Fixed(_)) => Rule::Invalid("Invalid mass rate"),
+                Some(MassSpec::Share(value)) if (0.0..=1.0).contains(&value) => Rule::Share(value),
+                Some(MassSpec::Share(_)) => Rule::Invalid("Share must be between 0 and 100%"),
+                Some(MassSpec::Remainder) => Rule::Remainder,
+                None => Rule::Missing,
+            },
+            FlowSpec::Energy { .. } => Rule::NotApplicable,
+        };
+    }
+    if !document.energy_enabled {
+        return Rule::NotApplicable;
+    }
+    let (energy, material) = match flow.spec {
+        FlowSpec::Material { energy, .. } => (energy, true),
+        FlowSpec::Energy { energy } => (energy, false),
+    };
+    let inlet_mass = mass
+        .and_then(|result| result.blocks.get(&flow.from))
+        .and_then(|balance| balance.inlet);
+    let mass = mass
+        .and_then(|result| result.rates.get(&flow.id))
+        .and_then(|rate| rate.value());
+    if material && mass == Some(0.0) {
+        return match energy {
+            Some(EnergySpec::Fixed(value)) if value != 0.0 => {
+                Rule::Invalid("Zero mass cannot carry energy")
+            }
+            Some(EnergySpec::Remainder) => Rule::Remainder,
+            Some(EnergySpec::InletShare(value)) if (0.0..=1.0).contains(&value) => {
+                Rule::Share(value)
+            }
+            Some(EnergySpec::InletShare(_)) => {
+                Rule::Invalid("Energy share must be between 0 and 100%")
+            }
+            _ => Rule::Value(0.0),
+        };
+    }
+    if energy == Some(EnergySpec::FromState) && material {
+        let enthalpy = match properties.state(flow.id) {
+            Some(Ok(state)) => state,
+            Some(Err(_)) => return Rule::Invalid("Property state could not be calculated"),
+            None if properties.setup_error.is_some() => {
+                return Rule::Invalid("Property package could not be prepared");
+            }
+            None => return Rule::Pending,
+        };
+        if document.energy_reference.trim() != enthalpy.caloric_reference {
+            return Rule::Invalid("Adopt the property's caloric reference");
+        }
+        return mass.map_or(
+            Rule::Invalid("Property enthalpy needs a mass rate"),
+            |mass| Rule::Value(mass * enthalpy.specific_enthalpy_j_kg),
+        );
+    }
+    if energy == Some(EnergySpec::FromUtility) && !material {
+        return utility_duty(document, flow, properties);
+    }
+    if material && energy.is_some() && document.energy_reference.trim().is_empty() {
+        return Rule::Invalid("Declare the material energy reference");
+    }
+    match energy {
+        Some(EnergySpec::Fixed(value)) if material || value >= 0.0 => Rule::Value(value),
+        Some(EnergySpec::Fixed(_)) => Rule::Invalid("Energy links require a nonnegative rate"),
+        Some(EnergySpec::SpecificEnthalpy(value)) if material => mass.map_or(
+            Rule::Invalid("Specific enthalpy needs a mass rate"),
+            |mass| Rule::Value(mass * value),
+        ),
+        Some(EnergySpec::SpecificEnthalpy(_)) => {
+            Rule::Invalid("Specific enthalpy requires a material link")
+        }
+        Some(EnergySpec::FromState) => Rule::Invalid("Property enthalpy requires a material link"),
+        Some(EnergySpec::FromUtility) => Rule::Invalid("Utility duty requires an energy link"),
+        Some(EnergySpec::InletShare(value)) if (0.0..=1.0).contains(&value) => Rule::Share(value),
+        Some(EnergySpec::InletShare(_)) => Rule::Invalid("Energy share must be between 0 and 100%"),
+        Some(EnergySpec::FollowMassSplit) if material => match mass.zip(inlet_mass) {
+            Some((outlet, inlet))
+                if inlet > 0.0 && outlet - inlet <= 16.0 * f64::EPSILON * inlet =>
+            {
+                Rule::MaterialShare((outlet / inlet).min(1.0))
+            }
+            Some(_) => Rule::Invalid("The outlet mass exceeds the available inlet mass"),
+            None => Rule::Invalid("A mass split needs known inlet and outlet rates"),
+        },
+        Some(EnergySpec::FollowMassSplit) => Rule::Invalid("A mass split requires a material link"),
+        Some(EnergySpec::Remainder) => Rule::Remainder,
+        None => Rule::Missing,
+    }
+}
+
+fn utility_sign(document: &Document, flow: &Flow) -> Option<f64> {
+    let from = document
+        .blocks
+        .iter()
+        .find(|block| block.id == flow.from)?
+        .role;
+    let to = document
+        .blocks
+        .iter()
+        .find(|block| block.id == flow.to)?
+        .role;
+    match (from, to) {
+        (Role::Source, Role::Process) => Some(1.0),
+        (Role::Process, Role::Sink) => Some(-1.0),
+        _ => None,
+    }
+}
+
+fn utility_duty(document: &Document, flow: &Flow, properties: &PropertyResults) -> Rule {
+    if !flow.energy_kind.allows_thermal_utility() {
+        return Rule::Invalid("Thermal utilities require a heat or cooling link");
+    }
+    let Some(sign) = utility_sign(document, flow) else {
+        return Rule::Invalid("Assign a utility to a boundary energy flow");
+    };
+    let Some(entry) = &flow.utility else {
+        return Rule::Invalid("Set the utility service and its supply and return states");
+    };
+    let Some(rate) = entry.mass_rate_kg_s else {
+        return Rule::Missing;
+    };
+    if !rate.is_finite() || rate < 0.0 {
+        return Rule::Invalid("Set a nonnegative utility mass rate");
+    }
+    let utility = match properties.utility(flow.id) {
+        Some(Ok(utility)) => utility,
+        Some(Err(_)) => return Rule::Invalid("Utility states could not be calculated"),
+        None => return Rule::Pending,
+    };
+    let Some(heat) = utility.heat_to_process_j_kg() else {
+        return Rule::Invalid("The utility needs a defined water balance");
+    };
+    let duty = sign * rate * heat;
+    if duty < 0.0 || (rate > 0.0 && heat != 0.0 && duty == 0.0) {
+        Rule::Invalid(
+            "Utility state change is incompatible with the energy link direction or range",
+        )
+    } else {
+        Rule::Value(duty)
+    }
+}
+
+fn resolve(
+    document: &Document,
+    quantity: Quantity,
+    ports: &BTreeMap<Id, Ports>,
+    roles: &BTreeMap<Id, Role>,
+    mass: Option<&QuantityResult>,
+    properties: &PropertyResults,
+) -> QuantityResult {
+    let missing_ports = unconnected_ports(document, quantity);
+    let rules: Vec<_> = document
+        .flows
+        .iter()
+        .map(|flow| {
+            let energy = flow.spec.energy();
+            let outlet_rule = match quantity {
+                Quantity::Mass => matches!(
+                    flow.spec,
+                    FlowSpec::Material { mass: Some(spec), .. } if spec.is_outlet_rule()
+                ),
+                Quantity::Energy => {
+                    document.energy_enabled && energy.is_some_and(EnergySpec::is_outlet_rule)
+                }
+            };
+            if outlet_rule {
+                if roles.get(&flow.from) != Some(&Role::Process) {
+                    return Rule::Invalid("A calculated outlet must start at a process block");
+                }
+                let needs_material =
+                    quantity == Quantity::Mass || energy == Some(EnergySpec::FollowMassSplit);
+                let has_inlet = ports[&flow.from].inlet.iter().any(|&index| {
+                    !needs_material || document.flows[index].spec.medium() == FlowMedium::Material
+                });
+                if !has_inlet {
+                    return Rule::Invalid(if needs_material {
+                        "Connect a material inlet to calculate this outlet"
+                    } else {
+                        "Connect an inlet to calculate this energy outlet"
+                    });
+                }
+            }
+            rule(document, flow, quantity, mass, properties)
+        })
+        .collect();
+    let mut rates: Vec<_> = document
+        .flows
+        .iter()
+        .zip(&rules)
+        .map(|(flow, rule)| match *rule {
+            Rule::Value(value) => checked_rate(value, quantity),
+            Rule::Missing => Rate::Missing,
+            Rule::Pending => Rate::Invalid("Calculating property state"),
+            Rule::Invalid(message) => Rate::Invalid(message),
+            Rule::NotApplicable => Rate::NotApplicable,
+            Rule::Remainder | Rule::Share(_) | Rule::MaterialShare(_)
+                if missing_ports.get(&flow.from).is_some_and(|ports| {
+                    ports
+                        .iter()
+                        .any(|(direction, _)| *direction == Direction::Inlet)
+                }) =>
+            {
+                Rate::Invalid("Connect the required inlets")
+            }
+            Rule::Remainder if missing_ports.contains_key(&flow.from) => {
+                Rate::Invalid("Connect the required outlets before calculating a remainder")
+            }
+            Rule::Remainder
+                if ports[&flow.from]
+                    .outlet
+                    .iter()
+                    .filter(|&&index| matches!(rules[index], Rule::Remainder))
+                    .count()
+                    > 1 =>
+            {
+                Rate::Invalid("Specify at most one remainder per block")
+            }
+            Rule::Share(0.0) => Rate::Value(0.0),
+            Rule::Remainder | Rule::Share(_) | Rule::MaterialShare(_) => Rate::Unresolved,
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (index, flow) in document.flows.iter().enumerate() {
+            if rates[index] != Rate::Unresolved {
+                continue;
+            }
+            let block = &ports[&flow.from];
+            let rule = rules[index];
+            let inlet_flows = block.inlet.iter().copied().filter(|&inlet| {
+                !matches!(rule, Rule::MaterialShare(_))
+                    || document.flows[inlet].spec.medium() == FlowMedium::Material
+            });
+            let Some(inlet) = sum(inlet_flows, &rates) else {
+                continue;
+            };
+            let value = match rule {
+                Rule::Share(fraction) | Rule::MaterialShare(fraction) => inlet * fraction,
+                Rule::Remainder => {
+                    let Some(outlet) = sum(
+                        block.outlet.iter().copied().filter(|other| *other != index),
+                        &rates,
+                    ) else {
+                        continue;
+                    };
+                    let rest = inlet - outlet;
+                    if rest.abs() <= 16.0 * f64::EPSILON * inlet.abs().max(outlet.abs()) {
+                        0.0
+                    } else {
+                        rest
+                    }
+                }
+                _ => unreachable!("only calculated rules can be unresolved"),
+            };
+            rates[index] = if quantity == Quantity::Energy
+                && value < 0.0
+                && matches!(flow.spec, FlowSpec::Energy { .. })
+            {
+                Rate::Invalid("The calculated energy would flow into the block")
+            } else if quantity == Quantity::Energy
+                && value != 0.0
+                && mass.and_then(|result| result.rates.get(&flow.id)) == Some(&Rate::Value(0.0))
+            {
+                Rate::Invalid("Zero mass cannot carry energy")
+            } else {
+                checked_rate(value, quantity)
+            };
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    let blocks = roles
+        .iter()
+        .filter(|&(_, role)| *role == Role::Process)
+        .map(|(&id, _)| {
+            let ports = &ports[&id];
+            let mut result = balance(quantity, &rates, &ports.inlet, &ports.outlet);
+            if let Some(missing) = missing_ports.get(&id) {
+                for (direction, _) in missing {
+                    match direction {
+                        Direction::Inlet => result.inlet = None,
+                        Direction::Outlet => result.outlet = None,
+                    }
+                }
+                result.residual = None;
+                result.status = Status::Incomplete;
+            }
+            (id, result)
+        })
+        .collect();
+    let mut plant = Ports::default();
+    let mut by_energy_kind = BTreeMap::<Option<EnergyKind>, Ports>::new();
+    for (index, flow) in document.flows.iter().enumerate() {
+        let inlet = roles.get(&flow.from) == Some(&Role::Source);
+        let outlet = roles.get(&flow.to) == Some(&Role::Sink);
+        if inlet {
+            plant.inlet.push(index);
+        }
+        if outlet {
+            plant.outlet.push(index);
+        }
+        if quantity == Quantity::Energy && rates[index] != Rate::NotApplicable {
+            if inlet {
+                by_energy_kind
+                    .entry(flow.duty_kind())
+                    .or_default()
+                    .inlet
+                    .push(index);
+            }
+            if outlet {
+                by_energy_kind
+                    .entry(flow.duty_kind())
+                    .or_default()
+                    .outlet
+                    .push(index);
+            }
+        }
+    }
+    let energy_boundary_rates = by_energy_kind
+        .into_iter()
+        .map(|(kind, flows)| EnergyBoundaryRates {
+            kind,
+            inlet: total_rate(quantity, &rates, &flows.inlet),
+            outlet: total_rate(quantity, &rates, &flows.outlet),
+        })
+        .collect();
+    QuantityResult {
+        boundary: balance(quantity, &rates, &plant.inlet, &plant.outlet),
+        energy_boundary_rates,
+        blocks,
+        missing_ports,
+        rates: document
+            .flows
+            .iter()
+            .zip(rates)
+            .map(|(flow, rate)| (flow.id, rate))
+            .collect(),
+    }
+}
+
+fn unconnected_ports(
+    document: &Document,
+    quantity: Quantity,
+) -> BTreeMap<Id, Vec<(Direction, String)>> {
+    if quantity == Quantity::Energy && !document.energy_enabled {
+        return BTreeMap::new();
+    }
+    let connected: BTreeSet<_> = document
+        .flows
+        .iter()
+        .flat_map(|flow| {
+            [
+                flow.from_port.map(|port| (flow.from, port)),
+                flow.to_port.map(|port| (flow.to, port)),
+            ]
+            .into_iter()
+            .flatten()
+        })
+        .collect();
+    let mut missing = BTreeMap::<_, Vec<_>>::new();
+    for block in &document.blocks {
+        let Some(template) = &block.template else {
+            continue;
+        };
+        for (index, port) in template.ports.iter().enumerate() {
+            if port.required
+                && (quantity == Quantity::Energy
+                    || port.specification.medium() == FlowMedium::Material)
+                && !connected.contains(&(block.id, index))
+            {
+                missing
+                    .entry(block.id)
+                    .or_default()
+                    .push((port.direction, port.name.clone()));
+            }
+        }
+    }
+    missing
+}
+
+fn checked_rate(value: f64, quantity: Quantity) -> Rate {
+    if !value.is_finite() || !quantity.to_display(value).is_finite() {
+        Rate::Invalid("Rate exceeds the numeric range")
+    } else if quantity == Quantity::Mass && value < 0.0 {
+        Rate::Invalid("The remaining mass would flow into the block")
+    } else {
+        Rate::Value(value)
+    }
+}
+
+fn sum(indexes: impl Iterator<Item = usize>, rates: &[Rate]) -> Option<f64> {
+    indexes
+        .filter_map(|index| (rates[index] != Rate::NotApplicable).then_some(rates[index]))
+        .try_fold(0.0, |total, rate| rate.value().map(|value| total + value))
+        .filter(|value| value.is_finite())
+}
+
+fn balance(quantity: Quantity, rates: &[Rate], inlet: &[usize], outlet: &[usize]) -> Balance {
+    let present = inlet
+        .iter()
+        .chain(outlet)
+        .any(|&index| rates[index] != Rate::NotApplicable);
+    let total_in = total_rate(quantity, rates, inlet);
+    let total_out = total_rate(quantity, rates, outlet);
+    let residual = total_in
+        .zip(total_out)
+        .map(|(left, right)| left - right)
+        .filter(|value| quantity.to_display(*value).is_finite());
+    let magnitude = |indices: &[usize]| {
+        indices
+            .iter()
+            .filter_map(|&index| rates[index].value())
+            .map(|value| value.abs() * 1e-6)
+            .sum::<f64>()
+    };
+    let floor = match quantity {
+        Quantity::Mass => 1e-9,
+        Quantity::Energy => 1e-3,
+    };
+    let tolerance = magnitude(inlet).max(magnitude(outlet)).max(floor);
+    let status = match (present, residual) {
+        (false, _) => Status::Empty,
+        (_, None) => Status::Incomplete,
+        (_, Some(residual)) if residual.abs() <= tolerance => Status::Closed,
+        _ => Status::Unbalanced,
+    };
+    Balance {
+        inlet: total_in,
+        outlet: total_out,
+        residual,
+        status,
+    }
+}
+
+fn total_rate(quantity: Quantity, rates: &[Rate], indexes: &[usize]) -> Option<f64> {
+    sum(indexes.iter().copied(), rates).filter(|value| quantity.to_display(*value).is_finite())
+}

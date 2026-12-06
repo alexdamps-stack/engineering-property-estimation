@@ -7,155 +7,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::ProjectError;
 
-// IAPWS R7-97(2012), sections 3 and 8.2. The critical point has no distinct phases.
-const SATURATION_PRESSURE_PA: std::ops::Range<f64> = 611.213..22_064_000.0;
+use property_packages::utility::UtilitySpec;
+pub use property_packages::utility::{UtilityState, required_utility_package};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct UtilityProfileId(u64);
-
-/// A specified state in K and absolute Pa. Saturation choices specify pressure
-/// and, for wet steam, vapor mass fraction.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "condition", rename_all = "snake_case", deny_unknown_fields)]
-pub enum UtilityState {
-    /// Liquid water/condensate, aqueous glycol, or standard dry air, as selected by the service.
-    TemperaturePressure {
-        temperature_k: f64,
-        pressure_pa: f64,
-    },
-    SaturatedSteam {
-        pressure_pa: f64,
-    },
-    WetSteam {
-        pressure_pa: f64,
-        quality_mass_fraction: f64,
-    },
-    SuperheatedSteam {
-        temperature_k: f64,
-        pressure_pa: f64,
-    },
-    SaturatedCondensate {
-        pressure_pa: f64,
-    },
-    HumidAir {
-        temperature_k: f64,
-        pressure_pa: f64,
-        humidity_ratio_kg_kg_dry_air: f64,
-    },
-    /// Return from cooling at the supply pressure, with equilibrium drainage.
-    HumidAirCoolingReturn {
-        temperature_k: f64,
-    },
-}
-
-impl UtilityState {
-    fn validate(self, service: UtilityService, is_supply: bool) -> Result<(), &'static str> {
-        use UtilityService::{
-            DryAir, EthyleneGlycol, PropyleneGlycol, SteamHp, SteamLp, SteamMp, Water,
-        };
-        use UtilityState::*;
-
-        match (service, self) {
-            (SteamLp | SteamMp | SteamHp, SaturatedSteam { pressure_pa }) => {
-                saturation_pressure(pressure_pa)
-            }
-            (SteamLp | SteamMp | SteamHp, SaturatedCondensate { pressure_pa }) if !is_supply => {
-                saturation_pressure(pressure_pa)
-            }
-            (Water, SaturatedCondensate { pressure_pa }) => saturation_pressure(pressure_pa),
-            (
-                SteamLp | SteamMp | SteamHp,
-                WetSteam {
-                    pressure_pa,
-                    quality_mass_fraction,
-                },
-            ) => {
-                saturation_pressure(pressure_pa)?;
-                open_fraction(quality_mass_fraction)
-                    .then_some(())
-                    .ok_or("wet steam quality must be greater than 0 and less than 1")
-            }
-            (
-                SteamLp | SteamMp | SteamHp,
-                SuperheatedSteam {
-                    temperature_k,
-                    pressure_pa,
-                },
-            )
-            | (
-                Water | EthyleneGlycol | PropyleneGlycol | DryAir,
-                TemperaturePressure {
-                    temperature_k,
-                    pressure_pa,
-                },
-            ) => validate_tp(temperature_k, pressure_pa),
-            (
-                SteamLp | SteamMp | SteamHp,
-                TemperaturePressure {
-                    temperature_k,
-                    pressure_pa,
-                },
-            ) if !is_supply => validate_tp(temperature_k, pressure_pa),
-            (
-                UtilityService::HumidAir,
-                UtilityState::HumidAir {
-                    temperature_k,
-                    pressure_pa,
-                    humidity_ratio_kg_kg_dry_air,
-                },
-            ) => {
-                validate_tp(temperature_k, pressure_pa)?;
-                (humidity_ratio_kg_kg_dry_air.is_finite() && humidity_ratio_kg_kg_dry_air >= 0.0)
-                    .then_some(())
-                    .ok_or("humidity ratio must be finite and at least 0 kg water/kg dry air")
-            }
-            (UtilityService::HumidAir, HumidAirCoolingReturn { temperature_k }) if !is_supply => {
-                validate_temperature(temperature_k)
-            }
-            _ => Err("state condition is incompatible with the utility service"),
-        }
-    }
-}
-
-/// Model required for evaluating a service. Steam pressure tiers share IF97.
-pub fn required_utility_package(service: UtilityService) -> &'static str {
-    match service {
-        UtilityService::SteamLp
-        | UtilityService::SteamMp
-        | UtilityService::SteamHp
-        | UtilityService::Water => "IAPWS-IF97 water and steam",
-        UtilityService::EthyleneGlycol => "Aqueous ethylene glycol liquid correlations",
-        UtilityService::PropyleneGlycol => "Aqueous propylene glycol liquid correlations",
-        UtilityService::DryAir => "Lemmon standard dry-air equation of state",
-        UtilityService::HumidAir => "ASHRAE RP-1485 humid-air psychrometrics",
-    }
-}
-
-fn validate_tp(temperature_k: f64, pressure_pa: f64) -> Result<(), &'static str> {
-    validate_temperature(temperature_k)?;
-    if !pressure_pa.is_finite() || pressure_pa <= 0.0 {
-        return Err("absolute pressure must be finite and greater than 0 Pa");
-    }
-    Ok(())
-}
-
-fn validate_temperature(temperature_k: f64) -> Result<(), &'static str> {
-    (temperature_k.is_finite() && temperature_k > 0.0)
-        .then_some(())
-        .ok_or("temperature must be finite and greater than 0 K")
-}
-
-fn saturation_pressure(pressure_pa: f64) -> Result<(), &'static str> {
-    SATURATION_PRESSURE_PA
-        .contains(&pressure_pa)
-        .then_some(())
-        .ok_or("saturation pressure must be at least 611.213 Pa and below 22.064 MPa absolute")
-}
-
-fn open_fraction(value: f64) -> bool {
-    value > 0.0 && value < 1.0
-}
 
 /// Named supply/return state pair and composition for one utility service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -184,27 +41,16 @@ impl UtilityProfile {
         if self.name.trim().is_empty() {
             return Err(invalid("enter a profile name"));
         }
-        match self.service {
-            UtilityService::EthyleneGlycol | UtilityService::PropyleneGlycol => {
-                if !self.glycol_mass_fraction.is_some_and(open_fraction) {
-                    return Err(invalid(
-                        "glycol mass fraction must be greater than 0 and less than 1",
-                    ));
-                }
-            }
-            _ if self.glycol_mass_fraction.is_some() => {
-                return Err(invalid(
-                    "glycol concentration requires an aqueous glycol service",
-                ));
-            }
-            _ => {}
+        self.spec().validate().map_err(|error| invalid(&error))
+    }
+
+    pub(crate) fn spec(&self) -> UtilitySpec {
+        UtilitySpec {
+            service: self.service,
+            supply: self.supply,
+            return_state: self.return_state,
+            glycol_mass_fraction: self.glycol_mass_fraction,
         }
-        self.supply
-            .validate(self.service, true)
-            .map_err(|error| invalid(&format!("supply {error}")))?;
-        self.return_state
-            .validate(self.service, false)
-            .map_err(|error| invalid(&format!("return {error}")))
     }
 }
 

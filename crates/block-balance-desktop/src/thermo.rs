@@ -1,0 +1,486 @@
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+use block_balance::{
+    Document, PROCESS_MODELS, ProcessPackage, PropertyRequest, PropertyResults, StreamState,
+    UtilityEntry, UtilityService, UtilityState, available_components_for, required_utility_package,
+};
+use eframe::egui::{self, ComboBox, DragValue, ScrollArea, Ui};
+
+#[derive(Default)]
+pub struct PropertyWorker {
+    request: Option<PropertyRequest>,
+    active: Option<Receiver<(PropertyRequest, PropertyResults)>>,
+    result: Option<PropertyResults>,
+    error: Option<String>,
+}
+
+impl PropertyWorker {
+    pub fn update(&mut self, document: &Document, ctx: &egui::Context) {
+        let request = document.property_request();
+        if self.request.as_ref() != Some(&request) {
+            self.request = Some(request.clone());
+            self.result = None;
+            self.error = None;
+        }
+        if let Some(job) = &self.active {
+            match job.try_recv() {
+                Ok((completed, result)) => {
+                    if completed == request {
+                        self.result = Some(result);
+                    }
+                    self.active = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.error = Some("The property worker stopped unexpectedly.".into());
+                    self.active = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if self.active.is_some()
+            || self.result.is_some()
+            || self.error.is_some()
+            || request.is_empty()
+        {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        match std::thread::Builder::new()
+            .name("block-properties".into())
+            .spawn(move || {
+                let result = request.clone().calculate();
+                let _ = sender.send((request, result));
+                ctx.request_repaint();
+            }) {
+            Ok(_) => self.active = Some(receiver),
+            Err(error) => {
+                self.error = Some(format!("Could not start the property worker: {error}"))
+            }
+        }
+    }
+
+    pub fn result(&self) -> Option<&PropertyResults> {
+        self.result.as_ref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+pub fn package_window(ctx: &egui::Context, open: &mut bool, document: &mut Document) {
+    if !*open {
+        return;
+    }
+    let before = document.process_package.clone();
+    egui::Window::new("Process properties")
+        .open(open)
+        .default_width(430.0)
+        .show(ctx, |ui| {
+            ScrollArea::vertical().max_height(490.0).show(ui, |ui| {
+                let Some(package) = &mut document.process_package else {
+                    if ui.button("Select a process package").clicked() {
+                        document.process_package = Some(ProcessPackage::default());
+                    }
+                    return;
+                };
+                ui.label("Use one process package for the material energy balance.");
+                let previous = package.model;
+                ComboBox::from_label("Model")
+                    .selected_text(package.model.label())
+                    .show_ui(ui, |ui| {
+                        for model in PROCESS_MODELS {
+                            ui.selectable_value(&mut package.model, model, model.label());
+                        }
+                    });
+                if previous != package.model {
+                    package.clear_interactions();
+                }
+                let available = match available_components_for(package.model) {
+                    Ok(available) => available,
+                    Err(error) => {
+                        ui.label(error.to_string());
+                        return;
+                    }
+                };
+                ui.separator();
+                ui.strong("Components");
+                let mut selected = package.components.clone();
+                for id in &available {
+                    let mut present = selected.contains(id);
+                    if ui.checkbox(&mut present, id).changed() {
+                        if present {
+                            selected.push(id.clone());
+                        } else {
+                            selected.retain(|component| component != id);
+                        }
+                    }
+                }
+                for id in package
+                    .components
+                    .iter()
+                    .filter(|id| !available.contains(id))
+                {
+                    if ui
+                        .button(format!("Remove unsupported component {id}"))
+                        .clicked()
+                    {
+                        selected.retain(|component| component != id);
+                    }
+                }
+                if selected != package.components {
+                    package.components = selected;
+                    package.clear_interactions();
+                }
+                if package.model.uses_kij() && !package.components.is_empty() {
+                    cubic_interactions(ui, package);
+                }
+                ui.separator();
+                if ui.button("Clear property package").clicked() {
+                    document.process_package = None;
+                }
+            });
+        });
+    if document.process_package != before {
+        ctx.request_repaint();
+    }
+}
+
+fn cubic_interactions(ui: &mut Ui, package: &mut ProcessPackage) {
+    ui.separator();
+    ui.strong("Cubic interactions");
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Use zero approximation").clicked() {
+            package.use_zero_interactions();
+        }
+        if ui.button("Enter interaction data").clicked() {
+            if package.kij.is_empty() {
+                let count = package.components.len();
+                package.kij = vec![vec![0.0; count]; count];
+            }
+            package.interaction_source.clear();
+        }
+    });
+    let count = package.components.len();
+    if package.kij.len() != count || package.kij.iter().any(|row| row.len() != count) {
+        ui.label("Set the interactions for this component roster.");
+        return;
+    }
+    let source = ui.label("Parameter source");
+    ui.text_edit_singleline(&mut package.interaction_source)
+        .labelled_by(source.id);
+    for first in 0..count {
+        for second in first + 1..count {
+            let mut value = package.kij[first][second];
+            let title = format!(
+                "{} / {}",
+                package.components[first], package.components[second]
+            );
+            if named_number(ui, &title, &mut value, "", -100.0..=100.0) {
+                package.kij[first][second] = value;
+                package.kij[second][first] = value;
+                if package
+                    .interaction_source
+                    .starts_with("Explicit zero interaction approximation")
+                {
+                    package.interaction_source.clear();
+                }
+            }
+        }
+    }
+}
+
+pub fn stream_editor(
+    ui: &mut Ui,
+    state: &mut Option<StreamState>,
+    package: Option<&ProcessPackage>,
+) {
+    let inputs = state.get_or_insert_with(StreamState::default);
+    let before = inputs.clone();
+    optional_number(
+        ui,
+        "Temperature",
+        &mut inputs.temperature_k,
+        1.0,
+        " K",
+        298.15,
+    );
+    optional_number(
+        ui,
+        "Absolute pressure",
+        &mut inputs.pressure_pa,
+        1e5,
+        " bar(a)",
+        1.0,
+    );
+    if let Some(package) = package {
+        ui.strong("Mole composition");
+        if let [id] = package.components.as_slice()
+            && ui.button("Use pure component").clicked()
+        {
+            inputs.mole_fractions.clear();
+            inputs.mole_fractions.insert(id.clone(), 1.0);
+        }
+        let mut total = 0.0;
+        for id in &package.components {
+            let mut percent = inputs.mole_fractions.get(id).copied().unwrap_or(0.0) * 100.0;
+            if named_number(ui, id, &mut percent, " %", 0.0..=100.0) {
+                inputs.mole_fractions.insert(id.clone(), percent / 100.0);
+            }
+            total += percent;
+        }
+        ui.label(format!("Total: {total:.8}%"));
+        let obsolete = inputs
+            .mole_fractions
+            .keys()
+            .any(|id| !package.components.contains(id));
+        if obsolete
+            && ui
+                .button("Clear fractions for removed components")
+                .clicked()
+        {
+            inputs
+                .mole_fractions
+                .retain(|id, _| package.components.contains(id));
+        }
+    } else {
+        ui.label("Select a package in Process properties.");
+    }
+    if *inputs != before {
+        ui.ctx().request_repaint();
+    }
+}
+
+pub fn utility_editor(ui: &mut Ui, entry: &mut Option<UtilityEntry>, from_rate: bool) {
+    let before = entry.clone();
+    ui.separator();
+    ui.strong("Utility");
+    let Some(utility) = entry else {
+        if ui.button("Set utility service").clicked() {
+            *entry = Some(UtilityEntry::new(UtilityService::Water));
+            ui.ctx().request_repaint();
+        }
+        return;
+    };
+    let mut service = utility.spec.service;
+    ComboBox::from_label("Service")
+        .selected_text(service.label())
+        .show_ui(ui, |ui| {
+            for choice in UtilityService::ALL {
+                ui.selectable_value(&mut service, choice, choice.label());
+            }
+        });
+    if service != utility.spec.service {
+        *utility = UtilityEntry::new(service);
+    }
+    ui.label(required_utility_package(service));
+    if matches!(
+        service,
+        UtilityService::EthyleneGlycol | UtilityService::PropyleneGlycol
+    ) {
+        let mut percent = utility.spec.glycol_mass_fraction.unwrap_or(0.0) * 100.0;
+        if named_number(ui, "Glycol mass fraction", &mut percent, " %", 0.0..=100.0) {
+            utility.spec.glycol_mass_fraction = Some(percent / 100.0);
+        }
+    }
+    for (supply, title, state) in [
+        (true, "Supply", &mut utility.spec.supply),
+        (false, "Return", &mut utility.spec.return_state),
+    ] {
+        ui.collapsing(title, |ui| utility_state(ui, service, supply, state));
+    }
+    if from_rate {
+        let label = if service == UtilityService::HumidAir {
+            "Dry air mass rate"
+        } else {
+            "Utility mass rate"
+        };
+        optional_number(
+            ui,
+            label,
+            &mut utility.mass_rate_kg_s,
+            1.0 / 3600.0,
+            " kg/h",
+            0.0,
+        );
+    }
+    if ui.button("Clear utility service").clicked() {
+        *entry = None;
+    }
+    if *entry != before {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn utility_state(ui: &mut Ui, service: UtilityService, supply: bool, state: &mut UtilityState) {
+    use UtilityState::*;
+    let tp = (
+        "Temperature and pressure",
+        TemperaturePressure {
+            temperature_k: 0.0,
+            pressure_pa: 0.0,
+        },
+    );
+    let liquid = (
+        "Saturated condensate",
+        SaturatedCondensate { pressure_pa: 0.0 },
+    );
+    let vapor = ("Saturated steam", SaturatedSteam { pressure_pa: 0.0 });
+    let wet = (
+        "Wet steam",
+        WetSteam {
+            pressure_pa: 0.0,
+            quality_mass_fraction: 0.0,
+        },
+    );
+    let superheated = (
+        "Superheated steam",
+        SuperheatedSteam {
+            temperature_k: 0.0,
+            pressure_pa: 0.0,
+        },
+    );
+    let humid = (
+        "Humid air",
+        HumidAir {
+            temperature_k: 0.0,
+            pressure_pa: 0.0,
+            humidity_ratio_kg_kg_dry_air: 0.0,
+        },
+    );
+    let cooling = (
+        "Equilibrium cooling return",
+        HumidAirCoolingReturn { temperature_k: 0.0 },
+    );
+    let choices = match service {
+        UtilityService::SteamLp | UtilityService::SteamMp | UtilityService::SteamHp => {
+            if supply {
+                vec![vapor, wet, superheated]
+            } else {
+                vec![liquid, tp, vapor, wet, superheated]
+            }
+        }
+        UtilityService::Water => vec![tp, liquid],
+        UtilityService::HumidAir => {
+            if supply {
+                vec![humid]
+            } else {
+                vec![humid, cooling]
+            }
+        }
+        _ => vec![tp],
+    };
+    let active = choices
+        .iter()
+        .position(|(_, option)| std::mem::discriminant(option) == std::mem::discriminant(state));
+    ComboBox::from_label("State")
+        .selected_text(active.map_or("Select a state", |index| choices[index].0))
+        .show_ui(ui, |ui| {
+            for (index, (label, condition)) in choices.into_iter().enumerate() {
+                if ui.selectable_label(active == Some(index), label).clicked()
+                    && active != Some(index)
+                {
+                    *state = condition;
+                }
+            }
+        });
+    match state {
+        TemperaturePressure {
+            temperature_k,
+            pressure_pa,
+        }
+        | SuperheatedSteam {
+            temperature_k,
+            pressure_pa,
+        } => {
+            named_number(ui, "Temperature", temperature_k, " K", 0.0..=3000.0);
+            pressure_field(ui, pressure_pa);
+        }
+        SaturatedSteam { pressure_pa } | SaturatedCondensate { pressure_pa } => {
+            pressure_field(ui, pressure_pa)
+        }
+        WetSteam {
+            pressure_pa,
+            quality_mass_fraction,
+        } => {
+            pressure_field(ui, pressure_pa);
+            named_number(
+                ui,
+                "Vapor mass fraction",
+                quality_mass_fraction,
+                "",
+                0.0..=1.0,
+            );
+        }
+        HumidAir {
+            temperature_k,
+            pressure_pa,
+            humidity_ratio_kg_kg_dry_air,
+        } => {
+            named_number(ui, "Temperature", temperature_k, " K", 0.0..=3000.0);
+            pressure_field(ui, pressure_pa);
+            named_number(
+                ui,
+                "Humidity",
+                humidity_ratio_kg_kg_dry_air,
+                " kg water/kg dry air",
+                0.0..=10.0,
+            );
+        }
+        HumidAirCoolingReturn { temperature_k } => {
+            named_number(ui, "Return temperature", temperature_k, " K", 0.0..=3000.0);
+        }
+    }
+}
+
+fn pressure_field(ui: &mut Ui, pressure_pa: &mut f64) {
+    let mut bar = *pressure_pa / 1e5;
+    if named_number(ui, "Pressure", &mut bar, " bar(a)", 0.0..=1e5) {
+        *pressure_pa = bar * 1e5;
+    }
+}
+
+fn optional_number(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut Option<f64>,
+    scale: f64,
+    unit: &str,
+    initial: f64,
+) {
+    match *value {
+        Some(number) => {
+            let mut displayed = number / scale;
+            if named_number(ui, name, &mut displayed, unit, 0.0..=1e8) {
+                *value = Some(displayed * scale);
+            }
+        }
+        None => {
+            if ui.button(format!("Set {}", name.to_lowercase())).clicked() {
+                *value = Some(initial * scale);
+            }
+        }
+    }
+}
+
+pub(crate) fn named_number(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f64,
+    suffix: &str,
+    range: std::ops::RangeInclusive<f64>,
+) -> bool {
+    ui.horizontal(|ui| {
+        let label = ui.label(label);
+        ui.add(
+            DragValue::new(value)
+                .suffix(suffix)
+                .range(range)
+                .max_decimals(8),
+        )
+        .labelled_by(label.id)
+        .changed()
+    })
+    .inner
+}
