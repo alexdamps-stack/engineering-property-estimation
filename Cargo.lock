@@ -3643,6 +3643,7 @@ dependencies = [
  "flowsheet-core",
  "flowsheet-project",
  "property-packages",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
@@ -3650,6 +3651,7 @@ dependencies = [
  "thermo-models",
  "thermo-types",
  "usvg",
+ "x11rb",
 ]
 
 [[package]]

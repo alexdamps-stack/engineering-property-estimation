@@ -15,24 +15,57 @@ use flowsheet_core::{
 };
 
 use crate::editor::{Drag, Editor, ItemStatus, Selection};
+use crate::preferences::Density;
 use crate::stream_overlay::OverlayData;
 use crate::symbols::{Theme, arrowhead, draw_unit};
+use crate::ui_style;
 use crate::view::{
     SNAP, distance_to_polyline, place_tag, snap, stream_route_into, unit_block_rect,
     unit_port_exit, unit_port_pos,
 };
 
-const PORT_HIT_RADIUS: f32 = 9.0;
 const STREAM_HIT_DISTANCE: f32 = 5.0;
 const MAJOR_EVERY: i32 = 5;
-const GRIP: f32 = 7.0;
 const BADGE_RADIUS: f32 = 6.5;
 const STREAM_TAG_MIN_ZOOM: f32 = 0.45;
 
 /// Centre of the status badge of a symbol drawn in screen rectangle `r`.
-fn badge_center(r: Rect, scale: f32) -> Pos2 {
+fn badge_center(r: Rect, scale: f32, grip_size: f32) -> Pos2 {
     // Keep the entire badge clear of the upper-right selection grip.
-    r.right_top() + vec2(GRIP * 0.5 + 2.0 + BADGE_RADIUS * 1.15 * scale, -4.0 * scale)
+    r.right_top()
+        + vec2(
+            grip_size * 0.5 + 2.0 + BADGE_RADIUS * 1.15 * scale,
+            -4.0 * scale,
+        )
+}
+
+#[derive(Clone, Copy)]
+struct HitTargets {
+    grip: f32,
+    port_radius: f32,
+}
+
+impl HitTargets {
+    fn for_ui(ui: &Ui) -> Self {
+        match ui_style::density(ui) {
+            Density::Compact => Self {
+                grip: 7.0,
+                port_radius: 9.0,
+            },
+            Density::Comfortable => Self {
+                grip: 11.0,
+                port_radius: 14.0,
+            },
+        }
+    }
+
+    fn unit_margin(self, selected: bool) -> f32 {
+        if selected && self.grip > 7.0 {
+            self.grip * 0.5
+        } else {
+            3.0
+        }
+    }
 }
 
 /// Unit names are drawn from this zoom on.
@@ -77,6 +110,7 @@ pub(crate) fn show_revealing(
     ed.canvas_rect = canvas;
     let painter = painter.with_clip_rect(canvas);
     let theme = Theme::for_ui(ui);
+    let targets = HitTargets::for_ui(ui);
 
     let old_zoom = ed.viewport.zoom;
     if std::mem::take(&mut ed.fit_requested) || (ed.refit_on_resize && resized) {
@@ -99,7 +133,7 @@ pub(crate) fn show_revealing(
         }
     }
     handle_view_input(ui, &response, ed, canvas);
-    handle_edit_input(ui, &response, ed, canvas, dialog_open);
+    handle_edit_input(ui, &response, ed, canvas, dialog_open, targets);
     if ed.viewport != before_input {
         ed.refit_on_resize = false;
     }
@@ -123,10 +157,10 @@ pub(crate) fn show_revealing(
 
     let hover = response.hover_pos();
     let idle = ed.drag.is_none();
-    let hovered_port = hover.and_then(|p| port_at(ed, canvas, p));
+    let hovered_port = hover.and_then(|p| port_at(ed, canvas, p, targets.port_radius));
     let hovered_unit = hover
         .filter(|_| idle && hovered_port.is_none())
-        .and_then(|p| unit_at(ed, canvas, p));
+        .and_then(|p| unit_at(ed, canvas, p, targets));
 
     let routes: Vec<_> = ed
         .fs
@@ -159,7 +193,7 @@ pub(crate) fn show_revealing(
             if statuses.get(&u.id).is_some_and(|s| *s != ItemStatus::Ready) {
                 let d = 2.0 * BADGE_RADIUS * scale + 4.0;
                 taken.push(Rect::from_center_size(
-                    badge_center(r, scale),
+                    badge_center(r, scale, targets.grip),
                     Vec2::splat(d),
                 ));
             }
@@ -211,7 +245,7 @@ pub(crate) fn show_revealing(
         && response.clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
-        ed.selection = unit_at(ed, canvas, p)
+        ed.selection = unit_at(ed, canvas, p, targets)
             .map(Selection::Unit)
             .or_else(|| tag_at(p).map(|tag| Selection::Stream(tag.id)))
             .or_else(|| marker_at(p).map(Selection::Stream))
@@ -284,7 +318,7 @@ pub(crate) fn show_revealing(
         );
         if ed.selection == Some(Selection::Stream(*id)) {
             for &p in route {
-                grip(&painter, p, &theme);
+                grip(&painter, p, &theme, targets.grip);
             }
         }
     }
@@ -358,7 +392,7 @@ pub(crate) fn show_revealing(
         }
         status_badge(
             &painter,
-            badge_center(r, scale),
+            badge_center(r, scale, targets.grip),
             BADGE_RADIUS * scale,
             status,
             &theme,
@@ -383,7 +417,7 @@ pub(crate) fn show_revealing(
                 r.left_bottom(),
                 r.center(),
             ] {
-                grip(&painter, p, &theme);
+                grip(&painter, p, &theme, targets.grip);
             }
         }
 
@@ -431,7 +465,7 @@ pub(crate) fn show_revealing(
                     p + offset,
                     align,
                     spec.label(),
-                    FontId::monospace(11.0),
+                    FontId::monospace(eframe::egui::TextStyle::Small.resolve(ui.style()).size),
                     theme.snap,
                 );
             }
@@ -443,7 +477,7 @@ pub(crate) fn show_revealing(
             canvas.center(),
             Align2::CENTER_CENTER,
             "Place a unit or open a flowsheet.",
-            FontId::monospace(13.0),
+            eframe::egui::TextStyle::Monospace.resolve(ui.style()),
             theme.muted,
         );
     }
@@ -694,9 +728,9 @@ fn stream_tag(
 }
 
 /// CAD grip: small filled square.
-fn grip(painter: &eframe::egui::Painter, at: Pos2, theme: &Theme) {
+fn grip(painter: &eframe::egui::Painter, at: Pos2, theme: &Theme, size: f32) {
     painter.rect(
-        Rect::from_center_size(at, Vec2::splat(GRIP)),
+        Rect::from_center_size(at, Vec2::splat(size)),
         0,
         theme.select,
         Stroke::new(1.0, theme.background),
@@ -725,6 +759,7 @@ fn handle_edit_input(
     ed: &mut Editor,
     canvas: Rect,
     dialog_open: bool,
+    targets: HitTargets,
 ) {
     let press_origin = ui.input(|i| i.pointer.press_origin());
 
@@ -733,7 +768,7 @@ fn handle_edit_input(
     } else if response.drag_started_by(PointerButton::Primary)
         && let Some(origin) = press_origin
     {
-        ed.drag = Some(start_drag(ed, canvas, origin));
+        ed.drag = Some(start_drag(ed, canvas, origin, targets));
     }
 
     if response.dragged() {
@@ -755,7 +790,7 @@ fn handle_edit_input(
             Some(Drag::Connecting { from }) => {
                 if let Some(to) = response
                     .interact_pointer_pos()
-                    .and_then(|p| port_at(ed, canvas, p))
+                    .and_then(|p| port_at(ed, canvas, p, targets.port_radius))
                 {
                     ed.connect(from, to);
                 }
@@ -778,13 +813,13 @@ fn handle_edit_input(
     }
 }
 
-fn start_drag(ed: &mut Editor, canvas: Rect, origin: Pos2) -> Drag {
-    if let Some(port) = port_at(ed, canvas, origin)
+fn start_drag(ed: &mut Editor, canvas: Rect, origin: Pos2, targets: HitTargets) -> Drag {
+    if let Some(port) = port_at(ed, canvas, origin, targets.port_radius)
         && ed.fs.stream_at(port).is_none()
     {
         return Drag::Connecting { from: port };
     }
-    if let Some(unit) = unit_at(ed, canvas, origin) {
+    if let Some(unit) = unit_at(ed, canvas, origin, targets) {
         ed.selection = Some(Selection::Unit(unit));
         let center = ed.layout.get(&unit).copied().unwrap_or_default();
         let grab = ed.viewport.to_world(canvas, origin) - center;
@@ -827,27 +862,28 @@ fn pending_route(ed: &Editor, canvas: Rect, from: PortRef, pointer: Pos2) -> Opt
     Some(to_screen(ed, canvas, route))
 }
 
-fn port_at(ed: &Editor, canvas: Rect, p: Pos2) -> Option<PortRef> {
+fn port_at(ed: &Editor, canvas: Rect, p: Pos2, radius: f32) -> Option<PortRef> {
     ed.fs.units().find_map(|unit| {
         (0..unit.ports().len())
             .filter_map(|i| {
                 let port = PortRef::new(unit.id, i);
                 let (pos, _) = port_world(ed, port)?;
                 let distance = ed.viewport.to_screen(canvas, pos).distance(p);
-                (distance <= PORT_HIT_RADIUS).then_some((distance, port))
+                (distance <= radius).then_some((distance, port))
             })
             .min_by(|(a, _), (b, _)| a.total_cmp(b))
             .map(|(_, port)| port)
     })
 }
 
-fn unit_at(ed: &Editor, canvas: Rect, p: Pos2) -> Option<UnitId> {
+fn unit_at(ed: &Editor, canvas: Rect, p: Pos2, targets: HitTargets) -> Option<UnitId> {
     let world = ed.viewport.to_world(canvas, p);
-    let tolerance = 3.0 / ed.viewport.zoom;
     // Topmost (last drawn) first.
     let units: Vec<_> = ed.fs.units().collect();
     units.into_iter().rev().find_map(|unit| {
         let center = ed.unit_center(unit.id)?;
+        let tolerance =
+            targets.unit_margin(ed.selection == Some(Selection::Unit(unit.id))) / ed.viewport.zoom;
         unit_block_rect(unit, center)
             .expand(tolerance)
             .contains(world)

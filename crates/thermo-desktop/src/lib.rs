@@ -25,6 +25,7 @@ mod menu_bar;
 mod model_edit;
 mod model_editor;
 pub mod panels;
+mod preferences;
 mod project_setup;
 mod property_analysis;
 mod solve;
