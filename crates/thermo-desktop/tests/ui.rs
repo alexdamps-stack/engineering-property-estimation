@@ -2056,6 +2056,289 @@ fn keyboard_selects_equipment_and_streams_and_opens_their_inspectors() {
     }
 }
 
+fn open_command_search(h: &mut Harness<FlowsheetApp>) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    key_with_modifiers(h, Key::K, Modifiers::COMMAND);
+    h.run();
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Command search");
+    assert!(dialog.accesskit_node().data().is_modal());
+    let field = dialog.get_by_role(Role::TextInput);
+    assert!(field.accesskit_node().is_focused_in_tree());
+}
+
+fn search_for(h: &mut Harness<FlowsheetApp>, query: &str) {
+    key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text(query.into()));
+    h.run();
+}
+
+#[test]
+fn command_search_filters_ranks_and_runs_a_shared_command_on_properties() {
+    use egui::accesskit::{Live, Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    open_command_search(&mut h);
+    search_for(&mut h, "zoom in");
+    let zoom = h.get_by_role_and_label(Role::ListItem, "Zoom in");
+    assert!(zoom.accesskit_node().is_disabled());
+    assert_eq!(
+        zoom.accesskit_node().data().description(),
+        Some("Commands. Open the flowsheet first.")
+    );
+    search_for(&mut h, "SOLv");
+    let count = h.get_by_role_and_label(Role::Status, "2 results");
+    assert_eq!(count.accesskit_node().data().live(), Some(Live::Polite));
+    let solve = h.get_by_role_and_label(Role::ListItem, "Solve");
+    assert_eq!(
+        solve.accesskit_node().data().keyboard_shortcut(),
+        Some("F5")
+    );
+    assert_eq!(solve.accesskit_node().is_selected(), Some(true));
+    assert!(solve.is_focused());
+    assert!(h.query_by_role_and_label(Role::ListItem, "Save").is_none());
+    let auto_solve = h.get_by_role_and_label(Role::ListItem, "Auto-solve after edits");
+    assert_eq!(
+        auto_solve.accesskit_node().data().description(),
+        Some("Commands. Unchecked")
+    );
+    assert_eq!(
+        auto_solve.accesskit_node().data().toggled(),
+        Some(Toggled::False)
+    );
+    key(&mut h, Key::ArrowDown);
+    assert_eq!(
+        h.get_by_role_and_label(Role::ListItem, "Auto-solve after edits")
+            .accesskit_node()
+            .is_selected(),
+        Some(true)
+    );
+    key(&mut h, Key::ArrowUp);
+    assert_eq!(
+        h.get_by_role_and_label(Role::ListItem, "Solve")
+            .accesskit_node()
+            .is_selected(),
+        Some(true)
+    );
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(h.state().editor().auto_solve);
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    h.get_by_role_and_label(Role::TabPanel, "Properties");
+}
+
+#[test]
+fn command_search_places_a_kind_and_reveals_offscreen_equipment_and_streams() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = two_units(UnitKind::Feed, UnitKind::Product);
+    let ed = app.editor_mut();
+    let feed = ed
+        .fs
+        .units()
+        .find(|unit| unit.kind == UnitKind::Feed)
+        .unwrap()
+        .id;
+    let product = ed
+        .fs
+        .units()
+        .find(|unit| unit.kind == UnitKind::Product)
+        .unwrap()
+        .id;
+    ed.layout.insert(feed, egui::pos2(3500.0, 0.0));
+    ed.layout.insert(product, egui::pos2(4300.0, 0.0));
+    let stream = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    ed.fs.rename_stream(stream, "Offscreen feed gas");
+    let mut h = harness(app, egui::Theme::Dark);
+
+    open_command_search(&mut h);
+    search_for(&mut h, "valv");
+    let valve = h.get_by_role_and_label(Role::ListItem, "Valve");
+    assert_eq!(
+        valve.accesskit_node().data().description(),
+        Some("Unit kinds")
+    );
+    key(&mut h, Key::Enter);
+    h.run();
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Unit(unit_of_kind(&h, UnitKind::Valve)))
+    );
+
+    h.get_by_role_and_label(Role::Button, "Inspector").click();
+    h.run();
+    let before = h.state().editor().viewport.pan;
+    open_command_search(&mut h);
+    search_for(&mut h, "fEed 1");
+    let feed_result = h.get_by_role_and_label(Role::ListItem, "Feed 1 (Feed)");
+    assert_eq!(
+        feed_result.accesskit_node().data().description(),
+        Some("Existing tags and streams")
+    );
+    key(&mut h, Key::Enter);
+    h.run();
+    let ed = h.state().editor();
+    assert_eq!(ed.selection, Some(Selection::Unit(feed)));
+    assert_ne!(ed.viewport.pan, before);
+    assert!(ed.canvas_rect.contains(to_screen(&h, ed.layout[&feed])));
+    assert_eq!(
+        h.get_by_role_and_label(Role::TextInput, "Tag")
+            .accesskit_node()
+            .data()
+            .value(),
+        Some("Feed 1")
+    );
+
+    open_command_search(&mut h);
+    search_for(&mut h, &format!("S{} offscreen", stream.0));
+    h.get_by_role_and_label(
+        Role::ListItem,
+        &format!("Offscreen feed gas (S{} · Material stream)", stream.0),
+    );
+    key(&mut h, Key::Enter);
+    h.run();
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(stream))
+    );
+    assert_eq!(
+        h.get_by_role_and_label(Role::TextInput, "Stream")
+            .accesskit_node()
+            .data()
+            .value(),
+        Some("Offscreen feed gas")
+    );
+}
+
+#[test]
+fn command_search_rejects_disabled_commands_and_restores_focus_at_large_scale() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+    open_preferences(&mut h);
+    choose_preference(&mut h, "Density", "Comfortable");
+    choose_preference(&mut h, "Interface scale", "150 %");
+    key_with_modifiers(&mut h, Key::K, Modifiers::COMMAND);
+    assert!(
+        h.query_by_role_and_label(Role::Dialog, "Command search")
+            .is_none()
+    );
+    key(&mut h, Key::Escape);
+
+    let label = "Flowsheet canvas";
+    h.get_by_role_and_label(Role::Pane, label).focus();
+    h.run();
+    open_command_search(&mut h);
+    search_for(&mut h, "delete");
+    let result = h.get_by_role_and_label(Role::ListItem, "Delete");
+    assert!(result.accesskit_node().is_disabled());
+    assert_eq!(
+        result.accesskit_node().data().description(),
+        Some("Commands. Select equipment or a stream first.")
+    );
+    assert!(h.ctx.content_rect().contains_rect(result.rect()));
+    key(&mut h, Key::Enter);
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, "Command search");
+    search_for(&mut h, "no such tag");
+    h.get_by_role_and_label(Role::Status, "0 results");
+    key(&mut h, Key::Escape);
+    h.run();
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    assert!(h.get_by_role_and_label(Role::Pane, label).is_focused());
+}
+
+#[test]
+fn command_search_is_available_from_help_and_works_in_all_theme_presets() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_menu_path(&mut h, &["Help"]);
+    let search = h.get_by_role_and_label(Role::MenuItem, "Command search…");
+    assert_eq!(
+        search.accesskit_node().data().keyboard_shortcut(),
+        Some("Ctrl+K")
+    );
+    search.click();
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, "Command search");
+    key(&mut h, Key::Escape);
+    h.run();
+
+    key_with_modifiers(&mut h, Key::Slash, Modifiers::COMMAND);
+    h.get_by_role_and_label(Role::Dialog, "Keyboard shortcuts")
+        .get_by_label("Command search");
+    key(&mut h, Key::Escape);
+    h.run();
+
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        open_command_search(&mut h);
+        search_for(&mut h, theme);
+        h.get_by_role_and_label(Role::ListItem, theme)
+            .click_accesskit();
+        h.run();
+        assert!(h.query_by_role(Role::Dialog).is_none());
+        open_command_search(&mut h);
+        search_for(&mut h, theme);
+        let result = h.get_by_role_and_label(Role::ListItem, theme);
+        assert_eq!(
+            result.accesskit_node().data().toggled(),
+            Some(Toggled::True)
+        );
+        key(&mut h, Key::Escape);
+        h.run();
+    }
+}
+
+#[test]
+fn snapshot_command_search_light() {
+    snapshot_command_search(egui::Theme::Light, "command_search_light", "stream");
+}
+
+#[test]
+fn snapshot_command_search_dark() {
+    snapshot_command_search(egui::Theme::Dark, "command_search_dark", "solv");
+}
+
+fn snapshot_command_search(theme: egui::Theme, name: &str, query: &str) {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), theme);
+    open_command_search(&mut h);
+    search_for(&mut h, query);
+    // Capture the modal interior independently of the workspace behind it.
+    let bounds = h
+        .get_by_role_and_label(Role::Dialog, "Command search")
+        .rect()
+        .shrink(4.0);
+    let _gpu = RENDER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut image = h.render().unwrap();
+    let scale = h.ctx.pixels_per_point();
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        if !bounds.contains(egui::pos2(x as f32, y as f32) / scale) {
+            pixel.0 = [0; 4];
+        }
+    }
+    egui_kittest::try_image_snapshot_options(&image, name, &snapshot_options()).unwrap();
+}
+
 #[test]
 fn keyboard_selects_a_unit_connects_ports_and_explains_an_occupied_port() {
     use egui::accesskit::{HasPopup, Live, Role};

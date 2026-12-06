@@ -10,11 +10,11 @@ use eframe::egui::{
     self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand,
     accesskit::Role, vec2,
 };
-use flowsheet_core::{CalculationStatus, PaletteCategory, UnitId, UnitKind};
+use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
 use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
 
 use crate::canvas;
-use crate::canvas_dialog::CanvasDialog;
+use crate::canvas_dialog::{CanvasDialog, CanvasDialogOutcome};
 use crate::component_editor::ComponentEditor;
 use crate::editor::{Editor, Selection};
 use crate::inventory_control;
@@ -72,7 +72,7 @@ pub struct FlowsheetApp {
     bottom_tab: BottomTab,
     focus_messages: bool,
     diagnostic_notice: Option<panels::Message>,
-    reveal_unit: Option<UnitId>,
+    reveal_target: Option<Selection>,
     workspace_tab: WorkspaceTab,
     project_setup: Option<ProjectSetup>,
     property_analysis: PropertyAnalysis,
@@ -84,6 +84,7 @@ pub struct FlowsheetApp {
     confirm: Option<Pending>,
     canvas_dialog: Option<CanvasDialog>,
     command_dialog: Option<CommandDialog>,
+    search_dialog: Option<commands::SearchDialog>,
     project_workbench: Option<Workbench>,
     allow_close: bool,
     inventory_control_open: bool,
@@ -222,6 +223,10 @@ impl FlowsheetApp {
                 .command_dialog
                 .as_ref()
                 .is_some_and(CommandDialog::is_open)
+            || self
+                .search_dialog
+                .as_ref()
+                .is_some_and(commands::SearchDialog::is_open)
     }
 
     fn editing_project_properties(&self) -> bool {
@@ -271,6 +276,7 @@ impl eframe::App for FlowsheetApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.canvas_dialog = None;
             self.command_dialog = None;
+            self.search_dialog = None;
             self.preferences_window = None;
             self.component_editor = None;
             self.model_editor = None;
@@ -324,16 +330,19 @@ impl eframe::App for FlowsheetApp {
         {
             self.preferences_window = None;
         }
-        if let Some(dialog) = &mut self.canvas_dialog
-            && dialog.show(&ctx, &mut self.editor)
-        {
-            self.canvas_dialog = None;
+        if let Some(dialog) = &mut self.canvas_dialog {
+            match dialog.show(&ctx, &mut self.editor) {
+                CanvasDialogOutcome::Open => {}
+                CanvasDialogOutcome::Closed => self.canvas_dialog = None,
+                CanvasDialogOutcome::Reveal(target) => self.reveal_selection(target),
+            }
         }
         if let Some(dialog) = &mut self.command_dialog
             && dialog.show(&ctx, &mut self.editor)
         {
             self.command_dialog = None;
         }
+        commands::show_search(self, &ctx);
         if self.inventory_control_open
             && !self.dialog_open()
             && !self.allow_close
@@ -378,6 +387,13 @@ impl FlowsheetApp {
             self.editor.drag = None;
         }
         self.workspace_tab = tab;
+    }
+
+    fn reveal_selection(&mut self, target: Selection) {
+        self.select_workspace_tab(WorkspaceTab::Flowsheet);
+        self.editor.selection = Some(target);
+        self.workspace_layout.inspector.visible = true;
+        self.reveal_target = Some(target);
     }
 
     fn workspace_header(&mut self, ui: &mut Ui) {
@@ -555,10 +571,7 @@ impl FlowsheetApp {
                 ));
             }
             Some(ProjectAction::ShowCutter(unit)) => {
-                self.select_workspace_tab(WorkspaceTab::Flowsheet);
-                self.editor.selection = Some(Selection::Unit(unit));
-                self.workspace_layout.inspector.visible = true;
-                self.reveal_unit = Some(unit);
+                self.reveal_selection(Selection::Unit(unit));
             }
             None => {}
         }
@@ -616,7 +629,7 @@ impl FlowsheetApp {
             ed.selection = Some(Selection::Unit(unit));
             self.workspace_layout.inspector.visible = true;
             self.diagnostic_notice = None;
-            self.reveal_unit = Some(unit);
+            self.reveal_target = Some(Selection::Unit(unit));
         }
         self.workspace_layout
             .show_palette(ui, |ui| palette(ui, ed, toggled));
@@ -632,7 +645,7 @@ impl FlowsheetApp {
                 );
             });
         let previous_canvas = ed.canvas_rect;
-        let reveal = self.reveal_unit;
+        let reveal = self.reveal_target;
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let (response, menu) =
                 canvas::show_revealing(ui, &mut self.editor, dialog_open, reveal, overlay.as_ref());
@@ -641,7 +654,7 @@ impl FlowsheetApp {
         if reveal.is_some() {
             // Opening the inspector can grow it over several layout passes.
             if self.editor.canvas_rect == previous_canvas && !ctx.will_discard() {
-                self.reveal_unit = None;
+                self.reveal_target = None;
             } else {
                 ctx.request_repaint();
             }
@@ -729,7 +742,10 @@ impl FlowsheetApp {
                             InventoryStudy,
                         ],
                     ),
-                    Menu::Help => rows(ui, &[Shortcuts, SymbolReference, Units, About]),
+                    Menu::Help => rows(
+                        ui,
+                        &[Shortcuts, SymbolReference, Units, About, CommandSearch],
+                    ),
                 }
             },
         );

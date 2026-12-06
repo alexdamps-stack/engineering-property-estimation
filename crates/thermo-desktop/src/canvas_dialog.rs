@@ -20,6 +20,12 @@ enum Content {
     Connect(ConnectionForm),
 }
 
+pub(crate) enum CanvasDialogOutcome {
+    Open,
+    Closed,
+    Reveal(Selection),
+}
+
 impl CanvasDialog {
     pub(crate) fn select(return_focus: Id) -> Self {
         Self {
@@ -64,14 +70,13 @@ impl CanvasDialog {
         !self.closing
     }
 
-    /// Returns true after a dismissal and focus restoration.
-    pub(crate) fn show(&mut self, ctx: &Context, ed: &mut Editor) -> bool {
+    pub(crate) fn show(&mut self, ctx: &Context, ed: &mut Editor) -> CanvasDialogOutcome {
         if self.closing {
             // egui blocks the menu while the modal was present on the previous pass.
             // Restore focus after the menu has rendered on the first pass without it.
             ctx.memory_mut(|mem| mem.request_focus(self.return_focus));
             ctx.request_repaint();
-            return true;
+            return CanvasDialogOutcome::Closed;
         }
         let title = match self.content {
             Content::Select => "Equipment and streams",
@@ -88,8 +93,12 @@ impl CanvasDialog {
             ui.set_width(360.0);
             ui.heading(title);
             let entering = !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
+            let mut selected = None;
             let completed = match &mut self.content {
-                Content::Select => select_item(ui, ed, entering),
+                Content::Select => {
+                    selected = select_item(ui, ed, entering);
+                    selected.is_some()
+                }
                 Content::Connect(form) => form.show(ui, ed, entering),
             };
             ui.add_space(4.0);
@@ -98,27 +107,26 @@ impl CanvasDialog {
             {
                 cancel.request_focus();
             }
-            completed || cancel.clicked()
+            (completed || cancel.clicked(), selected)
         });
         ctx.accesskit_node_builder(id, |node| node.set_modal());
-        if dialog.inner || dialog.should_close() {
+        let (completed, selected) = dialog.inner;
+        if completed || dialog.should_close() {
             self.closing = true;
             ctx.request_repaint();
         }
-        false
+        selected.map_or(CanvasDialogOutcome::Open, CanvasDialogOutcome::Reveal)
     }
 }
 
-fn select_item(ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
-    if ed.fs.units().next().is_none() {
-        ui.label("Place equipment on the flowsheet to get started.");
-        return false;
-    }
-
+pub(crate) fn selection_items(
+    ed: &Editor,
+) -> impl Iterator<Item = (Selection, &str, &'static str)> {
     let equipment = ed.fs.units().map(|unit| {
         (
             Selection::Unit(unit.id),
-            format!("{} ({})", unit.name, unit.kind.label()),
+            unit.name.as_str(),
+            unit.kind.label(),
         )
     });
     let streams = ed.fs.streams().map(|stream| {
@@ -127,12 +135,18 @@ fn select_item(ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
         } else {
             "Material stream"
         };
-        (
-            Selection::Stream(stream.id),
-            format!("{} ({kind})", stream.name),
-        )
+        (Selection::Stream(stream.id), stream.name.as_str(), kind)
     });
-    let chosen = ScrollArea::vertical()
+    equipment.chain(streams)
+}
+
+fn select_item(ui: &mut Ui, ed: &Editor, entering: bool) -> Option<Selection> {
+    if ed.fs.units().next().is_none() {
+        ui.label("Place equipment on the flowsheet to get started.");
+        return None;
+    }
+
+    ScrollArea::vertical()
         .max_height(280.0)
         .show(ui, |ui| {
             ui.spacing_mut().interact_size.x = ui.available_width();
@@ -142,7 +156,8 @@ fn select_item(ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
             });
             let mut initial_focus = None;
             let mut chosen = None;
-            for (item, label) in equipment.chain(streams) {
+            for (item, name, kind) in selection_items(ed) {
+                let label = format!("{name} ({kind})");
                 let selected = ed.selection == Some(item);
                 let row = option_row(ui, &label, selected, None);
                 if row.clicked() {
@@ -159,12 +174,7 @@ fn select_item(ui: &mut Ui, ed: &mut Editor, entering: bool) -> bool {
             }
             chosen
         })
-        .inner;
-    if let Some(item) = chosen {
-        ed.selection = Some(item);
-        return true;
-    }
-    false
+        .inner
 }
 
 #[derive(Default)]

@@ -108,7 +108,7 @@ pub(crate) fn show_revealing(
     ui: &mut Ui,
     ed: &mut Editor,
     dialog_open: bool,
-    reveal: Option<UnitId>,
+    reveal: Option<Selection>,
     overlay: Option<&OverlayData>,
 ) -> (Response, Option<MenuRequest>) {
     let id = ui.make_persistent_id("flowsheet_canvas");
@@ -136,24 +136,37 @@ pub(crate) fn show_revealing(
     }
 
     let before_input = ed.viewport;
-    if let Some(id) = reveal
-        && let (Some(unit), Some(center)) = (ed.fs.unit(id), ed.unit_center(id))
-    {
-        let bounds = unit_block_rect(unit, center);
-        let screen = Rect::from_min_max(
-            ed.viewport.to_screen(canvas, bounds.min),
-            ed.viewport.to_screen(canvas, bounds.max),
-        );
-        if !canvas.contains_rect(screen) {
-            ed.viewport.pan += canvas.center() - screen.center();
-            ui.ctx().request_repaint();
+    let reveal_bounds = match reveal {
+        Some(Selection::Unit(id)) => {
+            ed.fs
+                .unit(id)
+                .zip(ed.unit_center(id))
+                .map(|(unit, center)| {
+                    let bounds = unit_block_rect(unit, center);
+                    Rect::from_min_max(
+                        ed.viewport.to_screen(canvas, bounds.min),
+                        ed.viewport.to_screen(canvas, bounds.max),
+                    )
+                })
         }
+        Some(target @ Selection::Stream(_)) => selection_position(ed, canvas, target)
+            .map(|at| Rect::from_center_size(at, Vec2::splat(48.0))),
+        None => None,
+    };
+    if let Some(bounds) = reveal_bounds
+        && !canvas.contains_rect(bounds)
+        && canvas.center() != bounds.center()
+    {
+        ed.viewport.pan += canvas.center() - bounds.center();
+        ui.ctx().request_repaint();
     }
     handle_view_input(ui, &response, ed, canvas);
     handle_edit_input(ui, &response, ed, canvas, keyboard_enabled, targets);
     let nudged = nudge(ui, &response, ed, keyboard_enabled);
     if (traveled || nudged)
-        && let Some(at) = selection_position(ed, canvas)
+        && let Some(at) = ed
+            .selection
+            .and_then(|target| selection_position(ed, canvas, target))
         && !canvas.shrink(24.0).contains(at)
     {
         ed.viewport.pan += canvas.center() - at;
@@ -284,7 +297,9 @@ pub(crate) fn show_revealing(
             keyboard: false,
         })
     } else if keyboard_enabled && context_menu_requested(ui, &response) {
-        let anchor = selection_position(ed, canvas)
+        let anchor = ed
+            .selection
+            .and_then(|target| selection_position(ed, canvas, target))
             .filter(|&p| canvas.contains(p))
             .unwrap_or_else(|| canvas.center());
         Some(MenuRequest {
@@ -676,7 +691,7 @@ fn is_short_stream_name(name: &str) -> bool {
 
 /// Keeps short unique names. Case-insensitive collisions get identifiers so
 /// each diamond maps to one stream.
-fn stream_tag_names(fs: &Flowsheet) -> HashMap<StreamId, String> {
+pub(crate) fn stream_tag_names(fs: &Flowsheet) -> HashMap<StreamId, String> {
     let mut counts = HashMap::new();
     for stream in fs.streams().filter(|s| is_short_stream_name(&s.name)) {
         *counts.entry(stream.name.to_ascii_uppercase()).or_insert(0) += 1;
@@ -981,8 +996,8 @@ fn context_menu_requested(ui: &Ui, response: &Response) -> bool {
     })
 }
 
-fn selection_position(ed: &Editor, canvas: Rect) -> Option<Pos2> {
-    match ed.selection? {
+fn selection_position(ed: &Editor, canvas: Rect, target: Selection) -> Option<Pos2> {
+    match target {
         Selection::Unit(id) => Some(ed.viewport.to_screen(canvas, ed.unit_center(id)?)),
         Selection::Stream(id) => stream_screen_route(ed, canvas, id)?
             .windows(2)
