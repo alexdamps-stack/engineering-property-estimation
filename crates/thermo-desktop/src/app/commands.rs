@@ -91,6 +91,7 @@ command_ids! {
     ToggleInspector,
     TogglePalette,
     ToggleResults,
+    ToggleMinimap,
     CopyTable,
     Overlay(StreamOverlay) => StreamOverlay::ALL,
     Theme(Option<ThemePreset>) => preferences::theme_options(),
@@ -164,6 +165,7 @@ impl CommandId {
             Self::ToggleInspector => ("Inspector", None),
             Self::TogglePalette => ("Palette", None),
             Self::ToggleResults => ("Results", None),
+            Self::ToggleMinimap => ("Minimap", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
             Self::Overlay(mode) => (mode.menu_label(), None),
             Self::Theme(preset) => (preferences::theme_label(preset), None),
@@ -308,6 +310,7 @@ impl Command {
             CommandId::ToggleInspector => Check::Checkbox(app.workspace_layout.inspector.visible),
             CommandId::TogglePalette => Check::Checkbox(app.workspace_layout.palette.visible),
             CommandId::ToggleResults => Check::Checkbox(app.workspace_layout.results.visible),
+            CommandId::ToggleMinimap => Check::Checkbox(app.minimap_visible()),
             CommandId::Overlay(mode) => Check::Radio(app.stream_overlay == mode),
             CommandId::Theme(preset) => Check::Radio(app.preferences.theme == preset),
             CommandId::InterfaceScale(scale) => {
@@ -400,6 +403,7 @@ impl Command {
             ToggleInspector => app.workspace_layout.inspector.visible ^= true,
             TogglePalette => app.workspace_layout.palette.visible ^= true,
             ToggleResults => app.workspace_layout.results.visible ^= true,
+            ToggleMinimap => app.preferences.minimap = Some(!app.minimap_visible()),
             CopyTable => {
                 ctx.copy_text(panels::stream_table_tsv(&mut app.editor));
                 app.editor.status = Some("Stream table copied as tab-separated text.".into());

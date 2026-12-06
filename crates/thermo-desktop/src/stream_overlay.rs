@@ -209,7 +209,7 @@ pub(crate) enum Marker {
 }
 
 impl Marker {
-    fn style(self, theme: &Theme) -> (&'static str, &'static str, Color32) {
+    pub(crate) fn style(self, theme: &Theme) -> (&'static str, &'static str, Color32) {
         match self {
             Self::Phase(phase) => (phase.glyph(), phase.label(), phase.color(theme)),
             Self::Stale => status_style(ItemStatus::Stale, theme),

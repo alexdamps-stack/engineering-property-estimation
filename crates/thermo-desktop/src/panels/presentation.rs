@@ -3,8 +3,8 @@
 //! the stream table. The stream properties panel, the stream table and its
 //! tab-separated export all read results through this module.
 
-use flowsheet_core::StreamId;
-use flowsheet_project::{Fingerprints, StreamResult};
+use flowsheet_core::{PortMedium, Stream, StreamId};
+use flowsheet_project::{EnergyStreamResult, Fingerprints, StreamResult};
 
 use crate::editor::{Editor, ItemStatus};
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_value};
@@ -119,6 +119,57 @@ pub(super) fn stream_result<'a>(
     let status = ed.stream_status(id, fps)?;
     let result = ed.result_values()?.streams.get(&id)?;
     Some((status, result))
+}
+
+pub(super) fn duty_text(result: &EnergyStreamResult, units: DisplayUnits) -> String {
+    format_quantity(units, Quantity::Duty, result.duty_w)
+}
+
+/// The canvas only presents values that are current. A missing status means
+/// there are no available results for this readout.
+pub(crate) struct StreamReadout {
+    pub(crate) status: Option<ItemStatus>,
+    pub(crate) values: Vec<(&'static str, String)>,
+}
+
+pub(crate) fn stream_readout(ed: &Editor, stream: &Stream, fps: &Fingerprints) -> StreamReadout {
+    let id = stream.id;
+    let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
+    let status = if ed.unit_failed(stream.from.unit, fps)
+        || (energy && ed.unit_failed(stream.to.unit, fps))
+    {
+        Some(ItemStatus::Failed)
+    } else {
+        ed.stream_status(id, fps)
+    };
+    let Some(current @ (ItemStatus::Solved | ItemStatus::Warning)) = status else {
+        return StreamReadout {
+            status,
+            values: Vec::new(),
+        };
+    };
+    let values = if energy {
+        ed.result_values()
+            .and_then(|values| values.energy_streams.get(&id))
+            .map(|result| vec![("Duty", duty_text(result, ed.units))])
+    } else {
+        ed.result_values()
+            .and_then(|values| values.streams.get(&id))
+            .filter(|result| result.state.is_some())
+            .map(|result| {
+                [
+                    StreamProperty::Temperature,
+                    StreamProperty::Pressure,
+                    StreamProperty::MolarFlow,
+                ]
+                .map(|property| (property.label(), property.panel_text(result, ed.units)))
+                .into()
+            })
+    };
+    StreamReadout {
+        status: values.as_ref().map(|_| current),
+        values: values.unwrap_or_default(),
+    }
 }
 
 /// One stream of the stream table.

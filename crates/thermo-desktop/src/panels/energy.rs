@@ -7,6 +7,7 @@ use flowsheet_project::{
     UtilityStateResult, evaluate_utility, required_utility_package,
 };
 
+use super::presentation::duty_text;
 use super::stream::endpoint;
 use super::{finish_row, set_cell_role, status_style, value_text};
 use crate::dropdown::dropdown;
@@ -315,10 +316,7 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                     let value = duty.map_or_else(
                         || RichText::new("—"),
                         |result| {
-                            value_text(
-                                format_quantity(ed.units, Quantity::Duty, result.duty_w),
-                                status == ItemStatus::Stale,
-                            )
+                            value_text(duty_text(result, ed.units), status == ItemStatus::Stale)
                         },
                     );
                     let cells = [

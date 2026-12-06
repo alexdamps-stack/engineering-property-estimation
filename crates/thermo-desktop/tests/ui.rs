@@ -497,6 +497,17 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     h.step();
     finish_solve(&mut h);
 
+    h.get_by_label("Fit view").click();
+    h.run();
+    let energy_tag = format!("Q{}", id.0);
+    h.hover_at(diamond(&h, &energy_tag).center());
+    h.run_steps(90);
+    let tooltip = h.get_by_role(Role::Tooltip);
+    tooltip.get_by_label("✔ Solved");
+    tooltip.get_by_label("Duty");
+    tooltip.get_by_label("5.00000 kW");
+    assert!(tooltip.query_by_label("Molar flow").is_none());
+
     dropdown_trigger(&h, "Service").click();
     h.run();
     h.get_by_role_and_label(Role::ListBoxOption, "LP steam")
@@ -800,6 +811,124 @@ fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
     h.state_mut().editor_mut().selection = Some(Selection::Stream(StreamId(1)));
     h.run();
     h.get_by_label("A · Supercritical · Solved");
+}
+
+#[test]
+fn stream_readout_follows_result_status_and_display_units() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use thermo_desktop::units::{Quantity, format_quantity};
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let hover_expand = |h: &mut Harness<FlowsheetApp>| {
+        h.hover_at(diamond(h, "S5").center());
+        h.run_steps(90);
+    };
+    let assert_readout = |h: &Harness<FlowsheetApp>, status, values: bool| {
+        let tooltip = h.get_by_role(Role::Tooltip);
+        tooltip.get_by_label("S5");
+        tooltip.get_by_label("expand");
+        tooltip.get_by_label(status);
+        for label in ["Temperature", "Pressure", "Molar flow"] {
+            assert_eq!(tooltip.query_by_label(label).is_some(), values, "{label}");
+        }
+        assert!(tooltip.query_by_label("Duty").is_none());
+    };
+    hover_expand(&mut h);
+    assert_readout(&h, "? Unavailable", false);
+
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    hover_expand(&mut h);
+    assert_readout(&h, "✔ Solved", true);
+    let ed = h.state().editor();
+    let result = &ed.results.as_ref().unwrap().streams[&StreamId(5)];
+    let state = result.state.as_ref().unwrap();
+    let quantities = [
+        (Quantity::Temperature, state.temperature_k),
+        (Quantity::Pressure, state.pressure_pa),
+        (Quantity::MolarFlow, result.molar_flow_mol_s),
+    ];
+    for (quantity, value) in quantities {
+        h.get_by_role(Role::Tooltip)
+            .get_by_label(&format_quantity(ed.units, quantity, value));
+    }
+
+    // Hover the process line beside the diamond, then travel to the stream
+    // from the keyboard with the pointer removed.
+    let stream = h.state().editor().fs.stream(StreamId(5)).unwrap();
+    let ed = h.state().editor();
+    let from = ed.fs.unit(stream.from.unit).unwrap();
+    let to = ed.fs.unit(stream.to.unit).unwrap();
+    let route = stream_route(
+        port_pos(from.kind, ed.layout[&from.id], stream.from.port),
+        port_exit(from.kind, stream.from.port),
+        port_pos(to.kind, ed.layout[&to.id], stream.to.port),
+    );
+    let line = route
+        .windows(2)
+        .max_by(|a, b| a[0].distance_sq(a[1]).total_cmp(&b[0].distance_sq(b[1])))
+        .unwrap();
+    let at = to_screen(&h, line[0].lerp(line[1], 0.25));
+    assert!(!diamond(&h, "S5").contains(at));
+    h.hover_at(at);
+    h.run_steps(90);
+    assert_readout(&h, "✔ Solved", true);
+
+    switch_to_si(&mut h);
+    hover_expand(&mut h);
+    let ed = h.state().editor();
+    for (quantity, value) in quantities {
+        h.get_by_role(Role::Tooltip)
+            .get_by_label(&format_quantity(ed.units, quantity, value));
+    }
+    let previous = diamond(&h, "cool").center();
+    click_at(&mut h, previous);
+    h.event(Event::PointerGone);
+    key(&mut h, Key::Tab);
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(StreamId(5)))
+    );
+    let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
+    let description = canvas.accesskit_node().data().description().unwrap();
+    assert!(description.starts_with("S5. Solved. Temperature "));
+    assert!(description.contains("Pressure"));
+    assert!(description.contains("Molar flow"));
+    assert!(h.query_by_role(Role::Tooltip).is_none());
+
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(6.0e6)),
+        },
+    );
+    h.run();
+    hover_expand(&mut h);
+    assert_readout(&h, "-- Stale (recalculate)", false);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    hover_expand(&mut h);
+    assert_readout(&h, "✖ Failed", false);
+
+    let at = diamond(&h, "S5").center();
+    right_click_at(&mut h, at);
+    h.get_by_role_and_label(Role::Menu, "Stream context menu");
+    assert!(h.query_by_role(Role::Tooltip).is_none());
+}
+
+#[test]
+fn snapshot_solved_stream_readout_dark() {
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let mut h = harness(app, egui::Theme::Dark);
+    let at = diamond(&h, "S5").center();
+    h.hover_at(at);
+    h.run_steps(90);
+    h.get_by_role(egui::accesskit::Role::Tooltip)
+        .get_by_label("✔ Solved");
+    check_snapshot(&mut h, "stream_readout_dark");
 }
 
 #[test]
@@ -2680,6 +2809,157 @@ fn two_units(a: UnitKind, b: UnitKind) -> FlowsheetApp {
     ed.add_unit_at(b, egui::pos2(200.0, 0.0));
     ed.selection = None;
     app
+}
+
+fn minimap_flowsheet(chains: usize) -> FlowsheetApp {
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    for chain in 0..chains {
+        let x = (chain % 3) as f32 * 450.0;
+        let y = (chain / 3) as f32 * 130.0;
+        let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(x, y));
+        let heater = ed.add_unit_at(UnitKind::Heater, egui::pos2(x + 140.0, y));
+        let product = ed.add_unit_at(UnitKind::Product, egui::pos2(x + 300.0, y));
+        ed.connect(PortRef::new(feed, 0), PortRef::new(heater, 0))
+            .unwrap();
+        ed.connect(PortRef::new(heater, 1), PortRef::new(product, 0))
+            .unwrap();
+    }
+    ed.selection = None;
+    ed.fit_requested = true;
+    app
+}
+
+#[test]
+fn minimap_uses_the_threshold_until_toggled_and_saves_the_choice() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(minimap_flowsheet(10), egui::Theme::Light);
+    let menu_toggle = |h: &mut Harness<FlowsheetApp>, expected| {
+        open_menu_path(h, &["View"]);
+        let row = h.get_by_role_and_label(Role::MenuItemCheckBox, "Minimap");
+        assert_eq!(row.accesskit_node().data().toggled(), Some(expected));
+        row.focus();
+        h.run();
+        key(h, Key::Enter);
+    };
+    assert!(h.query_by_role_and_label(Role::Pane, "Minimap").is_none());
+    let ed = h.state_mut().editor_mut();
+    ed.add_unit_at(UnitKind::Product, egui::pos2(760.0, 390.0));
+    h.run();
+    h.get_by_role_and_label(Role::Pane, "Minimap");
+
+    menu_toggle(&mut h, Toggled::True);
+    assert!(h.query_by_role_and_label(Role::Pane, "Minimap").is_none());
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let mut reopened = harness(
+        minimap_flowsheet(12).with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    assert!(
+        reopened
+            .query_by_role_and_label(Role::Pane, "Minimap")
+            .is_none()
+    );
+    menu_toggle(&mut reopened, Toggled::False);
+    reopened.get_by_role_and_label(Role::Pane, "Minimap");
+    eframe::App::save(reopened.state_mut(), &mut storage);
+    let small = harness(
+        minimap_flowsheet(1).with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    small.get_by_role_and_label(Role::Pane, "Minimap");
+}
+
+#[test]
+fn minimap_click_drag_and_keyboard_pan_the_canvas() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(minimap_flowsheet(12), egui::Theme::Light);
+    let center = |h: &Harness<FlowsheetApp>| {
+        let ed = h.state().editor();
+        ed.viewport
+            .to_world(ed.canvas_rect, ed.canvas_rect.center())
+    };
+    let before = center(&h);
+    let zoom = h.state().editor().viewport.zoom;
+    let rect = h.get_by_role_and_label(Role::Pane, "Minimap").rect();
+    let right = rect.center() + vec2(rect.width() * 0.25, 0.0);
+    click_at(&mut h, right);
+    let after_click = center(&h);
+    assert!(after_click.x > before.x + 100.0);
+    assert!((after_click.y - before.y).abs() < 1.0);
+    assert!(h.get_by_role_and_label(Role::Pane, "Minimap").is_focused());
+
+    let left = rect.center() - vec2(rect.width() * 0.25, 0.0);
+    drag(&mut h, right, left);
+    let after_drag = center(&h);
+    assert!(after_drag.x < before.x);
+    assert!(h.state().editor().drag.is_none());
+    assert_eq!(h.state().editor().selection, None);
+    key(&mut h, Key::ArrowDown);
+    assert!(center(&h).y > after_drag.y);
+    assert_eq!(h.state().editor().viewport.zoom, zoom);
+}
+
+#[test]
+fn minimap_fits_all_themes_at_200_percent_with_the_overlay_legend() {
+    use egui::accesskit::Role;
+
+    for preset in [
+        "LightClassic",
+        "DarkClassic",
+        "Blueprint",
+        "DraftingPaper",
+        "HighContrast",
+    ] {
+        let storage = LayoutStorage(BTreeMap::from([
+            ("desktop_theme_v1".into(), preset.into()),
+            (
+                "desktop_appearance_v1".into(),
+                "(scale:200,density:Comfortable,smallest_text:12)".into(),
+            ),
+        ]));
+        let mut h = harness(
+            minimap_flowsheet(12).with_saved_workspace_layout(Some(&storage)),
+            egui::Theme::Light,
+        );
+        assert_eq!(h.ctx.zoom_factor(), 2.0);
+        open_menu_path(&mut h, &["View", "Stream overlay"]);
+        h.get_by_role_and_label(Role::MenuItemRadio, "Pressure overlay")
+            .click();
+        h.run();
+        let map = h.get_by_role_and_label(Role::Pane, "Minimap").rect();
+        assert!(
+            h.state().editor().canvas_rect.contains_rect(map),
+            "{preset}"
+        );
+        assert!(
+            h.get_by_label("Pressure overlay").rect().bottom() < map.top(),
+            "{preset}"
+        );
+    }
+}
+
+#[test]
+fn snapshot_large_flowsheet_minimap_light() {
+    let storage = LayoutStorage(BTreeMap::from([(
+        "desktop_minimap_v1".into(),
+        "Some(true)".into(),
+    )]));
+    let mut h = harness(
+        minimap_flowsheet(12).with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    open_menu_path(&mut h, &["View"]);
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Zoom to 100 %")
+        .click();
+    h.event(Event::PointerGone);
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::Pane, "Minimap");
+    check_snapshot(&mut h, "minimap_light");
 }
 
 #[test]

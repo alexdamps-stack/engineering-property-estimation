@@ -4,12 +4,14 @@ use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::format_utc;
 
-use super::presentation::{StreamProperty, component_names, fraction_text, stream_result};
+use super::presentation::{
+    StreamProperty, component_names, duty_text, fraction_text, stream_result,
+};
 use super::{result_warning, status_line, value_text};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
-use crate::units::{DisplayUnitsExt, Quantity, format_quantity, format_value};
+use crate::units::{DisplayUnitsExt, Quantity, format_value};
 
 pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let Some(stream) = ed.fs.stream(id).cloned() else {
@@ -256,10 +258,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label("Duty (positive along stream)");
-                ui.label(value_text(
-                    format_quantity(u, Quantity::Duty, r.duty_w),
-                    status == ItemStatus::Stale,
-                ));
+                ui.label(value_text(duty_text(r, u), status == ItemStatus::Stale));
                 ui.end_row();
             });
     });
