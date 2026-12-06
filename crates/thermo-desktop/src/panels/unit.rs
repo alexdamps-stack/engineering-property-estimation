@@ -10,11 +10,11 @@ use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
 };
-use flowsheet_project::Fingerprints;
+use flowsheet_project::{Fingerprints, ReactionResult};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use super::messages::Message;
-use super::presentation::StreamProperty;
+use super::presentation::{ReactorTable, ReactorTables, StreamProperty};
 use super::reaction::chemistry_form;
 use super::spec::{
     FieldLookup, adjustable_quantity, difference_quantity, measurement_quantity, spec_form,
@@ -396,6 +396,11 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             | UnitKind::Separator
                             | UnitKind::ConversionReactor
                             | UnitKind::YieldReactor
+                            | UnitKind::EquilibriumReactor
+                            | UnitKind::GibbsReactor
+                            | UnitKind::Cstr
+                            | UnitKind::PlugFlowReactor
+                            | UnitKind::BatchReactor
                             | UnitKind::Tank
                             | UnitKind::AirCooler
                             | UnitKind::FiredHeater
@@ -415,11 +420,6 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         .on_hover_text("Sum of generation × ideal-gas formation enthalpy at 298.15 K; negative when exothermic");
                     quantity_readout(ui, u, Quantity::Duty, reaction.standard_reaction_enthalpy_w, stale);
                     ui.end_row();
-                    for (k, xi) in reaction.extents_mol_s.iter().enumerate() {
-                        ui.label(format!("Extent, reaction {}", k + 1));
-                        quantity_readout(ui, u, Quantity::MolarFlow, *xi, stale);
-                        ui.end_row();
-                    }
                 }
                 if let Some(m) = &r.rotating {
                     rotating_rows(ui, u, stale, m);
@@ -829,9 +829,167 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ui.end_row();
                 }
             });
+        if let Some(reaction) = &r.reaction {
+            reactor_tables(ui, reaction, u, status);
+        }
         for w in &r.warnings {
             result_warning(ui, w, stale);
         }
+    });
+}
+
+fn reactor_tables(ui: &mut Ui, reaction: &ReactionResult, u: DisplayUnits, status: ItemStatus) {
+    let tables = ReactorTables::new(reaction, u);
+    let stale = status == ItemStatus::Stale;
+    let theme = Theme::for_ui(ui);
+    if !tables.reactions.names.is_empty() || !tables.components.names.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            status_line(ui, status);
+            let copy = ui.button("Copy reactor results");
+            theme.focus_outline(ui, &copy, -1.0);
+            if copy.clicked() {
+                ui.ctx()
+                    .copy_text(tables.tsv(status_style(status, &theme).1));
+            }
+        });
+    }
+    for table in [&tables.reactions, &tables.components] {
+        if !table.names.is_empty() {
+            section_heading(ui, table.title);
+            reactor_table(ui, table, stale);
+        }
+    }
+    if let Some(residual) = &tables.element_residual {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Element balance residual")
+                .on_hover_text("Largest relative difference between inlet and outlet atom flows");
+            ui.label(value_text(residual.clone(), stale).monospace());
+        });
+    } else {
+        ui.label("Solve again to calculate the full reactor results.");
+    }
+}
+
+fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool) {
+    let text_width = |text| {
+        let job = egui::WidgetText::from(text).into_layout_job(
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+        ui.fonts_mut(|fonts| {
+            fonts
+                .layout_job(std::sync::Arc::unwrap_or_clone(job))
+                .size()
+                .x
+                .ceil()
+        })
+    };
+    let heading = |text| RichText::new(text).small().strong();
+    let unit_text = |text| RichText::new(text).small().weak();
+    let stale_color = Theme::for_ui(ui).stale;
+    let number_text = |value: &str| {
+        let text = RichText::new(value).monospace();
+        if stale {
+            text.italics().color(stale_color)
+        } else {
+            text
+        }
+    };
+    let name_width = table
+        .names
+        .iter()
+        .map(|name| text_width(RichText::new(name)))
+        .fold(text_width(heading(table.name_header)), f32::max)
+        .min(106.0);
+    let widths = table
+        .columns
+        .iter()
+        .map(|column| {
+            let width = text_width(heading(column.heading)).max(text_width(unit_text(column.unit)));
+            let width = if column.keys.is_some() {
+                width.max(56.0)
+            } else {
+                width
+            };
+            column
+                .values
+                .iter()
+                .map(|v| text_width(number_text(v)))
+                .fold(width, f32::max)
+        })
+        .collect::<Vec<_>>();
+    ui.push_id(table.title, |ui| {
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            let header_height = ui.text_style_height(&egui::TextStyle::Small) * 2.0
+                + ui.spacing().item_spacing.y;
+            let line_height = ui.text_style_height(&egui::TextStyle::Body);
+            egui::Grid::new("table")
+                .num_columns(widths.len() + 1)
+                .min_col_width(0.0)
+                .spacing([5.0, 3.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(name_width, header_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_width(name_width);
+                            ui.add(egui::Label::new(heading(table.name_header)).extend());
+                        },
+                    );
+                    for (column, &width) in table.columns.iter().zip(&widths) {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, header_height),
+                            egui::Layout::top_down(egui::Align::Max),
+                            |ui| {
+                                ui.set_min_width(width);
+                                let help = match column.export_heading {
+                                    "ΔH° per extent" => "Standard heat per mole of extent at 298.15 K and 1 bar",
+                                    "ΔH° total" => "Standard heat of reaction multiplied by the extent",
+                                    "Key conversion" => "Conversion based on the named reactant entering the step (conversion reactor) or the reactor (kinetic reactors)",
+                                    _ => column.heading,
+                                };
+                                ui.add(egui::Label::new(heading(column.heading)).extend())
+                                    .accessible_name(column.export_heading)
+                                    .on_hover_text(help);
+                                ui.add(egui::Label::new(unit_text(column.unit)).extend());
+                            },
+                        );
+                    }
+                    ui.end_row();
+                    for (i, name) in table.names.iter().enumerate() {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(name_width, line_height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_width(name_width);
+                                ui.add(egui::Label::new(name).wrap());
+                            },
+                        );
+                        for (column, &width) in table.columns.iter().zip(&widths) {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, line_height),
+                                egui::Layout::top_down(egui::Align::Max),
+                                |ui| {
+                                    ui.set_min_width(width);
+                                    let value = &column.values[i];
+                                    ui.add(egui::Label::new(number_text(value)).extend()).accessible_name(format!(
+                                        "{name}, {}, {value} {}{}",
+                                        column.export_heading, column.unit,
+                                        if stale { " (stale)" } else { "" },
+                                    ));
+                                    if let Some(key) = column.keys.as_ref().map(|keys| &keys[i]).filter(|key| !key.is_empty()) {
+                                        ui.add(egui::Label::new(RichText::new(key).small()).wrap())
+                                            .accessible_name(format!("Key reactant, {key}"));
+                                    }
+                                },
+                            );
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
     });
 }
 

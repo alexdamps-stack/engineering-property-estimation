@@ -9656,15 +9656,16 @@ fn snapshot_solved_reactors() {
     );
     app.editor_mut().selection = Some(Selection::Unit(conv));
     let mut h = harness(app, egui::Theme::Dark);
+    show_reactor_results(&mut h);
     check_snapshot(&mut h, "reactors_solved_dark");
 }
 
 /// Water-gas shift in a CSTR followed by a plug-flow reactor with a coolant
-/// (A17 kinetics), with the CSTR selected to show the kinetics editor.
-#[test]
-fn snapshot_solved_kinetic_reactors() {
+/// (A17 kinetics). The same feed also exercises an equilibrium reactor.
+fn shift_flowsheet(kind: UnitKind) -> (FlowsheetApp, UnitId) {
     use flowsheet_core::{
-        Arrhenius, ConcentrationBasis, KineticReaction, Kinetics, PlugFlowThermal, RateBasis,
+        Arrhenius, ConcentrationBasis, EquilibriumConstant, EquilibriumOptions,
+        EquilibriumReaction, FugacityBasis, KineticReaction, Kinetics, PlugFlowThermal, RateBasis,
         RateLaw, RateTerm, ReactingPhase, SeparatorThermal,
     };
     let mut app = FlowsheetApp::default();
@@ -9684,7 +9685,7 @@ fn snapshot_solved_kinetic_reactors() {
     ));
     let at = egui::pos2;
     let feed = ed.add_unit_at(UnitKind::Feed, at(-140.0, 0.0));
-    let cstr = ed.add_unit_at(UnitKind::Cstr, at(0.0, 0.0));
+    let reactor = ed.add_unit_at(kind, at(0.0, 0.0));
     let pfr = ed.add_unit_at(UnitKind::PlugFlowReactor, at(170.0, 0.0));
     let product = ed.add_unit_at(UnitKind::Product, at(340.0, 0.0));
     ed.fs.set_spec(
@@ -9731,15 +9732,29 @@ fn snapshot_solved_kinetic_reactors() {
         catalyst_bulk_density_kg_m3: None,
         liquid_volume: Default::default(),
     };
-    ed.fs.set_spec(
-        cstr,
+    let thermal = SeparatorThermal::OutletTemperature(Some(550.0));
+    let spec = if kind == UnitKind::Cstr {
         UnitSpec::Cstr {
             kinetics: shift(2e-11),
             volume_m3: Some(0.5),
-            thermal: SeparatorThermal::OutletTemperature(Some(550.0)),
+            thermal,
             pressure_drop_pa: 1.0e4,
-        },
-    );
+        }
+    } else {
+        UnitSpec::EquilibriumReactor {
+            reactions: vec![EquilibriumReaction {
+                coefficients: shift(2e-11).reactions.remove(0).coefficients,
+                constant: EquilibriumConstant::GibbsEnergy,
+            }],
+            equilibrium: EquilibriumOptions {
+                fugacity: FugacityBasis::IdealGas,
+                ..Default::default()
+            },
+            thermal,
+            pressure_drop_pa: 1.0e4,
+        }
+    };
+    ed.fs.set_spec(reactor, spec);
     ed.fs.set_spec(
         pfr,
         UnitSpec::PlugFlow {
@@ -9753,7 +9768,7 @@ fn snapshot_solved_kinetic_reactors() {
             pressure_drop_pa: 2.0e4,
         },
     );
-    for (a, b) in [(feed, cstr), (cstr, pfr), (pfr, product)] {
+    for (a, b) in [(feed, reactor), (reactor, pfr), (pfr, product)] {
         ed.connect(
             PortRef::new(a, if a == feed { 0 } else { 1 }),
             PortRef::new(b, 0),
@@ -9761,6 +9776,12 @@ fn snapshot_solved_kinetic_reactors() {
         .expect("kinetic connection");
     }
     ed.fit_requested = true;
+    (app, reactor)
+}
+
+#[test]
+fn snapshot_solved_kinetic_reactors() {
+    let (mut app, cstr) = shift_flowsheet(UnitKind::Cstr);
     solve_now(&mut app);
     let ed = app.editor();
     assert!(
@@ -9768,10 +9789,224 @@ fn snapshot_solved_kinetic_reactors() {
         "{:?}",
         ed.failure.as_ref().map(|f| &f.message)
     );
+    let pfr = ed
+        .fs
+        .units()
+        .find(|u| u.kind == UnitKind::PlugFlowReactor)
+        .unwrap()
+        .id;
     assert!(ed.results.as_ref().unwrap().units[&pfr].reaction.is_some());
     app.editor_mut().selection = Some(Selection::Unit(cstr));
     let mut h = harness(app, egui::Theme::Dark);
+    show_reactor_results(&mut h);
     check_snapshot(&mut h, "kinetic_reactors_solved_dark");
+}
+
+fn show_reactor_results(h: &mut Harness<FlowsheetApp>) {
+    h.get_by_label("Element balance residual").scroll_to_me();
+    h.run();
+}
+
+#[test]
+fn conversion_reactor_tables_follow_solve_status() {
+    for (theme, preset) in [
+        (egui::Theme::Light, "LightClassic"),
+        (egui::Theme::Dark, "DarkClassic"),
+        (egui::Theme::Dark, "Blueprint"),
+        (egui::Theme::Light, "DraftingPaper"),
+        (egui::Theme::Dark, "HighContrast"),
+    ] {
+        let (app, reactor) = reactor_flowsheet();
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), preset.into())]));
+        assert_reactor_tables(
+            app.with_saved_workspace_layout(Some(&storage)),
+            reactor,
+            theme,
+            Some("methane"),
+        );
+    }
+}
+
+#[test]
+fn equilibrium_reactor_tables_follow_solve_status() {
+    let (app, reactor) = shift_flowsheet(UnitKind::EquilibriumReactor);
+    assert_reactor_tables(app, reactor, egui::Theme::Light, None);
+}
+
+#[test]
+fn cstr_tables_follow_solve_status() {
+    let (app, reactor) = shift_flowsheet(UnitKind::Cstr);
+    assert_reactor_tables(app, reactor, egui::Theme::Dark, Some("carbon-monoxide"));
+}
+
+#[test]
+fn reactor_tables_align_at_default_and_large_interface_sizes() {
+    for (scale, density) in [
+        (100, "Compact"),
+        (150, "Compact"),
+        (100, "Comfortable"),
+        (150, "Comfortable"),
+    ] {
+        let (mut app, reactor) = reactor_flowsheet();
+        solve_now(&mut app);
+        app.editor_mut().selection = Some(Selection::Unit(reactor));
+        app.editor_mut().units = flowsheet_project::DisplayUnitSet::ProcessMetric;
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_appearance_v1".into(),
+            format!("(scale:{scale},density:{density},smallest_text:12)"),
+        )]));
+        let mut h = harness(
+            app.with_saved_workspace_layout(Some(&storage)),
+            egui::Theme::Dark,
+        );
+        assert_eq!(h.ctx.zoom_factor(), scale as f32 / 100.0);
+        show_reactor_results(&mut h);
+        let per_extent = h
+            .query_by_label("ΔH°")
+            .expect("heat per extent header")
+            .rect();
+        let total = h.query_by_label("Total").expect("total heat header").rect();
+        let conversion = h.query_by_label("75.00").expect("conversion value").rect();
+        let heat = h
+            .query_by_label("-802557")
+            .expect("heat per extent value")
+            .rect();
+        assert!(
+            heat.left() - conversion.right() >= 3.0,
+            "{scale} {density}: {conversion:?} {heat:?}"
+        );
+        assert!(
+            (per_extent.top() - total.top()).abs() < 1.0,
+            "{scale} {density}"
+        );
+        assert!(
+            total.right() <= h.ctx.content_rect().right() - 13.0,
+            "{scale} {density}: heat header ends at {}, viewport ends at {}",
+            total.right(),
+            h.ctx.content_rect().right()
+        );
+        let consumed = h
+            .query_by_label("-0.43200")
+            .expect("consumed methane")
+            .rect();
+        let unchanged = h
+            .query_by_label("0.00000")
+            .expect("unchanged nitrogen")
+            .rect();
+        assert!(
+            (consumed.right() - unchanged.right()).abs() < 1.0,
+            "{scale} {density}"
+        );
+    }
+}
+
+fn assert_reactor_tables(
+    mut app: FlowsheetApp,
+    reactor: UnitId,
+    theme: egui::Theme,
+    key_reactant: Option<&str>,
+) {
+    use egui::accesskit::Role;
+
+    app.editor_mut().selection = Some(Selection::Unit(reactor));
+    app.editor_mut().units = flowsheet_project::DisplayUnitSet::ProcessMetric;
+    let mut h = harness(app, theme);
+    h.get_by_label("Solve (F5)").click_accesskit();
+    h.step();
+    finish_solve(&mut h);
+    show_reactor_results(&mut h);
+    h.get_by_label("Reaction results");
+    h.get_by_label("Component balance");
+    h.query_by_label("ΔH°").expect("heat per extent header");
+    h.get_by_label("< 1e-12");
+    let copy = |h: &mut Harness<FlowsheetApp>| {
+        h.get_by_role_and_label(Role::Button, "Copy reactor results")
+            .focus();
+        h.run();
+        let enter = |pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        h.event(enter(true));
+        h.step();
+        let copied = h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .expect("reactor results copied as TSV");
+        h.event(enter(false));
+        h.step();
+        copied
+    };
+    let solved = copy(&mut h);
+    assert!(solved.starts_with("Status\tSolved\n"), "{solved}");
+    assert_eq!(
+        solved.contains("Key conversion %"),
+        key_reactant.is_some(),
+        "{solved}"
+    );
+    assert!(
+        solved.contains("ΔH° per extent kJ/kmol\tΔH° total kW"),
+        "{solved}"
+    );
+    if let Some(key) = key_reactant {
+        assert!(solved.contains("\tKey reactant\tKey conversion %"));
+        assert!(solved.contains(&format!("\t{key}\t")));
+    }
+    assert!(solved.contains("Component\tIn kmol/h\tOut kmol/h\tGenerated kmol/h"));
+    assert!(solved.contains("Element balance residual\t< 1e-12"));
+    if key_reactant == Some("methane") {
+        assert!(
+            solved.contains("Reaction 1\t0.4320\tmethane\t75.00"),
+            "{solved}"
+        );
+        assert!(
+            solved.contains("methane\t0.5760\t0.1440\t-0.43200"),
+            "{solved}"
+        );
+        assert!(
+            solved.contains("nitrogen\t5.1840\t5.1840\t0.00000"),
+            "{solved}"
+        );
+    }
+
+    let ed = h.state_mut().editor_mut();
+    let mut invalid = ed.fs.unit(reactor).unwrap().spec.clone();
+    match &mut invalid {
+        UnitSpec::ConversionReactor {
+            pressure_drop_pa, ..
+        }
+        | UnitSpec::EquilibriumReactor {
+            pressure_drop_pa, ..
+        }
+        | UnitSpec::Cstr {
+            pressure_drop_pa, ..
+        } => *pressure_drop_pa = 1e7,
+        _ => unreachable!(),
+    }
+    ed.fs.set_spec(reactor, invalid);
+    h.run();
+    h.get_by_label("< 1e-12 (stale)");
+    assert_eq!(
+        copy(&mut h),
+        solved.replacen("Status\tSolved", "Status\tStale (recalculate)", 1)
+    );
+
+    h.get_by_label("Solve (F5)").click_accesskit();
+    h.step();
+    finish_solve(&mut h);
+    h.get_by_label("No values are shown for a failed calculation.");
+    assert!(h.query_by_label("Reaction results").is_none());
+    assert!(h.query_by_label("Component balance").is_none());
+    assert!(h.query_by_label("Copy reactor results").is_none());
 }
 
 #[test]

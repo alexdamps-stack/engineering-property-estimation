@@ -150,12 +150,33 @@ pub(crate) struct Feed<'a> {
 }
 
 impl Feed<'_> {
-    fn terms(&self, outlet: &[f64], extents: Vec<f64>) -> ReactionTerms {
+    fn terms(
+        &self,
+        outlet: &[f64],
+        extents: Vec<f64>,
+        stoichiometry: &[Vec<f64>],
+        kinetics: Option<&Kinetics>,
+    ) -> ReactionTerms {
         let generation: Vec<f64> = outlet.iter().zip(&self.flows).map(|(o, i)| o - i).collect();
+        let details = stoichiometry
+            .iter()
+            .zip(&extents)
+            .enumerate()
+            .map(|(k, (nu, &extent))| {
+                let key = kinetics
+                    .and_then(|spec| {
+                        self.chemistry
+                            .first_reactant(&spec.reactions[k].coefficients)
+                    })
+                    .map(|(id, j)| (id, j, &self.flows[..]));
+                self.chemistry.reaction_detail(nu, extent, key)
+            })
+            .collect();
         ReactionTerms {
             standard_reaction_enthalpy_w: self.chemistry.formation_flow_w(&generation),
             generation_mol_s: generation,
             extents_mol_s: extents,
+            details,
             element_balanced: true,
         }
     }
@@ -184,6 +205,8 @@ impl Feed<'_> {
         thermal: SeparatorThermal,
         mut flows_at: impl FnMut(f64) -> Result<(Vec<f64>, Vec<f64>), String>,
         mut warnings: Vec<String>,
+        stoichiometry: &[Vec<f64>],
+        kinetics: Option<&Kinetics>,
     ) -> Result<UnitOutput, String> {
         let (flows, extents) = match thermal {
             SeparatorThermal::OutletTemperature(Some(t)) => flows_at(t)?,
@@ -208,7 +231,7 @@ impl Feed<'_> {
             }
             _ => return Err("missing reactor thermal specification".into()),
         };
-        let terms = self.terms(&flows, extents);
+        let terms = self.terms(&flows, extents, stoichiometry, kinetics);
         let out = react(
             self.inlet,
             flows,
@@ -272,6 +295,8 @@ pub(crate) fn equilibrium_reactor(
             Ok((flows, extents_of(&nu, &generation)))
         },
         Vec::new(),
+        &nu,
+        None,
     )?;
     single_phase_warning(&mut out, options.fugacity);
     Ok(out)
@@ -303,6 +328,8 @@ pub(crate) fn gibbs_reactor(
             Ok((flows, Vec::new()))
         },
         Vec::new(),
+        &[],
+        None,
     )?;
     single_phase_warning(&mut out, options.fugacity);
     Ok(out)
@@ -604,6 +631,8 @@ pub(crate) fn cstr(
         thermal,
         |t| cstr_at(feed, kinetics, &nu, volume, t),
         Vec::new(),
+        &nu,
+        Some(kinetics),
     )
 }
 
@@ -698,7 +727,7 @@ pub(crate) fn plug_flow(
         pressure: pressure_at(length),
         ..feed.clone_shallow()
     };
-    let terms = feed_out.terms(&flows, extents);
+    let terms = feed_out.terms(&flows, extents, &nu, Some(kinetics));
     react(
         feed.inlet,
         flows,
@@ -756,7 +785,7 @@ pub(crate) fn batch(
     let f = feed.inlet.molar_flow_mol_s;
     let flows: Vec<f64> = end[..s].iter().map(|v| f * v.max(0.0)).collect();
     let extents: Vec<f64> = end[s..s + r].iter().map(|v| f * v).collect();
-    let terms = feed.terms(&flows, extents);
+    let terms = feed.terms(&flows, extents, &nu, Some(kinetics));
     let spec = match thermal {
         BatchThermal::Isothermal(t) => SeparatorThermal::OutletTemperature(t),
         BatchThermal::Adiabatic => SeparatorThermal::Adiabatic,

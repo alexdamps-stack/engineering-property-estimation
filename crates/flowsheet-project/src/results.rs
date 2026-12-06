@@ -366,7 +366,7 @@ pub struct AuditResiduals {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReactionResult {
-    /// Extent of each conversion-reactor reaction, mol/s; empty for a yield reactor.
+    /// Extent of each listed reaction, mol/s; empty for yield and Gibbs reactors.
     pub extents_mol_s: Vec<f64>,
     /// Net generation per package component, mol/s.
     pub generation_mol_s: Vec<f64>,
@@ -375,6 +375,39 @@ pub struct ReactionResult {
     pub standard_reaction_enthalpy_w: f64,
     /// Outlet minus inlet mass flow, kg/s.
     pub mass_residual_kg_s: f64,
+    /// Expanded reporting data; absent in results saved before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ReactorDetails>,
+}
+
+/// Reporting data captured with the solved reactor, independent of later edits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReactorDetails {
+    /// In the same order as the extents.
+    pub reactions: Vec<ReactionDetail>,
+    /// In the same order as the generation vector.
+    pub components: Vec<ReactionComponentFlow>,
+    pub max_scaled_element_residual: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReactionDetail {
+    /// Standard heat at 298.15 K and 1 bar, J/mol of extent.
+    pub standard_enthalpy_j_mol: Option<f64>,
+    pub key_reactant: Option<String>,
+    /// Signed consumption attributable to this reaction, as a fraction of
+    /// the amount of the key entering the step (conversion) or reactor (kinetic).
+    pub key_conversion: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReactionComponentFlow {
+    pub component: String,
+    pub inlet_mol_s: f64,
+    pub outlet_mol_s: f64,
 }
 
 /// Fenske–Underwood–Gilliland estimates of a shortcut column (#185). Stage
@@ -1131,6 +1164,31 @@ impl ResultSet {
                                 generation_mol_s: r.terms.generation_mol_s.clone(),
                                 standard_reaction_enthalpy_w: r.terms.standard_reaction_enthalpy_w,
                                 mass_residual_kg_s: r.mass_residual_kg_s,
+                                details: Some(ReactorDetails {
+                                    reactions: r
+                                        .terms
+                                        .details
+                                        .iter()
+                                        .map(|detail| ReactionDetail {
+                                            standard_enthalpy_j_mol: detail
+                                                .standard_enthalpy_j_mol
+                                                .is_finite()
+                                                .then_some(detail.standard_enthalpy_j_mol),
+                                            key_reactant: detail.key_reactant.clone(),
+                                            key_conversion: detail.key_conversion,
+                                        })
+                                        .collect(),
+                                    components: r
+                                        .component_flows
+                                        .iter()
+                                        .map(|flow| ReactionComponentFlow {
+                                            component: flow.component.clone(),
+                                            inlet_mol_s: flow.inlet_mol_s,
+                                            outlet_mol_s: flow.outlet_mol_s,
+                                        })
+                                        .collect(),
+                                    max_scaled_element_residual: r.max_scaled_element_residual,
+                                }),
                             }),
                     },
                 ))
@@ -1386,6 +1444,17 @@ impl ResultSet {
                             .iter()
                             .chain(&r.generation_mol_s)
                             .any(|v| bad(*v))
+                        || r.details.as_ref().is_some_and(|details| {
+                            bad(details.max_scaled_element_residual)
+                                || details.reactions.iter().any(|reaction| {
+                                    opt(reaction.standard_enthalpy_j_mol)
+                                        || opt(reaction.key_conversion)
+                                })
+                                || details
+                                    .components
+                                    .iter()
+                                    .any(|flow| bad(flow.inlet_mol_s) || bad(flow.outlet_mol_s))
+                        })
                 })
             {
                 return Some(format!("result of unit {id}"));
@@ -1460,6 +1529,15 @@ impl ResultSet {
                 return Some(format!(
                     "stored reaction result of unit {id} has {} generation values for {components} components",
                     r.generation_mol_s.len()
+                ));
+            }
+            if let Some(r) = &u.reaction
+                && let Some(details) = &r.details
+                && (details.components.len() != components
+                    || details.reactions.len() != r.extents_mol_s.len())
+            {
+                return Some(format!(
+                    "stored reaction details of unit {id} do not match its components or extents"
                 ));
             }
             if let Some(x) = &u.material_exchange

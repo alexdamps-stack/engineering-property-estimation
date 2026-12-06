@@ -62,10 +62,11 @@ pub use results::{
     AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, Currency,
     DistillationColumnEstimate, EnergyStreamResult, EngineeringDensityResult,
     ExchangerZonePinchResult, LiquidExtractorProfile, MaterialExchangeResult, PhaseResult,
-    ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionResult,
-    RecycleResult, ReliefNozzleEstimate, ResultSet, RotatingPerformance, RotatingStageResult,
-    ShortcutColumnEstimate, SideStripperResult, StageLiquidSplitProfile, StateResult, StreamResult,
-    ThreePhaseColumnProfile, TransportResult, UnitResult,
+    ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionComponentFlow,
+    ReactionDetail, ReactionResult, ReactorDetails, RecycleResult, ReliefNozzleEstimate, ResultSet,
+    RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate, SideStripperResult,
+    StageLiquidSplitProfile, StateResult, StreamResult, ThreePhaseColumnProfile, TransportResult,
+    UnitResult,
 };
 pub use spreadsheet_csv::{export_spreadsheet_csv, parse_spreadsheet_csv, read_spreadsheet_csv};
 pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
