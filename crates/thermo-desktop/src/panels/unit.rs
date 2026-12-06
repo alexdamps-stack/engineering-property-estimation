@@ -1,7 +1,7 @@
 //! Unit properties view: tag, specification, feed composition, connections
 //! and results.
 
-use eframe::egui::{self, DragValue, RichText, Ui, accesskit::Live, style::ScrollAnimation};
+use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
@@ -26,9 +26,7 @@ use super::{
 use crate::editor::{Editor, ItemStatus, Selection, edit_field};
 use crate::symbols::Theme;
 use crate::ui_style::{self, inspector_grid, section_heading};
-use crate::units::{
-    DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_residual, format_value,
-};
+use crate::units::{Quantity, UnitDisplay, format_quantity, format_residual};
 
 pub(super) fn unit_properties(
     ui: &mut Ui,
@@ -63,7 +61,7 @@ pub(super) fn unit_properties(
     }
     let mut spec = unit.spec.clone();
     let mut selected_link = None;
-    let u = ed.units;
+    let u = ed.display();
     let components = ed
         .package
         .as_ref()
@@ -257,7 +255,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
             for (name, value) in package.components.iter().zip(x.iter_mut()) {
                 let label = ui.label(name);
                 ui.add(
-                    DragValue::new(value)
+                    crate::units::decimal_drag(ui, value)
                         .range(0.0..=1.0)
                         .clamp_existing_to_range(false)
                         .speed(0.001)
@@ -270,7 +268,10 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let sum: f64 = x.iter().sum();
     ui.horizontal(|ui| {
         let off = (sum - 1.0).abs() > COMPOSITION_SUM_TOLERANCE;
-        let text = format!("Sum {sum:.10}");
+        let text = format!(
+            "Sum {}",
+            ed.display().decimal().format(format!("{sum:.10}"))
+        );
         if off {
             ui.colored_label(theme.warning, format!("! {text}"));
             if sum > 0.0 && ui.small_button("Normalize").clicked() {
@@ -285,12 +286,12 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     ed.set_feed(id, x, edit_field(ui.ctx()));
 }
 
-fn quantity_readout(ui: &mut Ui, units: DisplayUnits, q: Quantity, si: f64, stale: bool) {
+fn quantity_readout(ui: &mut Ui, units: UnitDisplay, q: Quantity, si: f64, stale: bool) {
     let value = units.si_to_display(q, si);
     let symbol = units.symbol(q);
-    let response = numeric_readout(ui, format_value(value), symbol, stale);
+    let response = numeric_readout(ui, units.value(value), symbol, stale);
     if value.is_finite() {
-        let full = format!("{value:?} {symbol}");
+        let full = format!("{} {symbol}", units.decimal().format(format!("{value:?}")));
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_description(&full));
         response.on_hover_text(full);
@@ -300,7 +301,7 @@ fn quantity_readout(ui: &mut Ui, units: DisplayUnits, q: Quantity, si: f64, stal
 fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fps: &Fingerprints) {
     section_heading(ui, "Results");
     let theme = Theme::for_ui(ui);
-    let u = ed.units;
+    let u = ed.display();
     let unit = ed.fs.unit(id);
     let kind = unit.map(|x| x.kind);
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -819,8 +820,8 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         value_text(
                             format!(
                                 "components {}, energy {}",
-                                format_residual(c),
-                                format_residual(e)
+                                u.decimal().format(format_residual(c)),
+                                u.decimal().format(format_residual(e))
                             ),
                             stale,
                         )
@@ -838,7 +839,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
     });
 }
 
-fn reactor_tables(ui: &mut Ui, reaction: &ReactionResult, u: DisplayUnits, status: ItemStatus) {
+fn reactor_tables(ui: &mut Ui, reaction: &ReactionResult, u: UnitDisplay, status: ItemStatus) {
     let tables = ReactorTables::new(reaction, u);
     let stale = status == ItemStatus::Stale;
     let theme = Theme::for_ui(ui);
@@ -997,7 +998,7 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool) {
 /// row per product and curve: "T5 / T10 / T30 / T50 / T70 / T90 / T95".
 fn product_curve_rows(
     ui: &mut Ui,
-    units: DisplayUnits,
+    units: UnitDisplay,
     stale: bool,
     curves: &[flowsheet_project::ProductCurveEstimate],
 ) {
@@ -1048,7 +1049,7 @@ fn product_curve_rows(
 
 fn stage_profile(
     ui: &mut Ui,
-    units: DisplayUnits,
+    units: UnitDisplay,
     stale: bool,
     stages: &[f64],
     height: Option<f64>,
@@ -1069,7 +1070,7 @@ fn stage_profile(
 /// segments from the top.
 fn rate_based_rows(
     ui: &mut Ui,
-    units: DisplayUnits,
+    units: UnitDisplay,
     stale: bool,
     height: Option<f64>,
     rate: &flowsheet_project::RateBasedSegmentsProfile,
@@ -1226,7 +1227,7 @@ fn rate_based_rows(
 /// column (#188); stage 1 is the decanter.
 fn three_phase_stage_rows(
     ui: &mut Ui,
-    units: DisplayUnits,
+    units: UnitDisplay,
     stale: bool,
     c: &flowsheet_project::ThreePhaseColumnProfile,
 ) {
@@ -1278,7 +1279,7 @@ fn three_phase_stage_rows(
 /// Shaft power, isentropic states and intercooling of a rotating machine.
 fn rotating_rows(
     ui: &mut Ui,
-    units: DisplayUnits,
+    units: UnitDisplay,
     stale: bool,
     m: &flowsheet_project::RotatingPerformance,
 ) {

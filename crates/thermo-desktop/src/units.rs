@@ -2,13 +2,21 @@
 //! values with absolute pressure; conversions here affect presentation and
 //! editing only.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use eframe::egui::{Context, DragValue, Id, Ui, emath::Numeric};
+use serde::{Deserialize, Serialize};
+
 /// Selectable display unit set: the unit set stored with the project
 /// (SI, or process metric — the default for process engineers). The
 /// presentation behaviour lives in [`DisplayUnitsExt`].
 pub use flowsheet_project::DisplayUnitSet as DisplayUnits;
 
 /// Physical quantity of an editable field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Quantity {
     /// Temperature, stored in K.
     Temperature,
@@ -54,6 +62,355 @@ pub enum Quantity {
     Time,
     /// Heat-transfer coefficient, stored in W/(m² K).
     HeatTransferCoefficient,
+}
+
+pub(crate) const STANDARD_ATMOSPHERE_PA: f64 = 101_325.0;
+pub(crate) const DEFAULT_TABLE_FIGURES: u8 = 5;
+
+// Only quantities with distinct display choices need an override control.
+pub(crate) const OVERRIDABLE: [(Quantity, &str); 12] = [
+    (Quantity::Temperature, "Temperature"),
+    (Quantity::Pressure, "Pressure"),
+    (Quantity::PressureDrop, "Pressure drop"),
+    (Quantity::PressureGradient, "Pressure gradient"),
+    (Quantity::MolarFlow, "Molar flow"),
+    (Quantity::MassFlow, "Mass flow"),
+    (Quantity::VolumeFlow, "Volumetric flow"),
+    (Quantity::Duty, "Duty"),
+    (Quantity::ThermalConductance, "Thermal conductance"),
+    (Quantity::Fraction, "Fraction"),
+    (Quantity::MolarEnthalpy, "Molar enthalpy"),
+    (Quantity::MolarEntropy, "Molar entropy"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UnitOverride {
+    Si,
+    ProcessMetric,
+    Kilopascal,
+    BarGauge,
+}
+
+impl UnitOverride {
+    pub(crate) fn choices(quantity: Quantity) -> &'static [Self] {
+        match quantity {
+            Quantity::Pressure => &[
+                Self::Si,
+                Self::Kilopascal,
+                Self::ProcessMetric,
+                Self::BarGauge,
+            ],
+            Quantity::PressureDrop => &[Self::Si, Self::Kilopascal, Self::ProcessMetric],
+            _ => &[Self::Si, Self::ProcessMetric],
+        }
+    }
+
+    pub(crate) fn symbol(self, quantity: Quantity) -> &'static str {
+        match self {
+            Self::Si => DisplayUnits::Si.symbol(quantity),
+            Self::ProcessMetric => DisplayUnits::ProcessMetric.symbol(quantity),
+            Self::Kilopascal if quantity == Quantity::Pressure => "kPa(a)",
+            Self::Kilopascal => "kPa",
+            Self::BarGauge => "bar(g)",
+        }
+    }
+}
+
+/// Desktop-wide presentation options, independent of any loaded project.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DisplayOptions {
+    overrides: [Option<UnitOverride>; OVERRIDABLE.len()],
+    atmospheric_pressure_pa: f64,
+    pub(crate) decimal: DecimalSeparator,
+    pub(crate) table_figures: u8,
+}
+
+impl Default for DisplayOptions {
+    fn default() -> Self {
+        Self {
+            overrides: [None; OVERRIDABLE.len()],
+            atmospheric_pressure_pa: STANDARD_ATMOSPHERE_PA,
+            decimal: DecimalSeparator::default(),
+            table_figures: DEFAULT_TABLE_FIGURES,
+        }
+    }
+}
+
+impl DisplayOptions {
+    pub(crate) fn new(
+        overrides: &BTreeMap<Quantity, UnitOverride>,
+        atmospheric_pressure_pa: f64,
+        decimal: DecimalSeparator,
+        table_figures: u8,
+    ) -> Self {
+        Self {
+            overrides: OVERRIDABLE.map(|(quantity, _)| {
+                overrides
+                    .get(&quantity)
+                    .copied()
+                    .filter(|choice| UnitOverride::choices(quantity).contains(choice))
+            }),
+            atmospheric_pressure_pa,
+            decimal,
+            table_figures,
+        }
+    }
+}
+
+/// Effective unit and number formatting for the active project.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UnitDisplay {
+    pub(crate) set: DisplayUnits,
+    pub(crate) options: DisplayOptions,
+}
+
+impl From<DisplayUnits> for UnitDisplay {
+    fn from(set: DisplayUnits) -> Self {
+        Self {
+            set,
+            ..Self::default()
+        }
+    }
+}
+
+impl UnitDisplay {
+    pub(crate) fn decimal(self) -> DecimalSeparator {
+        self.options.decimal
+    }
+
+    pub(crate) fn value(self, value: f64) -> String {
+        self.decimal().format(format_value(value))
+    }
+
+    fn unit(self, quantity: Quantity) -> UnitOverride {
+        OVERRIDABLE
+            .iter()
+            .position(|&(q, _)| q == quantity)
+            .and_then(|index| self.options.overrides[index])
+            .unwrap_or(match self.set {
+                DisplayUnits::Si => UnitOverride::Si,
+                DisplayUnits::ProcessMetric => UnitOverride::ProcessMetric,
+            })
+    }
+
+    pub(crate) fn symbol(self, quantity: Quantity) -> &'static str {
+        self.unit(quantity).symbol(quantity)
+    }
+
+    pub(crate) fn pressure_label(self) -> &'static str {
+        if self.unit(Quantity::Pressure) == UnitOverride::BarGauge {
+            "Gauge pressure"
+        } else {
+            "Absolute pressure"
+        }
+    }
+
+    pub(crate) fn si_to_display(self, quantity: Quantity, si: f64) -> f64 {
+        match self.unit(quantity) {
+            UnitOverride::Si => si,
+            UnitOverride::ProcessMetric => DisplayUnits::ProcessMetric.si_to_display(quantity, si),
+            UnitOverride::Kilopascal => si / 1_000.0,
+            UnitOverride::BarGauge => (si - self.options.atmospheric_pressure_pa) / 100_000.0,
+        }
+    }
+
+    pub(crate) fn display_to_si(self, quantity: Quantity, shown: f64) -> f64 {
+        self.input_to_si(self.unit(quantity), quantity, shown)
+    }
+
+    fn input_to_si(self, units: UnitOverride, quantity: Quantity, shown: f64) -> f64 {
+        match units {
+            UnitOverride::Si => shown,
+            UnitOverride::ProcessMetric => {
+                DisplayUnits::ProcessMetric.display_to_si(quantity, shown)
+            }
+            UnitOverride::Kilopascal => shown * 1_000.0,
+            UnitOverride::BarGauge => {
+                shown.mul_add(100_000.0, self.options.atmospheric_pressure_pa)
+            }
+        }
+    }
+
+    pub(crate) fn parse_quantity(self, quantity: Quantity, text: &str) -> Option<f64> {
+        let text = text.trim();
+        let decimal = self.decimal();
+        if let Some(value) = decimal.parse(text) {
+            return Some(value);
+        }
+        let convert = |unit, number| {
+            let si = self.input_to_si(unit, quantity, decimal.parse(number)?);
+            let shown = self.si_to_display(quantity, si);
+            shown.is_finite().then_some(shown)
+        };
+        let aliases: &[(&str, UnitOverride)] = match quantity {
+            Quantity::Pressure => &[
+                ("barg", UnitOverride::BarGauge),
+                ("bara", UnitOverride::ProcessMetric),
+            ],
+            Quantity::Temperature => &[("C", UnitOverride::ProcessMetric)],
+            _ => &[],
+        };
+        UnitOverride::choices(quantity)
+            .iter()
+            .copied()
+            .map(|unit| (unit.symbol(quantity), unit))
+            .chain(aliases.iter().copied())
+            .find_map(|(suffix, unit)| convert(unit, text.strip_suffix(suffix)?))
+    }
+
+    pub(crate) fn drag_speed(self, quantity: Quantity) -> f64 {
+        match self.unit(quantity) {
+            UnitOverride::Si => DisplayUnits::Si.drag_speed(quantity),
+            UnitOverride::ProcessMetric => DisplayUnits::ProcessMetric.drag_speed(quantity),
+            UnitOverride::Kilopascal => 1.0,
+            UnitOverride::BarGauge => 0.1,
+        }
+    }
+
+    pub(crate) fn display_min(self, quantity: Quantity) -> f64 {
+        match quantity {
+            Quantity::Duty | Quantity::TemperatureDifference | Quantity::ElevationChange => {
+                f64::NEG_INFINITY
+            }
+            _ => self.si_to_display(quantity, 0.0),
+        }
+    }
+
+    pub(crate) fn display_max(self, quantity: Quantity) -> f64 {
+        match quantity {
+            Quantity::Fraction => self.si_to_display(quantity, 1.0),
+            _ => f64::INFINITY,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DecimalPreference {
+    #[default]
+    System,
+    Dot,
+    Comma,
+}
+
+impl DecimalPreference {
+    pub(crate) fn resolve(self) -> DecimalSeparator {
+        match self {
+            Self::System => *SYSTEM_DECIMAL.get_or_init(system_decimal),
+            Self::Dot => DecimalSeparator('.'),
+            Self::Comma => DecimalSeparator(','),
+        }
+    }
+}
+
+static SYSTEM_DECIMAL: OnceLock<DecimalSeparator> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DecimalSeparator(char);
+
+impl Default for DecimalSeparator {
+    fn default() -> Self {
+        Self('.')
+    }
+}
+
+impl DecimalSeparator {
+    pub(crate) fn format(self, text: String) -> String {
+        if self.0 == '.' {
+            text
+        } else {
+            text.replace('.', self.0.encode_utf8(&mut [0; 4]))
+        }
+    }
+
+    pub(crate) fn parse(self, text: &str) -> Option<f64> {
+        let text = text.trim();
+        let normalized = if self.0 == '.' {
+            Cow::Borrowed(text)
+        } else if text.contains('.') {
+            return None;
+        } else {
+            Cow::Owned(text.replace(self.0, "."))
+        };
+        let value = normalized.replace('−', "-").parse::<f64>().ok()?;
+        value.is_finite().then_some(value)
+    }
+
+    pub(crate) fn csv_separator(self) -> char {
+        if self.0 == ',' { ';' } else { ',' }
+    }
+
+    fn context_id() -> Id {
+        Id::unique("desktop_decimal_separator")
+    }
+
+    pub(crate) fn for_context(ctx: &Context) -> Self {
+        ctx.data(|data| data.get_temp(Self::context_id()))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn install(self, ctx: &Context) {
+        use eframe::egui::{emath, style::NumberFormatter};
+        let id = Self::context_id();
+        if ctx.data(|data| data.get_temp(id)) != Some(self) {
+            ctx.all_styles_mut(|style| {
+                style.number_formatter = NumberFormatter::new(move |value, decimals| {
+                    self.format(emath::format_with_decimals_in_range(value, decimals))
+                });
+            });
+            ctx.data_mut(|data| data.insert_temp(id, self));
+        }
+    }
+}
+
+pub(crate) fn decimal_drag<'a>(ui: &Ui, value: &'a mut impl Numeric) -> DragValue<'a> {
+    let decimal = DecimalSeparator::for_context(ui.ctx());
+    DragValue::new(value).custom_parser(move |text| decimal.parse(text))
+}
+
+fn system_decimal() -> DecimalSeparator {
+    #[cfg(target_os = "windows")]
+    fn read_symbol() -> Option<String> {
+        use std::{os::windows::process::CommandExt, process::Command};
+
+        // The user can customize the decimal symbol independently of the Windows locale.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = Command::new("reg.exe")
+            .args([
+                "query",
+                r"HKCU\Control Panel\International",
+                "/v",
+                "sDecimal",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let output = String::from_utf8_lossy(&output.stdout);
+        output.lines().find_map(|line| {
+            let (name, value) = line.trim().split_once("REG_SZ")?;
+            (name.trim() == "sDecimal").then(|| value.trim().to_owned())
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn read_symbol() -> Option<String> {
+        let output = std::process::Command::new("locale")
+            .arg("decimal_point")
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    read_symbol()
+        .and_then(|symbol| {
+            let mut chars = symbol.chars();
+            let first = chars.next()?;
+            chars.next().is_none().then_some(DecimalSeparator(first))
+        })
+        .unwrap_or_default()
 }
 
 /// Labels, unit symbols and conversions of a [`DisplayUnits`] set.
@@ -329,8 +686,9 @@ pub fn format_residual(v: f64) -> String {
 }
 
 /// Formats a value of quantity `q` in the display set, with its unit.
-pub fn format_quantity(u: DisplayUnits, q: Quantity, si: f64) -> String {
-    format!("{} {}", format_value(u.si_to_display(q, si)), u.symbol(q))
+pub fn format_quantity(u: impl Into<UnitDisplay>, q: Quantity, si: f64) -> String {
+    let u = u.into();
+    format!("{} {}", u.value(u.si_to_display(q, si)), u.symbol(q))
 }
 
 #[cfg(test)]
@@ -382,6 +740,66 @@ mod tests {
         assert!((m.display_min(Quantity::Temperature) + 273.15).abs() < 1e-12);
         assert_eq!(m.display_min(Quantity::Duty), f64::NEG_INFINITY);
         assert!((m.si_to_display(Quantity::MassFlow, 1.0) - 3600.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn overrides_read_and_write_si_with_the_chosen_gauge_reference() {
+        let mut overrides = BTreeMap::from([
+            (Quantity::Pressure, UnitOverride::BarGauge),
+            (Quantity::MolarFlow, UnitOverride::Si),
+        ]);
+        let display = |overrides| UnitDisplay {
+            set: DisplayUnits::ProcessMetric,
+            options: DisplayOptions::new(overrides, 98_000.0, DecimalSeparator('.'), 5),
+        };
+        let gauge = display(&overrides);
+        assert_eq!(gauge.symbol(Quantity::Pressure), "bar(g)");
+        assert_eq!(gauge.si_to_display(Quantity::Pressure, 98_000.0), 0.0);
+        assert_eq!(gauge.si_to_display(Quantity::Pressure, 48_000.0), -0.5);
+        assert_eq!(gauge.display_to_si(Quantity::Pressure, -0.5), 48_000.0);
+        assert_eq!(gauge.display_min(Quantity::Pressure), -0.98);
+        assert_eq!(gauge.si_to_display(Quantity::PressureDrop, 98_000.0), 0.98);
+        assert_eq!(gauge.si_to_display(Quantity::MolarFlow, 7.0), 7.0);
+        assert_eq!(gauge.symbol(Quantity::Temperature), "°C");
+
+        overrides.insert(Quantity::Pressure, UnitOverride::Kilopascal);
+        let absolute = display(&overrides);
+        assert_eq!(absolute.symbol(Quantity::Pressure), "kPa(a)");
+        assert_eq!(absolute.si_to_display(Quantity::Pressure, 98_000.0), 98.0);
+        assert_eq!(absolute.display_to_si(Quantity::Pressure, 98.0), 98_000.0);
+        assert_eq!(
+            absolute.parse_quantity(Quantity::Pressure, "-0.5 barg"),
+            Some(48.0)
+        );
+        assert_eq!(
+            gauge.parse_quantity(Quantity::Pressure, "48 kPa(a)"),
+            Some(-0.5)
+        );
+        assert_eq!(
+            gauge.parse_quantity(Quantity::PressureDrop, "0.5 barg"),
+            None
+        );
+        assert_eq!(
+            gauge.parse_quantity(Quantity::Temperature, "-10 C"),
+            Some(-10.0)
+        );
+    }
+
+    #[test]
+    fn decimal_separator_parses_finite_numbers_and_localizes_exports() {
+        let comma = DecimalPreference::Comma.resolve();
+        let dot = DecimalPreference::Dot.resolve();
+        assert_eq!(comma.parse(" −0,5e2 "), Some(-50.0));
+        assert_eq!(dot.parse(" -0.5e2 "), Some(-50.0));
+        for invalid in ["NaN", "inf", "1e999", "1.234,5", "1,234.5", "3 5"] {
+            assert_eq!(comma.parse(invalid), None);
+            assert_eq!(dot.parse(invalid), None);
+        }
+        assert_eq!(comma.parse("1.5"), None);
+        assert_eq!(dot.parse("1,5"), None);
+        assert_eq!(comma.format("1.25e-4".to_owned()), "1,25e-4");
+        assert_eq!(comma.csv_separator(), ';');
+        assert_eq!(dot.csv_separator(), ',');
     }
 
     #[test]

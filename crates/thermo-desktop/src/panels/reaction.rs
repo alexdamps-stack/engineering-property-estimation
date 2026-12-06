@@ -16,14 +16,14 @@ use thermo_data::{CatalogReaction, LocalCatalog};
 
 use super::spec::{choice, opt_field};
 use crate::symbols::Theme;
-use crate::units::{DisplayUnits, Quantity};
+use crate::units::{Quantity, UnitDisplay};
 
 /// Chemistry section of a reactor; does nothing for other specifications.
 pub(super) fn chemistry_form(
     ui: &mut Ui,
     spec: &mut UnitSpec,
     components: &[String],
-    u: DisplayUnits,
+    u: UnitDisplay,
     catalog_supported: bool,
 ) {
     match spec {
@@ -148,7 +148,11 @@ fn entry_rows(
             .find(|(c, _)| c == id)
             .map_or(0.0, |(_, v)| *v);
         if ui
-            .add(DragValue::new(&mut v).speed(0.1).max_decimals(6))
+            .add(
+                crate::units::decimal_drag(ui, &mut v)
+                    .speed(0.1)
+                    .max_decimals(6),
+            )
             .on_hover_text(hover)
             .changed()
         {
@@ -187,7 +191,7 @@ fn reactions_form(
     ui: &mut Ui,
     reactions: &mut Vec<Reaction>,
     components: &[String],
-    u: DisplayUnits,
+    u: UnitDisplay,
     catalog_supported: bool,
 ) {
     ui.add_space(8.0);
@@ -245,7 +249,7 @@ fn extent_form(
     ui: &mut Ui,
     extent: &mut ReactionExtent,
     coefficients: &[(String, f64)],
-    u: DisplayUnits,
+    u: UnitDisplay,
 ) {
     let current = matches!(extent, ReactionExtent::MolarExtent(_)) as usize;
     match choice(ui, "Extent", current, &["Conversion", "Molar extent"]) {
@@ -329,7 +333,7 @@ fn yields_form(
                 let edited = ui
                     .add_enabled(
                         !inert,
-                        DragValue::new(&mut y)
+                        crate::units::decimal_drag(ui, &mut y)
                             .speed(0.05)
                             .range(0.0..=f64::MAX)
                             .clamp_existing_to_range(false)
@@ -373,12 +377,12 @@ fn item_frame(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) -> bool {
 
 /// A drag value shown and typed in scientific notation, for constants that
 /// span many orders of magnitude.
-fn scientific(v: &mut f64) -> DragValue<'_> {
+fn scientific<'a>(ui: &Ui, v: &'a mut f64) -> DragValue<'a> {
+    let decimal = crate::units::DecimalSeparator::for_context(ui.ctx());
     let speed = (v.abs() * 0.01).max(1e-12);
-    DragValue::new(v)
+    crate::units::decimal_drag(ui, v)
         .speed(speed)
-        .custom_formatter(|x, _| format!("{x:.6e}"))
-        .custom_parser(|s| s.trim().parse().ok())
+        .custom_formatter(move |x, _| decimal.format(format!("{x:.6e}")))
 }
 
 /// `a + b/T + c ln T + d T` coefficients in one row.
@@ -392,7 +396,7 @@ fn correlation_row(ui: &mut Ui, label: &str, c: &mut Correlation) {
             ("c", &mut c.c),
             ("d", &mut c.d),
         ] {
-            ui.add(scientific(v).prefix(format!("{name} ")));
+            ui.add(scientific(ui, v).prefix(format!("{name} ")));
         }
     });
     ui.end_row();
@@ -490,7 +494,7 @@ fn arrhenius_rows(ui: &mut Ui, k: &mut Arrhenius) {
     );
     ui.horizontal(|ui| match &mut k.pre_exponential {
         Some(v) => {
-            ui.add(scientific(v)).labelled_by(k0.id);
+            ui.add(scientific(ui, v)).labelled_by(k0.id);
             if ui.small_button("×").on_hover_text("Clear").clicked() {
                 k.pre_exponential = None;
             }
@@ -506,14 +510,14 @@ fn arrhenius_rows(ui: &mut Ui, k: &mut Arrhenius) {
     ui.end_row();
     let e = ui.label("E");
     ui.add(
-        DragValue::new(&mut k.activation_energy_j_mol)
+        crate::units::decimal_drag(ui, &mut k.activation_energy_j_mol)
             .speed(100.0)
             .suffix(" J/mol"),
     )
     .labelled_by(e.id);
     ui.end_row();
     let n = ui.label("n").on_hover_text("Temperature exponent");
-    ui.add(DragValue::new(&mut k.temperature_exponent).speed(0.01))
+    ui.add(crate::units::decimal_drag(ui, &mut k.temperature_exponent).speed(0.01))
         .labelled_by(n.id);
     ui.end_row();
     let mut referenced = k.reference_temperature_k.is_some();
@@ -530,7 +534,7 @@ fn arrhenius_rows(ui: &mut Ui, k: &mut Arrhenius) {
             k.reference_temperature_k = referenced.then_some(298.15);
         }
         if let Some(t) = &mut k.reference_temperature_k {
-            ui.add(DragValue::new(t).speed(1.0).suffix(" K"))
+            ui.add(crate::units::decimal_drag(ui, t).speed(1.0).suffix(" K"))
                 .labelled_by(t_ref.id);
         } else {
             ui.label(RichText::new("k = k0 T^n exp(-E/RT)").small().weak());
@@ -586,7 +590,7 @@ fn kinetics_form(
         ui.horizontal(|ui| match &mut kinetics.catalyst_bulk_density_kg_m3 {
             Some(v) => {
                 ui.add(
-                    DragValue::new(v)
+                    crate::units::decimal_drag(ui, v)
                         .speed(1.0)
                         .range(0.0..=f64::MAX)
                         .clamp_existing_to_range(false)
@@ -764,7 +768,7 @@ fn kinetic_rows(ui: &mut Ui, r: &mut KineticReaction, components: &[String], the
             ui.end_row();
             ui.label("Exponent m");
             ui.add(
-                DragValue::new(exponent)
+                crate::units::decimal_drag(ui, exponent)
                     .speed(0.1)
                     .range(0.0..=f64::MAX)
                     .clamp_existing_to_range(false),

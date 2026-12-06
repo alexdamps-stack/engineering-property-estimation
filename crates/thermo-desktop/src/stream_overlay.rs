@@ -12,7 +12,7 @@ use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::panels::status_style;
 use crate::symbols::Theme;
-use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity};
+use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum StreamOverlay {
@@ -185,7 +185,7 @@ impl Reading {
         }
     }
 
-    fn description(self, units: DisplayUnits, theme: &Theme) -> String {
+    fn description(self, units: UnitDisplay, theme: &Theme) -> String {
         match self {
             Self::Current(value, status) => {
                 let value = match value {
@@ -303,7 +303,7 @@ impl OverlayData {
     pub(crate) fn description(
         &self,
         id: StreamId,
-        units: DisplayUnits,
+        units: UnitDisplay,
         theme: &Theme,
     ) -> Option<String> {
         Some(self.readings.get(&id)?.description(units, theme))
@@ -326,14 +326,14 @@ impl OverlayData {
                     }
                     StreamOverlay::Temperature => self.scalar_key(
                         ui,
-                        ed.units,
+                        ed.display(),
                         Quantity::Temperature,
                         "temperatures",
                         theme.temperature_ink,
                     ),
                     StreamOverlay::Pressure => self.scalar_key(
                         ui,
-                        ed.units,
+                        ed.display(),
                         Quantity::Pressure,
                         "pressures",
                         theme.pressure_ink,
@@ -351,7 +351,7 @@ impl OverlayData {
                 }
                 if let Some(Selection::Stream(id)) = ed.selection
                     && let Some(stream) = ed.fs.stream(id)
-                    && let Some(description) = self.description(id, ed.units, &theme)
+                    && let Some(description) = self.description(id, ed.display(), &theme)
                 {
                     let tag = stream_tag_name(&ed.fs, stream);
                     ui.separator();
@@ -373,7 +373,7 @@ impl OverlayData {
     fn scalar_key(
         &self,
         ui: &mut Ui,
-        units: DisplayUnits,
+        units: UnitDisplay,
         quantity: Quantity,
         quantity_plural: &str,
         ink: [Color32; 2],
@@ -523,12 +523,16 @@ mod tests {
             assert!(data.marker(id) == Some(Marker::Unavailable));
         }
         assert_eq!(
-            format_quantity(DisplayUnits::Si, Quantity::Temperature, range.low),
+            format_quantity(
+                crate::units::DisplayUnits::Si,
+                Quantity::Temperature,
+                range.low
+            ),
             "330.000 K"
         );
         assert_eq!(
             format_quantity(
-                DisplayUnits::ProcessMetric,
+                crate::units::DisplayUnits::ProcessMetric,
                 Quantity::Temperature,
                 range.low
             ),

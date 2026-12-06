@@ -11,7 +11,7 @@ use super::{result_warning, status_line, value_text};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
-use crate::units::{DisplayUnitsExt, Quantity, format_value};
+use crate::units::Quantity;
 
 pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let Some(stream) = ed.fs.stream(id).cloned() else {
@@ -68,7 +68,7 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let fps = ed.fingerprints();
     crate::stream_phase::show(ui, ed, id, &fps);
     section_heading(ui, "Results");
-    let u = ed.units;
+    let u = ed.display();
     let components = component_names(ed);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -118,19 +118,19 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                 ui.label("Fraction");
                 ui.label("");
                 for p in &s.phases {
-                    ui.label(value_text(format_value(p.fraction), stale));
+                    ui.label(value_text(u.value(p.fraction), stale));
                 }
                 ui.end_row();
                 ui.label(format!("Density, {}", u.symbol(Quantity::Density)));
                 ui.label("");
                 for p in &s.phases {
-                    ui.label(value_text(format_value(p.density_kg_m3), stale));
+                    ui.label(value_text(u.value(p.density_kg_m3), stale));
                 }
                 ui.end_row();
                 ui.label("Z");
                 ui.label("");
                 for p in &s.phases {
-                    ui.label(value_text(format_value(p.compressibility), stale));
+                    ui.label(value_text(u.value(p.compressibility), stale));
                 }
                 ui.end_row();
                 type PhaseProperty = fn(&flowsheet_project::PhaseResult) -> Option<f64>;
@@ -148,17 +148,17 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                     ui.label(label);
                     ui.label("");
                     for phase in &s.phases {
-                        let text =
-                            property(phase).map_or_else(|| "Unavailable".to_owned(), format_value);
+                        let text = property(phase)
+                            .map_or_else(|| "Unavailable".to_owned(), |value| u.value(value));
                         ui.label(value_text(text, stale));
                     }
                     ui.end_row();
                 }
                 for (i, c) in components.iter().enumerate() {
                     ui.label(format!("x {c}"));
-                    ui.label(value_text(fraction_text(&s.mole_fractions, i), stale));
+                    ui.label(value_text(fraction_text(&s.mole_fractions, i, u), stale));
                     for p in &s.phases {
-                        ui.label(value_text(fraction_text(&p.mole_fractions, i), stale));
+                        ui.label(value_text(fraction_text(&p.mole_fractions, i, u), stale));
                     }
                     ui.end_row();
                 }
@@ -243,7 +243,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
     let fps = ed.fingerprints();
     let status = ed.stream_status(id, &fps);
     section_heading(ui, "Results");
-    let u = ed.units;
+    let u = ed.display();
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let (Some(status), Some(r)) = (

@@ -12,9 +12,8 @@ use super::status_style;
 use super::stream_rows::StreamRowKey;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
-use crate::units::{DisplayUnits, format_table_value, table_decimals};
+use crate::units::{UnitDisplay, format_table_value, table_decimals};
 
-const SIGNIFICANT_FIGURES: u8 = 5;
 const HEADINGS: [&str; 2] = ["Quantity", "Units"];
 
 /// Stream table as tab-separated text, using the visible row layout and full
@@ -27,6 +26,7 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
     let fps = ed.fingerprints();
     let cols = stream_columns(ed, &fps);
     let components = component_names(ed);
+    let units = ed.display();
     let mut out = String::new();
     write_delimited_row(
         &mut out,
@@ -35,7 +35,7 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
     );
     for row in ed.stream_table_rows.visible(&components) {
         let quantity = row.label();
-        let unit = row.unit(ed.units);
+        let unit = row.unit(units);
         let values = cols
             .iter()
             .map(|(id, c)| match row {
@@ -44,8 +44,10 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
                     super::status_mark(status).1.to_owned()
                 }),
                 _ => row
-                    .number(c, ed.units, &components)
-                    .map_or_else(String::new, |value| value.to_string()),
+                    .number(c, units, &components)
+                    .map_or_else(String::new, |value| {
+                        units.decimal().format(value.to_string())
+                    }),
             })
             .collect::<Vec<_>>();
         write_delimited_row(
@@ -212,11 +214,15 @@ impl TableRow {
         selected: &[bool],
         theme: &Theme,
     ) -> Self {
+        let units = ed.display();
         let numbers = cols
             .iter()
-            .map(|(_, col)| key.number(col, ed.units, components))
+            .map(|(_, col)| key.number(col, units, components))
             .collect::<Vec<_>>();
-        let decimals = table_decimals(numbers.iter().flatten().copied(), SIGNIFICANT_FIGURES);
+        let decimals = table_decimals(
+            numbers.iter().flatten().copied(),
+            units.options.table_figures,
+        );
         let values = cols
             .iter()
             .zip(numbers)
@@ -243,8 +249,8 @@ impl TableRow {
                 ),
                 _ => match number {
                     Some(number) => {
-                        let mut text =
-                            RichText::new(format_table_value(number, decimals)).monospace();
+                        let text = units.decimal().format(format_table_value(number, decimals));
+                        let mut text = RichText::new(text).monospace();
                         if c.status == Some(ItemStatus::Stale) {
                             text = text.italics().color(theme.stale);
                         }
@@ -259,7 +265,7 @@ impl TableRow {
             .collect();
         Self {
             quantity: key.label(),
-            units: key.unit(ed.units),
+            units: key.unit(units),
             key,
             values,
         }
@@ -566,7 +572,7 @@ impl ValueColumns<'_> {
 }
 
 impl StreamRowKey {
-    fn unit(&self, units: DisplayUnits) -> &'static str {
+    fn unit(&self, units: UnitDisplay) -> &'static str {
         match self {
             Self::From | Self::To | Self::Status => "",
             Self::Property(p) => p.unit_symbol(units),
@@ -591,7 +597,7 @@ impl StreamRowKey {
     fn number(
         &self,
         col: &StreamColumn<'_>,
-        units: DisplayUnits,
+        units: UnitDisplay,
         components: &[String],
     ) -> Option<f64> {
         let result = col.result?;
@@ -776,7 +782,7 @@ mod tests {
     fn csv_keeps_precision_and_escapes_cells_for_the_chosen_separator() {
         let mut ed = Editor::default();
         ed.load_demonstration();
-        ed.units = DisplayUnits::Si;
+        ed.units = crate::units::DisplayUnits::Si;
         let id = ed.fs.streams().next().unwrap().id;
         ed.fs
             .rename_stream(id, "comma, semicolon; quote\"\nnewline");
@@ -803,21 +809,36 @@ mod tests {
             )));
             assert!(csv.ends_with("\r\n"));
         }
+        let comma = crate::units::DecimalPreference::Comma.resolve();
+        ed.display_options.decimal = comma;
+        let csv = stream_table_export(&mut ed, comma.csv_separator());
+        assert!(csv.contains("Temperature;K;321,1234567890123;"));
+        let csv = stream_table_export(&mut ed, ',');
+        assert!(csv.contains("Temperature,K,\"321,1234567890123\","));
     }
 
     #[test]
     fn stream_table_rows_share_precision_with_exponent_exceptions() {
         let row = [9.376_291, -123.456_789, 0.000_123_456_789, 0.0, f64::NAN];
-        let decimals = table_decimals(row.into_iter(), SIGNIFICANT_FIGURES);
+        let decimals = table_decimals(row.into_iter(), crate::units::DEFAULT_TABLE_FIGURES);
         assert_eq!(decimals, 2);
         assert_eq!(
             row.map(|value| format_table_value(value, decimals)),
             ["9.38", "-123.46", "1.2346e-4", "0.00", "—",]
         );
-        assert_eq!(table_decimals([1e-10].into_iter(), SIGNIFICANT_FIGURES), 6);
-        assert_eq!(table_decimals([1e10].into_iter(), SIGNIFICANT_FIGURES), 0);
         assert_eq!(
-            table_decimals([f64::NAN, 0.0].into_iter(), SIGNIFICANT_FIGURES),
+            table_decimals([1e-10].into_iter(), crate::units::DEFAULT_TABLE_FIGURES),
+            6
+        );
+        assert_eq!(
+            table_decimals([1e10].into_iter(), crate::units::DEFAULT_TABLE_FIGURES),
+            0
+        );
+        assert_eq!(
+            table_decimals(
+                [f64::NAN, 0.0].into_iter(),
+                crate::units::DEFAULT_TABLE_FIGURES
+            ),
             0
         );
     }

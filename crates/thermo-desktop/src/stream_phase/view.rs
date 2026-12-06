@@ -10,7 +10,7 @@ use crate::canvas::stream_tag_name;
 use crate::editor::Editor;
 use crate::panels::{accessibility_bounds, finish_row, project_section, set_cell_role};
 use crate::symbols::Theme;
-use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_value};
+use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 pub(crate) fn show(ui: &mut Ui, ed: &mut Editor, id: StreamId, fps: &Fingerprints) {
     ui.push_id(("stream_phase", ed.project_generation, id), |ui| {
@@ -23,7 +23,7 @@ pub(crate) fn show(ui: &mut Ui, ed: &mut Editor, id: StreamId, fps: &Fingerprint
                 }
             };
             let tag = stream_tag_name(&ed.fs, ed.fs.stream(id).expect("selected stream"));
-            show_source(ui, &tag, source, ed.units, &mut ed.stream_phase);
+            show_source(ui, &tag, source, ed.display(), &mut ed.stream_phase);
         });
     });
 }
@@ -32,7 +32,7 @@ fn show_source(
     ui: &mut Ui,
     tag: &str,
     source: Source,
-    units: DisplayUnits,
+    units: UnitDisplay,
     phase: &mut StreamPhase,
 ) {
     let theme = Theme::for_ui(ui);
@@ -113,11 +113,11 @@ fn branch_label(kind: CubicSaturationKind) -> &'static str {
     }
 }
 
-fn range(units: DisplayUnits, quantity: Quantity, [low, high]: [f64; 2]) -> String {
+fn range(units: UnitDisplay, quantity: Quantity, [low, high]: [f64; 2]) -> String {
     if low == high {
         return format_quantity(units, quantity, low);
     }
-    let low = format_value(units.si_to_display(quantity, low));
+    let low = units.value(units.si_to_display(quantity, low));
     format!("{low} to {}", format_quantity(units, quantity, high))
 }
 
@@ -125,7 +125,7 @@ fn show_traces(
     ui: &mut Ui,
     traces: &Traces,
     operating_point: [f64; 2],
-    units: DisplayUnits,
+    units: UnitDisplay,
     theme: &Theme,
 ) {
     let branches: Vec<_> = traces
@@ -155,7 +155,7 @@ fn branch_summary(
     ui: &mut Ui,
     label: &str,
     trace: &PhaseEnvelope,
-    units: DisplayUnits,
+    units: UnitDisplay,
     theme: &Theme,
 ) {
     if let (Some(t), Some(p)) = (
@@ -200,7 +200,7 @@ fn chart(
     ui: &mut Ui,
     branches: &[&PhaseEnvelope],
     operating_point: [f64; 2],
-    units: DisplayUnits,
+    units: UnitDisplay,
     theme: &Theme,
 ) {
     let (mut low, mut high) = (operating_point, operating_point);
@@ -214,7 +214,8 @@ fn chart(
         }
     }
     let y = format!(
-        "Absolute pressure · {}",
+        "{} · {}",
+        units.pressure_label(),
         range(units, Quantity::Pressure, [low[1], high[1]])
     );
     let x = format!(
@@ -270,17 +271,18 @@ fn chart(
     ui.label("Circle · Bubble    Square · Dew    × · Operating point");
 }
 
-fn results_table(ui: &mut Ui, branches: &[&PhaseEnvelope], units: DisplayUnits, theme: &Theme) {
+fn results_table(ui: &mut Ui, branches: &[&PhaseEnvelope], units: UnitDisplay, theme: &Theme) {
     egui::Grid::new("phase_plot_data")
         .striped(true)
         .max_col_width((ui.available_width() / 3.0 - 8.0).max(56.0))
         .show(ui, |ui| {
             let t_unit = units.symbol(Quantity::Temperature);
             let p_unit = units.symbol(Quantity::Pressure);
+            let pressure_label = units.pressure_label();
             let headers = [
                 "Sample".into(),
                 format!("Temperature ({t_unit})"),
-                format!("Absolute pressure ({p_unit})"),
+                format!("{pressure_label} ({p_unit})"),
             ]
             .map(|title| {
                 ui.add(Label::new(RichText::new(&title).strong()).wrap())
@@ -293,11 +295,10 @@ fn results_table(ui: &mut Ui, branches: &[&PhaseEnvelope], units: DisplayUnits, 
             for branch in branches {
                 for (index, point) in branch.points.iter().enumerate() {
                     let name = format!("{} {}", branch_label(branch.kind), index + 1);
-                    let temperature = format_value(
-                        units.si_to_display(Quantity::Temperature, point.temperature_k),
-                    );
+                    let temperature = units
+                        .value(units.si_to_display(Quantity::Temperature, point.temperature_k));
                     let pressure =
-                        format_value(units.si_to_display(Quantity::Pressure, point.pressure_pa));
+                        units.value(units.si_to_display(Quantity::Pressure, point.pressure_pa));
                     let heading = ui
                         .add(Label::new(&name).sense(Sense::focusable_noninteractive()))
                         .accessible_name(name);
@@ -306,7 +307,7 @@ fn results_table(ui: &mut Ui, branches: &[&PhaseEnvelope], units: DisplayUnits, 
                     }
                     theme.focus_outline(ui, &heading, -2.0);
                     let description = format!(
-                        "Temperature {temperature} {t_unit}. Absolute pressure {pressure} {p_unit}."
+                        "Temperature {temperature} {t_unit}. {pressure_label} {pressure} {p_unit}."
                     );
                     ui.ctx().accesskit_node_builder(heading.id, |node| {
                         node.set_description(description)

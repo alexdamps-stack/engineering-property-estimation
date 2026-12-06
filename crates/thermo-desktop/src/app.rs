@@ -134,6 +134,7 @@ impl FlowsheetApp {
         self.workspace_layout = WorkspaceLayout::load(storage);
         self.palette.load_recents(storage);
         self.preferences = Preferences::load(storage);
+        self.editor.display_options = self.preferences.units.display_options();
         self.restore_interface_scale = true;
         self.editor.stream_table_rows = panels::StreamTableRows::load(storage);
         self
@@ -161,6 +162,7 @@ impl FlowsheetApp {
         match action {
             Pending::CreateProject(package) => {
                 self.editor.new_project(package);
+                self.editor.units = self.preferences.units.default_set;
                 self.editor.auto_solve = self.preferences.auto_solve;
                 self.project_setup = None;
                 self.component_editor = None;
@@ -276,6 +278,8 @@ impl eframe::App for FlowsheetApp {
         if std::mem::take(&mut self.restore_interface_scale) {
             self.preferences.apply_scale(&ctx);
         }
+        self.editor.display_options = self.preferences.units.display_options();
+        self.editor.display_options.decimal.install(&ctx);
         ui_style::install(ui, self.preferences.theme, self.preferences.appearance);
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -342,7 +346,7 @@ impl eframe::App for FlowsheetApp {
 
         self.confirm_window(&ctx);
         if let Some(window) = &mut self.preferences_window
-            && window.show(&ctx, &mut self.preferences)
+            && window.show(&ctx, &mut self.preferences, self.editor.units)
         {
             self.preferences_window = None;
         }

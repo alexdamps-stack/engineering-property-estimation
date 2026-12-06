@@ -8,12 +8,14 @@ use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
+use crate::units::DecimalSeparator;
 
 #[derive(Default)]
 pub(crate) struct UtilityManager {
     generation: u64,
     draft: Option<Draft>,
     error: Option<String>,
+    decimal: DecimalSeparator,
 }
 
 impl UtilityManager {
@@ -23,6 +25,13 @@ impl UtilityManager {
                 generation: ed.project_generation,
                 ..Self::default()
             };
+        }
+        let decimal = ed.display().decimal();
+        if decimal != self.decimal {
+            if let Some(draft) = &mut self.draft {
+                draft.redisplay(self.decimal, decimal);
+            }
+            self.decimal = decimal;
         }
         ui.label("Set supply and return conditions for your site's utilities. Assign profiles in an energy stream’s inspector.");
         ui.add_enabled_ui(self.draft.is_none(), |ui| {
@@ -47,7 +56,9 @@ impl UtilityManager {
                             .accessible_name(format!("Edit {}", profile.name))
                             .clicked()
                         {
-                            self.draft = Some(Draft::edit(id, profile));
+                            let mut draft = Draft::edit(id, profile);
+                            draft.redisplay(DecimalSeparator::default(), decimal);
+                            self.draft = Some(draft);
                             self.error = None;
                         }
                         if ui
@@ -84,7 +95,7 @@ impl UtilityManager {
                 })
                 .inner;
             if save {
-                match draft.profile().and_then(|profile| {
+                match draft.profile(decimal).and_then(|profile| {
                     ed.edit(None, |inputs| {
                         let label = format!("save {} utility profile", profile.name);
                         inputs.utilities.save_profile(draft.id, profile)?;
@@ -209,7 +220,23 @@ impl Draft {
         )
     }
 
-    fn profile(&self) -> Result<UtilityProfile, String> {
+    fn redisplay(&mut self, previous: DecimalSeparator, decimal: DecimalSeparator) {
+        for field in [
+            &mut self.glycol,
+            &mut self.supply.pressure,
+            &mut self.supply.temperature,
+            &mut self.supply.extra,
+            &mut self.return_state.pressure,
+            &mut self.return_state.temperature,
+            &mut self.return_state.extra,
+        ] {
+            if let Some(number) = previous.parse(field) {
+                *field = decimal.format(number.to_string());
+            }
+        }
+    }
+
+    fn profile(&self, decimal: DecimalSeparator) -> Result<UtilityProfile, String> {
         if self.name.trim().is_empty() {
             return Err("Enter a profile name.".into());
         }
@@ -219,10 +246,10 @@ impl Draft {
             project_default: self.project_default,
             glycol_mass_fraction: self
                 .uses_glycol()
-                .then(|| number(&self.glycol, "Glycol mass fraction"))
+                .then(|| number(decimal, &self.glycol, "Glycol mass fraction"))
                 .transpose()?,
-            supply: self.supply.state("Supply")?,
-            return_state: self.return_state.state("Return")?,
+            supply: self.supply.state("Supply", decimal)?,
+            return_state: self.return_state.state("Return", decimal)?,
         })
     }
 }
@@ -423,9 +450,21 @@ impl StateDraft {
         });
     }
 
-    fn state(&self, endpoint: &str) -> Result<UtilityState, String> {
-        let pressure = || number(&self.pressure, &format!("{endpoint} absolute pressure"));
-        let temperature = || number(&self.temperature, &format!("{endpoint} temperature"));
+    fn state(&self, endpoint: &str, decimal: DecimalSeparator) -> Result<UtilityState, String> {
+        let pressure = || {
+            number(
+                decimal,
+                &self.pressure,
+                &format!("{endpoint} absolute pressure"),
+            )
+        };
+        let temperature = || {
+            number(
+                decimal,
+                &self.temperature,
+                &format!("{endpoint} temperature"),
+            )
+        };
         Ok(match self.kind {
             StateKind::TemperaturePressure => UtilityState::TemperaturePressure {
                 temperature_k: temperature()?,
@@ -436,7 +475,11 @@ impl StateDraft {
             },
             StateKind::WetSteam => UtilityState::WetSteam {
                 pressure_pa: pressure()?,
-                quality_mass_fraction: number(&self.extra, &format!("{endpoint} quality"))?,
+                quality_mass_fraction: number(
+                    decimal,
+                    &self.extra,
+                    &format!("{endpoint} quality"),
+                )?,
             },
             StateKind::SuperheatedSteam => UtilityState::SuperheatedSteam {
                 temperature_k: temperature()?,
@@ -449,6 +492,7 @@ impl StateDraft {
                 temperature_k: temperature()?,
                 pressure_pa: pressure()?,
                 humidity_ratio_kg_kg_dry_air: number(
+                    decimal,
                     &self.extra,
                     &format!("{endpoint} humidity ratio"),
                 )?,
@@ -468,13 +512,12 @@ fn text_field(ui: &mut Ui, label: &str, text: &mut String) {
     });
 }
 
-fn number(text: &str, field: &str) -> Result<f64, String> {
+fn number(decimal: DecimalSeparator, text: &str, field: &str) -> Result<f64, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err(format!("{field} is required."));
     }
-    text.parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
+    decimal
+        .parse(text)
         .ok_or_else(|| format!("{field} must be a finite number."))
 }

@@ -5,9 +5,9 @@ use eframe::egui::Ui;
 use flowsheet_core::units::{GroupSpec, SolidsSpec};
 
 use super::drawn_only_note;
-use crate::units::DisplayUnits;
+use crate::units::UnitDisplay;
 
 /// Form of a [`SolidsSpec`].
-pub(super) fn form(ui: &mut Ui, spec: &mut SolidsSpec, _u: DisplayUnits) {
+pub(super) fn form(ui: &mut Ui, spec: &mut SolidsSpec, _u: UnitDisplay) {
     drawn_only_note(ui, spec.kind());
 }

@@ -17,7 +17,7 @@ use flowsheet_project::PackageSelection;
 
 use crate::symbols::Theme;
 use crate::ui_style::{NUMBER_WIDTH, right_aligned};
-use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, starting_value};
+use crate::units::{Quantity, UnitDisplay, starting_value};
 
 mod column_reference_catalog;
 mod columns;
@@ -91,7 +91,7 @@ pub(super) fn spec_form(
     ui: &mut Ui,
     kind: UnitKind,
     spec: &mut UnitSpec,
-    u: DisplayUnits,
+    u: UnitDisplay,
     package: Option<&PackageSelection>,
     fs: &Flowsheet,
 ) {
@@ -274,7 +274,7 @@ fn process_thermal_fields(
     ui: &mut Ui,
     thermal: &mut ThermalSpec,
     pressure_drop_pa: &mut f64,
-    u: DisplayUnits,
+    u: UnitDisplay,
     energy_note: Option<&str>,
 ) {
     let current = match thermal {
@@ -318,7 +318,7 @@ fn vessel_thermal_fields(
     ui: &mut Ui,
     thermal: &mut SeparatorThermal,
     pressure_drop_pa: &mut f64,
-    u: DisplayUnits,
+    u: UnitDisplay,
 ) {
     let current = match thermal {
         SeparatorThermal::Adiabatic => 0,
@@ -403,7 +403,7 @@ fn spec_input(ui: &mut Ui, input: DragValue<'_>, label: Id) -> (Response, bool) 
 
 /// Edit the same SI quantity in either display set. Keep its unit outside the
 /// text edit so that it stays visible while typing.
-fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: DisplayUnits) -> Response {
+fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: UnitDisplay) -> Response {
     let original = u.si_to_display(q, *si);
     let mut shown = original;
     let symbol = u.symbol(q);
@@ -414,7 +414,8 @@ fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: DisplayU
                 .min_size(vec2(NUMBER_WIDTH, ui.spacing().interact_size.y))
                 .speed(u.drag_speed(q))
                 .range(u.display_min(q)..=u.display_max(q))
-                .max_decimals(6),
+                .max_decimals(6)
+                .custom_parser(move |text| u.parse_quantity(q, text)),
             label,
         )
     });
@@ -424,7 +425,7 @@ fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: DisplayU
         shown = original;
     }
     let unit = ui.label(RichText::new(symbol).weak());
-    let full = format!("{shown:?} {symbol}");
+    let full = format!("{} {symbol}", u.decimal().format(format!("{shown:?}")));
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_description(&full));
     unit.on_hover_text(&full);
@@ -438,7 +439,7 @@ pub(super) fn opt_field(
     label: &str,
     value: &mut Option<f64>,
     q: Quantity,
-    u: DisplayUnits,
+    u: UnitDisplay,
 ) {
     optional_field(ui, label, value, q, u, true);
 }
@@ -448,7 +449,7 @@ pub(super) fn optional_field(
     label: &str,
     value: &mut Option<f64>,
     q: Quantity,
-    u: DisplayUnits,
+    u: UnitDisplay,
     required: bool,
 ) {
     let caption = ui.label(label);
@@ -479,7 +480,7 @@ pub(super) fn optional_field(
 }
 
 /// A value that always has a default (for example a pressure drop of zero).
-fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: DisplayUnits) {
+fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: UnitDisplay) {
     let caption = ui.label(label);
     ui.horizontal(|ui| {
         let response = quantity_input(ui, caption.id, si, q, u);

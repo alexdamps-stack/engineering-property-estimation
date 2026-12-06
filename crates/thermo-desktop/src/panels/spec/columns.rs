@@ -1,9 +1,7 @@
 //! Specification forms of the columns group; owned by the columns work
 //! package.
 
-use eframe::egui::{
-    self, ComboBox, DragValue, FontSelection, RichText, TextWrapMode, Ui, WidgetText,
-};
+use eframe::egui::{self, ComboBox, FontSelection, RichText, TextWrapMode, Ui, WidgetText};
 use flowsheet_core::units::columns::packing::{
     MAX_RATE_SEGMENTS, PackedCalculation, PackedSectionBasis, PackedSectionSpec, RateBasedSpec,
     StageRounding,
@@ -27,13 +25,13 @@ use super::{
     quantity_input, section_row, value_field,
 };
 use crate::symbols::Theme;
-use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity};
+use crate::units::{Quantity, UnitDisplay};
 
 const CUT_POINT_CHOICE: usize = 6;
 
 /// Form of a [`ColumnSpec`]. Feeds and side draws are numbered ports; a
 /// connected port cannot be removed (disconnect it first).
-pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: DisplayUnits, components: &[String]) {
+pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: UnitDisplay, components: &[String]) {
     let kind = spec.kind();
     match spec {
         ColumnSpec::Shortcut(s) => shortcut_form(ui, s, u, components),
@@ -136,7 +134,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: DisplayUnits, componen
 fn distillation_form(
     ui: &mut Ui,
     s: &mut DistillationColumnSpec,
-    units: DisplayUnits,
+    units: UnitDisplay,
     components: &[String],
 ) {
     if count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS) {
@@ -245,7 +243,7 @@ fn distillation_form(
 fn petroleum_form(
     ui: &mut Ui,
     s: &mut PetroleumFractionatorSpec,
-    units: DisplayUnits,
+    units: UnitDisplay,
     components: &[String],
 ) {
     if count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS) {
@@ -438,7 +436,7 @@ fn petroleum_form(
 fn pump_around_form(
     ui: &mut Ui,
     s: &mut PetroleumFractionatorSpec,
-    units: DisplayUnits,
+    units: UnitDisplay,
     stage_range: std::ops::RangeInclusive<u16>,
 ) {
     let mut count = u16::try_from(s.pump_arounds.len()).unwrap_or(MAX_COLUMN_PORTS);
@@ -506,7 +504,7 @@ fn pump_around_form(
 fn side_stripper_form(
     ui: &mut Ui,
     s: &mut PetroleumFractionatorSpec,
-    units: DisplayUnits,
+    units: UnitDisplay,
     stage_range: std::ops::RangeInclusive<u16>,
 ) {
     let mut count = u16::try_from(s.side_strippers.len()).unwrap_or(MAX_COLUMN_PORTS);
@@ -591,7 +589,7 @@ fn cut_point_form(
     product: &str,
     estimate: &str,
     cut: &mut CutPoint,
-    units: DisplayUnits,
+    units: UnitDisplay,
 ) {
     let current = (cut.basis == CurveBasis::AstmD86) as usize;
     match choice(
@@ -614,7 +612,7 @@ fn cut_point_form(
     };
     let label = ui.label(format!("{product} volume distilled"));
     ui.add(
-        DragValue::new(&mut cut.volume_percent)
+        crate::units::decimal_drag(ui, &mut cut.volume_percent)
             .range(0.0..=max)
             .clamp_existing_to_range(false)
             .speed(0.5)
@@ -636,7 +634,7 @@ fn cut_point_form(
             let mut shown = units.si_to_display(Quantity::MolarFlow, *v);
             if ui
                 .add(
-                    DragValue::new(&mut shown)
+                    crate::units::decimal_drag(ui, &mut shown)
                         .range(0.0..=f64::MAX)
                         .clamp_existing_to_range(false)
                         .speed(units.drag_speed(Quantity::MolarFlow))
@@ -674,7 +672,7 @@ fn gap_overlap_form(
     side_draws: u16,
     draw: usize,
     gap: &mut GapOverlap,
-    units: DisplayUnits,
+    units: UnitDisplay,
 ) {
     let product = format!("Product {}", draw + 1);
     let current = (gap.basis == CurveBasis::AstmD86) as usize;
@@ -736,7 +734,7 @@ fn gap_overlap_form(
     );
 }
 
-fn condenser_form(ui: &mut Ui, condenser: &mut DistillationCondenser, units: DisplayUnits) {
+fn condenser_form(ui: &mut Ui, condenser: &mut DistillationCondenser, units: UnitDisplay) {
     let current = match *condenser {
         DistillationCondenser::Total => 0,
         DistillationCondenser::PartialVapor => 1,
@@ -776,7 +774,7 @@ fn pressure_form(
     pressure_pa: &mut Option<f64>,
     condenser_drop_pa: &mut f64,
     pressure_drop: &mut ColumnPressureDrop,
-    units: DisplayUnits,
+    units: UnitDisplay,
 ) {
     opt_field(
         ui,
@@ -814,7 +812,7 @@ fn target_form(
     ui: &mut Ui,
     label: &str,
     target: &mut ComponentTarget,
-    units: DisplayUnits,
+    units: UnitDisplay,
     components: &[String],
 ) {
     key_field(
@@ -826,7 +824,7 @@ fn target_form(
     opt_field(ui, label, &mut target.value, Quantity::Fraction, units);
 }
 
-fn top_form(ui: &mut Ui, top: &mut TopSpecification, u: DisplayUnits, components: &[String]) {
+fn top_form(ui: &mut Ui, top: &mut TopSpecification, u: UnitDisplay, components: &[String]) {
     if let Some(picked) = top_choice(ui, Some(top), false) {
         *top = new_top_spec(picked);
     }
@@ -875,7 +873,7 @@ fn new_top_spec(picked: usize) -> TopSpecification {
     }
 }
 
-fn top_fields(ui: &mut Ui, top: &mut TopSpecification, u: DisplayUnits, components: &[String]) {
+fn top_fields(ui: &mut Ui, top: &mut TopSpecification, u: UnitDisplay, components: &[String]) {
     use TopSpecification as T;
     match top {
         T::RefluxRatio(v) => opt_field(ui, "Reflux ratio L/D", v, Quantity::Factor, u),
@@ -890,7 +888,7 @@ fn top_fields(ui: &mut Ui, top: &mut TopSpecification, u: DisplayUnits, componen
 fn bottom_form(
     ui: &mut Ui,
     bottom: &mut BottomSpecification,
-    u: DisplayUnits,
+    u: UnitDisplay,
     components: &[String],
 ) {
     if let Some(picked) = bottom_choice(ui, Some(bottom), false) {
@@ -948,7 +946,7 @@ fn new_bottom_spec(picked: usize) -> BottomSpecification {
 fn bottom_fields(
     ui: &mut Ui,
     bottom: &mut BottomSpecification,
-    u: DisplayUnits,
+    u: UnitDisplay,
     components: &[String],
 ) {
     use BottomSpecification as B;
@@ -962,7 +960,7 @@ fn bottom_fields(
     }
 }
 
-fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: DisplayUnits) {
+fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: UnitDisplay) {
     let packed = matches!(*internals, ColumnInternals::Packed(_)) as usize;
     match choice(
         ui,
@@ -983,7 +981,7 @@ fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: DisplayUn
     super::column_reference_catalog::browse(ui, !matches!(internals, ColumnInternals::Packed(_)));
 }
 
-fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, units: DisplayUnits) {
+fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, units: UnitDisplay) {
     packing_chooser(ui, &mut spec.packing, true);
     opt_field(ui, "HETP", &mut spec.hetp_m, Quantity::Length, units);
     let stages = matches!(spec.basis, PackedSectionBasis::TheoreticalStages(_)) as usize;
@@ -1042,7 +1040,7 @@ fn required_positive_input(
     label: &str,
     value: &mut f64,
     q: Quantity,
-    units: DisplayUnits,
+    units: UnitDisplay,
 ) {
     let warning = Theme::for_ui(ui).warning;
     let caption = if *value <= 0.0 || !value.is_finite() {
@@ -1066,7 +1064,7 @@ fn rate_based_form(
     ui: &mut Ui,
     internals: &mut ColumnInternals,
     rate: &mut RateBasedSpec,
-    units: DisplayUnits,
+    units: UnitDisplay,
     components: &[String],
 ) {
     RateSection::Geometry.heading(ui);
@@ -1206,7 +1204,7 @@ fn rate_based_form(
         ui.horizontal(|ui| match &mut rate.critical_surface_tension_n_m {
             Some(value) => {
                 ui.add(
-                    DragValue::new(value)
+                    crate::units::decimal_drag(ui, value)
                         .speed(0.001)
                         .range(0.001..=0.5)
                         .clamp_existing_to_range(false),
@@ -1385,7 +1383,7 @@ fn rate_based_form(
 fn rate_transport_fields(
     ui: &mut Ui,
     rate: &mut RateBasedSpec,
-    units: DisplayUnits,
+    units: UnitDisplay,
     components: &[String],
 ) {
     value_field(
@@ -1479,13 +1477,16 @@ fn method_choice<T: Copy + PartialEq, const N: usize>(
 }
 
 fn contact_angle_field(ui: &mut Ui, angle_deg: &mut Option<f64>) {
+    let decimal = crate::units::DecimalSeparator::for_context(ui.ctx());
     let caption = ui.label("Packing contact angle (degrees)");
     let id = ui.make_persistent_id("Mellapak contact angle");
     let mut draft = ui
         .data_mut(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
     if !ui.memory(|memory| memory.has_focus(id)) {
-        draft = angle_deg.map(|angle| angle.to_string()).unwrap_or_default();
+        draft = angle_deg
+            .map(|angle| decimal.format(angle.to_string()))
+            .unwrap_or_default();
     }
     let response = ui
         .add(
@@ -1496,11 +1497,7 @@ fn contact_angle_field(ui: &mut Ui, angle_deg: &mut Option<f64>) {
         .labelled_by(caption.id);
     FieldLookup::record(ui, "packing contact angle (degrees)", &response);
     if response.changed() {
-        *angle_deg = draft
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|angle| angle.is_finite());
+        *angle_deg = decimal.parse(&draft);
     }
     ui.data_mut(|data| data.insert_temp(id, draft));
     ui.end_row();
@@ -1640,7 +1637,7 @@ fn key_field(ui: &mut Ui, label: &str, key: &mut Option<String>, components: &[S
     ui.end_row();
 }
 
-fn shortcut_form(ui: &mut Ui, s: &mut ShortcutColumnSpec, u: DisplayUnits, components: &[String]) {
+fn shortcut_form(ui: &mut Ui, s: &mut ShortcutColumnSpec, u: UnitDisplay, components: &[String]) {
     key_field(ui, "Light key", &mut s.light_key, components);
     key_field(ui, "Heavy key", &mut s.heavy_key, components);
     opt_field(

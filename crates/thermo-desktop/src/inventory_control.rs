@@ -2,7 +2,7 @@
 
 use std::{ops::ControlFlow, time::Duration};
 
-use eframe::egui::{self, Button, DragValue, ScrollArea, Ui};
+use eframe::egui::{self, Button, ScrollArea, Ui};
 use flowsheet_project::{
     InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
 };
@@ -64,7 +64,7 @@ impl InventoryControlSession {
             ui.label("Setpoint (mol)");
             ui.add_enabled(
                 !self.running,
-                DragValue::new(&mut setpoint)
+                crate::units::decimal_drag(ui, &mut setpoint)
                     .range(0.0..=scale)
                     .speed(scale / 200.0),
             )

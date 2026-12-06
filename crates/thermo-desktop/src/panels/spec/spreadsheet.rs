@@ -1,6 +1,6 @@
 //! Cell editor for the Spreadsheet specification.
 
-use eframe::egui::{self, Button, ComboBox, DragValue, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Button, ComboBox, RichText, TextEdit, Ui, vec2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     CellAddress, MaterialCellProperty, SPREADSHEET_COLUMNS, SPREADSHEET_ROWS, SetQuantity,
@@ -540,7 +540,8 @@ fn cell_input(
                 .labelled_by(label);
         }
         SpreadsheetCell::Number(value) => {
-            ui.add(DragValue::new(value)).labelled_by(label);
+            ui.add(crate::units::decimal_drag(ui, value))
+                .labelled_by(label);
         }
         SpreadsheetCell::Text(text) => {
             ui.add(TextEdit::multiline(text).desired_rows(1))

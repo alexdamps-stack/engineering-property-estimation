@@ -19,7 +19,7 @@ use crate::editor::Editor;
 use crate::model_edit::embedded_interactions;
 use crate::property_analysis::PropertyAnalysis;
 use crate::ui_style::{SECTION_SPACE, section_heading};
-use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity};
+use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, UnitDisplay, format_quantity};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum PropertiesSection {
@@ -193,14 +193,15 @@ pub(crate) fn project_properties(
             }
             PropertyAnalysis => {
                 let package = ed.package.as_ref()?;
+                let display = ed.display();
                 let cached = ed.package_cache.get(package);
                 if selected.is_none() {
                     ui.add_space(SECTION_SPACE);
                     show_project_section(ui, section.label(), reveal, |ui| {
-                        analysis.show(ui, ed.units, &cached.built);
+                        analysis.show(ui, display, &cached.built);
                     });
                 } else {
-                    analysis.show(ui, ed.units, &cached.built);
+                    analysis.show(ui, display, &cached.built);
                 }
             }
             Utilities => {
@@ -286,14 +287,14 @@ fn reference_data(ui: &mut Ui, ed: &mut Editor) {
         package_identity(ui, package, cached.provenance.as_ref());
     });
     project_section(ui, "Pure-component database", |ui| {
-        pure_components(ui, package, ed.units)
+        pure_components(ui, package, ed.display())
     });
     if !package.pseudo_components.is_empty() {
         project_section(
             ui,
             &format!("Pseudo-components ({})", package.pseudo_components.len()),
             |ui| {
-                pseudo_components(ui, ed.units, package);
+                pseudo_components(ui, ed.display(), package);
             },
         );
     }
@@ -513,7 +514,7 @@ fn package_identity(ui: &mut Ui, package: &PackageSelection, provenance: Option<
     }
 }
 
-fn pure_components(ui: &mut Ui, package: &PackageSelection, units: DisplayUnits) {
+fn pure_components(ui: &mut Ui, package: &PackageSelection, units: UnitDisplay) {
     let (Ok(mut ids), Ok(db)) = (component_database(), ComponentDatabase::simulation()) else {
         ui.label("The component database is unavailable.");
         return;
@@ -611,7 +612,7 @@ fn cutter_assignments(
 /// Read-only view of the stored pseudo-component characterisation inputs
 /// (#229, #238). Derived constants are recomputed from these when the
 /// package is built; editing is not offered yet.
-fn pseudo_components(ui: &mut Ui, units: DisplayUnits, package: &PackageSelection) {
+fn pseudo_components(ui: &mut Ui, units: UnitDisplay, package: &PackageSelection) {
     ui.label(
         RichText::new("Characterisation inputs stored with the project (read-only).")
             .small()

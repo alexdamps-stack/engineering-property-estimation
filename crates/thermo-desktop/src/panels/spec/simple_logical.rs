@@ -15,13 +15,13 @@ use super::{
     choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet, value_field,
     vessel_thermal_fields,
 };
-use crate::units::{DisplayUnits, Quantity};
+use crate::units::{Quantity, UnitDisplay};
 
 /// Form of a [`SimpleLogicalSpec`].
 pub(super) fn form(
     ui: &mut Ui,
     spec: &mut SimpleLogicalSpec,
-    u: DisplayUnits,
+    u: UnitDisplay,
     package: Option<&PackageSelection>,
     fs: &Flowsheet,
 ) {
@@ -216,7 +216,7 @@ fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
     );
 }
 
-fn adjust_form(ui: &mut Ui, spec: &mut AdjustSpec, fs: &Flowsheet, u: DisplayUnits) {
+fn adjust_form(ui: &mut Ui, spec: &mut AdjustSpec, fs: &Flowsheet, u: UnitDisplay) {
     let previous = spec.measurement.and_then(measurement_quantity);
     source_picker(
         ui,
@@ -471,7 +471,7 @@ fn target_picker(
     ui.end_row();
 }
 
-fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet, u: DisplayUnits) {
+fn balance_form(ui: &mut Ui, spec: &mut BalanceSpec, fs: &Flowsheet, u: UnitDisplay) {
     if matches!(spec, BalanceSpec::Legacy) {
         note_row(
             ui,

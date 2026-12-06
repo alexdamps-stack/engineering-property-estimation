@@ -14,10 +14,10 @@ use super::{
     process_thermal_fields, section_row, value_field,
 };
 use crate::symbols::Theme;
-use crate::units::{DisplayUnits, Quantity};
+use crate::units::{Quantity, UnitDisplay};
 
 /// Form of a [`HeatTransportSpec`].
-pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
+pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: UnitDisplay) {
     let kind = spec.kind();
     match spec {
         HeatTransportSpec::AirCooler(s) => {
@@ -124,7 +124,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: DisplayUnits) {
     drawn_only_note(ui, kind);
 }
 
-fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: DisplayUnits) {
+fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: UnitDisplay) {
     let current = usize::from(matches!(air_side, AirCoolerAirSide::FanRating(_)));
     match choice(
         ui,
@@ -212,7 +212,7 @@ fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: DisplayUnits
     );
 }
 
-fn relief_form(ui: &mut Ui, spec: &mut ReliefValveSpec, u: DisplayUnits) {
+fn relief_form(ui: &mut Ui, spec: &mut ReliefValveSpec, u: UnitDisplay) {
     let (current, pressure, gamma) = match *spec {
         ReliefValveSpec::DrawingOnly => (0, None, None),
         ReliefValveSpec::ChokedIdealGas {
@@ -273,7 +273,7 @@ fn relief_form(ui: &mut Ui, spec: &mut ReliefValveSpec, u: DisplayUnits) {
     }
 }
 
-fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
+fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: UnitDisplay) {
     let theme = Theme::for_ui(ui);
     section_row(ui, "Pipe geometry", theme.numeric_ink);
     opt_field(ui, "Pipe length", &mut spec.length_m, Quantity::Length, u);
@@ -353,7 +353,7 @@ fn pipe_form(ui: &mut Ui, spec: &mut PipeSegmentSpec, u: DisplayUnits) {
     }
 }
 
-fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: DisplayUnits) {
+fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDisplay) {
     use ExchangerPassDirection::{Cold, Hot};
     use ExchangerPassThermal::{AutomaticDuty, Balance, Duty, OutletTemperature, TerminalApproach};
 

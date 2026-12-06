@@ -35,15 +35,17 @@ pub(crate) enum Workbench {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CsvSeparator {
+    Preferred,
     Comma,
     Semicolon,
 }
 
 impl CsvSeparator {
-    pub(crate) const ALL: [Self; 2] = [Self::Comma, Self::Semicolon];
+    pub(crate) const ALL: [Self; 3] = [Self::Preferred, Self::Comma, Self::Semicolon];
 
-    fn character(self) -> char {
+    fn character(self, preferred: char) -> char {
         match self {
+            Self::Preferred => preferred,
             Self::Comma => ',',
             Self::Semicolon => ';',
         }
@@ -188,6 +190,7 @@ impl CommandId {
             ),
             Self::ResetLayout => ("Reset layout", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
+            Self::ExportTable(CsvSeparator::Preferred) => ("Export stream table as CSV", None),
             Self::ExportTable(CsvSeparator::Comma) => ("Export stream table as CSV (comma)", None),
             Self::ExportTable(CsvSeparator::Semicolon) => {
                 ("Export stream table as CSV (semicolon)", None)
@@ -483,7 +486,11 @@ impl Command {
                     .set_file_name("stream-table.csv")
                     .save_file()
                 {
-                    let csv = panels::stream_table_export(&mut app.editor, separator.character());
+                    let preferred = app.editor.display().decimal().csv_separator();
+                    let csv = panels::stream_table_export(
+                        &mut app.editor,
+                        separator.character(preferred),
+                    );
                     app.editor.status = Some(
                         match flowsheet_project::write_atomically(&path, csv.as_bytes()) {
                             Ok(()) => format!("Stream table exported to {}.", path.display()),
