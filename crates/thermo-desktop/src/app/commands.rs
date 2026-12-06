@@ -22,7 +22,9 @@ use crate::stream_overlay::StreamOverlay;
 use crate::view::snap;
 
 mod dialog;
+mod search;
 pub(super) use dialog::CommandDialog;
+pub(super) use search::{SearchDialog, show_search};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Workbench {
@@ -39,14 +41,36 @@ impl Workbench {
     }
 }
 
-/// Stable identity independent of presentation and of the command's current availability.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CommandId {
+// Keep enumeration alongside the variants so new commands automatically appear in search.
+macro_rules! command_ids {
+    ($($id:ident $(($ty:ty) => $values:expr)?),+ $(,)?) => {
+        /// Stable identity independent of presentation and current availability.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum CommandId {
+            $($id $(($ty))?,)+
+        }
+
+        impl CommandId {
+            fn all() -> Vec<Self> {
+                let mut ids = Vec::new();
+                $(command_ids!(@add ids, $id $(, $values)?);)+
+                ids
+            }
+        }
+    };
+    (@add $ids:ident, $id:ident) => { $ids.push(Self::$id) };
+    (@add $ids:ident, $id:ident, $values:expr) => {
+        $ids.extend(($values).into_iter().map(Self::$id))
+    };
+}
+
+command_ids! {
     New,
     Open,
     Save,
     SaveAs,
     Preferences,
+    CommandSearch,
     Exit,
     Undo,
     Redo,
@@ -68,13 +92,13 @@ pub(crate) enum CommandId {
     TogglePalette,
     ToggleResults,
     CopyTable,
-    Overlay(StreamOverlay),
-    Theme(Option<ThemePreset>),
-    InterfaceScale(u16),
+    Overlay(StreamOverlay) => StreamOverlay::ALL,
+    Theme(Option<ThemePreset>) => preferences::theme_options(),
+    InterfaceScale(u16) => preferences::SCALES,
     ScaleUp,
     ScaleDown,
     ResetScale,
-    Insert(UnitKind),
+    Insert(UnitKind) => palette_categories().flat_map(palette_kinds),
     Connect,
     ConnectEnergy,
     Solve,
@@ -83,7 +107,7 @@ pub(crate) enum CommandId {
     Equipment,
     Components,
     PropertyModel,
-    Workbench(Workbench),
+    Workbench(Workbench) => [Workbench::Utilities, Workbench::PropertyAnalysis],
     InventoryStudy,
     Shortcuts,
     SymbolReference,
@@ -119,6 +143,7 @@ impl CommandId {
             Self::Save => ("Save", cmd(S)),
             Self::SaveAs => ("Save as…", shifted(S)),
             Self::Preferences => ("Preferences…", cmd(Comma)),
+            Self::CommandSearch => ("Command search…", cmd(K)),
             Self::Exit => ("Exit", None),
             Self::Undo => ("Undo", cmd(Z)),
             Self::Redo => ("Redo", cmd(Y)),
@@ -182,6 +207,15 @@ impl CommandId {
 impl Command {
     pub(crate) fn shortcut_label(&self, ctx: &Context) -> Option<String> {
         self.shortcut.map(|shortcut| format_shortcut(ctx, shortcut))
+    }
+
+    fn shortcut_labels(&self, ctx: &Context) -> Option<String> {
+        let mut label = self.shortcut_label(ctx)?;
+        if let Some(alternate) = self.alternate_shortcut {
+            label.push_str(" / ");
+            label.push_str(&format_shortcut(ctx, alternate));
+        }
+        Some(label)
     }
 
     pub(crate) fn take_shortcut(&self, ctx: &Context) -> bool {
@@ -305,6 +339,7 @@ impl Command {
                 app.save(self.id == SaveAs);
             }
             Preferences => app.preferences_window = Some(PreferencesWindow::new(return_focus)),
+            CommandSearch => app.search_dialog = Some(SearchDialog::new(return_focus)),
             Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Undo | Redo => {
                 let changed = if self.id == Undo {
@@ -459,9 +494,11 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
             break;
         }
     }
-    let preferences = Preferences.command();
-    if !app.dialog_open() && preferences.take_shortcut(ctx) {
-        preferences.execute(app, ctx, None);
+    for id in [Preferences, CommandSearch] {
+        let command = id.command();
+        if !app.dialog_open() && command.take_shortcut(ctx) {
+            command.execute(app, ctx, None);
+        }
     }
     // Save As takes precedence when the input also matches Save.
     for id in [SaveAs, Save, Open, New, Shortcuts] {
@@ -547,6 +584,7 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
             Save,
             SaveAs,
             Preferences,
+            CommandSearch,
             Undo,
             Redo,
             Cut,
@@ -567,11 +605,7 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
             ResetScale,
         ] {
             let command = id.command();
-            if let Some(mut shortcut) = command.shortcut_label(ui.ctx()) {
-                if let Some(alternate) = command.alternate_shortcut {
-                    shortcut.push_str(" / ");
-                    shortcut.push_str(&format_shortcut(ui.ctx(), alternate));
-                }
+            if let Some(shortcut) = command.shortcut_labels(ui.ctx()) {
                 ui.label(command.label.trim_end_matches('…'));
                 ui.label(shortcut);
                 ui.end_row();
