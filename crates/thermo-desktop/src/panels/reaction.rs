@@ -195,7 +195,6 @@ fn reactions_form(
     catalog_supported: bool,
 ) {
     ui.add_space(8.0);
-    ui.strong("Reactions");
     ui.label(
         RichText::new(
             "Applied in order. Coefficients: negative for reactants, positive for products; every element must balance.",
@@ -294,7 +293,6 @@ fn yields_form(
     components: &[String],
 ) {
     ui.add_space(8.0);
-    ui.strong("Mass yields");
     ui.label(
         RichText::new(
             "Relative weights of the outlet mass from the non-inert feed; normalized so mass is conserved. Inert components pass through.",
@@ -464,7 +462,6 @@ fn equilibrium_form(
 
 fn inerts_form(ui: &mut Ui, inerts: &mut Vec<String>, components: &[String]) {
     ui.add_space(8.0);
-    ui.strong("Inert components");
     ui.label(
         RichText::new("All other components may form or react; elements are conserved.")
             .small()

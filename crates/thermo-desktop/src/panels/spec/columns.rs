@@ -20,6 +20,9 @@ use flowsheet_core::units::columns::{
 };
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
 
+use crate::panels::inspector::{Section, Sections};
+use crate::ui_style;
+
 use super::{
     FieldLookup, choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
     quantity_input, section_row, value_field,
@@ -28,6 +31,49 @@ use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay};
 
 const CUT_POINT_CHOICE: usize = 6;
+const PACKING: Section = Section::new("packing", "Packing");
+const STAGES: Section = Section::new("stages", "Stages");
+
+pub(in crate::panels) fn section_list(spec: &ColumnSpec) -> &'static [Section] {
+    match spec {
+        ColumnSpec::Distillation(_) | ColumnSpec::PetroleumFractionator(_) => &[PACKING, STAGES],
+        ColumnSpec::Absorber(_) => &[PACKING],
+        ColumnSpec::Shortcut(_) => &[],
+    }
+}
+
+pub(in crate::panels) fn extra_form(
+    ui: &mut Ui,
+    sections: &Sections,
+    spec: &mut ColumnSpec,
+    units: UnitDisplay,
+    components: &[String],
+) {
+    if section_list(spec).contains(&PACKING) {
+        sections.show(ui, PACKING, true, |ui| {
+            ui_style::inspector_grid(ui, "column_internals").show(ui, |ui| match spec {
+                ColumnSpec::Distillation(s) => internals_form(ui, &mut s.internals, units),
+                ColumnSpec::PetroleumFractionator(s) => internals_form(ui, &mut s.internals, units),
+                ColumnSpec::Absorber(s) => match &mut s.calculation {
+                    PackedCalculation::Equilibrium => internals_form(ui, &mut s.internals, units),
+                    PackedCalculation::RateBased(rate) => {
+                        rate_based_form(ui, &mut s.internals, rate, units, components);
+                    }
+                },
+                ColumnSpec::Shortcut(_) => {}
+            });
+        });
+    }
+    if section_list(spec).contains(&STAGES) {
+        sections.show(ui, STAGES, true, |ui| {
+            ui_style::inspector_grid(ui, "column_stages").show(ui, |ui| match spec {
+                ColumnSpec::Distillation(s) => distillation_stages(ui, s, units),
+                ColumnSpec::PetroleumFractionator(s) => petroleum_stages(ui, s, units),
+                _ => {}
+            });
+        });
+    }
+}
 
 /// Form of a [`ColumnSpec`]. Feeds and side draws are numbered ports; a
 /// connected port cannot be removed (disconnect it first).
@@ -98,12 +144,6 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: UnitDisplay, component
                 }
                 _ => {}
             }
-            match &mut s.calculation {
-                PackedCalculation::Equilibrium => internals_form(ui, &mut s.internals, u),
-                PackedCalculation::RateBased(rate) => {
-                    rate_based_form(ui, &mut s.internals, rate, u, components)
-                }
-            }
             let pressure_label = match &s.calculation {
                 PackedCalculation::RateBased(rate)
                     if rate.sieve_tray.is_some() && rate.couple_pressure_drop =>
@@ -158,7 +198,6 @@ fn distillation_form(
         s.vapor_draws.truncate(usize::from(s.vapor_side_draws));
     }
 
-    internals_form(ui, &mut s.internals, units);
     condenser_form(ui, &mut s.condenser, units);
     pressure_form(
         ui,
@@ -174,6 +213,9 @@ fn distillation_form(
         "Stage 1 is the condenser. The last stage is the partial reboiler. \
          Specifications other than flows and the reflux ratio are met by iteration.",
     );
+}
+
+fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitDisplay) {
     let stage_range = 2..=MAX_DISTILLATION_INTERNAL_STAGES + 2;
     for i in 0..usize::from(s.feeds.min(MAX_COLUMN_PORTS)) {
         let mut stage = s.feed_stages.get(i).copied().unwrap_or(2);
@@ -265,7 +307,6 @@ fn petroleum_form(
             "Uses saturated liquid equivalents at 60 °F. D86 is unavailable on this basis.",
         );
     }
-    internals_form(ui, &mut s.internals, units);
     condenser_form(ui, &mut s.condenser, units);
     pressure_form(
         ui,
@@ -350,6 +391,9 @@ fn petroleum_form(
          Feeds must carry characterised pseudo-components. Pump-arounds and side strippers \
          are solved with the column.",
     );
+}
+
+fn petroleum_stages(ui: &mut Ui, s: &mut PetroleumFractionatorSpec, units: UnitDisplay) {
     let stage_range = 2..=MAX_DISTILLATION_INTERNAL_STAGES + 2;
     for i in 0..usize::from(s.feeds.min(MAX_COLUMN_PORTS)) {
         let mut stage = s.feed_stages.get(i).copied().unwrap_or(2);

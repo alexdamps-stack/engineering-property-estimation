@@ -96,6 +96,7 @@ command_ids! {
     OpenInspector,
     ShowValues,
     ShowInStreamTable,
+    ShowInEnergyStreams,
     Disconnect,
     Fit,
     ZoomOut,
@@ -175,6 +176,7 @@ impl CommandId {
             Self::OpenInspector => ("Open inspector", plain(Enter)),
             Self::ShowValues => ("Show values", None),
             Self::ShowInStreamTable => ("Show in stream table", None),
+            Self::ShowInEnergyStreams => ("Show in energy streams", None),
             Self::Disconnect => ("Disconnect", None),
             Self::Fit => ("Fit view", plain(F)),
             Self::ZoomOut => ("Zoom out", plain(Minus)),
@@ -311,7 +313,7 @@ impl Command {
                 let count = arrangement.minimum_units();
                 Some(format!("Select at least {count} units on the canvas."))
             }
-            Rename | ShowValues | ShowInStreamTable | Disconnect
+            Rename | ShowValues | ShowInStreamTable | ShowInEnergyStreams | Disconnect
                 if editor.selection_count() > 1 =>
             {
                 Some("Select a single item first.".into())
@@ -321,6 +323,12 @@ impl Command {
             }
             ShowValues | Disconnect if !matches!(editor.selection, Some(Selection::Stream(_))) => {
                 Some("Select a stream first.".into())
+            }
+            ShowInEnergyStreams
+                if !matches!(editor.selection, Some(Selection::Stream(id))
+                    if editor.fs.stream_medium(id) == Some(flowsheet_core::PortMedium::Energy)) =>
+            {
+                Some("Select an energy stream first.".into())
             }
             Components | PropertyModel | Workbench(_) | InventoryStudy
                 if editor.package.is_none() =>
@@ -332,10 +340,7 @@ impl Command {
             {
                 Some("Finish reviewing the property model first.".into())
             }
-            Solve => editor.solve_blocker().map(|blocker| match blocker {
-                SolveBlocker::Running => "A calculation is running.".into(),
-                SolveBlocker::Prerequisite(reason) => reason,
-            }),
+            Solve => solve_disabled_reason(editor),
             CancelSolve if !editor.is_solving() => Some("No calculation is running.".into()),
             _ => None,
         }
@@ -443,8 +448,11 @@ impl Command {
                 app.workspace_layout.panels.inspector.visible = true;
                 ctx.request_repaint();
             }
-            ShowInStreamTable => {
-                app.bottom_tab = panels::BottomTab::StreamTable;
+            ShowInStreamTable | ShowInEnergyStreams => {
+                app.bottom_tab = match self.id {
+                    ShowInEnergyStreams => panels::BottomTab::EnergyStreams,
+                    _ => panels::BottomTab::StreamTable,
+                };
                 app.workspace_layout.panels.results.visible = true;
                 ctx.request_repaint();
             }
@@ -572,6 +580,41 @@ impl Command {
                 )));
             }
         }
+    }
+}
+
+pub(crate) fn solve_disabled_reason(editor: &mut Editor) -> Option<String> {
+    editor.solve_blocker().map(|blocker| match blocker {
+        SolveBlocker::Running => "A calculation is running.".into(),
+        SolveBlocker::Prerequisite(reason) => reason,
+    })
+}
+
+pub(super) fn inspector_items(app: &mut FlowsheetApp) -> Vec<(Command, Option<String>)> {
+    use CommandId::*;
+    if app.editor.selection_count() != 1 {
+        return Vec::new();
+    }
+    let items: &[_] = match app.editor.selection {
+        Some(Selection::Unit(_)) => &[Rename, ShowInStreamTable, Cut, Copy, Duplicate, Delete],
+        Some(Selection::Stream(id)) => &[Rename, stream_table_command(&app.editor, id), Delete],
+        None => &[],
+    };
+    items
+        .iter()
+        .map(|&id| {
+            let command = id.command();
+            let disabled = command.disabled_reason(app);
+            (command, disabled)
+        })
+        .collect()
+}
+
+fn stream_table_command(editor: &Editor, id: flowsheet_core::StreamId) -> CommandId {
+    if editor.fs.stream_medium(id) == Some(flowsheet_core::PortMedium::Energy) {
+        CommandId::ShowInEnergyStreams
+    } else {
+        CommandId::ShowInStreamTable
     }
 }
 
@@ -852,8 +895,9 @@ pub(super) fn canvas_menu(
                         Delete,
                     ],
                 ),
-                Some(Selection::Stream(_)) => {
-                    rows(app, ui, &[ShowValues, ShowInStreamTable, Disconnect])
+                Some(Selection::Stream(id)) => {
+                    let table = stream_table_command(&app.editor, id);
+                    rows(app, ui, &[ShowValues, table, Disconnect])
                 }
                 None => {
                     menu_bar::submenu(ui, "Add unit here", |ui| {

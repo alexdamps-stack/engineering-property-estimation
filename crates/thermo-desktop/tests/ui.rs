@@ -3219,13 +3219,33 @@ fn switch_to_si(h: &mut Harness<FlowsheetApp>) {
 
 fn check_equipment_sections(h: &Harness<FlowsheetApp>, kind: UnitKind) {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
 
     let tag = h.get_by_role_and_label(Role::TextInput, "Tag").rect();
-    let kind = h.get_by_label(&format!("({})", kind.label())).rect();
-    let status = h.get_by_label("Status:").rect();
-    let sections = ["Specifications", "Connections", "Results"]
-        .map(|name| h.get_by_role_and_label(Role::Label, name).rect());
-    assert!(tag.bottom() <= status.top() && kind.bottom() <= status.top());
+    let collapsible = kind == UnitKind::ShortcutColumn;
+    let kind = h.get_by_role_and_label(Role::Label, kind.label()).rect();
+    let status = h
+        .get_all_by_role(Role::Label)
+        .find(|label| {
+            label
+                .accesskit_node()
+                .data()
+                .label()
+                .is_some_and(|text| text.starts_with("Status: "))
+        })
+        .unwrap()
+        .rect();
+    let sections = ["Specifications", "Connections", "Results"].map(|name| {
+        if collapsible {
+            h.get_all_by_role_and_label(Role::Button, name)
+                .find(|response| response.accesskit_node().data().is_expanded().is_some())
+                .unwrap()
+                .rect()
+        } else {
+            h.get_by_role_and_label(Role::Label, name).rect()
+        }
+    });
+    assert!(tag.bottom() <= kind.top() && tag.bottom() <= status.top());
     assert!(status.bottom() <= sections[0].top());
     assert!(
         sections
@@ -5043,6 +5063,9 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
             check_equipment_sections(&h, UnitKind::Valve);
             let edit_pressure = |h: &mut Harness<FlowsheetApp>, entry: &str, pascals| {
+                h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+                    .scroll_to_me();
+                h.run();
                 let field = h.get_by_role_and_label(Role::SpinButton, "Outlet pressure");
                 assert!(viewport.contains_rect(field.rect()));
                 let last_choice = h
@@ -6195,6 +6218,285 @@ fn snapshot_selected_cooler_properties() {
 }
 
 #[test]
+fn inspector_header_actions_share_commands_in_all_themes() {
+    use egui::accesskit::{HasPopup, Role};
+    use egui_kittest::kittest::NodeT;
+
+    for (theme, preset) in [
+        (egui::Theme::Light, "LightClassic"),
+        (egui::Theme::Dark, "DarkClassic"),
+        (egui::Theme::Dark, "Blueprint"),
+        (egui::Theme::Light, "DraftingPaper"),
+        (egui::Theme::Dark, "HighContrast"),
+    ] {
+        let mut app = FlowsheetApp::with_demonstration();
+        let ed = app.editor_mut();
+        let cooler = ed
+            .fs
+            .units()
+            .find(|u| u.kind == UnitKind::Cooler)
+            .unwrap()
+            .id;
+        ed.select(Some(Selection::Unit(cooler)));
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), preset.into())]));
+        let mut h = harness(app.with_saved_workspace_layout(Some(&storage)), theme);
+        check_equipment_sections(&h, UnitKind::Cooler);
+        h.get_by_label("- Ready (not solved)");
+        assert!(h.query_by_label("Delete unit").is_none());
+        let trigger = "Inspector actions";
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, trigger)
+                .accesskit_node()
+                .data()
+                .has_popup(),
+            Some(HasPopup::Menu)
+        );
+        h.get_by_label(trigger).focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        let menu = h.get_by_label("Inspector actions menu");
+        let rename = menu.get_by_role_and_label(Role::MenuItem, "Rename tag…");
+        assert!(rename.accesskit_node().data().keyboard_shortcut().is_some());
+        for label in ["Show in stream table", "Cut", "Copy", "Duplicate", "Delete"] {
+            menu.get_by_role_and_label(Role::MenuItem, label);
+        }
+        key(&mut h, Key::ArrowDown);
+        assert!(
+            h.get_by_role_and_label(Role::MenuItem, "Rename tag…")
+                .is_focused()
+        );
+        key(&mut h, Key::Enter);
+        h.get_by_role_and_label(Role::Dialog, "Rename tag");
+        key(&mut h, Key::Escape);
+        assert!(h.get_by_label(trigger).is_focused());
+        h.get_by_label(trigger).click_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::MenuItem, "Delete")
+            .click_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::Dialog, "Delete selection")
+            .get_by_role_and_label(Role::Button, "Delete")
+            .click_accesskit();
+        h.run();
+        assert!(h.state().editor().fs.unit(cooler).is_none());
+        open_menu_path(&mut h, &["Edit"]);
+        h.get_by_label_contains("Undo delete").click_accesskit();
+        h.run();
+        assert!(h.state().editor().fs.unit(cooler).is_some());
+    }
+}
+
+#[test]
+fn inspector_stream_actions_open_the_matching_results_tab() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let material = ed.fs.streams().next().unwrap().id;
+    let from = ed.add_unit_at(UnitKind::EnergySource, egui::pos2(0.0, 0.0));
+    let to = ed.add_unit_at(UnitKind::EnergySink, egui::pos2(160.0, 0.0));
+    let energy = ed
+        .connect(PortRef::new(from, 0), PortRef::new(to, 0))
+        .unwrap();
+    let mut h = harness(app, egui::Theme::Light);
+    for (id, kind, command, table_role, table) in [
+        (
+            material,
+            "Material stream",
+            "Show in stream table",
+            Role::Grid,
+            "Stream results",
+        ),
+        (
+            energy,
+            "Energy stream",
+            "Show in energy streams",
+            Role::Table,
+            "Energy stream results",
+        ),
+    ] {
+        h.state_mut()
+            .editor_mut()
+            .select(Some(Selection::Stream(id)));
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Stream");
+        h.get_by_label(kind);
+        h.get_by_label("- Ready (not solved)");
+        assert!(h.query_by_label("Delete stream").is_none());
+        h.get_by_label("Inspector actions").click_accesskit();
+        h.run();
+        let menu = h.get_by_label("Inspector actions menu");
+        menu.get_by_role_and_label(Role::MenuItem, "Rename tag…");
+        menu.get_by_role_and_label(Role::MenuItem, "Delete");
+        menu.get_by_role_and_label(Role::MenuItem, command)
+            .click_accesskit();
+        h.run();
+        h.get_by_role_and_label(table_role, table);
+    }
+}
+
+#[test]
+fn snapshot_inspector_actions_dark() {
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let ed = app.editor_mut();
+    let cooler = ed
+        .fs
+        .units()
+        .find(|u| u.kind == UnitKind::Cooler)
+        .unwrap()
+        .id;
+    ed.select(Some(Selection::Unit(cooler)));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Inspector actions").click_accesskit();
+    h.run();
+    h.get_by_label("Inspector actions menu");
+    check_snapshot(&mut h, "inspector_actions_dark");
+}
+
+fn add_packed_column(app: &mut FlowsheetApp) -> UnitId {
+    use flowsheet_core::units::{
+        ColumnSpec,
+        columns::{
+            BottomSpecification, ColumnInternals, DistillationColumnSpec, TopSpecification,
+            packing::{PackedSectionBasis, PackedSectionSpec},
+        },
+    };
+
+    let ed = app.editor_mut();
+    let column = ed.add_unit_at(UnitKind::DistillationColumn, egui::pos2(480.0, 360.0));
+    ed.fs.set_spec(
+        column,
+        UnitSpec::Columns(ColumnSpec::Distillation(DistillationColumnSpec {
+            internals: ColumnInternals::Packed(PackedSectionSpec {
+                basis: PackedSectionBasis::TheoreticalStages(8),
+                ..Default::default()
+            }),
+            pressure_pa: Some(1.0e6),
+            top: TopSpecification::RefluxRatio(Some(2.0)),
+            bottom: BottomSpecification::DistillateFraction(Some(0.5)),
+            feed_stages: vec![4],
+            ..Default::default()
+        })),
+    );
+    column
+}
+
+#[test]
+fn inspector_jumps_keep_header_visible_and_remember_collapse_per_kind() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let first = add_packed_column(&mut app);
+    let second = add_packed_column(&mut app);
+    let other = app.editor_mut().add_unit_at(UnitKind::Absorber, Pos2::ZERO);
+    app.editor_mut().select(Some(Selection::Unit(first)));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(940.0, 550.0));
+    let tag = h.get_by_role_and_label(Role::TextInput, "Tag").rect();
+    let specifications = h
+        .get_by_role_and_label(Role::Button, "Specifications")
+        .rect();
+    for title in [
+        "Specifications",
+        "Packing",
+        "Stages",
+        "Connections",
+        "Results",
+    ] {
+        h.get_by_role_and_label(Role::Button, &format!("Jump to {title}"));
+    }
+    h.get_by_label("Jump to Packing").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Tag").rect(), tag);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Specifications")
+            .rect()
+            .top()
+            < specifications.top()
+    );
+    let packing = h.get_by_role_and_label(Role::Button, "Packing");
+    let chip = h.get_by_label("Jump to Packing").rect();
+    assert!(packing.rect().top() > chip.bottom());
+    packing.click_accesskit();
+    h.run();
+    assert!(h.query_by_role_and_label(Role::Label, "HETP").is_none());
+    for id in [other, second] {
+        h.state_mut().editor_mut().select(Some(Selection::Unit(id)));
+        h.run();
+        let packing = h.get_by_role_and_label(Role::Button, "Packing");
+        assert_eq!(
+            packing.accesskit_node().data().is_expanded(),
+            Some(id == other)
+        );
+    }
+    let stages = h.get_by_role_and_label(Role::Button, "Stages");
+    stages.click_accesskit();
+    h.run();
+    let tag = &h.state().editor().fs.unit(second).unwrap().name;
+    h.get_by_label(&format!("! {tag}: missing HETP.")).focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let hetp = h
+        .get_all_by_role_and_label(Role::Button, "Enter value")
+        .find(|response| response.is_focused())
+        .expect("HETP input should have focus");
+    let label = h.get_by_role_and_label(Role::Label, "HETP");
+    assert!((hetp.rect().center().y - label.rect().center().y).abs() < 12.0);
+    assert!(hetp.rect().top() > h.get_by_label("Jump to Packing").rect().bottom());
+    assert_eq!(
+        h.get_by_role_and_label(Role::Button, "Stages")
+            .accesskit_node()
+            .data()
+            .is_expanded(),
+        Some(false)
+    );
+}
+
+#[test]
+fn snapshot_column_inspector_scrolled_light() {
+    let mut app = FlowsheetApp::with_demonstration();
+    let column = add_packed_column(&mut app);
+    app.editor_mut().select(Some(Selection::Unit(column)));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(1070.0, 620.0));
+    h.get_by_label("Jump to Packing").click_accesskit();
+    h.run();
+    // The light scrollbars render differently on Mesa and Windows.
+    let name = if cfg!(windows) {
+        "column_inspector_scrolled_light_windows"
+    } else {
+        "column_inspector_scrolled_light"
+    };
+    check_snapshot(&mut h, name);
+}
+
+#[test]
+fn reactor_section_chip_reopens_its_existing_chemistry_form() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let mut h = harness(app, egui::Theme::Dark);
+    let section = |h: &Harness<FlowsheetApp>| {
+        h.get_by_role_and_label(Role::Button, "Reactions")
+            .accesskit_node()
+            .data()
+            .is_expanded()
+    };
+    h.get_by_role_and_label(Role::Button, "Reactions")
+        .click_accesskit();
+    h.run();
+    assert_eq!(section(&h), Some(false));
+    h.get_by_role_and_label(Role::Button, "Jump to Reactions")
+        .click_accesskit();
+    h.run();
+    assert_eq!(section(&h), Some(true));
+    h.get_by_role_and_label(Role::Button, "Jump to Results");
+}
+
+#[test]
 fn every_palette_entry_places_its_unit_kind() {
     let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
     let available = UnitKind::ALL
@@ -7141,7 +7443,10 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
     assert!(h.get_by_label("Show Messages").is_focused());
     key(&mut h, Key::Enter);
     h.get_by_label("! The flowsheet has no feed.");
-    assert!(h.get_by_label("Messages, 1 error, 0 warnings").is_focused());
+    assert!(
+        h.get_by_label("Messages, 0 errors, 0 warnings, 1 missing input")
+            .is_focused()
+    );
 
     let ed = h.state_mut().editor_mut();
     let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(40.0, 100.0));
@@ -9243,27 +9548,41 @@ fn severity_counts_open_matching_messages_and_filters_can_be_combined() {
         inputs: ed.fingerprints().combined(),
         completed_at_unix_s: None,
     });
+    let disconnected = ed.add_unit_at(UnitKind::Product, Pos2::ZERO);
+    let missing = format!("{}: port", ed.fs.unit(disconnected).unwrap().name);
     let mut h = harness(app, egui::Theme::Dark);
-    let tab = "Messages, 1 error, 1 warning";
+    let tab = "Messages, 1 error, 1 warning, 1 missing input";
     h.get_by_role_and_label(Role::Tab, tab);
     h.get_by_label("Stream table").click();
     h.run();
-    for (severity, shown, hidden) in [
-        ("Show 1 error", "Count this error", "Count this warning"),
-        ("Show 1 warning", "Count this warning", "Count this error"),
-    ] {
+    let groups = [
+        ("Show 1 error", "Count this error"),
+        ("Show 1 warning", "Count this warning"),
+        ("Show 1 missing input", &missing),
+    ];
+    for (severity, shown) in groups {
         h.get_by_label(severity).focus();
         h.run();
         key(&mut h, Key::Enter);
         assert!(h.get_by_role_and_label(Role::Tab, tab).is_focused());
         h.get_by_label_contains(shown);
-        assert!(h.query_by_label_contains(hidden).is_none());
+        for (_, hidden) in groups.into_iter().filter(|(_, other)| *other != shown) {
+            assert!(h.query_by_label_contains(hidden).is_none());
+        }
     }
     h.get_by_role_and_label(Role::CheckBox, "Errors").focus();
     h.run();
     key(&mut h, Key::Space);
     h.get_by_label_contains("Count this error");
+    h.get_by_label_contains(&missing);
+    h.get_by_role_and_label(Role::CheckBox, "Warnings")
+        .click_accesskit();
+    h.run();
     h.get_by_label_contains("Count this warning");
+    h.get_by_role_and_label(Role::CheckBox, "Missing inputs")
+        .click_accesskit();
+    h.run();
+    assert!(h.query_by_label_contains(&missing).is_none());
 }
 
 #[test]
@@ -9417,6 +9736,85 @@ fn snapshot_stale_and_failed_after_valve_edit() {
 }
 
 #[test]
+fn inspector_stale_notice_solves_and_obeys_blockers() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let ed = app.editor_mut();
+    let valve = ed
+        .fs
+        .units()
+        .find(|u| u.kind == UnitKind::Valve)
+        .unwrap()
+        .id;
+    let separator = ed
+        .fs
+        .units()
+        .find(|u| u.kind == UnitKind::Separator)
+        .unwrap()
+        .id;
+    let stream = ed.fs.stream_at(PortRef::new(valve, 1)).unwrap().id;
+    ed.fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(1.0e6)),
+        },
+    );
+    ed.select(Some(Selection::Unit(separator)));
+    let mut h = harness(app, egui::Theme::Light);
+    let notice = "Inputs changed since the last solve";
+    let button = "Solve stale results";
+    for selection in [Selection::Stream(stream), Selection::Unit(separator)] {
+        h.state_mut().editor_mut().select(Some(selection));
+        h.run();
+        h.get_by_label("-- Stale (recalculate)");
+        assert_eq!(h.get_all_by_label(notice).count(), 1);
+        assert!(h.get_all_by_role(Role::Label).any(|label| {
+            label
+                .accesskit_node()
+                .data()
+                .description()
+                .is_some_and(|text| text.starts_with("Stale"))
+        }));
+        assert!(
+            !h.get_by_role_and_label(Role::Button, button)
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+    h.get_by_label(button).focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    finish_solve(&mut h);
+    assert!(h.query_by_label(notice).is_none());
+    assert!(h.state().editor().failure.is_none());
+
+    let ed = h.state_mut().editor_mut();
+    ed.fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(1.5e6)),
+        },
+    );
+    ed.add_unit_at(UnitKind::Product, Pos2::ZERO);
+    ed.select(Some(Selection::Unit(separator)));
+    h.run();
+    assert_eq!(h.get_all_by_label(notice).count(), 1);
+    let solve = h.get_by_role_and_label(Role::Button, button);
+    assert!(solve.accesskit_node().is_disabled());
+    assert!(
+        solve
+            .accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .contains("not connected")
+    );
+}
+
+#[test]
 fn valve_failure_message_reveals_and_focuses_the_editable_pressure() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -9442,6 +9840,9 @@ fn valve_failure_message_reveals_and_focuses_the_editable_pressure() {
         let valve = unit_of_kind(&h, UnitKind::Valve);
         let center = to_screen(&h, h.state().editor().layout[&valve]);
         click_at(&mut h, center);
+        h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+            .scroll_to_me();
+        h.run();
         let pos = h
             .get_by_role_and_label(Role::SpinButton, "Outlet pressure")
             .rect()
@@ -9511,7 +9912,8 @@ fn valve_failure_message_reveals_and_focuses_the_editable_pressure() {
 
         let message = "✖ Solve failed: V-100: valve outlet pressure exceeds inlet pressure";
         if keyboard {
-            h.get_by_label("Messages, 1 error, 0 warnings").focus();
+            h.get_by_label("Messages, 1 error, 0 warnings, 0 missing inputs")
+                .focus();
             h.run();
             for _ in 0..8 {
                 if h.get_by_role_and_label(Role::Link, message).is_focused() {
@@ -10148,6 +10550,7 @@ fn assert_reactor_tables(
     key_reactant: Option<&str>,
 ) {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
 
     app.editor_mut().selection = Some(Selection::Unit(reactor));
     app.editor_mut().units = flowsheet_project::DisplayUnitSet::ProcessMetric;
@@ -10235,7 +10638,13 @@ fn assert_reactor_tables(
     }
     ed.fs.set_spec(reactor, invalid);
     h.run();
-    h.get_by_label("< 1e-12 (stale)");
+    assert_eq!(
+        h.get_by_label("< 1e-12")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Stale")
+    );
     assert_eq!(
         copy(&mut h),
         solved.replacen("Status\tSolved", "Status\tStale (recalculate)", 1)
@@ -10423,6 +10832,8 @@ fn distillation_form_selects_packing_and_displays_solved_stages() {
     );
     ed.selection = Some(Selection::Unit(column));
     let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Jump to Packing").click_accesskit();
+    h.run();
     h.get_by_label("Packed bed (HETP)").click();
     h.run();
     h.get_by_label("Browse local catalog").click();
@@ -10989,11 +11400,11 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Pressure profile");
     h.get_by_label("Interfacial area factor");
     h.get_by_label("Onda films with Billet-Schultes area (experimental)")
-        .click();
+        .click_accesskit();
     h.run();
     h.get_by_label("Pre-loading area. Limited to 70% of the selected flood capacity.");
     h.get_by_label("Billet-Schultes films and area (experimental)")
-        .click();
+        .click_accesskit();
     h.run();
     let UnitSpec::Columns(ColumnSpec::Absorber(spec)) =
         &h.state().editor().fs.unit(column).unwrap().spec
@@ -11007,14 +11418,16 @@ fn rate_based_absorber_form_and_segment_results() {
         rate.correlation,
         flowsheet_core::units::columns::packing_data::MassTransferCorrelation::BilletSchultes1999
     );
-    h.get_by_label("Onda (1968)").click();
+    h.get_by_label("Onda (1968)").click_accesskit();
     h.run();
     h.get_by_label("Packing critical surface tension (N/m)");
-    h.get_by_label("Stichlmair (1989)").click();
+    h.get_by_label("Stichlmair (1989)").click_accesskit();
     h.run();
-    h.get_by_label("Stichlmair flood point (1989)").click();
+    h.get_by_label("Stichlmair flood point (1989)")
+        .click_accesskit();
     h.run();
-    h.get_by_label("Coupled bed pressure drop").click();
+    h.get_by_label("Coupled bed pressure drop")
+        .click_accesskit();
     h.run();
     h.get_by_label("Bed top pressure");
     key(&mut h, Key::F5);
@@ -11036,20 +11449,22 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Bed drop / top pressure");
     h.get_by_label("Segment 3 liquid holdup");
     h.get_by_label("Segment 3 T vapor / interface / liquid");
-    h.get_by_label("Vendor or measured rating").click();
+    h.get_by_label("Vendor or measured rating")
+        .click_accesskit();
     h.run();
-    h.get_by_label("Vendor-rated capacity").click();
+    h.get_by_label("Vendor-rated capacity").click_accesskit();
     h.run();
     h.get_by_label("Bed pressure drop");
     h.get_by_label("Rated gas flow at flooding");
     h.get_by_label("Rate-based sieve trays (experimental)")
-        .click();
+        .click_accesskit();
     h.run();
     h.get_by_label("Active bubbling area");
     h.get_by_label("Flood active-area vapor velocity");
     assert_eq!(h.get_all_by_label("m/s").count(), 2);
     assert!(h.get_all_by_label("Required").count() >= 10);
-    h.get_by_label("Coupled tray pressure drop").click();
+    h.get_by_label("Coupled tray pressure drop")
+        .click_accesskit();
     h.run();
     h.get_by_label("Top tray pressure");
 }

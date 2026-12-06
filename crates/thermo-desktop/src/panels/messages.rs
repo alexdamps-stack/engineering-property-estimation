@@ -1,6 +1,6 @@
 //! Message list of the bottom panel.
 
-use eframe::egui::{RichText, ScrollArea, Ui};
+use eframe::egui::{Color32, RichText, ScrollArea, TextFormat, TextStyle, Ui, text::LayoutJob};
 use flowsheet_core::{CalculationStatus, DiagnosticKind, StreamId, UnitId};
 use flowsheet_project::Currency;
 
@@ -22,14 +22,16 @@ pub(crate) struct Message {
 pub(crate) enum MessageSeverity {
     Error,
     Warning,
+    MissingInput,
     Information,
 }
 
 impl MessageSeverity {
     fn of(message: &Message) -> Self {
         match message.status {
-            ItemStatus::Failed | ItemStatus::Underspecified => Self::Error,
+            ItemStatus::Failed => Self::Error,
             ItemStatus::Warning => Self::Warning,
+            ItemStatus::Underspecified => Self::MissingInput,
             _ => Self::Information,
         }
     }
@@ -38,15 +40,28 @@ impl MessageSeverity {
         match self {
             Self::Error => "Error",
             Self::Warning => "Warning",
+            Self::MissingInput => "Missing input",
             Self::Information => "Information",
         }
+    }
+
+    pub(crate) fn style(self, theme: &Theme) -> (&'static str, Color32) {
+        let status = match self {
+            Self::Error => ItemStatus::Failed,
+            Self::Warning => ItemStatus::Warning,
+            Self::MissingInput => ItemStatus::Underspecified,
+            Self::Information => ItemStatus::Ready,
+        };
+        let (glyph, _, color) = status_style(status, theme);
+        (glyph, color)
     }
 }
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MessageCounts {
-    pub(crate) errors: usize,
-    pub(crate) warnings: usize,
+    errors: usize,
+    warnings: usize,
+    missing: usize,
 }
 
 impl MessageCounts {
@@ -56,13 +71,14 @@ impl MessageCounts {
             match MessageSeverity::of(item) {
                 MessageSeverity::Error => counts.errors += 1,
                 MessageSeverity::Warning => counts.warnings += 1,
+                MessageSeverity::MissingInput => counts.missing += 1,
                 MessageSeverity::Information => {}
             }
         }
         counts
     }
 
-    pub(crate) fn error_label(self) -> String {
+    fn error_label(self) -> String {
         format!(
             "{} error{}",
             self.errors,
@@ -70,7 +86,7 @@ impl MessageCounts {
         )
     }
 
-    pub(crate) fn warning_label(self) -> String {
+    fn warning_label(self) -> String {
         format!(
             "{} warning{}",
             self.warnings,
@@ -78,8 +94,59 @@ impl MessageCounts {
         )
     }
 
+    fn missing_label(self) -> String {
+        format!(
+            "{} missing input{}",
+            self.missing,
+            if self.missing == 1 { "" } else { "s" }
+        )
+    }
+
+    pub(crate) fn groups(self) -> [(MessageSeverity, String, String); 3] {
+        let errors = self.error_label();
+        let warnings = self.warning_label();
+        [
+            (MessageSeverity::Error, errors.clone(), errors),
+            (MessageSeverity::Warning, warnings.clone(), warnings),
+            (
+                MessageSeverity::MissingInput,
+                format!("{} to specify", self.missing),
+                self.missing_label(),
+            ),
+        ]
+    }
+
     pub(crate) fn tab_name(self) -> String {
-        format!("Messages, {}, {}", self.error_label(), self.warning_label())
+        format!(
+            "Messages, {}, {}, {}",
+            self.error_label(),
+            self.warning_label(),
+            self.missing_label()
+        )
+    }
+
+    pub(super) fn tab_text(self, ui: &Ui) -> LayoutJob {
+        let mut job = LayoutJob::default();
+        let theme = Theme::for_ui(ui);
+        let font = TextStyle::Button.resolve(ui.style());
+        job.append(
+            "Messages",
+            0.0,
+            TextFormat::simple(font.clone(), Color32::PLACEHOLDER),
+        );
+        for (severity, count) in [
+            (MessageSeverity::Error, self.errors),
+            (MessageSeverity::Warning, self.warnings),
+            (MessageSeverity::MissingInput, self.missing),
+        ] {
+            let (glyph, color) = severity.style(&theme);
+            job.append(
+                &format!("  {glyph} {count}"),
+                0.0,
+                TextFormat::simple(font.clone(), color),
+            );
+        }
+        job
     }
 }
 
@@ -87,7 +154,7 @@ impl MessageCounts {
 pub(crate) struct MessageFilter {
     errors: bool,
     warnings: bool,
-    information: bool,
+    missing: bool,
 }
 
 impl Default for MessageFilter {
@@ -95,7 +162,7 @@ impl Default for MessageFilter {
         Self {
             errors: true,
             warnings: true,
-            information: true,
+            missing: true,
         }
     }
 }
@@ -105,7 +172,7 @@ impl MessageFilter {
         Self {
             errors: matches!(severity, MessageSeverity::Error),
             warnings: matches!(severity, MessageSeverity::Warning),
-            information: matches!(severity, MessageSeverity::Information),
+            missing: matches!(severity, MessageSeverity::MissingInput),
         }
     }
 
@@ -113,7 +180,8 @@ impl MessageFilter {
         match MessageSeverity::of(message) {
             MessageSeverity::Error => self.errors,
             MessageSeverity::Warning => self.warnings,
-            MessageSeverity::Information => self.information,
+            MessageSeverity::MissingInput => self.missing,
+            MessageSeverity::Information => self.errors && self.warnings && self.missing,
         }
     }
 }
@@ -269,10 +337,10 @@ pub(super) fn messages(
     filter: &mut MessageFilter,
 ) -> Option<Message> {
     let theme = Theme::for_ui(ui);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut filter.errors, "Errors");
         ui.checkbox(&mut filter.warnings, "Warnings");
-        ui.checkbox(&mut filter.information, "Information");
+        ui.checkbox(&mut filter.missing, "Missing inputs");
     });
     ScrollArea::vertical()
         .min_scrolled_height(0.0)

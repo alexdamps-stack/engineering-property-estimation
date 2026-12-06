@@ -20,7 +20,7 @@ use crate::ui_style::{NUMBER_WIDTH, right_aligned};
 use crate::units::{Quantity, UnitDisplay, starting_value};
 
 mod column_reference_catalog;
-mod columns;
+pub(super) mod columns;
 mod heat_transport;
 mod multiphase;
 mod reactors;
@@ -36,19 +36,47 @@ pub(super) use simple_logical::{adjustable_quantity, difference_quantity, measur
 #[derive(Clone, Default)]
 pub(super) struct FieldLookup {
     name: &'static str,
-    matches: Vec<(Id, Rect)>,
+    matches: Vec<(Id, Rect, Option<Id>)>,
+    section: Option<Id>,
+    probe: bool,
+    pub(super) probed: bool,
 }
 
 impl FieldLookup {
-    pub(super) fn begin(ui: &Ui, name: &'static str) {
+    pub(super) fn begin(ui: &Ui, name: &'static str, probe: bool) {
         ui.data_mut(|data| {
             data.insert_temp(
                 Id::NULL,
                 Self {
                     name,
-                    matches: Vec::new(),
+                    probe,
+                    ..Self::default()
                 },
             );
+        });
+    }
+
+    pub(super) fn enter_section(ui: &Ui, id: Id, collapsed: bool) -> bool {
+        ui.data_mut(|data| {
+            let Some(mut lookup) = data.get_temp::<Self>(Id::NULL) else {
+                return false;
+            };
+            if collapsed && !lookup.probe {
+                return false;
+            }
+            lookup.section = Some(id);
+            lookup.probed |= collapsed;
+            data.insert_temp(Id::NULL, lookup);
+            true
+        })
+    }
+
+    pub(super) fn leave_section(ui: &Ui) {
+        ui.data_mut(|data| {
+            if let Some(mut lookup) = data.get_temp::<Self>(Id::NULL) {
+                lookup.section = None;
+                data.insert_temp(Id::NULL, lookup);
+            }
         });
     }
 
@@ -70,15 +98,20 @@ impl FieldLookup {
                 && (label.eq_ignore_ascii_case(lookup.name)
                     || name.eq_ignore_ascii_case(lookup.name))
             {
-                lookup.matches.push((response.id, response.rect));
+                lookup
+                    .matches
+                    .push((response.id, response.rect, lookup.section));
                 data.insert_temp(Id::NULL, lookup);
             }
         });
     }
 
-    pub(super) fn finish(ui: &Ui) -> Option<(Id, Rect)> {
-        let lookup = ui.data_mut(|data| data.remove_temp::<Self>(Id::NULL))?;
-        match lookup.matches.as_slice() {
+    pub(super) fn finish(ui: &Ui) -> Option<Self> {
+        ui.data_mut(|data| data.remove_temp::<Self>(Id::NULL))
+    }
+
+    pub(super) fn target(&self) -> Option<(Id, Rect, Option<Id>)> {
+        match self.matches.as_slice() {
             [target] => Some(*target),
             _ => None,
         }
@@ -387,6 +420,9 @@ fn spec_input(ui: &mut Ui, input: DragValue<'_>, label: Id) -> (Response, bool) 
     let response = ui
         .add(input.clamp_existing_to_range(false))
         .labelled_by(label);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     // The spin button parses and clamps its old display text on blur.
     // Changes typed while focused are already committed as the user types.
     let edited = response.changed()
