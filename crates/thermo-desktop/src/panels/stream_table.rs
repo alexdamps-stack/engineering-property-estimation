@@ -107,13 +107,12 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
     }
     let selected = cols
         .iter()
-        .map(|(id, _)| match ed.selection {
-            Some(Selection::Stream(selected)) => *id == selected,
-            Some(Selection::Unit(unit)) => ed
-                .fs
-                .stream(*id)
-                .is_some_and(|s| s.from.unit == unit || s.to.unit == unit),
-            None => false,
+        .map(|(id, _)| {
+            ed.selected(Selection::Stream(*id))
+                || ed.fs.stream(*id).is_some_and(|stream| {
+                    ed.selected(Selection::Unit(stream.from.unit))
+                        || ed.selected(Selection::Unit(stream.to.unit))
+                })
         })
         .collect::<Vec<_>>();
     let components = component_names(ed);
@@ -122,10 +121,10 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
         .visible(&components)
         .map(|key| TableRow::new(key, ed, &cols, &components, &selected, &theme))
         .collect::<Vec<_>>();
-    let mut selection = ed.selection;
+    let mut activated = None;
     let selection_id = ui.make_persistent_id("stream_table_selection");
     let previous = ui.data_mut(|d| d.get_temp::<(u64, Option<Selection>)>(selection_id));
-    let current = (ed.project_generation, selection);
+    let current = (ed.project_generation, ed.selection);
     let reveal_col = (previous != Some(current))
         .then(|| selected.iter().position(|&selected| selected))
         .flatten();
@@ -168,7 +167,7 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
             ui.advance_cursor_after_rect(value_ui.min_rect());
 
             if let Some(id) = values.clicked {
-                selection = Some(Selection::Stream(id));
+                activated = Some(Selection::Stream(id));
             }
             // Both panes share row geometry and form a single accessible grid.
             let cells = frozen
@@ -191,8 +190,8 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
                 node.set_children(row_nodes);
             });
         });
-    if ed.selection != selection {
-        ed.selection = selection;
+    if let Some(item) = activated {
+        ed.select(Some(item));
         ui.request_repaint();
     }
 }

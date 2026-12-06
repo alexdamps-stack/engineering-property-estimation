@@ -355,7 +355,7 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
     }
     let data = energy_rows(ed);
     let theme = Theme::for_ui(ui);
-    let mut selection = ed.selection;
+    let mut activated = None;
     ScrollArea::both()
         .min_scrolled_height(0.0)
         .auto_shrink(false)
@@ -376,9 +376,9 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                         let status = stream.status;
                         let item = Selection::Stream(stream.id);
                         let [name, from, to, service, profile] = &stream.labels;
-                        let tag = ui.selectable_label(selection == Some(item), name);
+                        let tag = ui.selectable_label(ed.selected(item), name);
                         if tag.clicked() {
-                            selection = Some(item);
+                            activated = Some(item);
                         }
                         let (glyph, label, color) = status_style(status, &theme);
                         let value = stream.duty.map_or_else(
@@ -411,5 +411,8 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                     });
                 });
         });
-    ed.selection = selection;
+    if let Some(item) = activated {
+        ed.select(Some(item));
+        ui.request_repaint();
+    }
 }

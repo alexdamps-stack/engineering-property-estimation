@@ -1,10 +1,85 @@
 //! Adapter between desktop state and the GUI-independent edit history.
 
-use eframe::egui::{Id, Pos2, pos2};
+use eframe::egui::{Id, Pos2, Rect, Vec2, pos2};
 use flowsheet_core::UnitId;
 use flowsheet_project::{EditInputs, ProjectClipboard};
 
 use super::{Editor, Selection};
+use crate::view::{snap, unit_block_rect};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arrangement {
+    Left,
+    Centre,
+    Right,
+    Top,
+    Middle,
+    Bottom,
+    Horizontal,
+    Vertical,
+}
+
+impl Arrangement {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Left,
+        Self::Centre,
+        Self::Right,
+        Self::Top,
+        Self::Middle,
+        Self::Bottom,
+        Self::Horizontal,
+        Self::Vertical,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Align left",
+            Self::Centre => "Align centre",
+            Self::Right => "Align right",
+            Self::Top => "Align top",
+            Self::Middle => "Align middle",
+            Self::Bottom => "Align bottom",
+            Self::Horizontal => "Distribute horizontally",
+            Self::Vertical => "Distribute vertically",
+        }
+    }
+
+    pub(crate) fn minimum_units(self) -> usize {
+        if matches!(self, Self::Horizontal | Self::Vertical) {
+            3
+        } else {
+            2
+        }
+    }
+
+    fn horizontal(self) -> bool {
+        matches!(
+            self,
+            Self::Left | Self::Centre | Self::Right | Self::Horizontal
+        )
+    }
+
+    fn axis(self, point: Pos2) -> f32 {
+        if self.horizontal() { point.x } else { point.y }
+    }
+
+    fn edge(self, rect: Rect) -> f32 {
+        self.axis(match self {
+            Self::Left | Self::Top => rect.min,
+            Self::Right | Self::Bottom => rect.max,
+            _ => rect.center(),
+        })
+    }
+
+    fn place(self, center: Pos2, coordinate: f32) -> Pos2 {
+        let aligned = snap(pos2(coordinate, 0.0)).x;
+        if self.horizontal() {
+            pos2(aligned, center.y)
+        } else {
+            pos2(center.x, aligned)
+        }
+    }
+}
 
 impl Editor {
     pub(crate) fn keep_edit_group(&mut self, field: Option<Id>) {
@@ -134,21 +209,105 @@ impl Editor {
             }
         }
         self.status = None;
-        self.selection = self.selection.filter(|selected| match selected {
-            Selection::Unit(id) => self.fs.unit(*id).is_some(),
-            Selection::Stream(id) => self.fs.stream(*id).is_some(),
+        self.retain_existing_selection();
+    }
+
+    pub(crate) fn move_selection(&mut self, offset: Vec2, group: Option<Id>) {
+        if offset == Vec2::ZERO {
+            return;
+        }
+        let units: Vec<_> = self
+            .selected_units()
+            .filter_map(|id| Some((id, *self.layout.get(&id)? + offset)))
+            .collect();
+        let label = match units.as_slice() {
+            [] => return,
+            [(id, _)] => format!("move {}", self.fs.unit(*id).expect("selected unit").name),
+            _ => "move selection".into(),
+        };
+        self.set_unit_positions(units, label, group);
+    }
+
+    fn set_unit_positions(
+        &mut self,
+        positions: impl IntoIterator<Item = (UnitId, Pos2)>,
+        label: String,
+        group: Option<Id>,
+    ) {
+        self.edit_infallible(label, group, |inputs| {
+            for (id, center) in positions {
+                inputs.layout.insert(id, [center.x, center.y]);
+            }
         });
     }
 
+    pub(crate) fn arrange_selection(&mut self, arrangement: Arrangement) {
+        let mut blocks: Vec<_> = self
+            .selected_units()
+            .filter_map(|id| {
+                Some((
+                    id,
+                    unit_block_rect(self.fs.unit(id)?, *self.layout.get(&id)?),
+                ))
+            })
+            .collect();
+        if blocks.len() < arrangement.minimum_units() {
+            return;
+        }
+        let label = arrangement.label().to_lowercase();
+        let axis = |point| arrangement.axis(point);
+        let span = |rect: Rect| axis(rect.max) - axis(rect.min);
+        let positions = if matches!(arrangement, Arrangement::Horizontal | Arrangement::Vertical) {
+            // Keep the outside blocks in place and space the intervening edges
+            // evenly, allowing negative gaps when the selection is crowded.
+            blocks.sort_by(|(a_id, a), (b_id, b)| {
+                axis(a.center())
+                    .total_cmp(&axis(b.center()))
+                    .then(a_id.cmp(b_id))
+            });
+            let first = blocks.first().expect("enough blocks").1;
+            let last = blocks.last().expect("enough blocks").1;
+            let inside_span: f32 = blocks[1..blocks.len() - 1]
+                .iter()
+                .map(|(_, rect)| span(*rect))
+                .sum();
+            let gap = (axis(last.min) - axis(first.max) - inside_span) / (blocks.len() - 1) as f32;
+            let mut edge = axis(first.min);
+            blocks
+                .into_iter()
+                .map(|(id, rect)| {
+                    let center = rect.center();
+                    let position = arrangement.place(center, edge + axis(center) - axis(rect.min));
+                    edge += span(rect) + gap;
+                    (id, position)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            let bounds = blocks
+                .iter()
+                .fold(Rect::NOTHING, |bounds, (_, rect)| bounds.union(*rect));
+            let target = arrangement.edge(bounds);
+            blocks
+                .into_iter()
+                .map(|(id, rect)| {
+                    let center = rect.center();
+                    let aligned = axis(center) + target - arrangement.edge(rect);
+                    (id, arrangement.place(center, aligned))
+                })
+                .collect()
+        };
+        self.set_unit_positions(positions, label, None);
+    }
+
     pub fn can_copy(&self) -> bool {
-        matches!(self.selection, Some(Selection::Unit(id)) if self.fs.unit(id).is_some())
+        self.selected_units().any(|id| self.fs.unit(id).is_some())
     }
 
     pub fn can_paste(&self) -> bool {
         self.clipboard.is_some()
     }
 
-    /// Copies the selected canvas unit. The returned tag is a text
+    /// Copies the selected canvas units. The returned tag is a text
     /// representation for the platform clipboard.
     pub fn copy(&mut self) -> Option<String> {
         let (tag, clipboard) = self.copy_selection()?;
@@ -181,16 +340,20 @@ impl Editor {
     }
 
     fn copy_selection(&self) -> Option<(String, ProjectClipboard)> {
-        let Some(Selection::Unit(id)) = self.selection else {
-            return None;
+        let units: Vec<_> = self.selected_units().collect();
+        let tag = match units.as_slice() {
+            [] => return None,
+            [id] => {
+                let unit = self.fs.unit(*id)?;
+                if unit.name.trim().is_empty() {
+                    unit.kind.label().to_owned()
+                } else {
+                    unit.name.replace("\r\n", "\n")
+                }
+            }
+            _ => format!("{} units", units.len()),
         };
-        let unit = self.fs.unit(id)?;
-        let tag = if unit.name.trim().is_empty() {
-            unit.kind.label().to_owned()
-        } else {
-            unit.name.replace("\r\n", "\n")
-        };
-        Some((tag, self.edit_inputs().copy(&[id])?))
+        Some((tag, self.edit_inputs().copy(&units)?))
     }
 
     fn insert_copy(
@@ -206,18 +369,23 @@ impl Editor {
                 (1..=inputs.layout.len().saturating_mul(2) + 1)
                     .map(|step| 30.0 * step as f32)
                     .find(|&offset| !clipboard.overlaps(&inputs.layout, [offset, offset]))
-                    .ok_or("Could not place the copied unit near its original position.")?
+                    .ok_or("Could not place the copied equipment near its original position.")?
             };
             let units = inputs.paste(clipboard, [offset, offset])?;
-            let id = units.into_values().next();
-            if let (Some(id), Some(center)) = (id, center) {
-                inputs.layout.insert(id, [center.x, center.y]);
+            if let (Some(id), Some(center)) = (units.values().next(), center) {
+                let [x, y] = inputs.layout[id];
+                for id in units.values() {
+                    let [x_new, y_new] = inputs.layout.get_mut(id).expect("pasted position");
+                    *x_new += center.x - x;
+                    *y_new += center.y - y;
+                }
             }
-            Ok::<_, String>((id, label))
+            Ok::<_, String>((units, label))
         });
         match result {
-            Ok(id) => {
-                self.selection = id.map(Selection::Unit);
+            Ok(units) => {
+                let id = units.values().next().copied();
+                self.replace_selection(units.into_values().map(Selection::Unit));
                 id
             }
             Err(error) => {

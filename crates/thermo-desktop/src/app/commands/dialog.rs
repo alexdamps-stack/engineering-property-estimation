@@ -5,7 +5,10 @@ use eframe::egui::{
 };
 
 use super::CommandId;
-use crate::editor::{Editor, Selection};
+use crate::{
+    canvas,
+    editor::{Editor, Selection},
+};
 
 pub(in crate::app) struct CommandDialog {
     content: Content,
@@ -16,6 +19,7 @@ pub(in crate::app) struct CommandDialog {
 
 enum Content {
     Rename { target: Selection, name: String },
+    Delete { count: usize, streams: Vec<String> },
     Shortcuts,
     About,
 }
@@ -45,6 +49,32 @@ impl CommandDialog {
         ))
     }
 
+    pub(super) fn delete(ed: &Editor, return_focus: Option<Id>) -> Option<Self> {
+        let count = ed.selection_count();
+        if count == 0 || (count == 1 && matches!(ed.selection, Some(Selection::Stream(_)))) {
+            return None;
+        }
+        let streams = ed
+            .fs
+            .streams()
+            .filter(|stream| {
+                ed.selected(Selection::Stream(stream.id))
+                    || ed.selected(Selection::Unit(stream.from.unit))
+                    || ed.selected(Selection::Unit(stream.to.unit))
+            })
+            .map(|stream| {
+                let tag = canvas::stream_tag_name(&ed.fs, stream);
+                if tag == stream.name {
+                    tag
+                } else {
+                    format!("{tag} ({})", stream.name)
+                }
+            })
+            .collect::<Vec<_>>();
+        (count > 1 || !streams.is_empty())
+            .then(|| Self::new(Content::Delete { count, streams }, return_focus))
+    }
+
     pub(super) fn information(id: CommandId, return_focus: Option<Id>) -> Self {
         let content = match id {
             CommandId::Shortcuts => Content::Shortcuts,
@@ -68,6 +98,7 @@ impl CommandDialog {
         }
         let title = match self.content {
             Content::Rename { .. } => "Rename tag",
+            Content::Delete { .. } => "Delete selection",
             Content::Shortcuts => "Keyboard shortcuts",
             Content::About => "About",
         };
@@ -81,6 +112,36 @@ impl CommandDialog {
             let entering = !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
             match &mut self.content {
                 Content::Rename { target, name } => return rename(ui, ed, *target, name, entering),
+                Content::Delete { count, streams } => {
+                    if *count == 1 {
+                        ui.label("Delete the selected unit?");
+                    } else {
+                        ui.label(format!("Delete {count} selected items?"));
+                    }
+                    if !streams.is_empty() {
+                        ui.strong("Streams to disconnect");
+                        egui::ScrollArea::vertical()
+                            .max_height((ctx.content_rect().height() * 0.4).max(40.0))
+                            .show(ui, |ui| {
+                                for stream in streams {
+                                    ui.label(stream.as_str());
+                                }
+                            });
+                    }
+                    return ui
+                        .horizontal(|ui| {
+                            let cancel = ui.button("Cancel");
+                            if entering {
+                                cancel.request_focus();
+                            }
+                            if ui.button("Delete").clicked() {
+                                ed.delete_selection();
+                                return true;
+                            }
+                            cancel.clicked()
+                        })
+                        .inner;
+                }
                 Content::Shortcuts => {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() - 100.0).max(60.0))
@@ -91,6 +152,8 @@ impl CommandDialog {
                             ui.label("Drag from an outlet to an inlet to connect.");
                             ui.label("Drag blocks to move them.");
                             ui.label("Drag the background or scroll to pan. Ctrl+scroll to zoom.");
+                            ui.label("Shift+drag the background to select an area.");
+                            ui.label("Ctrl+click to add or remove an item.");
                             ui.label("Dashed lines are energy streams (W, + in flow direction).");
                         });
                 }

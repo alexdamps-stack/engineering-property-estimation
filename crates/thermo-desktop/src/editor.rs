@@ -2,7 +2,7 @@
 //! results and their currency, plus GUI-only layout, viewport and selection.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Id, Pos2, Rect, Vec2, pos2};
@@ -26,9 +26,11 @@ use crate::units::DisplayUnits;
 use crate::view::{Viewport, unit_block_rect};
 
 mod commands;
+mod selection;
+pub(crate) use commands::Arrangement;
 
 /// The selected canvas element.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Selection {
     Unit(UnitId),
     Stream(StreamId),
@@ -48,12 +50,14 @@ pub enum SolveBlocker {
 pub enum Drag {
     /// Panning the view.
     Panning,
-    /// Moving a unit; `grab` is the pointer offset from the unit centre (world).
+    /// Translating the selection with the grabbed unit as the grid anchor.
     Moving {
-        unit: UnitId,
+        origin: Pos2,
         grab: Vec2,
-        center: Pos2,
+        offset: Vec2,
     },
+    /// Selecting items inside a background drag, in world coordinates.
+    Marquee { start: Pos2, end: Pos2 },
     /// Drawing a new stream from a free port.
     Connecting { from: PortRef },
 }
@@ -170,7 +174,9 @@ pub struct Editor {
     /// World-space centre of each unit block. Layout is GUI-only data.
     pub layout: HashMap<UnitId, Pos2>,
     pub viewport: Viewport,
+    /// Primary item for focus and the single-item inspector. Use `select` to replace it.
     pub selection: Option<Selection>,
+    other_selected: BTreeSet<Selection>,
     pub drag: Option<Drag>,
     pub units: DisplayUnits,
     pub(crate) stream_table_rows: crate::panels::StreamTableRows,
@@ -218,6 +224,7 @@ impl Default for Editor {
             layout: HashMap::new(),
             viewport: Viewport::default(),
             selection: None,
+            other_selected: BTreeSet::new(),
             drag: None,
             units: DisplayUnits::default(),
             stream_table_rows: Default::default(),
@@ -315,7 +322,7 @@ impl Editor {
                 return None;
             }
         };
-        self.selection = Some(Selection::Unit(id));
+        self.select(Some(Selection::Unit(id)));
         Some(id)
     }
 
@@ -389,7 +396,7 @@ impl Editor {
         }) {
             Ok(id) => {
                 self.status = None;
-                self.selection = Some(Selection::Stream(id));
+                self.select(Some(Selection::Stream(id)));
                 Some(id)
             }
             Err(e) => {
@@ -417,37 +424,46 @@ impl Editor {
         }
     }
 
-    /// Deletes the selected unit (with its streams and composition) or stream.
-    /// A failure attributed to a deleted unit is dropped with it, so the
-    /// status bar does not keep reporting a failure nobody can inspect.
+    /// Deletes selected items, including streams attached to deleted units.
     pub fn delete_selection(&mut self) {
         self.remove_selection("delete");
     }
 
     fn remove_selection(&mut self, action: &str) {
-        let Some(selection) = self.selection.take() else {
-            return;
+        let items: Vec<_> = self.selected_items().collect();
+        let label = match items.as_slice() {
+            [] => return,
+            [Selection::Unit(id)] => self.fs.unit(*id).map_or_else(
+                || format!("{action} unit"),
+                |unit| format!("{action} {}", unit.name),
+            ),
+            [Selection::Stream(id)] => self.fs.stream(*id).map_or_else(
+                || "disconnect stream".into(),
+                |stream| format!("disconnect {}", stream.name),
+            ),
+            _ => format!("{action} selection"),
         };
-        let _: Result<_, std::convert::Infallible> = self.edit(None, |inputs| {
-            let label = match selection {
-                Selection::Unit(id) => {
-                    let unit = inputs.flowsheet.remove_unit(id);
-                    inputs.layout.remove(&id);
-                    inputs.feeds.remove(&id);
-                    unit.map_or_else(
-                        || format!("{action} unit"),
-                        |unit| format!("{action} {}", unit.name),
-                    )
+        self.edit_infallible(label, None, |inputs| {
+            for item in items {
+                match item {
+                    Selection::Unit(id) => {
+                        inputs.flowsheet.remove_unit(id);
+                        inputs.layout.remove(&id);
+                        inputs.feeds.remove(&id);
+                    }
+                    Selection::Stream(id) => {
+                        inputs.flowsheet.disconnect(id);
+                    }
                 }
-                Selection::Stream(id) => inputs.flowsheet.disconnect(id).map_or_else(
-                    || "disconnect stream".into(),
-                    |stream| format!("disconnect {}", stream.name),
-                ),
-            };
+            }
             inputs.utilities.retain_existing_streams(&inputs.flowsheet);
-            Ok(((), label))
         });
-        if matches!(selection, Selection::Unit(id) if self.failure.as_ref().is_some_and(|f| f.unit == Some(id)))
+        self.select(None);
+        if self
+            .failure
+            .as_ref()
+            .and_then(|f| f.unit)
+            .is_some_and(|id| self.fs.unit(id).is_none())
         {
             self.failure = None;
         }
@@ -455,22 +471,21 @@ impl Editor {
 
     /// Drawing position, including the preview of an in-progress unit move.
     pub(crate) fn unit_center(&self, id: UnitId) -> Option<Pos2> {
-        match self.drag {
-            Some(Drag::Moving { unit, center, .. }) if unit == id => Some(center),
-            _ => self.layout.get(&id).copied(),
-        }
+        let center = *self.layout.get(&id)?;
+        Some(match self.drag {
+            Some(Drag::Moving { offset, .. }) if self.selected(Selection::Unit(id)) => {
+                center + offset
+            }
+            _ => center,
+        })
     }
 
     pub fn move_unit(&mut self, id: UnitId, center: Pos2) {
-        self.move_unit_grouped(id, center, None);
-    }
-
-    pub(crate) fn move_unit_grouped(&mut self, id: UnitId, center: Pos2, group: Option<Id>) {
         let Some(unit) = self.fs.unit(id) else { return };
         if self.layout.get(&id) == Some(&center) {
             return;
         }
-        self.edit_infallible(format!("move {}", unit.name), group, |inputs| {
+        self.edit_infallible(format!("move {}", unit.name), None, |inputs| {
             inputs.layout.insert(id, [center.x, center.y]);
         });
     }

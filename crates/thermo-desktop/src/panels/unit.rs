@@ -62,6 +62,7 @@ pub(super) fn unit_properties(
         return None;
     }
     let mut spec = unit.spec.clone();
+    let mut selected_link = None;
     let u = ed.units;
     let components = ed
         .package
@@ -93,7 +94,7 @@ pub(super) fn unit_properties(
                 for (_, target) in SetSpec::writes(writer).filter(|(_, target)| target.unit == id) {
                     ui.label(format!("Linked {}", target.field.label()));
                     if ui.link(&writer.name).clicked() {
-                        ed.selection = Some(Selection::Unit(writer.id));
+                        selected_link = Some(Selection::Unit(writer.id));
                     }
                     ui.end_row();
                 }
@@ -153,7 +154,7 @@ pub(super) fn unit_properties(
                     Some(s) => {
                         let sid = s.id;
                         if ui.link(s.name.clone()).clicked() {
-                            ed.selection = Some(Selection::Stream(sid));
+                            selected_link = Some(Selection::Stream(sid));
                         }
                     }
                     None if port.medium == PortMedium::Energy => {
@@ -190,8 +191,15 @@ pub(super) fn unit_properties(
         unit_results(ui, ed, id, status, &fps);
     }
     ui.add_space(12.0);
-    if ui.button("Delete unit").clicked() {
-        ed.delete_selection();
+    if let Some(item) = selected_link {
+        ed.select(Some(item));
+    }
+    let delete = ui.button("Delete unit");
+    if delete.clicked() {
+        action = Some(ProjectAction::SelectionCommand(
+            crate::app::commands::CommandId::Delete,
+            delete,
+        ));
     }
     action
 }

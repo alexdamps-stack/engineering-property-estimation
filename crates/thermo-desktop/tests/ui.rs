@@ -1980,6 +1980,10 @@ fn edit_menu_exposes_shortcuts_and_uses_the_same_rename_action_as_f2() {
     h.get_by_role_and_label(Role::MenuItem, &undo);
     h.get_by_role_and_label(Role::MenuItem, "Delete").click();
     h.run();
+    h.get_by_role_and_label(Role::Dialog, "Delete selection")
+        .get_by_role_and_label(Role::Button, "Delete")
+        .click();
+    h.run();
     assert!(h.state().editor().fs.unit(feed).is_none());
 }
 
@@ -3618,11 +3622,335 @@ fn delete_needs_the_delete_key_over_the_canvas() {
     h.step();
     key(&mut h, Key::Delete);
     assert!(h.state().editor().fs.unit(cooler).is_some());
-    // Over the canvas, Delete removes the unit.
+    // Over the canvas, Delete asks before disconnecting attached streams.
     h.event(Event::PointerMoved(center));
     h.step();
     key(&mut h, Key::Delete);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Delete selection")
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Delete")
+        .click();
+    h.run();
     assert!(h.state().editor().fs.unit(cooler).is_none());
+}
+
+fn selection_flowsheet() -> FlowsheetApp {
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(110.0, 120.0));
+    let valve = ed.add_unit_at(UnitKind::Valve, egui::pos2(280.0, 190.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(500.0, 380.0));
+    ed.connect(PortRef::new(feed, 0), PortRef::new(valve, 0))
+        .unwrap();
+    ed.connect(PortRef::new(valve, 1), PortRef::new(product, 0))
+        .unwrap();
+    ed.select(None);
+    app
+}
+
+fn ctrl_click_unit(h: &mut Harness<FlowsheetApp>, id: UnitId) {
+    let pos = to_screen(h, h.state().editor().layout[&id]);
+    h.event(Event::PointerMoved(pos));
+    h.step();
+    h.event(Event::ModifiersChanged(Modifiers::CTRL));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::CTRL,
+        });
+        h.step();
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run();
+}
+
+fn select_all_on_canvas(h: &mut Harness<FlowsheetApp>) {
+    h.get_by_role_and_label(egui::accesskit::Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+}
+
+#[test]
+fn multi_selection_marquee_toggles_and_travels_from_primary() {
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let product = unit_of_kind(&h, UnitKind::Product);
+    let viewport = h.state().editor().viewport;
+    let from = to_screen(&h, egui::pos2(55.0, 75.0));
+    let to = to_screen(&h, egui::pos2(320.0, 230.0));
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    drag(&mut h, from, to);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    assert_eq!(h.state().editor().viewport, viewport);
+    let status = h.get_by_role_and_label(Role::Status, "3 items selected");
+    assert_eq!(status.accesskit_node().data().live(), Some(Live::Polite));
+    for label in ["Feed (1)", "Valve (1)", "Material stream (1)"] {
+        h.get_by_label(label);
+    }
+    assert!(h.query_by_role_and_label(Role::TextInput, "Tag").is_none());
+
+    ctrl_click_unit(&mut h, valve);
+    h.get_by_role_and_label(Role::Status, "2 items selected");
+    ctrl_click_unit(&mut h, valve);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+    h.get_by_role_and_label(Role::Status, "3 items selected");
+    select_all_on_canvas(&mut h);
+    h.get_by_role_and_label(Role::Status, "5 items selected");
+    h.get_by_label("Material stream (2)");
+    key(&mut h, Key::Tab);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(product)));
+    h.get_by_role_and_label(Role::TextInput, "Tag");
+    key(&mut h, Key::Escape);
+    h.get_by_role_and_label(Role::Status, "No canvas selection");
+
+    drag(&mut h, from, to);
+    assert_ne!(h.state().editor().viewport.pan, viewport.pan);
+    assert!(h.state().editor().fs.unit(feed).is_some());
+}
+
+#[test]
+fn multi_selection_drag_and_nudges_move_as_one_edit() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Dark);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let product = unit_of_kind(&h, UnitKind::Product);
+    ctrl_click_unit(&mut h, feed);
+    ctrl_click_unit(&mut h, valve);
+    let before = h.state().editor().layout.clone();
+    let from = to_screen(&h, before[&feed]);
+    drag(&mut h, from, from + vec2(47.0, 24.0));
+    h.get_by_role_and_label(Role::Status, "2 items selected");
+    let moved = h.state().editor();
+    for id in [feed, valve] {
+        assert_eq!(moved.layout[&id], before[&id] + vec2(50.0, 20.0));
+    }
+    assert_eq!(moved.layout[&product], before[&product]);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().layout, before);
+
+    key(&mut h, Key::ArrowUp);
+    let moved = h.state().editor();
+    for id in [feed, valve] {
+        assert_eq!(moved.layout[&id], before[&id] - vec2(0.0, 10.0));
+    }
+    assert_eq!(moved.layout[&product], before[&product]);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().layout, before);
+}
+
+#[test]
+fn multi_selection_delete_reviews_each_stream_and_undo_restores_group() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    ctrl_click_unit(&mut h, feed);
+    ctrl_click_unit(&mut h, valve);
+    let layout = h.state().editor().layout.clone();
+    let streams: Vec<_> = h
+        .state()
+        .editor()
+        .fs
+        .streams()
+        .map(|stream| stream.id)
+        .collect();
+    for confirm in [false, true] {
+        key(&mut h, Key::Delete);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Delete selection");
+        dialog.get_by_label("Delete 2 selected items?");
+        dialog.get_by_label("Streams to disconnect");
+        for id in &streams {
+            dialog.get_by_label(&format!("S{}", id.0));
+        }
+        assert_eq!(h.state().editor().fs.units().count(), 3);
+        assert!(
+            dialog
+                .get_by_role_and_label(Role::Button, "Cancel")
+                .is_focused()
+        );
+        dialog
+            .get_by_role_and_label(Role::Button, if confirm { "Delete" } else { "Cancel" })
+            .click();
+        h.run();
+    }
+    let ed = h.state().editor();
+    assert_eq!(ed.fs.units().count(), 1);
+    assert_eq!(ed.fs.streams().count(), 0);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    let ed = h.state().editor();
+    assert_eq!(ed.layout, layout);
+    assert_eq!(
+        ed.fs.streams().map(|stream| stream.id).collect::<Vec<_>>(),
+        streams
+    );
+}
+
+#[test]
+fn multi_selection_arranges_from_edit_and_canvas_menus() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let ids =
+        [UnitKind::Feed, UnitKind::Valve, UnitKind::Product].map(|kind| unit_of_kind(&h, kind));
+    let before = h.state().editor().layout.clone();
+    select_all_on_canvas(&mut h);
+    for (index, (command, horizontal, expected)) in [
+        ("Align left", true, [110.0, 100.0, 110.0]),
+        ("Align centre", true, [310.0, 310.0, 310.0]),
+        ("Align right", true, [500.0, 520.0, 500.0]),
+        ("Align top", false, [120.0, 120.0, 120.0]),
+        ("Align middle", false, [250.0, 250.0, 250.0]),
+        ("Align bottom", false, [380.0, 390.0, 380.0]),
+        ("Distribute horizontally", true, [110.0, 310.0, 500.0]),
+        ("Distribute vertically", false, [120.0, 250.0, 380.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index % 2 == 0 {
+            open_menu_path(&mut h, &["Edit", "Arrange"]);
+        } else {
+            let center = to_screen(&h, before[&ids[1]]);
+            right_click_at(&mut h, center);
+            let menu = h.get_by_role_and_label(Role::Menu, "Selection context menu");
+            menu.get_by_role_and_label(Role::MenuItem, "Arrange")
+                .focus();
+            h.run();
+            key(&mut h, Key::ArrowRight);
+        }
+        let row = h.get_by_role_and_label(Role::MenuItem, command);
+        row.click();
+        h.run();
+        for (id, value) in ids.into_iter().zip(expected) {
+            assert_eq!(
+                h.state().editor().layout[&id],
+                if horizontal {
+                    egui::pos2(value, before[&id].y)
+                } else {
+                    egui::pos2(before[&id].x, value)
+                },
+                "{command}"
+            );
+        }
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.state().editor().layout, before, "{command}");
+    }
+}
+
+#[test]
+fn multi_selection_clipboard_preserves_layout_and_internal_connections() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    ctrl_click_unit(&mut h, feed);
+    ctrl_click_unit(&mut h, valve);
+    let original = h.state().editor().layout.clone();
+
+    h.event(Event::Copy);
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text) if text == "2 units")
+    }));
+    h.event(Event::Paste("2 units".into()));
+    h.run();
+    h.get_by_role_and_label(Role::Status, "2 items selected");
+    let ed = h.state().editor();
+    assert_eq!(ed.fs.units().count(), 5);
+    assert_eq!(ed.fs.streams().count(), 3);
+    let copy = ed
+        .fs
+        .streams()
+        .find(|stream| !original.contains_key(&stream.from.unit))
+        .unwrap();
+    assert_eq!(
+        ed.layout[&copy.to.unit] - ed.layout[&copy.from.unit],
+        original[&valve] - original[&feed]
+    );
+    assert!(ed.fs.stream_at(PortRef::new(copy.to.unit, 1)).is_none());
+
+    key_with_modifiers(&mut h, Key::D, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().fs.units().count(), 7);
+    assert_eq!(h.state().editor().fs.streams().count(), 4);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().fs.units().count(), 5);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().layout, original);
+
+    ctrl_click_unit(&mut h, feed);
+    ctrl_click_unit(&mut h, valve);
+    h.get_by_role_and_label(Role::Button, "Cut selection")
+        .click();
+    h.run();
+    assert_eq!(h.state().editor().fs.units().count(), 1);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().layout, original);
+    assert_eq!(h.state().editor().fs.streams().count(), 2);
+}
+
+#[test]
+fn multi_selection_grips_and_inspector_actions_follow_all_themes() {
+    use egui::{Shape, accesskit::Role};
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    ctrl_click_unit(&mut h, feed);
+    ctrl_click_unit(&mut h, valve);
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        open_menu_path(&mut h, &["View", "Theme"]);
+        h.get_by_role_and_label(Role::MenuItemRadio, theme).click();
+        h.run();
+        h.get_by_role_and_label(Role::Status, "2 items selected");
+        for action in [
+            "Cut selection",
+            "Copy selection",
+            "Duplicate selection",
+            "Delete selection",
+        ] {
+            h.get_by_role_and_label(Role::Button, action);
+        }
+        let ed = h.state().editor();
+        let theme_ink = h.ctx.global_style().visuals.selection.stroke.color;
+        for id in [feed, valve] {
+            let center = to_screen(&h, ed.layout[&id]);
+            assert!(
+                h.output().shapes.iter().any(|entry| {
+                    entry.clip_rect == ed.canvas_rect
+                        && matches!(&entry.shape, Shape::Rect(rect)
+                    if rect.rect.center() == center && rect.rect.size() == Vec2::splat(7.0)
+                    && rect.fill == theme_ink)
+                }),
+                "{theme}"
+            );
+        }
+    }
+}
+
+#[test]
+fn snapshot_multi_selection_light() {
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    ctrl_click_unit(&mut h, feed);
+    ctrl_click_unit(&mut h, valve);
+    check_snapshot(&mut h, "multi_selection_light");
 }
 
 fn right_click_at(h: &mut Harness<FlowsheetApp>, pos: Pos2) {

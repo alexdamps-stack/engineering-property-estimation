@@ -15,7 +15,7 @@ use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_u
 use crate::canvas;
 use crate::canvas_dialog::{CanvasDialog, CanvasDialogOutcome};
 use crate::component_editor::ComponentEditor;
-use crate::editor::{Editor, Selection};
+use crate::editor::{Arrangement, Editor, Selection};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::model_editor::ModelEditor;
@@ -408,7 +408,7 @@ impl FlowsheetApp {
 
     fn reveal_selection(&mut self, target: Selection) {
         self.select_workspace_tab(WorkspaceTab::Flowsheet);
-        self.editor.selection = Some(target);
+        self.editor.select(Some(target));
         self.workspace_layout.inspector.visible = true;
         self.reveal_target = Some(target);
     }
@@ -590,6 +590,11 @@ impl FlowsheetApp {
             Some(ProjectAction::ShowCutter(unit)) => {
                 self.reveal_selection(Selection::Unit(unit));
             }
+            Some(ProjectAction::SelectionCommand(command, response)) => {
+                command
+                    .command()
+                    .execute(self, &response.ctx, Some(response.id));
+            }
             None => {}
         }
     }
@@ -659,7 +664,7 @@ impl FlowsheetApp {
         let ed = &mut self.editor;
         let target_unit = activated.as_ref().and_then(|message| message.unit);
         if let Some(unit) = target_unit {
-            ed.selection = Some(Selection::Unit(unit));
+            ed.select(Some(Selection::Unit(unit)));
             self.workspace_layout.inspector.visible = true;
             self.diagnostic_notice = None;
             self.reveal_target = Some(Selection::Unit(unit));
@@ -735,7 +740,10 @@ impl FlowsheetApp {
                         ui.separator();
                         rows(ui, &[Cut, Copy, Paste, Duplicate]);
                         ui.separator();
-                        rows(ui, &[Delete, Rename]);
+                        rows(ui, &[SelectAll, Delete, Rename]);
+                        menu_bar::submenu(ui, "Arrange", |ui| {
+                            rows(ui, &Arrangement::ALL.map(Arrange));
+                        });
                     }
                     Menu::View => {
                         rows(ui, &[Fit, ZoomOut, ZoomIn, ZoomReset]);
