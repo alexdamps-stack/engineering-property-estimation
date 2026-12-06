@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Ui, ViewportCommand,
-    accesskit::Role, vec2,
+    self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Ui, ViewportCommand, accesskit::Role,
+    vec2,
 };
 use flowsheet_core::{PaletteCategory, UnitKind};
 use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
