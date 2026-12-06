@@ -102,8 +102,7 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
     assert_eq!(h.ctx.theme(), egui::Theme::Light);
     let project = h.state().editor().to_project().unwrap().to_json().unwrap();
     let choose = |h: &mut Harness<FlowsheetApp>, label: &str| {
-        h.get_by_role_and_label(Role::MenuItem, "View").click();
-        h.run();
+        open_menu_path(h, &["View", "Theme"]);
         let radio = h.get_by_role_and_label(Role::MenuItemRadio, label);
         assert!(h.ctx.content_rect().contains_rect(radio.rect()));
         radio.focus();
@@ -404,8 +403,7 @@ fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
     use egui::accesskit::Role;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
-    h.get_by_role_and_label(Role::MenuItem, "View").click();
-    h.run();
+    open_menu_path(&mut h, &["View", "Stream overlay"]);
     h.get_by_role_and_label(Role::MenuItemRadio, "Pressure overlay")
         .click();
     h.run();
@@ -450,8 +448,7 @@ fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
     let open = |h: &mut Harness<FlowsheetApp>, label| {
-        h.get_by_label("View").click();
-        h.run();
+        open_menu_path(h, &["View", "Stream overlay"]);
         h.get_by_role_and_label(Role::MenuItemRadio, label).click();
         h.run();
     };
@@ -468,11 +465,14 @@ fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
     assert!(h.query_by_label(drafting).is_none());
     // Enter the View menu and select Temperature without using the pointer.
     key(&mut h, Key::Tab);
-    key(&mut h, Key::ArrowLeft);
+    key(&mut h, Key::ArrowRight);
+    key(&mut h, Key::ArrowRight);
     key(&mut h, Key::Enter);
-    for _ in 0..3 {
+    for _ in 0..2 {
         key(&mut h, Key::ArrowDown);
     }
+    key(&mut h, Key::ArrowRight);
+    key(&mut h, Key::ArrowDown);
     assert!(
         h.get_by_role_and_label(Role::MenuItemRadio, temperature)
             .is_focused()
@@ -737,7 +737,7 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
 #[test]
 fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Tools")
         .click();
     h.run();
     h.get_by_label("PI inventory study…").click();
@@ -1327,7 +1327,16 @@ fn menu_bar_arrows_move_between_triggers_and_open_menus() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     assert!(h.query_by_label("Demonstration").is_none());
     let bar = h.get_by_role(Role::MenuBar);
-    for label in ["File", "Flowsheet", "View"] {
+    let order = [
+        "File",
+        "Edit",
+        "View",
+        "Insert",
+        "Flowsheet",
+        "Tools",
+        "Help",
+    ];
+    for label in order {
         let trigger = bar.get_by_role_and_label(Role::MenuItem, label);
         assert_eq!(trigger.accesskit_node().has_popup(), Some(HasPopup::Menu));
         assert_eq!(trigger.accesskit_node().data().is_expanded(), Some(false));
@@ -1336,7 +1345,7 @@ fn menu_bar_arrows_move_between_triggers_and_open_menus() {
     key(&mut h, Key::Tab);
     assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
     key(&mut h, Key::ArrowLeft);
-    assert!(h.get_by_role_and_label(Role::MenuItem, "View").is_focused());
+    assert!(h.get_by_role_and_label(Role::MenuItem, "Help").is_focused());
     key(&mut h, Key::ArrowRight);
     assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
     assert!(h.query_by_role(Role::Menu).is_none());
@@ -1353,17 +1362,26 @@ fn menu_bar_arrows_move_between_triggers_and_open_menus() {
     );
     assert!(
         file_commands
-            .get_by_role_and_label(Role::MenuItem, "New project…  (Ctrl+N)")
+            .get_by_role_and_label(Role::MenuItem, "New project…")
             .is_focused()
     );
-    key(&mut h, Key::ArrowRight);
+    for label in &order[1..5] {
+        key(&mut h, Key::ArrowRight);
+        assert_eq!(
+            h.get_by_role_and_label(Role::MenuItem, label)
+                .accesskit_node()
+                .data()
+                .is_expanded(),
+            Some(true),
+        );
+    }
     let flowsheet = h.get_by_role_and_label(Role::MenuItem, "Flowsheet");
     assert_eq!(flowsheet.accesskit_node().data().is_expanded(), Some(true));
     let commands = flowsheet.get_by_role_and_label(Role::Menu, "Flowsheet");
-    assert!(commands.get_by_label("Solve  (F5)").is_focused());
+    assert!(commands.get_by_label("Solve").is_focused());
     assert!(
         commands
-            .get_by_role_and_label(Role::MenuItem, "Cancel  (Esc)")
+            .get_by_role_and_label(Role::MenuItem, "Cancel")
             .accesskit_node()
             .is_disabled()
     );
@@ -1380,10 +1398,15 @@ fn menu_bar_arrows_move_between_triggers_and_open_menus() {
             .is_focused()
     );
     key(&mut h, Key::ArrowUp);
-    assert!(h.get_by_label("Solve  (F5)").is_focused());
-    key(&mut h, Key::ArrowLeft);
-    assert!(h.get_by_label("New project…  (Ctrl+N)").is_focused());
-    key(&mut h, Key::ArrowLeft);
+    assert!(h.get_by_label("Solve").is_focused());
+    for label in &order[5..] {
+        key(&mut h, Key::ArrowRight);
+        assert!(h.query_by_role_and_label(Role::Menu, label).is_some());
+    }
+    key(&mut h, Key::ArrowRight);
+    assert!(h.get_by_label("New project…").is_focused());
+    key(&mut h, Key::ArrowRight);
+    key(&mut h, Key::ArrowRight);
     assert!(
         h.get_by_role_and_label(Role::MenuItem, "Fit view")
             .is_focused()
@@ -1399,7 +1422,8 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
     let cooler = unit_of_kind(&h, UnitKind::Cooler);
     h.state_mut().editor_mut().selection = Some(Selection::Unit(cooler));
     key(&mut h, Key::Tab);
-    key(&mut h, Key::ArrowLeft);
+    key(&mut h, Key::ArrowRight);
+    key(&mut h, Key::ArrowRight);
     key(&mut h, Key::Space);
     key(&mut h, Key::ArrowDown);
     assert!(
@@ -1417,9 +1441,10 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
     assert!(h.get_by_role_and_label(Role::MenuItem, "View").is_focused());
     assert!(h.query_by_role(Role::Menu).is_none());
 
-    key(&mut h, Key::ArrowLeft);
+    key(&mut h, Key::ArrowRight);
+    key(&mut h, Key::ArrowRight);
     key(&mut h, Key::ArrowDown);
-    assert!(h.get_by_label("Solve  (F5)").is_focused());
+    assert!(h.get_by_label("Solve").is_focused());
     key(&mut h, Key::Escape);
     let flowsheet = h.get_by_role_and_label(Role::MenuItem, "Flowsheet");
     assert!(flowsheet.is_focused());
@@ -1430,7 +1455,9 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
     assert!(!ed.is_solving());
     assert!(ed.results.is_none());
 
-    key(&mut h, Key::ArrowLeft);
+    for _ in 0..3 {
+        key(&mut h, Key::ArrowRight);
+    }
     key(&mut h, Key::Enter);
     key(&mut h, Key::Enter);
     h.get_by_role_and_label(Role::TabPanel, "Properties");
@@ -1438,16 +1465,197 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
     assert!(h.query_by_role(Role::Menu).is_none());
 }
 
+fn open_menu_path(h: &mut Harness<FlowsheetApp>, path: &[&str]) {
+    use egui::accesskit::Role;
+
+    for (index, label) in path.iter().enumerate() {
+        let trigger = h.get_by_role_and_label(Role::MenuItem, label);
+        if index == 0 {
+            trigger.click();
+            h.run();
+        } else {
+            trigger.focus();
+            h.run();
+            key(h, Key::ArrowRight);
+        }
+    }
+}
+
+#[test]
+fn view_submenu_arrows_return_to_the_parent_and_preserve_radio_state() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_menu_path(&mut h, &["View", "Stream overlay"]);
+    let drafting = h.get_by_role_and_label(Role::MenuItemRadio, "Drafting view");
+    assert!(drafting.is_focused());
+    assert_eq!(
+        drafting.accesskit_node().data().toggled(),
+        Some(Toggled::True)
+    );
+    key(&mut h, Key::ArrowLeft);
+    let overlay = h.get_by_role_and_label(Role::MenuItem, "Stream overlay");
+    assert!(overlay.is_focused());
+    assert_eq!(overlay.accesskit_node().data().is_expanded(), Some(false));
+    assert!(h.query_by_role_and_label(Role::Menu, "View").is_some());
+
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowRight);
+    let light = h.get_by_role_and_label(Role::MenuItemRadio, "Light Classic");
+    assert!(light.is_focused());
+    assert_eq!(light.accesskit_node().data().toggled(), Some(Toggled::True));
+    key(&mut h, Key::ArrowLeft);
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Theme")
+            .is_focused()
+    );
+}
+
+#[test]
+fn edit_menu_exposes_shortcuts_and_uses_the_same_rename_action_as_f2() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(feed));
+    open_menu_path(&mut h, &["Edit"]);
+    for label in ["Undo", "Redo", "Cut", "Copy", "Paste", "Duplicate"] {
+        let item = h.get_by_role_and_label(Role::MenuItem, label);
+        assert!(item.accesskit_node().is_disabled());
+        assert!(item.accesskit_node().data().description().is_some());
+    }
+    let rename = h.get_by_role_and_label(Role::MenuItem, "Rename tag…");
+    assert_eq!(
+        rename.accesskit_node().data().keyboard_shortcut(),
+        Some("F2")
+    );
+    rename.click();
+    h.run();
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Rename tag");
+    assert!(
+        dialog
+            .get_by_role_and_label(Role::TextInput, "Tag")
+            .is_focused()
+    );
+    h.event(Event::Text("Feed renamed".into()));
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.state().editor().fs.unit(feed).unwrap().name,
+        "Feed renamed"
+    );
+
+    let canvas = h.state().editor().canvas_rect.center();
+    click_at(&mut h, canvas);
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(feed));
+    key(&mut h, Key::F2);
+    h.get_by_role_and_label(Role::Dialog, "Rename tag");
+    key(&mut h, Key::Escape);
+    open_menu_path(&mut h, &["Edit"]);
+    h.get_by_role_and_label(Role::MenuItem, "Delete").click();
+    h.run();
+    assert!(h.state().editor().fs.unit(feed).is_none());
+}
+
+#[test]
+fn insert_menu_places_boundaries_and_units_from_palette_categories() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    open_menu_path(&mut h, &["Insert"]);
+    let insert = h.get_by_role_and_label(Role::Menu, "Insert");
+    for label in [
+        "Feed",
+        "Product",
+        "Energy source",
+        "Energy sink",
+        "Connect…",
+        "Connect energy stream…",
+    ] {
+        insert.get_by_role_and_label(Role::MenuItem, label);
+    }
+    insert
+        .get_by_role_and_label(Role::MenuItem, "Energy sink")
+        .click();
+    h.run();
+    unit_of_kind(&h, UnitKind::EnergySink);
+
+    open_menu_path(&mut h, &["Insert", "Unit operation", "Pressure change"]);
+    let pressure = h.get_by_role_and_label(Role::Menu, "Pressure change");
+    pressure
+        .get_by_role_and_label(Role::MenuItem, "Pump")
+        .click();
+    h.run();
+    unit_of_kind(&h, UnitKind::Pump);
+    assert!(h.query_by_role(Role::Menu).is_none());
+}
+
+#[test]
+fn tools_and_help_open_their_workspaces_and_dialogs() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    open_menu_path(&mut h, &["Tools"]);
+    let tools = h.get_by_role_and_label(Role::Menu, "Tools");
+    for label in ["Components…", "Property model…", "PI inventory study…"] {
+        tools.get_by_role_and_label(Role::MenuItem, label);
+    }
+    tools
+        .get_by_role_and_label(Role::MenuItem, "Utilities…")
+        .click();
+    h.run();
+    assert!(h.get_by_label("Utilities").is_focused());
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_role_and_label(Role::MenuItem, "Property analysis…")
+        .click();
+    h.run();
+    assert!(h.get_by_label("Property analysis").is_focused());
+
+    open_menu_path(&mut h, &["Help"]);
+    let help = h.get_by_role_and_label(Role::Menu, "Help");
+    for label in [
+        "Keyboard shortcuts",
+        "Symbol reference (ISO 10628)",
+        "Units and conventions",
+    ] {
+        help.get_by_role_and_label(Role::MenuItem, label);
+    }
+    help.get_by_role_and_label(Role::MenuItem, "About").click();
+    h.run();
+    let about = h.get_by_role_and_label(Role::Dialog, "About");
+    about.get_by_label(concat!("Application version ", env!("CARGO_PKG_VERSION")));
+    let package = h.state().editor().package.as_ref().unwrap();
+    let prepared = package.prepare().unwrap();
+    let provenance = prepared.provenance();
+    about.get_by_label(&format!("Property package · {}", package.variant.label()));
+    about.get_by_label(&format!(
+        "Model · {} ({})",
+        provenance.model, provenance.model_version
+    ));
+    about.get_by_label(&format!(
+        "Data · {} ({})",
+        provenance.data, provenance.data_version
+    ));
+    about.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    key_with_modifiers(&mut h, Key::Slash, Modifiers::COMMAND);
+    h.get_by_role_and_label(Role::Dialog, "Keyboard shortcuts")
+        .get_by_label("F2");
+}
+
 fn open_canvas_command(h: &mut Harness<FlowsheetApp>, command: &str) {
     use egui::accesskit::Role;
 
-    if !h
-        .get_by_role_and_label(Role::MenuItem, "Flowsheet")
-        .is_focused()
-    {
-        key(h, Key::Tab);
-        assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
-        key(h, Key::ArrowRight);
+    let menu = if command == "Connect…" {
+        "Insert"
+    } else {
+        "Flowsheet"
+    };
+    if !h.get_by_role_and_label(Role::MenuItem, menu).is_focused() {
+        h.get_by_role_and_label(Role::MenuItem, menu).focus();
+        h.run();
     }
     key(h, Key::ArrowUp);
     for _ in 0..6 {
@@ -1459,7 +1667,7 @@ fn open_canvas_command(h: &mut Harness<FlowsheetApp>, command: &str) {
         }
         key(h, Key::ArrowUp);
     }
-    panic!("Flowsheet menu did not focus {command}");
+    panic!("{menu} menu did not focus {command}");
 }
 
 #[test]
@@ -1609,7 +1817,7 @@ fn keyboard_selects_a_unit_connects_ports_and_explains_an_occupied_port() {
     key(&mut h, Key::Escape);
     assert!(h.query_by_role(Role::Dialog).is_none());
     assert!(
-        h.get_by_role_and_label(Role::MenuItem, "Flowsheet")
+        h.get_by_role_and_label(Role::MenuItem, "Insert")
             .is_focused()
     );
 }
@@ -1630,7 +1838,7 @@ fn menu_pointer_and_keyboard_can_be_used_together() {
     h.run();
     assert!(h.query_by_role_and_label(Role::Menu, "View").is_some());
     key(&mut h, Key::ArrowLeft);
-    assert!(h.get_by_label("Solve  (F5)").is_focused());
+    assert!(h.query_by_role_and_label(Role::Menu, "Edit").is_some());
     assert!(h.query_by_role_and_label(Role::Menu, "View").is_none());
 
     key(&mut h, Key::Escape);
@@ -1830,6 +2038,24 @@ fn snapshot_options() -> egui_kittest::SnapshotOptions {
 fn check_snapshot(h: &mut Harness<FlowsheetApp>, name: &str) {
     let _gpu = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     h.snapshot_options(name, &snapshot_options());
+}
+
+#[test]
+fn snapshot_menu_shortcuts_and_overlay_light() {
+    let mut light = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_menu_path(&mut light, &["File"]);
+    check_snapshot(&mut light, "menu_file_light");
+    key(&mut light, Key::Escape);
+    open_menu_path(&mut light, &["View", "Stream overlay"]);
+    check_snapshot(&mut light, "menu_view_overlay_light");
+}
+
+#[test]
+fn snapshot_menu_theme_dark() {
+    let mut dark = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    open_menu_path(&mut dark, &["View", "Theme"]);
+    key(&mut dark, Key::ArrowDown);
+    check_snapshot(&mut dark, "menu_view_theme_dark");
 }
 
 fn two_units(a: UnitKind, b: UnitKind) -> FlowsheetApp {
@@ -2529,6 +2755,13 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
         ] {
             let mut h = harness_at_scale(FlowsheetApp::with_demonstration(), theme, window, scale);
             let viewport = h.ctx.content_rect();
+            let help = h.get_by_role_and_label(Role::MenuItem, "Help").rect();
+            let flowsheet_tab = h.get_by_role_and_label(Role::Tab, "Flowsheet").rect();
+            assert!(viewport.contains_rect(help));
+            assert!(
+                !help.intersects(flowsheet_tab),
+                "{help:?}, {flowsheet_tab:?}"
+            );
             for label in [
                 "File",
                 "Fit view",
@@ -4361,7 +4594,11 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
     h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
         .click();
     h.run();
-    assert!(h.get_by_label("Solve  (F5)").accesskit_node().is_disabled());
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Solve")
+            .accesskit_node()
+            .is_disabled()
+    );
     key(&mut h, Key::Escape);
 
     let canvas = h.state().editor().canvas_rect.center();
@@ -4406,8 +4643,13 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
     h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Flowsheet")
         .click();
     h.run();
-    assert!(!h.get_by_label("Solve  (F5)").accesskit_node().is_disabled());
-    h.get_by_label("Solve  (F5)").click();
+    assert!(
+        !h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Solve")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Solve")
+        .click();
     h.step();
     finish_solve(&mut h);
     assert!(h.state_mut().editor_mut().results.take().is_some());
@@ -4613,7 +4855,11 @@ fn exchanger_shows_transferred_duty_in_display_units() {
 
 #[test]
 fn cancel_stops_a_running_solve_without_changing_results() {
-    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    // Keep the solve running across the two UI frames needed to click Cancel.
+    let mut h = harness(
+        FlowsheetApp::with_recycle_demonstration(),
+        egui::Theme::Dark,
+    );
     h.state_mut().editor_mut().start_solve(None);
     h.step();
     assert!(h.state().editor().is_solving());

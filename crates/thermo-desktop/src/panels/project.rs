@@ -13,6 +13,7 @@ use thermo_data::{ComponentDatabase, LiquidDatabase};
 use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
 
 use super::ProjectAction;
+use crate::app::commands::Workbench;
 use crate::component_picker::component_database;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
@@ -53,6 +54,7 @@ pub(crate) fn project_properties(
     ed: &mut Editor,
     analysis: &mut PropertyAnalysis,
     utilities: &mut super::UtilityManager,
+    workbench: Option<Workbench>,
 ) -> Option<ProjectAction> {
     let package = ed.package.as_ref()?;
 
@@ -136,10 +138,22 @@ pub(crate) fn project_properties(
     }
 
     ui.add_space(SECTION_SPACE);
-    project_section(ui, "Property analysis", |ui| {
-        analysis.show(ui, ed.units, &cached.built);
-    });
-    project_section(ui, "Utilities", |ui| utilities.show(ui, ed));
+    show_project_section(
+        ui,
+        Workbench::PropertyAnalysis.label(),
+        workbench == Some(Workbench::PropertyAnalysis),
+        |ui| {
+            analysis.show(ui, ed.units, &cached.built);
+        },
+    );
+    show_project_section(
+        ui,
+        Workbench::Utilities.label(),
+        workbench == Some(Workbench::Utilities),
+        |ui| {
+            utilities.show(ui, ed);
+        },
+    );
 
     if edit.clicked() {
         Some(ProjectAction::EditComponents(edit.id))
@@ -151,10 +165,18 @@ pub(crate) fn project_properties(
 }
 
 pub(crate) fn project_section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    show_project_section(ui, title, false, body);
+}
+
+fn show_project_section(ui: &mut Ui, title: &str, reveal: bool, body: impl FnOnce(&mut Ui)) {
     let header = egui::CollapsingHeader::new(title)
+        .open(reveal.then_some(true))
         .show(ui, body)
         .header_response;
-    if header.gained_focus() {
+    if reveal {
+        header.request_focus();
+        header.scroll_to_me(Some(egui::Align::Min));
+    } else if header.gained_focus() {
         header.scroll_to_me(None);
     }
 }
