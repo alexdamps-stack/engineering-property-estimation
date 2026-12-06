@@ -459,11 +459,15 @@ impl Editor {
     }
 
     pub fn move_unit(&mut self, id: UnitId, center: Pos2) {
+        self.move_unit_grouped(id, center, None);
+    }
+
+    pub(crate) fn move_unit_grouped(&mut self, id: UnitId, center: Pos2, group: Option<Id>) {
         let Some(unit) = self.fs.unit(id) else { return };
         if self.layout.get(&id) == Some(&center) {
             return;
         }
-        self.edit_infallible(format!("move {}", unit.name), None, |inputs| {
+        self.edit_infallible(format!("move {}", unit.name), group, |inputs| {
             inputs.layout.insert(id, [center.x, center.y]);
         });
     }

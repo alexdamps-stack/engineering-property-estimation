@@ -1,6 +1,6 @@
 //! Adapter between desktop state and the GUI-independent edit history.
 
-use eframe::egui::{Id, pos2};
+use eframe::egui::{Id, Pos2, pos2};
 use flowsheet_core::UnitId;
 use flowsheet_project::{EditInputs, ProjectClipboard};
 
@@ -167,13 +167,17 @@ impl Editor {
     }
 
     pub fn paste(&mut self) -> Option<UnitId> {
+        self.paste_at(None)
+    }
+
+    pub(crate) fn paste_at(&mut self, center: Option<Pos2>) -> Option<UnitId> {
         let (tag, clipboard) = self.clipboard.as_ref()?.clone();
-        self.insert_copy(&clipboard, format!("paste {tag}"))
+        self.insert_copy(&clipboard, format!("paste {tag}"), center)
     }
 
     pub fn duplicate(&mut self) -> Option<UnitId> {
         let (tag, clipboard) = self.copy_selection()?;
-        self.insert_copy(&clipboard, format!("duplicate {tag}"))
+        self.insert_copy(&clipboard, format!("duplicate {tag}"), None)
     }
 
     fn copy_selection(&self) -> Option<(String, ProjectClipboard)> {
@@ -189,14 +193,27 @@ impl Editor {
         Some((tag, self.edit_inputs().copy(&[id])?))
     }
 
-    fn insert_copy(&mut self, clipboard: &ProjectClipboard, label: String) -> Option<UnitId> {
+    fn insert_copy(
+        &mut self,
+        clipboard: &ProjectClipboard,
+        label: String,
+        center: Option<Pos2>,
+    ) -> Option<UnitId> {
         let result = self.edit(None, |inputs| {
-            let offset = (1..=inputs.layout.len().saturating_mul(2) + 1)
-                .map(|step| 30.0 * step as f32)
-                .find(|&offset| !clipboard.overlaps(&inputs.layout, [offset, offset]))
-                .ok_or("Could not place the copied unit near its original position.")?;
+            let offset = if center.is_some() {
+                0.0
+            } else {
+                (1..=inputs.layout.len().saturating_mul(2) + 1)
+                    .map(|step| 30.0 * step as f32)
+                    .find(|&offset| !clipboard.overlaps(&inputs.layout, [offset, offset]))
+                    .ok_or("Could not place the copied unit near its original position.")?
+            };
             let units = inputs.paste(clipboard, [offset, offset])?;
-            Ok::<_, String>((units.into_values().next(), label))
+            let id = units.into_values().next();
+            if let (Some(id), Some(center)) = (id, center) {
+                inputs.layout.insert(id, [center.x, center.y]);
+            }
+            Ok::<_, String>((id, label))
         });
         match result {
             Ok(id) => {

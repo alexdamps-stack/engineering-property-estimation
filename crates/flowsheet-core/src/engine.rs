@@ -338,17 +338,37 @@ impl Flowsheet {
         Ok(order)
     }
 
+    /// Upstream-to-downstream order over streams, even in an incomplete flowsheet.
+    /// Recycle loops are ordered with the solver's automatic tear streams omitted.
+    pub fn flow_order(&self) -> Vec<UnitId> {
+        let edge = |stream: &Stream| (stream.from.unit, stream.to.unit);
+        let order = self.order_units(self.streams().map(edge));
+        if order.len() == self.units().count() {
+            return order;
+        }
+        let tears = self.automatic_tears();
+        self.order_units(
+            self.streams()
+                .filter(|stream| !tears.contains(&stream.id))
+                .map(edge),
+        )
+    }
+
     /// Kahn topological order over specification writes and streams accepted by
     /// `keep`, ties broken by unit identifier. A short order indicates a cycle.
     pub(crate) fn kahn_order(&self, keep: impl Fn(&Stream) -> bool) -> Vec<UnitId> {
+        self.order_units(
+            self.streams()
+                .filter(|s| keep(s))
+                .map(|s| (s.from.unit, s.to.unit))
+                .chain(self.link_plan().edges),
+        )
+    }
+
+    fn order_units(&self, edges: impl IntoIterator<Item = (UnitId, UnitId)>) -> Vec<UnitId> {
         let mut incoming: BTreeMap<_, usize> = self.units().map(|u| (u.id, 0)).collect();
         let mut successors = BTreeMap::<UnitId, Vec<UnitId>>::new();
-        for (from, to) in self
-            .streams()
-            .filter(|s| keep(s))
-            .map(|s| (s.from.unit, s.to.unit))
-            .chain(self.link_plan().edges)
-        {
+        for (from, to) in edges {
             *incoming.get_mut(&to).expect("checked topology") += 1;
             successors.entry(from).or_default().push(to);
         }
