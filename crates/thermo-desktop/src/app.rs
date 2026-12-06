@@ -320,7 +320,7 @@ impl eframe::App for FlowsheetApp {
             && palette::take_filter_shortcut(&ctx)
         {
             self.select_workspace_tab(WorkspaceTab::Flowsheet);
-            self.workspace_layout.palette.visible = true;
+            self.workspace_layout.panels.palette.visible = true;
             palette::focus_filter(&ctx);
         }
         Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
