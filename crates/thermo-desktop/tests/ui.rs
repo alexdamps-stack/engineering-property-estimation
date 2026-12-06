@@ -3889,7 +3889,8 @@ fn multi_selection_clipboard_preserves_layout_and_internal_connections() {
 
     ctrl_click_unit(&mut h, feed);
     ctrl_click_unit(&mut h, valve);
-    h.get_by_role_and_label(Role::Button, "Cut").click();
+    h.get_by_role_and_label(Role::Button, "Cut selection")
+        .click();
     h.run();
     assert_eq!(h.state().editor().fs.units().count(), 1);
     key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
@@ -3917,7 +3918,12 @@ fn multi_selection_grips_and_inspector_actions_follow_all_themes() {
         h.get_by_role_and_label(Role::MenuItemRadio, theme).click();
         h.run();
         h.get_by_role_and_label(Role::Status, "2 items selected");
-        for action in ["Cut", "Copy", "Duplicate", "Delete"] {
+        for action in [
+            "Cut selection",
+            "Copy selection",
+            "Duplicate selection",
+            "Delete selection",
+        ] {
             h.get_by_role_and_label(Role::Button, action);
         }
         let ed = h.state().editor();

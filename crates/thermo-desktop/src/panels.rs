@@ -172,8 +172,10 @@ pub(crate) fn properties(
                 ui.horizontal_wrapped(|ui| {
                     for command in [Cut, Copy, Duplicate, Delete] {
                         let enabled = command == Delete || ed.can_copy();
-                        let button =
-                            ui.add_enabled(enabled, egui::Button::new(command.command().label));
+                        let label = command.command().label;
+                        let button = ui
+                            .add_enabled(enabled, egui::Button::new(label))
+                            .accessible_name(format!("{label} selection"));
                         if button.clicked() {
                             action = Some(ProjectAction::SelectionCommand(command, button));
                         }
