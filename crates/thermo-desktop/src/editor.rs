@@ -5,15 +5,16 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{Pos2, Rect, Vec2, pos2};
+use eframe::egui::{self, Id, Pos2, Rect, Vec2, pos2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::SpreadsheetSpec;
 use flowsheet_core::{
-    ConnectError, Flowsheet, PortRef, StreamId, UnitId, UnitKind, UnitSpec, UnitStatus,
+    ConnectError, EditHistory, Flowsheet, PortRef, SpecChangeError, StreamId, UnitId, UnitKind,
+    UnitSpec, UnitStatus,
 };
 use flowsheet_project::{
-    CubicVariantChoice, Currency, FeedFractions, Fingerprint, Fingerprints, InputIssue,
-    InventoryControlStudy, PackageSelection, Project, ResultSet, UtilityCatalog,
+    CubicVariantChoice, Currency, EditInputs, FeedFractions, Fingerprint, Fingerprints, InputIssue,
+    InventoryControlStudy, PackageSelection, Project, ProjectClipboard, ResultSet, UtilityCatalog,
     export_spreadsheet_csv, read_spreadsheet_csv, write_atomically,
 };
 
@@ -23,6 +24,8 @@ use crate::solve::{PackageCache, SolveJob, SolveOutcome};
 use crate::stream_phase::StreamPhase;
 use crate::units::DisplayUnits;
 use crate::view::{Viewport, unit_block_rect};
+
+mod commands;
 
 /// The selected canvas element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +49,11 @@ pub enum Drag {
     /// Panning the view.
     Panning,
     /// Moving a unit; `grab` is the pointer offset from the unit centre (world).
-    Moving { unit: UnitId, grab: Vec2 },
+    Moving {
+        unit: UnitId,
+        grab: Vec2,
+        center: Pos2,
+    },
     /// Drawing a new stream from a free port.
     Connecting { from: PortRef },
 }
@@ -124,6 +131,14 @@ struct FingerprintCache {
     fingerprints: Fingerprints,
 }
 
+/// Groups model changes from a focused text editor or a pointer drag.
+pub(crate) fn edit_field(ctx: &egui::Context) -> Option<Id> {
+    ctx.dragged_id().or_else(|| {
+        ctx.memory(|memory| memory.focused())
+            .filter(|&id| egui::TextEdit::load_state(ctx, id).is_some())
+    })
+}
+
 /// Complete editor state.
 pub struct Editor {
     /// Advances when the project is replaced, even if its inputs match.
@@ -178,6 +193,8 @@ pub struct Editor {
     modified_cache: RefCell<Option<ModifiedCache>>,
     /// Cached [`Self::fingerprints`] and the inputs they were computed for.
     fingerprint_cache: Option<FingerprintCache>,
+    history: EditHistory<EditInputs, Id>,
+    clipboard: Option<(String, ProjectClipboard)>,
 }
 
 impl Default for Editor {
@@ -212,6 +229,8 @@ impl Default for Editor {
             saved: None,
             modified_cache: RefCell::new(None),
             fingerprint_cache: None,
+            history: EditHistory::default(),
+            clipboard: None,
         }
     }
 }
@@ -263,14 +282,36 @@ impl Editor {
 
     /// Adds a unit at `center` (world) and selects it, or reports an error.
     pub fn try_add_unit_at(&mut self, kind: UnitKind, center: Pos2) -> Option<UnitId> {
-        let id = match self.fs.try_add_unit(kind) {
+        self.add_configured_unit_at(kind, center, None)
+    }
+
+    fn add_configured_unit_at(
+        &mut self,
+        kind: UnitKind,
+        center: Pos2,
+        spec: Option<UnitSpec>,
+    ) -> Option<UnitId> {
+        let id = match self.edit(None, |inputs| {
+            let id = inputs
+                .flowsheet
+                .try_add_unit(kind)
+                .map_err(|error| error.to_string())?;
+            if let Some(spec) = spec {
+                inputs
+                    .flowsheet
+                    .try_set_spec(id, spec)
+                    .map_err(|error| error.to_string())?;
+            }
+            inputs.layout.insert(id, [center.x, center.y]);
+            let tag = &inputs.flowsheet.unit(id).expect("new unit").name;
+            Ok::<_, String>((id, format!("place {tag}")))
+        }) {
             Ok(id) => id,
             Err(error) => {
-                self.status = Some(error.to_string());
+                self.status = Some(error);
                 return None;
             }
         };
-        self.layout.insert(id, center);
         self.selection = Some(Selection::Unit(id));
         Some(id)
     }
@@ -287,6 +328,15 @@ impl Editor {
 
     /// Adds a unit near `hint` without overlapping an existing block, or reports an error.
     pub fn try_add_unit_near(&mut self, kind: UnitKind, hint: Pos2) -> Option<UnitId> {
+        self.add_configured_unit_near(kind, hint, None)
+    }
+
+    pub(crate) fn add_configured_unit_near(
+        &mut self,
+        kind: UnitKind,
+        hint: Pos2,
+        spec: Option<UnitSpec>,
+    ) -> Option<UnitId> {
         let mut center = pos2(
             (hint.x / 10.0).round() * 10.0,
             (hint.y / 10.0).round() * 10.0,
@@ -294,7 +344,7 @@ impl Editor {
         while self.layout.values().any(|p| p.distance(center) < 30.0) {
             center += Vec2::splat(30.0);
         }
-        self.try_add_unit_at(kind, center)
+        self.add_configured_unit_at(kind, center, spec)
     }
 
     /// Whether a new stream between the two ports would be accepted, in either order.
@@ -329,7 +379,11 @@ impl Editor {
             self.status = Some("Connect an outlet to an inlet.".into());
             return None;
         };
-        match self.fs.connect(from, to) {
+        match self.edit(None, |inputs| {
+            let id = inputs.flowsheet.connect(from, to)?;
+            let tag = &inputs.flowsheet.stream(id).expect("new stream").name;
+            Ok((id, format!("connect {tag}")))
+        }) {
             Ok(id) => {
                 self.status = None;
                 self.selection = Some(Selection::Stream(id));
@@ -364,21 +418,98 @@ impl Editor {
     /// A failure attributed to a deleted unit is dropped with it, so the
     /// status bar does not keep reporting a failure nobody can inspect.
     pub fn delete_selection(&mut self) {
-        match self.selection.take() {
-            Some(Selection::Unit(id)) => {
-                self.fs.remove_unit(id);
-                self.layout.remove(&id);
-                self.feeds.remove(&id);
-                if self.failure.as_ref().is_some_and(|f| f.unit == Some(id)) {
-                    self.failure = None;
+        self.remove_selection("delete");
+    }
+
+    fn remove_selection(&mut self, action: &str) {
+        let Some(selection) = self.selection.take() else {
+            return;
+        };
+        let _: Result<_, std::convert::Infallible> = self.edit(None, |inputs| {
+            let label = match selection {
+                Selection::Unit(id) => {
+                    let unit = inputs.flowsheet.remove_unit(id);
+                    inputs.layout.remove(&id);
+                    inputs.feeds.remove(&id);
+                    unit.map_or_else(
+                        || format!("{action} unit"),
+                        |unit| format!("{action} {}", unit.name),
+                    )
                 }
-            }
-            Some(Selection::Stream(id)) => {
-                self.fs.disconnect(id);
-            }
-            None => {}
+                Selection::Stream(id) => inputs.flowsheet.disconnect(id).map_or_else(
+                    || "disconnect stream".into(),
+                    |stream| format!("disconnect {}", stream.name),
+                ),
+            };
+            inputs.utilities.retain_existing_streams(&inputs.flowsheet);
+            Ok(((), label))
+        });
+        if matches!(selection, Selection::Unit(id) if self.failure.as_ref().is_some_and(|f| f.unit == Some(id)))
+        {
+            self.failure = None;
         }
-        self.utilities.retain_existing_streams(&self.fs);
+    }
+
+    /// Drawing position, including the preview of an in-progress unit move.
+    pub(crate) fn unit_center(&self, id: UnitId) -> Option<Pos2> {
+        match self.drag {
+            Some(Drag::Moving { unit, center, .. }) if unit == id => Some(center),
+            _ => self.layout.get(&id).copied(),
+        }
+    }
+
+    pub fn move_unit(&mut self, id: UnitId, center: Pos2) {
+        let Some(unit) = self.fs.unit(id) else { return };
+        if self.layout.get(&id) == Some(&center) {
+            return;
+        }
+        self.edit_infallible(format!("move {}", unit.name), None, |inputs| {
+            inputs.layout.insert(id, [center.x, center.y]);
+        });
+    }
+
+    pub(crate) fn rename(&mut self, target: Selection, name: String, field: Option<Id>) {
+        let tag = match target {
+            Selection::Unit(id) => self.fs.unit(id).map(|unit| &unit.name),
+            Selection::Stream(id) => self.fs.stream(id).map(|stream| &stream.name),
+        };
+        let Some(tag) = tag.filter(|tag| **tag != name) else {
+            return;
+        };
+        self.edit_infallible(format!("rename {tag}"), field, |inputs| match target {
+            Selection::Unit(id) => {
+                inputs.flowsheet.rename_unit(id, name);
+            }
+            Selection::Stream(id) => {
+                inputs.flowsheet.rename_stream(id, name);
+            }
+        });
+    }
+
+    pub(crate) fn set_spec(
+        &mut self,
+        id: UnitId,
+        spec: UnitSpec,
+        field: Option<Id>,
+    ) -> Result<(), SpecChangeError> {
+        if self.fs.unit(id).is_some_and(|unit| unit.spec == spec) {
+            return Ok(());
+        }
+        self.edit(field, |inputs| {
+            inputs.flowsheet.try_set_spec(id, spec)?;
+            let tag = &inputs.flowsheet.unit(id).expect("updated unit").name;
+            Ok(((), format!("edit {tag} specification")))
+        })
+    }
+
+    pub(crate) fn set_feed(&mut self, id: UnitId, fractions: Vec<f64>, field: Option<Id>) {
+        let Some(unit) = self.fs.unit(id) else { return };
+        if self.feeds.get(&id) == Some(&fractions) {
+            return;
+        }
+        self.edit_infallible(format!("edit {} composition", unit.name), field, |inputs| {
+            inputs.feeds.insert(id, fractions);
+        });
     }
 
     /// World-space bounding box of all blocks.
@@ -500,12 +631,12 @@ impl Editor {
     pub fn import_spreadsheet_csv(&mut self, id: UnitId, path: &Path) -> Result<(), String> {
         let spec = read_spreadsheet_csv(path).map_err(|e| format!("CSV import failed: {e}"))?;
         let count = spec.cells.len();
-        self.fs
-            .try_set_spec(
-                id,
-                UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)),
-            )
-            .map_err(|e| format!("CSV import failed: {e}"))?;
+        self.set_spec(
+            id,
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)),
+            None,
+        )
+        .map_err(|e| format!("CSV import failed: {e}"))?;
         self.status = Some(format!("Imported {count} cells from {}.", path.display()));
         Ok(())
     }
@@ -619,7 +750,7 @@ impl Editor {
         }
     }
 
-    pub(crate) fn retain_results_for_previous_components(&mut self) {
+    fn retain_results_for_previous_components(&mut self) {
         if self.results.is_some() && self.result_components.is_none() {
             self.result_components = self.package.as_ref().map(|p| p.components.clone());
         }
@@ -995,6 +1126,9 @@ mod tests {
             .unwrap()
             .id;
         ed.selection = Some(Selection::Unit(feed));
+        let layout = ed.layout[&feed];
+        let fractions = ed.feeds[&feed].clone();
+        let stream = ed.fs.stream_at(PortRef::new(feed, 0)).unwrap().clone();
         ed.delete_selection();
         assert!(ed.fs.unit(feed).is_none());
         assert!(!ed.layout.contains_key(&feed));
@@ -1004,6 +1138,12 @@ mod tests {
             ed.fs.unit_status(mixer),
             Some(flowsheet_core::UnitStatus::Underspecified)
         );
+        assert!(ed.undo());
+        assert_eq!(ed.layout[&feed], layout);
+        assert_eq!(ed.feeds[&feed], fractions);
+        assert_eq!(ed.fs.stream(stream.id), Some(&stream));
+        assert!(ed.redo());
+        assert!(ed.fs.unit(feed).is_none());
     }
 
     #[test]
@@ -1105,6 +1245,47 @@ mod tests {
             .unwrap()
             .id;
         assert_eq!(ed.unit_status(sep, &fps, &[]), ItemStatus::Stale);
+    }
+
+    #[test]
+    fn history_never_revives_stale_results() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        let valve = ed
+            .fs
+            .units()
+            .find(|u| u.kind == UnitKind::Valve)
+            .unwrap()
+            .id;
+        let mixer = ed
+            .fs
+            .units()
+            .find(|u| u.kind == UnitKind::Mixer)
+            .unwrap()
+            .id;
+        let outlet = ed.fs.stream_at(PortRef::new(valve, 1)).unwrap().id;
+        ed.set_spec(
+            valve,
+            UnitSpec::Valve {
+                pressure: flowsheet_core::PressureSpec::OutletPressure(Some(1.6e6)),
+            },
+            None,
+        )
+        .unwrap();
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        assert!(ed.failure.is_none(), "{:?}", ed.failure);
+        let fps = ed.fingerprints();
+        assert_eq!(ed.unit_status(valve, &fps, &[]), ItemStatus::Solved);
+        assert!(ed.undo());
+        let fps = ed.fingerprints();
+        assert_eq!(ed.unit_status(valve, &fps, &[]), ItemStatus::Stale);
+        assert_eq!(ed.stream_status(outlet, &fps), Some(ItemStatus::Stale));
+        assert!(ed.redo());
+        let fps = ed.fingerprints();
+        assert_eq!(ed.unit_status(valve, &fps, &[]), ItemStatus::Ready);
+        assert_eq!(ed.stream_status(outlet, &fps), None);
+        assert_eq!(ed.unit_status(mixer, &fps, &[]), ItemStatus::Solved);
     }
 
     #[test]

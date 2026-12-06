@@ -25,6 +25,7 @@
 
 mod acceptance;
 mod demonstration;
+mod edit;
 mod error;
 mod fingerprint;
 mod inventory_control;
@@ -42,6 +43,7 @@ pub use acceptance::{AcceptanceReport, run_acceptance};
 pub use demonstration::{
     DEMONSTRATION_COMPONENTS, DEMONSTRATION_INTERACTIONS, demonstration, recycle_demonstration,
 };
+pub use edit::{EditInputs, ProjectClipboard};
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
 pub use inventory_control::{

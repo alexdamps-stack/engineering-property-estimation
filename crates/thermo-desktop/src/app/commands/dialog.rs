@@ -122,10 +122,7 @@ fn rename(
         let tag = name.trim();
         let save = ui.add_enabled(!tag.is_empty(), egui::Button::new("Rename"));
         if !tag.is_empty() && (save.clicked() || enter) {
-            match target {
-                Selection::Unit(id) => ed.fs.rename_unit(id, tag),
-                Selection::Stream(id) => ed.fs.rename_stream(id, tag),
-            };
+            ed.rename(target, tag.to_owned(), None);
             true
         } else {
             ui.button("Cancel").clicked()
@@ -142,6 +139,12 @@ fn shortcuts(ui: &mut Ui) {
             Open,
             Save,
             SaveAs,
+            Undo,
+            Redo,
+            Cut,
+            Copy,
+            Paste,
+            Duplicate,
             Solve,
             CancelSolve,
             Delete,
@@ -151,7 +154,12 @@ fn shortcuts(ui: &mut Ui) {
             let command = id.command();
             if let Some(shortcut) = command.shortcut {
                 ui.label(command.label.trim_end_matches('…'));
-                ui.label(ui.ctx().format_shortcut(&shortcut));
+                let mut keys = ui.ctx().format_shortcut(&shortcut);
+                if let Some(alternate) = command.alternate_shortcut {
+                    keys.push_str(" / ");
+                    keys.push_str(&ui.ctx().format_shortcut(&alternate));
+                }
+                ui.label(keys);
                 ui.end_row();
             }
         }

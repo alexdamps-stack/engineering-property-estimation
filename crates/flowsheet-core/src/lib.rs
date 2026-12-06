@@ -19,6 +19,7 @@
 //! so results from an older or independently edited project are not current.
 
 pub mod dynamics;
+mod edit;
 mod engine;
 mod flowsheet;
 pub mod liquid_volume;
@@ -30,6 +31,7 @@ mod unit;
 pub mod units;
 mod utility;
 
+pub use edit::{EditHistory, UnitClipboard};
 pub use engine::*;
 pub use reaction::{ReactionBalance, ReactionTerms};
 pub use recycle::*;

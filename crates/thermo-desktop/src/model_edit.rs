@@ -288,7 +288,9 @@ impl ModelChange {
             status.push_str(&format!(" {kept} pseudo-component(s) kept."));
         }
         ed.cancel_solve();
-        ed.package = Some(self.proposed);
+        ed.edit_infallible("change property package".into(), None, |inputs| {
+            inputs.package = Some(self.proposed);
+        });
         ed.failure = None;
         ed.status = Some(status);
         Ok(())

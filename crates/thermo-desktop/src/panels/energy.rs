@@ -45,7 +45,12 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                 }),
         );
         if let Some(selected) = selected {
-            match ed.utilities.set_service(&mut ed.fs, id, selected) {
+            match ed.edit(None, |inputs| {
+                inputs
+                    .utilities
+                    .set_service(&mut inputs.flowsheet, id, selected)?;
+                Ok::<_, flowsheet_project::ProjectError>(((), format!("edit {id} utility service")))
+            }) {
                 Ok(()) => service = selected,
                 Err(error) => ed.status = Some(error.to_string()),
             }
@@ -81,8 +86,12 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
             assigned,
             label,
             choices.map(|choice| (choice, None)),
-        ) && let Err(error) = ed.utilities.set_assignment(&ed.fs, id, selected)
-        {
+        ) && let Err(error) = ed.edit(None, |inputs| {
+            inputs
+                .utilities
+                .set_assignment(&inputs.flowsheet, id, selected)?;
+            Ok::<_, flowsheet_project::ProjectError>(((), format!("edit {id} utility profile")))
+        }) {
             ed.status = Some(error.to_string());
         }
         ui.label(format!(
