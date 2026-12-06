@@ -8,6 +8,7 @@ use crate::dropdown::dropdown;
 
 const APPEARANCE_KEY: &str = "desktop_appearance_v1";
 const BEHAVIOUR_KEY: &str = "desktop_behaviour_v1";
+const MINIMAP_KEY: &str = "desktop_minimap_v1";
 pub(crate) const SCALES: [u16; 5] = [90, 100, 125, 150, 200];
 const TEXT_SIZES: [u8; 3] = [12, 14, 16];
 
@@ -50,6 +51,7 @@ pub(crate) struct Preferences {
     pub(crate) theme: Option<ThemePreset>,
     pub(crate) appearance: Appearance,
     pub(crate) auto_solve: bool,
+    pub(crate) minimap: Option<bool>,
 }
 
 impl Preferences {
@@ -69,6 +71,7 @@ impl Preferences {
             theme: ThemePreset::load(Some(storage)),
             appearance,
             auto_solve: eframe::get_value(storage, BEHAVIOUR_KEY).unwrap_or_default(),
+            minimap: eframe::get_value(storage, MINIMAP_KEY).unwrap_or_default(),
         }
     }
 
@@ -76,6 +79,7 @@ impl Preferences {
         ThemePreset::save(self.theme, storage);
         eframe::set_value(storage, APPEARANCE_KEY, &self.appearance);
         eframe::set_value(storage, BEHAVIOUR_KEY, &self.auto_solve);
+        eframe::set_value(storage, MINIMAP_KEY, &self.minimap);
     }
 
     pub(crate) fn apply_scale(&self, ctx: &Context) {

@@ -12,7 +12,7 @@ use crate::ui_style;
 
 mod energy;
 mod messages;
-mod presentation;
+pub(crate) mod presentation;
 mod project;
 mod reaction;
 mod spec;

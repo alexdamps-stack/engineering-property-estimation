@@ -606,6 +606,12 @@ impl FlowsheetApp {
         }
     }
 
+    fn minimap_visible(&self) -> bool {
+        self.preferences
+            .minimap
+            .unwrap_or_else(|| self.editor.fs.units().nth(30).is_some())
+    }
+
     fn show_flowsheet(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let dialog_open = self.dialog_open();
         let mut overlay = self.stream_overlay.data(&mut self.editor);
@@ -665,9 +671,16 @@ impl FlowsheetApp {
             });
         let previous_canvas = ed.canvas_rect;
         let reveal = self.reveal_target;
+        let show_minimap = self.minimap_visible();
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            let (response, menu) =
-                canvas::show_revealing(ui, &mut self.editor, dialog_open, reveal, overlay.as_ref());
+            let (response, menu) = canvas::show_revealing(
+                ui,
+                &mut self.editor,
+                dialog_open,
+                reveal,
+                overlay.as_ref(),
+                show_minimap,
+            );
             commands::canvas_menu(self, &response, menu, dialog_open);
         });
         if reveal.is_some() {
@@ -718,6 +731,7 @@ impl FlowsheetApp {
                         menu_bar::submenu(ui, "Interface scale", |ui| {
                             rows(ui, &preferences::SCALES.map(InterfaceScale));
                         });
+                        rows(ui, &[ToggleMinimap]);
                     }
                     Menu::Insert => {
                         rows(

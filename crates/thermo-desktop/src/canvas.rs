@@ -15,16 +15,20 @@ use std::sync::Arc;
 use flowsheet_core::{
     Flowsheet, PortDirection, PortMedium, PortRef, Stream, StreamId, UnitId, UnitKind,
 };
+use flowsheet_project::Fingerprints;
 
 use crate::editor::{Drag, Editor, ItemStatus, Selection};
+use crate::panels::{presentation::stream_readout, status_style};
 use crate::preferences::Density;
-use crate::stream_overlay::OverlayData;
+use crate::stream_overlay::{Marker, OverlayData};
 use crate::symbols::{Theme, arrowhead, draw_unit};
 use crate::ui_style;
 use crate::view::{
     SNAP, distance_to_polyline, place_tag, snap, stream_route_into, unit_block_rect,
     unit_port_exit, unit_port_pos,
 };
+
+mod minimap;
 
 const STREAM_HIT_DISTANCE: f32 = 5.0;
 const MAJOR_EVERY: i32 = 5;
@@ -96,7 +100,7 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
 /// ignores keyboard shortcuts, so keys meant for the dialog never edit the
 /// flowsheet.
 pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
-    show_revealing(ui, ed, dialog_open, None, None);
+    show_revealing(ui, ed, dialog_open, None, None, false);
 }
 
 pub(crate) struct MenuRequest {
@@ -110,6 +114,7 @@ pub(crate) fn show_revealing(
     dialog_open: bool,
     reveal: Option<Selection>,
     overlay: Option<&OverlayData>,
+    show_minimap: bool,
 ) -> (Response, Option<MenuRequest>) {
     let id = ui.make_persistent_id("flowsheet_canvas");
     let old_selection = ed.selection;
@@ -162,6 +167,9 @@ pub(crate) fn show_revealing(
     }
     handle_view_input(ui, &response, ed, canvas);
     handle_edit_input(ui, &response, ed, canvas, keyboard_enabled, targets);
+    let minimap = show_minimap
+        .then(|| minimap::Minimap::interact(ui, ed, canvas, keyboard_enabled))
+        .flatten();
     let nudged = nudge(ui, &response, ed, keyboard_enabled);
     if (traveled || nudged)
         && let Some(at) = ed
@@ -320,14 +328,30 @@ pub(crate) fn show_revealing(
                 .or_else(|| marker_at(p))
                 .or_else(|| route_at(p))
         });
-    if !dialog_open && let Some(stream) = hovered_stream.and_then(|id| ed.fs.stream(id)) {
-        let text = overlay
-            .and_then(|data| data.description(stream.id, ed.units, &theme))
-            .map_or_else(
-                || stream.name.clone(),
-                |value| format!("{} · {value}", stream.name),
-            );
-        response.clone().on_hover_text_at_pointer(text);
+    if keyboard_enabled
+        && menu.is_none()
+        && !ui.input(|input| input.pointer.any_down())
+        && let Some(stream) = hovered_stream.and_then(|id| ed.fs.stream(id))
+    {
+        response.clone().on_hover_ui_at_pointer(|ui| {
+            let tag = stream_tag_name(&ed.fs, stream);
+            ui.strong(&tag);
+            if stream.name != tag {
+                ui.label(&stream.name);
+            }
+            let readout = stream_readout(ed, stream, &fps);
+            let (glyph, label, color) = readout_status(readout.status, &theme);
+            ui.colored_label(color, format!("{glyph} {label}"));
+            if !readout.values.is_empty() {
+                eframe::egui::Grid::new("stream_readout").show(ui, |ui| {
+                    for (label, value) in readout.values {
+                        ui.label(label);
+                        ui.label(value);
+                        ui.end_row();
+                    }
+                });
+            }
+        });
     }
 
     // Process lines.
@@ -549,7 +573,10 @@ pub(crate) fn show_revealing(
     if !dialog_open {
         theme.focus_outline(ui, &response, 2.0);
     }
-    describe_canvas(ui, &response, ed, dialog_open);
+    if let Some(minimap) = minimap {
+        minimap.draw(ui, ed, canvas, &routes, &theme);
+    }
+    describe_canvas(ui, &response, ed, &fps, &theme, dialog_open);
     (response, menu)
 }
 
@@ -1010,8 +1037,39 @@ fn selection_position(ed: &Editor, canvas: Rect, target: Selection) -> Option<Po
     }
 }
 
-fn describe_canvas(ui: &Ui, response: &Response, ed: &Editor, dialog_open: bool) {
+fn readout_status(
+    status: Option<ItemStatus>,
+    theme: &Theme,
+) -> (&'static str, &'static str, Color32) {
+    status.map_or_else(
+        || Marker::Unavailable.style(theme),
+        |status| status_style(status, theme),
+    )
+}
+
+fn describe_canvas(
+    ui: &Ui,
+    response: &Response,
+    ed: &Editor,
+    fps: &Fingerprints,
+    theme: &Theme,
+    dialog_open: bool,
+) {
     response.widget_info(|| WidgetInfo::labeled(Role::Pane, !dialog_open, "Flowsheet canvas"));
+    if let Some(Selection::Stream(id)) = ed.selection
+        && let Some(stream) = ed.fs.stream(id)
+    {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            let readout = stream_readout(ed, stream, fps);
+            let (_, status, _) = readout_status(readout.status, theme);
+            let tag = stream_tag_name(&ed.fs, stream);
+            let mut description = format!("{tag}. {status}");
+            for (label, value) in readout.values {
+                description.push_str(&format!(". {label} {value}"));
+            }
+            node.set_description(description);
+        });
+    }
     ui.ctx()
         .accesskit_node_builder(response.id.with("selection"), |node| {
             let label = match ed.selection {
