@@ -10,7 +10,7 @@ use eframe::egui::{
 };
 use flowsheet_core::UnitKind;
 
-use super::{FlowsheetApp, Pending, WorkspaceTab, palette_categories, palette_kinds, place_unit};
+use super::{FlowsheetApp, Pending, WorkspaceTab, palette_categories, palette_kinds};
 use crate::appearance::ThemePreset;
 use crate::canvas::MenuRequest;
 use crate::canvas_dialog::CanvasDialog;
@@ -428,11 +428,19 @@ impl Command {
             }
             Insert(kind) => {
                 app.select_workspace_tab(WorkspaceTab::Flowsheet);
-                if let Some(position) = position {
-                    app.editor.try_add_unit_at(kind, position);
-                    ctx.request_repaint();
+                let added = if let Some(position) = position {
+                    app.editor.try_add_unit_at(kind, position)
                 } else {
-                    place_unit(&mut app.editor, kind);
+                    let hint = app
+                        .editor
+                        .content_bounds()
+                        .map(|bounds| egui::pos2(bounds.right() + 100.0, bounds.center().y))
+                        .unwrap_or(Pos2::ZERO);
+                    app.editor.try_add_unit_near(kind, hint)
+                };
+                if added.is_some() {
+                    app.palette.record_placement(kind);
+                    ctx.request_repaint();
                 }
             }
             Connect => app.canvas_dialog = Some(CanvasDialog::connect(trigger())),
@@ -610,6 +618,16 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
                 ui.label(shortcut);
                 ui.end_row();
             }
+        }
+        for (label, shortcut) in [
+            ("Filter units", "/"),
+            ("Focus first palette result", "Down arrow"),
+            ("Place focused unit", "Enter"),
+            ("Clear palette filter", "Esc"),
+        ] {
+            ui.label(label);
+            ui.label(shortcut);
+            ui.end_row();
         }
     });
 }

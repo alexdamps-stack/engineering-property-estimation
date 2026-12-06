@@ -84,7 +84,15 @@ impl CommandDialog {
                 Content::Shortcuts => {
                     egui::ScrollArea::vertical()
                         .max_height((ctx.content_rect().height() - 100.0).max(60.0))
-                        .show(ui, super::show_shortcuts);
+                        .show(ui, |ui| {
+                            super::show_shortcuts(ui);
+                            ui.separator();
+                            ui.strong("Canvas");
+                            ui.label("Drag from an outlet to an inlet to connect.");
+                            ui.label("Drag blocks to move them.");
+                            ui.label("Drag the background or scroll to pan. Ctrl+scroll to zoom.");
+                            ui.label("Dashed lines are energy streams (W, + in flow direction).");
+                        });
                 }
                 Content::About => about(ui, ed),
             }

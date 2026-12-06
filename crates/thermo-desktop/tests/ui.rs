@@ -1966,6 +1966,14 @@ fn tools_and_help_open_their_workspaces_and_dialogs() {
     ] {
         shortcuts.get_by_label(shortcut);
     }
+    shortcuts.get_by_label("Filter units");
+    shortcuts.get_by_label("Drag from an outlet to an inlet to connect.");
+    key(&mut h, Key::Slash);
+    h.get_by_role_and_label(Role::Dialog, "Keyboard shortcuts");
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "Filter units")
+            .is_none()
+    );
 }
 
 fn open_canvas_command(h: &mut Harness<FlowsheetApp>, command: &str) {
@@ -2173,6 +2181,7 @@ fn command_search_places_a_kind_and_reveals_offscreen_equipment_and_streams() {
         h.state().editor().selection,
         Some(Selection::Unit(unit_of_kind(&h, UnitKind::Valve)))
     );
+    h.get_by_role_and_label(Role::Button, "Recent Valve");
 
     h.get_by_role_and_label(Role::Button, "Inspector").click();
     h.run();
@@ -3459,6 +3468,7 @@ fn empty_canvas_context_menu_places_pasted_and_new_units_at_the_anchor() {
     key(&mut h, Key::Enter);
     let feed = unit_of_kind(&h, UnitKind::Feed);
     assert_eq!(h.state().editor().layout[&feed], first);
+    h.get_by_role_and_label(Role::Button, "Recent Feed");
 
     let feed_at = to_screen(&h, first);
     right_click_at(&mut h, feed_at);
@@ -3476,6 +3486,11 @@ fn empty_canvas_context_menu_places_pasted_and_new_units_at_the_anchor() {
     };
     assert_ne!(pasted, feed);
     assert_eq!(ed.layout[&pasted], second);
+    key(&mut h, Key::Slash);
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, "Filter units")
+            .is_focused()
+    );
 }
 
 #[test]
@@ -4633,6 +4648,247 @@ fn snapshot_toolbar_preset(preset: &str, name: &str) {
         egui::Theme::Dark,
     );
     check_snapshot(&mut h, name);
+}
+
+#[test]
+fn palette_filter_announces_results_restores_collapse_and_places_with_enter() {
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+    let separators = "Separators";
+    let filter = "Filter units";
+    h.get_by_role_and_label(Role::DisclosureTriangle, separators)
+        .click();
+    h.run();
+    assert!(!h.state().palette_category_open(PaletteCategory::Separators));
+    assert!(h.query_by_label("Recent").is_none());
+
+    // Native backends can deliver both the key and its produced text.
+    h.event(Event::Text("/".into()));
+    key(&mut h, Key::Slash);
+    let field = h.get_by_role_and_label(Role::TextInput, filter);
+    assert!(field.is_focused());
+    assert_eq!(field.accesskit_node().data().value(), Some(""));
+
+    h.event(Event::Text("sEpArAtOrS".into()));
+    h.run();
+    let count = PaletteCategory::Separators.kinds().count();
+    let status_label = format!("{count} matching units");
+    let status = h.get_by_role_and_label(Role::Status, &status_label);
+    assert_eq!(status.accesskit_node().data().live(), Some(Live::Polite));
+    // The whole category matches, even a unit whose name lacks the query.
+    h.get_by_role_and_label(Role::Button, UnitKind::Decanter.label());
+    assert!(h.query_by_role_and_label(Role::Button, "Feed").is_none());
+    key(&mut h, Key::Escape);
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, filter)
+            .is_focused()
+    );
+    assert!(
+        h.query_by_role_and_label(Role::Button, UnitKind::Decanter.label())
+            .is_none()
+    );
+
+    h.event(Event::Text("no such unit".into()));
+    h.run();
+    h.get_by_label("No matching units.");
+    h.get_by_role_and_label(Role::Status, "0 matching units");
+    key(&mut h, Key::ArrowDown);
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, filter)
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    h.event(Event::Text(" fEeD ".into()));
+    h.run();
+    h.get_by_role_and_label(Role::Status, "1 matching unit");
+    key(&mut h, Key::ArrowDown);
+    assert!(h.get_by_role_and_label(Role::Button, "Feed").is_focused());
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().fs.units().count(), 1);
+    unit_of_kind(&h, UnitKind::Feed);
+    h.get_by_role_and_label(Role::Button, "Recent Feed");
+
+    // Slash stays ordinary text when another text editor owns keyboard focus.
+    h.get_by_role_and_label(Role::TextInput, "Tag").click();
+    h.run();
+    h.event(Event::Text("/".into()));
+    key(&mut h, Key::Slash);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Tag").is_focused());
+    assert!(
+        !h.get_by_role_and_label(Role::TextInput, filter)
+            .is_focused()
+    );
+}
+
+#[test]
+fn palette_recents_share_insert_and_keep_four_distinct_kinds_after_relaunch() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Light);
+    for kind in [
+        UnitKind::Feed,
+        UnitKind::Product,
+        UnitKind::Mixer,
+        UnitKind::Cooler,
+    ] {
+        let field = h.get_by_role_and_label(Role::TextInput, "Filter units");
+        field.focus();
+        h.run();
+        key(&mut h, Key::Escape);
+        h.event(Event::Text(kind.label().into()));
+        h.run();
+        h.get_by_role_and_label(Role::Button, kind.label()).click();
+        h.run();
+    }
+
+    open_menu_path(&mut h, &["Insert", "Unit operation", "Pressure change"]);
+    h.get_by_role_and_label(Role::MenuItem, "Valve").click();
+    h.run();
+    assert_eq!(h.state().editor().fs.units().count(), 5);
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Recent Feed")
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, "Recent Mixer")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().fs.units().count(), 6);
+    assert_eq!(
+        h.state()
+            .editor()
+            .fs
+            .units()
+            .filter(|unit| unit.kind == UnitKind::Mixer)
+            .count(),
+        2
+    );
+
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let reopened = harness(
+        FlowsheetApp::default().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    assert_eq!(reopened.state().editor().fs.units().count(), 0);
+    let recents = [
+        "Recent Mixer",
+        "Recent Valve",
+        "Recent Cooler",
+        "Recent Product",
+    ]
+    .map(|label| reopened.get_by_role_and_label(Role::Button, label).rect());
+    assert!(
+        recents
+            .windows(2)
+            .all(|pair| { pair[0].top() == pair[1].top() && pair[0].right() < pair[1].left() })
+    );
+    assert!(
+        reopened
+            .query_by_role_and_label(Role::Button, "Recent Feed")
+            .is_none()
+    );
+}
+
+#[test]
+fn drawn_only_palette_tag_and_name_fit_at_both_widths_in_every_theme() {
+    use egui::{Shape, accesskit::Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+    key(&mut h, Key::Slash);
+    h.event(Event::Text("control block".into()));
+    h.run();
+    let check_tag = |h: &Harness<FlowsheetApp>| {
+        let entry = h.get_by_role_and_label(Role::Button, UnitKind::ControlBlock.label());
+        assert_eq!(
+            entry.accesskit_node().data().description(),
+            Some("Drawn only. This unit is not calculated.")
+        );
+        for label in [UnitKind::ControlBlock.label(), "drawn only"] {
+            assert!(
+                h.output().shapes.iter().any(|entry_shape| {
+                    let Shape::Text(text) = &entry_shape.shape else {
+                        return false;
+                    };
+                    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                    text.galley.text() == label
+                        && entry.rect().expand(1.0).contains_rect(bounds)
+                        && entry_shape.clip_rect.contains_rect(bounds)
+                }),
+                "{label} is clipped or missing"
+            );
+        }
+    };
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        open_menu_path(&mut h, &["View", "Theme"]);
+        h.get_by_role_and_label(Role::MenuItemRadio, theme).click();
+        h.run();
+        check_tag(&h);
+    }
+    let edge = h.state().editor().canvas_rect.left_center() - vec2(2.0, 0.0);
+    drag(&mut h, edge, edge - vec2(80.0, 0.0));
+    assert!(h.state().editor().canvas_rect.left() < 160.0);
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        open_menu_path(&mut h, &["View", "Theme"]);
+        h.get_by_role_and_label(Role::MenuItemRadio, theme).click();
+        h.run();
+        check_tag(&h);
+    }
+
+    open_preferences(&mut h);
+    choose_preference(&mut h, "Density", "Comfortable");
+    choose_preference(&mut h, "Interface scale", "150 %");
+    key(&mut h, Key::Escape);
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    assert_eq!(h.ctx.global_style().spacing.interact_size.y, 28.0);
+    check_tag(&h);
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "palette_filter_high_contrast");
+
+    h.get_by_role_and_label(Role::Button, UnitKind::ControlBlock.label())
+        .click();
+    h.run();
+    let recent = h.get_by_role_and_label(Role::Button, "Recent Control block");
+    assert_eq!(
+        recent.accesskit_node().data().description(),
+        Some("Drawn only. This unit is not calculated.")
+    );
+    let (tag, clip) = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|entry_shape| {
+            let Shape::Text(text) = &entry_shape.shape else {
+                return None;
+            };
+            (text.galley.text() == "drawn\nonly").then_some((text, entry_shape.clip_rect))
+        })
+        .expect("visible drawn-only tag on recent tile");
+    let bounds = tag.galley.rect.translate(tag.pos.to_vec2());
+    assert_eq!(
+        tag.galley.rows.len(),
+        2,
+        "tag bounds {bounds:?} for tile {:?}",
+        recent.rect()
+    );
+    assert!(recent.rect().expand(1.0).contains_rect(bounds));
+    assert!(clip.contains_rect(bounds));
 }
 
 #[test]
