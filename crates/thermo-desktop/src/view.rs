@@ -50,8 +50,16 @@ impl Viewport {
     /// Multiplies the zoom by `factor`, keeping the world point under
     /// `anchor` (screen) fixed.
     pub fn zoom_about(&mut self, canvas: Rect, anchor: Pos2, factor: f32) {
+        self.set_zoom_about(canvas, anchor, self.zoom * factor);
+    }
+
+    pub(crate) fn set_zoom_about(&mut self, canvas: Rect, anchor: Pos2, zoom: f32) {
+        let zoom = zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+        if zoom == self.zoom {
+            return;
+        }
         let world = self.to_world(canvas, anchor);
-        self.zoom = (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+        self.zoom = zoom;
         self.pan = anchor - canvas.min - world.to_vec2() * self.zoom;
     }
 

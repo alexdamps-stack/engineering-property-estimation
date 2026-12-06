@@ -179,6 +179,14 @@ impl Theme {
         }
     }
 
+    pub(crate) fn on_accent(&self) -> Color32 {
+        if self.select.intensity() > 0.5 {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        }
+    }
+
     fn focus_stroke(&self) -> Stroke {
         Stroke::new(2.0, self.focus)
     }

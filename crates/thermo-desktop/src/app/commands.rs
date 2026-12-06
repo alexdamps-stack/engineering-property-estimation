@@ -61,6 +61,12 @@ pub(crate) enum CommandId {
     ShowInStreamTable,
     Disconnect,
     Fit,
+    ZoomOut,
+    ZoomIn,
+    ZoomReset,
+    ToggleInspector,
+    TogglePalette,
+    ToggleResults,
     CopyTable,
     Overlay(StreamOverlay),
     Theme(Option<ThemePreset>),
@@ -126,7 +132,13 @@ impl CommandId {
             Self::ShowValues => ("Show values", None),
             Self::ShowInStreamTable => ("Show in stream table", None),
             Self::Disconnect => ("Disconnect", None),
-            Self::Fit => ("Fit view", None),
+            Self::Fit => ("Fit view", plain(F)),
+            Self::ZoomOut => ("Zoom out", plain(Minus)),
+            Self::ZoomIn => ("Zoom in", plain(Plus)),
+            Self::ZoomReset => ("Zoom to 100 %", None),
+            Self::ToggleInspector => ("Inspector", None),
+            Self::TogglePalette => ("Palette", None),
+            Self::ToggleResults => ("Results", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
             Self::Overlay(mode) => (mode.menu_label(), None),
             Self::Theme(preset) => (preferences::theme_label(preset), None),
@@ -221,7 +233,10 @@ impl Command {
         match self.id {
             Undo if !editor.can_undo() => Some("Nothing to undo.".into()),
             Redo if !editor.can_redo() => Some("Nothing to redo.".into()),
-            Cut | Copy | Paste | Duplicate if app.workspace_tab != WorkspaceTab::Flowsheet => {
+            Cut | Copy | Paste | Duplicate | Fit | ZoomOut | ZoomIn | ZoomReset
+            | ToggleInspector | TogglePalette | ToggleResults
+                if app.workspace_tab != WorkspaceTab::Flowsheet =>
+            {
                 Some("Open the flowsheet first.".into())
             }
             Cut | Copy | Duplicate if !editor.can_copy() => {
@@ -239,6 +254,11 @@ impl Command {
             {
                 Some("Create or open a project first.".into())
             }
+            Solve | AutoSolve
+                if app.workspace_tab == WorkspaceTab::Properties && app.model_editor.is_some() =>
+            {
+                Some("Finish reviewing the property model first.".into())
+            }
             Solve => editor.solve_blocker().map(|blocker| match blocker {
                 SolveBlocker::Running => "A calculation is running.".into(),
                 SolveBlocker::Prerequisite(reason) => reason,
@@ -251,6 +271,9 @@ impl Command {
     pub(crate) fn check(&self, app: &FlowsheetApp) -> Check {
         match self.id {
             CommandId::AutoSolve => Check::Checkbox(app.editor.auto_solve),
+            CommandId::ToggleInspector => Check::Checkbox(app.workspace_layout.inspector.visible),
+            CommandId::TogglePalette => Check::Checkbox(app.workspace_layout.palette.visible),
+            CommandId::ToggleResults => Check::Checkbox(app.workspace_layout.results.visible),
             CommandId::Overlay(mode) => Check::Radio(app.stream_overlay == mode),
             CommandId::Theme(preset) => Check::Radio(app.preferences.theme == preset),
             CommandId::InterfaceScale(scale) => {
@@ -325,7 +348,23 @@ impl Command {
                 app.workspace_layout.results.visible = true;
                 ctx.request_repaint();
             }
-            Fit => app.editor.fit_requested = true,
+            Fit => {
+                app.editor.fit_requested = true;
+                ctx.request_repaint();
+            }
+            ZoomOut | ZoomIn | ZoomReset => {
+                const STEP: f32 = 1.2;
+                let zoom = app.editor.viewport.zoom;
+                let target = match self.id {
+                    ZoomOut => zoom / STEP,
+                    ZoomIn => zoom * STEP,
+                    _ => 1.0,
+                };
+                set_canvas_zoom(app, ctx, target);
+            }
+            ToggleInspector => app.workspace_layout.inspector.visible ^= true,
+            TogglePalette => app.workspace_layout.palette.visible ^= true,
+            ToggleResults => app.workspace_layout.results.visible ^= true,
             CopyTable => {
                 ctx.copy_text(panels::stream_table_tsv(&mut app.editor));
                 app.editor.status = Some("Stream table copied as tab-separated text.".into());
@@ -393,6 +432,19 @@ impl Command {
                 )));
             }
         }
+    }
+}
+
+pub(super) fn set_canvas_zoom(app: &mut FlowsheetApp, ctx: &Context, zoom: f32) {
+    let editor = &mut app.editor;
+    let canvas = editor.canvas_rect;
+    if canvas.is_positive() {
+        editor
+            .viewport
+            .set_zoom_about(canvas, canvas.center(), zoom);
+        editor.fit_requested = false;
+        editor.refit_on_resize = false;
+        ctx.request_repaint();
     }
 }
 
@@ -506,6 +558,9 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
             Delete,
             Rename,
             OpenInspector,
+            ZoomOut,
+            ZoomIn,
+            Fit,
             Shortcuts,
             ScaleUp,
             ScaleDown,
@@ -558,11 +613,14 @@ pub(super) fn canvas_menu(
         let position = snap(ed.viewport.to_world(response.rect, request.anchor));
         ctx.data_mut(|data| data.insert_temp(id, (request.anchor, position, request.keyboard)));
         Popup::open_id(ctx, id);
-    } else if !Popup::is_any_open(ctx) && response.has_focus() {
-        let solve = Solve.command();
+    } else if !Popup::is_any_open(ctx) && response.has_focus() && !ctx.text_edit_focused() {
+        let shortcut = [Solve, ZoomOut, ZoomIn, Fit]
+            .into_iter()
+            .map(CommandId::command)
+            .find(|command| command.take_shortcut(ctx));
         let inspect = OpenInspector.command();
-        if solve.take_shortcut(ctx) {
-            solve.execute(app, ctx, Some(response.id));
+        if let Some(command) = shortcut {
+            command.execute(app, ctx, Some(response.id));
         } else if matches!(app.editor.selection, Some(Selection::Unit(_)))
             && inspect.take_shortcut(ctx)
         {
