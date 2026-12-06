@@ -10,11 +10,11 @@ use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
 };
-use flowsheet_project::Fingerprints;
+use flowsheet_project::{Fingerprints, ReactionResult};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use super::messages::Message;
-use super::presentation::StreamProperty;
+use super::presentation::{ReactorTable, ReactorTables, StreamProperty};
 use super::reaction::chemistry_form;
 use super::spec::{
     FieldLookup, adjustable_quantity, difference_quantity, measurement_quantity, spec_form,
@@ -396,6 +396,11 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             | UnitKind::Separator
                             | UnitKind::ConversionReactor
                             | UnitKind::YieldReactor
+                            | UnitKind::EquilibriumReactor
+                            | UnitKind::GibbsReactor
+                            | UnitKind::Cstr
+                            | UnitKind::PlugFlowReactor
+                            | UnitKind::BatchReactor
                             | UnitKind::Tank
                             | UnitKind::AirCooler
                             | UnitKind::FiredHeater
@@ -415,11 +420,6 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         .on_hover_text("Sum of generation × ideal-gas formation enthalpy at 298.15 K; negative when exothermic");
                     quantity_readout(ui, u, Quantity::Duty, reaction.standard_reaction_enthalpy_w, stale);
                     ui.end_row();
-                    for (k, xi) in reaction.extents_mol_s.iter().enumerate() {
-                        ui.label(format!("Extent, reaction {}", k + 1));
-                        quantity_readout(ui, u, Quantity::MolarFlow, *xi, stale);
-                        ui.end_row();
-                    }
                 }
                 if let Some(m) = &r.rotating {
                     rotating_rows(ui, u, stale, m);
@@ -829,9 +829,86 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ui.end_row();
                 }
             });
+        if let Some(reaction) = &r.reaction {
+            reactor_tables(ui, reaction, u, status);
+        }
         for w in &r.warnings {
             result_warning(ui, w, stale);
         }
+    });
+}
+
+fn reactor_tables(ui: &mut Ui, reaction: &ReactionResult, u: DisplayUnits, status: ItemStatus) {
+    let tables = ReactorTables::new(reaction, u);
+    let stale = status == ItemStatus::Stale;
+    let theme = Theme::for_ui(ui);
+    if !tables.reactions.rows.is_empty() || !tables.components.rows.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            status_line(ui, status);
+            let copy = ui.button("Copy reactor results");
+            theme.focus_outline(ui, &copy, -1.0);
+            if copy.clicked() {
+                ui.ctx()
+                    .copy_text(tables.tsv(status_style(status, &theme).1));
+            }
+        });
+    }
+    for table in [&tables.reactions, &tables.components] {
+        if !table.rows.is_empty() {
+            section_heading(ui, table.title);
+            reactor_table(ui, table, stale);
+        }
+    }
+    if let Some(residual) = &tables.element_residual {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Element balance residual")
+                .on_hover_text("Largest relative difference between inlet and outlet atom flows");
+            ui.label(value_text(residual.clone(), stale).monospace());
+        });
+    } else {
+        ui.label("Solve again to calculate the full reactor results.");
+    }
+}
+
+fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool) {
+    ui.push_id(table.title, |ui| {
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            egui::Grid::new("table")
+                .min_col_width(0.0)
+                .spacing([4.0, 4.0])
+                .striped(true)
+                .show(ui, |ui| {
+                for header in &table.headers {
+                    let label = ui.add(egui::Label::new(RichText::new(header).small().strong()).extend());
+                    if header.starts_with("ΔH°") {
+                        label.on_hover_text("Standard heat of reaction at 298.15 K and 1 bar");
+                    } else if header.starts_with("Key") {
+                        label.on_hover_text("Conversion due to this reaction, based on the named reactant entering the step (conversion reactor) or the reactor (kinetic reactors)");
+                    }
+                }
+                ui.end_row();
+                for row in &table.rows {
+                        let name_width = if table.headers.len() == 5 { 62.0 } else { 99.0 };
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(name_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| ui.add(egui::Label::new(&row[0]).wrap()),
+                    );
+                    for (header, value) in table.headers.iter().zip(row).skip(1) {
+                        let text = RichText::new(value);
+                        let text = if stale { text.italics() } else { text };
+                        ui.add(egui::Label::new(text).extend()).accessible_name(format!(
+                            "{}, {}, {}{}",
+                            row[0].replace('\n', " "),
+                            header.replace('\n', " "),
+                            value,
+                            if stale { " (stale)" } else { "" },
+                        ));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
     });
 }
 

@@ -81,6 +81,10 @@ impl Chemistry {
         &self.molar_mass_kg_mol
     }
 
+    pub(crate) fn component_ids(&self) -> &[String] {
+        &self.ids
+    }
+
     /// Atoms of element `k` per molecule of each component.
     pub(crate) fn element_column(&self, k: usize) -> Vec<f64> {
         self.atoms.iter().map(|a| a[k]).collect()
@@ -135,6 +139,30 @@ impl Chemistry {
             .sum()
     }
 
+    /// Reporting only. A kinetic or fixed-extent reaction uses its first
+    /// listed reactant unless the conversion specification supplies a key.
+    pub(crate) fn reaction_detail(
+        &self,
+        nu: &[f64],
+        extent: f64,
+        key: Option<(&str, usize, &[f64])>,
+    ) -> ReactionDetail {
+        ReactionDetail {
+            standard_enthalpy_j_mol: self.formation_flow_w(nu),
+            key_reactant: key.map(|(id, _, _)| id.to_owned()),
+            key_conversion: key.and_then(|(_, j, inlet)| {
+                let conversion = -nu[j] * extent / inlet[j];
+                (inlet[j] > 0.0 && conversion.is_finite()).then_some(conversion)
+            }),
+        }
+    }
+
+    pub(crate) fn first_reactant(&self, coefficients: &[(String, f64)]) -> Option<(&str, usize)> {
+        let (id, _) = coefficients.iter().find(|(_, nu)| *nu < 0.0)?;
+        let j = self.index(id).ok()?;
+        Some((&self.ids[j], j))
+    }
+
     /// Mass flow of component flows, kg/s.
     pub(crate) fn mass_flow_kg_s(&self, flows: &[f64]) -> f64 {
         flows
@@ -159,15 +187,36 @@ pub struct ReactionTerms {
     /// Net generation per component in package order, mol/s
     /// (negative when consumed).
     pub generation_mol_s: Vec<f64>,
-    /// Extent of each conversion-reactor reaction, mol/s; empty for a yield
-    /// reactor, which has no stoichiometry.
+    /// Extent of each listed reaction, mol/s; empty for yield and Gibbs reactors.
     pub extents_mol_s: Vec<f64>,
+    /// Reporting quantities in the same order as the extents.
+    pub details: Vec<ReactionDetail>,
     /// `sum_i g_i dHf_i` at 298.15 K, W: the standard heat of reaction of the
     /// generation, negative when exothermic.
     pub standard_reaction_enthalpy_w: f64,
     /// Whether the reactor conserves elements (stoichiometric, equilibrium,
     /// Gibbs and kinetic reactors) or only mass (yield reactor).
     pub element_balanced: bool,
+}
+
+/// Reporting quantities of one listed reaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReactionDetail {
+    /// Ideal-gas standard heat of reaction at 298.15 K, J/mol of extent.
+    pub standard_enthalpy_j_mol: f64,
+    /// Key component for conversion and kinetic reactions.
+    pub key_reactant: Option<String>,
+    /// Consumption attributable to this reaction divided by the key's inlet
+    /// flow (at the start of this step for a conversion reactor).
+    pub key_conversion: Option<f64>,
+}
+
+/// Molar flows of one component at a solved reactor's ports.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReactionComponentFlow {
+    pub component: String,
+    pub inlet_mol_s: f64,
+    pub outlet_mol_s: f64,
 }
 
 /// Reacting part of a reactor [`crate::Balance`].
@@ -181,6 +230,11 @@ pub struct ReactionBalance {
     pub elements: Vec<String>,
     /// Outlet minus inlet atom flow per element, mol/s.
     pub element_residuals_mol_s: Vec<f64>,
+    /// Largest absolute element residual relative to the larger of its inlet
+    /// and outlet atom flows.
+    pub max_scaled_element_residual: f64,
+    /// Actual port flows in package order.
+    pub component_flows: Vec<ReactionComponentFlow>,
 }
 
 /// Applies the reactions in order to the inlet component flows.
@@ -192,10 +246,11 @@ pub(crate) fn convert(
     let total: f64 = inlet.iter().sum();
     let mut flows = inlet.to_vec();
     let mut extents = Vec::with_capacity(reactions.len());
+    let mut details = Vec::with_capacity(reactions.len());
     for (k, r) in reactions.iter().enumerate() {
         let number = k + 1;
         let nu = chemistry.stoichiometry(number, &r.coefficients)?;
-        let extent = match &r.extent {
+        let (extent, key) = match &r.extent {
             ReactionExtent::Conversion {
                 key: Some(key),
                 fraction: Some(x),
@@ -204,15 +259,20 @@ pub(crate) fn convert(
                 if nu[j] >= 0.0 {
                     return Err(format!("reaction {number}: key {key} is not a reactant"));
                 }
-                x * flows[j] / -nu[j]
+                (x * flows[j] / -nu[j], Some((key.as_str(), j)))
             }
-            ReactionExtent::MolarExtent(Some(e)) => *e,
+            ReactionExtent::MolarExtent(Some(e)) => (*e, chemistry.first_reactant(&r.coefficients)),
             _ => {
                 return Err(format!(
                     "reaction {number}: incomplete extent specification"
                 ));
             }
         };
+        details.push(chemistry.reaction_detail(
+            &nu,
+            extent,
+            key.map(|(id, j)| (id, j, &flows[..])),
+        ));
         for (n, v) in flows.iter_mut().zip(&nu) {
             *n += v * extent;
         }
@@ -237,6 +297,7 @@ pub(crate) fn convert(
         standard_reaction_enthalpy_w: chemistry.formation_flow_w(&generation),
         generation_mol_s: generation,
         extents_mol_s: extents,
+        details,
         element_balanced: true,
     };
     Ok((flows, terms))
@@ -309,7 +370,60 @@ pub(crate) fn yields(
         standard_reaction_enthalpy_w: chemistry.formation_flow_w(&generation),
         generation_mol_s: generation,
         extents_mol_s: Vec::new(),
+        details: Vec::new(),
         element_balanced: false,
     };
     Ok((flows, terms, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversion_reports_each_steps_heat_and_key_consumption() {
+        let chemistry = Chemistry {
+            ids: ["a", "b", "c"].map(String::from).to_vec(),
+            formation_j_mol: vec![-10.0, -40.0, -90.0],
+            molar_mass_kg_mol: vec![0.01; 3],
+            elements: vec!["X".into()],
+            atoms: vec![vec![1.0]; 3],
+        };
+        let reactions = [
+            Reaction {
+                coefficients: vec![("a".into(), -2.0), ("b".into(), 2.0)],
+                extent: ReactionExtent::MolarExtent(Some(1.0)),
+            },
+            Reaction {
+                coefficients: vec![("b".into(), -1.0), ("c".into(), 1.0)],
+                extent: ReactionExtent::Conversion {
+                    key: Some("b".into()),
+                    fraction: Some(0.5),
+                },
+            },
+        ];
+        let (outlet, terms) = convert(&chemistry, &reactions, &[4.0, 0.0, 0.0]).unwrap();
+        assert_eq!(outlet, [2.0, 1.0, 1.0]);
+        assert_eq!(terms.extents_mol_s, [1.0, 1.0]);
+        assert_eq!(terms.details[0].key_reactant.as_deref(), Some("a"));
+        assert_eq!(terms.details[1].key_reactant.as_deref(), Some("b"));
+        assert_eq!(terms.details[0].key_conversion, Some(0.5));
+        assert_eq!(terms.details[1].key_conversion, Some(0.5));
+        assert_eq!(terms.details[0].standard_enthalpy_j_mol, -60.0);
+        assert_eq!(terms.details[1].standard_enthalpy_j_mol, -50.0);
+        assert_eq!(terms.standard_reaction_enthalpy_w, -110.0);
+
+        assert_eq!(
+            chemistry
+                .reaction_detail(&[-2.0, 2.0, 0.0], -1.0, Some(("a", 0, &[4.0])))
+                .key_conversion,
+            Some(-0.5),
+        );
+        assert_eq!(
+            chemistry
+                .reaction_detail(&[-2.0, 2.0, 0.0], 0.0, Some(("a", 0, &[0.0])))
+                .key_conversion,
+            None,
+        );
+    }
 }

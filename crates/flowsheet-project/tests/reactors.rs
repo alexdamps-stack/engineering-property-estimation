@@ -316,7 +316,7 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
 }
 
 #[test]
-fn a_solved_cstr_stores_its_extents() {
+fn a_solved_cstr_stores_its_reaction_and_component_results() {
     use flowsheet_core::{
         Arrhenius, ConcentrationBasis, KineticReaction, Kinetics, RateBasis, RateLaw, RateTerm,
         ReactingPhase,
@@ -362,8 +362,39 @@ fn a_solved_cstr_stores_its_extents() {
         .id;
     let stored = results.units[&reactor].reaction.clone().unwrap();
     assert_eq!(stored.extents_mol_s.len(), 1);
-    assert!(stored.extents_mol_s[0] > 0.0 && stored.extents_mol_s[0] < 0.16);
+    let extent = stored.extents_mol_s[0];
+    assert!(extent > 0.0 && extent < 0.16);
+    let details = stored.details.as_ref().unwrap();
+    let methane = details
+        .components
+        .iter()
+        .find(|r| r.component == "methane")
+        .unwrap();
+    let reaction = &details.reactions[0];
+    assert_eq!(reaction.key_reactant.as_deref(), Some("methane"));
+    assert!((reaction.key_conversion.unwrap() - extent / methane.inlet_mol_s).abs() < 1e-12);
+    assert!((methane.inlet_mol_s - methane.outlet_mol_s - extent).abs() < 1e-12);
+    assert!(
+        (reaction.standard_enthalpy_j_mol.unwrap() * extent - stored.standard_reaction_enthalpy_w)
+            .abs()
+            < 1e-8
+    );
+    assert!(details.max_scaled_element_residual < 1e-12);
     project.results = Some(results);
-    let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    let json = project.to_json().unwrap();
+    let loaded = Project::from_json(&json).unwrap();
     assert_eq!(loaded.results, project.results);
+
+    let mut legacy: serde_json::Value = serde_json::from_str(&json).unwrap();
+    legacy["results"]["units"][reactor.0.to_string()]["reaction"]
+        .as_object_mut()
+        .unwrap()
+        .remove("details");
+    let loaded = Project::from_json(&legacy.to_string()).unwrap();
+    let legacy = loaded.results.unwrap().units[&reactor]
+        .reaction
+        .clone()
+        .unwrap();
+    assert!(legacy.details.is_none());
+    assert_eq!(legacy.extents_mol_s, stored.extents_mol_s);
 }

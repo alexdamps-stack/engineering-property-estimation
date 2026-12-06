@@ -33,7 +33,7 @@ mod utility;
 
 pub use edit::{EditHistory, UnitClipboard};
 pub use engine::*;
-pub use reaction::{ReactionBalance, ReactionTerms};
+pub use reaction::{ReactionBalance, ReactionComponentFlow, ReactionDetail, ReactionTerms};
 pub use recycle::*;
 pub use utility::UtilityService;
 

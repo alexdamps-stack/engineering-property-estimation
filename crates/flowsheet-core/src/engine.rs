@@ -1,5 +1,5 @@
 //! Deterministic sequential-modular execution. No GUI dependencies.
-use crate::reaction::{self, Chemistry, ReactionBalance, ReactionTerms};
+use crate::reaction::{self, Chemistry, ReactionBalance, ReactionComponentFlow, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
 use crate::units::multiphase::MultiphaseSeparatorSpec;
@@ -1915,20 +1915,38 @@ pub(crate) fn balance(
     let reaction = match reacting {
         None => None,
         Some((terms, chemistry)) => {
-            let net: Vec<f64> = (0..count)
-                .map(|i| {
-                    outputs
-                        .iter()
-                        .map(|s| s.component_flows_mol_s(count)[i])
-                        .sum::<f64>()
-                        - inputs
-                            .iter()
-                            .map(|s| s.component_flows_mol_s(count)[i])
-                            .sum::<f64>()
+            let total_flows = |streams: &[MaterialStream]| {
+                streams.iter().fold(vec![0.0; count], |mut acc, s| {
+                    for (a, n) in acc.iter_mut().zip(s.component_flows_mol_s(count)) {
+                        *a += n;
+                    }
+                    acc
                 })
+            };
+            let entering = total_flows(inputs);
+            let leaving = total_flows(outputs);
+            let net: Vec<f64> = leaving.iter().zip(&entering).map(|(o, i)| o - i).collect();
+            let component_flows = chemistry
+                .component_ids()
+                .iter()
+                .zip(entering.iter().zip(&leaving))
+                .map(
+                    |(component, (&inlet_mol_s, &outlet_mol_s))| ReactionComponentFlow {
+                        component: component.clone(),
+                        inlet_mol_s,
+                        outlet_mol_s,
+                    },
+                )
                 .collect();
             let mass_residual = chemistry.mass_flow_kg_s(&net);
             let element_residuals = chemistry.element_flows(&net);
+            let atoms_in = chemistry.element_flows(&entering);
+            let atoms_out = chemistry.element_flows(&leaving);
+            let max_scaled_element_residual = element_residuals
+                .iter()
+                .zip(atoms_in.iter().zip(atoms_out))
+                .map(|(residual, (&a, b))| residual.abs() / a.max(b).max(f64::MIN_POSITIVE))
+                .fold(0.0, f64::max);
             if !terms.element_balanced {
                 // Yield reactor: outlet mass is distributed with the same
                 // molar masses, so mass closes to rounding.
@@ -1945,13 +1963,6 @@ pub(crate) fn balance(
                 // Other reactors: elements are the conserved quantity. The
                 // tabulated molar masses are not atom-consistent beyond about
                 // 1e-6 relative, so the mass residual is reported, not enforced.
-                let entering = inputs.iter().fold(vec![0.0; count], |mut acc, s| {
-                    for (a, n) in acc.iter_mut().zip(s.component_flows_mol_s(count)) {
-                        *a += n;
-                    }
-                    acc
-                });
-                let atoms_in = chemistry.element_flows(&entering);
                 if element_residuals
                     .iter()
                     .zip(&atoms_in)
@@ -1965,6 +1976,8 @@ pub(crate) fn balance(
                 mass_residual_kg_s: mass_residual,
                 elements: chemistry.elements().to_vec(),
                 element_residuals_mol_s: element_residuals,
+                max_scaled_element_residual,
+                component_flows,
             })
         }
     };

@@ -339,5 +339,17 @@ The properties panel edits:
   parameters, with constants in scientific notation; orders; reverse and
   adsorption terms; and the catalyst density.
 
-Results show the duty, the standard heat of reaction and the extent of each
-reaction.
+Results show duty and one row per listed reaction, with its extent and
+standard heat at 298.15 K and 1 bar, both per mole of extent and as a heat
+flow. Conversion and kinetic rows show the key reactant and the fraction
+consumed by that reaction. The key is the specified component for a fractional
+conversion or the first listed reactant for a fixed extent or kinetic reaction.
+Conversion reactors divide by the amount entering the step. Kinetic reactors
+divide by the amount entering the reactor and show a dash when the key is
+absent from the feed. A reverse extent gives a negative conversion.
+
+The component balance shows inlet, outlet and net generation in the selected
+display units. The element balance residual is the greatest absolute
+outlet-minus-inlet atom flow divided by the greater of the inlet and outlet
+flows for that element. Round-off appears as a bound. Copy reactor results
+exports both tables as tab-separated text with the result status.

@@ -1,13 +1,13 @@
-//! Shared result presentation model: which stream properties are shown, how
-//! each is read from a stored [`StreamResult`], and the per-stream columns of
-//! the stream table. The stream properties panel, the stream table and its
-//! tab-separated export all read results through this module.
+//! Shared formatting and table data for the stream and reactor results and
+//! their tab-separated exports.
 
 use flowsheet_core::{PortMedium, Stream, StreamId};
-use flowsheet_project::{Fingerprints, StreamResult};
+use flowsheet_project::{Fingerprints, ReactionResult, StreamResult};
 
 use crate::editor::{Editor, ItemStatus};
-use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_value};
+use crate::units::{
+    DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_residual, format_value,
+};
 
 /// A scalar stream property shown in the properties panel and the stream table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -217,6 +217,114 @@ pub(super) fn fraction_value(fractions: &[f64], i: usize) -> Option<f64> {
 /// Mole fraction `i` as display text, with a dash for a missing entry.
 pub(super) fn fraction_text(fractions: &[f64], i: usize) -> String {
     fraction_value(fractions, i).map_or_else(|| "—".to_string(), format_value)
+}
+
+pub(super) struct ReactorTable {
+    pub(super) title: &'static str,
+    pub(super) headers: Vec<String>,
+    pub(super) rows: Vec<Vec<String>>,
+}
+
+pub(super) struct ReactorTables {
+    pub(super) reactions: ReactorTable,
+    pub(super) components: ReactorTable,
+    pub(super) element_residual: Option<String>,
+}
+
+impl ReactorTables {
+    pub(super) fn new(r: &ReactionResult, u: DisplayUnits) -> Self {
+        let quantity = |label, q| format!("{}\n{}", label, u.symbol(q));
+        let value = |q, si| format_value(u.si_to_display(q, si));
+        let optional = |q, si: Option<f64>| si.map_or_else(|| "—".into(), |si| value(q, si));
+        let reactions = r.details.as_ref().map(|d| d.reactions.as_slice());
+        let has_conversion =
+            reactions.is_some_and(|rows| rows.iter().any(|row| row.key_reactant.is_some()));
+        let mut reaction_headers = vec!["Reaction".into(), quantity("Extent", Quantity::MolarFlow)];
+        if has_conversion {
+            reaction_headers.push(quantity("Key\nconversion", Quantity::Fraction));
+        }
+        reaction_headers.extend([
+            quantity("ΔH° per\nextent", Quantity::MolarEnthalpy),
+            quantity("ΔH° total", Quantity::Duty),
+        ]);
+        let reaction_rows = r
+            .extents_mol_s
+            .iter()
+            .enumerate()
+            .map(|(i, &extent)| {
+                let detail = reactions.and_then(|rows| rows.get(i));
+                let mut name = format!("Reaction {}", i + 1);
+                if let Some(key) = detail.and_then(|row| row.key_reactant.as_deref()) {
+                    name.push('\n');
+                    name.push_str(key);
+                }
+                let mut row = vec![name, value(Quantity::MolarFlow, extent)];
+                if has_conversion {
+                    row.push(optional(
+                        Quantity::Fraction,
+                        detail.and_then(|row| row.key_conversion),
+                    ));
+                }
+                let heat = detail.and_then(|row| row.standard_enthalpy_j_mol);
+                row.push(optional(Quantity::MolarEnthalpy, heat));
+                row.push(optional(Quantity::Duty, heat.map(|h| h * extent)));
+                row
+            })
+            .collect();
+        let component_rows = r
+            .details
+            .iter()
+            .flat_map(|d| &d.components)
+            .zip(&r.generation_mol_s)
+            .map(|(flow, &generation)| {
+                vec![
+                    flow.component.clone(),
+                    value(Quantity::MolarFlow, flow.inlet_mol_s),
+                    value(Quantity::MolarFlow, flow.outlet_mol_s),
+                    value(Quantity::MolarFlow, generation),
+                ]
+            })
+            .collect();
+        Self {
+            reactions: ReactorTable {
+                title: "Reaction results",
+                headers: reaction_headers,
+                rows: reaction_rows,
+            },
+            components: ReactorTable {
+                title: "Component balance",
+                headers: vec![
+                    "Component".into(),
+                    quantity("In", Quantity::MolarFlow),
+                    quantity("Out", Quantity::MolarFlow),
+                    quantity("Generated", Quantity::MolarFlow),
+                ],
+                rows: component_rows,
+            },
+            element_residual: r
+                .details
+                .as_ref()
+                .map(|d| format_residual(d.max_scaled_element_residual)),
+        }
+    }
+
+    pub(super) fn tsv(&self, status: &str) -> String {
+        let mut text = format!("Status\t{status}\n");
+        for table in [&self.reactions, &self.components] {
+            if table.rows.is_empty() {
+                continue;
+            }
+            text.push('\n');
+            for row in std::iter::once(&table.headers).chain(&table.rows) {
+                text.push_str(&row.join("\t").replace('\n', " "));
+                text.push('\n');
+            }
+        }
+        if let Some(residual) = &self.element_residual {
+            text.push_str(&format!("Element balance residual\t{residual}\n"));
+        }
+        text
+    }
 }
 
 #[cfg(test)]
