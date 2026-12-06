@@ -351,7 +351,8 @@ impl eframe::App for FlowsheetApp {
                 });
             }
             WorkspaceTab::ModelBuilder => {
-                self.show_status_bar(ui);
+                let items = panels::messages_of(&mut self.editor);
+                self.show_status_bar(ui, panels::MessageCounts::of(&items));
                 let dialog_open = self.dialog_open();
                 let mut close = false;
                 egui::CentralPanel::default().show(ui, |ui| {
