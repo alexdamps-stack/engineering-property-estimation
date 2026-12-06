@@ -1,6 +1,6 @@
 //! Mixture, default package and read-only project data.
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Button, Key, Modifiers, RichText, Ui, accesskit::Role, vec2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::CutterDestination;
 use flowsheet_core::{Flowsheet, UnitId, UnitSpec};
@@ -13,7 +13,6 @@ use thermo_data::{ComponentDatabase, LiquidDatabase};
 use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
 
 use super::ProjectAction;
-use crate::app::commands::Workbench;
 use crate::component_picker::component_database;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
@@ -21,6 +20,92 @@ use crate::model_edit::embedded_interactions;
 use crate::property_analysis::PropertyAnalysis;
 use crate::ui_style::{SECTION_SPACE, section_heading};
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PropertiesSection {
+    #[default]
+    Components,
+    PropertyModel,
+    Utilities,
+    ReferenceData,
+    PropertyAnalysis,
+}
+
+impl PropertiesSection {
+    const ALL: [Self; 5] = [
+        Self::Components,
+        Self::PropertyModel,
+        Self::Utilities,
+        Self::ReferenceData,
+        Self::PropertyAnalysis,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Components => "Components",
+            Self::PropertyModel => "Property model",
+            Self::Utilities => "Utilities",
+            Self::ReferenceData => "Reference data",
+            Self::PropertyAnalysis => "Property analysis",
+        }
+    }
+}
+
+pub(crate) fn property_sections(ui: &mut Ui, current: &mut PropertiesSection, reveal: bool) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(Role::TabList);
+        node.set_label("Property sections");
+        node.set_orientation(egui::accesskit::Orientation::Vertical);
+    });
+    let sections = PropertiesSection::ALL;
+    let tabs = sections.map(|section| {
+        let selected = section == *current;
+        let mut label = RichText::new(section.label());
+        if selected {
+            label = label.strong();
+        }
+        ui.add_sized(
+            vec2(ui.available_width(), ui.spacing().interact_size.y),
+            Button::selectable(selected, label),
+        )
+    });
+    let target = if reveal {
+        sections.iter().position(|section| section == current)
+    } else if let Some(index) = tabs.iter().position(|tab| tab.has_focus()) {
+        let last = tabs.len() - 1;
+        ui.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                Some((index + last) % tabs.len())
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                Some((index + 1) % tabs.len())
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    if let Some(index) = target {
+        ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
+        tabs[index].request_focus();
+        tabs[index].scroll_to_me(None);
+        *current = sections[index];
+        ui.request_repaint();
+    } else if let Some(index) = tabs.iter().position(|tab| tab.clicked()) {
+        *current = sections[index];
+        ui.request_repaint();
+    }
+    for (section, tab) in sections.into_iter().zip(tabs) {
+        if tab.gained_focus() {
+            tab.scroll_to_me(None);
+        }
+        ui.ctx().accesskit_node_builder(tab.id, |node| {
+            node.set_role(Role::Tab);
+            node.clear_toggled();
+            node.set_selected(section == *current);
+        });
+    }
+}
 
 pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectAction> {
     let Some(package) = &ed.package else {
@@ -54,25 +139,93 @@ pub(crate) fn project_properties(
     ed: &mut Editor,
     analysis: &mut PropertyAnalysis,
     utilities: &mut super::UtilityManager,
-    workbench: Option<Workbench>,
+    selected: Option<PropertiesSection>,
+    reveal: Option<PropertiesSection>,
 ) -> Option<ProjectAction> {
+    use PropertiesSection::*;
+
+    ed.package.as_ref()?;
+    let column = [
+        Components,
+        PropertyModel,
+        ReferenceData,
+        PropertyAnalysis,
+        Utilities,
+    ];
+    let sections = selected
+        .as_ref()
+        .map_or(column.as_slice(), std::slice::from_ref);
+    let mut action = None;
+    for &section in sections {
+        if selected.is_some() {
+            ui.heading(RichText::new(section.label()).strong());
+            ui.add_space(SECTION_SPACE);
+        }
+        let reveal = reveal == Some(section);
+        match section {
+            Components => {
+                let package = ed.package.as_ref()?;
+                if selected.is_none() {
+                    ui.heading(RichText::new(section.label()).strong());
+                }
+                let edit = ui
+                    .horizontal_wrapped(|ui| {
+                        ui.add(egui::Label::new(package.components.join(", ")).wrap());
+                        ui.button("Edit components")
+                    })
+                    .inner;
+                reveal_control(&edit, reveal);
+                if edit.clicked() {
+                    action = Some(ProjectAction::EditComponents(edit.id));
+                }
+            }
+            PropertyModel => {
+                if selected.is_none() {
+                    section_heading(ui, "Default property model");
+                }
+                action = property_model(ui, ed, reveal).or(action);
+            }
+            ReferenceData => {
+                if selected.is_none() {
+                    section_heading(ui, section.label());
+                }
+                reference_data(ui, ed);
+            }
+            PropertyAnalysis => {
+                let package = ed.package.as_ref()?;
+                let cached = ed.package_cache.get(package);
+                if selected.is_none() {
+                    ui.add_space(SECTION_SPACE);
+                    show_project_section(ui, section.label(), reveal, |ui| {
+                        analysis.show(ui, ed.units, &cached.built);
+                    });
+                } else {
+                    analysis.show(ui, ed.units, &cached.built);
+                }
+            }
+            Utilities => {
+                if selected.is_none() {
+                    show_project_section(ui, section.label(), reveal, |ui| {
+                        utilities.show(ui, ed);
+                    });
+                } else {
+                    utilities.show(ui, ed);
+                }
+            }
+        }
+    }
+    action
+}
+
+fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectAction> {
     let package = ed.package.as_ref()?;
-
-    ui.heading(RichText::new("Components").strong());
-    let edit = ui
-        .horizontal_wrapped(|ui| {
-            ui.add(egui::Label::new(package.components.join(", ")).wrap());
-            ui.button("Edit components")
-        })
-        .inner;
-
-    section_heading(ui, "Default property model");
     let change = ui
         .horizontal(|ui| {
             ui.strong(package.variant.label());
             ui.button("Change model")
         })
         .inner;
+    reveal_control(&change, reveal);
     let cached = ed.package_cache.get(package);
     model_scope(ui, package);
     let prepared = match &cached.built {
@@ -107,7 +260,18 @@ pub(crate) fn project_properties(
         });
     }
 
-    section_heading(ui, "Reference data");
+    if change.clicked() {
+        Some(ProjectAction::ChangeModel(change.id))
+    } else {
+        cutter.map(ProjectAction::ShowCutter)
+    }
+}
+
+fn reference_data(ui: &mut Ui, ed: &mut Editor) {
+    let Some(package) = ed.package.as_ref() else {
+        return;
+    };
+    let cached = ed.package_cache.get(package);
     if package.variant != PackageChoice::Amine {
         project_section(ui, "Binary interactions", |ui| {
             binary_interactions(ui, package)
@@ -133,32 +297,6 @@ pub(crate) fn project_properties(
             },
         );
     }
-
-    ui.add_space(SECTION_SPACE);
-    show_project_section(
-        ui,
-        Workbench::PropertyAnalysis.label(),
-        workbench == Some(Workbench::PropertyAnalysis),
-        |ui| {
-            analysis.show(ui, ed.units, &cached.built);
-        },
-    );
-    show_project_section(
-        ui,
-        Workbench::Utilities.label(),
-        workbench == Some(Workbench::Utilities),
-        |ui| {
-            utilities.show(ui, ed);
-        },
-    );
-
-    if edit.clicked() {
-        Some(ProjectAction::EditComponents(edit.id))
-    } else if change.clicked() {
-        Some(ProjectAction::ChangeModel(change.id))
-    } else {
-        cutter.map(ProjectAction::ShowCutter)
-    }
 }
 
 pub(crate) fn project_section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
@@ -170,11 +308,15 @@ fn show_project_section(ui: &mut Ui, title: &str, reveal: bool, body: impl FnOnc
         .open(reveal.then_some(true))
         .show(ui, body)
         .header_response;
+    reveal_control(&header, reveal);
+}
+
+fn reveal_control(response: &egui::Response, reveal: bool) {
     if reveal {
-        header.request_focus();
-        header.scroll_to_me(Some(egui::Align::Min));
-    } else if header.gained_focus() {
-        header.scroll_to_me(None);
+        response.request_focus();
+        response.scroll_to_me(Some(egui::Align::Min));
+    } else if response.gained_focus() {
+        response.scroll_to_me(None);
     }
 }
 

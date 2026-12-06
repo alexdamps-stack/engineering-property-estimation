@@ -19,18 +19,18 @@ use crate::editor::{Arrangement, Editor, Selection};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::model_editor::ModelEditor;
-use crate::panels::{self, BottomTab, ProjectAction};
+use crate::panels::{self, BottomTab, ProjectAction, PropertiesSection};
 use crate::preferences::{self, Preferences, PreferencesWindow};
 use crate::project_setup::ProjectSetup;
 use crate::property_analysis::PropertyAnalysis;
 use crate::stream_overlay::StreamOverlay;
 use crate::symbols::Theme;
 use crate::ui_style;
-use crate::workspace_layout::WorkspaceLayout;
+use crate::workspace_layout::{LayoutPreset, WorkspaceLayout};
 
 pub(crate) mod commands;
 mod toolbar;
-use commands::{CommandDialog, CommandId, CsvSeparator, Workbench};
+use commands::{CommandDialog, CommandId, CsvSeparator};
 mod palette;
 pub use palette::palette_open_by_default;
 use palette::{Palette, palette_categories, palette_kinds};
@@ -88,7 +88,8 @@ pub struct FlowsheetApp {
     canvas_dialog: Option<CanvasDialog>,
     command_dialog: Option<CommandDialog>,
     search_dialog: Option<commands::SearchDialog>,
-    project_workbench: Option<Workbench>,
+    properties_section: PropertiesSection,
+    reveal_properties_section: bool,
     allow_close: bool,
     inventory_control_open: bool,
     title: String,
@@ -319,7 +320,7 @@ impl eframe::App for FlowsheetApp {
             && palette::take_filter_shortcut(&ctx)
         {
             self.select_workspace_tab(WorkspaceTab::Flowsheet);
-            self.workspace_layout.palette.visible = true;
+            self.workspace_layout.panels.palette.visible = true;
             palette::focus_filter(&ctx);
         }
         Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
@@ -409,7 +410,7 @@ impl FlowsheetApp {
     fn reveal_selection(&mut self, target: Selection) {
         self.select_workspace_tab(WorkspaceTab::Flowsheet);
         self.editor.select(Some(target));
-        self.workspace_layout.inspector.visible = true;
+        self.workspace_layout.panels.inspector.visible = true;
         self.reveal_target = Some(target);
     }
 
@@ -502,15 +503,12 @@ impl FlowsheetApp {
             self.project_setup.get_or_insert_with(ProjectSetup::open);
         }
         ui.vertical(|ui| {
-            let width = if self.project_setup.is_some()
+            if self.project_setup.is_some()
                 || self.component_editor.is_some()
                 || self.model_editor.is_some()
             {
-                560.0
-            } else {
-                740.0
-            };
-            ui.set_width(ui.available_width().min(width));
+                ui.set_width(ui.available_width().min(560.0));
+            }
             if let Some(setup) = &mut self.project_setup {
                 let (selection, cancel) = setup.show(ui);
                 if let Some(selection) = selection {
@@ -535,25 +533,68 @@ impl FlowsheetApp {
                     ui.request_repaint();
                 }
             } else {
-                let workbench = if ui.is_sizing_pass() {
-                    None
-                } else {
-                    self.project_workbench.take()
-                };
-                let action = ScrollArea::vertical()
+                self.show_property_content(ui);
+            }
+        });
+    }
+
+    fn show_property_content(&mut self, ui: &mut Ui) {
+        const SECTION_LIST_WIDTH: f32 = 172.0;
+        const CONTENT_PANE_MIN_WIDTH: f32 = 740.0;
+        let wide = ui.available_width() >= SECTION_LIST_WIDTH + CONTENT_PANE_MIN_WIDTH;
+        let reveal = !ui.is_sizing_pass() && std::mem::take(&mut self.reveal_properties_section);
+        let mut scroll = ScrollArea::vertical();
+        if wide {
+            Panel::left("property_sections")
+                .exact_size(SECTION_LIST_WIDTH)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                    right: 12,
+                    ..Default::default()
+                }))
+                .show(ui, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        panels::property_sections(ui, &mut self.properties_section, reveal);
+                    });
+                });
+            scroll = scroll.id_salt(self.properties_section.label());
+        } else {
+            ui.set_width(ui.available_width().min(CONTENT_PANE_MIN_WIDTH));
+        }
+        let selected = wide.then_some(self.properties_section);
+        let action = egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: if wide { 12 } else { 0 },
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                scroll
                     .show(ui, |ui| {
+                        if let Some(section) = selected {
+                            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                                node.set_role(Role::TabPanel);
+                                node.set_label(section.label());
+                            });
+                        }
                         panels::project_properties(
                             ui,
                             &mut self.editor,
                             &mut self.property_analysis,
                             &mut self.utility_manager,
-                            workbench,
+                            selected,
+                            (!wide && reveal).then_some(self.properties_section),
                         )
                     })
-                    .inner;
-                self.handle_project_action(action);
-            }
-        });
+                    .inner
+            })
+            .inner;
+        self.handle_project_action(action);
+    }
+
+    fn open_properties_section(&mut self, section: PropertiesSection) {
+        self.model_editor = None;
+        self.select_workspace_tab(WorkspaceTab::Properties);
+        self.properties_section = section;
+        self.reveal_properties_section = true;
     }
 
     fn handle_project_action(&mut self, action: Option<ProjectAction>) {
@@ -610,7 +651,7 @@ impl FlowsheetApp {
             self.select_workspace_tab(WorkspaceTab::Flowsheet);
             self.bottom_tab = BottomTab::Messages;
             self.message_filter = panels::MessageFilter::only(severity);
-            self.workspace_layout.results.visible = true;
+            self.workspace_layout.panels.results.visible = true;
             self.focus_messages = true;
             ui.request_repaint();
         }
@@ -665,7 +706,7 @@ impl FlowsheetApp {
         let target_unit = activated.as_ref().and_then(|message| message.unit);
         if let Some(unit) = target_unit {
             ed.select(Some(Selection::Unit(unit)));
-            self.workspace_layout.inspector.visible = true;
+            self.workspace_layout.panels.inspector.visible = true;
             self.diagnostic_notice = None;
             self.reveal_target = Some(Selection::Unit(unit));
         }
@@ -765,6 +806,11 @@ impl FlowsheetApp {
                         menu_bar::submenu(ui, "Export stream table", |ui| {
                             rows(ui, &CsvSeparator::ALL.map(ExportTable));
                         });
+                        ui.separator();
+                        menu_bar::submenu(ui, "Layout", |ui| {
+                            rows(ui, &LayoutPreset::ALL.map(ApplyLayout));
+                        });
+                        rows(ui, &[ResetLayout]);
                     }
                     Menu::Insert => {
                         rows(

@@ -16,10 +16,11 @@ use crate::canvas::MenuRequest;
 use crate::canvas_dialog::CanvasDialog;
 use crate::editor::{Arrangement, Editor, Selection, SolveBlocker};
 use crate::menu_bar;
-use crate::panels::{self, ProjectAction};
+use crate::panels::{self, PropertiesSection};
 use crate::preferences::{self, PreferencesWindow};
 use crate::stream_overlay::StreamOverlay;
 use crate::view::snap;
+use crate::workspace_layout::LayoutPreset;
 
 mod dialog;
 mod search;
@@ -30,15 +31,6 @@ pub(super) use search::{SearchDialog, show_search};
 pub(crate) enum Workbench {
     Utilities,
     PropertyAnalysis,
-}
-
-impl Workbench {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Utilities => "Utilities",
-            Self::PropertyAnalysis => "Property analysis",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +103,8 @@ command_ids! {
     TogglePalette,
     ToggleResults,
     ToggleMinimap,
+    ApplyLayout(LayoutPreset) => LayoutPreset::ALL,
+    ResetLayout,
     CopyTable,
     ExportTable(CsvSeparator) => CsvSeparator::ALL,
     Overlay(StreamOverlay) => StreamOverlay::ALL,
@@ -188,6 +182,11 @@ impl CommandId {
             Self::TogglePalette => ("Palette", None),
             Self::ToggleResults => ("Results", None),
             Self::ToggleMinimap => ("Minimap", None),
+            Self::ApplyLayout(preset) => (
+                preset.label(),
+                (preset == LayoutPreset::CanvasOnly).then(|| KeyboardShortcut::new(M::NONE, F11)),
+            ),
+            Self::ResetLayout => ("Reset layout", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
             Self::ExportTable(CsvSeparator::Comma) => ("Export stream table as CSV (comma)", None),
             Self::ExportTable(CsvSeparator::Semicolon) => {
@@ -342,10 +341,19 @@ impl Command {
     pub(crate) fn check(&self, app: &FlowsheetApp) -> Check {
         match self.id {
             CommandId::AutoSolve => Check::Checkbox(app.editor.auto_solve),
-            CommandId::ToggleInspector => Check::Checkbox(app.workspace_layout.inspector.visible),
-            CommandId::TogglePalette => Check::Checkbox(app.workspace_layout.palette.visible),
-            CommandId::ToggleResults => Check::Checkbox(app.workspace_layout.results.visible),
             CommandId::ToggleMinimap => Check::Checkbox(app.minimap_visible()),
+            CommandId::ToggleInspector => {
+                Check::Checkbox(app.workspace_layout.panels.inspector.visible)
+            }
+            CommandId::TogglePalette => {
+                Check::Checkbox(app.workspace_layout.panels.palette.visible)
+            }
+            CommandId::ToggleResults => {
+                Check::Checkbox(app.workspace_layout.panels.results.visible)
+            }
+            CommandId::ApplyLayout(preset) => {
+                Check::Radio(app.workspace_layout.preset() == Some(preset))
+            }
             CommandId::Overlay(mode) => Check::Radio(app.stream_overlay == mode),
             CommandId::Theme(preset) => Check::Radio(app.preferences.theme == preset),
             CommandId::InterfaceScale(scale) => {
@@ -429,12 +437,12 @@ impl Command {
             Disconnect => app.editor.delete_selection(),
             Rename => app.command_dialog = CommandDialog::rename(&app.editor, return_focus),
             OpenInspector | ShowValues => {
-                app.workspace_layout.inspector.visible = true;
+                app.workspace_layout.panels.inspector.visible = true;
                 ctx.request_repaint();
             }
             ShowInStreamTable => {
                 app.bottom_tab = panels::BottomTab::StreamTable;
-                app.workspace_layout.results.visible = true;
+                app.workspace_layout.panels.results.visible = true;
                 ctx.request_repaint();
             }
             Fit => {
@@ -451,10 +459,19 @@ impl Command {
                 };
                 set_canvas_zoom(app, ctx, target);
             }
-            ToggleInspector => app.workspace_layout.inspector.visible ^= true,
-            TogglePalette => app.workspace_layout.palette.visible ^= true,
-            ToggleResults => app.workspace_layout.results.visible ^= true,
             ToggleMinimap => app.preferences.minimap = Some(!app.minimap_visible()),
+            ToggleInspector => app.workspace_layout.panels.inspector.visible ^= true,
+            TogglePalette => app.workspace_layout.panels.palette.visible ^= true,
+            ToggleResults => app.workspace_layout.panels.results.visible ^= true,
+            ApplyLayout(preset) => {
+                app.workspace_layout.apply(preset);
+                app.select_workspace_tab(WorkspaceTab::Flowsheet);
+                ctx.request_repaint();
+            }
+            ResetLayout => {
+                app.workspace_layout.apply(LayoutPreset::Inspect);
+                ctx.request_repaint();
+            }
             CopyTable => {
                 ctx.copy_text(panels::stream_table_tsv(&mut app.editor));
                 app.editor.status = Some("Stream table copied as tab-separated text.".into());
@@ -518,19 +535,20 @@ impl Command {
             Connect => app.canvas_dialog = Some(CanvasDialog::connect(trigger())),
             ConnectEnergy => {
                 app.select_workspace_tab(WorkspaceTab::Flowsheet);
-                app.workspace_layout.inspector.visible = true;
+                app.workspace_layout.panels.inspector.visible = true;
                 app.canvas_dialog = Some(CanvasDialog::connect_energy(trigger(), None));
             }
             Solve => app.editor.start_solve(Some(ctx.clone())),
             CancelSolve => app.editor.cancel_solve(),
             AutoSolve => app.editor.auto_solve = !app.editor.auto_solve,
             Equipment => app.canvas_dialog = Some(CanvasDialog::select(trigger())),
-            Components => app.handle_project_action(Some(ProjectAction::EditComponents(trigger()))),
-            PropertyModel => app.handle_project_action(Some(ProjectAction::ChangeModel(trigger()))),
+            Components => app.open_properties_section(PropertiesSection::Components),
+            PropertyModel => app.open_properties_section(PropertiesSection::PropertyModel),
             Workbench(workbench) => {
-                app.model_editor = None;
-                app.select_workspace_tab(WorkspaceTab::Properties);
-                app.project_workbench = Some(workbench);
+                app.open_properties_section(match workbench {
+                    self::Workbench::Utilities => PropertiesSection::Utilities,
+                    self::Workbench::PropertyAnalysis => PropertiesSection::PropertyAnalysis,
+                });
             }
             InventoryStudy => app.inventory_control_open = true,
             Shortcuts | About => {
@@ -592,6 +610,25 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     }
     if app.dialog_open() || app.editing_project_properties() {
         return;
+    }
+    let canvas_only = ApplyLayout(LayoutPreset::CanvasOnly).command();
+    let fresh_f11 = ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Key {
+                    key: Key::F11,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        })
+    });
+    if fresh_f11 && canvas_only.take_shortcut(ctx) {
+        app.workspace_layout.toggle_canvas_only();
+        app.select_workspace_tab(WorkspaceTab::Flowsheet);
+        ctx.request_repaint();
     }
     let solve = Solve.command();
     if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
@@ -673,6 +710,7 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
             ZoomOut,
             ZoomIn,
             Fit,
+            ApplyLayout(LayoutPreset::CanvasOnly),
             Shortcuts,
             ScaleUp,
             ScaleDown,

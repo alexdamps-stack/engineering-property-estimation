@@ -585,7 +585,7 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
         h.get_by_role_and_label(role, label).click();
         h.run();
     };
-    click(&mut h, Role::DisclosureTriangle, "Utilities");
+    select_property_section(&mut h, "Utilities");
     click(
         &mut h,
         Role::DisclosureTriangle,
@@ -1103,10 +1103,7 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
 
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
-    h.get_by_role_and_label(Role::DisclosureTriangle, "Property analysis")
-        .focus();
-    h.run();
-    key(&mut h, Key::Enter);
+    select_property_section(&mut h, "Property analysis");
     h.get_by_label("Experimental CO₂ partial-pressure screening");
     assert!(h.query_by_label("Experimental result").is_none());
     for (field, value) in [
@@ -1532,6 +1529,8 @@ fn demonstration_stays_visible_with_inspector_at_desktop_window_sizes() {
     h.get_by_role_and_label(Role::Button, "Inspector").focus();
     h.run();
     key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(dropdown_has_focus(&h, "Layout"));
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
     assert!(dropdown_has_focus(&h, "Units:"));
     key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
     assert!(h.get_by_label("Fit view").is_focused());
@@ -1700,6 +1699,188 @@ fn workspace_layout_survives_relaunch_and_smaller_window_clamping() {
             original
         );
     }
+}
+
+fn layout_name(h: &Harness<FlowsheetApp>) -> String {
+    use egui_kittest::kittest::NodeT;
+
+    dropdown_trigger(h, "Layout")
+        .accesskit_node()
+        .data()
+        .value()
+        .unwrap()
+        .into()
+}
+
+fn choose_layout(h: &mut Harness<FlowsheetApp>, label: &str) {
+    use egui::accesskit::Role;
+
+    dropdown_trigger(h, "Layout").click();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, label).click();
+    h.run();
+    assert_eq!(layout_name(h), label);
+}
+
+#[test]
+fn layout_presets_set_panel_visibility_and_sizes() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    let inspect = h.state().editor().canvas_rect;
+    assert_eq!(layout_name(&h), "Inspect");
+    for (name, expected) in [
+        ("Draw", [true, true, false]),
+        ("Review", [true, false, true]),
+        ("Canvas only", [false, false, false]),
+        ("Inspect", [true, true, true]),
+    ] {
+        open_menu_path(&mut h, &["View", "Layout"]);
+        h.get_by_role_and_label(Role::MenuItemRadio, name).click();
+        h.run();
+        assert_eq!(layout_name(&h), name);
+        for (panel, shown) in ["Inspector", "Palette", "Results"]
+            .into_iter()
+            .zip(expected)
+        {
+            let button = h.get_by_role_and_label(Role::Button, panel);
+            assert_eq!(
+                button.accesskit_node().data().toggled(),
+                Some(Toggled::from(shown))
+            );
+        }
+        let canvas = h.state().editor().canvas_rect;
+        match name {
+            "Draw" => assert_eq!(canvas.bottom(), inspect.bottom() + 180.0),
+            "Review" => assert_eq!(canvas.bottom(), inspect.bottom() - 140.0),
+            "Canvas only" => assert_eq!(canvas.width(), h.ctx.content_rect().width()),
+            _ => assert_eq!(canvas, inspect),
+        }
+        open_menu_path(&mut h, &["View", "Layout"]);
+        let active = h.get_by_role_and_label(Role::MenuItemRadio, name);
+        assert_eq!(
+            active.accesskit_node().data().toggled(),
+            Some(Toggled::True)
+        );
+        key(&mut h, Key::Escape);
+    }
+}
+
+#[test]
+fn layout_custom_reset_and_canvas_only_shortcut_restore() {
+    use egui::accesskit::Role;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/demonstration.flowsheet.json");
+    let mut h = harness(FlowsheetApp::with_file(path), egui::Theme::Dark);
+    let inspect = h.state().editor().canvas_rect;
+    choose_layout(&mut h, "Review");
+    let review = h.state().editor().canvas_rect;
+    drag(
+        &mut h,
+        review.center_bottom() + vec2(0.0, 2.0),
+        review.center_bottom() + vec2(0.0, 44.0),
+    );
+    let resized = h.state().editor().canvas_rect;
+    assert!(resized.height() > review.height());
+    assert_eq!(layout_name(&h), "Custom");
+    dropdown_trigger(&h, "Layout").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::ListBoxOption, "Draw")
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::F11);
+    assert_eq!(layout_name(&h), "Canvas only");
+    assert!(h.state().editor().canvas_rect.height() > resized.height());
+    key(&mut h, Key::F11);
+    assert_eq!(layout_name(&h), "Custom");
+    assert_eq!(h.state().editor().canvas_rect, resized);
+    choose_layout(&mut h, "Review");
+    assert_eq!(h.state().editor().canvas_rect, review);
+    open_menu_path(&mut h, &["View"]);
+    h.get_by_role_and_label(Role::MenuItem, "Reset layout")
+        .click();
+    h.run();
+    assert_eq!(layout_name(&h), "Inspect");
+    assert_eq!(h.state().editor().canvas_rect, inspect);
+    assert!(!h.state().editor().is_modified());
+}
+
+#[test]
+fn legacy_layout_loads_and_canvas_only_restores_it_after_relaunch() {
+    let mut storage = LayoutStorage(BTreeMap::from([(
+        "workspace_layout_v1".into(),
+        "(palette: (visible: false, preferred_size: Some(212.0)), inspector: (visible: true, preferred_size: Some(268.0)), results: (visible: true, preferred_size: Some(240.0)))".into(),
+    )]));
+    let open = |storage: &LayoutStorage| {
+        harness(
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(storage)),
+            egui::Theme::Dark,
+        )
+    };
+    let mut h = open(&storage);
+    assert_eq!(layout_name(&h), "Custom");
+    assert!(h.query_by_label("Unit operations").is_none());
+    let legacy = h.state().editor().canvas_rect;
+    assert_eq!(WINDOW.x - legacy.right(), 268.0);
+    key(&mut h, Key::F11);
+    eframe::App::save(h.state_mut(), &mut storage);
+    assert!(storage.0.contains_key("workspace_layout_v2"));
+    let mut h = open(&storage);
+    assert_eq!(layout_name(&h), "Canvas only");
+    key(&mut h, Key::F11);
+    assert_eq!(layout_name(&h), "Custom");
+    assert_eq!(h.state().editor().canvas_rect, legacy);
+}
+
+#[test]
+fn layout_presets_leave_canvas_space_at_the_minimum_window_and_maximum_scale() {
+    let storage = LayoutStorage(BTreeMap::from([(
+        "desktop_appearance_v1".into(),
+        "(density: Comfortable)".into(),
+    )]));
+    let mut h = harness_at_scale(
+        FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Dark,
+        vec2(800.0, 500.0),
+        2.0,
+    );
+    let inspect_height = h.state().editor().canvas_rect.height();
+    choose_layout(&mut h, "Canvas only");
+    let full = h.state().editor().canvas_rect;
+    assert!(full.is_positive());
+    for preset in ["Inspect", "Draw", "Review"] {
+        choose_layout(&mut h, preset);
+        let canvas = h.state().editor().canvas_rect;
+        assert!(
+            canvas.width() >= full.width() * 0.4 - 1.0,
+            "{preset}: {canvas:?}"
+        );
+        // The results controls may use up to half the available height in a
+        // short window. Review still reserves as much room as Inspect here.
+        let minimum_height = inspect_height.max(full.height() * 0.5);
+        assert!(
+            canvas.height() >= minimum_height - 1.0,
+            "{preset}: {canvas:?}"
+        );
+        assert!(h.ctx.content_rect().contains_rect(canvas));
+    }
+}
+
+#[test]
+fn snapshot_review_layout_dark() {
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let mut h = harness(app, egui::Theme::Dark);
+    choose_layout(&mut h, "Review");
+    h.get_by_label("Stream table").click();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "layout_review_dark");
 }
 
 fn key(h: &mut Harness<FlowsheetApp>, key: Key) {
@@ -2082,12 +2263,12 @@ fn tools_and_help_open_their_workspaces_and_dialogs() {
         .get_by_role_and_label(Role::MenuItem, "Utilities…")
         .click();
     h.run();
-    assert!(h.get_by_label("Utilities").is_focused());
+    assert!(property_section(&h, "Utilities").is_focused());
     open_menu_path(&mut h, &["Tools"]);
     h.get_by_role_and_label(Role::MenuItem, "Property analysis…")
         .click();
     h.run();
-    assert!(h.get_by_label("Property analysis").is_focused());
+    assert!(property_section(&h, "Property analysis").is_focused());
 
     open_menu_path(&mut h, &["Help"]);
     let help = h.get_by_role_and_label(Role::Menu, "Help");
@@ -2241,6 +2422,20 @@ fn search_for(h: &mut Harness<FlowsheetApp>, query: &str) {
     key_with_modifiers(h, Key::A, Modifiers::COMMAND);
     h.event(Event::Text(query.into()));
     h.run();
+}
+
+#[test]
+fn command_search_lists_layout_presets_and_reset() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_command_search(&mut h);
+    for label in ["Draw", "Inspect", "Canvas only", "Reset layout", "Review"] {
+        search_for(&mut h, label);
+        h.get_by_role_and_label(Role::ListItem, label);
+    }
+    key(&mut h, Key::Enter);
+    assert_eq!(layout_name(&h), "Review");
 }
 
 #[test]
@@ -2633,6 +2828,127 @@ fn menu_pointer_and_keyboard_can_be_used_together() {
 
 fn dropdown_trigger<'a>(h: &'a Harness<FlowsheetApp>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+}
+
+fn property_section<'a>(h: &'a Harness<FlowsheetApp>, label: &'a str) -> egui_kittest::Node<'a> {
+    use egui::accesskit::Role;
+
+    h.get_by_role_and_label(Role::TabList, "Property sections")
+        .get_by_role_and_label(Role::Tab, label)
+}
+
+fn select_property_section(h: &mut Harness<FlowsheetApp>, label: &str) {
+    property_section(h, label).click();
+    h.run();
+}
+
+#[test]
+fn property_sections_are_keyboard_operable_and_remembered() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    for _ in 0..20 {
+        if property_section(&h, "Components").is_focused() {
+            break;
+        }
+        key(&mut h, Key::Tab);
+    }
+    assert!(property_section(&h, "Components").is_focused());
+    for (direction, section) in [
+        (Key::ArrowDown, "Property model"),
+        (Key::ArrowDown, "Utilities"),
+        (Key::ArrowDown, "Reference data"),
+        (Key::ArrowDown, "Property analysis"),
+        (Key::ArrowUp, "Reference data"),
+    ] {
+        key(&mut h, direction);
+        let current = property_section(&h, section);
+        assert!(current.is_focused());
+        assert_eq!(current.accesskit_node().is_selected(), Some(true));
+        h.get_by_role_and_label(Role::TabPanel, section);
+    }
+    assert_eq!(
+        property_section(&h, "Components")
+            .accesskit_node()
+            .is_selected(),
+        Some(false)
+    );
+    assert!(h.query_by_label("Edit components").is_none());
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    assert_eq!(
+        property_section(&h, "Reference data")
+            .accesskit_node()
+            .is_selected(),
+        Some(true)
+    );
+}
+
+#[test]
+fn tools_deep_links_open_sections_in_wide_and_narrow_properties() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    for size in [WINDOW, vec2(800.0, 500.0)] {
+        h.set_size(size).run();
+        for (command, section, control) in [
+            ("Components…", "Components", "Edit components"),
+            ("Property model…", "Property model", "Change model"),
+            ("Utilities…", "Utilities", "Utilities"),
+            (
+                "Property analysis…",
+                "Property analysis",
+                "Property analysis",
+            ),
+        ] {
+            h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+            h.run();
+            open_menu_path(&mut h, &["Tools"]);
+            h.get_by_role_and_label(Role::MenuItem, command).click();
+            h.run();
+            let properties = h.get_by_role_and_label(Role::TabPanel, "Properties");
+            if size == WINDOW {
+                let tab = property_section(&h, section);
+                assert!(tab.is_focused(), "{section}");
+                assert_eq!(tab.accesskit_node().is_selected(), Some(true));
+                let pane = properties.get_by_role_and_label(Role::TabPanel, section);
+                assert!(
+                    pane.get_by_role_and_label(Role::Label, section)
+                        .rect()
+                        .left()
+                        > tab.rect().right()
+                );
+            } else {
+                assert!(properties.query_by_role(Role::TabList).is_none());
+                assert!(properties.get_by_label(control).is_focused(), "{section}");
+            }
+            if matches!(section, "Components" | "Property model") {
+                h.get_by_label(control).focus();
+                h.run();
+                key(&mut h, Key::Enter);
+                h.get_by_label("Cancel");
+                key(&mut h, Key::Escape);
+                assert!(
+                    h.get_by_label(control).is_focused(),
+                    "{section} return focus"
+                );
+            }
+        }
+    }
+    h.set_size(WINDOW).run();
+    assert_eq!(
+        property_section(&h, "Property analysis")
+            .accesskit_node()
+            .is_selected(),
+        Some(true)
+    );
 }
 
 fn dropdown_has_focus(h: &Harness<FlowsheetApp>, label: &str) -> bool {
@@ -4836,6 +5152,11 @@ fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
 }
 
 fn review_model(h: &mut Harness<FlowsheetApp>, proposed: &str) {
+    if h.query_by_role_and_label(egui::accesskit::Role::TabList, "Property sections")
+        .is_some()
+    {
+        select_property_section(h, "Property model");
+    }
     h.get_by_label("Change model").click();
     h.run();
     dropdown_trigger(h, "Proposed model").click();
@@ -7585,7 +7906,7 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     h.get_by_role_and_label(Role::Tab, "Properties").focus();
     h.run();
     key(&mut h, Key::Enter);
-    for _ in 0..16 {
+    for _ in 0..20 {
         if h.get_by_label("Change model").is_focused() {
             break;
         }
@@ -7702,6 +8023,7 @@ fn model_draft_is_cleared_on_input_edit_and_identical_project_replacement() {
     );
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
+    select_property_section(&mut h, "Property model");
     h.get_by_label("Change model");
     assert!(h.query_by_label("Apply model change").is_none());
     review_model(&mut h, "PR");
@@ -7734,22 +8056,36 @@ fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
         h.run();
         let panel = h.get_by_role_and_label(Role::TabPanel, "Properties");
         panel.get_by_label("methane, ethane");
-        panel.get_by_label_contains("Interaction data · Source recorded");
         assert!(
             panel
                 .query_by_label("Select a unit or stream to inspect it.")
                 .is_none()
         );
-        assert!(
-            panel.get_by_label("Edit components").rect().top()
-                < panel.get_by_label("Change model").rect().top()
-        );
-        assert!(panel.query_by_label("0.02").is_none());
-        panel.get_by_label("Change model").focus();
-        h.run();
-        key(&mut h, Key::Tab);
+        if size == WINDOW {
+            assert!(panel.query_by_label("Change model").is_none());
+            select_property_section(&mut h, "Property model");
+            h.get_by_label_contains("Interaction data · Source recorded");
+            select_property_section(&mut h, "Reference data");
+        } else {
+            panel.get_by_label_contains("Interaction data · Source recorded");
+            assert!(
+                panel.get_by_label("Edit components").rect().top()
+                    < panel.get_by_label("Change model").rect().top()
+            );
+            panel.get_by_label("Change model").focus();
+            h.run();
+            key(&mut h, Key::Tab);
+        }
+        assert!(h.query_by_label("0.02").is_none());
         let matrix = h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions");
-        assert!(matrix.is_focused());
+        if size == WINDOW {
+            matrix.focus();
+            h.run();
+        }
+        assert!(
+            h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions")
+                .is_focused()
+        );
         key(&mut h, Key::Enter);
         h.get_by_label("Source · Source recorded for this test mixture");
         assert_eq!(h.query_all_by_label("0.02").count(), 2);
@@ -7797,10 +8133,7 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     let mut h = harness(app, egui::Theme::Light);
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
-    h.get_by_role_and_label(Role::DisclosureTriangle, "Property analysis")
-        .focus();
-    h.run();
-    key(&mut h, Key::Enter);
+    select_property_section(&mut h, "Property analysis");
     h.get_by_label("Run analysis").focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -8044,12 +8377,24 @@ fn snapshot_project_properties_compact() {
 }
 
 #[test]
+fn snapshot_project_properties_default_light() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "properties_light");
+}
+
+#[test]
 fn snapshot_project_properties_reference_data() {
     use egui::accesskit::Role;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
+    select_property_section(&mut h, "Reference data");
     for title in ["Binary interactions", "Pure-component database"] {
         h.get_by_role_and_label(Role::DisclosureTriangle, title)
             .click();
@@ -8075,6 +8420,7 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
     let mut h = harness(app, egui::Theme::Light);
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
+    select_property_section(&mut h, "Property model");
     let roster = h.get_by_label_contains("Accepted roster ·");
     use egui_kittest::kittest::NodeT;
     let roster_label = roster.accesskit_node().data().value().unwrap().to_owned();
@@ -8082,6 +8428,7 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
     h.get_by_label_contains("330–350 K, 0.1–2 MPa. Gas branch only.");
     h.get_by_label_contains("Independent references cover CO₂/normal H₂.");
     h.get_by_label_contains("Interaction data · Embedded EOS-CG-2021 pure-fluid and binary");
+    select_property_section(&mut h, "Reference data");
     h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions")
         .click();
     h.run();
@@ -8090,10 +8437,7 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
         .click();
     h.run();
     h.get_by_label_contains("No constants or ideal-gas caloric record");
-    h.get_by_role_and_label(Role::DisclosureTriangle, "Property analysis")
-        .focus();
-    h.run();
-    key(&mut h, Key::Enter);
+    select_property_section(&mut h, "Property analysis");
     h.get_by_label_contains("EOS-CG-2021 provides gas-branch properties only.");
     assert!(h.query_by_label("Run analysis").is_none());
 }
@@ -8120,6 +8464,7 @@ fn package_assignment_reveals_its_stream_cutter_from_properties() {
     h.run();
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
+    select_property_section(&mut h, "Property model");
     let section = h.get_by_role_and_label(
         Role::DisclosureTriangle,
         "Stream Cutter package assignments",
@@ -8231,6 +8576,7 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     // Read-only view of the characterisation inputs and their sources.
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
+    select_property_section(&mut h, "Reference data");
     h.get_by_role_and_label(Role::DisclosureTriangle, "Pseudo-components (2)")
         .click();
     h.run();
@@ -8242,6 +8588,7 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
     h.get_by_label("UI test values, not a characterisation");
 
     // Packages without pseudo-components are disabled in the model list.
+    select_property_section(&mut h, "Property model");
     h.get_by_label("Change model").click();
     h.run();
     dropdown_trigger(&h, "Proposed model").click();
@@ -8288,9 +8635,11 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
             .unwrap()
             .contains("2 pseudo-component(s) kept")
     );
+    select_property_section(&mut h, "Reference data");
     h.get_by_label("Pseudo-components (2)");
 
     // Clicking a disabled package changes nothing.
+    select_property_section(&mut h, "Property model");
     h.get_by_label("Change model").click();
     h.run();
     dropdown_trigger(&h, "Proposed model").click();
@@ -8350,6 +8699,7 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
         .get_by_role_and_label(Role::Tab, "Properties")
         .click();
     reopened.run();
+    select_property_section(&mut reopened, "Reference data");
     reopened.get_by_role_and_label(Role::DisclosureTriangle, "Pseudo-components (2)");
 
     // Switching on to PR-BM keeps them as well.

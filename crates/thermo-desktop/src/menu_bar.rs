@@ -275,7 +275,19 @@ pub(crate) fn command(
             (ui.add_enabled(disabled.is_none(), button), Role::MenuItem)
         }
         Check::Checkbox(mut checked) => (ui.checkbox(&mut checked, label), Role::MenuItemCheckBox),
-        Check::Radio(checked) => (ui.radio(checked, label), Role::MenuItemRadio),
+        Check::Radio(checked) => {
+            let response = if let Some(shortcut) = &shortcut {
+                ui.horizontal(|ui| {
+                    let response = ui.radio(checked, label);
+                    ui.label(egui::RichText::new(shortcut).weak());
+                    response
+                })
+                .inner
+            } else {
+                ui.radio(checked, label)
+            };
+            (response, Role::MenuItemRadio)
+        }
     };
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(label);
