@@ -1,0 +1,303 @@
+//! Shared command definitions and dispatch for the desktop editor.
+
+use eframe::egui::{self, Context, Id, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand};
+use flowsheet_core::UnitKind;
+
+use super::{FlowsheetApp, Pending, WorkspaceTab, place_unit};
+use crate::appearance::ThemePreset;
+use crate::canvas_dialog::CanvasDialog;
+use crate::editor::{Editor, SolveBlocker};
+use crate::panels::{self, ProjectAction};
+use crate::stream_overlay::StreamOverlay;
+
+mod dialog;
+pub(super) use dialog::CommandDialog;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Workbench {
+    Utilities,
+    PropertyAnalysis,
+}
+
+impl Workbench {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Utilities => "Utilities",
+            Self::PropertyAnalysis => "Property analysis",
+        }
+    }
+}
+
+/// Stable identity independent of presentation and of the command's current availability.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandId {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Exit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    Delete,
+    Rename,
+    Fit,
+    CopyTable,
+    Overlay(StreamOverlay),
+    Theme(ThemePreset),
+    Insert(UnitKind),
+    Connect,
+    ConnectEnergy,
+    Solve,
+    CancelSolve,
+    AutoSolve,
+    Equipment,
+    Components,
+    PropertyModel,
+    Workbench(Workbench),
+    InventoryStudy,
+    Shortcuts,
+    SymbolReference,
+    Units,
+    About,
+}
+
+pub(crate) struct Command {
+    pub(crate) id: CommandId,
+    pub(crate) label: &'static str,
+    pub(crate) shortcut: Option<KeyboardShortcut>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Check {
+    None,
+    Checkbox(bool),
+    Radio(bool),
+}
+
+impl CommandId {
+    pub(crate) fn command(self) -> Command {
+        use Key::*;
+        use Modifiers as M;
+
+        let cmd = |key| Some(KeyboardShortcut::new(M::COMMAND, key));
+        let shifted = |key| Some(KeyboardShortcut::new(M::COMMAND | M::SHIFT, key));
+        let plain = |key| Some(KeyboardShortcut::new(M::NONE, key));
+        let (label, shortcut) = match self {
+            Self::New => ("New project…", cmd(N)),
+            Self::Open => ("Open…", cmd(O)),
+            Self::Save => ("Save", cmd(S)),
+            Self::SaveAs => ("Save as…", shifted(S)),
+            Self::Exit => ("Exit", None),
+            Self::Undo => ("Undo", cmd(Z)),
+            Self::Redo => ("Redo", cmd(Y)),
+            Self::Cut => ("Cut", cmd(X)),
+            Self::Copy => ("Copy", cmd(C)),
+            Self::Paste => ("Paste", cmd(V)),
+            Self::Duplicate => ("Duplicate", cmd(D)),
+            Self::Delete => ("Delete", plain(Delete)),
+            Self::Rename => ("Rename tag…", plain(F2)),
+            Self::Fit => ("Fit view", None),
+            Self::CopyTable => ("Copy stream table (tab-separated)", None),
+            Self::Overlay(mode) => (mode.menu_label(), None),
+            Self::Theme(preset) => (preset.label(), None),
+            Self::Insert(kind) => (kind.label(), None),
+            Self::Connect => ("Connect…", None),
+            Self::ConnectEnergy => ("Connect energy stream…", None),
+            Self::Solve => ("Solve", plain(F5)),
+            Self::CancelSolve => ("Cancel", plain(Escape)),
+            Self::AutoSolve => ("Auto-solve after edits", None),
+            Self::Equipment => ("Equipment and streams…", None),
+            Self::Components => ("Components…", None),
+            Self::PropertyModel => ("Property model…", None),
+            Self::Workbench(Workbench::Utilities) => ("Utilities…", None),
+            Self::Workbench(Workbench::PropertyAnalysis) => ("Property analysis…", None),
+            Self::InventoryStudy => ("PI inventory study…", None),
+            Self::Shortcuts => ("Keyboard shortcuts", cmd(Slash)),
+            Self::SymbolReference => ("Symbol reference (ISO 10628)", None),
+            Self::Units => ("Units and conventions", None),
+            Self::About => ("About", None),
+        };
+        Command {
+            id: self,
+            label,
+            shortcut,
+        }
+    }
+}
+
+impl Command {
+    pub(crate) fn take_shortcut(&self, ctx: &Context) -> bool {
+        self.shortcut
+            .is_some_and(|shortcut| ctx.input_mut(|input| input.consume_shortcut(&shortcut)))
+    }
+
+    pub(crate) fn shortcut_pressed(&self, ctx: &Context) -> bool {
+        self.shortcut
+            .is_some_and(|shortcut| ctx.input(|input| input.key_pressed(shortcut.logical_key)))
+    }
+
+    pub(crate) fn disabled_reason(&self, app: &mut FlowsheetApp) -> Option<String> {
+        use CommandId::*;
+        let editor = &mut app.editor;
+        match self.id {
+            Undo | Redo => Some("Edit history is not available yet.".into()),
+            Cut | Copy | Paste | Duplicate => {
+                Some("The flowsheet clipboard is not available yet.".into())
+            }
+            Delete | Rename if editor.selection.is_none() => {
+                Some("Select equipment or a stream first.".into())
+            }
+            Components | PropertyModel | Workbench(_) | InventoryStudy
+                if editor.package.is_none() =>
+            {
+                Some("Create or open a project first.".into())
+            }
+            Solve => editor.solve_blocker().map(|blocker| match blocker {
+                SolveBlocker::Running => "A calculation is running.".into(),
+                SolveBlocker::Prerequisite(reason) => reason,
+            }),
+            CancelSolve if !editor.is_solving() => Some("No calculation is running.".into()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn check(&self, app: &FlowsheetApp, ctx: &Context) -> Check {
+        match self.id {
+            CommandId::AutoSolve => Check::Checkbox(app.editor.auto_solve),
+            CommandId::Overlay(mode) => Check::Radio(app.stream_overlay == mode),
+            CommandId::Theme(preset) => Check::Radio(
+                app.theme_preset
+                    .unwrap_or_else(|| ThemePreset::classic(ctx.theme()))
+                    == preset,
+            ),
+            _ => Check::None,
+        }
+    }
+
+    pub(crate) fn execute(&self, app: &mut FlowsheetApp, ctx: &Context, return_focus: Option<Id>) {
+        use CommandId::*;
+        let return_focus = return_focus.or_else(|| ctx.memory(|mem| mem.focused()));
+        // The property editors need a focus target even when started outside a menu.
+        let trigger = || return_focus.unwrap_or(Id::NULL);
+        match self.id {
+            New => app.begin_project_setup(),
+            Open => app.request(Pending::Open),
+            Save | SaveAs => {
+                app.save(self.id == SaveAs);
+            }
+            Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Undo | Redo | Cut | Copy | Paste | Duplicate => {}
+            Delete => app.editor.delete_selection(),
+            Rename => app.command_dialog = CommandDialog::rename(&app.editor, return_focus),
+            Fit => app.editor.fit_requested = true,
+            CopyTable => {
+                ctx.copy_text(panels::stream_table_tsv(&mut app.editor));
+                app.editor.status = Some("Stream table copied as tab-separated text.".into());
+            }
+            Overlay(mode) => app.stream_overlay = mode,
+            Theme(preset) => {
+                app.theme_preset = Some(preset);
+                ctx.request_repaint();
+            }
+            Insert(kind) => {
+                app.select_workspace_tab(WorkspaceTab::Flowsheet);
+                place_unit(&mut app.editor, kind);
+            }
+            Connect => app.canvas_dialog = Some(CanvasDialog::connect(trigger())),
+            ConnectEnergy => {
+                app.select_workspace_tab(WorkspaceTab::Flowsheet);
+                app.workspace_layout.inspector.visible = true;
+                app.canvas_dialog = Some(CanvasDialog::connect_energy(trigger(), None));
+            }
+            Solve => app.editor.start_solve(Some(ctx.clone())),
+            CancelSolve => app.editor.cancel_solve(),
+            AutoSolve => app.editor.auto_solve = !app.editor.auto_solve,
+            Equipment => app.canvas_dialog = Some(CanvasDialog::select(trigger())),
+            Components => app.handle_project_action(Some(ProjectAction::EditComponents(trigger()))),
+            PropertyModel => app.handle_project_action(Some(ProjectAction::ChangeModel(trigger()))),
+            Workbench(workbench) => {
+                app.model_editor = None;
+                app.select_workspace_tab(WorkspaceTab::Properties);
+                app.project_workbench = Some(workbench);
+            }
+            InventoryStudy => app.inventory_control_open = true,
+            Shortcuts | About => {
+                app.command_dialog = Some(CommandDialog::information(self.id, return_focus));
+            }
+            SymbolReference | Units => {
+                let path = if self.id == SymbolReference {
+                    "docs/design-reference/iso-10628/README.md"
+                } else {
+                    "docs/flowsheet-and-ui.md#43-units-of-measure"
+                };
+                ctx.open_url(egui::OpenUrl::new_tab(format!(
+                    "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/{path}"
+                )));
+            }
+        }
+    }
+}
+
+pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
+    use CommandId::*;
+    // Save As takes precedence when the input also matches Save.
+    for id in [SaveAs, Save, Open, New, Shortcuts] {
+        if app.dialog_open() || app.editing_project_properties() {
+            break;
+        }
+        let command = id.command();
+        if command.take_shortcut(ctx) {
+            command.execute(app, ctx, None);
+        }
+    }
+    if app.dialog_open() || app.editing_project_properties() {
+        return;
+    }
+    let solve = Solve.command();
+    if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
+        && !ctx.egui_wants_keyboard_input()
+        && solve.shortcut_pressed(ctx)
+    {
+        solve.execute(app, ctx, None);
+    }
+    let rename = Rename.command();
+    if app.workspace_tab == WorkspaceTab::Flowsheet
+        && !ctx.text_edit_focused()
+        && !egui::Popup::is_any_open(ctx)
+        && rename.take_shortcut(ctx)
+        && rename.disabled_reason(app).is_none()
+    {
+        rename.execute(app, ctx, None);
+    }
+}
+
+/// Preserve the canvas-only Delete key and its pointer guard.
+pub(crate) fn delete_on_canvas(ctx: &Context, ed: &mut Editor) {
+    if CommandId::Delete.command().shortcut_pressed(ctx) {
+        ed.delete_selection();
+    }
+}
+
+pub(super) fn show_items(
+    app: &mut FlowsheetApp,
+    ui: &mut Ui,
+    trigger: Id,
+    items: impl IntoIterator<Item = CommandId>,
+) {
+    for id in items {
+        let command = id.command();
+        let disabled = command.disabled_reason(app);
+        if crate::menu_bar::command(
+            ui,
+            &command,
+            disabled.as_deref(),
+            command.check(app, ui.ctx()),
+        ) {
+            command.execute(app, ui.ctx(), Some(trigger));
+        }
+    }
+}

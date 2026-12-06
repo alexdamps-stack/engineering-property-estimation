@@ -3,23 +3,62 @@ use eframe::egui::{
     accesskit::{Action, HasPopup, Role},
 };
 
+use crate::app::commands::{Check, Command};
 use crate::ui_style;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Menu {
     File,
-    Flowsheet,
+    Edit,
     View,
+    Insert,
+    Flowsheet,
+    Tools,
+    Help,
 }
 
 impl Menu {
+    const ALL: [Self; 7] = [
+        Self::File,
+        Self::Edit,
+        Self::View,
+        Self::Insert,
+        Self::Flowsheet,
+        Self::Tools,
+        Self::Help,
+    ];
+
     fn label(self) -> &'static str {
         match self {
             Self::File => "File",
-            Self::Flowsheet => "Flowsheet",
+            Self::Edit => "Edit",
             Self::View => "View",
+            Self::Insert => "Insert",
+            Self::Flowsheet => "Flowsheet",
+            Self::Tools => "Tools",
+            Self::Help => "Help",
         }
     }
+}
+
+pub(crate) fn width(ui: &Ui) -> f32 {
+    button_row_width(ui, Menu::ALL.map(Menu::label))
+}
+
+pub(crate) fn button_row_width(ui: &Ui, labels: impl IntoIterator<Item = &'static str>) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let spacing = ui.spacing();
+    labels
+        .into_iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.into(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+                + 2.0 * spacing.button_padding.x
+                + spacing.item_spacing.x
+        })
+        .sum()
 }
 
 pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Menu, egui::Id)) {
@@ -30,7 +69,7 @@ pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Me
         if !enabled {
             ui.disable();
         }
-        let menus = [Menu::File, Menu::Flowsheet, Menu::View];
+        let menus = Menu::ALL;
         let triggers = menus.map(|menu| {
             let expanded = ui
                 .ctx()
@@ -88,14 +127,8 @@ pub(crate) fn show(ui: &mut Ui, enabled: bool, commands: impl FnOnce(&mut Ui, Me
         }
         for (trigger, popup_id) in triggers.iter().zip(popup_ids) {
             let expanded = Popup::is_id_open(ui.ctx(), popup_id);
+            describe_trigger(ui, trigger, expanded);
             ui.ctx().accesskit_node_builder(trigger.id, |node| {
-                node.set_role(Role::MenuItem);
-                node.clear_toggled();
-                node.set_has_popup(HasPopup::Menu);
-                node.set_expanded(expanded);
-                // AccessKit's AT-SPI adapter doesn't map the expanded property.
-                #[cfg(target_os = "linux")]
-                node.set_description(if expanded { "Expanded" } else { "Collapsed" });
                 if trigger.enabled() {
                     node.add_action(if expanded {
                         Action::Collapse
@@ -122,11 +155,30 @@ fn navigate(
     }
 
     let focused = triggers.iter().position(Response::has_focus);
-    if let Some(index) = open.or(focused) {
+    let active = ui
+        .memory(|mem| mem.focused())
+        .and_then(|id| ui.ctx().read_response(id));
+    let inside_submenu = open.is_some()
+        && active.as_ref().is_some_and(|row| {
+            ui.data(|data| {
+                data.get_temp::<()>(row.layer_id.id.with("desktop_submenu"))
+                    .is_some()
+            })
+        });
+    let on_submenu_trigger = open.is_some()
+        && active.as_ref().is_some_and(|row| {
+            ui.data(|data| {
+                data.get_temp::<()>(row.id.with("desktop_submenu_trigger"))
+                    .is_some()
+            })
+        });
+    if let Some(index) = open.or(focused)
+        && !inside_submenu
+    {
         let offset = if consume(Key::ArrowLeft) {
             Some(triggers.len() - 1)
         } else {
-            consume(Key::ArrowRight).then_some(1)
+            (!on_submenu_trigger && consume(Key::ArrowRight)).then_some(1)
         };
         if let Some(offset) = offset {
             let adjacent = (index + offset) % triggers.len();
@@ -181,12 +233,70 @@ fn expansion_requested(ui: &Ui, trigger: &Response, action: Action) -> bool {
     trigger.enabled() && ui.input(|input| input.has_accesskit_action_request(trigger.id, action))
 }
 
-pub(crate) fn command(ui: &mut Ui, label: &str) -> bool {
-    let response = ui.button(label);
-    item(ui, &response, Role::MenuItem)
+fn describe_trigger(ui: &Ui, trigger: &Response, expanded: bool) {
+    ui.ctx().accesskit_node_builder(trigger.id, |node| {
+        node.set_role(Role::MenuItem);
+        node.clear_toggled();
+        node.set_has_popup(HasPopup::Menu);
+        node.set_expanded(expanded);
+        // AccessKit's AT-SPI adapter doesn't map the expanded property.
+        #[cfg(target_os = "linux")]
+        node.set_description(if expanded { "Expanded" } else { "Collapsed" });
+    });
 }
 
-pub(crate) fn item(ui: &Ui, response: &Response, role: Role) -> bool {
+pub(crate) fn submenu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
+    let (trigger, popup) = egui::containers::menu::SubMenuButton::new(label)
+        .config(egui::containers::menu::MenuConfig::default().style(ui_style::menu))
+        .ui(ui, |ui| {
+            ui.data_mut(|data| data.insert_temp(ui.layer_id().id.with("desktop_submenu"), ()));
+            ui.ctx()
+                .accesskit_node_builder(ui.layer_id().id, |node| node.set_label(label));
+            content(ui);
+        });
+    ui.data_mut(|data| data.insert_temp(trigger.id.with("desktop_submenu_trigger"), ()));
+    describe_trigger(ui, &trigger, popup.is_some());
+}
+
+pub(crate) fn command(
+    ui: &mut Ui,
+    command: &Command,
+    disabled: Option<&str>,
+    check: Check,
+) -> bool {
+    let shortcut = command
+        .shortcut
+        .map(|shortcut| ui.ctx().format_shortcut(&shortcut));
+    let (response, role) = match check {
+        Check::None => {
+            let mut button = Button::new(command.label);
+            if let Some(shortcut) = &shortcut {
+                button = button.shortcut_text(shortcut);
+            }
+            (ui.add_enabled(disabled.is_none(), button), Role::MenuItem)
+        }
+        Check::Checkbox(mut checked) => (
+            ui.checkbox(&mut checked, command.label),
+            Role::MenuItemCheckBox,
+        ),
+        Check::Radio(checked) => (ui.radio(checked, command.label), Role::MenuItemRadio),
+    };
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(command.label);
+        if let Some(reason) = disabled {
+            node.set_description(reason);
+        }
+        if let Some(shortcut) = shortcut {
+            node.set_keyboard_shortcut(shortcut);
+        }
+    });
+    if let Some(reason) = disabled {
+        response.clone().on_disabled_hover_text(reason);
+    }
+    item(ui, &response, role)
+}
+
+fn item(ui: &Ui, response: &Response, role: Role) -> bool {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(role);
     });

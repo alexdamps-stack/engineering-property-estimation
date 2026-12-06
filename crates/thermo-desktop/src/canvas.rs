@@ -760,16 +760,14 @@ fn handle_edit_input(
     }
 
     if !dialog_open && !ui.ctx().egui_wants_keyboard_input() {
-        let (delete, escape) =
-            ui.input(|i| (i.key_pressed(Key::Delete), i.key_pressed(Key::Escape)));
         // There is no undo yet, so deletion needs a deliberate key on the
         // canvas: Delete only (not Backspace, which follows text edits in
         // the properties panel), and only while the pointer is over the
         // canvas.
-        if delete && response.hovered() {
-            ed.delete_selection();
+        if response.hovered() {
+            crate::app::commands::delete_on_canvas(ui.ctx(), ed);
         }
-        if escape {
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
             ed.drag = None;
             ed.selection = None;
         }
