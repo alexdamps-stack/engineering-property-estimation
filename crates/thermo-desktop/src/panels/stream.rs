@@ -56,12 +56,12 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
         .show(ui, |ui| {
             ui.label("From");
             if ui.link(from).clicked() {
-                ed.selection = Some(Selection::Unit(from_unit));
+                ed.select(Some(Selection::Unit(from_unit)));
             }
             ui.end_row();
             ui.label("To");
             if ui.link(to).clicked() {
-                ed.selection = Some(Selection::Unit(to_unit));
+                ed.select(Some(Selection::Unit(to_unit)));
             }
             ui.end_row();
         });
@@ -230,12 +230,12 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
         .show(ui, |ui| {
             ui.label("From");
             if ui.link(from).clicked() {
-                ed.selection = Some(Selection::Unit(from_unit));
+                ed.select(Some(Selection::Unit(from_unit)));
             }
             ui.end_row();
             ui.label("To");
             if ui.link(to).clicked() {
-                ed.selection = Some(Selection::Unit(to_unit));
+                ed.select(Some(Selection::Unit(to_unit)));
             }
             ui.end_row();
         });

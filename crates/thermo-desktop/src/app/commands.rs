@@ -14,7 +14,7 @@ use super::{FlowsheetApp, Pending, WorkspaceTab, palette_categories, palette_kin
 use crate::appearance::ThemePreset;
 use crate::canvas::MenuRequest;
 use crate::canvas_dialog::CanvasDialog;
-use crate::editor::{Editor, Selection, SolveBlocker};
+use crate::editor::{Arrangement, Editor, Selection, SolveBlocker};
 use crate::menu_bar;
 use crate::panels::{self, ProjectAction};
 use crate::preferences::{self, PreferencesWindow};
@@ -95,6 +95,8 @@ command_ids! {
     Copy,
     Paste,
     Duplicate,
+    SelectAll,
+    Arrange(Arrangement) => Arrangement::ALL,
     Delete,
     Rename,
     OpenInspector,
@@ -170,6 +172,8 @@ impl CommandId {
             Self::Copy => ("Copy", cmd(C)),
             Self::Paste => ("Paste", cmd(V)),
             Self::Duplicate => ("Duplicate", cmd(D)),
+            Self::SelectAll => ("Select all", cmd(A)),
+            Self::Arrange(arrangement) => (arrangement.label(), None),
             Self::Delete => ("Delete", plain(Delete)),
             Self::Rename => ("Rename tag…", plain(F2)),
             Self::OpenInspector => ("Open inspector", plain(Enter)),
@@ -280,19 +284,14 @@ impl Command {
         }
     }
 
-    pub(crate) fn shortcut_pressed(&self, ctx: &Context) -> bool {
-        self.shortcut
-            .is_some_and(|shortcut| ctx.input(|input| input.key_pressed(shortcut.logical_key)))
-    }
-
     pub(crate) fn disabled_reason(&self, app: &mut FlowsheetApp) -> Option<String> {
         use CommandId::*;
         let editor = &mut app.editor;
         match self.id {
             Undo if !editor.can_undo() => Some("Nothing to undo.".into()),
             Redo if !editor.can_redo() => Some("Nothing to redo.".into()),
-            Cut | Copy | Paste | Duplicate | Fit | ZoomOut | ZoomIn | ZoomReset
-            | ToggleInspector | TogglePalette | ToggleResults
+            Cut | Copy | Paste | Duplicate | SelectAll | Arrange(_) | Fit | ZoomOut | ZoomIn
+            | ZoomReset | ToggleInspector | TogglePalette | ToggleResults
                 if app.workspace_tab != WorkspaceTab::Flowsheet =>
             {
                 Some("Open the flowsheet first.".into())
@@ -301,6 +300,20 @@ impl Command {
                 Some("Select a unit on the canvas first.".into())
             }
             Paste if !editor.can_paste() => Some("Copy or cut a unit first.".into()),
+            SelectAll if editor.fs.units().next().is_none() => {
+                Some("Place a unit on the canvas first.".into())
+            }
+            Arrange(arrangement)
+                if editor.selected_units().count() < arrangement.minimum_units() =>
+            {
+                let count = arrangement.minimum_units();
+                Some(format!("Select at least {count} units on the canvas."))
+            }
+            Rename | ShowValues | ShowInStreamTable | Disconnect
+                if editor.selection_count() > 1 =>
+            {
+                Some("Select a single item first.".into())
+            }
             Delete | Rename | OpenInspector | ShowInStreamTable if editor.selection.is_none() => {
                 Some("Select equipment or a stream first.".into())
             }
@@ -397,7 +410,23 @@ impl Command {
                     ctx.request_repaint();
                 }
             }
-            Delete | Disconnect => app.editor.delete_selection(),
+            SelectAll => {
+                app.editor.select_all();
+                ctx.request_repaint();
+            }
+            Arrange(arrangement) => {
+                app.editor.arrange_selection(arrangement);
+                ctx.request_repaint();
+            }
+            Delete => {
+                if let Some(dialog) = CommandDialog::delete(&app.editor, return_focus) {
+                    app.command_dialog = Some(dialog);
+                } else {
+                    app.editor.delete_selection();
+                }
+                ctx.request_repaint();
+            }
+            Disconnect => app.editor.delete_selection(),
             Rename => app.command_dialog = CommandDialog::rename(&app.editor, return_focus),
             OpenInspector | ShowValues => {
                 app.workspace_layout.inspector.visible = true;
@@ -573,7 +602,7 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     }
     if !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx) && app.editor.drag.is_none() {
         // Redo takes precedence because Ctrl+Shift+Z also matches Ctrl+Z.
-        for id in [Redo, Undo, Cut, Copy, Paste, Duplicate, Rename] {
+        for id in [Redo, Undo, Cut, Copy, Paste, Duplicate, SelectAll, Rename] {
             if app.workspace_tab != WorkspaceTab::Flowsheet && !matches!(id, Undo | Redo) {
                 continue;
             }
@@ -585,13 +614,6 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
                 break;
             }
         }
-    }
-}
-
-/// Preserve the canvas-only Delete key and its pointer guard.
-pub(crate) fn delete_on_canvas(ctx: &Context, ed: &mut Editor) {
-    if CommandId::Delete.command().shortcut_pressed(ctx) {
-        ed.delete_selection();
     }
 }
 
@@ -642,6 +664,7 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
             Copy,
             Paste,
             Duplicate,
+            SelectAll,
             Solve,
             CancelSolve,
             Delete,
@@ -699,6 +722,10 @@ pub(super) fn canvas_menu(
         Popup::close_id(ctx, id);
         return;
     }
+    if app.editor.drag.is_none() && crate::canvas::delete_requested(response) {
+        Delete.command().execute(app, ctx, Some(response.id));
+        return;
+    }
     ctx.accesskit_node_builder(response.id, |node| {
         node.set_has_popup(HasPopup::Menu);
         node.add_action(Action::ShowContextMenu);
@@ -716,7 +743,8 @@ pub(super) fn canvas_menu(
         let inspect = OpenInspector.command();
         if let Some(command) = shortcut {
             command.execute(app, ctx, Some(response.id));
-        } else if matches!(app.editor.selection, Some(Selection::Unit(_)))
+        } else if (matches!(app.editor.selection, Some(Selection::Unit(_)))
+            || app.editor.selection_count() > 1)
             && inspect.take_shortcut(ctx)
         {
             inspect.execute(app, ctx, Some(response.id));
@@ -731,10 +759,15 @@ pub(super) fn canvas_menu(
         return;
     };
     let selection = app.editor.selection;
-    let name = match selection {
-        Some(Selection::Unit(_)) => "Unit context menu",
-        Some(Selection::Stream(_)) => "Stream context menu",
-        None => "Canvas context menu",
+    let grouped = app.editor.selection_count() > 1;
+    let name = if grouped {
+        "Selection context menu"
+    } else {
+        match selection {
+            Some(Selection::Unit(_)) => "Unit context menu",
+            Some(Selection::Stream(_)) => "Stream context menu",
+            None => "Canvas context menu",
+        }
     };
     let popup = Popup::menu(response)
         .open_memory(None)
@@ -750,6 +783,15 @@ pub(super) fn canvas_menu(
             let rows = |app: &mut FlowsheetApp, ui: &mut Ui, ids: &[CommandId]| {
                 show_items_at(app, ui, response.id, ids.iter().copied(), Some(position));
             };
+            if grouped {
+                rows(app, ui, &[OpenInspector, Cut, Copy, Duplicate, Delete]);
+                if app.editor.selected_units().count() > 1 {
+                    menu_bar::submenu(ui, "Arrange", |ui| {
+                        rows(app, ui, &Arrangement::ALL.map(Arrange));
+                    });
+                }
+                return;
+            }
             match selection {
                 Some(Selection::Unit(_)) => rows(
                     app,

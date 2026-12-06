@@ -101,14 +101,18 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
             .response
             .accessible_name("Export cell via Set");
     });
+    let mut selected_link = None;
     for writer in ed.fs.units() {
         if let Some(SetSource::SpreadsheetCell { sheet, cell, .. }) =
             SetSpec::of(&writer.spec).and_then(|s| s.source)
             && sheet == id
             && ui.link(format!("{cell} → {}", writer.name)).clicked()
         {
-            ed.selection = Some(Selection::Unit(writer.id));
+            selected_link = Some(Selection::Unit(writer.id));
         }
+    }
+    if let Some(item) = selected_link {
+        ed.select(Some(item));
     }
 
     edit_worksheet(ui, &mut spec, ed, id, expanded);

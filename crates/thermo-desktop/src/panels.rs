@@ -134,6 +134,7 @@ fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
 }
 
 pub(crate) enum ProjectAction {
+    SelectionCommand(crate::app::commands::CommandId, Response),
     New,
     EditComponents(egui::Id),
     ChangeModel(egui::Id),
@@ -160,6 +161,26 @@ pub(crate) fn properties(
         .auto_shrink([!width_limited, true])
         .show(ui, |ui| {
             ui.add_space(ui_style::PANEL_TOP_SPACE);
+            let count = ed.selection_count();
+            if count > 1 {
+                use crate::app::commands::CommandId::{Copy, Cut, Delete, Duplicate};
+                ui.heading(format!("{count} items selected"));
+                for (kind, count) in ed.selection_kinds() {
+                    ui.label(format!("{kind} ({count})"));
+                }
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    for command in [Cut, Copy, Duplicate, Delete] {
+                        let enabled = command == Delete || ed.can_copy();
+                        let button =
+                            ui.add_enabled(enabled, egui::Button::new(command.command().label));
+                        if button.clicked() {
+                            action = Some(ProjectAction::SelectionCommand(command, button));
+                        }
+                    }
+                });
+                return;
+            }
             match ed.selection {
                 Some(Selection::Unit(id)) if ed.fs.unit(id).is_some() => {
                     action = unit_properties(ui, ed, id, activated, notice);

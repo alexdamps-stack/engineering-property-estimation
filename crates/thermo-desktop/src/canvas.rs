@@ -5,7 +5,8 @@
 
 use eframe::egui::{
     Align2, Color32, Context, Event, FocusDirection, FontId, Galley, Id, Key, Modifiers,
-    PointerButton, Popup, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
+    PointerButton, Popup, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo,
     accesskit::{Action, Live, Role},
     pos2, vec2,
 };
@@ -100,7 +101,10 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
 /// ignores keyboard shortcuts, so keys meant for the dialog never edit the
 /// flowsheet.
 pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
-    show_revealing(ui, ed, dialog_open, None, None, false);
+    let (response, _) = show_revealing(ui, ed, dialog_open, None, None, false);
+    if !dialog_open && delete_requested(&response) {
+        ed.delete_selection();
+    }
 }
 
 pub(crate) struct MenuRequest {
@@ -117,7 +121,6 @@ pub(crate) fn show_revealing(
     show_minimap: bool,
 ) -> (Response, Option<MenuRequest>) {
     let id = ui.make_persistent_id("flowsheet_canvas");
-    let old_selection = ed.selection;
     let keyboard_enabled = !dialog_open && !Popup::is_any_open(ui.ctx());
     // Handle travel before the response registers for egui's Tab navigation.
     // At either end, leave the event available to move focus out of the canvas.
@@ -165,8 +168,10 @@ pub(crate) fn show_revealing(
         ed.viewport.pan += canvas.center() - bounds.center();
         ui.ctx().request_repaint();
     }
-    handle_view_input(ui, &response, ed, canvas);
-    handle_edit_input(ui, &response, ed, canvas, keyboard_enabled, targets);
+    if !dialog_open {
+        handle_view_input(ui, &response, ed, canvas);
+        handle_edit_input(ui, &response, ed, canvas, keyboard_enabled, targets);
+    }
     let minimap = show_minimap
         .then(|| minimap::Minimap::interact(ui, ed, canvas, keyboard_enabled))
         .flatten();
@@ -293,11 +298,25 @@ pub(crate) fn show_revealing(
         && let Some(p) = response.interact_pointer_pos()
     {
         response.request_focus();
-        ed.selection = unit_at(ed, canvas, p, targets)
+        let target = unit_at(ed, canvas, p, targets)
             .map(Selection::Unit)
             .or_else(|| tag_at(p).map(|tag| Selection::Stream(tag.id)))
             .or_else(|| marker_at(p).map(Selection::Stream))
             .or_else(|| route_at(p).map(Selection::Stream));
+        if secondary {
+            if let Some(target) = target {
+                ed.focus_selection(target);
+            } else if ed.selection_count() <= 1 {
+                ed.select(None);
+            }
+        } else if ui.input(|input| input.modifiers.ctrl || input.modifiers.command) {
+            if let Some(target) = target {
+                ed.toggle_selection(target);
+            }
+        } else {
+            ed.select(target);
+        }
+        ui.request_repaint();
     }
     let menu = if !dialog_open && secondary {
         response.interact_pointer_pos().map(|anchor| MenuRequest {
@@ -317,9 +336,6 @@ pub(crate) fn show_revealing(
     } else {
         None
     };
-    if old_selection != ed.selection {
-        ui.request_repaint();
-    }
     let hovered_stream = hover
         .filter(|_| idle && hovered_port.is_none() && hovered_unit.is_none())
         .and_then(|p| {
@@ -356,7 +372,7 @@ pub(crate) fn show_revealing(
 
     // Process lines.
     let stream_color = |id: StreamId| {
-        if ed.selection == Some(Selection::Stream(id)) {
+        if ed.selected(Selection::Stream(id)) {
             theme.select
         } else {
             theme.line
@@ -385,7 +401,7 @@ pub(crate) fn show_revealing(
                 dash * 0.6,
             ));
         } else {
-            if overlay_ink.is_some() && ed.selection == Some(Selection::Stream(*id)) {
+            if overlay_ink.is_some() && ed.selected(Selection::Stream(*id)) {
                 painter.line(route.clone(), Stroke::new(width + 2.0, theme.select));
             }
             painter.line(
@@ -401,9 +417,16 @@ pub(crate) fn show_revealing(
             11.0 * scale,
             color,
         );
-        if ed.selection == Some(Selection::Stream(*id)) {
+        if ed.selected(Selection::Stream(*id)) {
             for &p in route {
                 grip(&painter, p, &theme, targets.grip);
+            }
+            if ed.selection_count() > 1
+                && ed.selection == Some(Selection::Stream(*id))
+                && response.has_focus()
+                && let Some(at) = selection_position(ed, canvas, Selection::Stream(*id))
+            {
+                painter.circle_stroke(at, targets.grip, Stroke::new(1.0, theme.focus));
             }
         }
     }
@@ -438,7 +461,8 @@ pub(crate) fn show_revealing(
             ed.viewport.to_screen(canvas, world.min),
             ed.viewport.to_screen(canvas, world.max),
         );
-        let selected = ed.selection == Some(Selection::Unit(unit.id));
+        let item = Selection::Unit(unit.id);
+        let selected = ed.selected(item);
         // Proposal section 4.6: status by colour *and* badge shape, so it is
         // readable without colour perception. Ready units have no badge.
         let status = statuses.get(&unit.id).copied().unwrap_or(ItemStatus::Ready);
@@ -504,6 +528,14 @@ pub(crate) fn show_revealing(
             ] {
                 grip(&painter, p, &theme, targets.grip);
             }
+            if ed.selection_count() > 1 && ed.selection == Some(item) && response.has_focus() {
+                painter.rect_stroke(
+                    r.expand(targets.grip * 0.5 + 2.0),
+                    0,
+                    Stroke::new(1.0, theme.focus),
+                    StrokeKind::Outside,
+                );
+            }
         }
 
         // Nozzles: free ones carry a snap marker; connected ones are plain
@@ -557,6 +589,19 @@ pub(crate) fn show_revealing(
         }
     }
 
+    if let Some(Drag::Marquee { start, end }) = ed.drag {
+        let rect = Rect::from_two_pos(
+            ed.viewport.to_screen(canvas, start),
+            ed.viewport.to_screen(canvas, end),
+        );
+        painter.rect(
+            rect,
+            0,
+            theme.select_fill.gamma_multiply(0.25),
+            Stroke::new(1.0, theme.select),
+            StrokeKind::Inside,
+        );
+    }
     if ed.fs.units().next().is_none() {
         let guide = painter.layout(
             "Place a unit or open a flowsheet.\n\
@@ -862,19 +907,29 @@ fn handle_edit_input(
     } else if response.drag_started_by(PointerButton::Primary)
         && let Some(origin) = press_origin
     {
-        ed.drag = Some(start_drag(ed, canvas, origin, targets));
+        let shift = ui.input(|i| i.modifiers.shift);
+        let drag = start_drag(ed, canvas, origin, targets, shift);
+        if !matches!(drag, Drag::Panning) {
+            response.request_focus();
+        }
+        ed.drag = Some(drag);
     }
 
-    if response.dragged() {
+    if (response.dragged() || response.drag_stopped())
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let world = ed.viewport.to_world(canvas, pointer);
         match &mut ed.drag {
-            Some(Drag::Panning) => ed.viewport.pan += response.drag_delta(),
-            Some(Drag::Moving { grab, center, .. }) => {
-                if let Some(pointer) = response.interact_pointer_pos() {
-                    let world = ed.viewport.to_world(canvas, pointer);
-                    // Snap while dragging so lines stay square on the grid.
-                    *center = snap(world - *grab);
-                }
+            Some(Drag::Panning) if response.dragged() => ed.viewport.pan += response.drag_delta(),
+            Some(Drag::Moving {
+                origin,
+                grab,
+                offset,
+            }) => {
+                // Snap the anchor and preserve every unit's offset from it.
+                *offset = snap(world - *grab) - *origin;
             }
+            Some(Drag::Marquee { end, .. }) => *end = world,
             _ => {}
         }
     }
@@ -889,25 +944,56 @@ fn handle_edit_input(
                     ed.connect(from, to);
                 }
             }
-            Some(Drag::Moving { unit, center, .. }) => ed.move_unit(unit, center),
+            Some(Drag::Moving { offset, .. }) => ed.move_selection(offset, None),
+            Some(Drag::Marquee { start, end }) => {
+                select_marquee(ed, canvas, Rect::from_two_pos(start, end));
+                ui.request_repaint();
+            }
             _ => {}
         }
     }
 
-    if keyboard_enabled && (response.has_focus() || !ui.ctx().egui_wants_keyboard_input()) {
-        // Keep Delete scoped to the canvas. Backspace follows text editing
-        // conventions in the properties panel.
-        if response.hovered() {
-            crate::app::commands::delete_on_canvas(ui.ctx(), ed);
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
-            ed.drag = None;
-            ed.selection = None;
-            if !response.has_focus() && ui.memory(|mem| mem.had_focus_last_frame(response.id)) {
-                response.request_focus();
-            }
+    if keyboard_enabled
+        && (response.has_focus() || !ui.ctx().egui_wants_keyboard_input())
+        && ui.input(|i| i.key_pressed(Key::Escape))
+    {
+        ed.drag = None;
+        ed.select(None);
+        ui.request_repaint();
+        if !response.has_focus() && ui.memory(|mem| mem.had_focus_last_frame(response.id)) {
+            response.request_focus();
         }
     }
+}
+
+/// Keep Delete scoped to the canvas. Backspace follows text editing conventions.
+pub(crate) fn delete_requested(response: &Response) -> bool {
+    let ctx = &response.ctx;
+    response.hovered()
+        && (response.has_focus() || !ctx.egui_wants_keyboard_input())
+        && !Popup::is_any_open(ctx)
+        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete))
+}
+
+fn select_marquee(ed: &mut Editor, canvas: Rect, bounds: Rect) {
+    let items: Vec<_> = ed
+        .fs
+        .units()
+        .filter_map(|unit| {
+            let rect = unit_block_rect(unit, ed.unit_center(unit.id)?);
+            bounds
+                .contains_rect(rect)
+                .then_some(Selection::Unit(unit.id))
+        })
+        .chain(ed.fs.streams().filter_map(|stream| {
+            let route = stream_screen_route(ed, canvas, stream.id)?;
+            route
+                .iter()
+                .all(|&point| bounds.contains(ed.viewport.to_world(canvas, point)))
+                .then_some(Selection::Stream(stream.id))
+        }))
+        .collect();
+    ed.replace_selection(items);
 }
 
 fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
@@ -947,6 +1033,10 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
     if let Some(selected) = ed.selection {
         items.find(|&item| item == selected);
     }
+    if ed.selection_count() > 1 {
+        ed.select(ed.selection);
+        ui.request_repaint();
+    }
     let Some(next) = items.next() else {
         return false;
     };
@@ -957,24 +1047,22 @@ fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
     };
     ui.input_mut(|input| input.consume_key(modifiers, Key::Tab));
     ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
-    ed.selection = Some(next);
+    ed.select(Some(next));
+    ui.request_repaint();
     true
 }
 
 fn nudge(ui: &Ui, response: &Response, ed: &mut Editor, enabled: bool) -> bool {
     let group_slot = response.id.with("nudge");
-    let Some((unit, center)) = ed
-        .selection
-        .and_then(|selected| match selected {
-            Selection::Unit(unit) => ed.unit_center(unit).map(|center| (unit, center)),
-            Selection::Stream(_) => None,
-        })
-        .filter(|_| enabled && response.has_focus() && ed.drag.is_none())
-    else {
+    if !enabled
+        || !response.has_focus()
+        || ed.drag.is_some()
+        || ed.selected_units().next().is_none()
+    {
         ui.data_mut(|data| data.remove::<(Key, Id)>(group_slot));
         return false;
-    };
-    let mut destination = center;
+    }
+    let mut nudged = false;
     // Process presses in event order so that two quick taps stay distinct,
     // even when both arrive in the same frame.
     let events = ui.input(|input| input.events.clone());
@@ -999,16 +1087,17 @@ fn nudge(ui: &Ui, response: &Response, ed: &mut Editor, enabled: bool) -> bool {
             Key::ArrowRight => vec2(1.0, 0.0),
             _ => continue,
         };
-        let group = group_slot.with((unit, key));
+        let group = group_slot.with((ed.selection, key));
         if !repeat {
             ed.keep_edit_group(None);
         }
-        destination += direction * SNAP * if modifiers.shift { 5.0 } else { 1.0 };
-        ed.move_unit_grouped(unit, destination, Some(group));
+        let offset = direction * SNAP * if modifiers.shift { 5.0 } else { 1.0 };
+        ed.move_selection(offset, Some(group));
+        nudged = true;
         ui.data_mut(|data| data.insert_temp(group_slot, (key, group)));
         ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
     }
-    destination != center
+    nudged
 }
 
 pub(crate) fn nudge_group(ctx: &Context) -> Option<Id> {
@@ -1072,20 +1161,25 @@ fn describe_canvas(
     }
     ui.ctx()
         .accesskit_node_builder(response.id.with("selection"), |node| {
-            let label = match ed.selection {
-                Some(Selection::Unit(id)) => ed
-                    .fs
-                    .unit(id)
-                    .map(|unit| format!("{} ({})", unit.name, unit.kind.label())),
-                Some(Selection::Stream(id)) => ed.fs.stream(id).map(|stream| {
-                    let kind = if ed.fs.stream_medium(id) == Some(PortMedium::Energy) {
-                        "Energy stream"
-                    } else {
-                        "Material stream"
-                    };
-                    format!("{} ({kind})", stream_tag_name(&ed.fs, stream))
-                }),
-                None => None,
+            let count = ed.selection_count();
+            let label = if count > 1 {
+                Some(format!("{count} items selected"))
+            } else {
+                match ed.selection {
+                    Some(Selection::Unit(id)) => ed
+                        .fs
+                        .unit(id)
+                        .map(|unit| format!("{} ({})", unit.name, unit.kind.label())),
+                    Some(Selection::Stream(id)) => ed.fs.stream(id).map(|stream| {
+                        let kind = if ed.fs.stream_medium(id) == Some(PortMedium::Energy) {
+                            "Energy stream"
+                        } else {
+                            "Material stream"
+                        };
+                        format!("{} ({kind})", stream_tag_name(&ed.fs, stream))
+                    }),
+                    None => None,
+                }
             };
             node.set_role(Role::Status);
             node.set_live(Live::Polite);
@@ -1093,17 +1187,36 @@ fn describe_canvas(
         });
 }
 
-fn start_drag(ed: &mut Editor, canvas: Rect, origin: Pos2, targets: HitTargets) -> Drag {
+fn start_drag(
+    ed: &mut Editor,
+    canvas: Rect,
+    origin: Pos2,
+    targets: HitTargets,
+    shift: bool,
+) -> Drag {
     if let Some(port) = port_at(ed, canvas, origin, targets.port_radius)
         && ed.fs.stream_at(port).is_none()
     {
         return Drag::Connecting { from: port };
     }
     if let Some(unit) = unit_at(ed, canvas, origin, targets) {
-        ed.selection = Some(Selection::Unit(unit));
+        ed.focus_selection(Selection::Unit(unit));
         let center = ed.layout.get(&unit).copied().unwrap_or_default();
         let grab = ed.viewport.to_world(canvas, origin) - center;
-        return Drag::Moving { unit, grab, center };
+        return Drag::Moving {
+            origin: center,
+            grab,
+            offset: Vec2::ZERO,
+        };
+    }
+    if shift
+        && !ed.fs.streams().any(|stream| {
+            stream_screen_route(ed, canvas, stream.id)
+                .is_some_and(|route| distance_to_polyline(origin, &route) <= STREAM_HIT_DISTANCE)
+        })
+    {
+        let start = ed.viewport.to_world(canvas, origin);
+        return Drag::Marquee { start, end: start };
     }
     Drag::Panning
 }
@@ -1163,7 +1276,7 @@ fn unit_at(ed: &Editor, canvas: Rect, p: Pos2, targets: HitTargets) -> Option<Un
     units.into_iter().rev().find_map(|unit| {
         let center = ed.unit_center(unit.id)?;
         let tolerance =
-            targets.unit_margin(ed.selection == Some(Selection::Unit(unit.id))) / ed.viewport.zoom;
+            targets.unit_margin(ed.selected(Selection::Unit(unit.id))) / ed.viewport.zoom;
         unit_block_rect(unit, center)
             .expand(tolerance)
             .contains(world)
