@@ -25,7 +25,9 @@ mod petroleum_light_ends;
 pub use petroleum_light_ends::{PetroleumLightEnd, petroleum_light_end};
 pub mod enrtl;
 pub mod if97;
+mod local_catalog;
 pub mod mea_pressure_screen;
+pub use local_catalog::{CatalogReaction, LocalCatalog};
 
 use serde::Deserialize;
 use thermo_types::{
@@ -93,6 +95,7 @@ enum Extension {
     Chemsep,
     /// PSRK critical constants and Cantera NASA7 for flue-gas species.
     FlueGas,
+    Local,
 }
 
 /// Immutable component from the checked embedded dataset.
@@ -132,6 +135,9 @@ impl Component {
     /// True for a characterised petroleum pseudo-component (#229).
     pub fn is_pseudo(&self) -> bool {
         self.0.pseudo.is_some()
+    }
+    pub fn is_local_catalog(&self) -> bool {
+        self.0.extension == Extension::Local
     }
     /// Inputs, derived constants and methods of a pseudo-component.
     pub fn pseudo_characterisation(&self) -> Option<&PseudoCharacterisation> {
@@ -296,6 +302,7 @@ fn primitive(a: &[f64; 7], t: f64, entropy: bool) -> f64 {
 #[derive(Debug, Clone)]
 pub struct ComponentDatabase {
     components: Vec<Component>,
+    local_version: Option<String>,
 }
 
 impl ComponentDatabase {
@@ -340,7 +347,25 @@ impl ComponentDatabase {
                         )));
                     }
                 }
-                Ok(Self { components })
+                Ok(Self {
+                    components,
+                    local_version: None,
+                })
+            })
+            .clone()
+    }
+
+    /// Built-in components plus the locally imported neutral compounds.
+    pub fn simulation() -> Result<Self, CalculationError> {
+        static DATABASE: std::sync::OnceLock<Result<ComponentDatabase, CalculationError>> =
+            std::sync::OnceLock::new();
+        DATABASE
+            .get_or_init(|| {
+                let mut database = Self::embedded()?;
+                if let Some(catalog) = LocalCatalog::load()? {
+                    catalog.extend(&mut database)?;
+                }
+                Ok(database)
             })
             .clone()
     }
@@ -487,6 +512,14 @@ impl ComponentDatabase {
                 data.source
             );
         }
+        if selected.iter().any(|c| c.is_local_catalog())
+            && let Some(version) = &self.local_version
+        {
+            data.version = format!("{}+local-aspen-{version}", data.version);
+            data.source.push_str(
+                "; local Aspen/HYSYS cubic constants with pinned Cantera NASA7 caloric data",
+            );
+        }
         data
     }
 
@@ -505,7 +538,10 @@ impl ComponentDatabase {
             }
             components.push(component);
         }
-        Ok(Self { components })
+        Ok(Self {
+            components,
+            local_version: self.local_version.clone(),
+        })
     }
 }
 

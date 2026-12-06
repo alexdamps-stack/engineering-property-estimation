@@ -60,7 +60,12 @@ pub fn pseudo_component_database(
             )));
         }
     }
-    ComponentDatabase::embedded()?.with_pseudo_components(pseudo_components)
+    let db = if component_ids.iter().any(|id| id.starts_with("aspen:")) {
+        ComponentDatabase::simulation()
+    } else {
+        ComponentDatabase::embedded()
+    }?;
+    db.with_pseudo_components(pseudo_components)
 }
 
 /// A cubic model over database components and pseudo-components in
