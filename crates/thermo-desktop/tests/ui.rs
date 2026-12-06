@@ -198,8 +198,10 @@ fn preferences_pages_open_from_file_and_keyboard_and_restore_focus() {
     h.get_by_role_and_label(Role::MenuItem, "File").click();
     h.run();
     let preferences = h.get_by_role_and_label(Role::MenuItem, "Preferences…");
-    let shortcut = h.ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma));
-    assert_eq!(preferences.accesskit_node().data().keyboard_shortcut(), Some(shortcut.as_str()));
+    assert_eq!(
+        preferences.accesskit_node().data().keyboard_shortcut(),
+        Some("Ctrl+,")
+    );
     preferences.focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -216,11 +218,9 @@ fn preferences_pages_open_from_file_and_keyboard_and_restore_focus() {
         assert_eq!(tab.accesskit_node().is_selected(), Some(true));
         h.get_by_role_and_label(Role::TabPanel, page);
     }
-    for key in [Key::Comma, Key::Equals, Key::Minus, Key::Num0, Key::F2] {
-        let modifiers = if key == Key::F2 { Modifiers::NONE } else { Modifiers::COMMAND };
-        let shortcut = h.ctx.format_shortcut(&egui::KeyboardShortcut::new(modifiers, key));
+    for shortcut in ["Ctrl+,", "Ctrl+= / Ctrl++", "Ctrl+−", "Ctrl+0", "F2"] {
         h.get_by_role_and_label(Role::TabPanel, "Keyboard")
-            .get_by_label(&shortcut);
+            .get_by_label(shortcut);
     }
     key(&mut h, Key::Escape);
     assert!(h.query_by_role(Role::Dialog).is_none());
@@ -266,7 +266,9 @@ fn appearance_preferences_survive_relaunch_and_can_be_reset() {
         14.0
     );
     open_menu_path(&mut reopened, &["View", "Theme"]);
-    reopened.get_by_role_and_label(Role::MenuItemRadio, "Follow system").click();
+    reopened
+        .get_by_role_and_label(Role::MenuItemRadio, "Follow system")
+        .click();
     reopened.run();
     assert_eq!(
         reopened.ctx.options(|options| options.theme_preference),
@@ -1735,7 +1737,10 @@ fn view_submenu_arrows_return_to_the_parent_and_preserve_radio_state() {
     key(&mut h, Key::ArrowRight);
     let system = h.get_by_role_and_label(Role::MenuItemRadio, "Follow system");
     assert!(system.is_focused());
-    assert_eq!(system.accesskit_node().data().toggled(), Some(Toggled::True));
+    assert_eq!(
+        system.accesskit_node().data().toggled(),
+        Some(Toggled::True)
+    );
     key(&mut h, Key::ArrowLeft);
     assert!(
         h.get_by_role_and_label(Role::MenuItem, "Theme")
@@ -1939,9 +1944,8 @@ fn tools_and_help_open_their_workspaces_and_dialogs() {
     key_with_modifiers(&mut h, Key::Slash, Modifiers::COMMAND);
     let shortcuts = h.get_by_role_and_label(Role::Dialog, "Keyboard shortcuts");
     shortcuts.get_by_label("F2");
-    for key in [Key::Equals, Key::Minus, Key::Num0] {
-        let shortcut = h.ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, key));
-        shortcuts.get_by_label(&shortcut);
+    for shortcut in ["Ctrl+= / Ctrl++", "Ctrl+−", "Ctrl+0", "Ctrl+Y / Ctrl+Shift+Z"] {
+        shortcuts.get_by_label(shortcut);
     }
 }
 

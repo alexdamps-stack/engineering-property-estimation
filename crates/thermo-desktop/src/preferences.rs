@@ -341,4 +341,3 @@ fn show_appearance(ui: &mut Ui, preferences: &mut Preferences) {
             ui.end_row();
         });
 }
-

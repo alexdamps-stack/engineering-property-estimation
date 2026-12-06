@@ -265,9 +265,7 @@ pub(crate) fn command(
     disabled: Option<&str>,
     check: Check,
 ) -> bool {
-    let shortcut = command
-        .shortcut
-        .map(|shortcut| ui.ctx().format_shortcut(&shortcut));
+    let shortcut = command.shortcut_label(ui.ctx());
     let (response, role) = match check {
         Check::None => {
             let mut button = Button::new(label);

@@ -118,7 +118,10 @@ impl CommandId {
             Self::Overlay(mode) => (mode.menu_label(), None),
             Self::Theme(preset) => (preferences::theme_label(preset), None),
             Self::InterfaceScale(scale) => (preferences::scale_label(scale), None),
-            Self::ScaleUp => ("Increase interface scale", Some(kb_shortcuts::ZOOM_IN_SECONDARY)),
+            Self::ScaleUp => (
+                "Increase interface scale",
+                Some(kb_shortcuts::ZOOM_IN_SECONDARY),
+            ),
             Self::ScaleDown => ("Decrease interface scale", Some(kb_shortcuts::ZOOM_OUT)),
             Self::ResetScale => ("Reset interface scale", Some(kb_shortcuts::ZOOM_RESET)),
             Self::Insert(kind) => (kind.label(), None),
@@ -142,12 +145,20 @@ impl CommandId {
             id: self,
             label,
             shortcut,
-            alternate_shortcut: if self == Self::Redo { shifted(Z) } else { None },
+            alternate_shortcut: match self {
+                Self::Redo => shifted(Z),
+                Self::ScaleUp => Some(kb_shortcuts::ZOOM_IN),
+                _ => None,
+            },
         }
     }
 }
 
 impl Command {
+    pub(crate) fn shortcut_label(&self, ctx: &Context) -> Option<String> {
+        self.shortcut.map(|shortcut| format_shortcut(ctx, shortcut))
+    }
+
     pub(crate) fn take_shortcut(&self, ctx: &Context) -> bool {
         [self.alternate_shortcut, self.shortcut]
             .into_iter()
@@ -293,8 +304,13 @@ impl Command {
             ScaleUp | ScaleDown | ResetScale => {
                 let current = app.preferences.appearance.scale;
                 let next = match self.id {
-                    ScaleUp => preferences::SCALES.into_iter().find(|&scale| scale > current),
-                    ScaleDown => preferences::SCALES.into_iter().rev().find(|&scale| scale < current),
+                    ScaleUp => preferences::SCALES
+                        .into_iter()
+                        .find(|&scale| scale > current),
+                    ScaleDown => preferences::SCALES
+                        .into_iter()
+                        .rev()
+                        .find(|&scale| scale < current),
                     _ => Some(100),
                 };
                 if let Some(scale) = next {
@@ -346,9 +362,7 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
     for id in [ResetScale, ScaleUp, ScaleDown] {
         let command = id.command();
-        if command.take_shortcut(ctx)
-            || (id == ScaleUp && ctx.input_mut(|input| input.consume_shortcut(&kb_shortcuts::ZOOM_IN)))
-        {
+        if command.take_shortcut(ctx) {
             command.execute(app, ctx, None);
             break;
         }
@@ -426,15 +440,47 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
     use CommandId::*;
     egui::Grid::new("shortcuts").striped(true).show(ui, |ui| {
         for id in [
-            New, Open, Save, SaveAs, Preferences, Solve, CancelSolve, Delete, Rename, Shortcuts,
-            ScaleUp, ScaleDown, ResetScale,
+            New,
+            Open,
+            Save,
+            SaveAs,
+            Preferences,
+            Undo,
+            Redo,
+            Cut,
+            Copy,
+            Paste,
+            Duplicate,
+            Solve,
+            CancelSolve,
+            Delete,
+            Rename,
+            Shortcuts,
+            ScaleUp,
+            ScaleDown,
+            ResetScale,
         ] {
             let command = id.command();
-            if let Some(shortcut) = command.shortcut {
+            if let Some(mut shortcut) = command.shortcut_label(ui.ctx()) {
+                if let Some(alternate) = command.alternate_shortcut {
+                    shortcut.push_str(" / ");
+                    shortcut.push_str(&format_shortcut(ui.ctx(), alternate));
+                }
                 ui.label(command.label.trim_end_matches('…'));
-                ui.label(ui.ctx().format_shortcut(&shortcut));
+                ui.label(shortcut);
                 ui.end_row();
             }
         }
     });
+}
+
+fn format_shortcut(ctx: &Context, shortcut: KeyboardShortcut) -> String {
+    let label = ctx.format_shortcut(&shortcut);
+    let key = shortcut.logical_key;
+    if matches!(key, Key::Comma | Key::Equals | Key::Minus | Key::Plus)
+        && let Some(prefix) = label.strip_suffix(key.name())
+    {
+        return format!("{prefix}{}", key.symbol_or_name());
+    }
+    label
 }
