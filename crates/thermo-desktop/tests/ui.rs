@@ -2785,28 +2785,27 @@ fn dragging_from_outlet_to_inlet_creates_a_stream() {
 
 #[test]
 fn comfortable_density_expands_canvas_port_targets() {
-    let mut h = harness(
-        two_units(UnitKind::Feed, UnitKind::Product),
-        egui::Theme::Dark,
-    );
-    let feed = unit_of_kind(&h, UnitKind::Feed);
-    let product = unit_of_kind(&h, UnitKind::Product);
-    let (a, b) = (PortRef::new(feed, 0), PortRef::new(product, 0));
-    let offset = vec2(0.0, -12.0);
-    let (pa, pb) = (nozzle(&h, a) + offset, nozzle(&h, b) + offset);
-    drag(&mut h, pa, pb);
-    assert!(h.state().editor().fs.stream_at(a).is_none());
-    h.get_by_label("Fit view").click();
-    h.run();
-
-    open_preferences(&mut h);
-    choose_preference(&mut h, "Density", "Comfortable");
-    key(&mut h, Key::Escape);
-    h.run();
-    let (pa, pb) = (nozzle(&h, a) + offset, nozzle(&h, b) + offset);
-    drag(&mut h, pa, pb);
-    let stream = h.state().editor().fs.stream_at(a).expect("stream created");
-    assert_eq!((stream.from, stream.to), (a, b));
+    for (density, connects) in [("Compact", false), ("Comfortable", true)] {
+        let mut h = harness(
+            two_units(UnitKind::Feed, UnitKind::Product),
+            egui::Theme::Dark,
+        );
+        open_preferences(&mut h);
+        choose_preference(&mut h, "Density", density);
+        key(&mut h, Key::Escape);
+        h.run();
+        let a = PortRef::new(unit_of_kind(&h, UnitKind::Feed), 0);
+        let b = PortRef::new(unit_of_kind(&h, UnitKind::Product), 0);
+        let offset = vec2(12.0, 0.0);
+        let (pa, pb) = (nozzle(&h, a) + offset, nozzle(&h, b) - offset);
+        drag(&mut h, pa, pb);
+        let stream = h.state().editor().fs.stream_at(a);
+        assert_eq!(
+            stream.map(|stream| (stream.from, stream.to)),
+            connects.then_some((a, b)),
+            "{density}"
+        );
+    }
 }
 
 #[test]
