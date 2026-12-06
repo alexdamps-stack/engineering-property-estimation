@@ -1,8 +1,7 @@
 # Architecture
 
-The workspace (`crates/*`) has eleven crates: nine library crates, the
-`thermo-cli` binary, and `thermo-desktop`, which builds the editor executable
-from a library target plus a thin `main.rs`.
+The workspace (`crates/*`) contains the shared calculation libraries, the
+`thermo-cli` command, and two native desktop applications.
 
 - `thermo-types`, `thermo-data` and `thermo-models` provide validated inputs,
   embedded component data and native homogeneous calculations: PR/PR-BM
@@ -57,6 +56,12 @@ from a library target plus a thin `main.rs`.
   `thermo-types`. egui is the selected GUI framework (see the
   [flowsheet and interface proposal](flowsheet-and-ui.md), section 4.7).
   Canvas layout, zoom, and selection stay in the desktop crate.
+- `block-balance` owns block diagrams, balance equations, and Sankey
+  projections. Its independent desktop app, `block-balance-desktop`, opens
+  `.balance.json` documents and exports charts and balance tables.
+  Both desktop apps use the same package construction and utility evaluation
+  routines in `property-packages`. The balance app's dependency tree reaches
+  those libraries directly. [Block Flow & Sankey development plan](block-flow-sankey-development-plan.md)
 
 ## Fundamental engine constraint
 

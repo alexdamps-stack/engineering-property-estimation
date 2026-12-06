@@ -1,0 +1,13 @@
+[package]
+name = "engineering-desktop-style"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Shared desktop typography and control sizing for Engineering Tools."
+
+[lints]
+workspace = true
+
+[dependencies]
+egui = "0.37.0"

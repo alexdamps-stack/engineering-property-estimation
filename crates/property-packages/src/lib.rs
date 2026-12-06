@@ -9,6 +9,12 @@ pub mod utility_air;
 pub use eos_cg::EosCgPackage;
 mod flowsheet;
 pub use flowsheet::{FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage, PhaseRole};
+mod selection;
+pub mod utility;
+pub use selection::{
+    PackageBuildError, PackageChoice, PackageInput, PackageMetadata, available_components,
+    available_components_for,
+};
 mod liquid_density;
 // The engineering liquid density (#228), re-exported for unit and project code.
 pub use thermo_models::{CostaldLiquidDensity, EngineeringLiquidDensity};
@@ -219,6 +225,14 @@ impl EquilibriumState {
         self.phases
             .iter()
             .map(|p| p.phase_fraction * p.state.enthalpy)
+            .sum()
+    }
+
+    /// Phase-weighted mixture molar mass in kg/mol.
+    pub fn molar_mass_kg_mol(&self) -> f64 {
+        self.phases
+            .iter()
+            .map(|phase| phase.phase_fraction * phase.state.mass_density * phase.state.molar_volume)
             .sum()
     }
 

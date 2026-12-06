@@ -1,0 +1,21 @@
+[package]
+name = "block-balance-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Standalone block flow and Sankey desktop application."
+
+[lints]
+workspace = true
+
+[dependencies]
+block-balance = { path = "../block-balance" }
+eframe = { version = "0.37.0", features = ["persistence"] }
+engineering-desktop-style = { path = "../engineering-desktop-style" }
+rfd = "0.18"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37.0", features = ["eframe"] }
+roxmltree = "0.21"
+tempfile = "3"

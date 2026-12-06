@@ -57,6 +57,14 @@ jobs:
         run: python validation/consolidate-tolerances.py
       - name: Lint workspace
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Verify the block balance app has no simulator dependency
+        shell: pwsh
+        run: |
+          $dependencies = cargo tree -p block-balance-desktop --locked --prefix none --edges normal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($dependencies -match '^(thermo-desktop|flowsheet-core|flowsheet-project) v') {
+            throw 'The standalone block balance app depends on a simulator crate.'
+          }
       - name: Test workspace
         run: cargo test --workspace --locked
       - name: Upload new and diff images of failed UI snapshots
