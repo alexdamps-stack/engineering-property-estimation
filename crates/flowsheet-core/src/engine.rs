@@ -338,17 +338,52 @@ impl Flowsheet {
         Ok(order)
     }
 
+    /// Upstream-to-downstream order over streams, including every unit.
+    /// Recycle loops are ordered with the solver's automatic tear streams omitted.
+    /// Any remaining units follow in identifier order.
+    pub fn flow_order(&self) -> Vec<UnitId> {
+        let order = self.order_units(
+            self.streams()
+                .map(|stream| (stream.from.unit, stream.to.unit)),
+        );
+        if order.len() == self.units().count() {
+            return order;
+        }
+        self.flow_order_without(&self.automatic_tears())
+    }
+
+    fn flow_order_without(&self, tears: &BTreeSet<StreamId>) -> Vec<UnitId> {
+        let mut order = self.order_units(
+            self.streams()
+                .filter(|stream| !tears.contains(&stream.id))
+                .map(|stream| (stream.from.unit, stream.to.unit)),
+        );
+        if order.len() < self.units().count() {
+            let ordered: BTreeSet<_> = order.iter().copied().collect();
+            order.extend(
+                self.units()
+                    .map(|unit| unit.id)
+                    .filter(|id| !ordered.contains(id)),
+            );
+        }
+        order
+    }
+
     /// Kahn topological order over specification writes and streams accepted by
     /// `keep`, ties broken by unit identifier. A short order indicates a cycle.
     pub(crate) fn kahn_order(&self, keep: impl Fn(&Stream) -> bool) -> Vec<UnitId> {
+        self.order_units(
+            self.streams()
+                .filter(|s| keep(s))
+                .map(|s| (s.from.unit, s.to.unit))
+                .chain(self.link_plan().edges),
+        )
+    }
+
+    fn order_units(&self, edges: impl IntoIterator<Item = (UnitId, UnitId)>) -> Vec<UnitId> {
         let mut incoming: BTreeMap<_, usize> = self.units().map(|u| (u.id, 0)).collect();
         let mut successors = BTreeMap::<UnitId, Vec<UnitId>>::new();
-        for (from, to) in self
-            .streams()
-            .filter(|s| keep(s))
-            .map(|s| (s.from.unit, s.to.unit))
-            .chain(self.link_plan().edges)
-        {
+        for (from, to) in edges {
             *incoming.get_mut(&to).expect("checked topology") += 1;
             successors.entry(from).or_default().push(to);
         }
@@ -1941,4 +1976,40 @@ pub(crate) fn balance(
         potential_energy_change_w,
         reaction,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flow_order_keeps_every_unit_when_tears_leave_a_cycle() {
+        let mut fs = Flowsheet::new();
+        let heater = fs.add_unit(UnitKind::Heater);
+        let product = fs.add_unit(UnitKind::Product);
+        let cooler = fs.add_unit(UnitKind::Cooler);
+        let feed = fs.add_unit(UnitKind::Feed);
+        fs.connect(PortRef::new(heater, 1), PortRef::new(cooler, 0))
+            .unwrap();
+        fs.connect(PortRef::new(cooler, 1), PortRef::new(heater, 0))
+            .unwrap();
+        let unrelated_tear = fs
+            .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+
+        assert_eq!(
+            fs.order_units([(heater, cooler), (cooler, heater)]),
+            [product, feed]
+        );
+        assert_eq!(
+            fs.flow_order_without(&BTreeSet::from([unrelated_tear])),
+            [product, feed, heater, cooler]
+        );
+        let order = fs.flow_order();
+        assert_eq!(order.len(), 4);
+        assert_eq!(
+            order.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([heater, product, cooler, feed])
+        );
+    }
 }

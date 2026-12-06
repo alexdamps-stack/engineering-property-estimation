@@ -3,18 +3,23 @@
 use std::borrow::Cow;
 
 use eframe::egui::{
-    self, Context, Event, Id, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand,
+    self, Context, Event, FocusDirection, Id, Key, KeyboardShortcut, Modifiers, Popup, Pos2,
+    Response, Ui, ViewportCommand,
+    accesskit::{Action, HasPopup},
     gui_zoom::kb_shortcuts,
 };
 use flowsheet_core::UnitKind;
 
-use super::{FlowsheetApp, Pending, WorkspaceTab, place_unit};
+use super::{FlowsheetApp, Pending, WorkspaceTab, palette_categories, palette_kinds, place_unit};
 use crate::appearance::ThemePreset;
+use crate::canvas::MenuRequest;
 use crate::canvas_dialog::CanvasDialog;
-use crate::editor::{Editor, SolveBlocker};
+use crate::editor::{Editor, Selection, SolveBlocker};
+use crate::menu_bar;
 use crate::panels::{self, ProjectAction};
 use crate::preferences::{self, PreferencesWindow};
 use crate::stream_overlay::StreamOverlay;
+use crate::view::snap;
 
 mod dialog;
 pub(super) use dialog::CommandDialog;
@@ -51,6 +56,10 @@ pub(crate) enum CommandId {
     Duplicate,
     Delete,
     Rename,
+    OpenInspector,
+    ShowValues,
+    ShowInStreamTable,
+    Disconnect,
     Fit,
     CopyTable,
     Overlay(StreamOverlay),
@@ -113,6 +122,10 @@ impl CommandId {
             Self::Duplicate => ("Duplicate", cmd(D)),
             Self::Delete => ("Delete", plain(Delete)),
             Self::Rename => ("Rename tag…", plain(F2)),
+            Self::OpenInspector => ("Open inspector", plain(Enter)),
+            Self::ShowValues => ("Show values", None),
+            Self::ShowInStreamTable => ("Show in stream table", None),
+            Self::Disconnect => ("Disconnect", None),
             Self::Fit => ("Fit view", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
             Self::Overlay(mode) => (mode.menu_label(), None),
@@ -215,8 +228,11 @@ impl Command {
                 Some("Select a unit on the canvas first.".into())
             }
             Paste if !editor.can_paste() => Some("Copy or cut a unit first.".into()),
-            Delete | Rename if editor.selection.is_none() => {
+            Delete | Rename | OpenInspector | ShowInStreamTable if editor.selection.is_none() => {
                 Some("Select equipment or a stream first.".into())
+            }
+            ShowValues | Disconnect if !matches!(editor.selection, Some(Selection::Stream(_))) => {
+                Some("Select a stream first.".into())
             }
             Components | PropertyModel | Workbench(_) | InventoryStudy
                 if editor.package.is_none() =>
@@ -245,6 +261,16 @@ impl Command {
     }
 
     pub(crate) fn execute(&self, app: &mut FlowsheetApp, ctx: &Context, return_focus: Option<Id>) {
+        self.execute_at(app, ctx, return_focus, None);
+    }
+
+    fn execute_at(
+        &self,
+        app: &mut FlowsheetApp,
+        ctx: &Context,
+        return_focus: Option<Id>,
+        position: Option<Pos2>,
+    ) {
         use CommandId::*;
         let return_focus = return_focus.or_else(|| ctx.memory(|mem| mem.focused()));
         // The property editors need a focus target even when started outside a menu.
@@ -280,7 +306,7 @@ impl Command {
             }
             Paste | Duplicate => {
                 let added = if self.id == Paste {
-                    app.editor.paste()
+                    app.editor.paste_at(position)
                 } else {
                     app.editor.duplicate()
                 };
@@ -288,8 +314,17 @@ impl Command {
                     ctx.request_repaint();
                 }
             }
-            Delete => app.editor.delete_selection(),
+            Delete | Disconnect => app.editor.delete_selection(),
             Rename => app.command_dialog = CommandDialog::rename(&app.editor, return_focus),
+            OpenInspector | ShowValues => {
+                app.workspace_layout.inspector.visible = true;
+                ctx.request_repaint();
+            }
+            ShowInStreamTable => {
+                app.bottom_tab = panels::BottomTab::StreamTable;
+                app.workspace_layout.results.visible = true;
+                ctx.request_repaint();
+            }
             Fit => app.editor.fit_requested = true,
             CopyTable => {
                 ctx.copy_text(panels::stream_table_tsv(&mut app.editor));
@@ -319,7 +354,12 @@ impl Command {
             }
             Insert(kind) => {
                 app.select_workspace_tab(WorkspaceTab::Flowsheet);
-                place_unit(&mut app.editor, kind);
+                if let Some(position) = position {
+                    app.editor.try_add_unit_at(kind, position);
+                    ctx.request_repaint();
+                } else {
+                    place_unit(&mut app.editor, kind);
+                }
             }
             Connect => app.canvas_dialog = Some(CanvasDialog::connect(trigger())),
             ConnectEnergy => {
@@ -387,7 +427,7 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     let solve = Solve.command();
     if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
         && !ctx.egui_wants_keyboard_input()
-        && solve.shortcut_pressed(ctx)
+        && solve.take_shortcut(ctx)
     {
         solve.execute(app, ctx, None);
     }
@@ -421,17 +461,27 @@ pub(super) fn show_items(
     trigger: Id,
     items: impl IntoIterator<Item = CommandId>,
 ) {
+    show_items_at(app, ui, trigger, items, None);
+}
+
+fn show_items_at(
+    app: &mut FlowsheetApp,
+    ui: &mut Ui,
+    trigger: Id,
+    items: impl IntoIterator<Item = CommandId>,
+    position: Option<Pos2>,
+) {
     for id in items {
         let command = id.command();
         let disabled = command.disabled_reason(app);
-        if crate::menu_bar::command(
+        if menu_bar::command(
             ui,
             &command,
             &command.menu_label(&app.editor),
             disabled.as_deref(),
             command.check(app),
         ) {
-            command.execute(app, ui.ctx(), Some(trigger));
+            command.execute_at(app, ui.ctx(), Some(trigger), position);
         }
     }
 }
@@ -455,6 +505,7 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
             CancelSolve,
             Delete,
             Rename,
+            OpenInspector,
             Shortcuts,
             ScaleUp,
             ScaleDown,
@@ -483,4 +534,113 @@ fn format_shortcut(ctx: &Context, shortcut: KeyboardShortcut) -> String {
         return format!("{prefix}{}", key.symbol_or_name());
     }
     label
+}
+
+pub(super) fn canvas_menu(
+    app: &mut FlowsheetApp,
+    response: &Response,
+    request: Option<MenuRequest>,
+    dialog_open: bool,
+) {
+    use CommandId::*;
+    let ctx = &response.ctx;
+    let id = Popup::default_response_id(response);
+    if dialog_open {
+        Popup::close_id(ctx, id);
+        return;
+    }
+    ctx.accesskit_node_builder(response.id, |node| {
+        node.set_has_popup(HasPopup::Menu);
+        node.add_action(Action::ShowContextMenu);
+    });
+    if let Some(request) = request {
+        let ed = &app.editor;
+        let position = snap(ed.viewport.to_world(response.rect, request.anchor));
+        ctx.data_mut(|data| data.insert_temp(id, (request.anchor, position, request.keyboard)));
+        Popup::open_id(ctx, id);
+    } else if !Popup::is_any_open(ctx) && response.has_focus() {
+        let solve = Solve.command();
+        let inspect = OpenInspector.command();
+        if solve.take_shortcut(ctx) {
+            solve.execute(app, ctx, Some(response.id));
+        } else if matches!(app.editor.selection, Some(Selection::Unit(_)))
+            && inspect.take_shortcut(ctx)
+        {
+            inspect.execute(app, ctx, Some(response.id));
+        }
+    }
+    if !Popup::is_id_open(ctx, id) {
+        return;
+    }
+    let Some((anchor, position, keyboard)) =
+        ctx.data(|data| data.get_temp::<(Pos2, Pos2, bool)>(id))
+    else {
+        return;
+    };
+    let selection = app.editor.selection;
+    let name = match selection {
+        Some(Selection::Unit(_)) => "Unit context menu",
+        Some(Selection::Stream(_)) => "Stream context menu",
+        None => "Canvas context menu",
+    };
+    let popup = Popup::menu(response)
+        .open_memory(None)
+        .at_position(anchor)
+        .accessible_name(name)
+        .style(crate::ui_style::menu)
+        .show(|ui| {
+            if keyboard && !ui.is_sizing_pass() {
+                response.request_focus();
+                ui.memory_mut(|mem| mem.move_focus(FocusDirection::Down));
+                ui.data_mut(|data| data.insert_temp(id, (anchor, position, false)));
+            }
+            let rows = |app: &mut FlowsheetApp, ui: &mut Ui, ids: &[CommandId]| {
+                show_items_at(app, ui, response.id, ids.iter().copied(), Some(position));
+            };
+            match selection {
+                Some(Selection::Unit(_)) => rows(
+                    app,
+                    ui,
+                    &[
+                        OpenInspector,
+                        Rename,
+                        Connect,
+                        ShowInStreamTable,
+                        Cut,
+                        Copy,
+                        Duplicate,
+                        Delete,
+                    ],
+                ),
+                Some(Selection::Stream(_)) => {
+                    rows(app, ui, &[ShowValues, ShowInStreamTable, Disconnect])
+                }
+                None => {
+                    menu_bar::submenu(ui, "Add unit here", |ui| {
+                        for category in palette_categories() {
+                            menu_bar::submenu(ui, category.label(), |ui| {
+                                show_items_at(
+                                    app,
+                                    ui,
+                                    response.id,
+                                    palette_kinds(category).map(Insert),
+                                    Some(position),
+                                );
+                            });
+                        }
+                    });
+                    rows(app, ui, &[Paste, Fit]);
+                    menu_bar::submenu(ui, "Stream overlay", |ui| {
+                        rows(app, ui, &StreamOverlay::ALL.map(Overlay));
+                    });
+                }
+            }
+        });
+    if popup.is_some_and(|popup| popup.response.should_close())
+        && !ctx.input(|input| input.pointer.any_click())
+    {
+        ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        response.request_focus();
+        ctx.request_repaint();
+    }
 }

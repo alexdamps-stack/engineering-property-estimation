@@ -375,7 +375,8 @@ impl eframe::App for FlowsheetApp {
         if self.allow_close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-        self.editor.keep_edit_group(crate::editor::edit_field(&ctx));
+        self.editor
+            .keep_edit_group(canvas::nudge_group(&ctx).or_else(|| crate::editor::edit_field(&ctx)));
         // Automatic recalculation waits until no pointer drag is in progress,
         // so dragging a value does not start a solve per frame.
         if !self.editing_project_properties()
@@ -637,18 +638,20 @@ impl FlowsheetApp {
                     &mut self.diagnostic_notice,
                 );
             });
-        // Let the menu bar, Units or Model consume Escape before it can cancel a solve.
-        if cancel_solve_on_escape && CommandId::CancelSolve.command().shortcut_pressed(ctx) {
-            ed.cancel_solve();
-        }
         let previous_canvas = ed.canvas_rect;
         let reveal = self.reveal_unit;
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            canvas::show_revealing(ui, ed, dialog_open, reveal, overlay.as_ref());
+            let (response, menu) =
+                canvas::show_revealing(ui, &mut self.editor, dialog_open, reveal, overlay.as_ref());
+            commands::canvas_menu(self, &response, menu, dialog_open);
         });
+        // Let the menu bar, canvas and dialogs handle their own Escape first.
+        if cancel_solve_on_escape && CommandId::CancelSolve.command().shortcut_pressed(ctx) {
+            self.editor.cancel_solve();
+        }
         if reveal.is_some() {
             // Opening the inspector can grow it over several layout passes.
-            if ed.canvas_rect == previous_canvas && !ctx.will_discard() {
+            if self.editor.canvas_rect == previous_canvas && !ctx.will_discard() {
                 self.reveal_unit = None;
             } else {
                 ctx.request_repaint();

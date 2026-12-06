@@ -153,6 +153,15 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
         h.run();
         assert_eq!(h.ctx.global_style().visuals.panel_fill, panel, "{name}");
         assert!(fill(&h, true, canvas), "{name} CAD canvas");
+        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+            .focus();
+        h.run();
+        key(&mut h, Key::Menu);
+        assert!(
+            h.get_by_role_and_label(Role::MenuItem, "Add unit here")
+                .is_focused()
+        );
+        key(&mut h, Key::Escape);
     }
     assert_eq!(
         project,
@@ -3011,6 +3020,320 @@ fn delete_needs_the_delete_key_over_the_canvas() {
     assert!(h.state().editor().fs.unit(cooler).is_none());
 }
 
+fn right_click_at(h: &mut Harness<FlowsheetApp>, pos: Pos2) {
+    h.event(Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run();
+}
+
+#[test]
+fn canvas_context_menus_select_objects_and_run_shared_commands() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let cooler = unit_of_kind(&h, UnitKind::Cooler);
+    let ed = h.state().editor();
+    let stream = ed.fs.stream_at(PortRef::new(cooler, 0)).unwrap().id;
+    h.get_by_label("Inspector").click();
+    h.get_by_label("Results").click();
+    h.run();
+
+    // Panel toggles change the viewport's framing.
+    let center = to_screen(&h, h.state().editor().layout[&cooler]);
+    right_click_at(&mut h, center);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(cooler)));
+    let menu = h.get_by_role_and_label(Role::Menu, "Unit context menu");
+    for label in [
+        "Connect…",
+        "Show in stream table",
+        "Cut",
+        "Copy",
+        "Duplicate",
+    ] {
+        menu.get_by_role_and_label(Role::MenuItem, label);
+    }
+    for (label, key) in [
+        ("Open inspector", Key::Enter),
+        ("Rename tag…", Key::F2),
+        ("Delete", Key::Delete),
+    ] {
+        let expected = h
+            .ctx
+            .format_shortcut(&egui::KeyboardShortcut::new(Modifiers::NONE, key));
+        let row = menu.get_by_role_and_label(Role::MenuItem, label);
+        assert_eq!(
+            row.accesskit_node().data().keyboard_shortcut(),
+            Some(expected.as_str())
+        );
+    }
+    assert!(menu.query_by_label("Rotate").is_none());
+    key(&mut h, Key::Escape);
+
+    key_with_modifiers(&mut h, Key::F10, Modifiers::SHIFT);
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Open inspector")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::TextInput, "Tag");
+    assert!(
+        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+            .is_focused()
+    );
+
+    h.get_by_label("Inspector").click();
+    h.run();
+    let ed = h.state().editor();
+    let source = ed.fs.stream(stream).unwrap().from;
+    let kind = ed.fs.unit(source.unit).unwrap().kind;
+    let route = stream_route(
+        port_pos(kind, ed.layout[&source.unit], source.port),
+        port_exit(kind, source.port),
+        port_pos(UnitKind::Cooler, ed.layout[&cooler], 0),
+    );
+    let on_line = to_screen(&h, route[0].lerp(route[1], 0.25));
+    right_click_at(&mut h, on_line);
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(stream))
+    );
+    let menu = h.get_by_role_and_label(Role::Menu, "Stream context menu");
+    menu.get_by_role_and_label(Role::MenuItem, "Show values")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Stream");
+
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::Menu);
+    let menu = h.get_by_role_and_label(Role::Menu, "Stream context menu");
+    menu.get_by_role_and_label(Role::MenuItem, "Show in stream table")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Grid, "Stream results");
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(stream))
+    );
+
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::Menu);
+    h.get_by_role_and_label(Role::MenuItem, "Disconnect")
+        .click();
+    h.run();
+    assert!(h.state().editor().fs.stream(stream).is_none());
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert!(h.state().editor().fs.stream(stream).is_some());
+}
+
+#[test]
+fn empty_canvas_context_menu_places_pasted_and_new_units_at_the_anchor() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use thermo_desktop::view::snap;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Light);
+    let at = h.state().editor().canvas_rect.center();
+    let world_at = |h: &Harness<FlowsheetApp>, at| {
+        let ed = h.state().editor();
+        snap(ed.viewport.to_world(ed.canvas_rect, at))
+    };
+    let first = world_at(&h, at);
+    right_click_at(&mut h, at);
+    let menu = h.get_by_role_and_label(Role::Menu, "Canvas context menu");
+    menu.get_by_role_and_label(Role::MenuItem, "Fit view");
+    menu.get_by_role_and_label(Role::MenuItem, "Stream overlay");
+    let paste = menu.get_by_role_and_label(Role::MenuItem, "Paste");
+    assert!(paste.accesskit_node().is_disabled());
+    assert_eq!(
+        paste.accesskit_node().data().description(),
+        Some("Copy or cut a unit first.")
+    );
+    for label in ["Add unit here", "Streams"] {
+        h.get_by_role_and_label(Role::MenuItem, label).focus();
+        h.run();
+        key(&mut h, Key::ArrowRight);
+    }
+    assert!(h.get_by_role_and_label(Role::MenuItem, "Feed").is_focused());
+    key(&mut h, Key::Enter);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    assert_eq!(h.state().editor().layout[&feed], first);
+
+    let feed_at = to_screen(&h, first);
+    right_click_at(&mut h, feed_at);
+    h.get_by_role_and_label(Role::MenuItem, "Copy").click();
+    h.run();
+    let second_at = feed_at + vec2(130.0, -70.0);
+    let second = world_at(&h, second_at);
+    right_click_at(&mut h, second_at);
+    assert_eq!(h.state().editor().selection, None);
+    h.get_by_role_and_label(Role::MenuItem, "Paste").click();
+    h.run();
+    let ed = h.state().editor();
+    let Some(Selection::Unit(pasted)) = ed.selection else {
+        panic!("pasted unit not selected")
+    };
+    assert_ne!(pasted, feed);
+    assert_eq!(ed.layout[&pasted], second);
+}
+
+#[test]
+fn canvas_menu_and_travel_work_at_comfortable_density_and_150_percent_scale() {
+    use egui::accesskit::Role;
+    use thermo_desktop::view::SNAP;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_preferences(&mut h);
+    choose_preference(&mut h, "Density", "Comfortable");
+    choose_preference(&mut h, "Interface scale", "150 %");
+    key(&mut h, Key::Escape);
+
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    let ed = h.state().editor();
+    let Some(Selection::Unit(unit)) = ed.selection else {
+        panic!("canvas travel did not select a unit");
+    };
+    let start = ed.layout[&unit];
+    key(&mut h, Key::Menu);
+    let menu = h.get_by_role_and_label(Role::Menu, "Unit context menu");
+    assert!(menu.get_by_label("Open inspector").is_focused());
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(menu.get_by_label("Delete").rect())
+    );
+    key(&mut h, Key::Escape);
+
+    key(&mut h, Key::ArrowUp);
+    assert_eq!(h.state().editor().layout[&unit], start - vec2(0.0, SNAP));
+}
+
+#[test]
+fn canvas_keyboard_travel_announces_flow_order_and_exits_at_both_ends() {
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(430.0, 130.0));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(130.0, 130.0));
+    let stream = ed
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    ed.selection = None;
+    let labels = [
+        (
+            Selection::Unit(feed),
+            format!("{} (Feed)", ed.fs.unit(feed).unwrap().name),
+        ),
+        (
+            Selection::Unit(product),
+            format!("{} (Product)", ed.fs.unit(product).unwrap().name),
+        ),
+        (
+            Selection::Stream(stream),
+            format!("S{} (Material stream)", stream.0),
+        ),
+    ];
+    let mut h = harness(app, egui::Theme::Light);
+    let canvas_focused = |h: &Harness<FlowsheetApp>| {
+        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+            .is_focused()
+    };
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    for (selected, label) in &labels {
+        key(&mut h, Key::Tab);
+        assert!(canvas_focused(&h));
+        assert_eq!(h.state().editor().selection, Some(*selected));
+        assert_eq!(
+            h.get_by_role_and_label(Role::Status, label)
+                .accesskit_node()
+                .data()
+                .live(),
+            Some(Live::Polite)
+        );
+    }
+    key(&mut h, Key::Tab);
+    assert!(!canvas_focused(&h));
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    for (selected, _) in labels[..2].iter().rev() {
+        key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+        assert!(canvas_focused(&h));
+        assert_eq!(h.state().editor().selection, Some(*selected));
+    }
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(!canvas_focused(&h));
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::Escape);
+    assert!(canvas_focused(&h));
+    assert_eq!(h.state().editor().selection, None);
+    h.get_by_role_and_label(Role::Status, "No canvas selection");
+}
+
+#[test]
+fn held_canvas_nudges_form_one_undo_step_and_taps_stay_separate() {
+    use egui::accesskit::Role;
+    use thermo_desktop::view::SNAP;
+
+    let mut app = FlowsheetApp::default();
+    let original = egui::pos2(200.0, 150.0);
+    let unit = app.editor_mut().add_unit_at(UnitKind::Feed, original);
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    let position = |h: &Harness<FlowsheetApp>| h.state().editor().layout[&unit];
+    for (pressed, repeat) in [(true, false), (true, true), (true, true), (false, false)] {
+        h.event(Event::Key {
+            key: Key::ArrowRight,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    let after_hold = original + vec2(3.0 * SNAP, 0.0);
+    assert_eq!(position(&h), after_hold);
+    key_with_modifiers(&mut h, Key::ArrowRight, Modifiers::SHIFT);
+    let after_jump = after_hold + vec2(5.0 * SNAP, 0.0);
+    assert_eq!(position(&h), after_jump);
+    key(&mut h, Key::ArrowRight);
+    assert_eq!(position(&h), after_jump + vec2(SNAP, 0.0));
+    for target in [after_jump, after_hold, original] {
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(position(&h), target);
+    }
+    key_with_modifiers(&mut h, Key::Y, Modifiers::COMMAND);
+    assert_eq!(position(&h), after_hold);
+    assert!(
+        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+            .is_focused()
+    );
+}
+
 #[test]
 fn keys_in_project_setup_do_not_edit_the_flowsheet_or_cancel_the_solve() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
@@ -5033,7 +5356,10 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
 
     let canvas = h.state().editor().canvas_rect.center();
     click_at(&mut h, canvas);
-    assert!(!h.ctx.egui_wants_keyboard_input());
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::Pane, "Flowsheet canvas")
+            .is_focused()
+    );
     key(&mut h, Key::F5);
     let ed = h.state().editor();
     assert!(!ed.is_solving());

@@ -1208,6 +1208,7 @@ mod tests {
         let mut sorted = cycle.clone();
         sorted.sort();
         assert_eq!(sorted, vec![mix, heater, sep]);
+        assert_eq!(fs.flow_order(), vec![mix, heater, sep]);
     }
 
     #[test]

@@ -4,8 +4,10 @@
 //! and CAD-like grips and snap markers.
 
 use eframe::egui::{
-    Align2, Color32, FontId, Galley, Key, PointerButton, Pos2, Rect, Response, Sense, Shape,
-    Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Color32, Context, Event, FocusDirection, FontId, Galley, Id, Key, Modifiers,
+    PointerButton, Popup, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo,
+    accesskit::{Action, Live, Role},
+    pos2, vec2,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -97,18 +99,33 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     show_revealing(ui, ed, dialog_open, None, None);
 }
 
+pub(crate) struct MenuRequest {
+    pub(crate) anchor: Pos2,
+    pub(crate) keyboard: bool,
+}
+
 pub(crate) fn show_revealing(
     ui: &mut Ui,
     ed: &mut Editor,
     dialog_open: bool,
     reveal: Option<UnitId>,
     overlay: Option<&OverlayData>,
-) {
-    let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
-    let canvas = response.rect;
+) -> (Response, Option<MenuRequest>) {
+    let id = ui.make_persistent_id("flowsheet_canvas");
+    let old_selection = ed.selection;
+    let keyboard_enabled = !dialog_open && !Popup::is_any_open(ui.ctx());
+    // Handle travel before the response registers for egui's Tab navigation.
+    // At either end, leave the event available to move focus out of the canvas.
+    let traveled = if keyboard_enabled {
+        travel(ui, ed, id)
+    } else {
+        false
+    };
+    let (_, canvas) = ui.allocate_space(ui.available_size());
+    let response = ui.interact(canvas, id, Sense::click_and_drag());
     let resized = ed.canvas_rect.size() != canvas.size();
     ed.canvas_rect = canvas;
-    let painter = painter.with_clip_rect(canvas);
+    let painter = ui.painter().with_clip_rect(canvas);
     let theme = Theme::for_ui(ui);
     let targets = HitTargets::for_ui(ui);
 
@@ -133,7 +150,14 @@ pub(crate) fn show_revealing(
         }
     }
     handle_view_input(ui, &response, ed, canvas);
-    handle_edit_input(ui, &response, ed, canvas, dialog_open, targets);
+    handle_edit_input(ui, &response, ed, canvas, keyboard_enabled, targets);
+    let nudged = nudge(ui, &response, ed, keyboard_enabled);
+    if (traveled || nudged)
+        && let Some(at) = selection_position(ed, canvas)
+        && !canvas.shrink(24.0).contains(at)
+    {
+        ed.viewport.pan += canvas.center() - at;
+    }
     if ed.viewport != before_input {
         ed.refit_on_resize = false;
     }
@@ -241,15 +265,37 @@ pub(crate) fn show_revealing(
             (distance_to_polyline(p, route) <= STREAM_HIT_DISTANCE).then_some(*id)
         })
     };
+    let secondary = response.secondary_clicked();
+    let clicked = response.clicked_by(PointerButton::Primary) || secondary;
     if !dialog_open
-        && response.clicked()
+        && clicked
         && let Some(p) = response.interact_pointer_pos()
     {
+        response.request_focus();
         ed.selection = unit_at(ed, canvas, p, targets)
             .map(Selection::Unit)
             .or_else(|| tag_at(p).map(|tag| Selection::Stream(tag.id)))
             .or_else(|| marker_at(p).map(Selection::Stream))
             .or_else(|| route_at(p).map(Selection::Stream));
+    }
+    let menu = if !dialog_open && secondary {
+        response.interact_pointer_pos().map(|anchor| MenuRequest {
+            anchor,
+            keyboard: false,
+        })
+    } else if keyboard_enabled && context_menu_requested(ui, &response) {
+        let anchor = selection_position(ed, canvas)
+            .filter(|&p| canvas.contains(p))
+            .unwrap_or_else(|| canvas.center());
+        Some(MenuRequest {
+            anchor,
+            keyboard: true,
+        })
+    } else {
+        None
+    };
+    if old_selection != ed.selection {
+        ui.request_repaint();
     }
     let hovered_stream = hover
         .filter(|_| idle && hovered_port.is_none() && hovered_unit.is_none())
@@ -484,6 +530,8 @@ pub(crate) fn show_revealing(
     if !dialog_open {
         theme.focus_outline(ui, &response, 2.0);
     }
+    describe_canvas(ui, &response, ed, dialog_open);
+    (response, menu)
 }
 
 /// Status badge: `!` underspecified, check mark solved, triangle warning,
@@ -758,7 +806,7 @@ fn handle_edit_input(
     response: &Response,
     ed: &mut Editor,
     canvas: Rect,
-    dialog_open: bool,
+    keyboard_enabled: bool,
     targets: HitTargets,
 ) {
     let press_origin = ui.input(|i| i.pointer.press_origin());
@@ -800,7 +848,7 @@ fn handle_edit_input(
         }
     }
 
-    if !dialog_open && !ui.ctx().egui_wants_keyboard_input() {
+    if keyboard_enabled && (response.has_focus() || !ui.ctx().egui_wants_keyboard_input()) {
         // Keep Delete scoped to the canvas. Backspace follows text editing
         // conventions in the properties panel.
         if response.hovered() {
@@ -809,8 +857,163 @@ fn handle_edit_input(
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             ed.drag = None;
             ed.selection = None;
+            if !response.has_focus() && ui.memory(|mem| mem.had_focus_last_frame(response.id)) {
+                response.request_focus();
+            }
         }
     }
+}
+
+fn travel(ui: &Ui, ed: &mut Editor, id: Id) -> bool {
+    if ed.drag.is_some() || !ui.memory(|mem| mem.has_focus(id)) {
+        return false;
+    }
+    let Some(reverse) = ui.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            Event::Key {
+                key: Key::Tab,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.any() => Some(false),
+            Event::Key {
+                key: Key::Tab,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.shift_only() => Some(true),
+            _ => None,
+        })
+    }) else {
+        return false;
+    };
+    let mut order: Vec<_> = ed
+        .fs
+        .flow_order()
+        .into_iter()
+        .map(Selection::Unit)
+        .chain(ed.fs.streams().map(|stream| Selection::Stream(stream.id)))
+        .collect();
+    if reverse {
+        order.reverse();
+    }
+    let mut items = order.into_iter();
+    if let Some(selected) = ed.selection {
+        items.find(|&item| item == selected);
+    }
+    let Some(next) = items.next() else {
+        return false;
+    };
+    let modifiers = if reverse {
+        Modifiers::SHIFT
+    } else {
+        Modifiers::NONE
+    };
+    ui.input_mut(|input| input.consume_key(modifiers, Key::Tab));
+    ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
+    ed.selection = Some(next);
+    true
+}
+
+fn nudge(ui: &Ui, response: &Response, ed: &mut Editor, enabled: bool) -> bool {
+    let group_slot = response.id.with("nudge");
+    let Some((unit, center)) = ed
+        .selection
+        .and_then(|selected| match selected {
+            Selection::Unit(unit) => ed.unit_center(unit).map(|center| (unit, center)),
+            Selection::Stream(_) => None,
+        })
+        .filter(|_| enabled && response.has_focus() && ed.drag.is_none())
+    else {
+        ui.data_mut(|data| data.remove::<(Key, Id)>(group_slot));
+        return false;
+    };
+    let mut destination = center;
+    // Process presses in event order so that two quick taps stay distinct,
+    // even when both arrive in the same frame.
+    let events = ui.input(|input| input.events.clone());
+    for event in events {
+        let Event::Key {
+            key,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if modifiers.any() && !modifiers.shift_only() {
+            continue;
+        }
+        let direction = match key {
+            Key::ArrowUp => vec2(0.0, -1.0),
+            Key::ArrowDown => vec2(0.0, 1.0),
+            Key::ArrowLeft => vec2(-1.0, 0.0),
+            Key::ArrowRight => vec2(1.0, 0.0),
+            _ => continue,
+        };
+        let group = group_slot.with((unit, key));
+        if !repeat {
+            ed.keep_edit_group(None);
+        }
+        destination += direction * SNAP * if modifiers.shift { 5.0 } else { 1.0 };
+        ed.move_unit_grouped(unit, destination, Some(group));
+        ui.data_mut(|data| data.insert_temp(group_slot, (key, group)));
+        ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
+    }
+    destination != center
+}
+
+pub(crate) fn nudge_group(ctx: &Context) -> Option<Id> {
+    let focused = ctx.memory(|mem| mem.focused())?;
+    let (key, group): (Key, Id) = ctx.data(|data| data.get_temp(focused.with("nudge")))?;
+    ctx.input(|input| input.key_down(key)).then_some(group)
+}
+
+fn context_menu_requested(ui: &Ui, response: &Response) -> bool {
+    let focused = response.has_focus();
+    ui.input_mut(|input| {
+        input.has_accesskit_action_request(response.id, Action::ShowContextMenu)
+            || (focused
+                && (input.consume_key(Modifiers::SHIFT, Key::F10)
+                    || input.consume_key(Modifiers::NONE, Key::Menu)))
+    })
+}
+
+fn selection_position(ed: &Editor, canvas: Rect) -> Option<Pos2> {
+    match ed.selection? {
+        Selection::Unit(id) => Some(ed.viewport.to_screen(canvas, ed.unit_center(id)?)),
+        Selection::Stream(id) => stream_screen_route(ed, canvas, id)?
+            .windows(2)
+            .max_by(|a, b| a[0].distance_sq(a[1]).total_cmp(&b[0].distance_sq(b[1])))
+            .map(|pair| pair[0].lerp(pair[1], 0.5)),
+    }
+}
+
+fn describe_canvas(ui: &Ui, response: &Response, ed: &Editor, dialog_open: bool) {
+    response.widget_info(|| WidgetInfo::labeled(Role::Pane, !dialog_open, "Flowsheet canvas"));
+    ui.ctx()
+        .accesskit_node_builder(response.id.with("selection"), |node| {
+            let label = match ed.selection {
+                Some(Selection::Unit(id)) => ed
+                    .fs
+                    .unit(id)
+                    .map(|unit| format!("{} ({})", unit.name, unit.kind.label())),
+                Some(Selection::Stream(id)) => ed.fs.stream(id).map(|stream| {
+                    let kind = if ed.fs.stream_medium(id) == Some(PortMedium::Energy) {
+                        "Energy stream"
+                    } else {
+                        "Material stream"
+                    };
+                    format!("{} ({kind})", stream_tag_name(&ed.fs, stream))
+                }),
+                None => None,
+            };
+            node.set_role(Role::Status);
+            node.set_live(Live::Polite);
+            node.set_label(label.unwrap_or_else(|| "No canvas selection".into()));
+        });
 }
 
 fn start_drag(ed: &mut Editor, canvas: Rect, origin: Pos2, targets: HitTargets) -> Drag {
