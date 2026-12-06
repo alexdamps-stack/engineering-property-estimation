@@ -2181,6 +2181,7 @@ fn command_search_places_a_kind_and_reveals_offscreen_equipment_and_streams() {
         h.state().editor().selection,
         Some(Selection::Unit(unit_of_kind(&h, UnitKind::Valve)))
     );
+    h.get_by_role_and_label(Role::Button, "Recent Valve");
 
     h.get_by_role_and_label(Role::Button, "Inspector").click();
     h.run();
