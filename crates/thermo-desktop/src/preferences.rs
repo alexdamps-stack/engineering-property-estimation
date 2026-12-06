@@ -1,14 +1,21 @@
 //! Application-wide preferences and their keyboard-accessible dialog.
 
+use std::collections::BTreeMap;
+
 use eframe::egui::{self, Context, Id, Key, Modifiers, Ui, accesskit::Role};
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::ThemePreset;
 use crate::dropdown::dropdown;
+use crate::units::{
+    DEFAULT_TABLE_FIGURES, DecimalPreference, DisplayOptions, DisplayUnits, DisplayUnitsExt,
+    OVERRIDABLE, Quantity, STANDARD_ATMOSPHERE_PA, UnitOverride,
+};
 
 const APPEARANCE_KEY: &str = "desktop_appearance_v1";
 const BEHAVIOUR_KEY: &str = "desktop_behaviour_v1";
 const MINIMAP_KEY: &str = "desktop_minimap_v1";
+const UNITS_KEY: &str = "desktop_units_and_numbers_v1";
 pub(crate) const SCALES: [u16; 5] = [90, 100, 125, 150, 200];
 const TEXT_SIZES: [u8; 3] = [12, 14, 16];
 
@@ -46,12 +53,46 @@ impl Default for Appearance {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct UnitsAndNumbers {
+    pub(crate) default_set: DisplayUnits,
+    overrides: BTreeMap<Quantity, UnitOverride>,
+    atmospheric_pressure_pa: f64,
+    table_figures: u8,
+    decimal: DecimalPreference,
+}
+
+impl Default for UnitsAndNumbers {
+    fn default() -> Self {
+        Self {
+            default_set: DisplayUnits::default(),
+            overrides: BTreeMap::new(),
+            atmospheric_pressure_pa: STANDARD_ATMOSPHERE_PA,
+            table_figures: DEFAULT_TABLE_FIGURES,
+            decimal: DecimalPreference::System,
+        }
+    }
+}
+
+impl UnitsAndNumbers {
+    pub(crate) fn display_options(&self) -> DisplayOptions {
+        DisplayOptions::new(
+            &self.overrides,
+            self.atmospheric_pressure_pa,
+            self.decimal.resolve(),
+            self.table_figures,
+        )
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Preferences {
     pub(crate) theme: Option<ThemePreset>,
     pub(crate) appearance: Appearance,
     pub(crate) auto_solve: bool,
     pub(crate) minimap: Option<bool>,
+    pub(crate) units: UnitsAndNumbers,
 }
 
 impl Preferences {
@@ -67,11 +108,19 @@ impl Preferences {
         if !TEXT_SIZES.contains(&appearance.smallest_text) {
             appearance.smallest_text = Appearance::default().smallest_text;
         }
+        let mut units: UnitsAndNumbers = eframe::get_value(storage, UNITS_KEY).unwrap_or_default();
+        if !units.atmospheric_pressure_pa.is_finite() || units.atmospheric_pressure_pa <= 0.0 {
+            units.atmospheric_pressure_pa = STANDARD_ATMOSPHERE_PA;
+        }
+        if !(3..=8).contains(&units.table_figures) {
+            units.table_figures = DEFAULT_TABLE_FIGURES;
+        }
         Self {
             theme: ThemePreset::load(Some(storage)),
             appearance,
             auto_solve: eframe::get_value(storage, BEHAVIOUR_KEY).unwrap_or_default(),
             minimap: eframe::get_value(storage, MINIMAP_KEY).unwrap_or_default(),
+            units,
         }
     }
 
@@ -80,6 +129,7 @@ impl Preferences {
         eframe::set_value(storage, APPEARANCE_KEY, &self.appearance);
         eframe::set_value(storage, BEHAVIOUR_KEY, &self.auto_solve);
         eframe::set_value(storage, MINIMAP_KEY, &self.minimap);
+        eframe::set_value(storage, UNITS_KEY, &self.units);
     }
 
     pub(crate) fn apply_scale(&self, ctx: &Context) {
@@ -143,6 +193,7 @@ impl Page {
 
 pub(crate) struct PreferencesWindow {
     page: Page,
+    override_quantity: Quantity,
     focus_on_open: bool,
     return_focus: Option<Id>,
     closing: bool,
@@ -152,6 +203,7 @@ impl PreferencesWindow {
     pub(crate) fn new(return_focus: Option<Id>) -> Self {
         Self {
             page: Page::default(),
+            override_quantity: Quantity::Pressure,
             focus_on_open: true,
             return_focus,
             closing: false,
@@ -162,7 +214,12 @@ impl PreferencesWindow {
         !self.closing
     }
 
-    pub(crate) fn show(&mut self, ctx: &Context, preferences: &mut Preferences) -> bool {
+    pub(crate) fn show(
+        &mut self,
+        ctx: &Context,
+        preferences: &mut Preferences,
+        active_set: DisplayUnits,
+    ) -> bool {
         if self.closing {
             // Wait until the background controls are enabled to restore focus.
             if let Some(id) = self.return_focus {
@@ -189,11 +246,12 @@ impl PreferencesWindow {
                 .show(ui, |ui| {
                     self.tabs(ui);
                     ui.separator();
-                    ui.scope(|ui| self.page_contents(ui, preferences));
+                    ui.scope(|ui| self.page_contents(ui, preferences, active_set));
                 });
             ui.separator();
             ui.horizontal(|ui| {
-                let can_restore = matches!(self.page, Page::Appearance | Page::Behaviour);
+                let can_restore =
+                    matches!(self.page, Page::Appearance | Page::Units | Page::Behaviour);
                 if ui
                     .add_enabled(can_restore, egui::Button::new("Restore defaults"))
                     .clicked()
@@ -204,8 +262,10 @@ impl PreferencesWindow {
                             preferences.appearance = Appearance::default();
                         }
                         Page::Behaviour => preferences.auto_solve = false,
+                        Page::Units => preferences.units = UnitsAndNumbers::default(),
                         _ => {}
                     }
+                    ctx.request_repaint();
                 }
                 if ui.button("Close").clicked() {
                     ui.close();
@@ -234,8 +294,9 @@ impl PreferencesWindow {
             });
             let tabs = Page::ALL.map(|page| ui.selectable_label(self.page == page, page.label()));
             for (index, (page, response)) in Page::ALL.into_iter().zip(&tabs).enumerate() {
-                if response.clicked() {
+                if response.clicked() && self.page != page {
                     self.page = page;
+                    ui.ctx().request_repaint();
                 }
                 if response.has_focus() {
                     let offset = ui.input_mut(|input| {
@@ -270,16 +331,24 @@ impl PreferencesWindow {
         });
     }
 
-    fn page_contents(&self, ui: &mut Ui, preferences: &mut Preferences) {
+    fn page_contents(
+        &mut self,
+        ui: &mut Ui,
+        preferences: &mut Preferences,
+        active_set: DisplayUnits,
+    ) {
         ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
             node.set_role(Role::TabPanel);
             node.set_label(self.page.label());
         });
         match self.page {
             Page::Appearance => show_appearance(ui, preferences),
-            Page::Units => {
-                ui.label("Display units and number formats will be set here.");
-            }
+            Page::Units => show_units(
+                ui,
+                &mut preferences.units,
+                active_set,
+                &mut self.override_quantity,
+            ),
             Page::Canvas => {
                 ui.label("Canvas and drawing defaults will be set here.");
             }
@@ -292,6 +361,136 @@ impl PreferencesWindow {
             Page::Keyboard => crate::app::commands::show_shortcuts(ui),
         }
     }
+}
+
+fn show_units(
+    ui: &mut Ui,
+    settings: &mut UnitsAndNumbers,
+    active_set: DisplayUnits,
+    override_quantity: &mut Quantity,
+) {
+    let decimal = settings.decimal.resolve();
+    egui::Grid::new("unit_and_number_settings")
+        .num_columns(2)
+        .show(ui, |ui| {
+            if let Some(set) = dropdown(
+                ui,
+                "default_unit_set",
+                "Default unit set for new projects",
+                settings.default_set,
+                DisplayUnits::label,
+                DisplayUnits::ALL.map(|set| (set, None)),
+            ) {
+                settings.default_set = set;
+            }
+            ui.end_row();
+
+            let caption = ui.label("Atmospheric pressure");
+            let mut kpa = settings.atmospheric_pressure_pa / 1_000.0;
+            let changed = ui
+                .horizontal(|ui| {
+                    let field = ui
+                        .add(
+                            egui::DragValue::new(&mut kpa)
+                                .speed(0.1)
+                                .range(0.001..=f64::MAX / 1_000.0)
+                                .max_decimals(6)
+                                .custom_parser(move |text| {
+                                    decimal.parse(text).filter(|value| *value > 0.0)
+                                }),
+                        )
+                        .labelled_by(caption.id)
+                        .on_hover_text("Reference pressure for bar(g)");
+                    ui.ctx().accesskit_node_builder(field.id, |node| {
+                        node.set_description("Reference pressure for bar(g), in kPa(a).");
+                    });
+                    ui.label("kPa(a)");
+                    field.changed()
+                })
+                .inner;
+            if changed {
+                settings.atmospheric_pressure_pa = kpa * 1_000.0;
+            }
+            ui.end_row();
+
+            if let Some(figures) = dropdown(
+                ui,
+                "table_figures",
+                "Stream table significant figures",
+                settings.table_figures,
+                |figures| figures.to_string(),
+                (3..=8).map(|figures| (figures, None)),
+            ) {
+                settings.table_figures = figures;
+            }
+            ui.end_row();
+
+            use DecimalPreference::{Comma, Dot, System};
+            if let Some(separator) = dropdown(
+                ui,
+                "decimal_separator",
+                "Decimal separator",
+                settings.decimal,
+                |separator| match separator {
+                    System => "Follow system",
+                    Dot => "Dot (.)",
+                    Comma => "Comma (,)",
+                },
+                [System, Dot, Comma].map(|separator| (separator, None)),
+            ) {
+                settings.decimal = separator;
+            }
+            ui.end_row();
+        });
+
+    crate::ui_style::section_heading(ui, "Unit overrides");
+    ui.label(format!(
+        "Overrides apply to all projects. Active set is {}.",
+        active_set.label()
+    ));
+    egui::Grid::new("unit_overrides")
+        .num_columns(2)
+        .show(ui, |ui| {
+            if let Some(quantity) = dropdown(
+                ui,
+                "override_quantity",
+                "Quantity",
+                *override_quantity,
+                |quantity| {
+                    OVERRIDABLE
+                        .iter()
+                        .find(|&(q, _)| *q == quantity)
+                        .map_or("", |&(_, label)| label)
+                },
+                OVERRIDABLE.map(|(quantity, _)| (quantity, None)),
+            ) {
+                *override_quantity = quantity;
+            }
+            ui.end_row();
+            let quantity = *override_quantity;
+            if let Some(choice) = dropdown(
+                ui,
+                "override_unit",
+                "Display unit",
+                settings.overrides.get(&quantity).copied(),
+                |choice| {
+                    choice.map_or_else(
+                        || format!("Use unit set ({})", active_set.symbol(quantity)),
+                        |choice| choice.symbol(quantity).to_owned(),
+                    )
+                },
+                std::iter::once(None)
+                    .chain(UnitOverride::choices(quantity).iter().copied().map(Some))
+                    .map(|choice| (choice, None)),
+            ) {
+                if let Some(choice) = choice {
+                    settings.overrides.insert(quantity, choice);
+                } else {
+                    settings.overrides.remove(&quantity);
+                }
+            }
+            ui.end_row();
+        });
 }
 
 fn show_appearance(ui: &mut Ui, preferences: &mut Preferences) {

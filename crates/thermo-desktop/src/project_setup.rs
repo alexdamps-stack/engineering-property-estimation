@@ -155,13 +155,13 @@ impl ProjectSetup {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("PH search interval");
                     ui.add(
-                        egui::DragValue::new(lo)
+                        crate::units::decimal_drag(ui, lo)
                             .range(minimum..=maximum)
                             .suffix(" K"),
                     );
                     ui.label("to");
                     ui.add(
-                        egui::DragValue::new(hi)
+                        crate::units::decimal_drag(ui, hi)
                             .range(minimum..=maximum)
                             .suffix(" K"),
                     );

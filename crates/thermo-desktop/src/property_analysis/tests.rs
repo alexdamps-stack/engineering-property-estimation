@@ -2,6 +2,7 @@ use flowsheet_project::PackageChoice;
 use thermo_types::Phase;
 
 use super::*;
+use crate::units::DisplayUnits;
 
 fn binary() -> PackageSelection {
     PackageSelection::zero_interactions(
@@ -11,12 +12,12 @@ fn binary() -> PackageSelection {
     )
 }
 
-fn measure(text: &str, units: DisplayUnits, quantity: Quantity) -> Measurement {
+fn measure(text: &str, units: impl Into<UnitDisplay>, quantity: Quantity) -> Measurement {
     let mut field = Measurement {
         text: text.into(),
         si: None,
     };
-    field.parse(units, quantity);
+    field.parse(units.into(), quantity);
     field
 }
 
@@ -29,7 +30,7 @@ fn binary_draft() -> Draft {
         last_temperature: measure("270", units, Quantity::Temperature),
         sweep: true,
         samples: "3".into(),
-        units,
+        units: units.into(),
     }
 }
 
@@ -177,7 +178,7 @@ fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
         selection.prepare().unwrap(),
         &AtomicBool::new(false),
     ));
-    analysis.draft.set_units(DisplayUnits::ProcessMetric);
+    analysis.draft.set_units(DisplayUnits::ProcessMetric.into());
     assert_eq!(analysis.draft.pressure.text, "30");
     let converted = analysis.draft.validate(&selection.components).unwrap();
     assert_eq!(converted.temperatures_k, [250.0, 260.0, 270.0]);

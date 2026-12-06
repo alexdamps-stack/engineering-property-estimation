@@ -2,9 +2,9 @@ use eframe::egui::Ui;
 use flowsheet_core::{BatchThermal, FugacityBasis, PlugFlowThermal, UnitSpec};
 
 use super::{choice, note_row, opt_field, value_field, vessel_thermal_fields};
-use crate::units::{DisplayUnits, Quantity};
+use crate::units::{Quantity, UnitDisplay};
 
-pub(super) fn form(ui: &mut Ui, spec: &mut UnitSpec, u: DisplayUnits) {
+pub(super) fn form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
     if let UnitSpec::Cstr { volume_m3, .. } = spec {
         opt_field(ui, "Volume", volume_m3, Quantity::Volume, u);
     }

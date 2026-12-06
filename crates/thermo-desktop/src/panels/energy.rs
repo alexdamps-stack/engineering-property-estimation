@@ -14,7 +14,7 @@ use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
-use crate::units::{Quantity, format_quantity, format_value};
+use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 fn service_label(service: Option<UtilityService>) -> &'static str {
     service.map_or("Duty only", UtilityService::label)
@@ -132,6 +132,7 @@ pub(super) fn utility_results(
             return;
         }
     };
+    let units = ed.display();
     let mass = match result.mass_basis {
         UtilityMassBasis::TotalFluid => "kg",
         UtilityMassBasis::DryAir => "kg dry air",
@@ -171,20 +172,24 @@ pub(super) fn utility_results(
                 row(label, [&supply, &return_state]);
             };
             state_row("Temperature", &|state| {
-                format_quantity(ed.units, Quantity::Temperature, state.temperature.value())
+                format_quantity(
+                    ed.display(),
+                    Quantity::Temperature,
+                    state.temperature.value(),
+                )
             });
-            state_row("Absolute pressure", &|state| {
-                format_quantity(ed.units, Quantity::Pressure, state.pressure.value())
+            state_row(units.pressure_label(), &|state| {
+                format_quantity(ed.display(), Quantity::Pressure, state.pressure.value())
             });
             state_row(&format!("Enthalpy (J/{mass})"), &|state| {
-                format_value(state.enthalpy.value())
+                units.value(state.enthalpy.value())
             });
             state_row("Density (kg/m³)", &|state| {
-                format_value(state.density_kg_m3)
+                units.value(state.density_kg_m3)
             });
             if endpoints.iter().any(|state| state.cp_j_kg_k.is_some()) {
                 state_row(&format!("Heat capacity (J/({mass}·K))"), &|state| {
-                    optional_value(state.cp_j_kg_k)
+                    optional_value(units, state.cp_j_kg_k)
                 });
             }
             if endpoints
@@ -192,20 +197,20 @@ pub(super) fn utility_results(
                 .any(|state| state.quality_mass_fraction.is_some())
             {
                 state_row("Quality (kg/kg)", &|state| {
-                    optional_value(state.quality_mass_fraction)
+                    optional_value(units, state.quality_mass_fraction)
                 });
             }
             if result.supply.humidity_ratio_kg_kg_dry_air.is_some() {
                 state_row("Humidity ratio (kg water/kg dry air)", &|state| {
-                    optional_value(state.humidity_ratio_kg_kg_dry_air)
+                    optional_value(units, state.humidity_ratio_kg_kg_dry_air)
                 });
             }
         });
     if let Some(drain) = result.condensate {
         ui.label(format!(
             "Condensate at return conditions · {} kg water/kg dry air · {} J/kg water",
-            format_value(drain.mass_kg_per_kg_dry_air),
-            format_value(drain.enthalpy_j_per_kg_water),
+            units.value(drain.mass_kg_per_kg_dry_air),
+            units.value(drain.enthalpy_j_per_kg_water),
         ));
     }
     let Some(duty) = current_duty else {
@@ -216,12 +221,12 @@ pub(super) fn utility_results(
         Ok(rates) => {
             ui.label(format!(
                 "Utility mass rate · {} {mass}/s",
-                format_value(rates.utility.value())
+                units.value(rates.utility.value())
             ));
             if let Some(drain) = rates.condensate {
                 ui.label(format!(
                     "Condensate mass rate · {} kg water/s",
-                    format_value(drain.value())
+                    units.value(drain.value())
                 ));
             }
         }
@@ -234,8 +239,8 @@ pub(super) fn utility_results(
     }
 }
 
-fn optional_value(value: Option<f64>) -> String {
-    value.map_or_else(|| "—".into(), format_value)
+fn optional_value(units: UnitDisplay, value: Option<f64>) -> String {
+    value.map_or_else(|| "—".into(), |value| units.value(value))
 }
 
 pub(super) fn package_requirements(ui: &mut Ui) {
@@ -319,13 +324,12 @@ fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
 
 pub(super) fn energy_streams_tsv(ed: &mut Editor) -> String {
     use super::stream_table::write_delimited_row;
-    use crate::units::DisplayUnitsExt;
 
     let mut out = String::new();
     let duty_heading = format!(
         "{} ({})",
         RESULT_HEADINGS[5],
-        ed.units.symbol(Quantity::Duty)
+        ed.display().symbol(Quantity::Duty)
     );
     let mut headings = RESULT_HEADINGS;
     headings[5] = &duty_heading;
@@ -333,9 +337,11 @@ pub(super) fn energy_streams_tsv(ed: &mut Editor) -> String {
     for row in energy_rows(ed) {
         let duty = row
             .duty
-            .map(|duty| ed.units.si_to_display(Quantity::Duty, duty))
+            .map(|duty| ed.display().si_to_display(Quantity::Duty, duty))
             .filter(|duty| duty.is_finite())
-            .map_or_else(String::new, |duty| duty.to_string());
+            .map_or_else(String::new, |duty| {
+                ed.display().decimal().format(duty.to_string())
+            });
         write_delimited_row(
             &mut out,
             '\t',
@@ -384,7 +390,10 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                         let value = stream.duty.map_or_else(
                             || RichText::new("—"),
                             |duty| {
-                                value_text(duty_text(duty, ed.units), status == ItemStatus::Stale)
+                                value_text(
+                                    duty_text(duty, ed.display()),
+                                    status == ItemStatus::Stale,
+                                )
                             },
                         );
                         let cells = [

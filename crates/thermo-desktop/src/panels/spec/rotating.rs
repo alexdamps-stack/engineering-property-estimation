@@ -7,14 +7,14 @@ use flowsheet_core::units::rotating::MAX_COMPRESSOR_STAGES;
 use flowsheet_core::{PressureRise, PressureSpec, UnitSpec};
 
 use super::{choice, count_field, note_row, opt_field, value_field};
-use crate::units::{DisplayUnits, Quantity};
+use crate::units::{Quantity, UnitDisplay};
 
 const COMPRESSION_NOTE: &str = "Isentropic efficiency: Δh = Δh_is / η (PS then PH flash).";
 const EXPANSION_NOTE: &str = "Isentropic efficiency: Δh = η · Δh_is (PS then PH flash).";
 
 /// Form of the core pump/compressor ([`UnitSpec::Pressurize`]) and
 /// expander ([`UnitSpec::Expand`]) specifications.
-pub(super) fn core_form(ui: &mut Ui, spec: &mut UnitSpec, u: DisplayUnits) {
+pub(super) fn core_form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
     match spec {
         UnitSpec::Pressurize {
             pressure,
@@ -75,7 +75,7 @@ pub(super) fn core_form(ui: &mut Ui, spec: &mut UnitSpec, u: DisplayUnits) {
 }
 
 /// Form of a [`RotatingSpec`].
-pub(super) fn form(ui: &mut Ui, spec: &mut RotatingSpec, u: DisplayUnits) {
+pub(super) fn form(ui: &mut Ui, spec: &mut RotatingSpec, u: UnitDisplay) {
     match spec {
         RotatingSpec::MultistageCompressor(s) => {
             count_field(ui, "Stages", &mut s.stages, 1..=MAX_COMPRESSOR_STAGES);

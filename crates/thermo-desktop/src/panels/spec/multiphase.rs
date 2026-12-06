@@ -13,10 +13,10 @@ use flowsheet_core::units::multiphase::{
 };
 
 use super::{choice, count_field, note_row, opt_field, vessel_thermal_fields};
-use crate::units::{DisplayUnits, Quantity};
+use crate::units::{Quantity, UnitDisplay};
 
 /// Form of a [`MultiphaseSpec`].
-pub(super) fn form(ui: &mut Ui, spec: &mut MultiphaseSpec, u: DisplayUnits) {
+pub(super) fn form(ui: &mut Ui, spec: &mut MultiphaseSpec, u: UnitDisplay) {
     match spec {
         MultiphaseSpec::ThreePhaseSeparator(s) => {
             vessel_thermal_fields(ui, &mut s.thermal, &mut s.pressure_drop_pa, u);
@@ -37,7 +37,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut MultiphaseSpec, u: DisplayUnits) {
     }
 }
 
-fn three_phase_column_form(ui: &mut Ui, s: &mut ThreePhaseColumnSpec, u: DisplayUnits) {
+fn three_phase_column_form(ui: &mut Ui, s: &mut ThreePhaseColumnSpec, u: UnitDisplay) {
     let packed = matches!(s.internals, ColumnInternals::Packed(_)) as usize;
     match choice(
         ui,
@@ -127,7 +127,7 @@ fn three_phase_column_form(ui: &mut Ui, s: &mut ThreePhaseColumnSpec, u: Display
     );
 }
 
-fn extractor_form(ui: &mut Ui, s: &mut LiquidExtractorSpec, u: DisplayUnits) {
+fn extractor_form(ui: &mut Ui, s: &mut LiquidExtractorSpec, u: UnitDisplay) {
     let packed = matches!(s.internals, ExtractorInternals::Packed(_)) as usize;
     match choice(
         ui,
@@ -179,7 +179,7 @@ fn extractor_form(ui: &mut Ui, s: &mut LiquidExtractorSpec, u: DisplayUnits) {
     );
 }
 
-fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, u: DisplayUnits) {
+fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, u: UnitDisplay) {
     opt_field(ui, "HETP", &mut spec.hetp_m, Quantity::Length, u);
     let stages = matches!(spec.basis, PackedSectionBasis::TheoreticalStages(_)) as usize;
     match choice(

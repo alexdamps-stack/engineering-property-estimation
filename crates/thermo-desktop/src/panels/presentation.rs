@@ -6,8 +6,7 @@ use flowsheet_project::{Fingerprints, ReactionResult, StreamResult};
 
 use crate::editor::{Editor, ItemStatus};
 use crate::units::{
-    DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_residual, format_table_value,
-    format_value, table_decimals,
+    Quantity, UnitDisplay, format_quantity, format_residual, format_table_value, table_decimals,
 };
 
 /// A scalar stream property shown in the properties panel and the stream table.
@@ -77,7 +76,7 @@ impl StreamProperty {
     }
 
     /// Unit symbol in the display set, or `–` for dimensionless values.
-    pub(super) fn unit_symbol(self, u: DisplayUnits) -> &'static str {
+    pub(super) fn unit_symbol(self, u: UnitDisplay) -> &'static str {
         self.quantity().map_or("–", |q| u.symbol(q))
     }
 
@@ -96,16 +95,16 @@ impl StreamProperty {
     }
 
     /// Value converted to the display set, without a unit.
-    pub(super) fn display_value(self, r: &StreamResult, u: DisplayUnits) -> Option<f64> {
+    pub(super) fn display_value(self, r: &StreamResult, u: UnitDisplay) -> Option<f64> {
         self.si_value(r)
             .map(|v| self.quantity().map_or(v, |q| u.si_to_display(q, v)))
     }
 
     /// Value with its unit as shown in the stream properties panel.
-    pub(super) fn panel_text(self, r: &StreamResult, u: DisplayUnits) -> String {
+    pub(super) fn panel_text(self, r: &StreamResult, u: UnitDisplay) -> String {
         match (self.si_value(r), self.quantity()) {
             (Some(v), Some(q)) => format_quantity(u, q, v),
-            (Some(v), None) => format_value(v),
+            (Some(v), None) => u.value(v),
             (None, _) if self == StreamProperty::VaporFraction => "— (supercritical)".into(),
             (None, _) => "—".into(),
         }
@@ -123,7 +122,7 @@ pub(super) fn stream_result<'a>(
     Some((status, result))
 }
 
-pub(super) fn duty_text(duty_w: f64, units: DisplayUnits) -> String {
+pub(super) fn duty_text(duty_w: f64, units: UnitDisplay) -> String {
     format_quantity(units, Quantity::Duty, duty_w)
 }
 
@@ -153,7 +152,7 @@ pub(crate) fn stream_readout(ed: &Editor, stream: &Stream, fps: &Fingerprints) -
     let values = if energy {
         ed.result_values()
             .and_then(|values| values.energy_streams.get(&id))
-            .map(|result| vec![("Duty", duty_text(result.duty_w, ed.units))])
+            .map(|result| vec![("Duty", duty_text(result.duty_w, ed.display()))])
     } else {
         ed.result_values()
             .and_then(|values| values.streams.get(&id))
@@ -164,7 +163,7 @@ pub(crate) fn stream_readout(ed: &Editor, stream: &Stream, fps: &Fingerprints) -
                     StreamProperty::Pressure,
                     StreamProperty::MolarFlow,
                 ]
-                .map(|property| (property.label(), property.panel_text(result, ed.units)))
+                .map(|property| (property.label(), property.panel_text(result, ed.display())))
                 .into()
             })
     };
@@ -216,8 +215,8 @@ pub(super) fn fraction_value(fractions: &[f64], i: usize) -> Option<f64> {
 }
 
 /// Mole fraction `i` as display text, with a dash for a missing entry.
-pub(super) fn fraction_text(fractions: &[f64], i: usize) -> String {
-    fraction_value(fractions, i).map_or_else(|| "—".to_string(), format_value)
+pub(super) fn fraction_text(fractions: &[f64], i: usize, units: UnitDisplay) -> String {
+    fraction_value(fractions, i).map_or_else(|| "—".to_string(), |v| units.value(v))
 }
 
 pub(super) struct ReactorTable {
@@ -240,7 +239,7 @@ impl ReactorColumn {
         heading: &'static str,
         export_heading: &'static str,
         q: Quantity,
-        u: DisplayUnits,
+        u: UnitDisplay,
         significant_figures: u8,
         values: impl Iterator<Item = Option<f64>>,
     ) -> Self {
@@ -254,7 +253,12 @@ impl ReactorColumn {
             unit: u.symbol(q),
             values: values
                 .into_iter()
-                .map(|value| value.map_or_else(|| "—".into(), |v| format_table_value(v, decimals)))
+                .map(|value| {
+                    value.map_or_else(
+                        || "—".into(),
+                        |v| u.decimal().format(format_table_value(v, decimals)),
+                    )
+                })
                 .collect(),
             keys: None,
         }
@@ -268,7 +272,7 @@ pub(super) struct ReactorTables {
 }
 
 impl ReactorTables {
-    pub(super) fn new(r: &ReactionResult, u: DisplayUnits) -> Self {
+    pub(super) fn new(r: &ReactionResult, u: UnitDisplay) -> Self {
         const REACTION_FIGURES: u8 = 4;
         const COMPONENT_FIGURES: u8 = 5;
         let reactions = r.details.as_ref().map(|d| d.reactions.as_slice());
@@ -363,10 +367,10 @@ impl ReactorTables {
                     ),
                 ],
             },
-            element_residual: r
-                .details
-                .as_ref()
-                .map(|d| format_residual(d.max_scaled_element_residual)),
+            element_residual: r.details.as_ref().map(|d| {
+                u.decimal()
+                    .format(format_residual(d.max_scaled_element_residual))
+            }),
         }
     }
 
@@ -411,8 +415,9 @@ mod tests {
 
     #[test]
     fn out_of_range_mole_fractions_render_as_a_dash() {
-        assert_eq!(fraction_text(&[0.25, 0.75], 1), format_value(0.75));
-        assert_eq!(fraction_text(&[0.25], 3), "—");
+        let units = UnitDisplay::default();
+        assert_eq!(fraction_text(&[0.25, 0.75], 1, units), units.value(0.75));
+        assert_eq!(fraction_text(&[0.25], 3, units), "—");
     }
 
     #[test]

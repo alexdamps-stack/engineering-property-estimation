@@ -7,7 +7,7 @@ use super::FlowsheetApp;
 use super::commands::{Check, CommandId, set_canvas_zoom};
 use crate::dropdown::{standalone_dropdown, trigger_width};
 use crate::symbols::Theme as Palette;
-use crate::units::DisplayUnitsExt;
+use crate::units::{DecimalSeparator, DisplayUnitsExt};
 use crate::workspace_layout::LayoutPreset;
 
 const ZOOM_TEXT_WIDTH: f32 = 52.0;
@@ -179,7 +179,7 @@ impl FlowsheetApp {
             } else if field.has_focus() {
                 self.zoom_draft = Some(text);
             } else {
-                if let Some(zoom) = parse_zoom(&text) {
+                if let Some(zoom) = parse_zoom(&text, self.editor.display().decimal()) {
                     set_canvas_zoom(self, ui.ctx(), zoom);
                 }
                 ui.ctx().request_repaint();
@@ -208,13 +208,11 @@ fn button_width(ui: &Ui, label: &str) -> f32 {
         + 2.0 * ui.spacing().button_padding.x
 }
 
-fn parse_zoom(text: &str) -> Option<f32> {
+fn parse_zoom(text: &str, decimal: DecimalSeparator) -> Option<f32> {
     let text = text.trim();
-    let percentage: f64 = text.strip_suffix('%').unwrap_or(text).trim().parse().ok()?;
+    let percentage = decimal.parse(text.strip_suffix('%').unwrap_or(text))?;
     let (min, max) = crate::view::ZOOM_RANGE;
-    percentage
-        .is_finite()
-        .then(|| (percentage / 100.0).clamp(f64::from(min), f64::from(max)) as f32)
+    Some((percentage / 100.0).clamp(f64::from(min), f64::from(max)) as f32)
 }
 
 #[cfg(test)]
@@ -223,6 +221,7 @@ mod tests {
 
     #[test]
     fn zoom_percentages_accept_optional_unit_and_clamp() {
+        let parse_zoom = |text| super::parse_zoom(text, DecimalSeparator::default());
         assert_eq!(parse_zoom(" 125.5 % "), Some(1.255));
         assert_eq!(parse_zoom("100"), Some(1.0));
         assert_eq!(parse_zoom("-10"), Some(0.25));

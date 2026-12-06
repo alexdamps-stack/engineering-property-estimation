@@ -15,7 +15,7 @@ use flowsheet_project::{PackageSelection, PreparedPackage};
 use property_packages::{EquilibriumCo2PartialPressure, EquilibriumState};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
-use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity};
+use crate::units::{Quantity, UnitDisplay};
 
 const MAX_SAMPLES: usize = 41;
 
@@ -100,19 +100,18 @@ struct Measurement {
 }
 
 impl Measurement {
-    fn parse(&mut self, units: DisplayUnits, quantity: Quantity) {
-        self.si = self
-            .text
-            .trim()
-            .parse::<f64>()
-            .ok()
+    fn parse(&mut self, units: UnitDisplay, quantity: Quantity) {
+        self.si = units
+            .parse_quantity(quantity, &self.text)
             .map(|value| units.display_to_si(quantity, value))
             .filter(|value| value.is_finite());
     }
 
-    fn redisplay(&mut self, units: DisplayUnits, quantity: Quantity) {
+    fn redisplay(&mut self, units: UnitDisplay, quantity: Quantity) {
         if let Some(value) = self.si {
-            self.text = units.si_to_display(quantity, value).to_string();
+            self.text = units
+                .decimal()
+                .format(units.si_to_display(quantity, value).to_string());
         }
     }
 
@@ -130,7 +129,7 @@ struct Draft {
     last_temperature: Measurement,
     sweep: bool,
     samples: String,
-    units: DisplayUnits,
+    units: UnitDisplay,
 }
 
 impl Default for Draft {
@@ -142,14 +141,22 @@ impl Default for Draft {
             last_temperature: Measurement::default(),
             sweep: false,
             samples: "11".into(),
-            units: DisplayUnits::default(),
+            units: UnitDisplay::default(),
         }
     }
 }
 
 impl Draft {
-    fn set_units(&mut self, units: DisplayUnits) {
+    fn set_units(&mut self, units: UnitDisplay) {
         if units != self.units {
+            let old_decimal = self.units.decimal();
+            if old_decimal != units.decimal() {
+                for fraction in &mut self.fractions {
+                    if let Some(value) = old_decimal.parse(fraction) {
+                        *fraction = units.decimal().format(value.to_string());
+                    }
+                }
+            }
             self.pressure.redisplay(units, Quantity::Pressure);
             self.first_temperature
                 .redisplay(units, Quantity::Temperature);
@@ -167,9 +174,9 @@ impl Draft {
             .iter()
             .zip(&self.fractions)
             .map(|(component, text)| {
-                text.trim()
-                    .parse::<f64>()
-                    .ok()
+                self.units
+                    .decimal()
+                    .parse(text)
                     .filter(|value| (0.0..=1.0).contains(value))
                     .ok_or_else(|| format!("Enter a mole fraction from 0 to 1 for {component}."))
             })

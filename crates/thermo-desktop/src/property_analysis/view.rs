@@ -13,13 +13,13 @@ use crate::panels::{
 };
 use crate::symbols::Theme;
 use crate::ui_style::{NUMBER_WIDTH, SECTION_SPACE, inspector_grid, section_heading};
-use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_value};
+use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 impl PropertyAnalysis {
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
-        units: DisplayUnits,
+        units: UnitDisplay,
         package: &Result<PreparedPackage, String>,
     ) {
         let theme = Theme::for_ui(ui);
@@ -78,7 +78,7 @@ impl PropertyAnalysis {
         }
     }
 
-    fn show_amine(&mut self, ui: &mut Ui, units: DisplayUnits, prepared: &PreparedPackage) {
+    fn show_amine(&mut self, ui: &mut Ui, units: UnitDisplay, prepared: &PreparedPackage) {
         let theme = Theme::for_ui(ui);
         ui.colored_label(theme.warning, "Experimental CO₂ partial-pressure screening");
         ui.label("Use apparent liquid mole fractions at nominal 30 wt% MEA on a CO₂-free water/MEA basis.");
@@ -147,7 +147,7 @@ impl Draft {
     fn show(
         &mut self,
         ui: &mut Ui,
-        units: DisplayUnits,
+        units: UnitDisplay,
         roster: &[String],
         generation: u64,
     ) -> bool {
@@ -162,7 +162,7 @@ impl Draft {
         inspector_grid(ui, ("analysis_conditions", generation)).show(ui, |ui| {
             changed |= measurement_row(
                 ui,
-                "Absolute pressure",
+                units.pressure_label(),
                 &mut self.pressure,
                 units,
                 Quantity::Pressure,
@@ -205,7 +205,7 @@ fn measurement_row(
     ui: &mut Ui,
     name: &str,
     measurement: &mut Measurement,
-    units: DisplayUnits,
+    units: UnitDisplay,
     quantity: Quantity,
 ) -> bool {
     let changed = text_row(
@@ -240,7 +240,7 @@ impl Report {
     fn show(
         &self,
         ui: &mut Ui,
-        units: DisplayUnits,
+        units: UnitDisplay,
         current: bool,
         plot_quantity: &mut PlotQuantity,
     ) {
@@ -398,15 +398,15 @@ impl PlotQuantity {
         }
     }
 
-    fn symbol(self, units: DisplayUnits) -> &'static str {
+    fn symbol(self, units: UnitDisplay) -> &'static str {
         match self {
             Self::Enthalpy => units.symbol(Quantity::MolarEnthalpy),
-            Self::VaporFraction if units == DisplayUnits::Si => "mol/mol",
+            Self::VaporFraction if units.symbol(Quantity::Fraction) != "%" => "mol/mol",
             Self::VaporFraction => units.symbol(Quantity::Fraction),
         }
     }
 
-    fn displayed(self, point: &EquilibriumState, units: DisplayUnits) -> Option<f64> {
+    fn displayed(self, point: &EquilibriumState, units: UnitDisplay) -> Option<f64> {
         match self {
             Self::Enthalpy => Some(units.si_to_display(Quantity::MolarEnthalpy, point.enthalpy())),
             Self::VaporFraction => point
@@ -420,7 +420,7 @@ fn chart(
     ui: &mut Ui,
     points: &[EquilibriumState],
     quantity: PlotQuantity,
-    units: DisplayUnits,
+    units: UnitDisplay,
     theme: &Theme,
 ) {
     let values: Vec<_> = points
@@ -445,13 +445,13 @@ fn chart(
     let y_range = format!(
         "{} · {} to {} {unit}",
         quantity.label(),
-        format_value(low),
-        format_value(high)
+        units.value(low),
+        units.value(high)
     );
     let x_range = format!(
         "Temperature · {} to {} {}",
-        format_value(x0),
-        format_value(x1),
+        units.value(x0),
+        units.value(x1),
         units.symbol(Quantity::Temperature)
     );
     ui.label(&y_range);
@@ -493,7 +493,7 @@ fn chart(
     ui.label(x_range);
 }
 
-fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: DisplayUnits, theme: &Theme) {
+fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: UnitDisplay, theme: &Theme) {
     let temperature_unit = units.symbol(Quantity::Temperature);
     let vapor = PlotQuantity::VaporFraction;
     let enthalpy = PlotQuantity::Enthalpy;
@@ -517,7 +517,7 @@ fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: DisplayUnits, 
         let mut rows = vec![finish_row(ui, 0, &headers)];
         for (index, point) in points.iter().enumerate() {
             let temperature =
-                format_value(units.si_to_display(Quantity::Temperature, point.temperature_k));
+                units.value(units.si_to_display(Quantity::Temperature, point.temperature_k));
             let phase = point
                 .phases
                 .iter()
@@ -530,8 +530,8 @@ fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: DisplayUnits, 
                 .join(" + ");
             let fraction = vapor
                 .displayed(point, units)
-                .map_or_else(|| "Unavailable".into(), format_value);
-            let h = format_value(units.si_to_display(Quantity::MolarEnthalpy, point.enthalpy()));
+                .map_or_else(|| "Unavailable".into(), |value| units.value(value));
+            let h = units.value(units.si_to_display(Quantity::MolarEnthalpy, point.enthalpy()));
             let heading = ui
                 .add(
                     Label::new(RichText::new(&temperature).monospace())

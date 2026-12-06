@@ -22,7 +22,7 @@ use crate::inventory_control::InventoryControlSession;
 use crate::model_edit::ModelChange;
 use crate::solve::{PackageCache, SolveJob, SolveOutcome};
 use crate::stream_phase::StreamPhase;
-use crate::units::DisplayUnits;
+use crate::units::{DisplayOptions, DisplayUnits, UnitDisplay};
 use crate::view::{Viewport, unit_block_rect};
 
 mod commands;
@@ -179,6 +179,7 @@ pub struct Editor {
     other_selected: BTreeSet<Selection>,
     pub drag: Option<Drag>,
     pub units: DisplayUnits,
+    pub(crate) display_options: DisplayOptions,
     pub(crate) stream_table_rows: crate::panels::StreamTableRows,
     /// Fit the view to the content on the next canvas frame.
     pub fit_requested: bool,
@@ -227,6 +228,7 @@ impl Default for Editor {
             other_selected: BTreeSet::new(),
             drag: None,
             units: DisplayUnits::default(),
+            display_options: DisplayOptions::default(),
             stream_table_rows: Default::default(),
             fit_requested: false,
             refit_on_resize: false,
@@ -251,6 +253,7 @@ impl Editor {
         *self = Self {
             project_generation: self.project_generation.wrapping_add(1),
             units: self.units,
+            display_options: self.display_options,
             stream_table_rows: std::mem::take(&mut self.stream_table_rows),
             auto_solve: self.auto_solve,
             ..Self::default()
@@ -261,6 +264,13 @@ impl Editor {
     pub fn new_project(&mut self, package: PackageSelection) {
         self.clear();
         self.package = Some(package);
+    }
+
+    pub(crate) fn display(&self) -> UnitDisplay {
+        UnitDisplay {
+            set: self.units,
+            options: self.display_options,
+        }
     }
 
     /// Changes the property model of the project package, keeping its
@@ -569,6 +579,7 @@ impl Editor {
         *self = Self {
             project_generation: self.project_generation.wrapping_add(1),
             auto_solve,
+            display_options: self.display_options,
             stream_table_rows: std::mem::take(&mut self.stream_table_rows),
             ..Self::default()
         };

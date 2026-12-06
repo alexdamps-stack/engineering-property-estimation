@@ -405,6 +405,246 @@ fn snapshot_preferences_at_150_percent_interface_scale() {
     check_snapshot(&mut h, "preferences_light_150_percent");
 }
 
+fn open_units_preferences(h: &mut Harness<FlowsheetApp>) {
+    use egui::accesskit::Role;
+
+    open_preferences(h);
+    h.get_by_role_and_label(Role::Tab, "Units and numbers")
+        .click();
+    h.run();
+}
+
+#[test]
+fn units_preferences_keep_the_saved_project_set_and_apply_the_default_to_new_projects() {
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::DisplayUnitSet::{ProcessMetric, Si};
+
+    let path = std::env::temp_dir().join(format!("thermo-unit-set-{}.json", std::process::id()));
+    let mut app = FlowsheetApp::with_demonstration();
+    app.editor_mut().save_to(&path).unwrap();
+    let mut h = harness(app, egui::Theme::Light);
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Default unit set for new projects", "SI");
+    assert_eq!(h.state().editor().units, ProcessMetric);
+    assert!(!h.state().editor().is_modified());
+
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let mut reopened = harness(
+        FlowsheetApp::with_file(path.clone()).with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    assert_eq!(
+        reopened.state().editor().path.as_deref(),
+        Some(path.as_path())
+    );
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(reopened.state().editor().units, ProcessMetric);
+    key_with_modifiers(&mut reopened, Key::N, Modifiers::COMMAND);
+    reopened.get_by_label("methane").click();
+    reopened.run();
+    reopened.get_by_label("Choose property model").click();
+    reopened.run();
+    reopened.get_by_label("PR-BM").click();
+    reopened.run();
+    reopened.get_by_label("Create").click();
+    reopened.run();
+    assert_eq!(reopened.state().editor().units, Si);
+
+    open_units_preferences(&mut reopened);
+    reopened.get_by_label("Restore defaults").focus();
+    reopened.run();
+    key(&mut reopened, Key::Enter);
+    assert_eq!(reopened.state().editor().units, Si);
+    assert_eq!(
+        dropdown_trigger(&reopened, "Default unit set for new projects")
+            .accesskit_node()
+            .data()
+            .value(),
+        Some("Process metric")
+    );
+}
+
+#[test]
+fn units_preferences_apply_to_stream_results_clipboard_and_si_specs() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let mut h = harness(app, egui::Theme::Light);
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Dot (.)");
+    choose_preference(&mut h, "Display unit", "kPa(a)");
+    h.get_by_label("Close").click();
+    h.run();
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream A, Pressure, 5000.0 kPa(a). Current result",
+    );
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream A, Temperature, 56.850 °C. Current result",
+    );
+
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Quantity", "Temperature");
+    choose_preference(&mut h, "Display unit", "K");
+    choose_preference(&mut h, "Quantity", "Pressure");
+    choose_preference(&mut h, "Display unit", "bar(g)");
+    choose_preference(&mut h, "Stream table significant figures", "8");
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    let field = h
+        .get_by_role_and_label(Role::SpinButton, "Atmospheric pressure")
+        .rect()
+        .center();
+    click_at(&mut h, field);
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("98,5".into()));
+    key(&mut h, Key::Enter);
+    h.get_by_label("Close").click();
+    h.run();
+
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream A, Pressure, 49,015000 bar(g). Current result",
+    );
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream A, Temperature, 330,00000 K. Current result",
+    );
+    h.get_by_role_and_label(Role::Button, "Copy").click();
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text)
+            if text.contains("Pressure\tbar(g)\t49,015\t"))
+    }));
+
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let center = to_screen(&h, h.state().editor().layout[&valve]);
+    click_at(&mut h, center);
+    let field = h
+        .get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+        .rect()
+        .center();
+    click_at(&mut h, field);
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("-0,5".into()));
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.state().editor().fs.unit(valve).unwrap().spec,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(48_500.0))
+        }
+    );
+
+    open_units_preferences(&mut h);
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let mut reopened = harness(
+        FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Dark,
+    );
+    open_units_preferences(&mut reopened);
+    for (label, selected) in [
+        ("Display unit", "bar(g)"),
+        ("Decimal separator", "Comma (,)"),
+        ("Stream table significant figures", "8"),
+    ] {
+        assert_eq!(
+            dropdown_trigger(&reopened, label)
+                .accesskit_node()
+                .data()
+                .value(),
+            Some(selected)
+        );
+    }
+    assert_eq!(
+        reopened
+            .get_by_role_and_label(Role::SpinButton, "Atmospheric pressure")
+            .accesskit_node()
+            .data()
+            .numeric_value(),
+        Some(98.5)
+    );
+    reopened.get_by_label("Restore defaults").focus();
+    reopened.run();
+    key(&mut reopened, Key::Enter);
+    for (label, selected) in [
+        ("Display unit", "Use unit set (bar(a))"),
+        ("Decimal separator", "Follow system"),
+        ("Stream table significant figures", "5"),
+    ] {
+        assert_eq!(
+            dropdown_trigger(&reopened, label)
+                .accesskit_node()
+                .data()
+                .value(),
+            Some(selected)
+        );
+    }
+    assert_eq!(
+        reopened
+            .get_by_role_and_label(Role::SpinButton, "Atmospheric pressure")
+            .accesskit_node()
+            .data()
+            .numeric_value(),
+        Some(101.325)
+    );
+}
+
+#[test]
+fn units_preferences_controls_fit_in_each_theme() {
+    use egui::accesskit::Role;
+
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        let mut h = harness(FlowsheetApp::default(), egui::Theme::Light);
+        open_preferences(&mut h);
+        choose_preference(&mut h, "Theme", theme);
+        h.get_by_role_and_label(Role::Tab, "Units and numbers")
+            .click();
+        h.run();
+        let viewport = h.ctx.content_rect();
+        for label in [
+            "Default unit set for new projects",
+            "Quantity",
+            "Display unit",
+            "Decimal separator",
+        ] {
+            assert!(
+                viewport.contains_rect(dropdown_trigger(&h, label).rect()),
+                "{theme}: {label}"
+            );
+        }
+        assert!(
+            viewport.contains_rect(h.get_by_label("Restore defaults").rect()),
+            "{theme}"
+        );
+    }
+}
+
+#[test]
+fn snapshot_preferences_units_light() {
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_units_preferences(&mut h);
+    check_snapshot(&mut h, "preferences_units_light");
+}
+
+#[test]
+fn snapshot_preferences_units_dark() {
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    open_units_preferences(&mut h);
+    check_snapshot(&mut h, "preferences_units_dark");
+}
+
 #[test]
 fn snapshot_comfortable_density_light() {
     snapshot_comfortable_density(egui::Theme::Light, "demonstration_comfortable_light");
@@ -8905,6 +9145,7 @@ fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
     use egui::accesskit::Role;
 
     let csv_labels = [
+        "Export stream table as CSV",
         "Export stream table as CSV (comma)",
         "Export stream table as CSV (semicolon)",
     ];
