@@ -1944,7 +1944,12 @@ fn tools_and_help_open_their_workspaces_and_dialogs() {
     key_with_modifiers(&mut h, Key::Slash, Modifiers::COMMAND);
     let shortcuts = h.get_by_role_and_label(Role::Dialog, "Keyboard shortcuts");
     shortcuts.get_by_label("F2");
-    for shortcut in ["Ctrl+= / Ctrl++", "Ctrl+−", "Ctrl+0", "Ctrl+Y / Ctrl+Shift+Z"] {
+    for shortcut in [
+        "Ctrl+= / Ctrl++",
+        "Ctrl+−",
+        "Ctrl+0",
+        "Ctrl+Y / Ctrl+Shift+Z",
+    ] {
         shortcuts.get_by_label(shortcut);
     }
 }
