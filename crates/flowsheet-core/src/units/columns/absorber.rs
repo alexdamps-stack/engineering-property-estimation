@@ -377,3 +377,148 @@ fn rate_based(
         },
     ))
 }
+
+#[cfg(test)]
+mod published_boundary {
+    use super::*;
+    use property_packages::CubicPackage;
+    use thermo_data::ComponentDatabase;
+    use thermo_models::{CubicModel, CubicVariant};
+    use thermo_types::{ComponentId, Composition, CompositionBasis, NormalizationPolicy};
+
+    // Chowdhury, Ishikawa & Hirata (1980), Tables 2 and 3, Example 5.
+    // The paper treats air as one component. The nitrogen-only run gives
+    // a sensitivity to the carrier composition without fitting to the outlet.
+    #[test]
+    fn chowdhury_example_five_with_prescribed_vapor_feed() {
+        compare_chowdhury_example_five(0.21);
+        compare_chowdhury_example_five(0.0);
+    }
+
+    fn compare_chowdhury_example_five(oxygen_fraction_of_air: f64) {
+        let ids =
+            ["methanol", "water", "nitrogen", "oxygen"].map(|id| ComponentId::new(id).unwrap());
+        let basis = Composition::new(
+            CompositionBasis::Mole,
+            ids.map(|id| (id, 0.25)).to_vec(),
+            NormalizationPolicy::RequireUnitSum,
+        )
+        .unwrap();
+        let model = CubicModel::new(
+            &ComponentDatabase::embedded().unwrap(),
+            &basis,
+            CubicVariant::PengRobinson,
+            vec![vec![0.0; 4]; 4],
+            "zero interactions for Chowdhury Example 5 comparison",
+        )
+        .unwrap();
+        let pkg = CubicPackage::new(model, Default::default());
+        let ctx = CalcContext::new(&pkg, None);
+        let p = 101_325.0;
+        let n_gas = 96.3 / 3600.0;
+        let n_liquid = 67.41 / 3600.0;
+        let gas_temperature_k = 25.0 + 273.15;
+        let gas_composition = [
+            3.42,
+            2.88,
+            90.0 * (1.0 - oxygen_fraction_of_air),
+            90.0 * oxygen_fraction_of_air,
+        ]
+        .map(|n| n / 96.3)
+        .to_vec();
+        let tp = ctx.tp(&gas_composition, gas_temperature_k, p).unwrap();
+        let flashed_vapor = tp
+            .phases
+            .iter()
+            .find(|phase| phase.phase == Phase::Vapor)
+            .unwrap();
+        println!(
+            "Carrier O2 fraction {oxygen_fraction_of_air:.2}, TP feed vapor fraction {:.9}",
+            flashed_vapor.phase_fraction
+        );
+        // Check the normal unit boundary first. This PR calculation predicts
+        // condensation, whereas the source model specifies the entire gas
+        // inlet as vapor. Preserve that specified phase for the column-only
+        // diagnostic, with the PR enthalpy evaluated on the vapor root.
+        let tp_gas = MaterialStream {
+            molar_flow_mol_s: n_gas,
+            state: Some(tp),
+        };
+        let feed = Stage::equilibrium(gas_temperature_k, p, 0.0, n_gas, vec![], gas_composition);
+        let gas = mesh::product(&ctx, &feed, n_gas, Phase::Vapor).unwrap();
+        let liquid = MaterialStream {
+            molar_flow_mol_s: n_liquid,
+            state: Some(ctx.tp(&[0.0, 1.0, 0.0, 0.0], 20.0 + 273.15, p).unwrap()),
+        };
+        let spec = AbsorberSpec {
+            pressure_pa: Some(p),
+            internals: ColumnInternals::Trays(8),
+            calculation: PackedCalculation::Equilibrium,
+        };
+        let diagnostic = calculate(&spec, &[tp_gas, liquid.clone()], &ctx).unwrap_err();
+        assert!(diagnostic.contains("gas inlet requires a single Vapor phase"));
+        let feeds = [gas, liquid];
+        let (output, _) = calculate(&spec, &feeds, &ctx).unwrap();
+        let [overhead, bottoms] = output.outlets.as_slice() else {
+            panic!("expected two products");
+        };
+        let mass_residual = output
+            .outlets
+            .iter()
+            .map(MaterialStream::mass_flow_kg_s)
+            .sum::<f64>()
+            - feeds
+                .iter()
+                .map(MaterialStream::mass_flow_kg_s)
+                .sum::<f64>();
+        let energy_residual = output
+            .outlets
+            .iter()
+            .map(MaterialStream::enthalpy_flow_w)
+            .sum::<f64>()
+            - feeds
+                .iter()
+                .map(MaterialStream::enthalpy_flow_w)
+                .sum::<f64>()
+            - output.duty_w;
+        let balance_scale = feeds
+            .iter()
+            .map(MaterialStream::thermal_scale_w)
+            .sum::<f64>();
+        let mut max_component_residual: f64 = 0.0;
+        let inlet_flows = feeds
+            .each_ref()
+            .map(|stream| stream.component_flows_mol_s(4));
+        let gas_flows = overhead.component_flows_mol_s(4);
+        let liquid_flows = bottoms.component_flows_mol_s(4);
+        for i in 0..4 {
+            let residual = gas_flows[i] + liquid_flows[i] - inlet_flows[0][i] - inlet_flows[1][i];
+            max_component_residual = max_component_residual.max(residual.abs());
+        }
+        assert!(max_component_residual <= 1e-9 * (n_gas + n_liquid));
+        assert!(
+            mass_residual.abs()
+                <= 1e-9
+                    * feeds
+                        .iter()
+                        .map(MaterialStream::mass_flow_kg_s)
+                        .sum::<f64>()
+        );
+        assert!(energy_residual.abs() <= 1e-9 * balance_scale);
+        println!(
+            "Rust residuals (out - in), mass {mass_residual:+.3e} kg/s, max component {max_component_residual:.3e} mol/s, energy {energy_residual:+.3e} W"
+        );
+        for (port, outlet) in [("overhead", overhead), ("bottoms", bottoms)] {
+            let state = outlet.state.as_ref().unwrap();
+            println!(
+                "{port}: {:.6} mol/h, {:.8} kg/h, {:.6} °C, wet mole fractions {:?}",
+                outlet.molar_flow_mol_s * 3600.0,
+                outlet.mass_flow_kg_s() * 3600.0,
+                state.temperature_k - 273.15,
+                state.mole_fractions,
+            );
+        }
+        let recovery = 100.0 * (1.0 - gas_flows[0] / inlet_flows[0][0]);
+        println!("Methanol removal by component flow: {recovery:.6}%");
+    }
+}

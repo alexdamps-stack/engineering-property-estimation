@@ -1,5 +1,9 @@
 # Amine Package — Experimental
 
+The [Item 95 column comparison](../validation/columns/amine-boundary-benchmarks.md)
+records the C-4201 reactive boundary and the operations needed to calculate
+its outlets with an amine package.
+
 ## Scope and predeclared comparison
 
 This estimate supports screening for ternary H₂O/MEA/CO₂ at nominal

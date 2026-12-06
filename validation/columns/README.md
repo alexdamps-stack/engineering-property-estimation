@@ -1,5 +1,8 @@
 # A17 shortcut column references (#185)
 
+For the published-simulation boundary comparisons and the C-4201 reactive
+valve-tray source audit, see [Item 95](amine-boundary-benchmarks.md).
+
 `shortcut-v1.json` holds independent reference values for the
 Fenske–Underwood–Gilliland(Molokanov)–Kirkbride shortcut distillation column
 (A17 #185 method contract: alpha by successive substitution on the geometric
