@@ -118,7 +118,6 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
     h.get_by_label("Stream table").click();
     h.run();
     let stream = h.state().editor().fs.material_streams().next().unwrap().id;
-    h.state_mut().editor_mut().selection = Some(Selection::Stream(stream));
     for (name, panel, canvas) in [
         (
             "Light Classic",
