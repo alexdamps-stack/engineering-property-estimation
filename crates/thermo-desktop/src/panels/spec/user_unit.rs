@@ -2,46 +2,116 @@
 
 use std::collections::BTreeSet;
 
-use eframe::egui::{ComboBox, Ui};
+use eframe::egui::{ComboBox, TextEdit, Ui};
 use flowsheet_core::Flowsheet;
 use flowsheet_core::units::simple_logical::{
-    CalculatorSpec, CellAddress, CustomThermal, CustomUnitSpec, SetQuantity, SetTarget,
-    SetTargetField, SpreadsheetCell, SpreadsheetSpec, UserUnitSpec,
+    CalculatorSpec, CellAddress, CustomThermal, CustomUnitSpec, EquationModelSpec,
+    ModuleAssemblySpec, SetQuantity, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
+    UserUnitSpec,
 };
 
 use super::spreadsheet;
 
 pub(in crate::panels) fn form(ui: &mut Ui, spec: &mut UserUnitSpec, fs: &Flowsheet) {
-    let modes = ["Choose a mode", "Custom Unit", "Calculator"];
+    let modes = [
+        "Choose a mode",
+        "Custom Unit",
+        "Equation Model",
+        "Calculator",
+        "Module assembly",
+    ];
     let current = match spec {
         UserUnitSpec::Unconfigured => 0,
         UserUnitSpec::Custom(_) => 1,
-        UserUnitSpec::Calculator(_) => 2,
+        UserUnitSpec::EquationModel(_) => 2,
+        UserUnitSpec::Calculator(_) => 3,
+        UserUnitSpec::ModuleAssembly(_) => 4,
     };
     let mut selected = current;
     ComboBox::from_id_salt("user_unit_mode")
         .selected_text(modes[current])
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut selected, 1, modes[1]);
-            ui.selectable_value(&mut selected, 2, modes[2]);
+            for (index, label) in modes.into_iter().enumerate().skip(1) {
+                ui.selectable_value(&mut selected, index, label);
+            }
         })
         .response
         .accessible_name("Operating mode")
-        .on_hover_text("Changing modes clears the existing mappings.");
+        .on_hover_text("Changing modes starts a new configuration.");
     if selected != current {
-        *spec = if selected == 1 {
-            UserUnitSpec::Custom(CustomUnitSpec::default())
-        } else {
-            UserUnitSpec::Calculator(CalculatorSpec::default())
+        *spec = match selected {
+            1 => UserUnitSpec::Custom(CustomUnitSpec::default()),
+            2 => UserUnitSpec::EquationModel(EquationModelSpec::default()),
+            4 => UserUnitSpec::ModuleAssembly(ModuleAssemblySpec::default()),
+            _ => UserUnitSpec::Calculator(CalculatorSpec::default()),
         };
     }
     match spec {
         UserUnitSpec::Unconfigured => {
-            ui.label("Choose Custom Unit for a material transformation or Calculator for process specification writes.");
+            ui.label(
+                "Open the model builder to assemble modules, or choose another operating mode.",
+            );
         }
         UserUnitSpec::Custom(custom) => custom_form(ui, custom, fs),
+        UserUnitSpec::EquationModel(model) => equation_form(ui, model),
         UserUnitSpec::Calculator(calculator) => calculator_form(ui, calculator, fs),
+        UserUnitSpec::ModuleAssembly(assembly) => crate::model_builder::exposed_form(ui, assembly),
     }
+}
+
+const TEMPERATURE_OFFSET: &str =
+    "# Temperature rise in K\nparam delta_T = 30\nlet T_out = T_in + delta_T";
+
+const RADIANT_HEATER: &str = "\
+# Steady wall balance with the process film referenced to inlet temperature.
+param T_source = 650  # K
+param rad = 3e-8      # Emissivity × area × Stefan–Boltzmann constant, W/K^4
+param UA = 120        # Process film conductance, W/K
+unknown T_wall = 350  # Initial guess, K
+unknown Q = 5000      # Initial guess, W
+eq Q = rad * (T_source^4 - T_wall^4)
+eq Q = UA * (T_wall - T_in)";
+
+fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
+    ui.label("Define outlet pressure, temperature or duty with named expressions. Add unknowns and equations to solve them together.");
+    ui.menu_button("Load model example", |ui| {
+        for (label, source) in [
+            ("Temperature offset", TEMPERATURE_OFFSET),
+            ("Radiant heater", RADIANT_HEATER),
+        ] {
+            if ui.button(label).clicked() {
+                model.source = source.into();
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_hover_text("Replace the model text with an editable example.");
+    let label = ui.label("Model equations");
+    ui.add(
+        TextEdit::multiline(&mut model.source)
+            .code_editor()
+            .desired_rows(9)
+            .desired_width(ui.available_width())
+            .char_limit(EquationModelSpec::MAX_SOURCE_BYTES)
+            .hint_text("let T_out = T_in + 30"),
+    )
+    .labelled_by(label.id);
+    if !model.source.trim().is_empty()
+        && let Err(error) = model.validate()
+    {
+        ui.colored_label(crate::symbols::Theme::for_ui(ui).error, error);
+    }
+    ui.collapsing("Equation syntax and units", |ui| {
+        ui.label("One statement per line. Use # for comments. Declare names before use.");
+        ui.monospace("param delta_T = 30");
+        ui.monospace("let T_out = T_in + delta_T");
+        ui.monospace("unknown x = 1");
+        ui.monospace("eq x^2 = 4");
+        ui.label("Operators +, -, *, / and ^. Functions abs, exp, ln and sqrt.");
+        ui.label("Inlet values in SI\nT_in (K), p_in (Pa absolute), n_in (mol/s), m_in (kg/s), h_in (J/mol).");
+        ui.label("Use p_out (Pa absolute), T_out (K) or Q (W into the unit). Choose at most one thermal output. Omitting both gives an adiabatic outlet.");
+    });
 }
 
 fn custom_form(ui: &mut Ui, spec: &mut CustomUnitSpec, fs: &Flowsheet) {

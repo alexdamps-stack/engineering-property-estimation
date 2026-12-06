@@ -14,6 +14,7 @@ pub struct EditInputs {
     pub package: Option<PackageSelection>,
     pub feeds: FeedFractions,
     pub layout: BTreeMap<UnitId, [f32; 2]>,
+    pub module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     pub utilities: UtilityCatalog,
 }
 
@@ -22,6 +23,7 @@ pub struct ProjectClipboard {
     graph: UnitClipboard,
     feeds: FeedFractions,
     layout: BTreeMap<UnitId, [f32; 2]>,
+    module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
 }
 
 impl EditInputs {
@@ -35,10 +37,15 @@ impl EditInputs {
             .iter()
             .map(|id| (*id, self.layout.get(id).copied().unwrap_or_default()))
             .collect();
+        let module_layout = units
+            .iter()
+            .filter_map(|id| Some((*id, self.module_layout.get(id)?.clone())))
+            .collect();
         Some(ProjectClipboard {
             graph,
             feeds,
             layout,
+            module_layout,
         })
     }
 
@@ -54,6 +61,9 @@ impl EditInputs {
             }
             let [x, y] = clipboard.layout[&old];
             self.layout.insert(new, [x + offset[0], y + offset[1]]);
+            if let Some(module_layout) = clipboard.module_layout.get(&old) {
+                self.module_layout.insert(new, module_layout.clone());
+            }
         }
         Ok(units)
     }
@@ -82,6 +92,7 @@ mod tests {
             package: None,
             feeds: BTreeMap::new(),
             layout: BTreeMap::new(),
+            module_layout: BTreeMap::new(),
             utilities: UtilityCatalog::default(),
         };
         let feed = inputs.flowsheet.add_unit(UnitKind::Feed);

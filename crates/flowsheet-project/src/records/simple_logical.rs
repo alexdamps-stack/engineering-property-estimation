@@ -8,10 +8,10 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec,
     CalculatorSpec, CellAddress, ComponentSplitterSpec, CustomThermal, CustomUnitSpec,
-    CutterDestination, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty,
-    MultiplierSpec, SelectorSpec, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget,
-    SetTargetField, SpreadsheetCell, SpreadsheetSpec, StreamCutterSpec, TankSpec, UserUnitSpec,
-    VirtualStreamSpec,
+    CutterDestination, EquationModelSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS,
+    MaterialCellProperty, ModuleAssemblySpec, MultiplierSpec, SelectorSpec, SetQuantity, SetSource,
+    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
+    StreamCutterSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
 };
 use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
@@ -269,6 +269,12 @@ pub(crate) enum UserUnitModeRecord {
         cells: BTreeMap<String, CellRecord>,
         outputs: BTreeMap<String, SetTargetRecord>,
     },
+    EquationModel {
+        source: String,
+    },
+    ModuleAssembly {
+        model: Box<ModuleAssemblySpec>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -492,6 +498,15 @@ impl SimpleLogicalRecord {
                         check_link_id(target.unit, "Calculator target unit")?;
                     }
                 }
+                UserUnitModeRecord::EquationModel { source } => {
+                    if source.len() > EquationModelSpec::MAX_SOURCE_BYTES {
+                        return Err(format!(
+                            "Equation model text exceeds {} bytes",
+                            EquationModelSpec::MAX_SOURCE_BYTES
+                        ));
+                    }
+                }
+                UserUnitModeRecord::ModuleAssembly { model } => model.check_storage()?,
             },
             Self::Balance {
                 mode:
@@ -717,6 +732,16 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                                 .collect(),
                         }))
                     }
+                    UserUnitSpec::EquationModel(spec) => {
+                        Some(Box::new(UserUnitModeRecord::EquationModel {
+                            source: spec.source.clone(),
+                        }))
+                    }
+                    UserUnitSpec::ModuleAssembly(model) => {
+                        Some(Box::new(UserUnitModeRecord::ModuleAssembly {
+                            model: Box::new(model.clone()),
+                        }))
+                    }
                 },
             },
         }
@@ -843,6 +868,12 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                         },
                         outputs: read_cell_map(outputs, "Calculator output")?,
                     })
+                }
+                Some(UserUnitModeRecord::EquationModel { source }) => {
+                    UserUnitSpec::EquationModel(EquationModelSpec { source })
+                }
+                Some(UserUnitModeRecord::ModuleAssembly { model }) => {
+                    UserUnitSpec::ModuleAssembly(*model)
                 }
             }),
         })

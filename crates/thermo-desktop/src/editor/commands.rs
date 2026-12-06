@@ -96,6 +96,7 @@ impl Editor {
                 .iter()
                 .map(|(&id, p)| (id, [p.x, p.y]))
                 .collect(),
+            module_layout: self.module_layout.clone(),
             utilities: self.utilities.clone(),
         }
     }
@@ -120,6 +121,7 @@ impl Editor {
             .map(|(id, [x, y])| (id, pos2(x, y)))
             .collect();
         self.utilities = inputs.utilities;
+        self.module_layout = inputs.module_layout;
         self.fingerprint_cache = None;
         self.modified_cache.get_mut().take();
     }

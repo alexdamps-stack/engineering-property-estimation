@@ -1292,6 +1292,7 @@ name = "flowsheet-core"
 version = "0.0.0"
 dependencies = [
  "property-packages",
+ "serde",
  "serde_json",
  "thermo-data",
  "thermo-models",

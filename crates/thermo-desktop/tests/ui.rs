@@ -3700,6 +3700,381 @@ fn user_unit_mode_editor_configures_and_solves_a_portless_calculator() {
 }
 
 #[test]
+fn desktop_equation_model_loads_a_starter_and_solves_it() {
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Equation Model UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 160.0));
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(390.0, 160.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(500_000.0),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(unit, 0))
+        .unwrap();
+    let outlet = ed
+        .fs
+        .connect(PortRef::new(unit, 1), PortRef::new(product, 0))
+        .unwrap();
+    ed.selection = Some(Selection::Unit(unit));
+
+    let mut h = harness(app, egui::Theme::Dark);
+    for label in [
+        "Operating mode",
+        "Equation Model",
+        "Load model example",
+        "Temperature offset",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Model equations");
+    h.get_by_label("Solve (F5)").click();
+    finish_solve(&mut h);
+    let results = h.state().editor().results.as_ref().unwrap();
+    assert_eq!(
+        results.streams[&outlet]
+            .state
+            .as_ref()
+            .unwrap()
+            .temperature_k,
+        330.0
+    );
+    assert_eq!(
+        results.units[&unit].equation_values.as_ref().unwrap()["delta_T"],
+        30.0
+    );
+
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Model equations")
+        .click();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Paste(
+        "param delta_T = 25\nlet T_out = T_in + delta_T".into(),
+    ));
+    h.run();
+    h.get_by_label("Solve (F5)").click();
+    finish_solve(&mut h);
+    let results = h.state().editor().results.as_ref().unwrap();
+    assert_eq!(
+        results.streams[&outlet]
+            .state
+            .as_ref()
+            .unwrap()
+            .temperature_k,
+        325.0
+    );
+}
+
+#[test]
+fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::UserUnitSpec;
+    use flowsheet_core::units::simple_logical::module_assembly::ModuleKind;
+    use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, Project};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Module builder UI test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 160.0));
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(390.0, 160.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(500_000.0),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(unit, 0))
+        .unwrap();
+    let outlet = ed
+        .fs
+        .connect(PortRef::new(unit, 1), PortRef::new(product, 0))
+        .unwrap();
+    ed.selection = Some(Selection::Unit(unit));
+    let path = std::env::temp_dir().join(format!(
+        "thermo-desktop-module-builder-{}.flowsheet.json",
+        std::process::id()
+    ));
+    ed.save_to(&path).unwrap();
+    let mut h = harness(app, egui::Theme::Dark);
+    for label in [
+        "Open model builder",
+        "Load starter heater",
+        "Back to flowsheet",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+
+    let input = h.get_by_label("Heat-transfer law · UA").rect().center();
+    click_at(&mut h, input);
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("125".into()));
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Solve (F5)").click();
+    finish_solve(&mut h);
+    let starter = h.state().editor().to_project().unwrap();
+    let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(graph))) =
+        &starter.flowsheet.unit(unit).unwrap().spec
+    else {
+        panic!("builder starts a module assembly");
+    };
+    assert_eq!(graph.modules[1].parameter("UA"), Some(125.0));
+    let initial_links = graph.links.clone();
+    let initial_layout = starter.module_layout[&unit].clone();
+    let results = starter.results.unwrap();
+    let initial_values = results.units[&unit].equation_values.as_ref().unwrap();
+    let expected_temperature = initial_values["T_out"];
+    let expected_duty = initial_values["Q"];
+    assert!((300.0..450.0).contains(&expected_temperature));
+    assert!(expected_duty > 1_000.0);
+    assert!(initial_values["energy_residual_w"].abs() < 1e-4);
+
+    h.get_by_label("Open model builder").click();
+    h.run();
+    let law = h.get_by_label("Select Heat-transfer law").rect().center();
+    drag(&mut h, law, law + vec2(30.0, 35.0));
+    let moved = h.state().editor().to_project().unwrap();
+    assert_ne!(moved.module_layout[&unit], initial_layout);
+    assert_eq!(
+        moved.results.as_ref().unwrap().units[&unit]
+            .equation_values
+            .as_ref()
+            .unwrap()["Q"],
+        expected_duty
+    );
+    {
+        let ed = h.state_mut().editor_mut();
+        let fps = ed.fingerprints();
+        assert_eq!(
+            ed.results.as_ref().unwrap().unit_currency(unit, &fps),
+            Currency::Current
+        );
+    }
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(
+        h.state().editor().to_project().unwrap().module_layout[&unit],
+        initial_layout
+    );
+
+    for label in ["Select Heat-transfer law", "Fork heat-transfer law"] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let replace_source = |h: &mut Harness<FlowsheetApp>, text: &str| {
+        h.get_by_role_and_label(Role::MultilineTextInput, "Module implementation source")
+            .click();
+        h.run();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Paste(text.into()));
+        h.run();
+    };
+    replace_source(&mut h, "# Intentional validation error\nQ = unknown_value");
+    h.get_by_label("Go to source line 2: definition 1 (Authored heater law): Line 2: unknown or forward reference 'unknown_value'")
+        .click();
+    h.run();
+    replace_source(
+        &mut h,
+        "# Equivalent mean-temperature law\nQ = (T_utility - (T_in + T_out) / 2) * UA",
+    );
+    h.get_by_label("Save and replace module").click();
+    h.run();
+    let graph = h.state().editor().to_project().unwrap();
+    let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(graph))) =
+        &graph.flowsheet.unit(unit).unwrap().spec
+    else {
+        panic!("replacement retains module assembly");
+    };
+    assert_eq!(graph.links, initial_links);
+    assert!(matches!(graph.modules[1].kind, ModuleKind::Authored { .. }));
+    h.get_by_label("Solve (F5)").click();
+    finish_solve(&mut h);
+    let results = h.state().editor().results.as_ref().unwrap();
+    let values = results.units[&unit].equation_values.as_ref().unwrap();
+    assert!((values["Q"] - expected_duty).abs() < 1e-6);
+    assert!(
+        (results.streams[&outlet]
+            .state
+            .as_ref()
+            .unwrap()
+            .temperature_k
+            - expected_temperature)
+            .abs()
+            < 1e-8
+    );
+
+    for label in [
+        "Edit module source",
+        "Piecewise routine",
+        "Save to module library",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    h.get_by_label("Solve (F5)").click();
+    finish_solve(&mut h);
+    let results = h.state().editor().results.as_ref().unwrap();
+    let values = results.units[&unit].equation_values.as_ref().unwrap();
+    assert!((values["Q"] - expected_duty).abs() < 1e-6);
+    assert!(values["module_2.driving_force"] > 0.0);
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    let stored = Project::load(&path).unwrap();
+    assert_eq!(stored.module_layout[&unit], initial_layout);
+    assert!(
+        (stored.results.unwrap().units[&unit]
+            .equation_values
+            .as_ref()
+            .unwrap()["Q"]
+            - expected_duty)
+            .abs()
+            < 1e-6
+    );
+
+    h.get_by_label("Edit module source").click();
+    h.run();
+    replace_source(&mut h, "else => error Heater law outside calibrated range");
+    h.get_by_label("Save to module library").click();
+    h.run();
+    h.get_by_label("Solve (F5)").click();
+    finish_solve(&mut h);
+    let failure = &h.state().editor().failure.as_ref().unwrap().message;
+    assert!(failure.contains("Heater law outside calibrated range"));
+    h.get_by_label(&format!("Locate module 2: {failure}"))
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::MultilineTextInput, "Module implementation source");
+
+    let mut app = FlowsheetApp::with_file(path.clone());
+    let other = app
+        .editor_mut()
+        .add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 310.0));
+    app.editor_mut().selection = Some(Selection::Unit(other));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label("Open model builder").click();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Search modules")
+        .click();
+    h.event(Event::Text("authored".into()));
+    h.run();
+    assert!(h.query_by_label("Place Heat-transfer law").is_none());
+    let authored = h.get_by_label("Place Authored heater law").rect().center();
+    let destination = h.ctx.content_rect().center();
+    drag(&mut h, authored, destination);
+    let saved = h.state().editor().to_project().unwrap();
+    let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(graph))) =
+        &saved.flowsheet.unit(other).unwrap().spec
+    else {
+        panic!("second User unit contains an assembly");
+    };
+    assert_eq!(graph.modules.len(), 1);
+    assert!(matches!(graph.modules[0].kind, ModuleKind::Authored { .. }));
+    assert_eq!(graph.definitions.len(), 1);
+    assert!(
+        graph.definitions[0]
+            .implementation
+            .source()
+            .contains("driving_force")
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn desktop_module_builder_connects_by_keyboard_in_a_compact_window() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::UserUnitSpec;
+    use flowsheet_core::units::simple_logical::module_assembly::ModulePort;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection, Project};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Compact builder UI test",
+    ));
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(900.0, 650.0));
+    open_menu_path(&mut h, &["View", "Theme"]);
+    h.get_by_role_and_label(Role::MenuItemRadio, "High Contrast")
+        .click();
+    h.run();
+    open_menu_path(&mut h, &["View", "Interface scale"]);
+    h.get_by_role_and_label(Role::MenuItemRadio, "125 %")
+        .click();
+    h.run();
+    assert_eq!(h.ctx.zoom_factor(), 1.25);
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(unit));
+    h.run();
+    let activate = |h: &mut Harness<FlowsheetApp>, label: &str| {
+        let control = h.get_by_label(label);
+        assert!(
+            h.ctx.content_rect().contains_rect(control.rect()),
+            "{label}"
+        );
+        control.focus();
+        key(h, Key::Enter);
+    };
+    for label in [
+        "Open model builder",
+        "Module palette",
+        "Place Process inlet",
+        "Module palette",
+        "Place Outlet properties",
+        "Output Process inlet · T_in (K)",
+        "Input Outlet properties · feed (material)",
+    ] {
+        activate(&mut h, label);
+    }
+    let rejected = "Locate module 2: Module 2 port feed: source module 1 port T_in carries Temperature, expected Material";
+    activate(&mut h, rejected);
+    activate(&mut h, "Output Process inlet · feed (material)");
+    activate(&mut h, "Input Outlet properties · feed (material)");
+
+    let links = |project: Project| {
+        let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            graph,
+        ))) = &project.flowsheet.unit(unit).unwrap().spec
+        else {
+            panic!("expected module assembly");
+        };
+        graph.links.clone()
+    };
+    let connected = links(h.state().editor().to_project().unwrap());
+    assert_eq!(connected.len(), 1);
+    assert_eq!(connected[0].from.port, ModulePort::Feed);
+    assert_eq!(connected[0].to.port, ModulePort::Feed);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert!(links(h.state().editor().to_project().unwrap()).is_empty());
+    key_with_modifiers(&mut h, Key::Y, Modifiers::COMMAND);
+    assert_eq!(links(h.state().editor().to_project().unwrap()), connected);
+}
+
+#[test]
 fn desktop_custom_unit_configures_connects_solves_and_reloads() {
     use egui::accesskit::Role;
     use flowsheet_core::units::SimpleLogicalSpec;

@@ -140,6 +140,8 @@ pub struct UnitCalculation {
     pub rotating: Option<units::rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<units::heat_transport::ReliefValveEstimate>,
+    /// Named SI values from an equation model or a module assembly.
+    pub equation_values: Option<BTreeMap<String, f64>>,
     /// Report-only cells evaluated from the final solved streams.
     pub spreadsheet: Option<SpreadsheetResults>,
     /// Final bounded design-specification solve.
@@ -248,7 +250,7 @@ pub struct SolveError {
     pub cancelled: bool,
 }
 
-/// Progress of a running solve, reported before each unit is processed.
+/// Progress of a running solve, reported before each unit and between module assembly trials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SolveProgress {
     /// Recycle pass (1-based), or zero for an acyclic solve/initialization.
@@ -257,7 +259,7 @@ pub struct SolveProgress {
     pub completed: usize,
     /// Units in the calculation order.
     pub total: usize,
-    /// The unit about to be calculated or reused.
+    /// The unit being calculated or about to be reused.
     pub unit: UnitId,
 }
 
@@ -416,7 +418,7 @@ impl Flowsheet {
     }
 
     /// [`Self::solve`] with a callback before each unit calculation. Returning
-    /// [`ControlFlow::Break`] stops the solve between units and returns a
+    /// [`ControlFlow::Break`] stops the solve between units or module assembly trials and returns a
     /// [`SolveError`] with `cancelled` set; no partial result is returned.
     /// The callback cannot interrupt a property calculation in progress.
     pub fn solve_with_progress(
@@ -737,6 +739,14 @@ impl Flowsheet {
             };
             let package = regions.for_unit(id);
             let ctx = CalcContext::new(package, feeds.get(&id));
+            let mut cancelled = false;
+            let output = calculate_unit(u.kind, spec, &inputs, &ctx, &mut || {
+                cancelled = cancelled || progress(step).is_break();
+                cancelled
+            });
+            if cancelled {
+                return Err(SolveError::cancelled());
+            }
             let UnitOutput {
                 outlets,
                 duty_w,
@@ -750,11 +760,12 @@ impl Flowsheet {
                 three_phase_column,
                 rotating,
                 relief_valve,
+                equation_values,
                 material_exchange,
                 warnings,
                 reaction,
                 energy,
-            } = calculate_unit(u.kind, spec, &inputs, &ctx).map_err(|e| {
+            } = output.map_err(|e| {
                 let mut failure = fail(id, e.message);
                 if let Some(issue) = e.issue {
                     failure.diagnostics.push(Diagnostic {
@@ -839,6 +850,7 @@ impl Flowsheet {
                     three_phase_column,
                     rotating,
                     relief_valve,
+                    equation_values,
                     spreadsheet: None,
                     adjust: None,
                     balance_solve: None,
@@ -1145,6 +1157,7 @@ fn calculate_unit(
     spec: &UnitSpec,
     unit_inputs: &UnitInputs,
     ctx: &CalcContext,
+    cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<UnitOutput, UnitCalculationError> {
     match spec {
         UnitSpec::Pressurize { .. } | UnitSpec::Expand { .. } => {
@@ -1160,7 +1173,13 @@ fn calculate_unit(
             return units::heat_transport::calculate(s, unit_inputs, ctx);
         }
         UnitSpec::SimpleLogical(s) => {
-            return Ok(units::simple_logical::calculate(kind, s, unit_inputs, ctx)?);
+            return Ok(units::simple_logical::calculate(
+                kind,
+                s,
+                unit_inputs,
+                ctx,
+                cancelled,
+            )?);
         }
         UnitSpec::Columns(s) => return Ok(units::columns::calculate(kind, s, unit_inputs, ctx)?),
         UnitSpec::Multiphase(s) => return Ok(units::multiphase::calculate(s, unit_inputs, ctx)?),
@@ -1439,6 +1458,7 @@ fn calculate_unit(
                 three_phase_column: None,
                 rotating: None,
                 relief_valve: None,
+                equation_values: None,
                 material_exchange: None,
                 energy: Vec::new(),
                 warnings: vec![
@@ -1544,6 +1564,7 @@ fn calculate_unit(
                 three_phase_column: None,
                 rotating: None,
                 relief_valve: None,
+                equation_values: None,
                 material_exchange: None,
                 energy: Vec::new(),
                 warnings: vec![],

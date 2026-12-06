@@ -304,6 +304,12 @@ impl Command {
                 Some("Select a unit on the canvas first.".into())
             }
             Paste if !editor.can_paste() => Some("Copy or cut a unit first.".into()),
+            Delete | Rename | Disconnect | OpenInspector | ShowValues | ShowInStreamTable
+            | ShowInEnergyStreams
+                if app.workspace_tab == WorkspaceTab::ModelBuilder =>
+            {
+                Some("Open the flowsheet first.".into())
+            }
             SelectAll if editor.fs.units().next().is_none() => {
                 Some("Place a unit on the canvas first.".into())
             }

@@ -284,6 +284,9 @@ pub struct UnitResult {
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
+    /// Named SI values from an equation model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equation_values: Option<BTreeMap<String, f64>>,
     /// Final bounded design-specification solution (#212).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjust: Option<AdjustSolution>,
@@ -1123,6 +1126,7 @@ impl ResultSet {
                                 })
                                 .collect()
                         }),
+                        equation_values: u.equation_values.clone(),
                         adjust: u.adjust.map(|r| AdjustSolution {
                             input: r.input,
                             measured: r.measured,
@@ -1393,6 +1397,9 @@ impl ResultSet {
                         .values()
                         .any(|result| result.as_ref().is_ok_and(|&v| bad(v)))
                 })
+                || u.equation_values
+                    .as_ref()
+                    .is_some_and(|values| values.values().copied().any(bad))
                 || u.material_exchange.as_ref().is_some_and(|x| {
                     bad(x.molar_flow_mol_s)
                         || bad(x.enthalpy_flow_w)

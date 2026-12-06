@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Id, Pos2, Rect, Vec2, pos2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::SpreadsheetSpec;
+use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
     ConnectError, EditHistory, Flowsheet, PortRef, SpecChangeError, StreamId, UnitId, UnitKind,
     UnitSpec, UnitStatus,
@@ -107,6 +108,7 @@ struct ModifiedCache {
     package: Option<PackageSelection>,
     feeds: FeedFractions,
     layout: HashMap<UnitId, Pos2>,
+    module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     units: DisplayUnits,
     results: Option<ResultSet>,
     inventory_control: Option<InventoryControlStudy>,
@@ -121,6 +123,7 @@ impl ModifiedCache {
             && self.package == ed.package
             && self.feeds == ed.feeds
             && self.layout == ed.layout
+            && self.module_layout == ed.module_layout
             && self.results == ed.results
             && self.inventory_control == ed.inventory_control
             && self.utilities == ed.utilities
@@ -173,6 +176,8 @@ pub struct Editor {
     pub path: Option<PathBuf>,
     /// World-space centre of each unit block. Layout is GUI-only data.
     pub layout: HashMap<UnitId, Pos2>,
+    /// Internal module positions, independent of the physical flowsheet.
+    pub(crate) module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     pub viewport: Viewport,
     /// Primary item for focus and the single-item inspector. Use `select` to replace it.
     pub selection: Option<Selection>,
@@ -223,6 +228,7 @@ impl Default for Editor {
             auto_solve: false,
             path: None,
             layout: HashMap::new(),
+            module_layout: BTreeMap::new(),
             viewport: Viewport::default(),
             selection: None,
             other_selected: BTreeSet::new(),
@@ -459,6 +465,7 @@ impl Editor {
                     Selection::Unit(id) => {
                         inputs.flowsheet.remove_unit(id);
                         inputs.layout.remove(&id);
+                        inputs.module_layout.remove(&id);
                         inputs.feeds.remove(&id);
                     }
                     Selection::Stream(id) => {
@@ -528,9 +535,61 @@ impl Editor {
             return Ok(());
         }
         self.edit(field, |inputs| {
+            if !matches!(
+                &spec,
+                UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+                    _
+                )))
+            ) {
+                inputs.module_layout.remove(&id);
+            }
             inputs.flowsheet.try_set_spec(id, spec)?;
             let tag = &inputs.flowsheet.unit(id).expect("updated unit").name;
             Ok(((), format!("edit {tag} specification")))
+        })
+    }
+
+    pub(crate) fn module_assembly(&self, id: UnitId) -> Option<&ModuleAssemblySpec> {
+        let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            assembly,
+        ))) = &self.fs.unit(id)?.spec
+        else {
+            return None;
+        };
+        Some(assembly)
+    }
+
+    pub(crate) fn edit_module_assembly(
+        &mut self,
+        id: UnitId,
+        assembly: ModuleAssemblySpec,
+        positions: BTreeMap<u32, [f32; 2]>,
+        label: &str,
+        field: Option<Id>,
+    ) -> Result<(), String> {
+        assembly
+            .check_storage()
+            .map_err(|error| error.to_string())?;
+        self.edit(field, |inputs| {
+            let spec = UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(
+                UserUnitSpec::ModuleAssembly(assembly),
+            ));
+            if inputs
+                .flowsheet
+                .unit(id)
+                .is_none_or(|unit| unit.spec != spec)
+            {
+                inputs
+                    .flowsheet
+                    .try_set_spec(id, spec)
+                    .map_err(|error| error.to_string())?;
+            }
+            if positions.is_empty() {
+                inputs.module_layout.remove(&id);
+            } else {
+                inputs.module_layout.insert(id, positions);
+            }
+            Ok(((), label.to_owned()))
         })
     }
 
@@ -597,6 +656,7 @@ impl Editor {
             });
         }
         self.fs = project.flowsheet;
+        self.module_layout = project.module_layout;
         self.package = Some(project.package);
         self.feeds = project.feeds;
         self.results = project.results;
@@ -618,6 +678,7 @@ impl Editor {
                 .filter(|(id, _)| self.fs.unit(**id).is_some())
                 .map(|(id, p)| (*id, [p.x, p.y]))
                 .collect(),
+            module_layout: self.module_layout.clone(),
             display_units: self.units,
             results: self.result_values().cloned(),
             inventory_control: self.inventory_control,
@@ -743,6 +804,7 @@ impl Editor {
             package: self.package.clone(),
             feeds: self.feeds.clone(),
             layout: self.layout.clone(),
+            module_layout: self.module_layout.clone(),
             units: self.units,
             results: self.results.clone(),
             inventory_control: self.inventory_control,

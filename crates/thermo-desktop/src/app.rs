@@ -18,6 +18,7 @@ use crate::component_editor::ComponentEditor;
 use crate::editor::{Arrangement, Editor, Selection};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
+use crate::model_builder::ModelBuilder;
 use crate::model_editor::ModelEditor;
 use crate::panels::{self, BottomTab, ProjectAction, PropertiesSection};
 use crate::preferences::{self, Preferences, PreferencesWindow};
@@ -56,6 +57,7 @@ enum WorkspaceTab {
     #[default]
     Flowsheet,
     Properties,
+    ModelBuilder,
 }
 
 impl WorkspaceTab {
@@ -63,6 +65,7 @@ impl WorkspaceTab {
         match self {
             Self::Flowsheet => "Flowsheet",
             Self::Properties => "Properties",
+            Self::ModelBuilder => "Model builder",
         }
     }
 }
@@ -84,6 +87,7 @@ pub struct FlowsheetApp {
     component_editor_origin: WorkspaceTab,
     model_editor: Option<ModelEditor>,
     model_editor_origin: WorkspaceTab,
+    model_builder: Option<ModelBuilder>,
     confirm: Option<Pending>,
     canvas_dialog: Option<CanvasDialog>,
     command_dialog: Option<CommandDialog>,
@@ -297,6 +301,14 @@ impl eframe::App for FlowsheetApp {
             }
         }
         commands::project_shortcuts(self, &ctx);
+        if self.workspace_tab == WorkspaceTab::ModelBuilder
+            && self
+                .model_builder
+                .as_ref()
+                .is_none_or(|builder| !builder.matches(&self.editor))
+        {
+            self.select_workspace_tab(WorkspaceTab::Flowsheet);
+        }
         self.property_analysis
             .sync_project(self.editor.project_generation, self.editor.package.as_ref());
         self.property_analysis.poll();
@@ -321,6 +333,7 @@ impl eframe::App for FlowsheetApp {
             && !self.inventory_control_open
             && !self.editing_project_properties()
             && self.model_editor.is_none()
+            && self.workspace_tab != WorkspaceTab::ModelBuilder
             && palette::take_filter_shortcut(&ctx)
         {
             self.select_workspace_tab(WorkspaceTab::Flowsheet);
@@ -336,6 +349,24 @@ impl eframe::App for FlowsheetApp {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.add_enabled_ui(!self.dialog_open(), |ui| self.show_project_properties(ui));
                 });
+            }
+            WorkspaceTab::ModelBuilder => {
+                self.show_status_bar(ui);
+                let dialog_open = self.dialog_open();
+                let mut close = false;
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if let Some(builder) = &mut self.model_builder {
+                        close = ui
+                            .add_enabled_ui(!dialog_open, |ui| builder.show(ui, &mut self.editor))
+                            .inner;
+                    }
+                });
+                if close {
+                    if let Some(builder) = &self.model_builder {
+                        ctx.memory_mut(|mem| mem.request_focus(builder.trigger));
+                    }
+                    self.select_workspace_tab(WorkspaceTab::Flowsheet);
+                }
             }
         }
         // Menus, dropdowns and workspace controls get first use of Escape.
@@ -399,6 +430,9 @@ impl eframe::App for FlowsheetApp {
 
 impl FlowsheetApp {
     fn select_workspace_tab(&mut self, tab: WorkspaceTab) {
+        if tab != WorkspaceTab::ModelBuilder {
+            self.model_builder = None;
+        }
         if self.workspace_tab == WorkspaceTab::Properties
             && tab == WorkspaceTab::Flowsheet
             && let Some(editor) = &mut self.component_editor
@@ -639,6 +673,19 @@ impl FlowsheetApp {
                 command
                     .command()
                     .execute(self, &response.ctx, Some(response.id));
+            }
+            Some(ProjectAction::OpenModelBuilder(unit, trigger, diagnostic)) => {
+                if self.editor.module_assembly(unit).is_none() {
+                    return;
+                }
+                self.model_editor = None;
+                self.model_builder = Some(ModelBuilder::new(
+                    unit,
+                    trigger,
+                    &self.editor,
+                    diagnostic.as_deref(),
+                ));
+                self.select_workspace_tab(WorkspaceTab::ModelBuilder);
             }
             None => {}
         }

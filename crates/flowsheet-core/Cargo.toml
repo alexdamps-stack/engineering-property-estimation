@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 property-packages = { path = "../property-packages" }
+serde = { version = "1", features = ["derive"] }
 thermo-data = { path = "../thermo-data" }
 thermo-models = { path = "../thermo-models" }
 thermo-solvers = { path = "../thermo-solvers" }

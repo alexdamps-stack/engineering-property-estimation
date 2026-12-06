@@ -216,6 +216,10 @@ Open **View → Theme** to choose Light Classic, Dark Classic, Blueprint, Drafti
 
 Use **View → Stream overlay** to color solved material streams by absolute pressure, temperature or phase. The pressure and temperature legends show the range of current results in the active display units. Stale, failed and unavailable results use status marks.
 
+The [User unit model builder reference](design-reference/model-builder/README.md)
+shows the internal module cards, typed ports, connection states and steady-state
+heater walkthrough.
+
 ### 4.7 GUI framework candidates
 
 The prototype in development plan section 8 compares at least two candidates on the same small task: canvas with five units and connections, a properties form, a stream table, a background solve with cancel, and an installer for Windows.
