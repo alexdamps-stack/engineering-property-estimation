@@ -8336,6 +8336,66 @@ fn severity_counts_open_matching_messages_and_filters_can_be_combined() {
 }
 
 #[test]
+fn result_tools_remain_usable_at_150_percent_in_comfortable_density() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(semantic_states_app(), egui::Theme::Light);
+    open_preferences(&mut h);
+    choose_preference(&mut h, "Density", "Comfortable");
+    choose_preference(&mut h, "Interface scale", "150 %");
+    key(&mut h, Key::Escape);
+    h.set_size(vec2(800.0, 500.0) / 1.5).run();
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    assert_eq!(h.ctx.global_style().spacing.interact_size.y, 28.0);
+
+    let visible = |h: &Harness<FlowsheetApp>, label| {
+        let rect = h.get_by_label(label).rect();
+        assert!(
+            h.ctx.content_rect().contains_rect(rect),
+            "{label} is clipped"
+        );
+        let canvas = h.state().editor().canvas_rect;
+        assert!(
+            rect.top() >= canvas.bottom(),
+            "{label} at {rect:?} overlaps canvas {canvas:?}"
+        );
+    };
+    for label in [
+        "Stream table",
+        "Energy streams",
+        "Errors",
+        "Warnings",
+        "Copy",
+    ] {
+        visible(&h, label);
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Errors").click();
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::CheckBox, "Errors")
+            .accesskit_node()
+            .data()
+            .toggled(),
+        Some(Toggled::False)
+    );
+    h.get_by_label("Stream table").click();
+    h.run();
+    for label in ["Copy", "Export CSV", "Rows"] {
+        visible(&h, label);
+    }
+    h.get_by_role_and_label(Role::Grid, "Stream results");
+    h.get_by_label("Export CSV").click();
+    h.run();
+    h.get_by_label("Comma (,)");
+    h.get_by_label("Semicolon (;)");
+    key(&mut h, Key::Escape);
+    h.get_by_label("Rows").click();
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "Temperature");
+}
+
+#[test]
 fn stream_table_reveals_selection_while_keeping_quantity_and_units_in_place() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

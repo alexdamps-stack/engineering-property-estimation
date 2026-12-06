@@ -1,6 +1,6 @@
 //! Panel preferences shared across projects and desktop sessions.
 
-use eframe::egui::{Panel, Pos2, Rangef, Rect, Ui, panel::PanelState};
+use eframe::egui::{Panel, Pos2, Rangef, Rect, Ui, UiBuilder, panel::PanelState};
 use serde::{Deserialize, Serialize};
 
 const STORAGE_KEY: &str = "workspace_layout_v1";
@@ -65,17 +65,26 @@ impl WorkspaceLayout {
     }
 
     pub(crate) fn show_results(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-        // The native minimum window can have fewer logical points at a larger
-        // UI scale. Keep room for the results toolbar and scrollable results.
+        // Reserve room for the tab strip and a second line of controls at
+        // larger interface scales.
         let height = ui.available_height();
-        let maximum = height - MIN_CANVAS_HEIGHT.min(height * 0.65);
+        let spacing = ui.spacing();
+        let line_height = spacing.interact_size.y + spacing.item_spacing.y;
+        let minimum_usable_results =
+            (2.0 * line_height + spacing.item_spacing.y + 2.0).min(height * 0.5);
+        let maximum = (height - MIN_CANVAS_HEIGHT.min(height * 0.65)).max(minimum_usable_results);
         self.results.show(
             ui,
             "bottom_panel",
             Panel::bottom("bottom_panel"),
             RESULTS,
             maximum,
-            |ui, _| contents(ui),
+            |ui, _| {
+                // Keep the frame at its allocated size. Results content may
+                // need to scroll when the window is short at a larger scale.
+                let mut results = ui.new_child(UiBuilder::new());
+                contents(&mut results);
+            },
         );
     }
 
