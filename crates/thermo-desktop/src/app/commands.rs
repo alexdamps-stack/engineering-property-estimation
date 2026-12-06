@@ -254,19 +254,24 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
             command.execute(app, ctx, None);
         }
     }
-    if !app.dialog_open() && !app.editing_project_properties() && !ctx.egui_wants_keyboard_input() {
-        if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
-            && Solve.command().shortcut_pressed(ctx)
-        {
-            Solve.command().execute(app, ctx, None);
-        }
-        let rename = Rename.command();
-        if app.workspace_tab == WorkspaceTab::Flowsheet
-            && rename.take_shortcut(ctx)
-            && rename.disabled_reason(app).is_none()
-        {
-            rename.execute(app, ctx, None);
-        }
+    if app.dialog_open() || app.editing_project_properties() {
+        return;
+    }
+    let solve = Solve.command();
+    if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
+        && !ctx.egui_wants_keyboard_input()
+        && solve.shortcut_pressed(ctx)
+    {
+        solve.execute(app, ctx, None);
+    }
+    let rename = Rename.command();
+    if app.workspace_tab == WorkspaceTab::Flowsheet
+        && !ctx.text_edit_focused()
+        && !egui::Popup::is_any_open(ctx)
+        && rename.take_shortcut(ctx)
+        && rename.disabled_reason(app).is_none()
+    {
+        rename.execute(app, ctx, None);
     }
 }
 

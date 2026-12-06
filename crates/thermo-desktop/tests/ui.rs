@@ -1547,9 +1547,7 @@ fn edit_menu_exposes_shortcuts_and_uses_the_same_rename_action_as_f2() {
         "Feed renamed"
     );
 
-    let canvas = h.state().editor().canvas_rect.center();
-    click_at(&mut h, canvas);
-    h.state_mut().editor_mut().selection = Some(Selection::Unit(feed));
+    assert!(h.get_by_role_and_label(Role::MenuItem, "Edit").is_focused());
     key(&mut h, Key::F2);
     h.get_by_role_and_label(Role::Dialog, "Rename tag");
     key(&mut h, Key::Escape);

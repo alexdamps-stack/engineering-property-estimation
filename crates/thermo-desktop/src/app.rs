@@ -323,7 +323,9 @@ impl eframe::App for FlowsheetApp {
                     Panel::top("properties_toolbar").show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| solve_controls(ui, &mut self.editor));
                     });
-                    if cancel_solve_on_escape {
+                    if cancel_solve_on_escape
+                        && CommandId::CancelSolve.command().shortcut_pressed(&ctx)
+                    {
                         CommandId::CancelSolve.command().execute(self, &ctx, None);
                     }
                 }
