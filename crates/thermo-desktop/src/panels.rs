@@ -28,7 +28,10 @@ mod utilities;
 use messages::messages;
 pub(crate) use messages::{Message, MessageCounts, MessageFilter, MessageSeverity, messages_of};
 use project::project_shortcuts;
-pub(crate) use project::{interaction_source, project_properties, project_section, units_dropdown};
+pub(crate) use project::{
+    PropertiesSection, interaction_source, project_properties, project_section, property_sections,
+    units_dropdown,
+};
 use stream::stream_properties;
 pub(crate) use stream_rows::StreamTableRows;
 use stream_table::stream_table;

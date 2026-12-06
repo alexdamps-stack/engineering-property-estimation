@@ -5,8 +5,10 @@ use eframe::egui::{
 
 use super::FlowsheetApp;
 use super::commands::{Check, CommandId, set_canvas_zoom};
+use crate::dropdown::{standalone_dropdown, trigger_width};
 use crate::symbols::Theme as Palette;
 use crate::units::DisplayUnitsExt;
+use crate::workspace_layout::LayoutPreset;
 
 const ZOOM_TEXT_WIDTH: f32 = 52.0;
 const ZOOM_MARGIN: i8 = 4;
@@ -78,7 +80,9 @@ impl FlowsheetApp {
                 crate::panels::units_dropdown(ui, &mut self.editor.units);
             });
 
-            let layout_width = width(ui, &["✔ Inspector", "✔ Palette", "✔ Results"]);
+            let layout_width = width(ui, &["✔ Inspector", "✔ Palette", "✔ Results"])
+                + trigger_width(ui, LayoutPreset::CanvasOnly.label())
+                + spacing.x;
             if ui.available_size_before_wrap().x < layout_width {
                 ui.end_row();
             }
@@ -88,6 +92,18 @@ impl FlowsheetApp {
                 ui.add_space(gap);
             }
             group(ui, layout_width, &mut |ui| {
+                if let Some(Some(preset)) = standalone_dropdown(
+                    ui,
+                    "layout_preset",
+                    "Layout",
+                    self.workspace_layout.preset(),
+                    |preset| preset.map_or("Custom", |preset| ApplyLayout(preset).command().label),
+                    LayoutPreset::ALL
+                        .into_iter()
+                        .map(|preset| (Some(preset), None)),
+                ) {
+                    ApplyLayout(preset).command().execute(self, ui.ctx(), None);
+                }
                 self.toolbar_button(ui, ToggleInspector, "Inspector");
                 self.toolbar_button(ui, TogglePalette, "Palette");
                 self.toolbar_button(ui, ToggleResults, "Results");

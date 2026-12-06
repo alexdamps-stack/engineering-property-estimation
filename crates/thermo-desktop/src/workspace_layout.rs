@@ -3,7 +3,8 @@
 use eframe::egui::{Panel, Pos2, Rangef, Rect, Ui, UiBuilder, panel::PanelState};
 use serde::{Deserialize, Serialize};
 
-const STORAGE_KEY: &str = "workspace_layout_v1";
+const STORAGE_KEY: &str = "workspace_layout_v2";
+const LEGACY_STORAGE_KEY: &str = "workspace_layout_v1";
 
 const MIN_CANVAS_WIDTH: f32 = 290.0;
 const MIN_CANVAS_HEIGHT: f32 = 225.0;
@@ -27,14 +28,53 @@ impl PanelSizing {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-pub(crate) struct WorkspaceLayout {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayoutPreset {
+    Draw,
+    Inspect,
+    Review,
+    CanvasOnly,
+}
+
+impl LayoutPreset {
+    pub(crate) const ALL: [Self; 4] = [Self::Draw, Self::Inspect, Self::Review, Self::CanvasOnly];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Draw => "Draw",
+            Self::Inspect => "Inspect",
+            Self::Review => "Review",
+            Self::CanvasOnly => "Canvas only",
+        }
+    }
+
+    fn panels(self) -> PanelArrangement {
+        let mut panels = PanelArrangement::default();
+        match self {
+            Self::Draw => panels.results.visible = false,
+            Self::Inspect => {}
+            Self::Review => {
+                panels.palette.visible = false;
+                panels.results.preferred_size = Some(320.0);
+            }
+            Self::CanvasOnly => {
+                panels.inspector.visible = false;
+                panels.palette.visible = false;
+                panels.results.visible = false;
+            }
+        }
+        panels
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+pub(crate) struct PanelArrangement {
     pub(crate) palette: PanelPreference,
     pub(crate) inspector: PanelPreference,
     pub(crate) results: PanelPreference,
 }
 
-impl Default for WorkspaceLayout {
+impl Default for PanelArrangement {
     fn default() -> Self {
         Self {
             palette: PanelPreference::new(Some(PALETTE.initial)),
@@ -44,24 +84,63 @@ impl Default for WorkspaceLayout {
     }
 }
 
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct WorkspaceLayout {
+    pub(crate) panels: PanelArrangement,
+    before_canvas_only: Option<PanelArrangement>,
+    #[serde(skip)]
+    reset_inspector_size: bool,
+}
+
 impl WorkspaceLayout {
     pub(crate) fn load(storage: Option<&dyn eframe::Storage>) -> Self {
-        let Some(mut layout): Option<Self> =
-            storage.and_then(|storage| eframe::get_value(storage, STORAGE_KEY))
-        else {
-            return Self::default();
-        };
-        let defaults = Self::default();
-        layout.palette.validate(PALETTE.minimum, defaults.palette);
-        layout
-            .inspector
-            .validate(INSPECTOR.minimum, defaults.inspector);
-        layout.results.validate(RESULTS.minimum, defaults.results);
+        let mut layout: Self = storage
+            .and_then(|storage| {
+                eframe::get_value(storage, STORAGE_KEY).or_else(|| {
+                    let panels = eframe::get_value(storage, LEGACY_STORAGE_KEY)?;
+                    Some(Self {
+                        panels,
+                        ..Self::default()
+                    })
+                })
+            })
+            .unwrap_or_default();
+        layout.panels.validate();
+        if let Some(previous) = &mut layout.before_canvas_only {
+            previous.validate();
+        }
         layout
     }
 
     pub(crate) fn save(&self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, STORAGE_KEY, self);
+    }
+
+    pub(crate) fn preset(&self) -> Option<LayoutPreset> {
+        LayoutPreset::ALL
+            .into_iter()
+            .find(|preset| self.panels == preset.panels())
+    }
+
+    pub(crate) fn apply(&mut self, preset: LayoutPreset) {
+        if preset == LayoutPreset::CanvasOnly {
+            if self.preset() == Some(preset) {
+                return;
+            }
+            self.before_canvas_only = Some(self.panels);
+        } else {
+            self.before_canvas_only = None;
+            self.reset_inspector_size = true;
+        }
+        self.panels = preset.panels();
+    }
+
+    pub(crate) fn toggle_canvas_only(&mut self) {
+        if self.preset() == Some(LayoutPreset::CanvasOnly) {
+            self.panels = self.before_canvas_only.take().unwrap_or_default();
+        } else {
+            self.apply(LayoutPreset::CanvasOnly);
+        }
     }
 
     pub(crate) fn show_results(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
@@ -73,7 +152,7 @@ impl WorkspaceLayout {
         let minimum_usable_results =
             (2.0 * line_height + spacing.item_spacing.y + 2.0).min(height * 0.5);
         let maximum = (height - MIN_CANVAS_HEIGHT.min(height * 0.65)).max(minimum_usable_results);
-        self.results.show(
+        self.panels.results.show(
             ui,
             "bottom_panel",
             Panel::bottom("bottom_panel"),
@@ -90,13 +169,13 @@ impl WorkspaceLayout {
 
     pub(crate) fn show_palette(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
         let minimum_scale = self.side_panel_minimum_scale(ui);
-        let inspector_space = if self.inspector.visible {
+        let inspector_space = if self.panels.inspector.visible {
             INSPECTOR.minimum * minimum_scale
         } else {
             0.0
         };
         let maximum = ui.available_width() - minimum_canvas_width(ui) - inspector_space;
-        self.palette.show(
+        self.panels.palette.show(
             ui,
             "palette",
             Panel::left("palette"),
@@ -109,7 +188,11 @@ impl WorkspaceLayout {
     pub(crate) fn show_inspector(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui, bool)) {
         let minimum_scale = self.side_panel_minimum_scale(ui);
         let maximum = ui.available_width() - minimum_canvas_width(ui);
-        self.inspector.show(
+        if self.panels.inspector.visible && std::mem::take(&mut self.reset_inspector_size) {
+            let id = ui.make_persistent_id("properties");
+            ui.ctx().data_mut(|data| data.remove::<PanelState>(id));
+        }
+        self.panels.inspector.show(
             ui,
             "properties",
             Panel::right("properties"),
@@ -123,11 +206,21 @@ impl WorkspaceLayout {
         let available = ui.ctx().content_rect().width() - minimum_canvas_width(ui);
         let preferred_minimums = PALETTE.minimum + INSPECTOR.minimum;
         // Share the remaining space when a scaled window cannot fit both minimums.
-        if self.palette.visible && self.inspector.visible {
+        if self.panels.palette.visible && self.panels.inspector.visible {
             (available / preferred_minimums).min(1.0)
         } else {
             1.0
         }
+    }
+}
+
+impl PanelArrangement {
+    fn validate(&mut self) {
+        let defaults = Self::default();
+        self.palette.validate(PALETTE.minimum, defaults.palette);
+        self.inspector
+            .validate(INSPECTOR.minimum, defaults.inspector);
+        self.results.validate(RESULTS.minimum, defaults.results);
     }
 }
 
@@ -136,7 +229,7 @@ fn minimum_canvas_width(ui: &Ui) -> f32 {
     MIN_CANVAS_WIDTH.min(ui.ctx().content_rect().width() * 0.40)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 pub(crate) struct PanelPreference {
     pub(crate) visible: bool,
     // The inspector can grow to fit a wide form until the first manual resize.

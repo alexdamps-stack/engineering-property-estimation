@@ -8,21 +8,26 @@ use crate::symbols::Theme;
 
 /// Width of a label and its trigger so a wrapping toolbar can move them together.
 pub(crate) fn inline_width(ui: &Ui, label: &str, value: &str) -> f32 {
-    let text_width = |text: &str, style: TextStyle| {
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(text.into(), style.resolve(ui.style()), Color32::PLACEHOLDER)
-                .size()
-                .x
-                .ceil()
-        })
-    };
+    text_width(ui, label, TextStyle::Body) + ui.spacing().item_spacing.x + trigger_width(ui, value)
+}
+
+pub(crate) fn trigger_width(ui: &Ui, value: &str) -> f32 {
     let spacing = ui.spacing();
-    let trigger = text_width(value, TextStyle::Button)
+    let trigger = text_width(ui, value, TextStyle::Button)
         + spacing.icon_width
         + spacing.icon_spacing
         + 2.0 * spacing.button_padding.x;
-    text_width(label, TextStyle::Body) + spacing.item_spacing.x + trigger.max(spacing.combo_width)
+    trigger.max(spacing.combo_width)
+}
+
+fn text_width(ui: &Ui, text: &str, style: TextStyle) -> f32 {
+    ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.into(), style.resolve(ui.style()), Color32::PLACEHOLDER)
+            .size()
+            .x
+            .ceil()
+    })
 }
 
 /// A selection popup with keyboard focus on the current option when opened
@@ -35,7 +40,30 @@ pub(crate) fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
     option_label: impl Fn(T) -> Label,
     options: impl IntoIterator<Item = (T, Option<String>)>,
 ) -> Option<T> {
-    let label = ui.label(label);
+    dropdown_inner(ui, id_salt, label, true, selected, option_label, options)
+}
+
+pub(crate) fn standalone_dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    selected: T,
+    option_label: impl Fn(T) -> Label,
+    options: impl IntoIterator<Item = (T, Option<String>)>,
+) -> Option<T> {
+    dropdown_inner(ui, id_salt, label, false, selected, option_label, options)
+}
+
+fn dropdown_inner<T: Copy + PartialEq, Label: AsRef<str>>(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    show_label: bool,
+    selected: T,
+    option_label: impl Fn(T) -> Label,
+    options: impl IntoIterator<Item = (T, Option<String>)>,
+) -> Option<T> {
+    let label_response = show_label.then(|| ui.label(label));
     let selected_label = option_label(selected);
     let selected_label = selected_label.as_ref();
     let trigger_id = trigger_id(ui, id_salt);
@@ -54,6 +82,7 @@ pub(crate) fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
     }
 
     let mut selected_option = None;
+    let mut first_option = None;
     let mut restore_focus = collapse;
     let combo = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(selected_label)
@@ -70,7 +99,10 @@ pub(crate) fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
                     restore_focus = !response.clicked_by(PointerButton::Primary);
                 }
                 if is_selected {
-                    selected_option = Some(response);
+                    selected_option = Some(response.clone());
+                }
+                if refusal.is_none() && first_option.is_none() {
+                    first_option = Some(response);
                 }
             }
             restore_focus |= cancelled;
@@ -79,12 +111,18 @@ pub(crate) fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
             }
             choice
         });
-    let trigger = combo.response.labelled_by(label.id);
+    let trigger = match label_response {
+        Some(label) => combo.response.labelled_by(label.id),
+        None => combo.response,
+    };
     let expanded = egui::ComboBox::is_open(ui.ctx(), trigger.id);
     if expanded {
         Theme::for_ui(ui).focus_outline(ui, &trigger, 0.0);
     }
     ui.ctx().accesskit_node_builder(trigger.id, |node| {
+        if !show_label {
+            node.set_label(label);
+        }
         node.set_has_popup(HasPopup::Listbox);
         node.set_expanded(expanded);
         if enabled {
@@ -109,7 +147,7 @@ pub(crate) fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
         trigger.request_focus();
         ui.request_repaint();
     } else if (expand || (trigger.clicked() && !trigger.clicked_by(PointerButton::Primary)))
-        && let Some(option) = selected_option
+        && let Some(option) = selected_option.or(first_option)
     {
         // Move focus after laying out the options so the key that opened the
         // popup cannot also activate an option in the same pass.
