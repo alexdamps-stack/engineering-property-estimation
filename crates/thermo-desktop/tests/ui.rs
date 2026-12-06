@@ -6462,7 +6462,13 @@ fn snapshot_column_inspector_scrolled_light() {
     let mut h = harness_at_size(app, egui::Theme::Light, vec2(1070.0, 620.0));
     h.get_by_label("Jump to Packing").click_accesskit();
     h.run();
-    check_snapshot(&mut h, "column_inspector_scrolled_light");
+    // The light scrollbars render differently on Mesa and Windows.
+    let name = if cfg!(windows) {
+        "column_inspector_scrolled_light_windows"
+    } else {
+        "column_inspector_scrolled_light"
+    };
+    check_snapshot(&mut h, name);
 }
 
 #[test]
