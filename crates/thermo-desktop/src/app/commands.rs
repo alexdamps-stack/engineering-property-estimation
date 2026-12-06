@@ -186,7 +186,9 @@ impl CommandId {
             Self::ToggleMinimap => ("Minimap", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
             Self::ExportTable(CsvSeparator::Comma) => ("Export stream table as CSV (comma)", None),
-            Self::ExportTable(CsvSeparator::Semicolon) => ("Export stream table as CSV (semicolon)", None),
+            Self::ExportTable(CsvSeparator::Semicolon) => {
+                ("Export stream table as CSV (semicolon)", None)
+            }
             Self::Overlay(mode) => (mode.menu_label(), None),
             Self::Theme(preset) => (preferences::theme_label(preset), None),
             Self::InterfaceScale(scale) => (preferences::scale_label(scale), None),

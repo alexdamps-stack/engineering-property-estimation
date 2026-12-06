@@ -8226,6 +8226,10 @@ fn stream_table_announces_missing_stale_and_failed_results() {
 fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
     use egui::accesskit::Role;
 
+    let csv_labels = [
+        "Export stream table as CSV (comma)",
+        "Export stream table as CSV (semicolon)",
+    ];
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
     let copy_x = h.get_by_label("Copy").rect().right();
     assert!(h.query_by_label("Export CSV").is_none());
@@ -8247,14 +8251,23 @@ fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
     h.get_by_label("Export CSV").focus();
     h.run();
     key(&mut h, Key::Enter);
-    h.get_by_label("Comma (,)");
-    h.get_by_label("Semicolon (;)");
+    for label in csv_labels {
+        h.get_by_label(label);
+    }
     key(&mut h, Key::Escape);
 
     open_menu_path(&mut h, &["View", "Export stream table"]);
-    h.get_by_role_and_label(Role::MenuItem, "Comma (,)");
-    h.get_by_role_and_label(Role::MenuItem, "Semicolon (;)");
+    for label in csv_labels {
+        h.get_by_role_and_label(Role::MenuItem, label);
+    }
     key(&mut h, Key::Escape);
+    key(&mut h, Key::Escape);
+
+    open_command_search(&mut h);
+    search_for(&mut h, "stream csv");
+    for label in csv_labels {
+        h.get_by_role_and_label(Role::ListItem, label);
+    }
     key(&mut h, Key::Escape);
 
     h.get_by_label("Rows").focus();
@@ -8386,8 +8399,8 @@ fn result_tools_remain_usable_at_150_percent_in_comfortable_density() {
     h.get_by_role_and_label(Role::Grid, "Stream results");
     h.get_by_label("Export CSV").click();
     h.run();
-    h.get_by_label("Comma (,)");
-    h.get_by_label("Semicolon (;)");
+    h.get_by_label("Export stream table as CSV (comma)");
+    h.get_by_label("Export stream table as CSV (semicolon)");
     key(&mut h, Key::Escape);
     h.get_by_label("Rows").click();
     h.run();
