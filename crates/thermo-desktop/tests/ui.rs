@@ -9839,6 +9839,67 @@ fn cstr_tables_follow_solve_status() {
     assert_reactor_tables(app, reactor, egui::Theme::Dark, Some("carbon-monoxide"));
 }
 
+#[test]
+fn reactor_tables_align_at_default_and_large_interface_sizes() {
+    for (scale, density) in [
+        (100, "Compact"),
+        (150, "Compact"),
+        (100, "Comfortable"),
+        (150, "Comfortable"),
+    ] {
+        let (mut app, reactor) = reactor_flowsheet();
+        solve_now(&mut app);
+        app.editor_mut().selection = Some(Selection::Unit(reactor));
+        app.editor_mut().units = flowsheet_project::DisplayUnitSet::ProcessMetric;
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_appearance_v1".into(),
+            format!("(scale:{scale},density:{density},smallest_text:12)"),
+        )]));
+        let mut h = harness(
+            app.with_saved_workspace_layout(Some(&storage)),
+            egui::Theme::Dark,
+        );
+        assert_eq!(h.ctx.zoom_factor(), scale as f32 / 100.0);
+        show_reactor_results(&mut h);
+        let per_extent = h
+            .query_by_label("ΔH°")
+            .expect("heat per extent header")
+            .rect();
+        let total = h.query_by_label("Total").expect("total heat header").rect();
+        let conversion = h.query_by_label("75.00").expect("conversion value").rect();
+        let heat = h
+            .query_by_label("-802557")
+            .expect("heat per extent value")
+            .rect();
+        assert!(
+            heat.left() - conversion.right() >= 3.0,
+            "{scale} {density}: {conversion:?} {heat:?}"
+        );
+        assert!(
+            (per_extent.top() - total.top()).abs() < 1.0,
+            "{scale} {density}"
+        );
+        assert!(
+            total.right() <= h.ctx.content_rect().right() - 13.0,
+            "{scale} {density}: heat header ends at {}, viewport ends at {}",
+            total.right(),
+            h.ctx.content_rect().right()
+        );
+        let consumed = h
+            .query_by_label("-0.43200")
+            .expect("consumed methane")
+            .rect();
+        let unchanged = h
+            .query_by_label("0.00000")
+            .expect("unchanged nitrogen")
+            .rect();
+        assert!(
+            (consumed.right() - unchanged.right()).abs() < 1.0,
+            "{scale} {density}"
+        );
+    }
+}
+
 fn assert_reactor_tables(
     mut app: FlowsheetApp,
     reactor: UnitId,
@@ -9856,7 +9917,7 @@ fn assert_reactor_tables(
     show_reactor_results(&mut h);
     h.get_by_label("Reaction results");
     h.get_by_label("Component balance");
-    h.get_by_label("ΔH° per\nextent\nkJ/kmol");
+    h.query_by_label("ΔH°").expect("heat per extent header");
     h.get_by_label("< 1e-12");
     let copy = |h: &mut Harness<FlowsheetApp>| {
         h.get_by_role_and_label(Role::Button, "Copy reactor results")
@@ -9897,17 +9958,22 @@ fn assert_reactor_tables(
         "{solved}"
     );
     if let Some(key) = key_reactant {
-        assert!(solved.contains(&format!("Reaction 1 {key}\t")));
+        assert!(solved.contains("\tKey reactant\tKey conversion %"));
+        assert!(solved.contains(&format!("\t{key}\t")));
     }
     assert!(solved.contains("Component\tIn kmol/h\tOut kmol/h\tGenerated kmol/h"));
     assert!(solved.contains("Element balance residual\t< 1e-12"));
     if key_reactant == Some("methane") {
         assert!(
-            solved.contains("Reaction 1 methane\t0.432000\t75.0000"),
+            solved.contains("Reaction 1\t0.4320\tmethane\t75.00"),
             "{solved}"
         );
         assert!(
-            solved.contains("methane\t0.576000\t0.144000\t-0.432000"),
+            solved.contains("methane\t0.5760\t0.1440\t-0.43200"),
+            "{solved}"
+        );
+        assert!(
+            solved.contains("nitrogen\t5.1840\t5.1840\t0.00000"),
             "{solved}"
         );
     }

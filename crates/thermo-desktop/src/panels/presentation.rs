@@ -6,7 +6,8 @@ use flowsheet_project::{Fingerprints, ReactionResult, StreamResult};
 
 use crate::editor::{Editor, ItemStatus};
 use crate::units::{
-    DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_residual, format_value,
+    DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_residual, format_table_value,
+    format_value, table_decimals,
 };
 
 /// A scalar stream property shown in the properties panel and the stream table.
@@ -221,8 +222,43 @@ pub(super) fn fraction_text(fractions: &[f64], i: usize) -> String {
 
 pub(super) struct ReactorTable {
     pub(super) title: &'static str,
-    pub(super) headers: Vec<String>,
-    pub(super) rows: Vec<Vec<String>>,
+    pub(super) name_header: &'static str,
+    pub(super) names: Vec<String>,
+    pub(super) columns: Vec<ReactorColumn>,
+}
+
+pub(super) struct ReactorColumn {
+    pub(super) heading: &'static str,
+    pub(super) export_heading: &'static str,
+    pub(super) unit: &'static str,
+    pub(super) values: Vec<String>,
+    pub(super) keys: Option<Vec<String>>,
+}
+
+impl ReactorColumn {
+    fn new(
+        heading: &'static str,
+        export_heading: &'static str,
+        q: Quantity,
+        u: DisplayUnits,
+        significant_figures: u8,
+        values: impl Iterator<Item = Option<f64>>,
+    ) -> Self {
+        let values = values
+            .map(|si| si.map(|si| u.si_to_display(q, si)))
+            .collect::<Vec<_>>();
+        let decimals = table_decimals(values.iter().flatten().copied(), significant_figures);
+        Self {
+            heading,
+            export_heading,
+            unit: u.symbol(q),
+            values: values
+                .into_iter()
+                .map(|value| value.map_or_else(|| "—".into(), |v| format_table_value(v, decimals)))
+                .collect(),
+            keys: None,
+        }
+    }
 }
 
 pub(super) struct ReactorTables {
@@ -233,73 +269,99 @@ pub(super) struct ReactorTables {
 
 impl ReactorTables {
     pub(super) fn new(r: &ReactionResult, u: DisplayUnits) -> Self {
-        let quantity = |label, q| format!("{}\n{}", label, u.symbol(q));
-        let value = |q, si| format_value(u.si_to_display(q, si));
-        let optional = |q, si: Option<f64>| si.map_or_else(|| "—".into(), |si| value(q, si));
+        const REACTION_FIGURES: u8 = 4;
+        const COMPONENT_FIGURES: u8 = 5;
         let reactions = r.details.as_ref().map(|d| d.reactions.as_slice());
-        let has_conversion =
-            reactions.is_some_and(|rows| rows.iter().any(|row| row.key_reactant.is_some()));
-        let mut reaction_headers = vec!["Reaction".into(), quantity("Extent", Quantity::MolarFlow)];
-        if has_conversion {
-            reaction_headers.push(quantity("Key\nconversion", Quantity::Fraction));
+        let extents = || r.extents_mol_s.iter().copied();
+        let details = || (0..r.extents_mol_s.len()).map(|i| reactions.and_then(|rows| rows.get(i)));
+        let heat = || details().map(|row| row.and_then(|row| row.standard_enthalpy_j_mol));
+        let mut reaction_columns = vec![ReactorColumn::new(
+            "Extent",
+            "Extent",
+            Quantity::MolarFlow,
+            u,
+            REACTION_FIGURES,
+            extents().map(Some),
+        )];
+        if details().flatten().any(|row| row.key_reactant.is_some()) {
+            let mut conversion = ReactorColumn::new(
+                "Conv.",
+                "Key conversion",
+                Quantity::Fraction,
+                u,
+                REACTION_FIGURES,
+                details().map(|row| row.and_then(|row| row.key_conversion)),
+            );
+            conversion.keys = Some(
+                details()
+                    .map(|row| {
+                        row.and_then(|row| row.key_reactant.clone())
+                            .unwrap_or_default()
+                    })
+                    .collect(),
+            );
+            reaction_columns.push(conversion);
         }
-        reaction_headers.extend([
-            quantity("ΔH° per\nextent", Quantity::MolarEnthalpy),
-            quantity("ΔH° total", Quantity::Duty),
+        reaction_columns.extend([
+            ReactorColumn::new(
+                "ΔH°",
+                "ΔH° per extent",
+                Quantity::MolarEnthalpy,
+                u,
+                REACTION_FIGURES,
+                heat(),
+            ),
+            ReactorColumn::new(
+                "Total",
+                "ΔH° total",
+                Quantity::Duty,
+                u,
+                REACTION_FIGURES,
+                heat()
+                    .zip(extents())
+                    .map(|(h, extent)| h.map(|h| h * extent)),
+            ),
         ]);
-        let reaction_rows = r
-            .extents_mol_s
-            .iter()
-            .enumerate()
-            .map(|(i, &extent)| {
-                let detail = reactions.and_then(|rows| rows.get(i));
-                let mut name = format!("Reaction {}", i + 1);
-                if let Some(key) = detail.and_then(|row| row.key_reactant.as_deref()) {
-                    name.push('\n');
-                    name.push_str(key);
-                }
-                let mut row = vec![name, value(Quantity::MolarFlow, extent)];
-                if has_conversion {
-                    row.push(optional(
-                        Quantity::Fraction,
-                        detail.and_then(|row| row.key_conversion),
-                    ));
-                }
-                let heat = detail.and_then(|row| row.standard_enthalpy_j_mol);
-                row.push(optional(Quantity::MolarEnthalpy, heat));
-                row.push(optional(Quantity::Duty, heat.map(|h| h * extent)));
-                row
-            })
-            .collect();
-        let component_rows = r
-            .details
-            .iter()
-            .flat_map(|d| &d.components)
-            .zip(&r.generation_mol_s)
-            .map(|(flow, &generation)| {
-                vec![
-                    flow.component.clone(),
-                    value(Quantity::MolarFlow, flow.inlet_mol_s),
-                    value(Quantity::MolarFlow, flow.outlet_mol_s),
-                    value(Quantity::MolarFlow, generation),
-                ]
-            })
-            .collect();
+        let components = || r.details.iter().flat_map(|d| &d.components);
         Self {
             reactions: ReactorTable {
                 title: "Reaction results",
-                headers: reaction_headers,
-                rows: reaction_rows,
+                name_header: "Reaction",
+                names: (1..=r.extents_mol_s.len())
+                    .map(|i| format!("Reaction {i}"))
+                    .collect(),
+                columns: reaction_columns,
             },
             components: ReactorTable {
                 title: "Component balance",
-                headers: vec![
-                    "Component".into(),
-                    quantity("In", Quantity::MolarFlow),
-                    quantity("Out", Quantity::MolarFlow),
-                    quantity("Generated", Quantity::MolarFlow),
+                name_header: "Component",
+                names: components().map(|flow| flow.component.clone()).collect(),
+                columns: vec![
+                    ReactorColumn::new(
+                        "In",
+                        "In",
+                        Quantity::MolarFlow,
+                        u,
+                        COMPONENT_FIGURES,
+                        components().map(|f| Some(f.inlet_mol_s)),
+                    ),
+                    ReactorColumn::new(
+                        "Out",
+                        "Out",
+                        Quantity::MolarFlow,
+                        u,
+                        COMPONENT_FIGURES,
+                        components().map(|f| Some(f.outlet_mol_s)),
+                    ),
+                    ReactorColumn::new(
+                        "Generated",
+                        "Generated",
+                        Quantity::MolarFlow,
+                        u,
+                        COMPONENT_FIGURES,
+                        r.generation_mol_s.iter().copied().map(Some),
+                    ),
                 ],
-                rows: component_rows,
             },
             element_residual: r
                 .details
@@ -311,12 +373,28 @@ impl ReactorTables {
     pub(super) fn tsv(&self, status: &str) -> String {
         let mut text = format!("Status\t{status}\n");
         for table in [&self.reactions, &self.components] {
-            if table.rows.is_empty() {
+            if table.names.is_empty() {
                 continue;
             }
             text.push('\n');
-            for row in std::iter::once(&table.headers).chain(&table.rows) {
-                text.push_str(&row.join("\t").replace('\n', " "));
+            text.push_str(table.name_header);
+            for column in &table.columns {
+                if column.keys.is_some() {
+                    text.push_str("\tKey reactant");
+                }
+                text.push_str(&format!("\t{} {}", column.export_heading, column.unit));
+            }
+            text.push('\n');
+            for (i, name) in table.names.iter().enumerate() {
+                text.push_str(name);
+                for column in &table.columns {
+                    if let Some(keys) = &column.keys {
+                        text.push('\t');
+                        text.push_str(&keys[i]);
+                    }
+                    text.push('\t');
+                    text.push_str(&column.values[i]);
+                }
                 text.push('\n');
             }
         }
