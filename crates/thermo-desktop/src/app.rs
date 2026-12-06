@@ -3,14 +3,13 @@
 //! properties panel, bottom panel (messages and stream table), status bar,
 //! plus the new-project and unsaved-changes dialogs.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand,
+    self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Ui, ViewportCommand,
     accesskit::Role, vec2,
 };
-use flowsheet_core::{CalculationStatus, PaletteCategory, UnitKind};
+use flowsheet_core::{PaletteCategory, UnitKind};
 use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
 
 use crate::canvas;
@@ -25,13 +24,16 @@ use crate::preferences::{self, Preferences, PreferencesWindow};
 use crate::project_setup::ProjectSetup;
 use crate::property_analysis::PropertyAnalysis;
 use crate::stream_overlay::StreamOverlay;
-use crate::symbols::{Theme, draw_palette_unit};
+use crate::symbols::Theme;
 use crate::ui_style;
 use crate::workspace_layout::WorkspaceLayout;
 
 pub(crate) mod commands;
 mod toolbar;
 use commands::{CommandDialog, CommandId, Workbench};
+mod palette;
+pub use palette::palette_open_by_default;
+use palette::{Palette, palette_categories, palette_kinds};
 
 /// File-name suffix proposed for project files.
 pub const PROJECT_SUFFIX: &str = ".flowsheet.json";
@@ -89,8 +91,7 @@ pub struct FlowsheetApp {
     allow_close: bool,
     inventory_control_open: bool,
     title: String,
-    /// Palette categories toggled away from [`palette_open_by_default`].
-    palette_toggled: BTreeSet<PaletteCategory>,
+    palette: Palette,
     workspace_layout: WorkspaceLayout,
     preferences: Preferences,
     preferences_window: Option<PreferencesWindow>,
@@ -126,9 +127,10 @@ impl FlowsheetApp {
         app
     }
 
-    /// Restores application-wide panel and appearance preferences from desktop storage.
+    /// Restores application-wide panel, appearance and palette preferences.
     pub fn with_saved_workspace_layout(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
         self.workspace_layout = WorkspaceLayout::load(storage);
+        self.palette.load_recents(storage);
         self.preferences = Preferences::load(storage);
         self.restore_interface_scale = true;
         self
@@ -308,6 +310,16 @@ impl eframe::App for FlowsheetApp {
 
         let popup_open = egui::Popup::is_any_open(&ctx);
         Panel::top("menu").show(ui, |ui| self.workspace_header(ui));
+        if !self.dialog_open()
+            && !self.inventory_control_open
+            && !self.editing_project_properties()
+            && self.model_editor.is_none()
+            && palette::take_filter_shortcut(&ctx)
+        {
+            self.select_workspace_tab(WorkspaceTab::Flowsheet);
+            self.workspace_layout.palette.visible = true;
+            palette::focus_filter(&ctx);
+        }
         Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         match self.workspace_tab {
             WorkspaceTab::Flowsheet => self.show_flowsheet(ui, &ctx),
@@ -372,6 +384,7 @@ impl eframe::App for FlowsheetApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.workspace_layout.save(storage);
         self.preferences.save(storage);
+        self.palette.save_recents(storage);
     }
 }
 
@@ -608,7 +621,6 @@ impl FlowsheetApp {
         self.show_status_bar(ui);
         let focus_messages = std::mem::take(&mut self.focus_messages);
         let tab = &mut self.bottom_tab;
-        let toggled = &mut self.palette_toggled;
         let ed = &mut self.editor;
         let items = if self.workspace_layout.results.visible || self.diagnostic_notice.is_some() {
             panels::messages_of(ed)
@@ -631,8 +643,15 @@ impl FlowsheetApp {
             self.diagnostic_notice = None;
             self.reveal_target = Some(Selection::Unit(unit));
         }
-        self.workspace_layout
-            .show_palette(ui, |ui| palette(ui, ed, toggled));
+        let palette_enabled = !dialog_open && !self.inventory_control_open;
+        let mut insert = None;
+        self.workspace_layout.show_palette(ui, |ui| {
+            insert = self.palette.show(ui, palette_enabled);
+        });
+        if let Some(kind) = insert {
+            CommandId::Insert(kind).command().execute(self, ctx, None);
+        }
+        let ed = &mut self.editor;
         let mut project_action = None;
         self.workspace_layout
             .show_inspector(ui, |ui, width_limited| {
@@ -861,171 +880,4 @@ fn status_bar(ui: &mut Ui, ed: &mut Editor, messages_enabled: bool) -> bool {
         messages.clicked()
     })
     .inner
-}
-
-/// Whether a palette category is open when the application starts: the
-/// categories holding the calculated A8 units. The others open on click.
-pub fn palette_open_by_default(category: PaletteCategory) -> bool {
-    matches!(
-        category,
-        PaletteCategory::Streams
-            | PaletteCategory::MixingSplitting
-            | PaletteCategory::Separators
-            | PaletteCategory::HeatTransfer
-            | PaletteCategory::PressureChange
-    )
-}
-
-impl FlowsheetApp {
-    /// Whether a palette category is expanded.
-    pub fn palette_category_open(&self, category: PaletteCategory) -> bool {
-        palette_open_by_default(category) != self.palette_toggled.contains(&category)
-    }
-
-    /// Expands or collapses a palette category.
-    pub fn set_palette_category_open(&mut self, category: PaletteCategory, open: bool) {
-        if open == palette_open_by_default(category) {
-            self.palette_toggled.remove(&category);
-        } else {
-            self.palette_toggled.insert(category);
-        }
-    }
-}
-
-fn palette(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCategory>) {
-    ScrollArea::both()
-        .auto_shrink([false, true])
-        .show(ui, |ui| palette_items(ui, ed, toggled));
-}
-
-fn palette_items(ui: &mut Ui, ed: &mut Editor, toggled: &mut BTreeSet<PaletteCategory>) {
-    ui.add_space(ui_style::PANEL_TOP_SPACE);
-    ui.heading(RichText::new("Unit operations").strong());
-    ui.label(
-        RichText::new("Grey items are drawn only: not calculated yet.")
-            .small()
-            .weak(),
-    );
-    ui.add_space(ui_style::PANEL_TOP_SPACE);
-    ui.visuals_mut().collapsing_header_frame = true;
-    ui.spacing_mut().indent = 2.0 * ui.spacing().item_spacing.x;
-    // Keep the full project registry available to load and display saved units.
-    for category in palette_categories() {
-        let open = palette_open_by_default(category) != toggled.contains(&category);
-        let kinds: Vec<UnitKind> = palette_kinds(category).collect();
-        let calculated = kinds.iter().filter(|k| k.calculation_planned()).count();
-        let response = egui::CollapsingHeader::new(RichText::new(category.label()).strong())
-            .id_salt(("palette", category))
-            .open(Some(open))
-            .show(ui, |ui| {
-                for kind in &kinds {
-                    palette_item(ui, ed, *kind);
-                }
-            });
-        let header = response.header_response.on_hover_text(format!(
-            "{} of {} calculated",
-            calculated,
-            kinds.len()
-        ));
-        if header.clicked() && !toggled.remove(&category) {
-            toggled.insert(category);
-        }
-    }
-    ui.add_space(ui_style::SECTION_SPACE);
-    ui.separator();
-    ui.label(
-        RichText::new(
-            "Dashed lines are energy streams (W, + in flow direction).\n\
-             Drag from an outlet to an inlet to connect.\n\
-             Drag blocks to move them.\n\
-             Drag the background or scroll to pan; Ctrl+scroll to zoom.\n\
-             Del removes the selection. F5 solves.",
-        )
-        .small()
-        .weak(),
-    );
-}
-
-/// One palette entry. Kinds without a calculation are drawn in the weak
-/// text colour, and their hover text gives the reason and sub-issue.
-fn palette_item(ui: &mut Ui, ed: &mut Editor, kind: UnitKind) {
-    const ICON_HEIGHT: f32 = 30.0;
-    const MIN_LABEL_WIDTH: f32 = 72.0;
-
-    let drawn_only = match kind.calculation_status() {
-        CalculationStatus::Calculated => None,
-        CalculationStatus::DrawnOnly(reason) => Some(reason),
-    };
-    let padding = ui.spacing().button_padding;
-    let gap = ui.spacing().item_spacing.x;
-    let width = ui.available_width();
-    let icon_width = (width - 2.0 * padding.x - gap - MIN_LABEL_WIDTH).clamp(28.0, 44.0);
-    let label_x = padding.x + icon_width + gap;
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui.painter().layout(
-        kind.label().to_string(),
-        font,
-        egui::Color32::PLACEHOLDER,
-        (width - label_x - padding.x).max(1.0),
-    );
-    // Keep the first line on the same baseline next to every preview.
-    // Wrapped lines extend the row below it.
-    let line_height = ui.text_style_height(&egui::TextStyle::Body);
-    let label_y = padding.y + (ICON_HEIGHT - line_height).max(0.0) / 2.0;
-    let height = (label_y + galley.size().y + padding.y).max(ICON_HEIGHT + 2.0 * padding.y);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    let visuals = ui.style().interact(&response);
-    if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 4, visuals.weak_bg_fill);
-    }
-    Theme::for_ui(ui).focus_outline(ui, &response, 0.0);
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
-    let color = if drawn_only.is_some() {
-        ui.visuals().weak_text_color()
-    } else {
-        visuals.text_color()
-    };
-    let icon_area = egui::Rect::from_min_size(rect.min + padding, vec2(icon_width, ICON_HEIGHT));
-    draw_palette_unit(ui.painter(), kind, icon_area, Stroke::new(1.2, color));
-    ui.painter()
-        .galley(rect.min + vec2(label_x, label_y), galley, color);
-    let label = kind.label();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let hover = match drawn_only {
-        None => format!("Place a {}", kind.label().to_lowercase()),
-        Some(reason) => {
-            let issue = kind
-                .issue()
-                .map_or_else(String::new, |n| format!(" (#{n})"));
-            format!(
-                "Place a {} — drawn only: it {reason}{issue}. A flowsheet containing it cannot be solved yet.",
-                kind.label().to_lowercase()
-            )
-        }
-    };
-    if response.on_hover_text(hover).clicked() {
-        place_unit(ed, kind);
-    }
-}
-
-fn palette_categories() -> impl Iterator<Item = PaletteCategory> {
-    PaletteCategory::ALL
-        .into_iter()
-        .filter(|category| *category != PaletteCategory::Solids)
-}
-
-fn palette_kinds(category: PaletteCategory) -> impl Iterator<Item = UnitKind> {
-    category
-        .kinds()
-        .filter(|kind| !matches!(kind, UnitKind::Multiplier | UnitKind::Selector))
-}
-
-fn place_unit(ed: &mut Editor, kind: UnitKind) {
-    let hint = ed
-        .content_bounds()
-        .map(|b| egui::pos2(b.right() + 100.0, b.center().y))
-        .unwrap_or(egui::Pos2::ZERO);
-    ed.try_add_unit_near(kind, hint);
 }

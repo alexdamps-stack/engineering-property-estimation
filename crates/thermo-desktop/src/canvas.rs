@@ -534,13 +534,17 @@ pub(crate) fn show_revealing(
     }
 
     if ed.fs.units().next().is_none() {
-        painter.text(
-            canvas.center(),
-            Align2::CENTER_CENTER,
-            "Place a unit or open a flowsheet.",
+        let guide = painter.layout(
+            "Place a unit or open a flowsheet.\n\
+             Drag between ports to connect.\n\
+             Drag blocks to move them.\n\
+             Scroll to pan. Ctrl+scroll to zoom."
+                .to_owned(),
             eframe::egui::TextStyle::Monospace.resolve(ui.style()),
             theme.muted,
+            (canvas.width() - 24.0).max(1.0),
         );
+        painter.galley(canvas.center() - guide.size() / 2.0, guide, theme.muted);
     }
     if !dialog_open {
         theme.focus_outline(ui, &response, 2.0);
