@@ -275,11 +275,40 @@ pub fn format_value(v: f64) -> String {
         return "0".into();
     }
     let magnitude = v.abs().log10().floor() as i32;
-    if !(-3..6).contains(&magnitude) {
+    if uses_exponent(magnitude) {
         return format!("{v:.4e}");
     }
     let decimals = (5 - magnitude).clamp(0, 6) as usize;
     format!("{v:.decimals$}")
+}
+
+fn uses_exponent(magnitude: i32) -> bool {
+    !(-3..6).contains(&magnitude)
+}
+
+/// Use one decimal count per stream-table row. The largest absolute finite
+/// value sets the requested significant figures, with 0–6 decimal places.
+/// A row with only zeros or missing values uses zero decimals.
+pub(crate) fn table_decimals(values: impl Iterator<Item = f64>, significant_figures: u8) -> usize {
+    let largest = values
+        .filter(|value| value.is_finite())
+        .map(f64::abs)
+        .fold(0.0, f64::max);
+    if largest == 0.0 {
+        return 0;
+    }
+    let magnitude = largest.log10().floor() as i32;
+    (i32::from(significant_figures) - 1 - magnitude).clamp(0, 6) as usize
+}
+
+/// Apply the row precision in fixed notation and retain the inspector's
+/// scientific notation for very small and very large nonzero values.
+pub(crate) fn format_table_value(value: f64, decimals: usize) -> String {
+    if !value.is_finite() || (value != 0.0 && uses_exponent(value.abs().log10().floor() as i32)) {
+        return format_value(value);
+    }
+    let value = if value == 0.0 { 0.0 } else { value };
+    format!("{value:.decimals$}")
 }
 
 /// Scaled residuals at or below this size are round-off and shown as a bound.

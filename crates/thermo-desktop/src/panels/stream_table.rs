@@ -1,71 +1,88 @@
-//! Stream table (proposal section 4.2) and its tab-separated export.
+//! Stream table (proposal section 4.2) and its delimited exports.
 
 use eframe::egui::{
-    self, EventFilter, Key, Label, Modifiers, Rect, Response, RichText, ScrollArea, Sense, Ui,
-    UiBuilder,
+    self, Align, EventFilter, Key, Label, Layout, Modifiers, Rect, Response, RichText, ScrollArea,
+    Sense, Ui, UiBuilder,
     accesskit::{Action, NodeId, Role},
 };
 use flowsheet_core::StreamId;
 
-use super::presentation::{
-    StreamColumn, StreamProperty, component_names, fraction_text, fraction_value, stream_columns,
-};
+use super::presentation::{StreamColumn, component_names, fraction_value, stream_columns};
 use super::status_style;
+use super::stream_rows::StreamRowKey;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
-use crate::units::{DisplayUnits, format_value};
+use crate::units::{DisplayUnits, format_table_value, table_decimals};
 
-/// Stream table as tab-separated text with display units, a status row and
-/// one row per property; empty cells where no value exists.
+const SIGNIFICANT_FIGURES: u8 = 5;
+const HEADINGS: [&str; 2] = ["Quantity", "Units"];
+
+/// Stream table as tab-separated text, using the visible row layout and full
+/// precision in display units.
 pub fn stream_table_tsv(ed: &mut Editor) -> String {
-    let u = ed.units;
+    stream_table_export(ed, '\t')
+}
+
+pub(super) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
     let fps = ed.fingerprints();
     let cols = stream_columns(ed, &fps);
     let components = component_names(ed);
-    let mut out = String::from("Stream\tUnit");
-    for (_, c) in &cols {
-        out.push('\t');
-        out.push_str(&tsv_cell(c.name));
+    let mut out = String::new();
+    write_delimited_row(
+        &mut out,
+        separator,
+        HEADINGS.into_iter().chain(cols.iter().map(|(_, c)| c.name)),
+    );
+    for row in ed.stream_table_rows.visible(&components) {
+        let quantity = row.label();
+        let unit = row.unit(ed.units);
+        let values = cols
+            .iter()
+            .map(|(id, c)| match row {
+                StreamRowKey::From | StreamRowKey::To => row.endpoint(ed, *id).to_owned(),
+                StreamRowKey::Status => c.status.map_or_else(String::new, |status| {
+                    super::status_mark(status).1.to_owned()
+                }),
+                _ => row
+                    .number(c, ed.units, &components)
+                    .map_or_else(String::new, |value| value.to_string()),
+            })
+            .collect::<Vec<_>>();
+        write_delimited_row(
+            &mut out,
+            separator,
+            [quantity.as_str(), unit]
+                .into_iter()
+                .chain(values.iter().map(String::as_str)),
+        );
     }
-    out.push_str("\nStatus\t");
-    for (_, c) in &cols {
-        out.push('\t');
-        out.push_str(match c.status {
-            Some(ItemStatus::Solved) => "solved",
-            Some(ItemStatus::Warning) => "warning",
-            Some(ItemStatus::Stale) => "stale",
-            _ => "",
-        });
-    }
-    for property in StreamProperty::TABLE {
-        out.push('\n');
-        out.push_str(property.label());
-        out.push('\t');
-        out.push_str(property.unit_symbol(u));
-        for (_, c) in &cols {
-            out.push('\t');
-            if let Some(shown) = c.result.and_then(|r| property.display_value(r, u))
-                && shown.is_finite()
-            {
-                out.push_str(&shown.to_string());
-            }
-        }
-    }
-    for (i, name) in components.iter().enumerate() {
-        out.push_str(&format!("\nx {}\tmol/mol", tsv_cell(name)));
-        for (_, c) in &cols {
-            out.push('\t');
-            if let Some(x) = c
-                .result
-                .and_then(|r| r.state.as_ref())
-                .and_then(|s| fraction_value(&s.mole_fractions, i))
-            {
-                out.push_str(&x.to_string());
-            }
-        }
-    }
-    out.push('\n');
     out
+}
+
+pub(super) fn write_delimited_row<'a>(
+    out: &mut String,
+    separator: char,
+    cells: impl IntoIterator<Item = &'a str>,
+) {
+    for (index, cell) in cells.into_iter().enumerate() {
+        if index != 0 {
+            out.push(separator);
+        }
+        if separator == '\t' {
+            out.push_str(&tsv_cell(cell));
+        } else if cell.contains([separator, '"', '\r', '\n']) {
+            out.push('"');
+            out.push_str(&cell.replace('"', "\"\""));
+            out.push('"');
+        } else {
+            out.push_str(cell);
+        }
+    }
+    if separator == '\t' {
+        out.push('\n');
+    } else {
+        out.push_str("\r\n");
+    }
 }
 
 /// Streams as columns, properties as rows (proposal section 4.2).
@@ -85,211 +102,510 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
     }
     let cols = stream_columns(ed, &fps);
     if cols.is_empty() {
-        ui.label(RichText::new("No streams yet.").weak());
+        ui.weak("No streams yet.");
         return;
     }
-    let u = ed.units;
+    let selected = cols
+        .iter()
+        .map(|(id, _)| match ed.selection {
+            Some(Selection::Stream(selected)) => *id == selected,
+            Some(Selection::Unit(unit)) => ed
+                .fs
+                .stream(*id)
+                .is_some_and(|s| s.from.unit == unit || s.to.unit == unit),
+            None => false,
+        })
+        .collect::<Vec<_>>();
     let components = component_names(ed);
-    let rows = [StreamRow::From, StreamRow::To, StreamRow::Status]
-        .into_iter()
-        .chain(StreamProperty::TABLE.map(StreamRow::Property))
-        .chain(
-            components
-                .iter()
-                .enumerate()
-                .map(|(i, name)| StreamRow::Fraction(i, name)),
-        )
+    let rows = ed
+        .stream_table_rows
+        .visible(&components)
+        .map(|key| TableRow::new(key, ed, &cols, &components, &selected, &theme))
         .collect::<Vec<_>>();
     let mut selection = ed.selection;
-    ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-        egui::Grid::new("stream_table")
-            .striped(true)
-            .min_col_width(70.0)
-            .show(ui, |ui| {
-                let focus_id = ui.make_persistent_id("result_focus");
-                let remembered = ui.data_mut(|data| data.get_temp::<(usize, StreamId)>(focus_id));
-                let mut active = remembered
-                    .filter(|(row, id)| *row < rows.len() && cols.iter().any(|(s, _)| s == id))
-                    .unwrap_or((0, cols[0].0));
-                let mut headers = vec![
-                    ui.strong("Quantity").accessible_name("Quantity"),
-                    ui.strong("Units").accessible_name("Units"),
-                ];
-                for (id, c) in &cols {
-                    let selected = selection == Some(Selection::Stream(*id));
-                    let header = ui.selectable_label(selected, RichText::new(c.name).strong());
-                    if header.clicked() {
-                        selection = Some(Selection::Stream(*id));
-                    }
-                    headers.push(header);
-                }
-                for (col, header) in headers.iter().enumerate() {
-                    set_cell_role(header, Role::ColumnHeader, 0, col);
-                }
-                let mut column_widths = headers[2..]
-                    .iter()
-                    .map(|header| header.rect.width().max(100.0))
-                    .collect::<Vec<_>>();
-                let mut row_nodes = vec![finish_row(ui, 0, &headers)];
-                let mut cells = Vec::with_capacity(rows.len());
-                for (row_index, row) in rows.iter().enumerate() {
-                    let (quantity, units) = row.heading(u);
-                    let heading = ui.label(&quantity).accessible_name(&quantity);
-                    let unit =
-                        ui.label(RichText::new(units).weak())
-                            .accessible_name(if units == "–" {
-                                "dimensionless"
-                            } else {
-                                units
-                            });
-                    let table_row = row_index + 1;
-                    set_cell_role(&heading, Role::RowHeader, table_row, 0);
-                    set_cell_role(&unit, Role::GridCell, table_row, 1);
-                    let mut responses = vec![heading, unit];
-                    for (col, (id, c)) in cols.iter().enumerate() {
-                        let text = row.value(ed, *id, c, u, &theme);
-                        let name = row.cell_name(c, &quantity, units, text.text(), solve_failed);
-                        let cell_id = ui.next_auto_id();
-                        // Only the active result joins the Tab order. AT can focus any cell.
-                        let focus_requested = ui.input(|input| {
-                            input.has_accesskit_action_request(cell_id, Action::Focus)
-                        });
-                        if focus_requested {
-                            active = (row_index, *id);
-                        }
-                        let numeric =
-                            matches!(row, StreamRow::Property(_) | StreamRow::Fraction(..));
-                        let mut label = if numeric {
-                            numeric_cell(ui, text, column_widths[col])
-                        } else {
-                            Label::new(text)
-                        };
-                        if active == (row_index, *id) {
-                            label = label.sense(Sense::focusable_noninteractive());
-                        }
-                        let cell = ui.add(label);
-                        if !numeric {
-                            column_widths[col] = column_widths[col].max(cell.rect.width());
-                        }
-                        if focus_requested {
-                            cell.request_focus();
-                        }
-                        if focus_requested || cell.gained_focus() {
-                            cell.scroll_to_me(None);
-                        }
-                        set_cell_role(&cell, Role::GridCell, table_row, col + 2);
-                        ui.ctx().accesskit_node_builder(cell.id, |node| {
-                            node.set_label(name);
-                            node.set_labelled_by(vec![
-                                headers[col + 2].id.accesskit_id(),
-                                responses[0].id.accesskit_id(),
-                                responses[1].id.accesskit_id(),
-                            ]);
-                            node.remove_action(Action::Click);
-                            node.add_action(Action::Focus);
-                            node.add_action(Action::ScrollIntoView);
-                        });
-                        responses.push(cell);
-                    }
-                    row_nodes.push(finish_row(ui, table_row, &responses));
-                    cells.push(responses);
-                }
-                if let Some((row, col)) = navigate_results(ui, &cells, cols.len()) {
-                    active = (row, cols[col].0);
-                    theme.focus_outline(ui, &cells[row][col + 2], -2.0);
-                }
-                ui.data_mut(|data| data.insert_temp(focus_id, active));
-                // egui lays out the grid in a single Ui. Give its cells row parents
-                // in the accessibility tree without changing the visual layout.
-                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                    node.set_role(Role::Grid);
-                    node.set_label("Stream results");
-                    node.set_bounds(accessibility_bounds(ui.min_rect()));
-                    node.set_row_count(row_nodes.len());
-                    node.set_column_count(headers.len());
-                    node.set_children(row_nodes);
-                });
+    let selection_id = ui.make_persistent_id("stream_table_selection");
+    let previous = ui.data_mut(|d| d.get_temp::<(u64, Option<Selection>)>(selection_id));
+    let current = (ed.project_generation, selection);
+    let reveal_col = (previous != Some(current))
+        .then(|| selected.iter().position(|&selected| selected))
+        .flatten();
+    ui.data_mut(|d| d.insert_temp(selection_id, current));
+
+    ScrollArea::both()
+        .min_scrolled_height(0.0)
+        .auto_shrink(false)
+        .show_viewport(ui, |ui, viewport| {
+            let row_height = ui.spacing().interact_size.y;
+            let origin = ui.min_rect().min;
+            let widths = frozen_widths(ui, &rows, viewport.width());
+            let gutter = widths.iter().sum::<f32>();
+            // Keep the label pane at the viewport's x position while sharing
+            // the scroll area's y offset and scrollbars with the value pane.
+            let label_rect = Rect::from_min_size(
+                egui::pos2(ui.clip_rect().left(), origin.y),
+                egui::vec2(gutter, row_height * (rows.len() + 1) as f32),
+            );
+            let mut labels = ui.new_child(UiBuilder::new().max_rect(label_rect));
+            labels.set_clip_rect(ui.clip_rect().intersect(label_rect));
+            let frozen = frozen_columns(&mut labels, &rows, row_height, widths);
+
+            let mut value_rect = ui.max_rect();
+            value_rect.min.x = origin.x + gutter;
+            let mut value_ui = ui.new_child(UiBuilder::new().max_rect(value_rect));
+            let mut value_clip = ui.clip_rect();
+            value_clip.min.x = label_rect.right();
+            value_ui.set_clip_rect(value_clip);
+            let values = ValueColumns {
+                cols: &cols,
+                rows: &rows,
+                selected: &selected,
+                labels: &frozen,
+                reveal_col,
+                solve_failed,
+                gutter,
+            }
+            .show(&mut value_ui);
+            ui.advance_cursor_after_rect(value_ui.min_rect());
+
+            if let Some(id) = values.clicked {
+                selection = Some(Selection::Stream(id));
+            }
+            // Both panes share row geometry and form a single accessible grid.
+            let cells = frozen
+                .into_iter()
+                .zip(values.cells)
+                .map(|(labels, values)| labels.into_iter().chain(values).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            let mut grid = ui.new_child(UiBuilder::new().id_salt("stream_results_grid"));
+            let row_nodes = cells
+                .iter()
+                .enumerate()
+                .map(|(index, cells)| row_node(&mut grid, index, cells))
+                .collect::<Vec<_>>();
+            ui.ctx().accesskit_node_builder(grid.unique_id(), |node| {
+                node.set_role(Role::Grid);
+                node.set_label("Stream results");
+                node.set_bounds(accessibility_bounds(ui.min_rect()));
+                node.set_row_count(row_nodes.len());
+                node.set_column_count(cols.len() + HEADINGS.len());
+                node.set_children(row_nodes);
             });
-    });
-    ed.selection = selection;
+        });
+    if ed.selection != selection {
+        ed.selection = selection;
+        ui.request_repaint();
+    }
 }
 
-enum StreamRow<'a> {
-    From,
-    To,
-    Status,
-    Property(StreamProperty),
-    Fraction(usize, &'a str),
+struct TableRow {
+    key: StreamRowKey,
+    quantity: String,
+    units: &'static str,
+    values: Vec<RichText>,
 }
 
-fn numeric_cell(ui: &mut Ui, text: RichText, width: f32) -> Label {
-    // A Grid aligns widget bounds to the left. Pad the galley to the column
-    // width so the value aligns to the right while keeping a single grid cell.
+impl TableRow {
+    fn new(
+        key: StreamRowKey,
+        ed: &Editor,
+        cols: &[(StreamId, StreamColumn<'_>)],
+        components: &[String],
+        selected: &[bool],
+        theme: &Theme,
+    ) -> Self {
+        let numbers = cols
+            .iter()
+            .map(|(_, col)| key.number(col, ed.units, components))
+            .collect::<Vec<_>>();
+        let decimals = table_decimals(numbers.iter().flatten().copied(), SIGNIFICANT_FIGURES);
+        let values = cols
+            .iter()
+            .zip(numbers)
+            .zip(selected)
+            .map(|(((id, c), number), &selected)| match key {
+                StreamRowKey::From | StreamRowKey::To => {
+                    let text = RichText::new(key.endpoint(ed, *id));
+                    if selected {
+                        text.color(theme.numeric_ink)
+                    } else {
+                        text
+                    }
+                }
+                StreamRowKey::Status => c.status.map_or_else(
+                    || missing_value(selected, theme),
+                    |status| {
+                        let (glyph, label, color) = status_style(status, theme);
+                        RichText::new(format!("{glyph} {label}")).color(if selected {
+                            theme.numeric_ink
+                        } else {
+                            color
+                        })
+                    },
+                ),
+                _ => match number {
+                    Some(number) => {
+                        let mut text =
+                            RichText::new(format_table_value(number, decimals)).monospace();
+                        if c.status == Some(ItemStatus::Stale) {
+                            text = text.italics().color(theme.stale);
+                        }
+                        if selected {
+                            text = text.color(theme.numeric_ink);
+                        }
+                        text
+                    }
+                    None => missing_value(selected, theme).monospace(),
+                },
+            })
+            .collect();
+        Self {
+            quantity: key.label(),
+            units: key.unit(ed.units),
+            key,
+            values,
+        }
+    }
+}
+
+fn missing_value(selected: bool, theme: &Theme) -> RichText {
+    if selected {
+        RichText::new("—").color(theme.numeric_ink)
+    } else {
+        RichText::new("—").weak()
+    }
+}
+
+const CELL_PADDING: f32 = 6.0;
+
+fn text_width(ui: &Ui, text: RichText) -> f32 {
     let job = egui::WidgetText::from(text).into_layout_job(
         ui.style(),
         egui::FontSelection::Default,
-        egui::Align::Center,
+        Align::Center,
     );
-    let mut job = std::sync::Arc::unwrap_or_clone(job);
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job.clone()));
-    job.sections[0].leading_space = (width - galley.size().x).max(0.0);
-    Label::new(ui.fonts_mut(|fonts| fonts.layout_job(job)))
+    ui.fonts_mut(|fonts| {
+        fonts
+            .layout_job(std::sync::Arc::unwrap_or_clone(job))
+            .size()
+            .x
+    })
 }
 
-impl StreamRow<'_> {
-    fn heading(&self, u: DisplayUnits) -> (String, &'static str) {
+fn row_background(ui: &Ui, rect: Rect, row: usize) {
+    if !row.is_multiple_of(2) {
+        ui.painter()
+            .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+    }
+}
+
+fn cell_ui(ui: &mut Ui, rect: Rect, numeric: bool) -> Ui {
+    let layout = if numeric {
+        Layout::right_to_left(Align::Center)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
+    ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(CELL_PADDING, 0.0)))
+            .layout(layout),
+    )
+}
+
+fn move_cell_to_grid(ui: &Ui) {
+    // The accessible row owns the cell, so remove its layout-only parent link.
+    ui.ctx()
+        .accesskit_node_builder(ui.unique_id(), |node| node.clear_children());
+}
+
+fn frozen_widths(ui: &Ui, rows: &[TableRow], view_width: f32) -> [f32; 2] {
+    HEADINGS.map(|heading| {
+        let index = usize::from(heading == "Units");
+        rows.iter()
+            .map(|row| [row.quantity.as_str(), row.units][index])
+            .map(|text| text_width(ui, RichText::new(text)))
+            .fold(text_width(ui, RichText::new(heading).strong()), f32::max)
+            .clamp(54.0, (view_width / 4.0 - 2.0 * CELL_PADDING).max(54.0))
+            + 2.0 * CELL_PADDING
+    })
+}
+
+fn frozen_columns(
+    ui: &mut Ui,
+    rows: &[TableRow],
+    height: f32,
+    widths: [f32; 2],
+) -> Vec<[Response; 2]> {
+    let total_width = widths.iter().sum();
+    let mut cells = Vec::with_capacity(rows.len() + 1);
+    let (_, bounds) = ui.allocate_space(egui::vec2(total_width, height * (rows.len() + 1) as f32));
+    for (index, row) in std::iter::once(None)
+        .chain(rows.iter().map(Some))
+        .enumerate()
+    {
+        let mut min = bounds.min + egui::vec2(0.0, height * index as f32);
+        row_background(
+            ui,
+            Rect::from_min_size(min, egui::vec2(total_width, height)),
+            index,
+        );
+        cells.push(std::array::from_fn(|col| {
+            let rect = Rect::from_min_size(min, egui::vec2(widths[col], height));
+            min.x += widths[col];
+            let text = row.map_or_else(
+                || RichText::new(HEADINGS[col]).strong(),
+                |row| {
+                    if col == 0 {
+                        RichText::new(&row.quantity)
+                    } else {
+                        RichText::new(row.units).weak()
+                    }
+                },
+            );
+            let name = if text.text() == "–" {
+                "dimensionless"
+            } else {
+                text.text()
+            }
+            .to_owned();
+            let mut cell_ui = cell_ui(ui, rect, false);
+            let cell = cell_ui
+                .add(Label::new(text).truncate())
+                .accessible_name(name);
+            move_cell_to_grid(&cell_ui);
+            let role = match (index, col) {
+                (0, _) => Role::ColumnHeader,
+                (_, 0) => Role::RowHeader,
+                _ => Role::GridCell,
+            };
+            set_cell_role(&cell, role, index, col);
+            cell
+        }));
+    }
+    cells
+}
+
+struct ValueColumns<'a> {
+    cols: &'a [(StreamId, StreamColumn<'a>)],
+    rows: &'a [TableRow],
+    selected: &'a [bool],
+    labels: &'a [[Response; 2]],
+    reveal_col: Option<usize>,
+    solve_failed: bool,
+    gutter: f32,
+}
+
+struct ValueResponses {
+    cells: Vec<Vec<Response>>,
+    clicked: Option<StreamId>,
+}
+
+impl ValueColumns<'_> {
+    fn reveal(&self, ui: &Ui, mut rect: Rect, horizontal_only: bool) {
+        rect.min.x -= self.gutter;
+        if horizontal_only {
+            rect.min.y = ui.clip_rect().center().y;
+            rect.max.y = rect.min.y;
+        }
+        ui.scroll_to_rect(rect, None);
+    }
+
+    fn show(self, ui: &mut Ui) -> ValueResponses {
+        let height = ui.spacing().interact_size.y;
+        let widths = self
+            .cols
+            .iter()
+            .enumerate()
+            .map(|(index, (_, col))| {
+                let header = text_width(ui, RichText::new(col.name).strong())
+                    + 2.0 * ui.spacing().button_padding.x;
+                self.rows
+                    .iter()
+                    .map(|row| text_width(ui, row.values[index].clone()))
+                    .fold(header, f32::max)
+                    .clamp(88.0, 216.0)
+                    + 2.0 * CELL_PADDING
+            })
+            .collect::<Vec<_>>();
+        let mut edges = Vec::with_capacity(widths.len());
+        let mut width = 0.0;
+        for column_width in &widths {
+            edges.push(width);
+            width += column_width;
+        }
+        let count = self.rows.len() + 1;
+        let (_, bounds) = ui.allocate_space(egui::vec2(width, height * count as f32));
+        for row in 1..count {
+            let rect = Rect::from_min_size(
+                bounds.min + egui::vec2(0.0, height * row as f32),
+                egui::vec2(width, height),
+            );
+            row_background(ui, rect, row);
+        }
+        for (index, &selected) in self.selected.iter().enumerate() {
+            if selected {
+                let rect = Rect::from_min_size(
+                    bounds.min + egui::vec2(edges[index], 0.0),
+                    egui::vec2(widths[index], bounds.height()),
+                );
+                ui.painter()
+                    .rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+            }
+        }
+        let rect_at = |row: usize, col: usize| {
+            Rect::from_min_size(
+                bounds.min + egui::vec2(edges[col], height * row as f32),
+                egui::vec2(widths[col], height),
+            )
+        };
+
+        let focus_id = ui.make_persistent_id("result_focus");
+        let remembered = ui.data_mut(|data| data.get_temp::<(StreamRowKey, StreamId)>(focus_id));
+        let mut active = remembered
+            .and_then(|(key, id)| {
+                let row = self.rows.iter().position(|row| row.key == key)?;
+                let col = self.cols.iter().position(|(stream, _)| *stream == id)?;
+                Some((row, col))
+            })
+            .unwrap_or((0, 0));
+        let theme = Theme::for_ui(ui);
+        let mut clicked = None;
+        let headers = self
+            .cols
+            .iter()
+            .enumerate()
+            .map(|(index, (id, c))| {
+                let selected = self.selected[index];
+                let mut text = RichText::new(c.name).strong();
+                if selected {
+                    text = text.underline().color(theme.numeric_ink);
+                }
+                let mut cell_ui = cell_ui(ui, rect_at(0, index), false);
+                let header = cell_ui
+                    .add(egui::Button::selectable(selected, text).truncate())
+                    .accessible_name(c.name);
+                move_cell_to_grid(&cell_ui);
+                if header.clicked() {
+                    clicked = Some(*id);
+                }
+                if header.gained_focus() {
+                    self.reveal(ui, rect_at(0, index), false);
+                } else if self.reveal_col == Some(index) {
+                    self.reveal(ui, rect_at(0, index), true);
+                }
+                theme.focus_outline(ui, &header, -2.0);
+                set_cell_role(&header, Role::ColumnHeader, 0, index + HEADINGS.len());
+                ui.ctx()
+                    .accesskit_node_builder(header.id, |node| node.set_selected(selected));
+                header
+            })
+            .collect::<Vec<_>>();
+        let mut cells = Vec::with_capacity(count);
+        for (row_index, row) in self.rows.iter().enumerate() {
+            let table_row = row_index + 1;
+            let mut responses = Vec::with_capacity(self.cols.len());
+            for (col, (_, column)) in self.cols.iter().enumerate() {
+                let text = &row.values[col];
+                let name = row.key.cell_name(
+                    column,
+                    &row.quantity,
+                    row.units,
+                    text.text(),
+                    self.solve_failed,
+                );
+                let mut cell_ui = cell_ui(ui, rect_at(table_row, col), row.key.is_numeric());
+                // Only the active result joins the Tab order. AT can focus any cell.
+                let focus_requested = cell_ui.input(|input| {
+                    input.has_accesskit_action_request(cell_ui.next_auto_id(), Action::Focus)
+                });
+                if focus_requested {
+                    active = (row_index, col);
+                }
+                let mut label = Label::new(text.clone()).truncate();
+                if active == (row_index, col) {
+                    label = label.sense(Sense::focusable_noninteractive());
+                }
+                let cell = cell_ui.add(label);
+                move_cell_to_grid(&cell_ui);
+                if focus_requested {
+                    cell.request_focus();
+                }
+                if focus_requested || cell.gained_focus() {
+                    self.reveal(ui, rect_at(table_row, col), false);
+                }
+                set_cell_role(&cell, Role::GridCell, table_row, col + HEADINGS.len());
+                ui.ctx().accesskit_node_builder(cell.id, |node| {
+                    node.set_label(name);
+                    node.set_labelled_by(vec![
+                        headers[col].id.accesskit_id(),
+                        self.labels[table_row][0].id.accesskit_id(),
+                        self.labels[table_row][1].id.accesskit_id(),
+                    ]);
+                    node.remove_action(Action::Click);
+                    node.add_action(Action::Focus);
+                    node.add_action(Action::ScrollIntoView);
+                });
+                responses.push(cell);
+            }
+            cells.push(responses);
+        }
+        if let Some((row, col, moved)) = navigate_results(ui, &cells, self.cols.len()) {
+            active = (row, col);
+            let cell = &cells[row][col];
+            theme.focus_outline(ui, cell, -2.0);
+            if moved {
+                self.reveal(ui, rect_at(row + 1, col), false);
+            }
+        }
+        if let Some(row) = self.rows.get(active.0) {
+            ui.data_mut(|data| {
+                data.insert_temp(focus_id, (row.key.clone(), self.cols[active.1].0))
+            });
+        }
+        cells.insert(0, headers);
+        ValueResponses { cells, clicked }
+    }
+}
+
+impl StreamRowKey {
+    fn unit(&self, units: DisplayUnits) -> &'static str {
         match self {
-            Self::From => ("From".into(), ""),
-            Self::To => ("To".into(), ""),
-            Self::Status => ("Status".into(), ""),
-            Self::Property(p) => (p.label().into(), p.unit_symbol(u)),
-            Self::Fraction(_, name) => (format!("x {name}"), "mol/mol"),
+            Self::From | Self::To | Self::Status => "",
+            Self::Property(p) => p.unit_symbol(units),
+            Self::Fraction(_) => "mol/mol",
         }
     }
 
-    fn value(
-        &self,
-        ed: &Editor,
-        id: StreamId,
-        c: &StreamColumn<'_>,
-        u: DisplayUnits,
-        theme: &Theme,
-    ) -> RichText {
-        let value = match self {
-            Self::From | Self::To => {
-                let s = ed.fs.stream(id).expect("listed stream");
-                let port = if matches!(self, Self::From) {
-                    s.from
-                } else {
-                    s.to
-                };
-                return RichText::new(ed.fs.unit(port.unit).map_or("?", |u| &u.name));
-            }
-            Self::Status => {
-                return c.status.map_or_else(
-                    || RichText::new("—").weak(),
-                    |s| {
-                        let (glyph, label, color) = status_style(s, theme);
-                        RichText::new(format!("{glyph} {label}")).color(color)
-                    },
-                );
-            }
-            Self::Property(p) => c
-                .result
-                .and_then(|r| p.display_value(r, u))
-                .map(format_value),
-            Self::Fraction(i, _) => c
-                .result
-                .and_then(|r| r.state.as_ref())
-                .map(|s| fraction_text(&s.mole_fractions, *i)),
+    fn is_numeric(&self) -> bool {
+        matches!(self, Self::Property(_) | Self::Fraction(_))
+    }
+
+    fn endpoint<'a>(&self, ed: &'a Editor, id: StreamId) -> &'a str {
+        let stream = ed.fs.stream(id).expect("listed stream");
+        let port = if matches!(self, Self::From) {
+            stream.from
+        } else {
+            stream.to
         };
-        match value {
-            Some(v) if v != "—" && c.status == Some(ItemStatus::Stale) => {
-                RichText::new(v).monospace().italics().color(theme.stale)
+        ed.fs.unit(port.unit).map_or("?", |unit| &unit.name)
+    }
+
+    fn number(
+        &self,
+        col: &StreamColumn<'_>,
+        units: DisplayUnits,
+        components: &[String],
+    ) -> Option<f64> {
+        let result = col.result?;
+        match self {
+            Self::Property(p) => p.display_value(result, units),
+            Self::Fraction(name) => {
+                let index = components.iter().position(|component| component == name)?;
+                let state = result.state.as_ref()?;
+                fraction_value(&state.mole_fractions, index)
             }
-            Some(v) if v != "—" => RichText::new(v).monospace(),
-            _ => RichText::new("—").monospace().weak(),
+            _ => None,
         }
+        .filter(|value| value.is_finite())
     }
 
     fn cell_name(
@@ -317,9 +633,9 @@ impl StreamRow<'_> {
         match self {
             Self::Status => format!("Stream {stream}, Status, {status}{failure}"),
             Self::From | Self::To => format!("Stream {stream}, {quantity}, {value}"),
-            Self::Property(_) | Self::Fraction(..) => {
+            Self::Property(_) | Self::Fraction(_) => {
                 let quantity = match self {
-                    Self::Fraction(_, name) => format!("Mole fraction of {name}"),
+                    Self::Fraction(name) => format!("Mole fraction of {name}"),
                     _ => quantity.into(),
                 };
                 let units = if units == "–" {
@@ -347,6 +663,12 @@ pub(crate) fn set_cell_role(cell: &Response, role: Role, row: usize, col: usize)
 }
 
 pub(crate) fn finish_row(ui: &mut Ui, index: usize, cells: &[Response]) -> NodeId {
+    let id = row_node(ui, index, cells);
+    ui.end_row();
+    id
+}
+
+fn row_node(ui: &mut Ui, index: usize, cells: &[Response]) -> NodeId {
     let row = ui.new_child(
         UiBuilder::new()
             .id_salt(("row", index))
@@ -366,7 +688,6 @@ pub(crate) fn finish_row(ui: &mut Ui, index: usize, cells: &[Response]) -> NodeI
                 .collect::<Vec<_>>(),
         );
     });
-    ui.end_row();
     id.accesskit_id()
 }
 
@@ -379,9 +700,13 @@ pub(crate) fn accessibility_bounds(rect: Rect) -> egui::accesskit::Rect {
     )
 }
 
-fn navigate_results(ui: &Ui, cells: &[Vec<Response>], columns: usize) -> Option<(usize, usize)> {
+fn navigate_results(
+    ui: &Ui,
+    cells: &[Vec<Response>],
+    columns: usize,
+) -> Option<(usize, usize, bool)> {
     let (row, col) = cells.iter().enumerate().find_map(|(row, cells)| {
-        cells[2..]
+        cells
             .iter()
             .position(Response::has_focus)
             .map(|col| (row, col))
@@ -400,10 +725,10 @@ fn navigate_results(ui: &Ui, cells: &[Vec<Response>], columns: usize) -> Option<
             (row, col)
         }
     });
-    let target = &cells[next_row][next_col + 2];
-    if (row, col) != (next_row, next_col) {
+    let target = &cells[next_row][next_col];
+    let moved = (row, col) != (next_row, next_col);
+    if moved {
         target.request_focus();
-        target.scroll_to_me(None);
     }
     ui.memory_mut(|memory| {
         memory.set_focus_lock_filter(
@@ -415,7 +740,7 @@ fn navigate_results(ui: &Ui, cells: &[Vec<Response>], columns: usize) -> Option<
             },
         );
     });
-    Some((next_row, next_col))
+    Some((next_row, next_col, moved))
 }
 
 /// A user-entered name as one tab-separated cell: tabs and line breaks would
@@ -446,6 +771,56 @@ mod tests {
         assert_eq!(columns, 2 + ed.fs.streams().count());
         assert!(lines[0].contains("bad name with breaks"));
         assert!(lines.iter().all(|l| l.split('\t').count() == columns));
+    }
+
+    #[test]
+    fn csv_keeps_precision_and_escapes_cells_for_the_chosen_separator() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        ed.units = DisplayUnits::Si;
+        let id = ed.fs.streams().next().unwrap().id;
+        ed.fs
+            .rename_stream(id, "comma, semicolon; quote\"\nnewline");
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        let value = 321.123_456_789_012_3;
+        ed.results
+            .as_mut()
+            .unwrap()
+            .streams
+            .get_mut(&id)
+            .unwrap()
+            .state
+            .as_mut()
+            .unwrap()
+            .temperature_k = value;
+        for separator in [',', ';'] {
+            let csv = stream_table_export(&mut ed, separator);
+            assert!(csv.starts_with(&format!(
+                "Quantity{separator}Units{separator}\"comma, semicolon; quote\"\"\nnewline\"{separator}"
+            )), "{csv}");
+            assert!(csv.contains(&format!(
+                "Temperature{separator}K{separator}{value}{separator}"
+            )));
+            assert!(csv.ends_with("\r\n"));
+        }
+    }
+
+    #[test]
+    fn stream_table_rows_share_precision_with_exponent_exceptions() {
+        let row = [9.376_291, -123.456_789, 0.000_123_456_789, 0.0, f64::NAN];
+        let decimals = table_decimals(row.into_iter(), SIGNIFICANT_FIGURES);
+        assert_eq!(decimals, 2);
+        assert_eq!(
+            row.map(|value| format_table_value(value, decimals)),
+            ["9.38", "-123.46", "1.2346e-4", "0.00", "—",]
+        );
+        assert_eq!(table_decimals([1e-10].into_iter(), SIGNIFICANT_FIGURES), 6);
+        assert_eq!(table_decimals([1e10].into_iter(), SIGNIFICANT_FIGURES), 0);
+        assert_eq!(
+            table_decimals([f64::NAN, 0.0].into_iter(), SIGNIFICANT_FIGURES),
+            0
+        );
     }
 
     #[test]

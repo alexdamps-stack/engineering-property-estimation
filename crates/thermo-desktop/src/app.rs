@@ -73,6 +73,7 @@ pub struct FlowsheetApp {
     editor: Editor,
     bottom_tab: BottomTab,
     focus_messages: bool,
+    message_filter: panels::MessageFilter,
     diagnostic_notice: Option<panels::Message>,
     reveal_target: Option<Selection>,
     workspace_tab: WorkspaceTab,
@@ -133,6 +134,7 @@ impl FlowsheetApp {
         self.palette.load_recents(storage);
         self.preferences = Preferences::load(storage);
         self.restore_interface_scale = true;
+        self.editor.stream_table_rows = panels::StreamTableRows::load(storage);
         self
     }
 
@@ -324,7 +326,8 @@ impl eframe::App for FlowsheetApp {
         match self.workspace_tab {
             WorkspaceTab::Flowsheet => self.show_flowsheet(ui, &ctx),
             WorkspaceTab::Properties => {
-                self.show_status_bar(ui);
+                let items = panels::messages_of(&mut self.editor);
+                self.show_status_bar(ui, panels::MessageCounts::of(&items));
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.add_enabled_ui(!self.dialog_open(), |ui| self.show_project_properties(ui));
                 });
@@ -385,6 +388,7 @@ impl eframe::App for FlowsheetApp {
         self.workspace_layout.save(storage);
         self.preferences.save(storage);
         self.palette.save_recents(storage);
+        self.editor.stream_table_rows.save(storage);
     }
 }
 
@@ -590,16 +594,17 @@ impl FlowsheetApp {
         }
     }
 
-    fn show_status_bar(&mut self, ui: &mut Ui) {
+    fn show_status_bar(&mut self, ui: &mut Ui, counts: panels::MessageCounts) {
         let enabled = !self.dialog_open()
             && !self.editing_project_properties()
             && (self.workspace_tab == WorkspaceTab::Flowsheet || self.model_editor.is_none());
-        if Panel::bottom("status_bar")
-            .show(ui, |ui| status_bar(ui, &mut self.editor, enabled))
+        if let Some(severity) = Panel::bottom("status_bar")
+            .show(ui, |ui| status_bar(ui, &mut self.editor, counts, enabled))
             .inner
         {
             self.select_workspace_tab(WorkspaceTab::Flowsheet);
             self.bottom_tab = BottomTab::Messages;
+            self.message_filter = panels::MessageFilter::only(severity);
             self.workspace_layout.results.visible = true;
             self.focus_messages = true;
             ui.request_repaint();
@@ -624,15 +629,11 @@ impl FlowsheetApp {
             overlay = None;
             ui.ctx().request_repaint();
         }
-        self.show_status_bar(ui);
+        let items = panels::messages_of(&mut self.editor);
+        self.show_status_bar(ui, panels::MessageCounts::of(&items));
         let focus_messages = std::mem::take(&mut self.focus_messages);
         let tab = &mut self.bottom_tab;
         let ed = &mut self.editor;
-        let items = if self.workspace_layout.results.visible || self.diagnostic_notice.is_some() {
-            panels::messages_of(ed)
-        } else {
-            Vec::new()
-        };
         if self.diagnostic_notice.as_ref().is_some_and(|notice| {
             notice.unit.map(Selection::Unit) != ed.selection || !items.contains(notice)
         }) {
@@ -640,7 +641,14 @@ impl FlowsheetApp {
         }
         let mut activated = None;
         self.workspace_layout.show_results(ui, |ui| {
-            activated = panels::bottom_panel(ui, ed, tab, &items, focus_messages)
+            activated = panels::bottom_panel(
+                ui,
+                ed,
+                tab,
+                &items,
+                &mut self.message_filter,
+                focus_messages,
+            )
         });
         let target_unit = activated.as_ref().and_then(|message| message.unit);
         if let Some(unit) = target_unit {
@@ -670,6 +678,7 @@ impl FlowsheetApp {
                 );
             });
         let previous_canvas = ed.canvas_rect;
+        let selection_before_canvas = ed.selection;
         let reveal = self.reveal_target;
         let show_minimap = self.minimap_visible();
         egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -683,6 +692,11 @@ impl FlowsheetApp {
             );
             commands::canvas_menu(self, &response, menu, dialog_open);
         });
+        if self.bottom_tab == BottomTab::StreamTable
+            && self.editor.selection != selection_before_canvas
+        {
+            ui.request_repaint();
+        }
         if reveal.is_some() {
             // Opening the inspector can grow it over several layout passes.
             if self.editor.canvas_rect == previous_canvas && !ctx.will_discard() {
@@ -824,7 +838,12 @@ impl FlowsheetApp {
     }
 }
 
-fn status_bar(ui: &mut Ui, ed: &mut Editor, messages_enabled: bool) -> bool {
+fn status_bar(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    counts: panels::MessageCounts,
+    messages_enabled: bool,
+) -> Option<panels::MessageSeverity> {
     let theme = Theme::for_ui(ui);
     let fps = ed.fingerprints();
     let failure = ed.failure.as_ref();
@@ -886,12 +905,27 @@ fn status_bar(ui: &mut Ui, ed: &mut Editor, messages_enabled: bool) -> bool {
                 .small(),
             );
         }
-        let messages = ui.add_enabled(
-            messages_enabled,
-            egui::Link::new(RichText::new("Open Messages").small()),
-        );
-        theme.focus_outline(ui, &messages, -2.0);
-        messages.clicked()
+        let mut selected = None;
+        for (severity, glyph, label) in [
+            (panels::MessageSeverity::Error, "✖", counts.error_label()),
+            (
+                panels::MessageSeverity::Warning,
+                "⚠",
+                counts.warning_label(),
+            ),
+        ] {
+            let link = ui
+                .add_enabled(
+                    messages_enabled,
+                    egui::Link::new(RichText::new(format!("{glyph} {label}")).small()),
+                )
+                .accessible_name(format!("Show {label}"));
+            theme.focus_outline(ui, &link, -2.0);
+            if link.clicked() {
+                selected = Some(severity);
+            }
+        }
+        selected
     })
     .inner
 }

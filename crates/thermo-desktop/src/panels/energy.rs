@@ -259,90 +259,157 @@ pub(super) fn package_requirements(ui: &mut Ui) {
     }
 }
 
+const RESULT_HEADINGS: [&str; 7] = [
+    "Stream",
+    "From",
+    "To",
+    "Utility service",
+    "Utility profile",
+    "Duty (+ along stream)",
+    "Status",
+];
+
+struct EnergyRow {
+    id: StreamId,
+    labels: [String; 5],
+    duty: Option<f64>,
+    status: ItemStatus,
+}
+
+fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
+    let fingerprints = ed.fingerprints();
+    ed.fs
+        .energy_streams()
+        .map(|stream| {
+            let (_, from) = endpoint(ed, stream.from);
+            let (_, to) = endpoint(ed, stream.to);
+            let status = if ed.unit_failed(stream.from.unit, &fingerprints)
+                || ed.unit_failed(stream.to.unit, &fingerprints)
+            {
+                ItemStatus::Failed
+            } else {
+                ed.stream_status(stream.id, &fingerprints)
+                    .unwrap_or(ItemStatus::Ready)
+            };
+            let profile = ed
+                .utilities
+                .effective_profile(&ed.fs, stream.id)
+                .and_then(|id| ed.utilities.profile(id))
+                .map_or("—", |profile| profile.name.as_str());
+            let duty = ed
+                .result_values()
+                .and_then(|values| values.energy_streams.get(&stream.id))
+                .filter(|_| matches!(status, ItemStatus::Solved | ItemStatus::Stale))
+                .map(|result| result.duty_w);
+            EnergyRow {
+                id: stream.id,
+                labels: [
+                    stream.name.clone(),
+                    from,
+                    to,
+                    service_label(stream.utility).to_owned(),
+                    profile.to_owned(),
+                ],
+                duty,
+                status,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn energy_streams_tsv(ed: &mut Editor) -> String {
+    use super::stream_table::write_delimited_row;
+    use crate::units::DisplayUnitsExt;
+
+    let mut out = String::new();
+    let duty_heading = format!(
+        "{} ({})",
+        RESULT_HEADINGS[5],
+        ed.units.symbol(Quantity::Duty)
+    );
+    let mut headings = RESULT_HEADINGS;
+    headings[5] = &duty_heading;
+    write_delimited_row(&mut out, '\t', headings);
+    for row in energy_rows(ed) {
+        let duty = row
+            .duty
+            .map(|duty| ed.units.si_to_display(Quantity::Duty, duty))
+            .filter(|duty| duty.is_finite())
+            .map_or_else(String::new, |duty| duty.to_string());
+        write_delimited_row(
+            &mut out,
+            '\t',
+            row.labels
+                .iter()
+                .map(String::as_str)
+                .chain([duty.as_str(), super::status_mark(row.status).1]),
+        );
+    }
+    out
+}
+
 pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
     if ed.fs.energy_streams().next().is_none() {
         ui.weak("No energy streams yet. Use Flowsheet → Connect energy stream.");
         return;
     }
-    let fingerprints = ed.fingerprints();
+    let data = energy_rows(ed);
     let theme = Theme::for_ui(ui);
     let mut selection = ed.selection;
-    ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-        egui::Grid::new("energy_streams")
-            .striped(true)
-            .min_col_width(65.0)
-            .show(ui, |ui| {
-                let headers = [
-                    "Stream",
-                    "From",
-                    "To",
-                    "Utility service",
-                    "Utility profile",
-                    "Duty (+ along stream)",
-                    "Status",
-                ];
-                let headings = headers.map(|heading| ui.strong(heading).accessible_name(heading));
-                for (column, cell) in headings.iter().enumerate() {
-                    set_cell_role(cell, Role::ColumnHeader, 0, column);
-                }
-                let mut rows = vec![finish_row(ui, 0, &headings)];
-                for (index, stream) in ed.fs.energy_streams().enumerate() {
-                    let row = index + 1;
-                    let (_, from) = endpoint(ed, stream.from);
-                    let (_, to) = endpoint(ed, stream.to);
-                    let status = if ed.unit_failed(stream.from.unit, &fingerprints)
-                        || ed.unit_failed(stream.to.unit, &fingerprints)
-                    {
-                        ItemStatus::Failed
-                    } else {
-                        ed.stream_status(stream.id, &fingerprints)
-                            .unwrap_or(ItemStatus::Ready)
-                    };
-                    let item = Selection::Stream(stream.id);
-                    let tag = ui.selectable_label(selection == Some(item), &stream.name);
-                    if tag.clicked() {
-                        selection = Some(item);
+    ScrollArea::both()
+        .min_scrolled_height(0.0)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            egui::Grid::new("energy_streams")
+                .striped(true)
+                .min_col_width(65.0)
+                .show(ui, |ui| {
+                    let headers = RESULT_HEADINGS;
+                    let headings =
+                        headers.map(|heading| ui.strong(heading).accessible_name(heading));
+                    for (column, cell) in headings.iter().enumerate() {
+                        set_cell_role(cell, Role::ColumnHeader, 0, column);
                     }
-                    let (glyph, label, color) = status_style(status, &theme);
-                    let profile = ed
-                        .utilities
-                        .effective_profile(&ed.fs, stream.id)
-                        .and_then(|id| ed.utilities.profile(id))
-                        .map_or("—", |profile| profile.name.as_str());
-                    let duty = ed
-                        .result_values()
-                        .and_then(|values| values.energy_streams.get(&stream.id))
-                        .filter(|_| matches!(status, ItemStatus::Solved | ItemStatus::Stale));
-                    let value = duty.map_or_else(
-                        || RichText::new("—"),
-                        |result| {
-                            value_text(duty_text(result, ed.units), status == ItemStatus::Stale)
-                        },
-                    );
-                    let cells = [
-                        tag,
-                        ui.label(&from).accessible_name(&from),
-                        ui.label(&to).accessible_name(&to),
-                        ui.label(service_label(stream.utility))
-                            .accessible_name(service_label(stream.utility)),
-                        ui.label(profile).accessible_name(profile),
-                        ui.label(value.clone()).accessible_name(value.text()),
-                        ui.colored_label(color, format!("{glyph} {label}"))
-                            .accessible_name(label),
-                    ];
-                    for (column, cell) in cells.iter().enumerate() {
-                        set_cell_role(cell, Role::GridCell, row, column);
+                    let mut rows = vec![finish_row(ui, 0, &headings)];
+                    for (index, stream) in data.iter().enumerate() {
+                        let row = index + 1;
+                        let status = stream.status;
+                        let item = Selection::Stream(stream.id);
+                        let [name, from, to, service, profile] = &stream.labels;
+                        let tag = ui.selectable_label(selection == Some(item), name);
+                        if tag.clicked() {
+                            selection = Some(item);
+                        }
+                        let (glyph, label, color) = status_style(status, &theme);
+                        let value = stream.duty.map_or_else(
+                            || RichText::new("—"),
+                            |duty| {
+                                value_text(duty_text(duty, ed.units), status == ItemStatus::Stale)
+                            },
+                        );
+                        let cells = [
+                            tag,
+                            ui.label(from).accessible_name(from),
+                            ui.label(to).accessible_name(to),
+                            ui.label(service).accessible_name(service),
+                            ui.label(profile).accessible_name(profile),
+                            ui.label(value.clone()).accessible_name(value.text()),
+                            ui.colored_label(color, format!("{glyph} {label}"))
+                                .accessible_name(label),
+                        ];
+                        for (column, cell) in cells.iter().enumerate() {
+                            set_cell_role(cell, Role::GridCell, row, column);
+                        }
+                        rows.push(finish_row(ui, row, &cells));
                     }
-                    rows.push(finish_row(ui, row, &cells));
-                }
-                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                    node.set_role(Role::Table);
-                    node.set_label("Energy stream results");
-                    node.set_row_count(rows.len());
-                    node.set_column_count(headers.len());
-                    node.set_children(rows);
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_role(Role::Table);
+                        node.set_label("Energy stream results");
+                        node.set_row_count(rows.len());
+                        node.set_column_count(headers.len());
+                        node.set_children(rows);
+                    });
                 });
-            });
-    });
+        });
     ed.selection = selection;
 }

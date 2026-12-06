@@ -173,6 +173,7 @@ pub struct Editor {
     pub selection: Option<Selection>,
     pub drag: Option<Drag>,
     pub units: DisplayUnits,
+    pub(crate) stream_table_rows: crate::panels::StreamTableRows,
     /// Fit the view to the content on the next canvas frame.
     pub fit_requested: bool,
     /// Keep a fitted view framed when the available canvas changes.
@@ -219,6 +220,7 @@ impl Default for Editor {
             selection: None,
             drag: None,
             units: DisplayUnits::default(),
+            stream_table_rows: Default::default(),
             fit_requested: false,
             refit_on_resize: false,
             status: None,
@@ -242,6 +244,7 @@ impl Editor {
         *self = Self {
             project_generation: self.project_generation.wrapping_add(1),
             units: self.units,
+            stream_table_rows: std::mem::take(&mut self.stream_table_rows),
             auto_solve: self.auto_solve,
             ..Self::default()
         };
@@ -551,6 +554,7 @@ impl Editor {
         *self = Self {
             project_generation: self.project_generation.wrapping_add(1),
             auto_solve,
+            stream_table_rows: std::mem::take(&mut self.stream_table_rows),
             ..Self::default()
         };
         self.layout = project

@@ -258,7 +258,10 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label("Duty (positive along stream)");
-                ui.label(value_text(duty_text(r, u), status == ItemStatus::Stale));
+                ui.label(value_text(
+                    duty_text(r.duty_w, u),
+                    status == ItemStatus::Stale,
+                ));
                 ui.end_row();
             });
     });
