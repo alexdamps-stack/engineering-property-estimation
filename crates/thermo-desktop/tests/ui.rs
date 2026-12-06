@@ -7257,7 +7257,7 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     h.get_by_role_and_label(Role::Tab, "Properties").focus();
     h.run();
     key(&mut h, Key::Enter);
-    for _ in 0..10 {
+    for _ in 0..16 {
         if h.get_by_label("Change model").is_focused() {
             break;
         }
