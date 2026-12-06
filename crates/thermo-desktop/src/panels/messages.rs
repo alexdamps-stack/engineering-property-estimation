@@ -5,6 +5,7 @@ use flowsheet_core::{CalculationStatus, DiagnosticKind, StreamId, UnitId};
 use flowsheet_project::Currency;
 
 use super::status_style;
+use super::stream_table::write_delimited_row;
 use crate::editor::{Editor, ItemStatus};
 use crate::symbols::Theme;
 
@@ -15,6 +16,119 @@ pub(crate) struct Message {
     pub(crate) field: Option<&'static str>,
     pub(crate) status: ItemStatus,
     pub(crate) text: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MessageSeverity {
+    Error,
+    Warning,
+    Information,
+}
+
+impl MessageSeverity {
+    fn of(message: &Message) -> Self {
+        match message.status {
+            ItemStatus::Failed | ItemStatus::Underspecified => Self::Error,
+            ItemStatus::Warning => Self::Warning,
+            _ => Self::Information,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Error => "Error",
+            Self::Warning => "Warning",
+            Self::Information => "Information",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MessageCounts {
+    pub(crate) errors: usize,
+    pub(crate) warnings: usize,
+}
+
+impl MessageCounts {
+    pub(crate) fn of(items: &[Message]) -> Self {
+        let mut counts = Self::default();
+        for item in items {
+            match MessageSeverity::of(item) {
+                MessageSeverity::Error => counts.errors += 1,
+                MessageSeverity::Warning => counts.warnings += 1,
+                MessageSeverity::Information => {}
+            }
+        }
+        counts
+    }
+
+    pub(crate) fn error_label(self) -> String {
+        format!(
+            "{} error{}",
+            self.errors,
+            if self.errors == 1 { "" } else { "s" }
+        )
+    }
+
+    pub(crate) fn warning_label(self) -> String {
+        format!(
+            "{} warning{}",
+            self.warnings,
+            if self.warnings == 1 { "" } else { "s" }
+        )
+    }
+
+    pub(crate) fn tab_name(self) -> String {
+        format!("Messages, {}, {}", self.error_label(), self.warning_label())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MessageFilter {
+    errors: bool,
+    warnings: bool,
+    information: bool,
+}
+
+impl Default for MessageFilter {
+    fn default() -> Self {
+        Self {
+            errors: true,
+            warnings: true,
+            information: true,
+        }
+    }
+}
+
+impl MessageFilter {
+    pub(crate) fn only(severity: MessageSeverity) -> Self {
+        Self {
+            errors: matches!(severity, MessageSeverity::Error),
+            warnings: matches!(severity, MessageSeverity::Warning),
+            information: matches!(severity, MessageSeverity::Information),
+        }
+    }
+
+    fn includes(self, message: &Message) -> bool {
+        match MessageSeverity::of(message) {
+            MessageSeverity::Error => self.errors,
+            MessageSeverity::Warning => self.warnings,
+            MessageSeverity::Information => self.information,
+        }
+    }
+}
+
+pub(super) fn messages_tsv(items: &[Message], filter: MessageFilter) -> String {
+    let mut out = String::new();
+    write_delimited_row(&mut out, '\t', ["Severity", "Message"]);
+    for item in items.iter().filter(|item| filter.includes(item)) {
+        write_delimited_row(
+            &mut out,
+            '\t',
+            [MessageSeverity::of(item).label(), &item.text],
+        );
+    }
+    out
 }
 
 pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
@@ -149,21 +263,34 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     out
 }
 
-pub(super) fn messages(ui: &mut Ui, items: &[Message]) -> Option<Message> {
+pub(super) fn messages(
+    ui: &mut Ui,
+    items: &[Message],
+    filter: &mut MessageFilter,
+) -> Option<Message> {
     let theme = Theme::for_ui(ui);
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut filter.errors, "Errors");
+        ui.checkbox(&mut filter.warnings, "Warnings");
+        ui.checkbox(&mut filter.information, "Information");
+    });
     ScrollArea::vertical()
+        .min_scrolled_height(0.0)
         .auto_shrink(false)
         .show(ui, |ui| {
             let mut activated = None;
+            let mut shown = items.iter().filter(|item| filter.includes(item)).peekable();
             if items.is_empty() {
                 ui.label(
                     RichText::new("No open items: topology and specifications are complete.")
                         .weak(),
                 );
+            } else if shown.peek().is_none() {
+                ui.weak("No messages match the selected severities.");
             }
             // Leave room for an outline above the first focusable message.
             ui.add_space(2.0);
-            for m in items {
+            for m in shown {
                 let (glyph, label, color) = status_style(m.status, &theme);
                 let text = match m.status {
                     ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale => {
@@ -176,6 +303,9 @@ pub(super) fn messages(ui: &mut Ui, items: &[Message]) -> Option<Message> {
                     Some(_) => {
                         let link = ui.link(text);
                         theme.focus_outline(ui, &link, -2.0);
+                        if link.gained_focus() {
+                            link.scroll_to_me(None);
+                        }
                         if link.clicked() {
                             activated = Some(m.clone());
                         }

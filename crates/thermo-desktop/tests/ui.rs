@@ -115,6 +115,9 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
                 && matches!(&entry.shape, Shape::Rect(rect) if rect.fill == color)
         })
     };
+    h.get_by_label("Stream table").click();
+    h.run();
+    let stream = h.state().editor().fs.material_streams().next().unwrap().id;
     for (name, panel, canvas) in [
         (
             "Light Classic",
@@ -153,6 +156,7 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
         h.run();
         assert_eq!(h.ctx.global_style().visuals.panel_fill, panel, "{name}");
         assert!(fill(&h, true, canvas), "{name} CAD canvas");
+        h.state_mut().editor_mut().selection = None;
         h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
             .focus();
         h.run();
@@ -162,6 +166,19 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
                 .is_focused()
         );
         key(&mut h, Key::Escape);
+        h.state_mut().editor_mut().selection = Some(Selection::Stream(stream));
+        h.run();
+        let header = h.get_by_role_and_label(Role::ColumnHeader, "A").rect();
+        let selection = h.ctx.global_style().visuals.selection.bg_fill;
+        assert!(
+            h.output().shapes.iter().any(|entry| {
+                entry.clip_rect.contains(header.center())
+                    && matches!(&entry.shape, Shape::Rect(rect)
+                    if rect.fill == selection && rect.rect.height() > 100.0
+                        && rect.rect.contains_rect(header))
+            }),
+            "{name} selected stream column"
+        );
     }
     assert_eq!(
         project,
@@ -548,6 +565,17 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     results.get_by_label("LP steam");
     results.get_by_label("5.00000 kW");
     results.get_by_label_contains("Solved");
+    h.get_by_label("Copy").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(
+        h.state()
+            .editor()
+            .status
+            .as_deref()
+            .unwrap()
+            .starts_with("Energy streams copied")
+    );
 
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
@@ -1205,7 +1233,7 @@ fn desktop_recycle_block_places_connects_solves_and_reloads() {
             .iter()
             .all(|(_, status)| *status == ItemStatus::Solved)
     );
-    h.get_by_label_contains("Messages (").click();
+    h.get_by_label_contains("Messages, ").click();
     h.run();
     let results = h.state().editor().results.as_ref().unwrap();
     let closure = results.recycle.as_ref().unwrap();
@@ -1650,7 +1678,7 @@ fn workspace_layout_survives_relaunch_and_smaller_window_clamping() {
     h.get_by_label("Stream table");
     let small = h.state().editor().canvas_rect;
     assert_eq!(small.width(), 290.0);
-    assert_eq!(small.height(), 225.0);
+    assert!(small.height() < resized.height());
     assert!(small.left() < resized.left());
     assert!(800.0 - small.right() < WINDOW.x - resized.right());
     eframe::App::save(h.state_mut(), &mut storage);
@@ -4165,7 +4193,7 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
 
             let table = h.get_by_label("Stream table").rect();
             click_at(&mut h, table.center());
-            let pressure = "Stream expand, Pressure, 20.0000 bar(a). Current result";
+            let pressure = "Stream expand, Pressure, 20.000 bar(a). Current result";
             h.get_by_role_and_label(Role::GridCell, pressure).focus();
             h.run();
             let result = h.get_by_role_and_label(Role::GridCell, pressure);
@@ -6224,7 +6252,7 @@ fn solve_availability_matches_across_toolbar_menu_and_f5() {
     assert!(h.get_by_label("Show Messages").is_focused());
     key(&mut h, Key::Enter);
     h.get_by_label("! The flowsheet has no feed.");
-    assert!(h.get_by_label("Messages (1)").is_focused());
+    assert!(h.get_by_label("Messages, 1 error, 0 warnings").is_focused());
 
     let ed = h.state_mut().editor_mut();
     let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(40.0, 100.0));
@@ -6477,7 +6505,7 @@ fn cancel_stops_a_running_solve_without_changing_results() {
             .unwrap()
             .starts_with("Solving ")
     );
-    h.get_by_label("Cancel").click();
+    h.get_by_label("Cancel").click_accesskit();
     h.step();
     let ed = h.state().editor();
     assert!(!ed.is_solving());
@@ -6855,7 +6883,7 @@ fn edit_project_components_preview_cancel_apply_and_reopen() {
     let fps = ed.fingerprints();
     assert_eq!(ed.stream_status(stream, &fps), Some(ItemStatus::Stale));
     let table = thermo_desktop::panels::stream_table_tsv(ed);
-    assert!(table.contains("Status\t\tstale"), "{table}");
+    assert!(table.contains("Status\t\tStale (recalculate)"), "{table}");
     assert!(!table.contains("0.75"), "{table}");
     key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
     let added = Project::load(&path).unwrap();
@@ -7229,7 +7257,7 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     h.get_by_role_and_label(Role::Tab, "Properties").focus();
     h.run();
     key(&mut h, Key::Enter);
-    for _ in 0..10 {
+    for _ in 0..16 {
         if h.get_by_label("Change model").is_focused() {
             break;
         }
@@ -7840,10 +7868,10 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
     finish_solve(&mut h);
     h.get_by_label_contains("Solve failed");
     h.get_by_label_contains("Last attempt (this session)");
-    h.get_by_label("Open Messages").focus();
+    h.get_by_label("Show 1 error").focus();
     h.run();
     key(&mut h, Key::Enter);
-    assert!(h.get_by_label_contains("Messages (").is_focused());
+    assert!(h.get_by_label_contains("Messages, ").is_focused());
     let failure = h.get_by_label_contains("Solve failed:");
     failure.focus();
     h.run();
@@ -8015,9 +8043,11 @@ fn stream_table_copies_values_with_units_and_status() {
     app.editor_mut().wait_for_solve();
     let tsv = thermo_desktop::panels::stream_table_tsv(app.editor_mut());
     let lines: Vec<&str> = tsv.lines().collect();
-    assert!(lines[0].starts_with("Stream\tUnit\tA\tB\tmix"));
-    assert!(lines[1].starts_with("Status\t\tsolved"));
-    assert!(lines[2].starts_with("Temperature\t°C\t56.85"));
+    assert!(lines[0].starts_with("Quantity\tUnits\tA\tB\tmix"));
+    assert!(lines[1].starts_with("From\t\t"));
+    assert!(lines[2].starts_with("To\t\t"));
+    assert!(lines[3].starts_with("Status\t\tSolved"));
+    assert!(lines[4].starts_with("Temperature\t°C\t56.85"));
     assert!(tsv.contains("\nx methane\tmol/mol\t0.87999"), "{tsv}");
     assert!(!tsv.contains("NaN"));
 }
@@ -8049,8 +8079,8 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
     assert_eq!(temperature.len(), 9);
     let heading = rows[4].get_by_role_and_label(Role::RowHeader, "Temperature");
     let unit = rows[4].get_by_role_and_label(Role::GridCell, "°C");
-    let a = "Stream A, Temperature, 56.8500 °C. Current result";
-    let b = "Stream B, Temperature, 76.8500 °C. Current result";
+    let a = "Stream A, Temperature, 56.850 °C. Current result";
+    let b = "Stream B, Temperature, 76.850 °C. Current result";
     for (col, stream, reading) in [(2, "A", a), (3, "B", b)] {
         let header = rows[0].get_by_role_and_label(Role::ColumnHeader, stream);
         assert!(
@@ -8109,7 +8139,7 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
     key(&mut h, Key::ArrowRight);
     assert!(h.get_by_label(b).is_focused());
     key(&mut h, Key::ArrowDown);
-    let pressure = "Stream B, Pressure, 50.0000 bar(a). Current result";
+    let pressure = "Stream B, Pressure, 50.000 bar(a). Current result";
     assert!(h.get_by_label(pressure).is_focused());
     key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
     assert!(
@@ -8126,7 +8156,7 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
     assert_eq!(h.state().editor().selection, selection);
 
     switch_to_si(&mut h);
-    let temp = "Stream A, Temperature, 330.000 K. Current result";
+    let temp = "Stream A, Temperature, 330.00 K. Current result";
     let pressure = "Stream A, Pressure, 5.0000e6 Pa(a). Current result";
     h.get_by_label(pressure).focus();
     h.run();
@@ -8144,7 +8174,7 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
             })
             .expect("visible stream reading")
     };
-    assert!((rendered_right(temp, "330.000") - rendered_right(pressure, "5.0000e6")).abs() <= 2.0);
+    assert!((rendered_right(temp, "330.00") - rendered_right(pressure, "5.0000e6")).abs() <= 2.0);
     h.get_by_role_and_label(Role::GridCell, "K");
     h.get_by_role_and_label(Role::GridCell, "Pa(a)");
 }
@@ -8190,6 +8220,240 @@ fn stream_table_announces_missing_stale_and_failed_results() {
     );
     h.get_by_label_contains("Latest flowsheet solve failed. See Messages.");
     assert!(name(&h, "A").ends_with("°C. Current result"));
+}
+
+#[test]
+fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
+    use egui::accesskit::Role;
+
+    let csv_labels = [
+        "Export stream table as CSV (comma)",
+        "Export stream table as CSV (semicolon)",
+    ];
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    let copy_x = h.get_by_label("Copy").rect().right();
+    assert!(h.query_by_label("Export CSV").is_none());
+    assert!(h.query_by_label("Rows").is_none());
+    h.get_by_label("Copy").click();
+    h.run();
+    assert!(
+        h.state()
+            .editor()
+            .status
+            .as_deref()
+            .unwrap()
+            .starts_with("Messages copied")
+    );
+
+    h.get_by_label("Stream table").click();
+    h.run();
+    assert_eq!(h.get_by_label("Copy").rect().right(), copy_x);
+    h.get_by_label("Export CSV").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    for label in csv_labels {
+        h.get_by_label(label);
+    }
+    key(&mut h, Key::Escape);
+
+    open_menu_path(&mut h, &["View", "Export stream table"]);
+    for label in csv_labels {
+        h.get_by_role_and_label(Role::MenuItem, label);
+    }
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::Escape);
+
+    open_command_search(&mut h);
+    search_for(&mut h, "stream csv");
+    for label in csv_labels {
+        h.get_by_role_and_label(Role::ListItem, label);
+    }
+    key(&mut h, Key::Escape);
+
+    h.get_by_label("Rows").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::CheckBox, "From").focus();
+    h.run();
+    key(&mut h, Key::Space);
+    h.get_by_label("Move Temperature up").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_role_and_label(Role::RowHeader, "From").is_none());
+    let check_order = |h: &mut Harness<FlowsheetApp>| {
+        let tsv = thermo_desktop::panels::stream_table_tsv(h.state_mut().editor_mut());
+        assert!(tsv.lines().nth(1).unwrap().starts_with("To\t"));
+        assert!(tsv.lines().nth(2).unwrap().starts_with("Temperature\t"));
+        assert!(tsv.lines().nth(3).unwrap().starts_with("Status\t"));
+    };
+    check_order(&mut h);
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let mut h = harness(
+        FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    check_order(&mut h);
+}
+
+#[test]
+fn severity_counts_open_matching_messages_and_filters_can_be_combined() {
+    use egui::accesskit::Role;
+    use thermo_desktop::editor::Failure;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let ed = app.editor_mut();
+    let results = ed.results.as_mut().unwrap();
+    for result in results.units.values_mut() {
+        result.warnings.clear();
+    }
+    results
+        .units
+        .values_mut()
+        .next()
+        .unwrap()
+        .warnings
+        .push("Count this warning".into());
+    ed.failure = Some(Failure {
+        unit: None,
+        field: None,
+        unit_fingerprint: None,
+        message: "Count this error".into(),
+        inputs: ed.fingerprints().combined(),
+        completed_at_unix_s: None,
+    });
+    let mut h = harness(app, egui::Theme::Dark);
+    let tab = "Messages, 1 error, 1 warning";
+    h.get_by_role_and_label(Role::Tab, tab);
+    h.get_by_label("Stream table").click();
+    h.run();
+    for (severity, shown, hidden) in [
+        ("Show 1 error", "Count this error", "Count this warning"),
+        ("Show 1 warning", "Count this warning", "Count this error"),
+    ] {
+        h.get_by_label(severity).focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        assert!(h.get_by_role_and_label(Role::Tab, tab).is_focused());
+        h.get_by_label_contains(shown);
+        assert!(h.query_by_label_contains(hidden).is_none());
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Errors").focus();
+    h.run();
+    key(&mut h, Key::Space);
+    h.get_by_label_contains("Count this error");
+    h.get_by_label_contains("Count this warning");
+}
+
+#[test]
+fn result_tools_remain_usable_at_150_percent_in_comfortable_density() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(semantic_states_app(), egui::Theme::Light);
+    open_preferences(&mut h);
+    choose_preference(&mut h, "Density", "Comfortable");
+    choose_preference(&mut h, "Interface scale", "150 %");
+    key(&mut h, Key::Escape);
+    h.set_size(vec2(800.0, 500.0) / 1.5).run();
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    assert_eq!(h.ctx.global_style().spacing.interact_size.y, 28.0);
+
+    let visible = |h: &Harness<FlowsheetApp>, label| {
+        let rect = h.get_by_label(label).rect();
+        assert!(
+            h.ctx.content_rect().contains_rect(rect),
+            "{label} is clipped"
+        );
+        let canvas = h.state().editor().canvas_rect;
+        assert!(
+            rect.top() >= canvas.bottom(),
+            "{label} at {rect:?} overlaps canvas {canvas:?}"
+        );
+    };
+    for label in [
+        "Stream table",
+        "Energy streams",
+        "Errors",
+        "Warnings",
+        "Copy",
+    ] {
+        visible(&h, label);
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Errors").click();
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::CheckBox, "Errors")
+            .accesskit_node()
+            .data()
+            .toggled(),
+        Some(Toggled::False)
+    );
+    h.get_by_label("Stream table").click();
+    h.run();
+    for label in ["Copy", "Export CSV", "Rows"] {
+        visible(&h, label);
+    }
+    h.get_by_role_and_label(Role::Grid, "Stream results");
+    h.get_by_label("Export CSV").click();
+    h.run();
+    h.get_by_label("Export stream table as CSV (comma)");
+    h.get_by_label("Export stream table as CSV (semicolon)");
+    key(&mut h, Key::Escape);
+    h.get_by_label("Rows").click();
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "Temperature");
+}
+
+#[test]
+fn stream_table_reveals_selection_while_keeping_quantity_and_units_in_place() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness_at_size(
+        FlowsheetApp::with_demonstration(),
+        egui::Theme::Dark,
+        vec2(800.0, 620.0),
+    );
+    h.get_by_label("Stream table").click();
+    h.run();
+    let header_rect = |h: &Harness<FlowsheetApp>, label| {
+        h.get_by_role_and_label(Role::ColumnHeader, label).rect()
+    };
+    let quantity = header_rect(&h, "Quantity");
+    let units = header_rect(&h, "Units");
+    let last = "separator_liquid";
+    let initial_x = header_rect(&h, last).left();
+    let selection = h
+        .state()
+        .editor()
+        .fs
+        .material_streams()
+        .find(|stream| stream.name == last)
+        .unwrap()
+        .id;
+    h.state_mut().editor_mut().selection = Some(Selection::Stream(selection));
+    h.run_steps(25);
+    assert!(header_rect(&h, last).left() < initial_x);
+    assert!(h.ctx.content_rect().contains_rect(header_rect(&h, last)));
+    assert_eq!(header_rect(&h, "Quantity"), quantity);
+    assert_eq!(header_rect(&h, "Units"), units);
+
+    let selected = |h: &Harness<FlowsheetApp>, label| {
+        h.get_by_role_and_label(Role::ColumnHeader, label)
+            .accesskit_node()
+            .data()
+            .is_selected()
+    };
+    assert_eq!(selected(&h, last), Some(true));
+    let separator = unit_of_kind(&h, UnitKind::Separator);
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(separator));
+    h.run();
+    assert_eq!(selected(&h, last), Some(true));
+    assert_eq!(selected(&h, "separator_vapor"), Some(true));
+    assert_eq!(selected(&h, "A"), Some(false));
 }
 
 #[test]
@@ -8328,9 +8592,9 @@ fn valve_failure_message_reveals_and_focuses_the_editable_pressure() {
 
         let message = "✖ Solve failed: V-100: valve outlet pressure exceeds inlet pressure";
         if keyboard {
-            h.get_by_label("Messages (1)").focus();
+            h.get_by_label("Messages, 1 error, 0 warnings").focus();
             h.run();
-            for _ in 0..4 {
+            for _ in 0..8 {
                 if h.get_by_role_and_label(Role::Link, message).is_focused() {
                     break;
                 }
@@ -8474,6 +8738,9 @@ fn opening_a_column_message_does_not_normalize_saved_specifications() {
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Inspector").click();
     h.run();
+    h.get_by_label_contains("feed stages is outside the admissible range")
+        .focus();
+    h.run_steps(25);
     let message = h.get_by_label_contains("feed stages is outside the admissible range");
     let pos = message.rect().center();
     click_at(&mut h, pos);

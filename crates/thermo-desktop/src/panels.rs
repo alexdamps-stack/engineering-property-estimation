@@ -4,8 +4,11 @@
 //! One submodule per view; `presentation` is the shared result model that
 //! the stream views and the stream table export read results through.
 
-use eframe::egui::{Color32, Label, Response, RichText, ScrollArea, Ui};
+use eframe::egui::{
+    Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, accesskit::Role,
+};
 
+use crate::app::commands::{CommandId, CsvSeparator};
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
 use crate::ui_style;
@@ -17,16 +20,19 @@ mod project;
 mod reaction;
 mod spec;
 mod stream;
+mod stream_rows;
 mod stream_table;
 mod unit;
 mod utilities;
 
 use messages::messages;
-pub(crate) use messages::{Message, messages_of};
+pub(crate) use messages::{Message, MessageCounts, MessageFilter, MessageSeverity, messages_of};
 use project::project_shortcuts;
 pub(crate) use project::{interaction_source, project_properties, project_section, units_dropdown};
 use stream::stream_properties;
+pub(crate) use stream_rows::StreamTableRows;
 use stream_table::stream_table;
+pub(crate) use stream_table::stream_table_export;
 pub use stream_table::stream_table_tsv;
 pub(crate) use stream_table::{accessibility_bounds, finish_row, set_cell_role};
 use unit::unit_properties;
@@ -41,17 +47,26 @@ pub enum BottomTab {
     EnergyStreams,
 }
 
+pub(crate) enum BottomPanelAction {
+    Message(Message),
+    Command(CommandId),
+}
+
 /// Glyph, label and colour of a status.
 pub fn status_style(status: ItemStatus, theme: &Theme) -> (&'static str, &'static str, Color32) {
-    let (glyph, label) = match status {
+    let (glyph, label) = status_mark(status);
+    (glyph, label, theme.status_color(status))
+}
+
+fn status_mark(status: ItemStatus) -> (&'static str, &'static str) {
+    match status {
         ItemStatus::Underspecified => ("!", "Underspecified"),
         ItemStatus::Ready => ("-", "Ready (not solved)"),
         ItemStatus::Solved => ("✔", "Solved"),
         ItemStatus::Warning => ("⚠", "Warning"),
         ItemStatus::Failed => ("✖", "Failed"),
         ItemStatus::Stale => ("--", "Stale (recalculate)"),
-    };
-    (glyph, label, theme.status_color(status))
+    }
 }
 
 fn status_line(ui: &mut Ui, status: ItemStatus) {
@@ -164,41 +179,52 @@ pub(crate) fn bottom_panel(
     ed: &mut Editor,
     tab: &mut BottomTab,
     items: &[Message],
+    filter: &mut MessageFilter,
     focus_messages: bool,
-) -> Option<Message> {
-    let messages_tab = ui
+) -> Option<BottomPanelAction> {
+    let counts = MessageCounts::of(items);
+    let (messages_tab, command) = ui
         .horizontal(|ui| {
-            let messages_tab = ui.selectable_value(
-                tab,
-                BottomTab::Messages,
-                format!("Messages ({})", items.len()),
-            );
+            let messages_tab = ui
+                .selectable_value(
+                    tab,
+                    BottomTab::Messages,
+                    format!("Messages  ✖ {}  ⚠ {}", counts.errors, counts.warnings),
+                )
+                .accessible_name(counts.tab_name());
+            ui.ctx().accesskit_node_builder(messages_tab.id, |node| {
+                node.set_role(Role::Tab);
+                node.set_selected(*tab == BottomTab::Messages);
+            });
             ui.selectable_value(tab, BottomTab::StreamTable, "Stream table");
             if *tab == BottomTab::EnergyStreams || ed.fs.energy_streams().next().is_some() {
                 ui.selectable_value(tab, BottomTab::EnergyStreams, "Energy streams");
             }
-            if *tab == BottomTab::StreamTable
-                && ui
-                    .button("Copy")
-                    .on_hover_text("Copy the stream table as tab-separated text for spreadsheets")
-                    .clicked()
-            {
-                let tsv = stream_table_tsv(ed);
-                ui.ctx().copy_text(tsv);
-                ed.status = Some("Stream table copied as tab-separated text.".into());
-            }
-            if let Some(status) = &ed.status {
-                ui.separator();
-                ui.colored_label(Theme::for_ui(ui).warning, status);
-                if ui.small_button("×").clicked() {
-                    ed.status = None;
-                }
-            }
-            messages_tab
+            let command = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    table_tools(ui, ed, *tab, items, *filter)
+                })
+                .inner;
+            (messages_tab, command)
         })
         .inner;
     if focus_messages {
         messages_tab.request_focus();
+    }
+    if let Some(status) = &ed.status
+        && ui
+            .horizontal(|ui| {
+                let dismiss = ui
+                    .small_button("×")
+                    .accessible_name("Dismiss status")
+                    .clicked();
+                let text = RichText::new(status).color(Theme::for_ui(ui).warning);
+                ui.add(Label::new(text).truncate());
+                dismiss
+            })
+            .inner
+    {
+        ed.status = None;
     }
     if *tab != BottomTab::Messages
         && let Some(SolveBlocker::Prerequisite(reason)) = ed.solve_blocker()
@@ -210,13 +236,14 @@ pub(crate) fn bottom_panel(
             );
             if ui.link("Show Messages").clicked() {
                 *tab = BottomTab::Messages;
+                *filter = MessageFilter::default();
                 messages_tab.request_focus();
             }
         });
     }
     ui.separator();
-    match tab {
-        BottomTab::Messages => messages(ui, items),
+    let message = match tab {
+        BottomTab::Messages => messages(ui, items, filter),
         BottomTab::StreamTable => {
             stream_table(ui, ed);
             None
@@ -225,5 +252,53 @@ pub(crate) fn bottom_panel(
             energy::energy_streams(ui, ed);
             None
         }
+    };
+    command
+        .map(BottomPanelAction::Command)
+        .or_else(|| message.map(BottomPanelAction::Message))
+}
+
+fn table_tools(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    tab: BottomTab,
+    items: &[Message],
+    filter: MessageFilter,
+) -> Option<CommandId> {
+    let mut command = None;
+    if ui
+        .button("Copy")
+        .on_hover_text("Copy the table as tab-separated text for spreadsheets")
+        .clicked()
+    {
+        let table = match tab {
+            BottomTab::Messages => Some((messages::messages_tsv(items, filter), "Messages")),
+            BottomTab::StreamTable => {
+                command = Some(CommandId::CopyTable);
+                None
+            }
+            BottomTab::EnergyStreams => Some((energy::energy_streams_tsv(ed), "Energy streams")),
+        };
+        if let Some((table, name)) = table {
+            ui.ctx().copy_text(table);
+            ed.status = Some(format!("{name} copied as tab-separated text."));
+        }
     }
+    if tab == BottomTab::StreamTable {
+        egui::ComboBox::from_id_salt("stream_csv_separator")
+            .selected_text("CSV")
+            .width(43.0)
+            .show_ui(ui, |ui| {
+                for id in CsvSeparator::ALL.map(CommandId::ExportTable) {
+                    if ui.button(id.command().label).clicked() {
+                        ui.close();
+                        command = Some(id);
+                    }
+                }
+            })
+            .response
+            .accessible_name("Export CSV");
+        stream_rows::rows_menu(ui, ed);
+    }
+    command
 }

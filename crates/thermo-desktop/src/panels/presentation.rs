@@ -4,13 +4,14 @@
 //! tab-separated export all read results through this module.
 
 use flowsheet_core::{PortMedium, Stream, StreamId};
-use flowsheet_project::{EnergyStreamResult, Fingerprints, StreamResult};
+use flowsheet_project::{Fingerprints, StreamResult};
 
 use crate::editor::{Editor, ItemStatus};
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, format_quantity, format_value};
 
 /// A scalar stream property shown in the properties panel and the stream table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum StreamProperty {
     Temperature,
     Pressure,
@@ -121,8 +122,8 @@ pub(super) fn stream_result<'a>(
     Some((status, result))
 }
 
-pub(super) fn duty_text(result: &EnergyStreamResult, units: DisplayUnits) -> String {
-    format_quantity(units, Quantity::Duty, result.duty_w)
+pub(super) fn duty_text(duty_w: f64, units: DisplayUnits) -> String {
+    format_quantity(units, Quantity::Duty, duty_w)
 }
 
 /// The canvas only presents values that are current. A missing status means
@@ -151,7 +152,7 @@ pub(crate) fn stream_readout(ed: &Editor, stream: &Stream, fps: &Fingerprints) -
     let values = if energy {
         ed.result_values()
             .and_then(|values| values.energy_streams.get(&id))
-            .map(|result| vec![("Duty", duty_text(result, ed.units))])
+            .map(|result| vec![("Duty", duty_text(result.duty_w, ed.units))])
     } else {
         ed.result_values()
             .and_then(|values| values.streams.get(&id))
