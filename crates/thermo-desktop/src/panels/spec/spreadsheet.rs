@@ -12,7 +12,7 @@ use crate::editor::{Editor, Selection, edit_field};
 use crate::panels::numeric_readout;
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
-use crate::units::format_value;
+use crate::units::{DecimalSeparator, format_value};
 
 pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let window_id = egui::Id::unique(("worksheet_window", id));
@@ -192,7 +192,7 @@ fn edit_worksheet(
     if let Some(result) = value(active) {
         match result {
             Ok(value) => {
-                ui.small(format!("{} = {}", active, format_value(value)));
+                ui.small(format!("{} = {}", active, ed.display().value(value)));
             }
             Err(error) => {
                 ui.colored_label(Theme::for_ui(ui).error, error);
@@ -280,6 +280,7 @@ fn worksheet_grid(
     let width = ((ui.available_width() - ROW_HEADER - 16.0) / SPREADSHEET_COLUMNS as f32)
         .clamp(120.0, 180.0);
     let mut next = active;
+    let decimal = DecimalSeparator::for_context(ui.ctx());
     let theme = Theme::for_ui(ui);
     let border = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
     let header = ui.visuals().faint_bg_color;
@@ -324,8 +325,9 @@ fn worksheet_grid(
                                     let style = CellStyle::of(cell);
                                     match value(address) {
                                         Some(Ok(value)) => (
-                                            style.text(&format_value(value), &theme),
-                                            value.to_string(),
+                                            style
+                                                .text(&decimal.format(format_value(value)), &theme),
+                                            decimal.format(value.to_string()),
                                         ),
                                         Some(Err(error)) => {
                                             (style.text("#ERR", &theme).color(theme.error), error)

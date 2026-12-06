@@ -96,6 +96,7 @@ fn value_text(text: String, stale: bool) -> RichText {
 }
 
 fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Response {
+    let text = crate::units::DecimalSeparator::for_context(ui.ctx()).format(text);
     let unavailable = text == "—";
     let mut name = if symbol.is_empty() {
         text.clone()

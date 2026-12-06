@@ -748,7 +748,7 @@ mod tests {
             (Quantity::Pressure, UnitOverride::BarGauge),
             (Quantity::MolarFlow, UnitOverride::Si),
         ]);
-        let display = |overrides| UnitDisplay {
+        let display = |overrides: &BTreeMap<Quantity, UnitOverride>| UnitDisplay {
             set: DisplayUnits::ProcessMetric,
             options: DisplayOptions::new(overrides, 98_000.0, DecimalSeparator('.'), 5),
         };
