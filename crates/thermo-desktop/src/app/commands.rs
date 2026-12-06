@@ -41,6 +41,23 @@ impl Workbench {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CsvSeparator {
+    Comma,
+    Semicolon,
+}
+
+impl CsvSeparator {
+    pub(crate) const ALL: [Self; 2] = [Self::Comma, Self::Semicolon];
+
+    fn character(self) -> char {
+        match self {
+            Self::Comma => ',',
+            Self::Semicolon => ';',
+        }
+    }
+}
+
 // Keep enumeration alongside the variants so new commands automatically appear in search.
 macro_rules! command_ids {
     ($($id:ident $(($ty:ty) => $values:expr)?),+ $(,)?) => {
@@ -93,6 +110,7 @@ command_ids! {
     ToggleResults,
     ToggleMinimap,
     CopyTable,
+    ExportTable(CsvSeparator) => CsvSeparator::ALL,
     Overlay(StreamOverlay) => StreamOverlay::ALL,
     Theme(Option<ThemePreset>) => preferences::theme_options(),
     InterfaceScale(u16) => preferences::SCALES,
@@ -167,6 +185,8 @@ impl CommandId {
             Self::ToggleResults => ("Results", None),
             Self::ToggleMinimap => ("Minimap", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
+            Self::ExportTable(CsvSeparator::Comma) => ("Export stream table as CSV (comma)", None),
+            Self::ExportTable(CsvSeparator::Semicolon) => ("Export stream table as CSV (semicolon)", None),
             Self::Overlay(mode) => (mode.menu_label(), None),
             Self::Theme(preset) => (preferences::theme_label(preset), None),
             Self::InterfaceScale(scale) => (preferences::scale_label(scale), None),
@@ -407,6 +427,23 @@ impl Command {
             CopyTable => {
                 ctx.copy_text(panels::stream_table_tsv(&mut app.editor));
                 app.editor.status = Some("Stream table copied as tab-separated text.".into());
+                ctx.request_repaint();
+            }
+            ExportTable(separator) => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV file", &["csv"])
+                    .set_file_name("stream-table.csv")
+                    .save_file()
+                {
+                    let csv = panels::stream_table_export(&mut app.editor, separator.character());
+                    app.editor.status = Some(
+                        match flowsheet_project::write_atomically(&path, csv.as_bytes()) {
+                            Ok(()) => format!("Stream table exported to {}.", path.display()),
+                            Err(error) => format!("Could not export stream table. {error}"),
+                        },
+                    );
+                    ctx.request_repaint();
+                }
             }
             Overlay(mode) => app.stream_overlay = mode,
             Theme(preset) => {

@@ -23,7 +23,7 @@ pub fn stream_table_tsv(ed: &mut Editor) -> String {
     stream_table_export(ed, '\t')
 }
 
-pub(super) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
+pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
     let fps = ed.fingerprints();
     let cols = stream_columns(ed, &fps);
     let components = component_names(ed);

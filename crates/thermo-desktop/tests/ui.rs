@@ -8252,6 +8252,12 @@ fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
     h.get_by_label("Semicolon (;)");
     key(&mut h, Key::Escape);
 
+    open_menu_path(&mut h, &["View", "Export stream table"]);
+    h.get_by_role_and_label(Role::MenuItem, "Comma (,)");
+    h.get_by_role_and_label(Role::MenuItem, "Semicolon (;)");
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::Escape);
+
     h.get_by_label("Rows").focus();
     h.run();
     key(&mut h, Key::Enter);

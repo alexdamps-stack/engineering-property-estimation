@@ -8,6 +8,7 @@ use eframe::egui::{
     Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, accesskit::Role,
 };
 
+use crate::app::commands::{CommandId, CsvSeparator};
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
 use crate::ui_style;
@@ -31,6 +32,7 @@ pub(crate) use project::{interaction_source, project_properties, project_section
 use stream::stream_properties;
 pub(crate) use stream_rows::StreamTableRows;
 use stream_table::stream_table;
+pub(crate) use stream_table::stream_table_export;
 pub use stream_table::stream_table_tsv;
 pub(crate) use stream_table::{accessibility_bounds, finish_row, set_cell_role};
 use unit::unit_properties;
@@ -43,6 +45,11 @@ pub enum BottomTab {
     Messages,
     StreamTable,
     EnergyStreams,
+}
+
+pub(crate) enum BottomPanelAction {
+    Message(Message),
+    Command(CommandId),
 }
 
 /// Glyph, label and colour of a status.
@@ -174,9 +181,9 @@ pub(crate) fn bottom_panel(
     items: &[Message],
     filter: &mut MessageFilter,
     focus_messages: bool,
-) -> Option<Message> {
+) -> Option<BottomPanelAction> {
     let counts = MessageCounts::of(items);
-    let messages_tab = ui
+    let (messages_tab, command) = ui
         .horizontal(|ui| {
             let messages_tab = ui
                 .selectable_value(
@@ -193,10 +200,12 @@ pub(crate) fn bottom_panel(
             if *tab == BottomTab::EnergyStreams || ed.fs.energy_streams().next().is_some() {
                 ui.selectable_value(tab, BottomTab::EnergyStreams, "Energy streams");
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                table_tools(ui, ed, *tab, items, *filter);
-            });
-            messages_tab
+            let command = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    table_tools(ui, ed, *tab, items, *filter)
+                })
+                .inner;
+            (messages_tab, command)
         })
         .inner;
     if focus_messages {
@@ -233,7 +242,7 @@ pub(crate) fn bottom_panel(
         });
     }
     ui.separator();
-    match tab {
+    let message = match tab {
         BottomTab::Messages => messages(ui, items, filter),
         BottomTab::StreamTable => {
             stream_table(ui, ed);
@@ -243,7 +252,10 @@ pub(crate) fn bottom_panel(
             energy::energy_streams(ui, ed);
             None
         }
-    }
+    };
+    command
+        .map(BottomPanelAction::Command)
+        .or_else(|| message.map(BottomPanelAction::Message))
 }
 
 fn table_tools(
@@ -252,43 +264,35 @@ fn table_tools(
     tab: BottomTab,
     items: &[Message],
     filter: MessageFilter,
-) {
+) -> Option<CommandId> {
+    let mut command = None;
     if ui
         .button("Copy")
         .on_hover_text("Copy the table as tab-separated text for spreadsheets")
         .clicked()
     {
-        let (table, name) = match tab {
-            BottomTab::Messages => (messages::messages_tsv(items, filter), "Messages"),
-            BottomTab::StreamTable => (stream_table_tsv(ed), "Stream table"),
-            BottomTab::EnergyStreams => (energy::energy_streams_tsv(ed), "Energy streams"),
+        let table = match tab {
+            BottomTab::Messages => Some((messages::messages_tsv(items, filter), "Messages")),
+            BottomTab::StreamTable => {
+                command = Some(CommandId::CopyTable);
+                None
+            }
+            BottomTab::EnergyStreams => Some((energy::energy_streams_tsv(ed), "Energy streams")),
         };
-        ui.ctx().copy_text(table);
-        ed.status = Some(format!("{name} copied as tab-separated text."));
+        if let Some((table, name)) = table {
+            ui.ctx().copy_text(table);
+            ed.status = Some(format!("{name} copied as tab-separated text."));
+        }
     }
     if tab == BottomTab::StreamTable {
         egui::ComboBox::from_id_salt("stream_csv_separator")
             .selected_text("CSV")
             .width(43.0)
             .show_ui(ui, |ui| {
-                for (separator, label) in [(',', "Comma (,)"), (';', "Semicolon (;)")] {
-                    if ui.button(label).clicked() {
+                for id in CsvSeparator::ALL.map(CommandId::ExportTable) {
+                    if ui.button(id.command().label).clicked() {
                         ui.close();
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("CSV file", &["csv"])
-                            .set_file_name("stream-table.csv")
-                            .save_file()
-                        {
-                            let csv = stream_table::stream_table_export(ed, separator);
-                            ed.status = Some(
-                                match flowsheet_project::write_atomically(&path, csv.as_bytes()) {
-                                    Ok(()) => {
-                                        format!("Stream table exported to {}.", path.display())
-                                    }
-                                    Err(error) => format!("Could not export stream table. {error}"),
-                                },
-                            );
-                        }
+                        command = Some(id);
                     }
                 }
             })
@@ -296,4 +300,5 @@ fn table_tools(
             .accessible_name("Export CSV");
         stream_rows::rows_menu(ui, ed);
     }
+    command
 }

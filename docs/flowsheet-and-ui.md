@@ -170,10 +170,10 @@ This workflow is also the A9 acceptance script.
 
 ### 4.2 Result presentation
 
-- **Stream table** with streams as columns and properties as rows. Quantity and Units stay in view when scrolling across streams. Use **Rows** to show, hide and reorder results. The desktop app remembers the row layout.
+- **Stream table** with streams as columns and properties as rows. Quantity and Units stay in view when scrolling across streams. Use **Rows** to show, hide and reorder results. The desktop app remembers the row layout. The proposed phase-specific rows group vapor and liquid results.
 - Each numeric row uses one decimal count. The largest absolute finite value sets the count for five significant figures, clamped to zero through six decimal places. A row with only zeros or missing values uses zero decimals. Nonzero values below 0.001 or at least 1,000,000 retain scientific notation.
 - **Unit summary** in the properties panel: duty, pressure drop, vapor fraction, outlet temperature.
-- **Copy** on each results tab produces tab-separated text for spreadsheets. The Stream table also exports **CSV** with a comma or semicolon separator. Both exports use the visible row layout and full numeric precision.
+- **Copy** on each results tab produces tab-separated text for spreadsheets. Export **CSV** from the Stream table tab or **View → Export stream table**, with a comma or semicolon separator. Stream table exports use the visible row layout and full numeric precision.
 - **Phase envelope plot** for a stream after A13, with the stream's operating point marked.
 - A **printable report** (PDF or HTML) with inputs, results, versions, and messages is a later addition.
 

@@ -30,7 +30,7 @@ use crate::workspace_layout::WorkspaceLayout;
 
 pub(crate) mod commands;
 mod toolbar;
-use commands::{CommandDialog, CommandId, Workbench};
+use commands::{CommandDialog, CommandId, CsvSeparator, Workbench};
 mod palette;
 pub use palette::palette_open_by_default;
 use palette::{Palette, palette_categories, palette_kinds};
@@ -632,24 +632,31 @@ impl FlowsheetApp {
         let items = panels::messages_of(&mut self.editor);
         self.show_status_bar(ui, panels::MessageCounts::of(&items));
         let focus_messages = std::mem::take(&mut self.focus_messages);
-        let tab = &mut self.bottom_tab;
-        let ed = &mut self.editor;
         if self.diagnostic_notice.as_ref().is_some_and(|notice| {
-            notice.unit.map(Selection::Unit) != ed.selection || !items.contains(notice)
+            notice.unit.map(Selection::Unit) != self.editor.selection || !items.contains(notice)
         }) {
             self.diagnostic_notice = None;
         }
-        let mut activated = None;
+        let mut action = None;
         self.workspace_layout.show_results(ui, |ui| {
-            activated = panels::bottom_panel(
+            action = panels::bottom_panel(
                 ui,
-                ed,
-                tab,
+                &mut self.editor,
+                &mut self.bottom_tab,
                 &items,
                 &mut self.message_filter,
                 focus_messages,
             )
         });
+        let activated = match action {
+            Some(panels::BottomPanelAction::Message(message)) => Some(message),
+            Some(panels::BottomPanelAction::Command(command)) => {
+                command.command().execute(self, ctx, None);
+                None
+            }
+            None => None,
+        };
+        let ed = &mut self.editor;
         let target_unit = activated.as_ref().and_then(|message| message.unit);
         if let Some(unit) = target_unit {
             ed.selection = Some(Selection::Unit(unit));
@@ -746,6 +753,10 @@ impl FlowsheetApp {
                             rows(ui, &preferences::SCALES.map(InterfaceScale));
                         });
                         rows(ui, &[ToggleMinimap]);
+                        ui.separator();
+                        menu_bar::submenu(ui, "Export stream table", |ui| {
+                            rows(ui, &CsvSeparator::ALL.map(ExportTable));
+                        });
                     }
                     Menu::Insert => {
                         rows(
