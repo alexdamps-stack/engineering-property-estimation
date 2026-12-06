@@ -8,50 +8,84 @@ use flowsheet_core::units::heat_transport::{
 use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
-    ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, UnitId, UnitKind, UnitSpec,
+    ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, Unit, UnitId, UnitKind,
+    UnitSpec,
 };
-use flowsheet_project::{Fingerprints, ReactionResult};
+use flowsheet_project::{Currency, Fingerprints, ReactionResult};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
+use super::inspector::{Section, Sections};
 use super::messages::Message;
 use super::presentation::{ReactorTable, ReactorTables, StreamProperty};
 use super::reaction::chemistry_form;
 use super::spec::{
-    FieldLookup, adjustable_quantity, difference_quantity, measurement_quantity, spec_form,
-    spreadsheet, user_unit,
+    FieldLookup, adjustable_quantity, columns, difference_quantity, measurement_quantity,
+    spec_form, spreadsheet, user_unit,
 };
 use super::{
-    ProjectAction, numeric_readout, result_warning, status_line, status_style, value_text,
+    ProjectAction, numeric_readout, result_value, result_warning, stale_notice, status_style,
 };
 use crate::editor::{Editor, ItemStatus, Selection, edit_field};
 use crate::symbols::Theme;
 use crate::ui_style::{self, inspector_grid, section_heading};
 use crate::units::{Quantity, UnitDisplay, format_quantity, format_residual};
 
+const SPECIFICATIONS: Section = Section::new("specifications", "Specifications");
+const CONNECTIONS: Section = Section::new("connections", "Connections");
+const RESULTS: Section = Section::new("results", "Results");
+const REACTIONS: Section = Section::new("reactions", "Reactions");
+const KINETICS: Section = Section::new("kinetics", "Kinetics");
+const YIELDS: Section = Section::new("yields", "Mass yields");
+const INERTS: Section = Section::new("inerts", "Inert components");
+
+fn chemistry_section(spec: &UnitSpec) -> Option<Section> {
+    match spec {
+        UnitSpec::ConversionReactor { .. } | UnitSpec::EquilibriumReactor { .. } => Some(REACTIONS),
+        UnitSpec::Cstr { .. } | UnitSpec::PlugFlow { .. } | UnitSpec::Batch { .. } => {
+            Some(KINETICS)
+        }
+        UnitSpec::YieldReactor { .. } => Some(YIELDS),
+        UnitSpec::GibbsReactor { .. } => Some(INERTS),
+        _ => None,
+    }
+}
+
+pub(super) fn section_list(spec: &UnitSpec) -> Vec<Section> {
+    let extra: Vec<_> = match spec {
+        UnitSpec::Columns(spec) => columns::section_list(spec).to_vec(),
+        _ => chemistry_section(spec).into_iter().collect(),
+    };
+    if extra.is_empty() && !matches!(spec, UnitSpec::Columns(_)) {
+        return extra;
+    }
+    let mut sections = vec![SPECIFICATIONS];
+    sections.extend(extra);
+    sections.extend([CONNECTIONS, RESULTS]);
+    sections
+}
+
+pub(super) struct UnitInspector {
+    pub(super) unit: Unit,
+    pub(super) status: ItemStatus,
+    pub(super) fingerprints: Fingerprints,
+    pub(super) sections: Sections,
+}
+
 pub(super) fn unit_properties(
     ui: &mut Ui,
     ed: &mut Editor,
-    id: UnitId,
+    inspector: &UnitInspector,
     activated: Option<&Message>,
     notice: &mut Option<Message>,
 ) -> Option<ProjectAction> {
-    let unit = ed.fs.unit(id)?.clone();
+    let UnitInspector {
+        unit,
+        status,
+        fingerprints,
+        sections,
+    } = inspector;
+    let id = unit.id;
     let theme = Theme::for_ui(ui);
-    let mut name = unit.name.clone();
-    ui.horizontal_wrapped(|ui| {
-        let label = ui.label("Tag");
-        let tag = ui
-            .add(egui::TextEdit::singleline(&mut name).desired_width(ui_style::TAG_WIDTH))
-            .labelled_by(label.id);
-        if tag.changed() {
-            ed.rename(Selection::Unit(id), name, Some(tag.id));
-        }
-        ui.label(RichText::new(format!("({})", unit.kind.label())).strong());
-    });
-    let fps = ed.fingerprints();
-    let issues = ed.input_issues();
-    let status = ed.unit_status(id, &fps, &issues);
-    status_line(ui, status);
 
     if unit.kind == UnitKind::Spreadsheet {
         section_heading(ui, "Worksheet");
@@ -66,50 +100,78 @@ pub(super) fn unit_properties(
         .package
         .as_ref()
         .map_or(&[][..], |p| p.components.as_slice());
-    let has_spec = !matches!(spec, UnitSpec::Product | UnitSpec::EnergySink);
-    if has_spec {
-        section_heading(ui, "Specifications");
-    }
-    if let Some(field) = activated.and_then(|m| m.field)
+    let pending = ui.make_persistent_id(("inspector_diagnostic_field", id));
+    let follow_up = ui.data_mut(|data| data.remove_temp::<&'static str>(pending));
+    let field = follow_up.or_else(|| activated.and_then(|message| message.field));
+    if let Some(field) = field
         && !ed.fs.units().any(|writer| {
             SetSpec::writes(writer)
                 .any(|(_, target)| target.unit == id && target.field.label() == field)
         })
     {
-        FieldLookup::begin(ui, field);
+        FieldLookup::begin(ui, field, follow_up.is_none());
     }
-    if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
-        ui.push_id(("user_unit", id), |ui| user_unit::form(ui, spec, &ed.fs));
-    } else if has_spec {
-        let grid = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
-            inspector_grid(ui, ("spec", id))
-        } else {
-            egui::Grid::new(("spec", id)).num_columns(2)
-        };
-        grid.show(ui, |ui| {
-            spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
-            for writer in ed.fs.units() {
-                for (_, target) in SetSpec::writes(writer).filter(|(_, target)| target.unit == id) {
-                    ui.label(format!("Linked {}", target.field.label()));
-                    if ui.link(&writer.name).clicked() {
-                        selected_link = Some(Selection::Unit(writer.id));
+    if !matches!(spec, UnitSpec::Product | UnitSpec::EnergySink) {
+        sections.show(ui, SPECIFICATIONS, true, |ui| {
+            if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
+                ui.push_id(("user_unit", id), |ui| user_unit::form(ui, spec, &ed.fs));
+            } else {
+                let grid = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
+                    inspector_grid(ui, ("spec", id))
+                } else {
+                    egui::Grid::new(("spec", id)).num_columns(2)
+                };
+                grid.show(ui, |ui| {
+                    spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
+                    for writer in ed.fs.units() {
+                        for (_, target) in
+                            SetSpec::writes(writer).filter(|(_, target)| target.unit == id)
+                        {
+                            ui.label(format!("Linked {}", target.field.label()));
+                            if ui.link(&writer.name).clicked() {
+                                selected_link = Some(Selection::Unit(writer.id));
+                            }
+                            ui.end_row();
+                        }
                     }
-                    ui.end_row();
-                }
+                });
             }
         });
     }
-    let catalog_supported = ed.package.as_ref().is_some_and(|p| {
-        p.variant.uses_kij() || p.variant == flowsheet_project::PackageChoice::NrtlIdealGas
-    });
-    chemistry_form(ui, &mut spec, components, u, catalog_supported);
-    let field = FieldLookup::finish(ui);
-    if let Some((id, rect)) = field {
+    if let Some(section) = chemistry_section(&spec) {
+        let catalog_supported = ed.package.as_ref().is_some_and(|p| {
+            p.variant.uses_kij() || p.variant == flowsheet_project::PackageChoice::NrtlIdealGas
+        });
+        sections.show(ui, section, true, |ui| {
+            chemistry_form(ui, &mut spec, components, u, catalog_supported);
+        });
+    }
+    if let UnitSpec::Columns(spec) = &mut spec {
+        columns::extra_form(ui, sections, spec, u, components);
+    }
+    let lookup = FieldLookup::finish(ui);
+    let target = lookup.as_ref().and_then(FieldLookup::target);
+    if lookup.is_some_and(|lookup| lookup.probed) {
+        // The probe visited closed sections to find the matching control. Lay
+        // the form out again with only the target section opened before focusing.
+        if let Some((_, _, section)) = target {
+            if let Some(section) = section {
+                Section::open(ui, section);
+            }
+            if let Some(field) = field {
+                ui.data_mut(|data| data.insert_temp(pending, field));
+            }
+        } else {
+            diagnostic_notice(ui, activated, notice);
+        }
+        ui.ctx()
+            .request_discard("Lay out inspector after finding diagnostic field");
+        ui.request_repaint();
+    } else if let Some((field, rect, _)) = target {
         ui.scroll_to_rect_animation(rect, None, ScrollAnimation::none());
-        // Request focus after rendering the controls. The key that activated
-        // the message must never reach the newly focused editor or button.
-        ui.memory_mut(|mem| mem.request_focus(id));
-        ui.ctx().request_repaint();
+        // The key that activated the message must never reach the new editor.
+        ui.memory_mut(|mem| mem.request_focus(field));
+        ui.request_repaint();
     } else {
         diagnostic_notice(ui, activated, notice);
     }
@@ -136,68 +198,65 @@ pub(super) fn unit_properties(
     }
 
     let mut action = None;
-    let updated = ed.fs.unit(id).unwrap_or(&unit);
+    let updated = ed.fs.unit(id).unwrap_or(unit);
     let ports = updated.ports();
     if !ports.is_empty() && !matches!(unit.kind, UnitKind::Set | UnitKind::Adjust) {
-        section_heading(ui, "Connections");
-        inspector_grid(ui, ("ports", id)).show(ui, |ui| {
-            for (i, port) in ports.iter().enumerate() {
-                let label = match port.medium {
-                    PortMedium::Material => port.label(),
-                    PortMedium::Energy => format!("{port} (energy)"),
-                };
-                ui.label(label);
-                let endpoint = PortRef::new(id, i);
-                match ed.fs.stream_at(endpoint) {
-                    Some(s) => {
-                        let sid = s.id;
-                        if ui.link(s.name.clone()).clicked() {
-                            selected_link = Some(Selection::Stream(sid));
+        sections.show(ui, CONNECTIONS, false, |ui| {
+            inspector_grid(ui, ("ports", id)).show(ui, |ui| {
+                for (i, port) in ports.iter().enumerate() {
+                    let label = match port.medium {
+                        PortMedium::Material => port.label(),
+                        PortMedium::Energy => format!("{port} (energy)"),
+                    };
+                    ui.label(label);
+                    let endpoint = PortRef::new(id, i);
+                    match ed.fs.stream_at(endpoint) {
+                        Some(s) => {
+                            let sid = s.id;
+                            if ui.link(s.name.clone()).clicked() {
+                                selected_link = Some(Selection::Stream(sid));
+                            }
+                        }
+                        None if port.medium == PortMedium::Energy => {
+                            let label = if updated.spec.requires_connection(port) {
+                                "Required · connect energy…"
+                            } else {
+                                "Optional · connect energy…"
+                            };
+                            let response =
+                                ui.link(label).accessible_name(format!("{port}: {label}"));
+                            theme.focus_outline(ui, &response, -1.0);
+                            if response.clicked() {
+                                action = Some(ProjectAction::ConnectEnergy(
+                                    response.id,
+                                    endpoint,
+                                    port.direction,
+                                ));
+                            }
+                        }
+                        None if port.optional => {
+                            ui.label(RichText::new("optional, not connected").weak());
+                        }
+                        None => {
+                            ui.label(RichText::new("not connected").color(theme.warning));
                         }
                     }
-                    None if port.medium == PortMedium::Energy => {
-                        let label = if updated.spec.requires_connection(port) {
-                            "Required · connect energy…"
-                        } else {
-                            "Optional · connect energy…"
-                        };
-                        let response = ui.link(label).accessible_name(format!("{port}: {label}"));
-                        theme.focus_outline(ui, &response, -1.0);
-                        if response.clicked() {
-                            action = Some(ProjectAction::ConnectEnergy(
-                                response.id,
-                                endpoint,
-                                port.direction,
-                            ));
-                        }
-                    }
-                    None if port.optional => {
-                        ui.label(RichText::new("optional, not connected").weak());
-                    }
-                    None => {
-                        ui.label(RichText::new("not connected").color(theme.warning));
-                    }
+                    ui.end_row();
                 }
-                ui.end_row();
-            }
+            });
         });
     }
 
     if let Some(calculator) = CalculatorSpec::of(&unit.spec) {
         spreadsheet::show_values(ui, ed, id, &calculator.sheet);
     } else {
-        unit_results(ui, ed, id, status, &fps);
+        sections.show(ui, RESULTS, false, |ui| {
+            unit_results(ui, ed, id, *status, fingerprints)
+        });
     }
     ui.add_space(12.0);
     if let Some(item) = selected_link {
         ed.select(Some(item));
-    }
-    let delete = ui.button("Delete unit");
-    if delete.clicked() {
-        action = Some(ProjectAction::SelectionCommand(
-            crate::app::commands::CommandId::Delete,
-            delete,
-        ));
     }
     action
 }
@@ -292,18 +351,20 @@ fn quantity_readout(ui: &mut Ui, units: UnitDisplay, q: Quantity, si: f64, stale
     let response = numeric_readout(ui, units.value(value), symbol, stale);
     if value.is_finite() {
         let full = format!("{} {symbol}", units.decimal().format(format!("{value:?}")));
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_description(&full));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            if stale {
+                node.set_description(format!("Stale. {full}"));
+            } else {
+                node.set_description(&full);
+            }
+        });
         response.on_hover_text(full);
     }
 }
 
 fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fps: &Fingerprints) {
-    section_heading(ui, "Results");
     let theme = Theme::for_ui(ui);
     let u = ed.display();
-    let unit = ed.fs.unit(id);
-    let kind = unit.map(|x| x.kind);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if status == ItemStatus::Failed
@@ -317,6 +378,25 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             );
             return;
         }
+        let stale = status == ItemStatus::Stale;
+        if stale
+            || ed.results.as_ref().is_some_and(|results| {
+                results.unit_currency(id, fps) == Currency::Stale
+                    || (matches!(status, ItemStatus::Solved | ItemStatus::Warning)
+                        && ed.fs.unit(id).is_some_and(|unit| {
+                            unit.ports().iter().enumerate().any(|(i, port)| {
+                                (port.medium == PortMedium::Energy || port.direction == PortDirection::Outlet)
+                                    && ed.fs.stream_at(PortRef::new(id, i)).is_some_and(|stream| {
+                                        ed.stream_status(stream.id, fps) == Some(ItemStatus::Stale)
+                                    })
+                            })
+                        }))
+            })
+        {
+            stale_notice(ui, ed);
+        }
+        let unit = ed.fs.unit(id);
+        let kind = unit.map(|x| x.kind);
         let result = ed.result_values().and_then(|r| r.units.get(&id));
         let Some(r) = result.filter(|_| {
             matches!(
@@ -331,9 +411,8 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             }
             return;
         };
-        let stale = status == ItemStatus::Stale;
         if let Some(p) = &r.provenance {
-            ui.label(value_text(format!("Model {} ({})", p.model, p.model_version), stale));
+            result_value(ui, format!("Model {} ({})", p.model, p.model_version), stale);
         }
         if let Some(solution) = r.balance_solve {
             inspector_grid(ui, ("balance_solve_results", id)).show(ui, |ui| {
@@ -643,14 +722,14 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         && top != bottom
                     {
                         ui.label("Condenser / reboiler pressure");
-                        ui.label(value_text(
+                        result_value(ui,
                             format!(
                                 "{} / {}",
                                 format_quantity(u, Quantity::Pressure, *top),
                                 format_quantity(u, Quantity::Pressure, *bottom)
                             ),
                             stale,
-                        ));
+                        );
                         ui.end_row();
                     }
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
@@ -666,11 +745,11 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 }
                 if let Some(c) = &r.liquid_extractor {
                     ui.label("Feed enters");
-                    ui.label(value_text(
+                    result_value(ui,
                         if c.feed_is_heavy { "top (heavy feed)" } else { "bottom (light feed)" }
                             .to_owned(),
                         stale,
-                    ));
+                    );
                     ui.end_row();
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
                     for (j, (e, f)) in c
@@ -680,14 +759,14 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         .enumerate()
                     {
                         ui.label(format!("Stage {} extract / raffinate", j + 1));
-                        ui.label(value_text(
+                        result_value(ui,
                             format!(
                                 "{} / {}",
                                 format_quantity(u, Quantity::MolarFlow, *e),
                                 format_quantity(u, Quantity::MolarFlow, *f)
                             ),
                             stale,
-                        ));
+                        );
                         ui.end_row();
                     }
                 }
@@ -710,10 +789,10 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ui.end_row();
                     }
                     ui.label("Reflux liquid");
-                    ui.label(value_text(
+                    result_value(ui,
                         if c.light_refluxed { "light" } else { "heavy" }.to_owned(),
                         stale,
-                    ));
+                    );
                     ui.end_row();
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
                     three_phase_stage_rows(ui, u, stale, c);
@@ -776,7 +855,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         };
                         let current = ed.stream_status(s.id, fps);
                         let st = current == Some(ItemStatus::Stale) || stale;
-                        ui.label(value_text(format!("{} ({})", port.label(), s.name), st));
+                        result_value(ui, format!("{} ({})", port.label(), s.name), st);
                         if sr.state.is_some() {
                             ui.vertical(|ui| {
                                 for property in [
@@ -816,16 +895,15 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     (r.max_scaled_component_residual, r.scaled_energy_residual)
                 {
                     ui.label("Balance residuals");
-                    ui.label(
-                        value_text(
-                            format!(
-                                "components {}, energy {}",
-                                u.decimal().format(format_residual(c)),
-                                u.decimal().format(format_residual(e))
-                            ),
-                            stale,
-                        )
+                    result_value(
+                        ui,
+                        RichText::new(format!(
+                            "components {}, energy {}",
+                            u.decimal().format(format_residual(c)),
+                            u.decimal().format(format_residual(e))
+                        ))
                         .small(),
+                        stale,
                     );
                     ui.end_row();
                 }
@@ -845,7 +923,6 @@ fn reactor_tables(ui: &mut Ui, reaction: &ReactionResult, u: UnitDisplay, status
     let theme = Theme::for_ui(ui);
     if !tables.reactions.names.is_empty() || !tables.components.names.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            status_line(ui, status);
             let copy = ui.button("Copy reactor results");
             theme.focus_outline(ui, &copy, -1.0);
             if copy.clicked() {
@@ -864,7 +941,7 @@ fn reactor_tables(ui: &mut Ui, reaction: &ReactionResult, u: UnitDisplay, status
         ui.horizontal_wrapped(|ui| {
             ui.label("Element balance residual")
                 .on_hover_text("Largest relative difference between inlet and outlet atom flows");
-            ui.label(value_text(residual.clone(), stale).monospace());
+            result_value(ui, RichText::new(residual).monospace(), stale);
         });
     } else {
         ui.label("Solve again to calculate the full reactor results.");
@@ -888,14 +965,9 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool) {
     };
     let heading = |text| RichText::new(text).small().strong();
     let unit_text = |text| RichText::new(text).small().weak();
-    let stale_color = Theme::for_ui(ui).stale;
     let number_text = |value: &str| {
         let text = RichText::new(value).monospace();
-        if stale {
-            text.italics().color(stale_color)
-        } else {
-            text
-        }
+        if stale { text.italics() } else { text }
     };
     let name_width = table
         .names
@@ -975,11 +1047,13 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool) {
                                 |ui| {
                                     ui.set_min_width(width);
                                     let value = &column.values[i];
-                                    ui.add(egui::Label::new(number_text(value)).extend()).accessible_name(format!(
-                                        "{name}, {}, {value} {}{}",
+                                    let response = ui.add(egui::Label::new(number_text(value)).extend()).accessible_name(format!(
+                                        "{name}, {}, {value} {}",
                                         column.export_heading, column.unit,
-                                        if stale { " (stale)" } else { "" },
                                     ));
+                                    if stale {
+                                        ui.ctx().accesskit_node_builder(response.id, |node| node.set_description("Stale"));
+                                    }
                                     if let Some(key) = column.keys.as_ref().map(|keys| &keys[i]).filter(|key| !key.is_empty()) {
                                         ui.add(egui::Label::new(RichText::new(key).small()).wrap())
                                             .accessible_name(format!("Key reactant, {key}"));
@@ -1022,26 +1096,24 @@ fn product_curve_rows(
                 .iter()
                 .map(|p| format_quantity(units, Quantity::Temperature, p[1]))
                 .collect();
-            ui.label(value_text(values.join(" / "), stale));
+            result_value(ui, values.join(" / "), stale);
             ui.end_row();
         }
         if curve.light_end_liquid_equivalent {
             ui.label(format!("{} D86", curve.product));
-            ui.label(value_text(
-                "Unavailable on the light-end basis".to_owned(),
-                stale,
-            ));
+            result_value(ui, "Unavailable on the light-end basis".to_owned(), stale);
             ui.end_row();
         }
         if curve.excluded_mole_fraction > 0.0 {
             ui.label(format!("{} left out of the curves", curve.product));
-            ui.label(value_text(
+            result_value(
+                ui,
                 format!(
                     "{} (non-pseudo-components)",
                     format_quantity(units, Quantity::Fraction, curve.excluded_mole_fraction)
                 ),
                 stale,
-            ));
+            );
             ui.end_row();
         }
     }
@@ -1077,7 +1149,7 @@ fn rate_based_rows(
 ) {
     let mut row = |label: String, text: String| {
         ui.label(label);
-        ui.label(value_text(text, stale));
+        result_value(ui, text, stale);
         ui.end_row();
     };
     if let Some(height) = height {
@@ -1233,14 +1305,15 @@ fn three_phase_stage_rows(
 ) {
     if !c.stage_phase_counts.is_empty() {
         ui.label("Phases per stage");
-        ui.label(value_text(
+        result_value(
+            ui,
             c.stage_phase_counts
                 .iter()
                 .map(u8::to_string)
                 .collect::<Vec<_>>()
                 .join(" "),
             stale,
-        ));
+        );
         ui.end_row();
     }
     let fractions = |x: &[f64]| {
@@ -1258,20 +1331,21 @@ fn three_phase_stage_rows(
     for (j, split) in c.stage_liquid_splits.iter().enumerate().skip(1) {
         let Some(s) = split else { continue };
         ui.label(format!("Stage {} light / heavy liquid", j + 1));
-        ui.label(value_text(
+        result_value(
+            ui,
             format!(
                 "{} / {}",
                 format_quantity(units, Quantity::MolarFlow, s.light_mol_s),
                 format_quantity(units, Quantity::MolarFlow, s.heavy_mol_s)
             ),
             stale,
-        ));
+        );
         ui.end_row();
         ui.label(format!("Stage {} light liquid x", j + 1));
-        ui.label(value_text(fractions(&s.light_composition), stale));
+        result_value(ui, fractions(&s.light_composition), stale);
         ui.end_row();
         ui.label(format!("Stage {} heavy liquid x", j + 1));
-        ui.label(value_text(fractions(&s.heavy_composition), stale));
+        result_value(ui, fractions(&s.heavy_composition), stale);
         ui.end_row();
     }
 }

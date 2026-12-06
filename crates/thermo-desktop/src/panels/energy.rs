@@ -9,7 +9,7 @@ use flowsheet_project::{
 
 use super::presentation::duty_text;
 use super::stream::endpoint;
-use super::{finish_row, set_cell_role, status_style, value_text};
+use super::{finish_row, set_cell_role, status_style};
 use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
@@ -390,10 +390,12 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                         let value = stream.duty.map_or_else(
                             || RichText::new("—"),
                             |duty| {
-                                value_text(
-                                    duty_text(duty, ed.display()),
-                                    status == ItemStatus::Stale,
-                                )
+                                let text = duty_text(duty, ed.display());
+                                if status == ItemStatus::Stale {
+                                    RichText::new(format!("{text} (stale)")).italics()
+                                } else {
+                                    RichText::new(text)
+                                }
                             },
                         );
                         let cells = [

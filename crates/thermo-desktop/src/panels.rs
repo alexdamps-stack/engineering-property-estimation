@@ -8,12 +8,13 @@ use eframe::egui::{
     Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, accesskit::Role,
 };
 
-use crate::app::commands::{CommandId, CsvSeparator};
+use crate::app::commands::{Command, CommandId, CsvSeparator, solve_disabled_reason};
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
 use crate::ui_style;
 
 mod energy;
+mod inspector;
 mod messages;
 pub(crate) mod presentation;
 mod project;
@@ -72,33 +73,42 @@ fn status_mark(status: ItemStatus) -> (&'static str, &'static str) {
     }
 }
 
-fn status_line(ui: &mut Ui, status: ItemStatus) {
-    let theme = Theme::for_ui(ui);
-    let (glyph, label, color) = status_style(status, &theme);
-    ui.horizontal(|ui| {
-        ui.label("Status:");
-        let text = RichText::new(format!("{glyph} {label}")).color(color);
-        ui.label(if status == ItemStatus::Stale {
-            text.italics()
-        } else {
-            text
-        });
-    });
+/// A result value; stale values stay at normal text contrast and are marked.
+fn result_value(ui: &mut Ui, text: impl Into<RichText>, stale: bool) -> Response {
+    let text = text.into();
+    let response = ui.label(if stale { text.italics() } else { text });
+    if stale {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description("Stale"));
+    }
+    response
 }
 
-/// A result value; stale values stay at normal text contrast and are marked.
-fn value_text(text: String, stale: bool) -> RichText {
-    if stale {
-        RichText::new(format!("{text} (stale)")).italics()
-    } else {
-        RichText::new(text)
-    }
+fn stale_notice(ui: &mut Ui, ed: &mut Editor) {
+    let disabled = solve_disabled_reason(ed);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Inputs changed since the last solve");
+        let solve = ui
+            .add_enabled(
+                disabled.is_none(),
+                egui::Button::new(CommandId::Solve.command().label),
+            )
+            .accessible_name("Solve stale results");
+        Theme::for_ui(ui).focus_outline(ui, &solve, -1.0);
+        if let Some(reason) = disabled {
+            ui.ctx()
+                .accesskit_node_builder(solve.id, |node| node.set_description(&reason));
+            solve.on_disabled_hover_text(reason);
+        } else if solve.clicked() {
+            ed.start_solve(Some(ui.ctx().clone()));
+        }
+    });
 }
 
 fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Response {
     let text = crate::units::DecimalSeparator::for_context(ui.ctx()).format(text);
     let unavailable = text == "—";
-    let mut name = if symbol.is_empty() {
+    let name = if symbol.is_empty() {
         text.clone()
     } else {
         format!("{text} {symbol}")
@@ -107,8 +117,7 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
     if unavailable {
         value = value.weak();
     } else if stale {
-        value = value.italics().color(Theme::for_ui(ui).stale);
-        name.push_str(" (stale)");
+        value = value.italics();
     }
     let width = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
         82.0
@@ -117,8 +126,12 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
     };
     ui.horizontal(|ui| {
         let response = ui_style::right_aligned(ui, width, |ui| ui.add(Label::new(value).extend()));
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_value(name));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_value(name);
+            if stale && !unavailable {
+                node.set_description("Stale");
+            }
+        });
         if !symbol.is_empty() {
             ui.add(Label::new(RichText::new(symbol).weak()).extend());
         }
@@ -128,13 +141,12 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
 }
 
 fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
-    let status = if stale {
-        ItemStatus::Stale
-    } else {
-        ItemStatus::Warning
-    };
-    let (glyph, label, color) = status_style(status, &Theme::for_ui(ui));
-    ui.colored_label(color, format!("{glyph} {label} · {warning}"));
+    let (glyph, label, color) = status_style(ItemStatus::Warning, &Theme::for_ui(ui));
+    result_value(
+        ui,
+        RichText::new(format!("{glyph} {label} · {warning}")).color(color),
+        stale,
+    );
 }
 
 pub(crate) enum ProjectAction {
@@ -157,14 +169,71 @@ pub(crate) fn properties(
     width_limited: bool,
     activated: Option<&Message>,
     notice: &mut Option<Message>,
+    items: &[(Command, Option<String>)],
 ) -> Option<ProjectAction> {
+    use flowsheet_core::PortMedium;
+
     let mut action = None;
+    let mut selected_unit = None;
+    if ed.selection_count() == 1
+        && let Some(selection) = ed.selection
+    {
+        ui.add_space(ui_style::PANEL_TOP_SPACE);
+        match selection {
+            Selection::Unit(id) => {
+                if let Some(unit) = ed.fs.unit(id).cloned() {
+                    let fps = ed.fingerprints();
+                    let status = ed.unit_status(id, &fps, &ed.input_issues());
+                    action = inspector::header(
+                        ui,
+                        ed,
+                        selection,
+                        unit.name.clone(),
+                        unit.kind.label(),
+                        status,
+                        items,
+                    );
+                    let list = unit::section_list(&unit.spec);
+                    let sections = inspector::Sections::navigation(ui, unit.kind, &list);
+                    selected_unit = Some(unit::UnitInspector {
+                        unit,
+                        status,
+                        fingerprints: fps,
+                        sections,
+                    });
+                    ui.separator();
+                }
+            }
+            Selection::Stream(id) => {
+                if let Some(stream) = ed.fs.stream(id).cloned() {
+                    let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
+                    let kind = if energy {
+                        "Energy stream"
+                    } else {
+                        "Material stream"
+                    };
+                    let fps = ed.fingerprints();
+                    let status = if ed.unit_failed(stream.from.unit, &fps)
+                        || (energy && ed.unit_failed(stream.to.unit, &fps))
+                    {
+                        ItemStatus::Failed
+                    } else {
+                        ed.stream_status(id, &fps).unwrap_or(ItemStatus::Ready)
+                    };
+                    action = inspector::header(ui, ed, selection, stream.name, kind, status, items);
+                    ui.separator();
+                }
+            }
+        }
+    }
     // Let the inspector grow to fit a wide form up to the panel's limit.
     // Forms that exceed the limit can still scroll horizontally.
     ScrollArea::new([width_limited, true])
         .auto_shrink([!width_limited, true])
         .show(ui, |ui| {
-            ui.add_space(ui_style::PANEL_TOP_SPACE);
+            if ed.selection_count() != 1 {
+                ui.add_space(ui_style::PANEL_TOP_SPACE);
+            }
             let count = ed.selection_count();
             if count > 1 {
                 use crate::app::commands::CommandId::{Copy, Cut, Delete, Duplicate};
@@ -187,14 +256,16 @@ pub(crate) fn properties(
                 });
                 return;
             }
+            if let Some(inspector) = selected_unit {
+                let unit_action = unit_properties(ui, ed, &inspector, activated, notice);
+                action = action.take().or(unit_action);
+                return;
+            }
             match ed.selection {
-                Some(Selection::Unit(id)) if ed.fs.unit(id).is_some() => {
-                    action = unit_properties(ui, ed, id, activated, notice);
-                }
                 Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
                     stream_properties(ui, ed, id)
                 }
-                _ => action = project_shortcuts(ui, ed),
+                _ => action = action.take().or_else(|| project_shortcuts(ui, ed)),
             }
         });
     action
@@ -213,11 +284,7 @@ pub(crate) fn bottom_panel(
     let (messages_tab, command) = ui
         .horizontal(|ui| {
             let messages_tab = ui
-                .selectable_value(
-                    tab,
-                    BottomTab::Messages,
-                    format!("Messages  ✖ {}  ⚠ {}", counts.errors, counts.warnings),
-                )
+                .selectable_value(tab, BottomTab::Messages, counts.tab_text(ui))
                 .accessible_name(counts.tab_name());
             ui.ctx().accesskit_node_builder(messages_tab.id, |node| {
                 node.set_role(Role::Tab);

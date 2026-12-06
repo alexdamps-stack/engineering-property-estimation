@@ -722,6 +722,7 @@ impl FlowsheetApp {
         if let Some(kind) = insert {
             CommandId::Insert(kind).command().execute(self, ctx, None);
         }
+        let inspector_items = commands::inspector_items(self);
         let ed = &mut self.editor;
         let mut project_action = None;
         self.workspace_layout
@@ -732,6 +733,7 @@ impl FlowsheetApp {
                     width_limited,
                     activated.as_ref(),
                     &mut self.diagnostic_notice,
+                    &inspector_items,
                 );
             });
         let previous_canvas = ed.canvas_rect;
@@ -975,20 +977,18 @@ fn status_bar(
             );
         }
         let mut selected = None;
-        for (severity, glyph, label) in [
-            (panels::MessageSeverity::Error, "✖", counts.error_label()),
-            (
-                panels::MessageSeverity::Warning,
-                "⚠",
-                counts.warning_label(),
-            ),
-        ] {
+        for (severity, label, name) in counts.groups() {
+            let (glyph, color) = severity.style(&theme);
             let link = ui
                 .add_enabled(
                     messages_enabled,
-                    egui::Link::new(RichText::new(format!("{glyph} {label}")).small()),
+                    egui::Link::new(
+                        RichText::new(format!("{glyph} {label}"))
+                            .small()
+                            .color(color),
+                    ),
                 )
-                .accessible_name(format!("Show {label}"));
+                .accessible_name(format!("Show {name}"));
             theme.focus_outline(ui, &link, -2.0);
             if link.clicked() {
                 selected = Some(severity);

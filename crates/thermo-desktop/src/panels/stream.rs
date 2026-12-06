@@ -7,7 +7,7 @@ use flowsheet_project::format_utc;
 use super::presentation::{
     StreamProperty, component_names, duty_text, fraction_text, stream_result,
 };
-use super::{result_warning, status_line, value_text};
+use super::{result_value, result_warning, stale_notice};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
@@ -17,34 +17,11 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let Some(stream) = ed.fs.stream(id).cloned() else {
         return;
     };
-    let mut name = stream.name.clone();
-    ui.horizontal(|ui| {
-        let label = ui.label("Stream");
-        let width = ui.available_width().min(190.0);
-        let tag = ui
-            .add(egui::TextEdit::singleline(&mut name).desired_width(width))
-            .labelled_by(label.id)
-            .on_hover_text(&stream.name);
-        if tag.changed() {
-            ed.rename(Selection::Stream(id), name.clone(), Some(tag.id));
-        }
-    });
     let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(if energy {
-                "Energy stream"
-            } else {
-                "Material stream"
-            })
-            .weak(),
-        );
-        let tag = stream_tag_name(&ed.fs, ed.fs.stream(id).unwrap());
-        if tag != name {
-            ui.separator();
-            ui.label(format!("Canvas tag {tag}"));
-        }
-    });
+    let tag = stream_tag_name(&ed.fs, &stream);
+    if tag != stream.name {
+        ui.label(format!("Canvas tag {tag}"));
+    }
     if energy {
         energy_stream_properties(ui, ed, &stream);
         return;
@@ -72,20 +49,21 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let components = component_names(ed);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let Some((status, r)) = stream_result(ed, id, &fps) else {
-            if ed.stream_status(id, &fps) == Some(ItemStatus::Stale) {
-                status_line(ui, ItemStatus::Stale);
+        let stale = ed.stream_status(id, &fps) == Some(ItemStatus::Stale);
+        if stale {
+            stale_notice(ui, ed);
+        }
+        let Some((_, r)) = stream_result(ed, id, &fps) else {
+            if stale {
                 ui.label("Solve again to calculate values for the updated components.");
             } else {
                 ui.label(RichText::new("Not solved — no values.").weak());
             }
             return;
         };
-        status_line(ui, status);
-        let stale = status == ItemStatus::Stale;
         let row = |ui: &mut Ui, label: &str, text: String| {
             ui.label(label);
-            ui.label(value_text(text, stale));
+            result_value(ui, text, stale);
             ui.end_row();
         };
         egui::Grid::new(("stream_results", id))
@@ -118,19 +96,19 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                 ui.label("Fraction");
                 ui.label("");
                 for p in &s.phases {
-                    ui.label(value_text(u.value(p.fraction), stale));
+                    result_value(ui, u.value(p.fraction), stale);
                 }
                 ui.end_row();
                 ui.label(format!("Density, {}", u.symbol(Quantity::Density)));
                 ui.label("");
                 for p in &s.phases {
-                    ui.label(value_text(u.value(p.density_kg_m3), stale));
+                    result_value(ui, u.value(p.density_kg_m3), stale);
                 }
                 ui.end_row();
                 ui.label("Z");
                 ui.label("");
                 for p in &s.phases {
-                    ui.label(value_text(u.value(p.compressibility), stale));
+                    result_value(ui, u.value(p.compressibility), stale);
                 }
                 ui.end_row();
                 type PhaseProperty = fn(&flowsheet_project::PhaseResult) -> Option<f64>;
@@ -150,15 +128,15 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                     for phase in &s.phases {
                         let text = property(phase)
                             .map_or_else(|| "Unavailable".to_owned(), |value| u.value(value));
-                        ui.label(value_text(text, stale));
+                        result_value(ui, text, stale);
                     }
                     ui.end_row();
                 }
                 for (i, c) in components.iter().enumerate() {
                     ui.label(format!("x {c}"));
-                    ui.label(value_text(fraction_text(&s.mole_fractions, i, u), stale));
+                    result_value(ui, fraction_text(&s.mole_fractions, i, u), stale);
                     for p in &s.phases {
-                        ui.label(value_text(fraction_text(&p.mole_fractions, i, u), stale));
+                        result_value(ui, fraction_text(&p.mole_fractions, i, u), stale);
                     }
                     ui.end_row();
                 }
@@ -215,9 +193,6 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
         });
     });
     ui.add_space(12.0);
-    if ui.button("Delete stream").clicked() {
-        ed.delete_selection();
-    }
 }
 
 /// Connections and duty of an energy stream (#171).
@@ -246,22 +221,19 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
     let u = ed.display();
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let (Some(status), Some(r)) = (
-            status,
-            ed.result_values().and_then(|r| r.energy_streams.get(&id)),
-        ) else {
+        let stale = status == Some(ItemStatus::Stale);
+        if stale {
+            stale_notice(ui, ed);
+        }
+        let Some(r) = ed.result_values().and_then(|r| r.energy_streams.get(&id)) else {
             ui.label(RichText::new("Not solved — no values.").weak());
             return;
         };
-        status_line(ui, status);
         egui::Grid::new(("energy_stream_results", id))
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label("Duty (positive along stream)");
-                ui.label(value_text(
-                    duty_text(r.duty_w, u),
-                    status == ItemStatus::Stale,
-                ));
+                result_value(ui, duty_text(r.duty_w, u), stale);
                 ui.end_row();
             });
     });
@@ -275,9 +247,6 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
         });
     super::energy::utility_results(ui, ed, id, &fps, current_duty);
     ui.add_space(12.0);
-    if ui.button("Delete stream").clicked() {
-        ed.delete_selection();
-    }
 }
 
 pub(super) fn endpoint(ed: &Editor, port: PortRef) -> (UnitId, String) {
