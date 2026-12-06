@@ -1,8 +1,8 @@
 //! Shared egui typography and dimensions for the desktop controls.
 
 use eframe::egui::{
-    Align, AsIdSalt, Color32, Grid, Id, Layout, RichText, Stroke, Style, TextStyle, Theme,
-    ThemePreference, Ui, vec2,
+    Align, AsIdSalt, Color32, Grid, Id, Layout, RichText, Stroke, Style, Theme, ThemePreference,
+    Ui, vec2,
 };
 
 use crate::appearance::ThemePreset;
