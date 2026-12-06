@@ -21,6 +21,9 @@ use std::process::ExitCode;
 
 use thermo_desktop::FlowsheetApp;
 
+#[cfg(target_os = "linux")]
+mod window_geometry;
+
 fn self_test(report: PathBuf) -> ExitCode {
     let dir = std::env::temp_dir().join(format!("thermo-desktop-self-test-{}", std::process::id()));
     let outcome = std::fs::create_dir_all(&dir)
@@ -80,15 +83,22 @@ fn main() -> ExitCode {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Property Estimation Flowsheet")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([800.0, 500.0]),
-        persist_window: false,
+            .with_inner_size([1280.0, 800.0]),
+        persist_window: true,
         ..Default::default()
     };
     let result = eframe::run_native(
         "thermo-desktop",
         options,
         Box::new(move |cc| {
+            // egui viewport sizes are scaled. Keep the native minimum stable across zoom levels.
+            use eframe::egui::{ThemePreference, ViewportCommand, vec2};
+            cc.egui_ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(
+                vec2(800.0, 500.0) / cc.egui_ctx.zoom_factor(),
+            ));
+            cc.egui_ctx.set_theme(ThemePreference::System);
+            #[cfg(target_os = "linux")]
+            window_geometry::recover_x11_position(cc);
             let app = file.map(FlowsheetApp::with_file).unwrap_or_default();
             Ok(Box::new(app.with_saved_workspace_layout(cc.storage)))
         }),

@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use eframe::egui::{
     self, Context, Event, Id, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand,
+    gui_zoom::kb_shortcuts,
 };
 use flowsheet_core::UnitKind;
 
@@ -12,6 +13,7 @@ use crate::appearance::ThemePreset;
 use crate::canvas_dialog::CanvasDialog;
 use crate::editor::{Editor, SolveBlocker};
 use crate::panels::{self, ProjectAction};
+use crate::preferences::{self, PreferencesWindow};
 use crate::stream_overlay::StreamOverlay;
 
 mod dialog;
@@ -39,6 +41,7 @@ pub(crate) enum CommandId {
     Open,
     Save,
     SaveAs,
+    Preferences,
     Exit,
     Undo,
     Redo,
@@ -51,7 +54,11 @@ pub(crate) enum CommandId {
     Fit,
     CopyTable,
     Overlay(StreamOverlay),
-    Theme(ThemePreset),
+    Theme(Option<ThemePreset>),
+    InterfaceScale(u16),
+    ScaleUp,
+    ScaleDown,
+    ResetScale,
     Insert(UnitKind),
     Connect,
     ConnectEnergy,
@@ -96,6 +103,7 @@ impl CommandId {
             Self::Open => ("Open…", cmd(O)),
             Self::Save => ("Save", cmd(S)),
             Self::SaveAs => ("Save as…", shifted(S)),
+            Self::Preferences => ("Preferences…", cmd(Comma)),
             Self::Exit => ("Exit", None),
             Self::Undo => ("Undo", cmd(Z)),
             Self::Redo => ("Redo", cmd(Y)),
@@ -108,7 +116,14 @@ impl CommandId {
             Self::Fit => ("Fit view", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
             Self::Overlay(mode) => (mode.menu_label(), None),
-            Self::Theme(preset) => (preset.label(), None),
+            Self::Theme(preset) => (preferences::theme_label(preset), None),
+            Self::InterfaceScale(scale) => (preferences::scale_label(scale), None),
+            Self::ScaleUp => (
+                "Increase interface scale",
+                Some(kb_shortcuts::ZOOM_IN_SECONDARY),
+            ),
+            Self::ScaleDown => ("Decrease interface scale", Some(kb_shortcuts::ZOOM_OUT)),
+            Self::ResetScale => ("Reset interface scale", Some(kb_shortcuts::ZOOM_RESET)),
             Self::Insert(kind) => (kind.label(), None),
             Self::Connect => ("Connect…", None),
             Self::ConnectEnergy => ("Connect energy stream…", None),
@@ -130,12 +145,20 @@ impl CommandId {
             id: self,
             label,
             shortcut,
-            alternate_shortcut: if self == Self::Redo { shifted(Z) } else { None },
+            alternate_shortcut: match self {
+                Self::Redo => shifted(Z),
+                Self::ScaleUp => Some(kb_shortcuts::ZOOM_IN),
+                _ => None,
+            },
         }
     }
 }
 
 impl Command {
+    pub(crate) fn shortcut_label(&self, ctx: &Context) -> Option<String> {
+        self.shortcut.map(|shortcut| format_shortcut(ctx, shortcut))
+    }
+
     pub(crate) fn take_shortcut(&self, ctx: &Context) -> bool {
         [self.alternate_shortcut, self.shortcut]
             .into_iter()
@@ -209,15 +232,14 @@ impl Command {
         }
     }
 
-    pub(crate) fn check(&self, app: &FlowsheetApp, ctx: &Context) -> Check {
+    pub(crate) fn check(&self, app: &FlowsheetApp) -> Check {
         match self.id {
             CommandId::AutoSolve => Check::Checkbox(app.editor.auto_solve),
             CommandId::Overlay(mode) => Check::Radio(app.stream_overlay == mode),
-            CommandId::Theme(preset) => Check::Radio(
-                app.theme_preset
-                    .unwrap_or_else(|| ThemePreset::classic(ctx.theme()))
-                    == preset,
-            ),
+            CommandId::Theme(preset) => Check::Radio(app.preferences.theme == preset),
+            CommandId::InterfaceScale(scale) => {
+                Check::Radio(app.preferences.appearance.scale == scale)
+            }
             _ => Check::None,
         }
     }
@@ -233,6 +255,7 @@ impl Command {
             Save | SaveAs => {
                 app.save(self.id == SaveAs);
             }
+            Preferences => app.preferences_window = Some(PreferencesWindow::new(return_focus)),
             Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Undo | Redo => {
                 let changed = if self.id == Undo {
@@ -274,8 +297,25 @@ impl Command {
             }
             Overlay(mode) => app.stream_overlay = mode,
             Theme(preset) => {
-                app.theme_preset = Some(preset);
+                app.preferences.theme = preset;
                 ctx.request_repaint();
+            }
+            InterfaceScale(scale) => app.preferences.set_scale(ctx, scale),
+            ScaleUp | ScaleDown | ResetScale => {
+                let current = app.preferences.appearance.scale;
+                let next = match self.id {
+                    ScaleUp => preferences::SCALES
+                        .into_iter()
+                        .find(|&scale| scale > current),
+                    ScaleDown => preferences::SCALES
+                        .into_iter()
+                        .rev()
+                        .find(|&scale| scale < current),
+                    _ => Some(100),
+                };
+                if let Some(scale) = next {
+                    app.preferences.set_scale(ctx, scale);
+                }
             }
             Insert(kind) => {
                 app.select_workspace_tab(WorkspaceTab::Flowsheet);
@@ -318,6 +358,19 @@ impl Command {
 
 pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     use CommandId::*;
+    // Use egui's standard bindings with the same scale choices as the View menu.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
+    for id in [ResetScale, ScaleUp, ScaleDown] {
+        let command = id.command();
+        if command.take_shortcut(ctx) {
+            command.execute(app, ctx, None);
+            break;
+        }
+    }
+    let preferences = Preferences.command();
+    if !app.dialog_open() && preferences.take_shortcut(ctx) {
+        preferences.execute(app, ctx, None);
+    }
     // Save As takes precedence when the input also matches Save.
     for id in [SaveAs, Save, Open, New, Shortcuts] {
         if app.dialog_open() || app.editing_project_properties() {
@@ -376,9 +429,58 @@ pub(super) fn show_items(
             &command,
             &command.menu_label(&app.editor),
             disabled.as_deref(),
-            command.check(app, ui.ctx()),
+            command.check(app),
         ) {
             command.execute(app, ui.ctx(), Some(trigger));
         }
     }
+}
+
+pub(crate) fn show_shortcuts(ui: &mut Ui) {
+    use CommandId::*;
+    egui::Grid::new("shortcuts").striped(true).show(ui, |ui| {
+        for id in [
+            New,
+            Open,
+            Save,
+            SaveAs,
+            Preferences,
+            Undo,
+            Redo,
+            Cut,
+            Copy,
+            Paste,
+            Duplicate,
+            Solve,
+            CancelSolve,
+            Delete,
+            Rename,
+            Shortcuts,
+            ScaleUp,
+            ScaleDown,
+            ResetScale,
+        ] {
+            let command = id.command();
+            if let Some(mut shortcut) = command.shortcut_label(ui.ctx()) {
+                if let Some(alternate) = command.alternate_shortcut {
+                    shortcut.push_str(" / ");
+                    shortcut.push_str(&format_shortcut(ui.ctx(), alternate));
+                }
+                ui.label(command.label.trim_end_matches('…'));
+                ui.label(shortcut);
+                ui.end_row();
+            }
+        }
+    });
+}
+
+fn format_shortcut(ctx: &Context, shortcut: KeyboardShortcut) -> String {
+    let label = ctx.format_shortcut(&shortcut);
+    let key = shortcut.logical_key;
+    if matches!(key, Key::Comma | Key::Equals | Key::Minus | Key::Plus)
+        && let Some(prefix) = label.strip_suffix(key.name())
+    {
+        return format!("{prefix}{}", key.symbol_or_name());
+    }
+    label
 }

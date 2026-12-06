@@ -81,7 +81,11 @@ impl CommandDialog {
             let entering = !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
             match &mut self.content {
                 Content::Rename { target, name } => return rename(ui, ed, *target, name, entering),
-                Content::Shortcuts => shortcuts(ui),
+                Content::Shortcuts => {
+                    egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() - 100.0).max(60.0))
+                        .show(ui, super::show_shortcuts);
+                }
                 Content::About => about(ui, ed),
             }
             let close = ui.button("Close");
@@ -129,41 +133,6 @@ fn rename(
         }
     })
     .inner
-}
-
-fn shortcuts(ui: &mut Ui) {
-    use CommandId::*;
-    egui::Grid::new("shortcuts").striped(true).show(ui, |ui| {
-        for id in [
-            New,
-            Open,
-            Save,
-            SaveAs,
-            Undo,
-            Redo,
-            Cut,
-            Copy,
-            Paste,
-            Duplicate,
-            Solve,
-            CancelSolve,
-            Delete,
-            Rename,
-            Shortcuts,
-        ] {
-            let command = id.command();
-            if let Some(shortcut) = command.shortcut {
-                ui.label(command.label.trim_end_matches('…'));
-                let mut keys = ui.ctx().format_shortcut(&shortcut);
-                if let Some(alternate) = command.alternate_shortcut {
-                    keys.push_str(" / ");
-                    keys.push_str(&ui.ctx().format_shortcut(&alternate));
-                }
-                ui.label(keys);
-                ui.end_row();
-            }
-        }
-    });
 }
 
 fn about(ui: &mut Ui, ed: &mut Editor) {

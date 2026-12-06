@@ -26,5 +26,9 @@ serde_json = { workspace = true }
 # Parses the embedded ISO 10628 reference SVGs (see `src/symbols.rs`).
 usvg = { version = "0.50.0", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+x11rb = { version = "0.13", features = ["randr"] }
+
 [dev-dependencies]
 egui_kittest = { version = "0.37.0", features = ["eframe", "snapshot", "wgpu"] }

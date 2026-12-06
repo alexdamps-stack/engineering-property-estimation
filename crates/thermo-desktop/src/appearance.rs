@@ -53,8 +53,12 @@ impl ThemePreset {
         storage.and_then(|storage| eframe::get_value(storage, STORAGE_KEY))
     }
 
-    pub(crate) fn save(self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, STORAGE_KEY, &self);
+    pub(crate) fn save(preset: Option<Self>, storage: &mut dyn eframe::Storage) {
+        if let Some(preset) = preset {
+            eframe::set_value(storage, STORAGE_KEY, &preset);
+        } else {
+            storage.remove_string(STORAGE_KEY);
+        }
     }
 
     pub(crate) fn style(self, visuals: &mut Visuals) -> Theme {

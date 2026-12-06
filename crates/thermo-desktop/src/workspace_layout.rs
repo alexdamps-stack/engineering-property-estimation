@@ -80,8 +80,9 @@ impl WorkspaceLayout {
     }
 
     pub(crate) fn show_palette(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+        let minimum_scale = self.side_panel_minimum_scale(ui);
         let inspector_space = if self.inspector.visible {
-            INSPECTOR.minimum
+            INSPECTOR.minimum * minimum_scale
         } else {
             0.0
         };
@@ -90,22 +91,34 @@ impl WorkspaceLayout {
             ui,
             "palette",
             Panel::left("palette"),
-            PALETTE,
+            PanelSizing::new(0, PALETTE.minimum * minimum_scale, PALETTE.initial),
             maximum,
             |ui, _| contents(ui),
         );
     }
 
     pub(crate) fn show_inspector(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui, bool)) {
+        let minimum_scale = self.side_panel_minimum_scale(ui);
         let maximum = ui.available_width() - minimum_canvas_width(ui);
         self.inspector.show(
             ui,
             "properties",
             Panel::right("properties"),
-            INSPECTOR,
+            PanelSizing::new(0, INSPECTOR.minimum * minimum_scale, INSPECTOR.initial),
             maximum,
             contents,
         );
+    }
+
+    fn side_panel_minimum_scale(&self, ui: &Ui) -> f32 {
+        let available = ui.ctx().content_rect().width() - minimum_canvas_width(ui);
+        let preferred_minimums = PALETTE.minimum + INSPECTOR.minimum;
+        // Share the remaining space when a scaled window cannot fit both minimums.
+        if self.palette.visible && self.inspector.visible {
+            (available / preferred_minimums).min(1.0)
+        } else {
+            1.0
+        }
     }
 }
 

@@ -13,7 +13,6 @@ use eframe::egui::{
 use flowsheet_core::{CalculationStatus, PaletteCategory, UnitId, UnitKind};
 use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
 
-use crate::appearance::ThemePreset;
 use crate::canvas;
 use crate::canvas_dialog::CanvasDialog;
 use crate::component_editor::ComponentEditor;
@@ -22,6 +21,7 @@ use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::model_editor::ModelEditor;
 use crate::panels::{self, BottomTab, ProjectAction};
+use crate::preferences::{self, Preferences, PreferencesWindow};
 use crate::project_setup::ProjectSetup;
 use crate::property_analysis::PropertyAnalysis;
 use crate::stream_overlay::StreamOverlay;
@@ -91,7 +91,9 @@ pub struct FlowsheetApp {
     /// Palette categories toggled away from [`palette_open_by_default`].
     palette_toggled: BTreeSet<PaletteCategory>,
     workspace_layout: WorkspaceLayout,
-    theme_preset: Option<ThemePreset>,
+    preferences: Preferences,
+    preferences_window: Option<PreferencesWindow>,
+    restore_interface_scale: bool,
     stream_overlay: StreamOverlay,
 }
 
@@ -125,7 +127,8 @@ impl FlowsheetApp {
     /// Restores application-wide panel and appearance preferences from desktop storage.
     pub fn with_saved_workspace_layout(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
         self.workspace_layout = WorkspaceLayout::load(storage);
-        self.theme_preset = Some(ThemePreset::load(storage).unwrap_or(ThemePreset::LightClassic));
+        self.preferences = Preferences::load(storage);
+        self.restore_interface_scale = true;
         self
     }
 
@@ -151,6 +154,7 @@ impl FlowsheetApp {
         match action {
             Pending::CreateProject(package) => {
                 self.editor.new_project(package);
+                self.editor.auto_solve = self.preferences.auto_solve;
                 self.project_setup = None;
                 self.component_editor = None;
                 self.model_editor = None;
@@ -206,6 +210,10 @@ impl FlowsheetApp {
     fn dialog_open(&self) -> bool {
         self.confirm.is_some()
             || self
+                .preferences_window
+                .as_ref()
+                .is_some_and(PreferencesWindow::is_open)
+            || self
                 .canvas_dialog
                 .as_ref()
                 .is_some_and(CanvasDialog::is_open)
@@ -253,12 +261,16 @@ impl FlowsheetApp {
 
 impl eframe::App for FlowsheetApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        ui_style::install(ui, self.theme_preset);
         let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.restore_interface_scale) {
+            self.preferences.apply_scale(&ctx);
+        }
+        ui_style::install(ui, self.preferences.theme, self.preferences.appearance);
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.canvas_dialog = None;
             self.command_dialog = None;
+            self.preferences_window = None;
             self.component_editor = None;
             self.model_editor = None;
             if self.editor.is_modified() {
@@ -337,6 +349,11 @@ impl eframe::App for FlowsheetApp {
         }
 
         self.confirm_window(&ctx);
+        if let Some(window) = &mut self.preferences_window
+            && window.show(&ctx, &mut self.preferences)
+        {
+            self.preferences_window = None;
+        }
         if let Some(dialog) = &mut self.canvas_dialog
             && dialog.show(&ctx, &mut self.editor)
         {
@@ -374,13 +391,7 @@ impl eframe::App for FlowsheetApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.workspace_layout.save(storage);
-        if let Some(preset) = self.theme_preset {
-            preset.save(storage);
-        }
-    }
-
-    fn persist_egui_memory(&self) -> bool {
-        false
+        self.preferences.save(storage);
     }
 }
 
@@ -659,7 +670,7 @@ impl FlowsheetApp {
                     Menu::File => {
                         rows(ui, &[New, Open, Save, SaveAs]);
                         ui.separator();
-                        rows(ui, &[Exit]);
+                        rows(ui, &[Preferences, Exit]);
                     }
                     Menu::Edit => {
                         rows(ui, &[Undo, Redo]);
@@ -675,7 +686,11 @@ impl FlowsheetApp {
                             rows(ui, &StreamOverlay::ALL.map(Overlay));
                         });
                         menu_bar::submenu(ui, "Theme", |ui| {
-                            rows(ui, &ThemePreset::ALL.map(CommandId::Theme));
+                            let themes: Vec<_> = preferences::theme_options().map(Theme).collect();
+                            rows(ui, &themes);
+                        });
+                        menu_bar::submenu(ui, "Interface scale", |ui| {
+                            rows(ui, &preferences::SCALES.map(InterfaceScale));
                         });
                     }
                     Menu::Insert => {

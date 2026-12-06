@@ -99,7 +99,7 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
         vec2(800.0, 500.0),
         1.25,
     );
-    assert_eq!(h.ctx.theme(), egui::Theme::Light);
+    assert_eq!(h.ctx.theme(), egui::Theme::Dark);
     let project = h.state().editor().to_project().unwrap().to_json().unwrap();
     let choose = |h: &mut Harness<FlowsheetApp>, label: &str| {
         open_menu_path(h, &["View", "Theme"]);
@@ -168,6 +168,238 @@ fn theme_presets_follow_both_tabs_and_survive_relaunch() {
     );
     assert_eq!(reopened.ctx.theme(), egui::Theme::Dark);
     assert!(fill(&reopened, true, Color32::from_rgb(8, 10, 12)));
+}
+
+fn choose_preference(h: &mut Harness<FlowsheetApp>, label: &str, choice: &str) {
+    use egui::accesskit::Role;
+
+    dropdown_trigger(h, label).focus();
+    h.run();
+    key(h, Key::Enter);
+    dropdown_trigger(h, label)
+        .get_by_role_and_label(Role::ListBoxOption, choice)
+        .focus();
+    h.run();
+    key(h, Key::Enter);
+    h.run();
+}
+
+fn open_preferences(h: &mut Harness<FlowsheetApp>) {
+    key_with_modifiers(h, Key::Comma, Modifiers::COMMAND);
+    h.run();
+}
+
+#[test]
+fn preferences_pages_open_from_file_and_keyboard_and_restore_focus() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    h.get_by_role_and_label(Role::MenuItem, "File").click();
+    h.run();
+    let preferences = h.get_by_role_and_label(Role::MenuItem, "Preferences…");
+    assert_eq!(
+        preferences.accesskit_node().data().keyboard_shortcut(),
+        Some("Ctrl+,")
+    );
+    preferences.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let pages = h.get_by_role_and_label(Role::TabList, "Preferences pages");
+    assert!(
+        pages
+            .get_by_role_and_label(Role::Tab, "Appearance")
+            .is_focused()
+    );
+    for page in ["Units and numbers", "Canvas", "Behaviour", "Keyboard"] {
+        key(&mut h, Key::ArrowRight);
+        let tab = h.get_by_role_and_label(Role::Tab, page);
+        assert!(tab.is_focused(), "{page}");
+        assert_eq!(tab.accesskit_node().is_selected(), Some(true));
+        h.get_by_role_and_label(Role::TabPanel, page);
+    }
+    for shortcut in ["Ctrl+,", "Ctrl+= / Ctrl++", "Ctrl+−", "Ctrl+0", "F2"] {
+        h.get_by_role_and_label(Role::TabPanel, "Keyboard")
+            .get_by_label(shortcut);
+    }
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
+
+    h.get_by_label("Fit view").focus();
+    h.run();
+    open_preferences(&mut h);
+    h.get_by_role_and_label(Role::Dialog, "Preferences");
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    assert!(h.get_by_label("Fit view").is_focused());
+}
+
+#[test]
+fn appearance_preferences_survive_relaunch_and_can_be_reset() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_preferences(&mut h);
+    choose_preference(&mut h, "Theme", "Blueprint");
+    choose_preference(&mut h, "Density", "Comfortable");
+    choose_preference(&mut h, "Smallest text size", "14 px");
+    choose_preference(&mut h, "Interface scale", "150 %");
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    assert_eq!(h.ctx.global_style().spacing.interact_size.y, 28.0);
+    assert_eq!(
+        h.ctx.global_style().text_styles[&egui::TextStyle::Small].size,
+        14.0
+    );
+
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let mut reopened = harness(
+        FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    assert_eq!(reopened.ctx.zoom_factor(), 1.5);
+    assert_eq!(reopened.ctx.theme(), egui::Theme::Dark);
+    assert_eq!(reopened.ctx.global_style().spacing.interact_size.y, 28.0);
+    assert_eq!(
+        reopened.ctx.global_style().text_styles[&egui::TextStyle::Small].size,
+        14.0
+    );
+    open_menu_path(&mut reopened, &["View", "Theme"]);
+    reopened
+        .get_by_role_and_label(Role::MenuItemRadio, "Follow system")
+        .click();
+    reopened.run();
+    assert_eq!(
+        reopened.ctx.options(|options| options.theme_preference),
+        egui::ThemePreference::System
+    );
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        reopened.input_mut().system_theme = Some(theme);
+        reopened.run();
+        assert_eq!(reopened.ctx.theme(), theme);
+    }
+    eframe::App::save(reopened.state_mut(), &mut storage);
+    assert!(!storage.0.contains_key("desktop_theme_v1"));
+
+    open_preferences(&mut reopened);
+    reopened
+        .get_by_role_and_label(Role::Button, "Restore defaults")
+        .click();
+    reopened.run();
+    assert_eq!(reopened.ctx.zoom_factor(), 1.0);
+    assert_eq!(reopened.ctx.global_style().spacing.interact_size.y, 22.0);
+    assert_eq!(
+        reopened.ctx.global_style().text_styles[&egui::TextStyle::Small].size,
+        12.0
+    );
+}
+
+#[test]
+fn interface_scale_keeps_canvas_visible_at_two_hundred_percent() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_menu_path(&mut h, &["View", "Interface scale"]);
+    h.get_by_role_and_label(Role::MenuItemRadio, "150 %")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    key_with_modifiers(&mut h, Key::Equals, Modifiers::COMMAND);
+    assert_eq!(h.ctx.zoom_factor(), 2.0);
+    h.set_size(WINDOW / 2.0).run();
+    let canvas = h.state().editor().canvas_rect;
+    assert!(h.ctx.content_rect().contains_rect(canvas), "{canvas:?}");
+    assert!(
+        canvas.width() >= 240.0 && canvas.height() >= 150.0,
+        "{canvas:?}"
+    );
+    key_with_modifiers(&mut h, Key::Minus, Modifiers::COMMAND);
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    key_with_modifiers(&mut h, Key::Num0, Modifiers::COMMAND);
+    assert_eq!(h.ctx.zoom_factor(), 1.0);
+}
+
+#[test]
+fn behaviour_default_applies_to_new_projects_only() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
+    open_preferences(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Behaviour").click();
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "Auto-solve after edits in new projects")
+        .click();
+    h.run();
+    assert!(!h.state().editor().auto_solve);
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let mut reopened = harness(
+        FlowsheetApp::default().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Dark,
+    );
+    key_with_modifiers(&mut reopened, Key::N, Modifiers::COMMAND);
+    reopened.get_by_label("methane").click();
+    reopened.run();
+    reopened.get_by_label("Choose property model").click();
+    reopened.run();
+    reopened.get_by_label("PR-BM").click();
+    reopened.run();
+    reopened.get_by_label("Create").click();
+    reopened.step();
+    assert!(reopened.state().editor().package.is_some());
+    assert!(reopened.state().editor().auto_solve);
+    reopened.state_mut().editor_mut().cancel_solve();
+    open_preferences(&mut reopened);
+    reopened
+        .get_by_role_and_label(Role::Tab, "Behaviour")
+        .click();
+    reopened.run();
+    reopened.get_by_label("Restore defaults").click();
+    reopened.run();
+    assert!(reopened.state().editor().auto_solve);
+    assert_eq!(
+        reopened
+            .get_by_role_and_label(Role::CheckBox, "Auto-solve after edits in new projects")
+            .accesskit_node()
+            .data()
+            .toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
+}
+
+#[test]
+fn snapshot_preferences_at_150_percent_interface_scale() {
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_preferences(&mut h);
+    choose_preference(&mut h, "Interface scale", "150 %");
+    h.set_size(WINDOW / 1.5).run();
+    check_snapshot(&mut h, "preferences_light_150_percent");
+}
+
+#[test]
+fn snapshot_comfortable_density_light() {
+    snapshot_comfortable_density(egui::Theme::Light, "demonstration_comfortable_light");
+}
+
+#[test]
+fn snapshot_comfortable_density_dark() {
+    snapshot_comfortable_density(egui::Theme::Dark, "demonstration_comfortable_dark");
+}
+
+fn snapshot_comfortable_density(theme: egui::Theme, name: &str) {
+    let mut h = harness(FlowsheetApp::with_demonstration(), theme);
+    open_preferences(&mut h);
+    choose_preference(&mut h, "Density", "Comfortable");
+    key(&mut h, Key::Escape);
+    h.run();
+    let cooler = unit_of_kind(&h, UnitKind::Cooler);
+    let center = to_screen(&h, h.state().editor().layout[&cooler]);
+    click_at(&mut h, center);
+    h.run();
+    check_snapshot(&mut h, name);
 }
 
 #[test]
@@ -984,6 +1216,7 @@ fn harness_at_scale(
         .with_size(window / scale)
         .with_pixels_per_point(scale)
         .with_theme(theme)
+        .with_max_steps(8)
         .build_eframe(move |_cc| app);
     h.run();
     h
@@ -1502,9 +1735,12 @@ fn view_submenu_arrows_return_to_the_parent_and_preserve_radio_state() {
 
     key(&mut h, Key::ArrowDown);
     key(&mut h, Key::ArrowRight);
-    let light = h.get_by_role_and_label(Role::MenuItemRadio, "Light Classic");
-    assert!(light.is_focused());
-    assert_eq!(light.accesskit_node().data().toggled(), Some(Toggled::True));
+    let system = h.get_by_role_and_label(Role::MenuItemRadio, "Follow system");
+    assert!(system.is_focused());
+    assert_eq!(
+        system.accesskit_node().data().toggled(),
+        Some(Toggled::True)
+    );
     key(&mut h, Key::ArrowLeft);
     assert!(
         h.get_by_role_and_label(Role::MenuItem, "Theme")
@@ -1706,8 +1942,16 @@ fn tools_and_help_open_their_workspaces_and_dialogs() {
     about.get_by_role_and_label(Role::Button, "Close").click();
     h.run();
     key_with_modifiers(&mut h, Key::Slash, Modifiers::COMMAND);
-    h.get_by_role_and_label(Role::Dialog, "Keyboard shortcuts")
-        .get_by_label("F2");
+    let shortcuts = h.get_by_role_and_label(Role::Dialog, "Keyboard shortcuts");
+    shortcuts.get_by_label("F2");
+    for shortcut in [
+        "Ctrl+= / Ctrl++",
+        "Ctrl+−",
+        "Ctrl+0",
+        "Ctrl+Y / Ctrl+Shift+Z",
+    ] {
+        shortcuts.get_by_label(shortcut);
+    }
 }
 
 fn open_canvas_command(h: &mut Harness<FlowsheetApp>, command: &str) {
@@ -2546,6 +2790,31 @@ fn dragging_from_outlet_to_inlet_creates_a_stream() {
     let ed = h.state().editor();
     let s = ed.fs.stream_at(a).expect("stream created");
     assert_eq!((s.from, s.to), (a, b));
+}
+
+#[test]
+fn comfortable_density_expands_canvas_port_targets() {
+    for (density, connects) in [("Compact", false), ("Comfortable", true)] {
+        let mut h = harness(
+            two_units(UnitKind::Feed, UnitKind::Product),
+            egui::Theme::Dark,
+        );
+        open_preferences(&mut h);
+        choose_preference(&mut h, "Density", density);
+        key(&mut h, Key::Escape);
+        h.run();
+        let a = PortRef::new(unit_of_kind(&h, UnitKind::Feed), 0);
+        let b = PortRef::new(unit_of_kind(&h, UnitKind::Product), 0);
+        let offset = vec2(12.0, 0.0);
+        let (pa, pb) = (nozzle(&h, a) + offset, nozzle(&h, b) - offset);
+        drag(&mut h, pa, pb);
+        let stream = h.state().editor().fs.stream_at(a);
+        assert_eq!(
+            stream.map(|stream| (stream.from, stream.to)),
+            connects.then_some((a, b)),
+            "{density}"
+        );
+    }
 }
 
 #[test]

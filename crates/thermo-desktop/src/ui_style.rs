@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use crate::appearance::ThemePreset;
+use crate::preferences::{Appearance, Density};
 use crate::symbols::Theme as Palette;
 
 pub(crate) const PANEL_TOP_SPACE: f32 = 6.0;
@@ -14,14 +15,26 @@ pub(crate) const TAG_WIDTH: f32 = 110.0;
 pub(crate) const NUMBER_WIDTH: f32 = 90.0;
 pub(crate) const NARROW_INSPECTOR_WIDTH: f32 = 260.0;
 
-pub(crate) fn install(ui: &mut Ui, preset: Option<ThemePreset>) {
+fn dimensions_id() -> Id {
+    Id::unique("desktop_style_dimensions")
+}
+
+pub(crate) fn density(ui: &Ui) -> Density {
+    ui.data(|data| data.get_temp::<(Density, u8)>(dimensions_id()))
+        .map_or(Density::default(), |(density, _)| density)
+}
+
+pub(crate) fn install(ui: &mut Ui, preset: Option<ThemePreset>, appearance: Appearance) {
     let ctx = ui.ctx();
+    let dimensions = dimensions_id();
+    let typography = (appearance.density, appearance.smallest_text);
+    if ctx.data(|data| data.get_temp(dimensions)) != Some(typography) {
+        ctx.all_styles_mut(|style| apply(style, typography.0, typography.1));
+        ctx.data_mut(|data| data.insert_temp(dimensions, typography));
+    }
     let installed = Id::unique("desktop_style_installed");
     let previous = ctx.data(|data| data.get_temp::<Option<ThemePreset>>(installed));
     if previous != Some(preset) {
-        if previous.is_none() {
-            ctx.all_styles_mut(engineering_desktop_style::apply);
-        }
         let mut palette = None;
         for base in [Theme::Light, Theme::Dark] {
             let selected = preset.filter(|preset| preset.base() == base);
@@ -46,6 +59,19 @@ pub(crate) fn install(ui: &mut Ui, preset: Option<ThemePreset>) {
     }
     // Both the root UI and context-owned popups use the selected style.
     ui.set_style(ctx.global_style());
+}
+
+fn apply(style: &mut Style, density: Density, smallest_text: u8) {
+    engineering_desktop_style::apply(style);
+    let smallest_text = f32::from(smallest_text);
+    for font in style.text_styles.values_mut() {
+        font.size = font.size.max(smallest_text);
+    }
+    if density == Density::Comfortable {
+        style.spacing.item_spacing = vec2(8.0, 6.0);
+        style.spacing.button_padding = vec2(8.0, 4.0);
+        style.spacing.interact_size.y = 28.0;
+    }
 }
 
 pub(crate) fn menu(style: &mut Style) {
