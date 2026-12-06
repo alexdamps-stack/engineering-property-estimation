@@ -229,26 +229,28 @@ mod tests {
         for preset in ThemePreset::ALL {
             let mut visuals = preset.base().default_visuals();
             let theme = preset.style(&mut visuals);
-            for ink in [theme.numeric_ink, theme.method_ink, theme.operating_ink] {
-                for surface in [
-                    visuals.panel_fill,
-                    visuals.extreme_bg_color,
-                    visuals.selection.bg_fill,
-                ] {
-                    let foreground = luminance(ink);
-                    let background = luminance(surface);
-                    let ratio =
-                        (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
-                    let minimum = if preset == ThemePreset::HighContrast {
-                        7.0
-                    } else {
-                        4.5
-                    };
-                    assert!(
-                        ratio >= minimum,
-                        "{preset:?}: {ink:?} on {surface:?} has {ratio:.2}:1 contrast"
-                    );
-                }
+            let surfaces = [
+                visuals.panel_fill,
+                visuals.extreme_bg_color,
+                visuals.selection.bg_fill,
+            ];
+            let semantic_pairs = [theme.numeric_ink, theme.method_ink, theme.operating_ink]
+                .into_iter()
+                .flat_map(|ink| surfaces.map(|surface| (ink, surface)));
+            let minimum = if preset == ThemePreset::HighContrast {
+                7.0
+            } else {
+                4.5
+            };
+            for (ink, surface) in semantic_pairs.chain([(theme.on_accent(), theme.select)]) {
+                let foreground = luminance(ink);
+                let background = luminance(surface);
+                let ratio =
+                    (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
+                assert!(
+                    ratio >= minimum,
+                    "{preset:?}: {ink:?} on {surface:?} has {ratio:.2}:1 contrast"
+                );
             }
         }
     }

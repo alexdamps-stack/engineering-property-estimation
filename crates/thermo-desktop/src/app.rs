@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Id, Key, Modifiers, Panel, Response, RichText, ScrollArea, Sense, Stroke, Ui,
-    ViewportCommand, accesskit::Role, vec2,
+    self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand,
+    accesskit::Role, vec2,
 };
 use flowsheet_core::{CalculationStatus, PaletteCategory, UnitId, UnitKind};
 use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
@@ -16,7 +16,7 @@ use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_u
 use crate::canvas;
 use crate::canvas_dialog::CanvasDialog;
 use crate::component_editor::ComponentEditor;
-use crate::editor::{Editor, Selection, SolveBlocker};
+use crate::editor::{Editor, Selection};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::model_editor::ModelEditor;
@@ -27,10 +27,10 @@ use crate::property_analysis::PropertyAnalysis;
 use crate::stream_overlay::StreamOverlay;
 use crate::symbols::{Theme, draw_palette_unit};
 use crate::ui_style;
-use crate::units::DisplayUnitsExt;
 use crate::workspace_layout::WorkspaceLayout;
 
 pub(crate) mod commands;
+mod toolbar;
 use commands::{CommandDialog, CommandId, Workbench};
 
 /// File-name suffix proposed for project files.
@@ -95,6 +95,7 @@ pub struct FlowsheetApp {
     preferences_window: Option<PreferencesWindow>,
     restore_interface_scale: bool,
     stream_overlay: StreamOverlay,
+    zoom_draft: Option<String>,
 }
 
 impl FlowsheetApp {
@@ -294,58 +295,27 @@ impl eframe::App for FlowsheetApp {
             self.editor.status = Some("Project inputs changed. Start a new model review.".into());
         }
         let cancel_solve_on_escape = self.editor.is_solving()
-            && CommandId::CancelSolve.command().shortcut_pressed(&ctx)
             && !self.dialog_open()
-            && !ctx.egui_wants_keyboard_input();
+            && !self.editing_project_properties()
+            && !ctx.text_edit_focused();
         self.update_title(&ctx);
 
-        let menu_width = menu_bar::width(ui);
-        let tab_width = menu_bar::button_row_width(
-            ui,
-            [
-                WorkspaceTab::Flowsheet.label(),
-                WorkspaceTab::Properties.label(),
-            ],
-        );
-        if ctx.content_rect().height() < 450.0 && ui.available_width() >= menu_width + tab_width {
-            // Share the header row at larger scales to leave room for the inspector and results.
-            Panel::top("menu").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let width =
-                        menu_width.max((ui.available_width() - ui.spacing().item_spacing.x) / 2.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(width, ui.spacing().interact_size.y),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| self.menu_bar(ui),
-                    );
-                    self.workspace_tabs(ui);
-                });
-            });
-        } else {
-            Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-            Panel::top("workspace_tabs").show(ui, |ui| self.workspace_tabs(ui));
-        }
+        let popup_open = egui::Popup::is_any_open(&ctx);
+        Panel::top("menu").show(ui, |ui| self.workspace_header(ui));
+        Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         match self.workspace_tab {
-            WorkspaceTab::Flowsheet => self.show_flowsheet(ui, &ctx, cancel_solve_on_escape),
+            WorkspaceTab::Flowsheet => self.show_flowsheet(ui, &ctx),
             WorkspaceTab::Properties => {
                 self.show_status_bar(ui);
-                if self.editor.package.is_some()
-                    && !self.editing_project_properties()
-                    && self.model_editor.is_none()
-                {
-                    Panel::top("properties_toolbar").show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| solve_controls(ui, &mut self.editor));
-                    });
-                    if cancel_solve_on_escape
-                        && CommandId::CancelSolve.command().shortcut_pressed(&ctx)
-                    {
-                        CommandId::CancelSolve.command().execute(self, &ctx, None);
-                    }
-                }
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.add_enabled_ui(!self.dialog_open(), |ui| self.show_project_properties(ui));
                 });
             }
+        }
+        // Menus, dropdowns and workspace controls get first use of Escape.
+        let cancel = CommandId::CancelSolve.command();
+        if cancel_solve_on_escape && !popup_open && cancel.take_shortcut(&ctx) {
+            cancel.execute(self, &ctx, None);
         }
 
         self.confirm_window(&ctx);
@@ -410,6 +380,29 @@ impl FlowsheetApp {
         self.workspace_tab = tab;
     }
 
+    fn workspace_header(&mut self, ui: &mut Ui) {
+        let labels = [
+            WorkspaceTab::Flowsheet.label(),
+            WorkspaceTab::Properties.label(),
+        ];
+        if menu_bar::width(ui) + menu_bar::button_row_width(ui, labels) > ui.available_width() {
+            // Tighten horizontal spacing at high interface scales, preserving text and height.
+            ui.spacing_mut().button_padding.x = 1.0;
+            ui.spacing_mut().item_spacing.x = 1.0;
+        }
+        let menu_width = menu_bar::width(ui);
+        let tab_width = menu_bar::button_row_width(ui, labels);
+        ui.horizontal(|ui| {
+            let width = menu_width.max(ui.available_width() - tab_width);
+            ui.allocate_ui_with_layout(
+                vec2(width, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| self.menu_bar(ui),
+            );
+            self.workspace_tabs(ui);
+        });
+    }
+
     fn workspace_tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -433,6 +426,7 @@ impl FlowsheetApp {
                     });
                 if response.clicked() || arrow {
                     let target = if arrow {
+                        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
                         other.request_focus();
                         if tab == WorkspaceTab::Flowsheet {
                             WorkspaceTab::Properties
@@ -586,8 +580,7 @@ impl FlowsheetApp {
         }
     }
 
-    fn show_flowsheet(&mut self, ui: &mut Ui, ctx: &egui::Context, cancel_solve_on_escape: bool) {
-        Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+    fn show_flowsheet(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let dialog_open = self.dialog_open();
         let mut overlay = self.stream_overlay.data(&mut self.editor);
         if let Some(data) = &overlay
@@ -645,10 +638,6 @@ impl FlowsheetApp {
                 canvas::show_revealing(ui, &mut self.editor, dialog_open, reveal, overlay.as_ref());
             commands::canvas_menu(self, &response, menu, dialog_open);
         });
-        // Let the menu bar, canvas and dialogs handle their own Escape first.
-        if cancel_solve_on_escape && CommandId::CancelSolve.command().shortcut_pressed(ctx) {
-            self.editor.cancel_solve();
-        }
         if reveal.is_some() {
             // Opening the inspector can grow it over several layout passes.
             if self.editor.canvas_rect == previous_canvas && !ctx.will_discard() {
@@ -683,7 +672,9 @@ impl FlowsheetApp {
                         rows(ui, &[Delete, Rename]);
                     }
                     Menu::View => {
-                        rows(ui, &[Fit, CopyTable]);
+                        rows(ui, &[Fit, ZoomOut, ZoomIn, ZoomReset]);
+                        ui.separator();
+                        rows(ui, &[CopyTable]);
                         ui.separator();
                         menu_bar::submenu(ui, "Stream overlay", |ui| {
                             rows(ui, &StreamOverlay::ALL.map(Overlay));
@@ -744,53 +735,6 @@ impl FlowsheetApp {
         );
     }
 
-    fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("New")
-                .on_hover_text("New project: choose components and package (Ctrl+N)")
-                .clicked()
-            {
-                self.begin_project_setup();
-            }
-            if ui
-                .button("Open")
-                .on_hover_text("Open a project file (Ctrl+O)")
-                .clicked()
-            {
-                self.request(Pending::Open);
-            }
-            if ui
-                .button("Save")
-                .on_hover_text("Save the project (Ctrl+S)")
-                .clicked()
-            {
-                self.save(false);
-            }
-            ui.separator();
-            let ed = &mut self.editor;
-            solve_controls(ui, ed);
-            ui.separator();
-            if ui.button("Fit view").clicked() {
-                ed.fit_requested = true;
-            }
-            ui.label(RichText::new(format!("{:.0} %", ed.viewport.zoom * 100.0)).weak());
-            ui.checkbox(&mut self.workspace_layout.inspector.visible, "Inspector")
-                .on_hover_text("Show or hide the properties inspector");
-            ui.checkbox(&mut self.workspace_layout.palette.visible, "Palette")
-                .on_hover_text("Show or hide the unit operation palette");
-            ui.checkbox(&mut self.workspace_layout.results.visible, "Results")
-                .on_hover_text("Show or hide messages and the stream table");
-            ui.separator();
-            let units_width = crate::dropdown::inline_width(ui, "Units:", ed.units.label());
-            ui.allocate_ui_with_layout(
-                vec2(units_width, ui.spacing().interact_size.y),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| panels::units_dropdown(ui, &mut ed.units),
-            );
-        });
-    }
-
     fn confirm_window(&mut self, ctx: &egui::Context) {
         let Some(action) = self.confirm.clone() else {
             return;
@@ -829,31 +773,6 @@ impl FlowsheetApp {
             None => {}
         }
     }
-}
-
-fn solve_button(ui: &mut Ui, ed: &mut Editor, label: &str) -> Response {
-    let blocker = ed.solve_blocker();
-    let solve = ui.add_enabled(blocker.is_none(), egui::Button::new(label));
-    match blocker {
-        Some(SolveBlocker::Running) => solve.on_disabled_hover_text("A calculation is running."),
-        Some(SolveBlocker::Prerequisite(reason)) => solve.on_disabled_hover_text(reason),
-        None => solve.on_hover_text("Calculate the flowsheet in the background"),
-    }
-}
-
-fn solve_controls(ui: &mut Ui, ed: &mut Editor) {
-    if solve_button(ui, ed, "Solve (F5)").clicked() {
-        ed.start_solve(Some(ui.ctx().clone()));
-    }
-    if ui
-        .add_enabled(ed.is_solving(), egui::Button::new("Cancel"))
-        .on_hover_text("Stop the calculation; results stay as they were (Esc)")
-        .clicked()
-    {
-        ed.cancel_solve();
-    }
-    ui.checkbox(&mut ed.auto_solve, "Auto-solve")
-        .on_hover_text("Recalculate after each completed edit");
 }
 
 fn status_bar(ui: &mut Ui, ed: &mut Editor, messages_enabled: bool) -> bool {

@@ -709,7 +709,7 @@ fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
     key(&mut h, Key::ArrowRight);
     key(&mut h, Key::ArrowRight);
     key(&mut h, Key::Enter);
-    for _ in 0..2 {
+    for _ in 0..5 {
         key(&mut h, Key::ArrowDown);
     }
     key(&mut h, Key::ArrowRight);
@@ -1331,19 +1331,19 @@ fn demonstration_stays_visible_with_inspector_at_desktop_window_sizes() {
     assert!(dropdown_trigger(&h, "Units:").rect().right() <= 800.0);
     let narrow_canvas = h.state().editor().canvas_rect;
 
-    // Tab from Fit view to the Inspector checkbox and activate it by keyboard.
+    // Tab from Fit view to the Inspector toggle and activate it by keyboard.
     h.get_by_label("Fit view").focus();
     h.run();
     for _ in 0..4 {
         key(&mut h, Key::Tab);
-        if h.get_by_role_and_label(Role::CheckBox, "Inspector")
+        if h.get_by_role_and_label(Role::Button, "Inspector")
             .is_focused()
         {
             break;
         }
     }
     assert!(
-        h.get_by_role_and_label(Role::CheckBox, "Inspector")
+        h.get_by_role_and_label(Role::Button, "Inspector")
             .is_focused()
     );
     key(&mut h, Key::Space);
@@ -1365,15 +1365,17 @@ fn demonstration_stays_visible_with_inspector_at_desktop_window_sizes() {
     drag(&mut h, corner, corner + vec2(80.0, 0.0));
     let manual_view = h.state().editor().viewport;
     assert_ne!(manual_view.pan, zoomed.pan);
-    let inspector = h.get_by_role_and_label(Role::CheckBox, "Inspector").rect();
+    let inspector = h.get_by_role_and_label(Role::Button, "Inspector").rect();
     click_at(&mut h, inspector.center());
     assert_eq!(h.state().editor().viewport, manual_view);
     h.get_by_role_and_label(Role::TextInput, "Tag");
     assert_edit_retained(&h);
 
     click_at(&mut h, inspector.center());
-    h.get_by_role_and_label(Role::CheckBox, "Inspector").focus();
+    h.get_by_role_and_label(Role::Button, "Inspector").focus();
     h.run();
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(dropdown_has_focus(&h, "Units:"));
     key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
     assert!(h.get_by_label("Fit view").is_focused());
     key(&mut h, Key::Enter);
@@ -1383,7 +1385,8 @@ fn demonstration_stays_visible_with_inspector_at_desktop_window_sizes() {
     assert_edit_retained(&h);
 
     h.set_size(WINDOW).run();
-    click_at(&mut h, inspector.center());
+    h.get_by_role_and_label(Role::Button, "Inspector").click();
+    h.run();
     let fit = h.get_by_label("Fit view").rect();
     click_at(&mut h, fit.center());
     assert_equipment_visible(&h);
@@ -1410,11 +1413,11 @@ fn palette_and_results_toggle_without_disturbing_the_project() {
         h.set_size(window).run();
         let open = h.state().editor().canvas_rect;
         // The toolbar exposes the panel controls in the normal tab sequence.
-        h.get_by_role_and_label(Role::CheckBox, "Inspector").focus();
+        h.get_by_role_and_label(Role::Button, "Inspector").focus();
         h.run();
         for label in ["Palette", "Results"] {
             key(&mut h, Key::Tab);
-            assert!(h.get_by_role_and_label(Role::CheckBox, label).is_focused());
+            assert!(h.get_by_role_and_label(Role::Button, label).is_focused());
             key(&mut h, Key::Space);
         }
         assert!(h.query_by_label("Unit operations").is_none());
@@ -1424,7 +1427,7 @@ fn palette_and_results_toggle_without_disturbing_the_project() {
         assert!(closed.height() > open.height());
 
         for label in ["Palette", "Results"] {
-            let control = h.get_by_role_and_label(Role::CheckBox, label).rect();
+            let control = h.get_by_role_and_label(Role::Button, label).rect();
             assert!(egui::Rect::from_min_size(Pos2::ZERO, window).contains_rect(control));
             click_at(&mut h, control.center());
         }
@@ -1491,7 +1494,7 @@ fn workspace_layout_survives_relaunch_and_smaller_window_clamping() {
     let mut storage = LayoutStorage::default();
     let controls = ["Palette", "Inspector", "Results"];
     for label in controls {
-        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.get_by_role_and_label(Role::Button, label).click();
         h.run();
     }
     assert!(!h.state().editor().is_modified());
@@ -1510,7 +1513,7 @@ fn workspace_layout_survives_relaunch_and_smaller_window_clamping() {
     assert!(h.query_by_label("Default model · PR-BM").is_none());
     assert!(h.query_by_label("Stream table").is_none());
     for label in controls {
-        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.get_by_role_and_label(Role::Button, label).click();
         h.run();
     }
     h.get_by_label("Unit operations");
@@ -1667,7 +1670,9 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
     key(&mut h, Key::ArrowRight);
     key(&mut h, Key::ArrowRight);
     key(&mut h, Key::Space);
-    key(&mut h, Key::ArrowDown);
+    for _ in 0..4 {
+        key(&mut h, Key::ArrowDown);
+    }
     assert!(
         h.get_by_label("Copy stream table (tab-separated)")
             .is_focused()
@@ -3498,7 +3503,6 @@ fn valve_specification_is_edited_from_the_properties_panel() {
 #[test]
 fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::NodeT;
 
     for theme in [egui::Theme::Light, egui::Theme::Dark] {
         for (window, scale) in [
@@ -3535,7 +3539,7 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             assert!(viewport.contains_rect(units));
             assert!(viewport.contains_rect(units_label));
             assert!((units.center().y - units_label.center().y).abs() <= 1.0);
-            assert!(h.get_by_label("Cancel").accesskit_node().is_disabled());
+            assert!(h.query_by_label("Cancel").is_none());
 
             tab_to_dropdown(&mut h, "Units:");
             key(&mut h, Key::Enter);
@@ -4325,6 +4329,30 @@ fn snapshot_demonstration_light() {
 }
 
 #[test]
+fn snapshot_toolbar_blueprint() {
+    snapshot_toolbar_preset("Blueprint", "toolbar_blueprint");
+}
+
+#[test]
+fn snapshot_toolbar_drafting_paper() {
+    snapshot_toolbar_preset("DraftingPaper", "toolbar_drafting_paper");
+}
+
+#[test]
+fn snapshot_toolbar_high_contrast() {
+    snapshot_toolbar_preset("HighContrast", "toolbar_high_contrast");
+}
+
+fn snapshot_toolbar_preset(preset: &str, name: &str) {
+    let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), preset.into())]));
+    let mut h = harness(
+        FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Dark,
+    );
+    check_snapshot(&mut h, name);
+}
+
+#[test]
 fn snapshot_palette_dark() {
     snapshot_palette(egui::Theme::Dark, "palette_dark");
 }
@@ -4344,7 +4372,7 @@ fn snapshot_palette(theme: egui::Theme, name: &str) {
     use egui::accesskit::Role;
 
     let mut h = harness_at_size(FlowsheetApp::default(), theme, vec2(1280.0, 900.0));
-    h.get_by_role_and_label(Role::CheckBox, "Results").click();
+    h.get_by_role_and_label(Role::Button, "Results").click();
     h.run();
     h.event(Event::PointerGone);
     h.run();
@@ -4382,7 +4410,7 @@ fn snapshot_palette_at_minimum_width_and_larger_scale() {
         );
     }
     let mut h = harness_at_scale(app, egui::Theme::Dark, vec2(800.0, 500.0), 1.25);
-    h.get_by_role_and_label(Role::CheckBox, "Results").click();
+    h.get_by_role_and_label(Role::Button, "Results").click();
     h.run();
     let edge = h.state().editor().canvas_rect.left_center() - vec2(2.0, 0.0);
     drag(&mut h, edge, edge - vec2(80.0, 0.0));
@@ -5611,6 +5639,8 @@ fn exchanger_shows_transferred_duty_in_display_units() {
 
 #[test]
 fn cancel_stops_a_running_solve_without_changing_results() {
+    use egui_kittest::kittest::NodeT;
+
     // Keep the solve running across the two UI frames needed to click Cancel.
     let mut h = harness(
         FlowsheetApp::with_recycle_demonstration(),
@@ -5619,12 +5649,214 @@ fn cancel_stops_a_running_solve_without_changing_results() {
     h.state_mut().editor_mut().start_solve(None);
     h.step();
     assert!(h.state().editor().is_solving());
+    assert!(h.query_by_label("Solve (F5)").is_none());
+    assert!(
+        h.get_by_label("Cancel")
+            .accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .starts_with("Solving ")
+    );
     h.get_by_label("Cancel").click();
     h.step();
     let ed = h.state().editor();
     assert!(!ed.is_solving());
     assert!(ed.results.is_none());
     assert!(ed.status.as_deref().unwrap().contains("cancelled"));
+    h.run();
+    assert!(h.query_by_label("Cancel").is_none());
+    h.get_by_label("Solve (F5)");
+}
+
+#[test]
+fn shared_toolbar_and_workspace_tabs_fit_in_comfortable_density_at_high_scale() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
+    let storage = LayoutStorage(BTreeMap::from([(
+        "desktop_appearance_v1".into(),
+        "(density: Comfortable)".into(),
+    )]));
+    let labels = [
+        "New",
+        "Open",
+        "Save",
+        "Undo",
+        "Redo",
+        "Solve (F5)",
+        "Auto-solve",
+        "Zoom out",
+        "Zoom percentage",
+        "Zoom in",
+        "Fit view",
+        "Inspector",
+        "Palette",
+        "Results",
+    ];
+    for scale in [1.5, 2.0] {
+        let mut h = harness_at_scale(
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+            egui::Theme::Light,
+            vec2(800.0, 500.0),
+            scale,
+        );
+        assert_eq!(h.ctx.global_style().spacing.interact_size.y, 28.0);
+        let viewport = h.ctx.content_rect();
+        let help = h.get_by_role_and_label(Role::MenuItem, "Help").rect();
+        let tabs = h.get_by_role_and_label(Role::TabList, "Workspace");
+        for label in ["Flowsheet", "Properties"] {
+            let rect = tabs.get_by_role_and_label(Role::Tab, label).rect();
+            assert!(viewport.contains_rect(rect), "{scale}: {label} {rect:?}");
+            assert!((rect.center().y - help.center().y).abs() <= 1.0);
+            assert!(rect.left() >= help.right());
+        }
+
+        let rects = labels.map(|label| {
+            let rect = h.get_by_label(label).rect();
+            assert!(viewport.contains_rect(rect), "{scale}: {label} {rect:?}");
+            rect
+        });
+        for (index, rect) in rects.iter().enumerate() {
+            assert!(
+                rects[index + 1..]
+                    .iter()
+                    .all(|other| !rect.intersects(*other))
+            );
+        }
+        assert!(viewport.contains_rect(dropdown_trigger(&h, "Units:").rect()));
+        assert!(viewport.right() - h.get_by_label("Results").rect().right() <= 16.0);
+        let inspector = h.get_by_role_and_label(Role::Button, "Inspector");
+        assert_eq!(
+            inspector.accesskit_node().data().toggled(),
+            Some(Toggled::True)
+        );
+        inspector.focus();
+        h.run();
+        key(&mut h, Key::Space);
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "Inspector")
+                .accesskit_node()
+                .data()
+                .toggled(),
+            Some(Toggled::False),
+        );
+
+        h.get_by_role_and_label(Role::Tab, "Flowsheet").focus();
+        h.run();
+        key(&mut h, Key::ArrowRight);
+        let properties = h.get_by_role_and_label(Role::Tab, "Properties");
+        assert!(properties.is_focused());
+        assert_eq!(properties.accesskit_node().is_selected(), Some(true));
+        for (label, before) in labels.into_iter().zip(rects) {
+            let widget = h.get_by_label(label);
+            assert_eq!(widget.rect(), before, "{label}");
+            if matches!(
+                label,
+                "Zoom out"
+                    | "Zoom percentage"
+                    | "Zoom in"
+                    | "Fit view"
+                    | "Inspector"
+                    | "Palette"
+                    | "Results"
+            ) {
+                let node = widget.accesskit_node();
+                assert!(node.is_disabled(), "{label}");
+                assert_eq!(node.data().description(), Some("Open the flowsheet first."));
+            }
+        }
+        assert!(!h.get_by_label("Save").accesskit_node().is_disabled());
+        assert!(!h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
+        key(&mut h, Key::ArrowLeft);
+        assert!(h.get_by_role_and_label(Role::Tab, "Flowsheet").is_focused());
+    }
+}
+
+#[test]
+fn canvas_zoom_commands_and_percentage_share_the_viewport() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let field_label = "Zoom percentage";
+    let view = |h: &Harness<FlowsheetApp>| h.state().editor().viewport;
+    let fitted = view(&h);
+    let center = h.state().editor().canvas_rect.center();
+    let world = fitted.to_world(h.state().editor().canvas_rect, center);
+    let assert_center = |h: &Harness<FlowsheetApp>| {
+        assert!(to_screen(h, world).distance(center) < 0.001);
+    };
+
+    h.get_by_role_and_label(Role::Button, "Zoom in").click();
+    h.run();
+    assert!(view(&h).zoom > fitted.zoom);
+    assert_center(&h);
+    click_at(&mut h, center);
+    assert!(
+        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+            .is_focused()
+    );
+    key(&mut h, Key::Minus);
+    assert!((view(&h).zoom - fitted.zoom).abs() < 0.001);
+    key_with_modifiers(&mut h, Key::Plus, Modifiers::SHIFT);
+    assert!(view(&h).zoom > fitted.zoom);
+    assert_center(&h);
+    let zoomed = view(&h);
+    key_with_modifiers(&mut h, Key::F10, Modifiers::SHIFT);
+    h.get_by_role(Role::Menu);
+    key(&mut h, Key::Plus);
+    assert_eq!(view(&h), zoomed);
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_role(Role::Menu).is_none());
+    key(&mut h, Key::F);
+    assert_eq!(view(&h), fitted);
+
+    for (text, expected) in [
+        ("900%", 4.0),
+        ("15", 0.25),
+        ("125 %", 1.25),
+        ("invalid", 1.25),
+    ] {
+        h.get_by_role_and_label(Role::TextInput, field_label)
+            .focus();
+        h.run();
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(text.into()));
+        h.run();
+        let before = view(&h);
+        for keycode in [Key::Plus, Key::Minus, Key::F] {
+            key(&mut h, keycode);
+        }
+        assert_eq!(view(&h), before);
+        key(&mut h, Key::Enter);
+        assert_eq!(view(&h).zoom, expected, "{text}");
+        assert_center(&h);
+    }
+    h.get_by_role_and_label(Role::TextInput, field_label)
+        .focus();
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::TextInput, field_label)
+            .accesskit_node()
+            .data()
+            .value(),
+        Some("125 %")
+    );
+    open_menu_path(&mut h, &["View"]);
+    h.get_by_role_and_label(Role::MenuItem, "Zoom to 100 %")
+        .click();
+    h.run();
+    assert_eq!(view(&h).zoom, 1.0);
+    assert_center(&h);
+
+    click_at(&mut h, center);
+    key_with_modifiers(&mut h, Key::Equals, Modifiers::COMMAND);
+    assert_eq!(h.ctx.zoom_factor(), 1.25);
+    assert_eq!(view(&h).zoom, 1.0);
+    key_with_modifiers(&mut h, Key::Minus, Modifiers::COMMAND);
+    assert_eq!(h.ctx.zoom_factor(), 1.0);
+    assert_eq!(view(&h).zoom, 1.0);
 }
 
 #[test]
@@ -6338,7 +6570,7 @@ fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
                 < panel.get_by_label("Change model").rect().top()
         );
         assert!(panel.query_by_label("0.02").is_none());
-        dropdown_trigger(&h, "Units:").focus();
+        panel.get_by_label("Change model").focus();
         h.run();
         key(&mut h, Key::Tab);
         let matrix = h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions");
@@ -6709,7 +6941,7 @@ fn package_assignment_reveals_its_stream_cutter_from_properties() {
     );
     ed.selection = None;
     let mut h = harness(app, egui::Theme::Dark);
-    h.get_by_role_and_label(Role::CheckBox, "Inspector").click();
+    h.get_by_role_and_label(Role::Button, "Inspector").click();
     h.run();
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
@@ -6748,7 +6980,7 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
     h.get_by_label("Unsolved");
     h.get_by_label("Default package · PR-BM");
     let valve = unit_of_kind(&h, UnitKind::Valve);
-    h.get_by_role_and_label(Role::CheckBox, "Results").click();
+    h.get_by_role_and_label(Role::Button, "Results").click();
     h.run();
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();

@@ -107,9 +107,6 @@ pub(crate) fn project_properties(
         });
     }
 
-    section_heading(ui, "Display units");
-    ui.horizontal(|ui| units_dropdown(ui, &mut ed.units));
-
     section_heading(ui, "Reference data");
     if package.variant != PackageChoice::Amine {
         project_section(ui, "Binary interactions", |ui| {
