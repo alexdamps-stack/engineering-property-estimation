@@ -3486,7 +3486,10 @@ fn empty_canvas_context_menu_places_pasted_and_new_units_at_the_anchor() {
     assert_ne!(pasted, feed);
     assert_eq!(ed.layout[&pasted], second);
     key(&mut h, Key::Slash);
-    assert!(h.get_by_role_and_label(Role::TextInput, "Filter units").is_focused());
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, "Filter units")
+            .is_focused()
+    );
 }
 
 #[test]
@@ -4659,10 +4662,6 @@ fn palette_filter_announces_results_restores_collapse_and_places_with_enter() {
     h.run();
     assert!(!h.state().palette_category_open(PaletteCategory::Separators));
     assert!(h.query_by_label("Recent").is_none());
-    assert_eq!(
-        h.get_by_role(Role::Status).accesskit_node().data().live(),
-        Some(Live::Polite)
-    );
 
     // Native backends can deliver both the key and its produced text.
     h.event(Event::Text("/".into()));
@@ -4674,7 +4673,9 @@ fn palette_filter_announces_results_restores_collapse_and_places_with_enter() {
     h.event(Event::Text("sEpArAtOrS".into()));
     h.run();
     let count = PaletteCategory::Separators.kinds().count();
-    h.get_by_role_and_label(Role::Status, &format!("{count} matching units"));
+    let status_label = format!("{count} matching units");
+    let status = h.get_by_role_and_label(Role::Status, &status_label);
+    assert_eq!(status.accesskit_node().data().live(), Some(Live::Polite));
     // The whole category matches, even a unit whose name lacks the query.
     h.get_by_role_and_label(Role::Button, UnitKind::Decanter.label());
     assert!(h.query_by_role_and_label(Role::Button, "Feed").is_none());
