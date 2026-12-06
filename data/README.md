@@ -1,5 +1,38 @@
 # Component and interaction data
 
+## Local Aspen catalog
+
+The simulator can use a private component and reaction catalog prepared from an
+Aspen component archive and an Aspen reaction SQLite export.
+Keep both source databases and the generated catalog outside the repository.
+
+Run `python3 scripts/import-local-catalog.py COMPONENTS.sqlite REACTIONS.sqlite nasa_gas.yaml OUTPUT`
+with Python 3.11 or later and PyYAML. Use the
+[pinned Cantera caloric source](https://raw.githubusercontent.com/Cantera/cantera/4a8358eb80cfeb50474386b5f9ec0b3a83519889/data/nasa_gas.yaml).
+The import checks CAS, formula, source units and NASA7 temperature coverage for
+the mapped compounds, and retains the source record and database hashes. Place
+the output at `%LOCALAPPDATA%/property-estimation-prototype/local-catalog.json`
+on Windows or `${XDG_DATA_HOME:-~/.local/share}/property-estimation-prototype/local-catalog.json`
+on Linux and WSL. Set `FLOWSHEET_LOCAL_CATALOG` to use another file. Restart the
+simulator after replacing the catalog.
+
+Imported neutral compounds have `aspen:` IDs and are available in PR, PR-BM,
+and SRK. Supply cubic interaction values or an explicit approximation as usual.
+Models need their own data for activity coefficients, transport, and engineering
+liquid density. A project that uses an imported component needs the same local
+catalog on the machine that opens it.
+
+In a conversion, equilibrium, or kinetic reactor, **Add from reaction database**
+lists balanced equations whose components are all selected. Selecting a reaction
+copies its coefficients into the editable reactor specification. Equilibrium
+reactors derive the default constant from Gibbs energies. Conversion and kinetic
+reactors require independent conversion or rate inputs. **Add reaction** starts a
+blank custom equation. Ionic and solid reaction records require a compatible
+property package. Encoded constants and case-specific rate laws require
+independently verified units and conventions before import.
+
+## Embedded data
+
 The provisional [source extract](source-extracts/components.provisional.json) contains eight CAS-matched component constant records from pinned CoolProp 7.2.0 data and gas-phase NASA7 records from pinned Cantera 3.2.0 data. Upstream license notices are retained alongside it.
 
 The Rust engine evaluates the embedded data directly. The [independent validation workflow](../validation/clapeyron-checks.md) uses Clapeyron.jl to generate references. CoolProp supplies upstream component constants and liquid correlations.

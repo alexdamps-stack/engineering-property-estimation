@@ -372,7 +372,7 @@ fn package_identity(ui: &mut Ui, package: &PackageSelection, provenance: Option<
 }
 
 fn pure_components(ui: &mut Ui, package: &PackageSelection, units: DisplayUnits) {
-    let (Ok(mut ids), Ok(db)) = (component_database(), ComponentDatabase::embedded()) else {
+    let (Ok(mut ids), Ok(db)) = (component_database(), ComponentDatabase::simulation()) else {
         ui.label("The component database is unavailable.");
         return;
     };

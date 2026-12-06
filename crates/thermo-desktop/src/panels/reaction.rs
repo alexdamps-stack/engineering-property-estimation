@@ -12,6 +12,7 @@ use flowsheet_core::{
     KineticReaction, Kinetics, LhhwTerm, RateBasis, RateLaw, RateTerm, ReactingPhase, Reaction,
     ReactionExtent, UnitSpec,
 };
+use thermo_data::{CatalogReaction, LocalCatalog};
 
 use super::spec::{choice, opt_field};
 use crate::symbols::Theme;
@@ -23,10 +24,11 @@ pub(super) fn chemistry_form(
     spec: &mut UnitSpec,
     components: &[String],
     u: DisplayUnits,
+    catalog_supported: bool,
 ) {
     match spec {
         UnitSpec::ConversionReactor { reactions, .. } => {
-            reactions_form(ui, reactions, components, u)
+            reactions_form(ui, reactions, components, u, catalog_supported)
         }
         UnitSpec::YieldReactor {
             mass_yields,
@@ -34,14 +36,69 @@ pub(super) fn chemistry_form(
             ..
         } => yields_form(ui, mass_yields, inerts, components),
         UnitSpec::EquilibriumReactor { reactions, .. } => {
-            equilibrium_form(ui, reactions, components)
+            equilibrium_form(ui, reactions, components, catalog_supported)
         }
         UnitSpec::GibbsReactor { inerts, .. } => inerts_form(ui, inerts, components),
         UnitSpec::Cstr { kinetics, .. }
         | UnitSpec::PlugFlow { kinetics, .. }
-        | UnitSpec::Batch { kinetics, .. } => kinetics_form(ui, kinetics, components),
+        | UnitSpec::Batch { kinetics, .. } => {
+            kinetics_form(ui, kinetics, components, catalog_supported)
+        }
         _ => {}
     }
+}
+
+fn catalog_choice(
+    ui: &mut Ui,
+    components: &[String],
+    supported: bool,
+) -> Option<&'static CatalogReaction> {
+    if !supported {
+        return None;
+    }
+    let catalog = match LocalCatalog::load() {
+        Ok(Some(catalog)) => catalog,
+        Ok(None) => return None,
+        Err(error) => {
+            ui.label("Reaction catalog unavailable")
+                .on_hover_text(error.to_string());
+            return None;
+        }
+    };
+    let mut matching = catalog
+        .reactions
+        .iter()
+        .filter(|reaction| reaction.matches(components))
+        .peekable();
+    if matching.peek().is_none() {
+        ui.label(
+            RichText::new("No catalog reactions match the selected components.")
+                .small()
+                .weak(),
+        );
+        return None;
+    }
+    let mut choice = None;
+    ComboBox::from_id_salt("catalog_reaction")
+        .selected_text("Add from reaction database")
+        .show_ui(ui, |ui| {
+            for reaction in matching {
+                let preview = equation(&reaction.coefficients).replace(" → ", " -> ");
+                let caption = format!("{} · {preview}", reaction.name);
+                if ui
+                    .selectable_label(false, caption)
+                    .on_hover_text(&reaction.source)
+                    .clicked()
+                {
+                    choice = Some(reaction);
+                }
+            }
+        })
+        .response
+        .on_hover_text(
+            "Copies the balanced equation. Enter any conversion or rate inputs required by this reactor.",
+        );
+    choice
 }
 
 /// Package components followed by any other identifiers the entries name.
@@ -101,7 +158,7 @@ fn entry_rows(
     }
 }
 
-/// `2 methane + oxygen -> ...` with unit coefficients omitted.
+/// `2 methane + oxygen → …` with unit coefficients omitted.
 pub(crate) fn equation(coefficients: &[(String, f64)]) -> String {
     let side = |sign: f64| {
         coefficients
@@ -131,6 +188,7 @@ fn reactions_form(
     reactions: &mut Vec<Reaction>,
     components: &[String],
     u: DisplayUnits,
+    catalog_supported: bool,
 ) {
     ui.add_space(8.0);
     ui.strong("Reactions");
@@ -171,9 +229,10 @@ fn reactions_form(
     if let Some(k) = remove {
         reactions.remove(k);
     }
-    if ui.button("Add reaction").clicked() {
+    let catalog = catalog_choice(ui, components, catalog_supported);
+    if ui.button("Add reaction").clicked() || catalog.is_some() {
         reactions.push(Reaction {
-            coefficients: Vec::new(),
+            coefficients: catalog.map_or_else(Vec::new, |r| r.coefficients.clone()),
             extent: ReactionExtent::Conversion {
                 key: None,
                 fraction: None,
@@ -339,7 +398,12 @@ fn correlation_row(ui: &mut Ui, label: &str, c: &mut Correlation) {
     ui.end_row();
 }
 
-fn equilibrium_form(ui: &mut Ui, reactions: &mut Vec<EquilibriumReaction>, components: &[String]) {
+fn equilibrium_form(
+    ui: &mut Ui,
+    reactions: &mut Vec<EquilibriumReaction>,
+    components: &[String],
+    catalog_supported: bool,
+) {
     ui.add_space(8.0);
     ui.strong("Equilibrium reactions");
     ui.label(
@@ -385,9 +449,10 @@ fn equilibrium_form(ui: &mut Ui, reactions: &mut Vec<EquilibriumReaction>, compo
     if let Some(k) = remove {
         reactions.remove(k);
     }
-    if ui.button("Add reaction").clicked() {
+    let catalog = catalog_choice(ui, components, catalog_supported);
+    if ui.button("Add reaction").clicked() || catalog.is_some() {
         reactions.push(EquilibriumReaction {
-            coefficients: Vec::new(),
+            coefficients: catalog.map_or_else(Vec::new, |r| r.coefficients.clone()),
             constant: EquilibriumConstant::GibbsEnergy,
         });
     }
@@ -500,7 +565,12 @@ const BASES: [(ConcentrationBasis, &str); 6] = [
     (ConcentrationBasis::Fugacity, "Fugacity (Pa)"),
 ];
 
-fn kinetics_form(ui: &mut Ui, kinetics: &mut Kinetics, components: &[String]) {
+fn kinetics_form(
+    ui: &mut Ui,
+    kinetics: &mut Kinetics,
+    components: &[String],
+    catalog_supported: bool,
+) {
     ui.add_space(8.0);
     ui.strong("Kinetic reactions");
     ui.label(
@@ -550,9 +620,10 @@ fn kinetics_form(ui: &mut Ui, kinetics: &mut Kinetics, components: &[String]) {
     if let Some(k) = remove {
         kinetics.reactions.remove(k);
     }
-    if ui.button("Add reaction").clicked() {
+    let catalog = catalog_choice(ui, components, catalog_supported);
+    if ui.button("Add reaction").clicked() || catalog.is_some() {
         kinetics.reactions.push(KineticReaction {
-            coefficients: Vec::new(),
+            coefficients: catalog.map_or_else(Vec::new, |r| r.coefficients.clone()),
             phase: ReactingPhase::Vapor,
             basis: ConcentrationBasis::MolarConcentration,
             rate_basis: RateBasis::ReactorVolume,

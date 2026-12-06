@@ -100,7 +100,10 @@ pub(super) fn unit_properties(
             }
         });
     }
-    chemistry_form(ui, &mut spec, components, u);
+    let catalog_supported = ed.package.as_ref().is_some_and(|p| {
+        p.variant.uses_kij() || p.variant == flowsheet_project::PackageChoice::NrtlIdealGas
+    });
+    chemistry_form(ui, &mut spec, components, u, catalog_supported);
     let field = FieldLookup::finish(ui);
     if let Some((id, rect)) = field {
         ui.scroll_to_rect_animation(rect, None, ScrollAnimation::none());

@@ -105,9 +105,9 @@ impl PackageChoice {
     }
 }
 
-/// Identifiers of all components in the embedded database.
+/// Identifiers of the built-in cubic components and any local imports.
 pub fn available_components() -> Result<Vec<String>, PackageBuildError> {
-    let db = ComponentDatabase::embedded().map_err(|e| PackageBuildError(e.to_string()))?;
+    let db = ComponentDatabase::simulation().map_err(|e| PackageBuildError(e.to_string()))?;
     Ok(db.components().iter().map(|c| c.id().to_string()).collect())
 }
 
@@ -306,7 +306,12 @@ impl PackageInput<'_> {
             let provenance = provenance_of(cubic.model(), data);
             return Ok((Arc::new(cubic), provenance));
         }
-        let db = ComponentDatabase::embedded().map_err(|e| package(&e))?;
+        let db = if self.components.iter().any(|id| id.starts_with("aspen:")) {
+            ComponentDatabase::simulation()
+        } else {
+            ComponentDatabase::embedded()
+        }
+        .map_err(|e| package(&e))?;
         let model = CubicModel::new(
             &db,
             &composition,
