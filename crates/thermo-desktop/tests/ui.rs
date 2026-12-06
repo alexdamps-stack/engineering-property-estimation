@@ -1849,6 +1849,7 @@ fn layout_presets_leave_canvas_space_at_the_minimum_window_and_maximum_scale() {
         vec2(800.0, 500.0),
         2.0,
     );
+    let inspect_height = h.state().editor().canvas_rect.height();
     choose_layout(&mut h, "Canvas only");
     let full = h.state().editor().canvas_rect;
     assert!(full.is_positive());
@@ -1859,8 +1860,11 @@ fn layout_presets_leave_canvas_space_at_the_minimum_window_and_maximum_scale() {
             canvas.width() >= full.width() * 0.4 - 1.0,
             "{preset}: {canvas:?}"
         );
+        // The results controls may use up to half the available height in a
+        // short window. Review still reserves as much room as Inspect here.
+        let minimum_height = inspect_height.max(full.height() * 0.5);
         assert!(
-            canvas.height() >= full.height() * 0.65 - 1.0,
+            canvas.height() >= minimum_height - 1.0,
             "{preset}: {canvas:?}"
         );
         assert!(h.ctx.content_rect().contains_rect(canvas));
