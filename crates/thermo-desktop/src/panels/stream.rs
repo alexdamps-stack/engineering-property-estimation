@@ -19,13 +19,12 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     ui.horizontal(|ui| {
         let label = ui.label("Stream");
         let width = ui.available_width().min(190.0);
-        if ui
+        let tag = ui
             .add(egui::TextEdit::singleline(&mut name).desired_width(width))
             .labelled_by(label.id)
-            .on_hover_text(&stream.name)
-            .changed()
-        {
-            ed.fs.rename_stream(id, &name);
+            .on_hover_text(&stream.name);
+        if tag.changed() {
+            ed.rename(Selection::Stream(id), name.clone(), Some(tag.id));
         }
     });
     let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);

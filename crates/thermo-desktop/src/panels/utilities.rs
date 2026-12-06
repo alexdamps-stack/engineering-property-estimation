@@ -62,8 +62,12 @@ impl UtilityManager {
             }
             if let Some(id) = remove {
                 self.error = ed
-                    .utilities
-                    .remove_profile(&ed.fs, id)
+                    .edit(None, |inputs| {
+                        let tag = &inputs.utilities.profile(id).expect("selected profile").name;
+                        let label = format!("delete {tag} utility profile");
+                        inputs.utilities.remove_profile(&inputs.flowsheet, id)?;
+                        Ok::<_, flowsheet_project::ProjectError>(((), label))
+                    })
                     .err()
                     .map(|e| e.to_string());
             }
@@ -81,9 +85,12 @@ impl UtilityManager {
                 .inner;
             if save {
                 match draft.profile().and_then(|profile| {
-                    ed.utilities
-                        .save_profile(draft.id, profile)
-                        .map_err(|error| error.to_string())
+                    ed.edit(None, |inputs| {
+                        let label = format!("save {} utility profile", profile.name);
+                        inputs.utilities.save_profile(draft.id, profile)?;
+                        Ok::<_, flowsheet_project::ProjectError>(((), label))
+                    })
+                    .map_err(|error| error.to_string())
                 }) {
                     Ok(_) => {
                         self.draft = None;

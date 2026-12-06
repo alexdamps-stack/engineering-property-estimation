@@ -1252,6 +1252,35 @@ impl ResultSet {
         }
     }
 
+    /// Discards values that were stale before traversing history and would
+    /// otherwise become current again. Unaffected results keep their currency,
+    /// and results with a mismatched fingerprint can still be shown as stale.
+    pub fn discard_revalidated(
+        &mut self,
+        old_fs: &Flowsheet,
+        old: &Fingerprints,
+        new_fs: &Flowsheet,
+        new: &Fingerprints,
+    ) {
+        let count = self.units.len() + self.streams.len() + self.energy_streams.len();
+        self.units.retain(|id, result| {
+            old.units.get(id) == Some(&result.fingerprint)
+                || new.units.get(id) != Some(&result.fingerprint)
+        });
+        self.order.retain(|id| self.units.contains_key(id));
+        let retain_stream = |id, fingerprint| {
+            old.stream(old_fs, id) == Some(fingerprint)
+                || new.stream(new_fs, id) != Some(fingerprint)
+        };
+        self.streams
+            .retain(|&id, result| retain_stream(id, result.fingerprint));
+        self.energy_streams
+            .retain(|&id, result| retain_stream(id, result.fingerprint));
+        if self.units.len() + self.streams.len() + self.energy_streams.len() != count {
+            self.recycle = None;
+        }
+    }
+
     /// Currency of a unit result against the current fingerprints.
     pub fn unit_currency(&self, id: UnitId, current: &Fingerprints) -> Currency {
         match self.units.get(&id) {

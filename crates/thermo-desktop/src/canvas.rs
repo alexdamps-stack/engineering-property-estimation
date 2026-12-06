@@ -86,7 +86,7 @@ pub(crate) fn show_revealing(
 
     let before_input = ed.viewport;
     if let Some(id) = reveal
-        && let (Some(unit), Some(&center)) = (ed.fs.unit(id), ed.layout.get(&id))
+        && let (Some(unit), Some(center)) = (ed.fs.unit(id), ed.unit_center(id))
     {
         let bounds = unit_block_rect(unit, center);
         let screen = Rect::from_min_max(
@@ -140,7 +140,7 @@ pub(crate) fn show_revealing(
         // Equipment, unit names and status badges are obstacles.
         let mut taken = Vec::new();
         for u in ed.fs.units() {
-            let Some(&center) = ed.layout.get(&u.id) else {
+            let Some(center) = ed.unit_center(u.id) else {
                 continue;
             };
             let world = unit_block_rect(u, center);
@@ -311,7 +311,7 @@ pub(crate) fn show_revealing(
 
     // Equipment.
     for unit in ed.fs.units() {
-        let Some(&center) = ed.layout.get(&unit.id) else {
+        let Some(center) = ed.unit_center(unit.id) else {
             continue;
         };
         let world = unit_block_rect(unit, center);
@@ -737,33 +737,37 @@ fn handle_edit_input(
     }
 
     if response.dragged() {
-        match ed.drag {
+        match &mut ed.drag {
             Some(Drag::Panning) => ed.viewport.pan += response.drag_delta(),
-            Some(Drag::Moving { unit, grab }) => {
+            Some(Drag::Moving { grab, center, .. }) => {
                 if let Some(pointer) = response.interact_pointer_pos() {
                     let world = ed.viewport.to_world(canvas, pointer);
                     // Snap while dragging so lines stay square on the grid.
-                    ed.layout.insert(unit, snap(world - grab));
+                    *center = snap(world - *grab);
                 }
             }
             _ => {}
         }
     }
 
-    if response.drag_stopped()
-        && let Some(Drag::Connecting { from }) = ed.drag.take()
-        && let Some(to) = response
-            .interact_pointer_pos()
-            .and_then(|p| port_at(ed, canvas, p))
-    {
-        ed.connect(from, to);
+    if response.drag_stopped() {
+        match ed.drag.take() {
+            Some(Drag::Connecting { from }) => {
+                if let Some(to) = response
+                    .interact_pointer_pos()
+                    .and_then(|p| port_at(ed, canvas, p))
+                {
+                    ed.connect(from, to);
+                }
+            }
+            Some(Drag::Moving { unit, center, .. }) => ed.move_unit(unit, center),
+            _ => {}
+        }
     }
 
     if !dialog_open && !ui.ctx().egui_wants_keyboard_input() {
-        // There is no undo yet, so deletion needs a deliberate key on the
-        // canvas: Delete only (not Backspace, which follows text edits in
-        // the properties panel), and only while the pointer is over the
-        // canvas.
+        // Keep Delete scoped to the canvas. Backspace follows text editing
+        // conventions in the properties panel.
         if response.hovered() {
             crate::app::commands::delete_on_canvas(ui.ctx(), ed);
         }
@@ -784,14 +788,14 @@ fn start_drag(ed: &mut Editor, canvas: Rect, origin: Pos2) -> Drag {
         ed.selection = Some(Selection::Unit(unit));
         let center = ed.layout.get(&unit).copied().unwrap_or_default();
         let grab = ed.viewport.to_world(canvas, origin) - center;
-        return Drag::Moving { unit, grab };
+        return Drag::Moving { unit, grab, center };
     }
     Drag::Panning
 }
 
 fn port_world(ed: &Editor, port: PortRef) -> Option<(Pos2, Vec2)> {
     let unit = ed.fs.unit(port.unit)?;
-    let center = *ed.layout.get(&port.unit)?;
+    let center = ed.unit_center(port.unit)?;
     Some((
         unit_port_pos(unit, center, port.port),
         unit_port_exit(unit, port.port),
@@ -843,7 +847,7 @@ fn unit_at(ed: &Editor, canvas: Rect, p: Pos2) -> Option<UnitId> {
     // Topmost (last drawn) first.
     let units: Vec<_> = ed.fs.units().collect();
     units.into_iter().rev().find_map(|unit| {
-        let center = *ed.layout.get(&unit.id)?;
+        let center = ed.unit_center(unit.id)?;
         unit_block_rect(unit, center)
             .expand(tolerance)
             .contains(world)

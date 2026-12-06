@@ -23,7 +23,7 @@ use super::spec::{
 use super::{
     ProjectAction, numeric_readout, result_warning, status_line, status_style, value_text,
 };
-use crate::editor::{Editor, ItemStatus, Selection};
+use crate::editor::{Editor, ItemStatus, Selection, edit_field};
 use crate::symbols::Theme;
 use crate::ui_style::{self, inspector_grid, section_heading};
 use crate::units::{
@@ -42,12 +42,11 @@ pub(super) fn unit_properties(
     let mut name = unit.name.clone();
     ui.horizontal_wrapped(|ui| {
         let label = ui.label("Tag");
-        if ui
+        let tag = ui
             .add(egui::TextEdit::singleline(&mut name).desired_width(ui_style::TAG_WIDTH))
-            .labelled_by(label.id)
-            .changed()
-        {
-            ed.fs.rename_unit(id, name);
+            .labelled_by(label.id);
+        if tag.changed() {
+            ed.rename(Selection::Unit(id), name, Some(tag.id));
         }
         ui.label(RichText::new(format!("({})", unit.kind.label())).strong());
     });
@@ -118,7 +117,7 @@ pub(super) fn unit_properties(
     {
         ui.colored_label(theme.error, message);
     }
-    if let Err(e) = ed.fs.try_set_spec(id, spec) {
+    if let Err(e) = ed.set_spec(id, spec, edit_field(ui.ctx())) {
         // For example fewer column feeds while the last one is connected.
         ed.status = Some(format!("Specification not changed: {e}."));
     }
@@ -228,7 +227,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         );
         return;
     }
-    let Some(x) = ed.feeds.get_mut(&id) else {
+    let Some(mut x) = ed.feeds.get(&id).cloned() else {
         ui.horizontal(|ui| {
             ui.label(RichText::new("required").italics().color(theme.warning));
             if ui
@@ -236,7 +235,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
                 .on_hover_text("Start from equal mole fractions")
                 .clicked()
             {
-                ed.feeds.insert(id, equal_fractions(n));
+                ed.set_feed(id, equal_fractions(n), None);
             }
         });
         return;
@@ -272,6 +271,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
             ui.label(RichText::new(text).weak());
         }
     });
+    ed.set_feed(id, x, edit_field(ui.ctx()));
 }
 
 fn quantity_readout(ui: &mut Ui, units: DisplayUnits, q: Quantity, si: f64, stale: bool) {

@@ -1,0 +1,124 @@
+//! Editable project inputs shared by flowsheet commands and their inverses.
+
+use std::collections::BTreeMap;
+
+use flowsheet_core::{Flowsheet, UnitClipboard, UnitId};
+
+use crate::{FeedFractions, PackageSelection, UtilityCatalog};
+
+/// The input portion of a project edited on the flowsheet. Each history
+/// snapshot is independent of the file, viewport, selection and solver.
+#[derive(Clone, PartialEq)]
+pub struct EditInputs {
+    pub flowsheet: Flowsheet,
+    pub package: Option<PackageSelection>,
+    pub feeds: FeedFractions,
+    pub layout: BTreeMap<UnitId, [f32; 2]>,
+    pub utilities: UtilityCatalog,
+}
+
+#[derive(Clone)]
+pub struct ProjectClipboard {
+    graph: UnitClipboard,
+    feeds: FeedFractions,
+    layout: BTreeMap<UnitId, [f32; 2]>,
+}
+
+impl EditInputs {
+    pub fn copy(&self, units: &[UnitId]) -> Option<ProjectClipboard> {
+        let graph = UnitClipboard::copy(&self.flowsheet, units.iter().copied())?;
+        let feeds = units
+            .iter()
+            .filter_map(|id| Some((*id, self.feeds.get(id)?.clone())))
+            .collect();
+        let layout = units
+            .iter()
+            .map(|id| (*id, self.layout.get(id).copied().unwrap_or_default()))
+            .collect();
+        Some(ProjectClipboard {
+            graph,
+            feeds,
+            layout,
+        })
+    }
+
+    pub fn paste(
+        &mut self,
+        clipboard: &ProjectClipboard,
+        offset: [f32; 2],
+    ) -> Result<BTreeMap<UnitId, UnitId>, String> {
+        let units = clipboard.graph.paste(&mut self.flowsheet)?;
+        for (&old, &new) in &units {
+            if let Some(fractions) = clipboard.feeds.get(&old) {
+                self.feeds.insert(new, fractions.clone());
+            }
+            let [x, y] = clipboard.layout[&old];
+            self.layout.insert(new, [x + offset[0], y + offset[1]]);
+        }
+        Ok(units)
+    }
+}
+
+impl ProjectClipboard {
+    pub fn overlaps(&self, layout: &BTreeMap<UnitId, [f32; 2]>, offset: [f32; 2]) -> bool {
+        self.layout.values().any(|[x, y]| {
+            layout.values().any(|[other_x, other_y]| {
+                (x + offset[0] - other_x).hypot(y + offset[1] - other_y) < 30.0
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flowsheet_core::{EditHistory, UnitKind};
+
+    use super::*;
+
+    #[test]
+    fn move_and_feed_composition_restore_each_input() {
+        let mut inputs = EditInputs {
+            flowsheet: Flowsheet::new(),
+            package: None,
+            feeds: BTreeMap::new(),
+            layout: BTreeMap::new(),
+            utilities: UtilityCatalog::default(),
+        };
+        let feed = inputs.flowsheet.add_unit(UnitKind::Feed);
+        inputs.layout.insert(feed, [0.0, 0.0]);
+        let mut history = EditHistory::<_, u8>::default();
+        let initial = inputs.clone();
+        inputs = history
+            .apply(inputs, None, |inputs| {
+                inputs.layout.insert(feed, [30.0, 40.0]);
+                Ok::<_, ()>(((), "move feed".into()))
+            })
+            .unwrap()
+            .1
+            .unwrap();
+        for fraction in [0.2, 0.4] {
+            inputs = history
+                .apply(inputs, Some(1), |inputs| {
+                    inputs.feeds.insert(feed, vec![fraction, 1.0 - fraction]);
+                    Ok::<_, ()>(((), "edit feed composition".into()))
+                })
+                .unwrap()
+                .1
+                .unwrap();
+        }
+        let final_inputs = inputs.clone();
+        let moved = history.undo(inputs).unwrap();
+        assert!(moved.feeds.is_empty());
+        assert_eq!(moved.layout[&feed], [30.0, 40.0]);
+        let restored = history.undo(moved).unwrap();
+        assert!(restored == initial);
+        let moved = history.redo(restored).unwrap();
+        inputs = history.redo(moved).unwrap();
+        assert!(inputs == final_inputs);
+
+        let clipboard = inputs.copy(&[feed]).unwrap();
+        let copied = inputs.paste(&clipboard, [100.0, 50.0]).unwrap()[&feed];
+        assert_eq!(inputs.feeds[&copied], vec![0.4, 0.6]);
+        assert_eq!(inputs.layout[&copied], [130.0, 90.0]);
+    }
+}

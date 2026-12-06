@@ -255,6 +255,19 @@ impl Flowsheet {
         self.revision
     }
 
+    /// Replaces inputs during history traversal while keeping the revision and
+    /// allocation counters advancing across branches of the edit history.
+    pub fn restore_edit(&mut self, mut snapshot: Self) {
+        snapshot.revision = self.revision + 1;
+        snapshot.next_unit = snapshot.next_unit.max(self.next_unit);
+        snapshot.next_stream = snapshot.next_stream.max(self.next_stream);
+        for (&series, &count) in &self.tag_counters {
+            let counter = snapshot.tag_counters.entry(series).or_default();
+            *counter = (*counter).max(count);
+        }
+        *self = snapshot;
+    }
+
     /// Units in identifier order.
     pub fn units(&self) -> impl Iterator<Item = &Unit> {
         self.units.values()

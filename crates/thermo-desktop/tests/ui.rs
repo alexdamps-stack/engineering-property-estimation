@@ -1519,12 +1519,30 @@ fn edit_menu_exposes_shortcuts_and_uses_the_same_rename_action_as_f2() {
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     let feed = unit_of_kind(&h, UnitKind::Feed);
+    let original = &h.state().editor().fs.unit(feed).unwrap().name;
+    let undo = format!("Undo rename {original}");
     h.state_mut().editor_mut().selection = Some(Selection::Unit(feed));
     open_menu_path(&mut h, &["Edit"]);
-    for label in ["Undo", "Redo", "Cut", "Copy", "Paste", "Duplicate"] {
+    for (label, reason) in [
+        ("Undo", "Nothing to undo."),
+        ("Redo", "Nothing to redo."),
+        ("Paste", "Copy or cut a unit first."),
+    ] {
         let item = h.get_by_role_and_label(Role::MenuItem, label);
         assert!(item.accesskit_node().is_disabled());
-        assert!(item.accesskit_node().data().description().is_some());
+        assert_eq!(item.accesskit_node().data().description(), Some(reason));
+    }
+    for (label, shortcut) in [
+        ("Cut", "Ctrl+X"),
+        ("Copy", "Ctrl+C"),
+        ("Duplicate", "Ctrl+D"),
+    ] {
+        let item = h.get_by_role_and_label(Role::MenuItem, label);
+        assert!(!item.accesskit_node().is_disabled());
+        assert_eq!(
+            item.accesskit_node().data().keyboard_shortcut(),
+            Some(shortcut)
+        );
     }
     let rename = h.get_by_role_and_label(Role::MenuItem, "Rename tag…");
     assert_eq!(
@@ -1552,9 +1570,58 @@ fn edit_menu_exposes_shortcuts_and_uses_the_same_rename_action_as_f2() {
     h.get_by_role_and_label(Role::Dialog, "Rename tag");
     key(&mut h, Key::Escape);
     open_menu_path(&mut h, &["Edit"]);
+    h.get_by_role_and_label(Role::MenuItem, &undo);
     h.get_by_role_and_label(Role::MenuItem, "Delete").click();
     h.run();
     assert!(h.state().editor().fs.unit(feed).is_none());
+}
+
+#[test]
+fn edit_menu_runs_history_and_clipboard_commands() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let ed = h.state().editor();
+    let original = ed.fs.unit(feed).unwrap().clone();
+    let fractions = ed.feeds[&feed].clone();
+    let units = ed.fs.units().count();
+    let streams = ed.fs.streams().count();
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(feed));
+    let click = |h: &mut Harness<FlowsheetApp>, label: &str| {
+        open_menu_path(h, &["Edit"]);
+        h.get_by_role_and_label(Role::MenuItem, label).click();
+        h.run();
+    };
+
+    click(&mut h, "Cut");
+    assert!(h.state().editor().fs.unit(feed).is_none());
+    click(&mut h, &format!("Undo cut {}", original.name));
+    assert_eq!(h.state().editor().fs.unit(feed), Some(&original));
+    assert_eq!(h.state().editor().fs.streams().count(), streams);
+    click(&mut h, &format!("Redo cut {}", original.name));
+    assert!(h.state().editor().fs.unit(feed).is_none());
+    // Shift+Z with no redo available must leave the preceding cut in effect.
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(h.state().editor().fs.unit(feed).is_none());
+
+    click(&mut h, "Paste");
+    let ed = h.state().editor();
+    let Some(Selection::Unit(pasted)) = ed.selection else {
+        panic!("pasted unit selected")
+    };
+    assert_eq!(ed.fs.unit(pasted).unwrap().spec, original.spec);
+    assert_eq!(ed.feeds[&pasted], fractions);
+    assert_eq!(ed.fs.streams().count(), streams - 1);
+
+    click(&mut h, "Copy");
+    click(&mut h, "Paste");
+    click(&mut h, "Duplicate");
+    assert_eq!(h.state().editor().fs.units().count(), units + 2);
+    key_with_modifiers(&mut h, Key::X, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().fs.units().count(), units + 1);
+    key_with_modifiers(&mut h, Key::V, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().fs.units().count(), units + 2);
 }
 
 #[test]
@@ -2522,6 +2589,102 @@ fn moving_a_unit_keeps_it_on_the_snap_grid() {
     assert_ne!(p, egui::pos2(0.0, 0.0), "unit should have moved");
     assert_eq!((p.x % 10.0, p.y % 10.0), (0.0, 0.0), "snapped: {p:?}");
     assert_eq!(ed.selection, Some(Selection::Unit(mixer)));
+    assert!(ed.undo_label().starts_with("Undo move "));
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().layout[&mixer], egui::pos2(0.0, 0.0));
+    key_with_modifiers(&mut h, Key::Y, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().layout[&mixer], p);
+}
+
+#[test]
+fn canvas_history_coalesces_tag_typing_and_routes_clipboard_shortcuts() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let ed = h.state().editor();
+    let original = ed.fs.unit(feed).unwrap().clone();
+    let composition = ed.feeds[&feed].clone();
+    let count = ed.fs.units().count();
+    let center = to_screen(&h, ed.layout[&feed]);
+    click_at(&mut h, center);
+
+    h.get_by_role_and_label(Role::TextInput, "Tag").click();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    for text in ["Fresh ", "feed"] {
+        h.event(Event::Text(text.into()));
+        h.run();
+    }
+    key_with_modifiers(&mut h, Key::D, Modifiers::COMMAND);
+    h.event(Event::Copy);
+    h.step();
+    assert!(!h.state().editor().can_paste());
+    h.event(Event::Cut);
+    h.step();
+    assert_eq!(h.state().editor().fs.units().count(), count);
+    h.event(Event::Paste(" A".into()));
+    h.run();
+    let ed = h.state().editor();
+    assert_eq!(ed.fs.unit(feed).unwrap().name, "Fresh feed A");
+    assert_eq!(ed.fs.units().count(), count);
+    assert_eq!(ed.undo_label(), format!("Undo rename {}", original.name));
+    key(&mut h, Key::Enter);
+
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    let ed = h.state().editor();
+    assert_eq!(ed.fs.unit(feed).unwrap().name, original.name);
+    assert!(!ed.can_undo(), "one edit session produces one undo step");
+    key_with_modifiers(&mut h, Key::Y, Modifiers::COMMAND);
+    assert_eq!(
+        h.state().editor().fs.unit(feed).unwrap().name,
+        "Fresh feed A"
+    );
+
+    // Exercise the same clipboard events eframe receives from real Ctrl+C/V.
+    h.event(Event::Copy);
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text) if text == "Fresh feed A")
+    }));
+    h.event(Event::Paste("Fresh feed A".into()));
+    h.run();
+    let ed = h.state().editor();
+    let Some(Selection::Unit(pasted)) = ed.selection else {
+        panic!("pasted unit selected")
+    };
+    assert_ne!(pasted, feed);
+    assert_eq!(ed.fs.unit(pasted).unwrap().spec, original.spec);
+    assert_ne!(ed.fs.unit(pasted).unwrap().name, "Fresh feed A");
+    assert_eq!(ed.feeds[&pasted], composition);
+    assert!(ed.fs.stream_at(PortRef::new(pasted, 0)).is_none());
+
+    key_with_modifiers(&mut h, Key::D, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().fs.units().count(), count + 2);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().fs.units().count(), count);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(h.state().editor().fs.units().count(), count + 1);
+
+    // Stream table copy still exports TSV and its text is not a unit paste.
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Copy").click();
+    h.step();
+    let tsv = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) if text.contains('\t') => Some(text.clone()),
+            _ => None,
+        })
+        .expect("stream table copied as TSV");
+    h.event(Event::Paste(tsv));
+    h.run();
+    assert_eq!(h.state().editor().fs.units().count(), count + 1);
 }
 
 #[test]

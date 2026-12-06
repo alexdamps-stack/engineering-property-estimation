@@ -245,13 +245,14 @@ impl ComponentEdit {
     }
 
     pub(crate) fn apply(self, ed: &mut Editor) {
-        ed.retain_results_for_previous_components();
         ed.cancel_solve();
-        ed.package = Some(self.package);
-        ed.feeds = self.feeds;
-        if let Some(flowsheet) = self.flowsheet {
-            ed.fs = flowsheet;
-        }
+        ed.edit_infallible("edit project components".into(), None, |inputs| {
+            inputs.package = Some(self.package);
+            inputs.feeds = self.feeds;
+            if let Some(flowsheet) = self.flowsheet {
+                inputs.flowsheet = flowsheet;
+            }
+        });
         ed.failure = None;
         ed.status = Some("Project components updated.".into());
     }

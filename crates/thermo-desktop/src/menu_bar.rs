@@ -261,6 +261,7 @@ pub(crate) fn submenu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
 pub(crate) fn command(
     ui: &mut Ui,
     command: &Command,
+    label: &str,
     disabled: Option<&str>,
     check: Check,
 ) -> bool {
@@ -269,20 +270,17 @@ pub(crate) fn command(
         .map(|shortcut| ui.ctx().format_shortcut(&shortcut));
     let (response, role) = match check {
         Check::None => {
-            let mut button = Button::new(command.label);
+            let mut button = Button::new(label);
             if let Some(shortcut) = &shortcut {
                 button = button.shortcut_text(shortcut);
             }
             (ui.add_enabled(disabled.is_none(), button), Role::MenuItem)
         }
-        Check::Checkbox(mut checked) => (
-            ui.checkbox(&mut checked, command.label),
-            Role::MenuItemCheckBox,
-        ),
-        Check::Radio(checked) => (ui.radio(checked, command.label), Role::MenuItemRadio),
+        Check::Checkbox(mut checked) => (ui.checkbox(&mut checked, label), Role::MenuItemCheckBox),
+        Check::Radio(checked) => (ui.radio(checked, label), Role::MenuItemRadio),
     };
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_label(command.label);
+        node.set_label(label);
         if let Some(reason) = disabled {
             node.set_description(reason);
         }

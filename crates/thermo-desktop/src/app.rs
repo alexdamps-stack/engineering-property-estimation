@@ -221,6 +221,7 @@ impl FlowsheetApp {
     }
 
     fn begin_project_setup(&mut self) {
+        self.editor.drag = None;
         self.component_editor = None;
         self.model_editor = None;
         self.project_setup.get_or_insert_with(ProjectSetup::open);
@@ -357,6 +358,7 @@ impl eframe::App for FlowsheetApp {
         if self.allow_close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+        self.editor.keep_edit_group(crate::editor::edit_field(&ctx));
         // Automatic recalculation waits until no pointer drag is in progress,
         // so dragging a value does not start a solve per frame.
         if !self.editing_project_properties()
@@ -389,6 +391,9 @@ impl FlowsheetApp {
             && let Some(editor) = &mut self.component_editor
         {
             editor.reset_review();
+        }
+        if tab != WorkspaceTab::Flowsheet {
+            self.editor.drag = None;
         }
         self.workspace_tab = tab;
     }

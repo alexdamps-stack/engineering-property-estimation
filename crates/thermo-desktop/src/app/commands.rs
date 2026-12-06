@@ -1,6 +1,10 @@
 //! Shared command definitions and dispatch for the desktop editor.
 
-use eframe::egui::{self, Context, Id, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand};
+use std::borrow::Cow;
+
+use eframe::egui::{
+    self, Context, Event, Id, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand,
+};
 use flowsheet_core::UnitKind;
 
 use super::{FlowsheetApp, Pending, WorkspaceTab, place_unit};
@@ -69,6 +73,7 @@ pub(crate) struct Command {
     pub(crate) id: CommandId,
     pub(crate) label: &'static str,
     pub(crate) shortcut: Option<KeyboardShortcut>,
+    pub(crate) alternate_shortcut: Option<KeyboardShortcut>,
 }
 
 #[derive(Clone, Copy)]
@@ -125,14 +130,48 @@ impl CommandId {
             id: self,
             label,
             shortcut,
+            alternate_shortcut: if self == Self::Redo { shifted(Z) } else { None },
         }
     }
 }
 
 impl Command {
     pub(crate) fn take_shortcut(&self, ctx: &Context) -> bool {
-        self.shortcut
-            .is_some_and(|shortcut| ctx.input_mut(|input| input.consume_shortcut(&shortcut)))
+        [self.alternate_shortcut, self.shortcut]
+            .into_iter()
+            .flatten()
+            .any(|shortcut| ctx.input_mut(|input| input.consume_shortcut(&shortcut)))
+    }
+
+    fn take_edit_shortcut(&self, ctx: &Context, editor: &Editor) -> bool {
+        // Native eframe sends clipboard events in place of the key press.
+        // Match the in-session unit payload's text so TSV is still ordinary text.
+        self.take_shortcut(ctx)
+            || ctx.input_mut(|input| {
+                let Some(index) = input
+                    .events
+                    .iter()
+                    .position(|event| match (self.id, event) {
+                        (CommandId::Cut, Event::Cut) | (CommandId::Copy, Event::Copy) => {
+                            editor.can_copy()
+                        }
+                        (CommandId::Paste, Event::Paste(text)) => editor.clipboard_matches(text),
+                        _ => false,
+                    })
+                else {
+                    return false;
+                };
+                input.events.remove(index);
+                true
+            })
+    }
+
+    fn menu_label(&self, editor: &Editor) -> Cow<'static, str> {
+        match self.id {
+            CommandId::Undo if editor.can_undo() => editor.undo_label().into(),
+            CommandId::Redo if editor.can_redo() => editor.redo_label().into(),
+            _ => self.label.into(),
+        }
     }
 
     pub(crate) fn shortcut_pressed(&self, ctx: &Context) -> bool {
@@ -144,10 +183,15 @@ impl Command {
         use CommandId::*;
         let editor = &mut app.editor;
         match self.id {
-            Undo | Redo => Some("Edit history is not available yet.".into()),
-            Cut | Copy | Paste | Duplicate => {
-                Some("The flowsheet clipboard is not available yet.".into())
+            Undo if !editor.can_undo() => Some("Nothing to undo.".into()),
+            Redo if !editor.can_redo() => Some("Nothing to redo.".into()),
+            Cut | Copy | Paste | Duplicate if app.workspace_tab != WorkspaceTab::Flowsheet => {
+                Some("Open the flowsheet first.".into())
             }
+            Cut | Copy | Duplicate if !editor.can_copy() => {
+                Some("Select a unit on the canvas first.".into())
+            }
+            Paste if !editor.can_paste() => Some("Copy or cut a unit first.".into()),
             Delete | Rename if editor.selection.is_none() => {
                 Some("Select equipment or a stream first.".into())
             }
@@ -190,7 +234,37 @@ impl Command {
                 app.save(self.id == SaveAs);
             }
             Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
-            Undo | Redo | Cut | Copy | Paste | Duplicate => {}
+            Undo | Redo => {
+                let changed = if self.id == Undo {
+                    app.editor.undo()
+                } else {
+                    app.editor.redo()
+                };
+                if changed {
+                    ctx.request_repaint();
+                }
+            }
+            Cut | Copy => {
+                let tag = if self.id == Cut {
+                    app.editor.cut()
+                } else {
+                    app.editor.copy()
+                };
+                if let Some(tag) = tag {
+                    ctx.copy_text(tag);
+                    ctx.request_repaint();
+                }
+            }
+            Paste | Duplicate => {
+                let added = if self.id == Paste {
+                    app.editor.paste()
+                } else {
+                    app.editor.duplicate()
+                };
+                if added.is_some() {
+                    ctx.request_repaint();
+                }
+            }
             Delete => app.editor.delete_selection(),
             Rename => app.command_dialog = CommandDialog::rename(&app.editor, return_focus),
             Fit => app.editor.fit_requested = true,
@@ -264,14 +338,20 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     {
         solve.execute(app, ctx, None);
     }
-    let rename = Rename.command();
-    if app.workspace_tab == WorkspaceTab::Flowsheet
-        && !ctx.text_edit_focused()
-        && !egui::Popup::is_any_open(ctx)
-        && rename.take_shortcut(ctx)
-        && rename.disabled_reason(app).is_none()
-    {
-        rename.execute(app, ctx, None);
+    if !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx) && app.editor.drag.is_none() {
+        // Redo takes precedence because Ctrl+Shift+Z also matches Ctrl+Z.
+        for id in [Redo, Undo, Cut, Copy, Paste, Duplicate, Rename] {
+            if app.workspace_tab != WorkspaceTab::Flowsheet && !matches!(id, Undo | Redo) {
+                continue;
+            }
+            let command = id.command();
+            if command.take_edit_shortcut(ctx, &app.editor) {
+                if command.disabled_reason(app).is_none() {
+                    command.execute(app, ctx, None);
+                }
+                break;
+            }
+        }
     }
 }
 
@@ -294,6 +374,7 @@ pub(super) fn show_items(
         if crate::menu_bar::command(
             ui,
             &command,
+            &command.menu_label(&app.editor),
             disabled.as_deref(),
             command.check(app, ui.ctx()),
         ) {

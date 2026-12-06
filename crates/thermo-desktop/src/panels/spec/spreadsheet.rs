@@ -8,7 +8,7 @@ use flowsheet_core::units::simple_logical::{
 };
 use flowsheet_core::{Flowsheet, PortMedium, Stream, StreamId, UnitId, UnitKind, UnitSpec};
 
-use crate::editor::{Editor, Selection};
+use crate::editor::{Editor, Selection, edit_field};
 use crate::panels::numeric_readout;
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
@@ -113,9 +113,10 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
 
     edit_worksheet(ui, &mut spec, ed, id, expanded);
     if spec != input(ed) {
-        if let Err(error) = ed.fs.try_set_spec(
+        if let Err(error) = ed.set_spec(
             id,
             UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)),
+            edit_field(ui.ctx()),
         ) {
             ed.status = Some(format!("Spreadsheet was not changed: {error}."));
             return;
@@ -124,15 +125,14 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
     }
     if let Some(source) = export {
         let hint = ed.layout.get(&id).copied().unwrap_or_default() + egui::vec2(50.0, 50.0);
-        if let Some(writer) = ed.try_add_unit_near(UnitKind::Set, hint) {
-            ed.fs.set_spec(
-                writer,
-                UnitSpec::SimpleLogical(SimpleLogicalSpec::Set(SetSpec {
-                    source: Some(source),
-                    target: None,
-                })),
-            );
-        }
+        ed.add_configured_unit_near(
+            UnitKind::Set,
+            hint,
+            Some(UnitSpec::SimpleLogical(SimpleLogicalSpec::Set(SetSpec {
+                source: Some(source),
+                target: None,
+            }))),
+        );
     }
 }
 
