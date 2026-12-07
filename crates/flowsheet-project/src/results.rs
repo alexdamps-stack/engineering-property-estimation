@@ -371,6 +371,9 @@ pub struct AuditResiduals {
 pub struct ReactionResult {
     /// Extent of each listed reaction, mol/s; empty for yield and Gibbs reactors.
     pub extents_mol_s: Vec<f64>,
+    /// Reaction names in extent order when this result was calculated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reaction_names: Vec<String>,
     /// Net generation per package component, mol/s.
     pub generation_mol_s: Vec<f64>,
     /// Standard heat of reaction of the generation at 298.15 K, W
@@ -1164,6 +1167,9 @@ impl ResultSet {
                             .as_ref()
                             .and_then(|b| b.reaction.as_ref())
                             .map(|r| ReactionResult {
+                                reaction_names: fs.unit(*id).map_or_else(Vec::new, |unit| {
+                                    fs.reactions().names_for(&unit.spec)
+                                }),
                                 extents_mol_s: r.terms.extents_mol_s.clone(),
                                 generation_mol_s: r.terms.generation_mol_s.clone(),
                                 standard_reaction_enthalpy_w: r.terms.standard_reaction_enthalpy_w,

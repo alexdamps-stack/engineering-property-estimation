@@ -3330,6 +3330,7 @@ fn property_sections_are_keyboard_operable_and_remembered() {
     assert!(property_section(&h, "Components").is_focused());
     for (direction, section) in [
         (Key::ArrowDown, "Property model"),
+        (Key::ArrowDown, "Reactions"),
         (Key::ArrowDown, "Utilities"),
         (Key::ArrowDown, "Reference data"),
         (Key::ArrowDown, "Property analysis"),
@@ -7241,7 +7242,7 @@ fn snapshot_column_inspector_scrolled_light() {
 }
 
 #[test]
-fn reactor_section_chip_reopens_its_existing_chemistry_form() {
+fn reactor_section_chip_reopens_its_reaction_pointer() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
 
@@ -7262,7 +7263,254 @@ fn reactor_section_chip_reopens_its_existing_chemistry_form() {
         .click_accesskit();
     h.run();
     assert_eq!(section(&h), Some(true));
+    h.get_by_role_and_label(Role::Button, "Edit in Properties → Reactions");
     h.get_by_role_and_label(Role::Button, "Jump to Results");
+}
+
+#[test]
+fn every_reactor_opens_properties_reactions_from_the_inspector_and_commands() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::{ReactionDefinition, ReactionLibrary};
+
+    const COMMAND: &str = "Edit in Properties → Reactions";
+    let themes = [
+        "LightClassic",
+        "DarkClassic",
+        "Blueprint",
+        "DraftingPaper",
+        "HighContrast",
+    ];
+    for (kind, theme) in UnitKind::ALL
+        .into_iter()
+        .filter(|kind| kind.group() == flowsheet_core::UnitGroup::Reactors)
+        .zip(themes.into_iter().cycle())
+    {
+        let mut app = FlowsheetApp::with_demonstration();
+        let ed = app.editor_mut();
+        let unit = ed.add_unit_at(kind, egui::pos2(0.0, -160.0));
+        let mut spec = ed.fs.unit(unit).unwrap().spec.clone();
+        if let Some((kind, _)) = spec.reaction_set() {
+            let mut library = ReactionLibrary::default();
+            let definition = match kind {
+                flowsheet_core::ReactionKind::Conversion => {
+                    ReactionDefinition::Conversion(Vec::new())
+                }
+                flowsheet_core::ReactionKind::Equilibrium => {
+                    ReactionDefinition::Equilibrium(flowsheet_core::EquilibriumReaction {
+                        coefficients: Vec::new(),
+                        constant: flowsheet_core::EquilibriumConstant::GibbsEnergy,
+                    })
+                }
+                flowsheet_core::ReactionKind::Kinetic => {
+                    ReactionDefinition::Kinetic(flowsheet_core::KineticReaction {
+                        coefficients: Vec::new(),
+                        phase: Default::default(),
+                        basis: Default::default(),
+                        rate_basis: Default::default(),
+                        rate: flowsheet_core::RateLaw::PowerLaw {
+                            forward: Default::default(),
+                            reverse: None,
+                        },
+                    })
+                }
+            };
+            let (set, _) = add_test_reaction(&mut library, "Shared set", definition);
+            ed.fs.set_reactions(library);
+            spec.set_reaction_set(Some(set));
+            ed.fs.set_spec(unit, spec);
+        }
+        ed.select(Some(Selection::Unit(unit)));
+
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), theme.into())]));
+        let mut h = harness(
+            app.with_saved_workspace_layout(Some(&storage)),
+            egui::Theme::Light,
+        );
+        h.get_by_role_and_label(Role::Button, "Jump to Reactions")
+            .click_accesskit();
+        h.run();
+        if kind == UnitKind::GibbsReactor {
+            h.get_by_role_and_label(Role::Button, "Edit components");
+        }
+        h.get_by_role_and_label(Role::Button, COMMAND)
+            .click_accesskit();
+        h.run();
+        let check_section = |h: &Harness<FlowsheetApp>| {
+            let panel = h.get_by_role_and_label(Role::TabPanel, "Reactions");
+            let picker = panel.get_by_role_and_label(Role::ComboBox, "Reaction set");
+            let selected = if matches!(kind, UnitKind::YieldReactor | UnitKind::GibbsReactor) {
+                "Browse project reactions"
+            } else {
+                "Shared set"
+            };
+            assert_eq!(picker.accesskit_node().data().value(), Some(selected));
+        };
+        check_section(&h);
+        h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+        h.run();
+        let center = to_screen(&h, h.state().editor().layout[&unit]);
+        right_click_at(&mut h, center);
+        h.get_by_role_and_label(Role::Menu, "Unit context menu")
+            .get_by_role_and_label(Role::MenuItem, COMMAND)
+            .click();
+        h.run();
+        check_section(&h);
+        h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+        h.run();
+        open_command_search(&mut h);
+        search_for(&mut h, "edit in properties reactions");
+        h.get_by_role_and_label(Role::ListItem, COMMAND);
+        key(&mut h, Key::Enter);
+        check_section(&h);
+    }
+}
+
+#[test]
+fn reactor_reaction_link_opens_the_corresponding_definition() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::NamedReaction;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    let ed = app.editor_mut();
+    let (_, set) = ed.fs.unit(reactor).unwrap().spec.reaction_set().unwrap();
+    let set = set.unwrap();
+    let mut library = ed.fs.reactions().clone();
+    let original = library.sets()[&set].reactions[0];
+    let definition = library.reactions()[&original].definition.clone();
+    let second = library
+        .add_reaction(NamedReaction {
+            name: "Second combustion reaction".into(),
+            definition,
+        })
+        .unwrap();
+    assert!(library.include(set, second));
+    ed.fs.set_reactions(library);
+    ed.select(Some(Selection::Unit(reactor)));
+
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Button, "Jump to Reactions")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::Link, "Second combustion reaction")
+        .click_accesskit();
+    h.run();
+    let panel = h.get_by_role_and_label(Role::TabPanel, "Reactions");
+    for (picker, value) in [
+        ("Reaction set", "Combustion"),
+        ("Reaction", "Second combustion reaction"),
+    ] {
+        assert_eq!(
+            panel
+                .get_by_role_and_label(Role::ComboBox, picker)
+                .accesskit_node()
+                .data()
+                .value(),
+            Some(value)
+        );
+    }
+}
+
+#[test]
+fn reaction_and_set_edits_are_undoable_including_confirmed_removals() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Button, "Edit in Properties → Reactions")
+        .click_accesskit();
+    h.run();
+    let library = h.state().editor().fs.reactions().clone();
+    let undo = |h: &mut Harness<FlowsheetApp>, title: &str| {
+        open_menu_path(h, &["Edit"]);
+        h.get_by_role_and_label(Role::MenuItem, title).click();
+        h.run();
+        assert_eq!(h.state().editor().fs.reactions(), &library);
+    };
+    for (field, name, action) in [
+        ("Set name", "Combustion tests", "Undo rename reaction set"),
+        ("Reaction name", "New reaction name", "Undo edit reaction"),
+    ] {
+        h.get_by_role_and_label(Role::TextInput, field).focus();
+        h.run();
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(name.into()));
+        h.run();
+        assert_ne!(h.state().editor().fs.reactions(), &library);
+        undo(&mut h, action);
+    }
+    let tag = h.state().editor().fs.unit(reactor).unwrap().name.clone();
+    for (button, title, action) in [
+        (
+            "Delete reaction",
+            "Delete reaction?",
+            "Undo delete reaction",
+        ),
+        (
+            "Delete set",
+            "Delete reaction set?",
+            "Undo delete reaction set",
+        ),
+        (
+            "Remove from set",
+            "Remove reaction from set?",
+            "Undo remove reaction from set",
+        ),
+    ] {
+        h.get_by_role_and_label(Role::Button, button)
+            .click_accesskit();
+        h.run();
+        let dialog = h.get_by_role_and_label(Role::Dialog, title);
+        dialog.get_by_label_contains(&tag);
+        assert!(
+            dialog
+                .get_by_role_and_label(Role::Button, "Cancel")
+                .is_focused()
+        );
+        assert_eq!(h.state().editor().fs.reactions(), &library);
+        key(&mut h, Key::Escape);
+        assert_eq!(h.state().editor().fs.reactions(), &library);
+        h.get_by_role_and_label(Role::Button, button)
+            .click_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::Dialog, title)
+            .get_by_role_and_label(Role::Button, button)
+            .click_accesskit();
+        h.run();
+        assert_ne!(h.state().editor().fs.reactions(), &library);
+        undo(&mut h, action);
+    }
+}
+
+#[test]
+fn snapshot_properties_reactions_light() {
+    use egui::accesskit::Role;
+
+    let (mut app, id) = reactor_flowsheet();
+    app.editor_mut().select(Some(Selection::Unit(id)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Button, "Edit in Properties → Reactions")
+        .click_accesskit();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "properties_reactions_light");
+}
+
+#[test]
+fn snapshot_cstr_reactions_dark() {
+    use egui::accesskit::Role;
+
+    let (mut app, id) = shift_flowsheet(UnitKind::Cstr);
+    app.editor_mut().select(Some(Selection::Unit(id)));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_role_and_label(Role::Button, "Jump to Reactions")
+        .click_accesskit();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "cstr_reactions_dark");
 }
 
 #[test]
@@ -10976,10 +11224,26 @@ fn canvas_frame_time_with_100_units() {
     );
 }
 
+fn add_test_reaction(
+    library: &mut flowsheet_core::ReactionLibrary,
+    name: &str,
+    definition: flowsheet_core::ReactionDefinition,
+) -> (flowsheet_core::ReactionSetId, flowsheet_core::ReactionId) {
+    let set = library.add_set(name.into(), definition.kind()).unwrap();
+    let reaction = library
+        .add_reaction(flowsheet_core::NamedReaction {
+            name: "Reaction 1".into(),
+            definition,
+        })
+        .unwrap();
+    assert!(library.include(set, reaction));
+    (set, reaction)
+}
+
 /// Methane combustion in a conversion reactor followed by a yield reactor
 /// that shifts part of the products (A17, #191 and #192).
 fn reactor_flowsheet() -> (FlowsheetApp, UnitId) {
-    use flowsheet_core::{Reaction, ReactionExtent, SeparatorThermal};
+    use flowsheet_core::{ReactionDefinition, ReactionExtent, ReactionLibrary, SeparatorThermal};
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
     ed.new_project(flowsheet_project::PackageSelection::zero_interactions(
@@ -11003,21 +11267,30 @@ fn reactor_flowsheet() -> (FlowsheetApp, UnitId) {
         },
     );
     ed.feeds.insert(feed, vec![0.08, 0.2, 0.72, 0.0, 0.0]);
+    let mut library = ReactionLibrary::default();
+    let (set, reaction) = add_test_reaction(
+        &mut library,
+        "Combustion",
+        ReactionDefinition::Conversion(vec![
+            ("methane".into(), -1.0),
+            ("oxygen".into(), -2.0),
+            ("carbon-dioxide".into(), 1.0),
+            ("water".into(), 2.0),
+        ]),
+    );
+    ed.fs.set_reactions(library);
     ed.fs.set_spec(
         conv,
         UnitSpec::ConversionReactor {
-            reactions: vec![Reaction {
-                coefficients: vec![
-                    ("methane".into(), -1.0),
-                    ("oxygen".into(), -2.0),
-                    ("carbon-dioxide".into(), 1.0),
-                    ("water".into(), 2.0),
-                ],
-                extent: ReactionExtent::Conversion {
+            reaction_set: Some(set),
+            extents: [(
+                reaction,
+                ReactionExtent::Conversion {
                     key: Some("methane".into()),
                     fraction: Some(0.75),
                 },
-            }],
+            )]
+            .into(),
             thermal: SeparatorThermal::OutletTemperature(Some(560.0)),
             pressure_drop_pa: 2.0e4,
         },
@@ -11072,8 +11345,9 @@ fn snapshot_solved_reactors() {
 fn shift_flowsheet(kind: UnitKind) -> (FlowsheetApp, UnitId) {
     use flowsheet_core::{
         Arrhenius, ConcentrationBasis, EquilibriumConstant, EquilibriumOptions,
-        EquilibriumReaction, FugacityBasis, KineticReaction, Kinetics, PlugFlowThermal, RateBasis,
-        RateLaw, RateTerm, ReactingPhase, SeparatorThermal,
+        EquilibriumReaction, FugacityBasis, KineticOptions, KineticReaction, PlugFlowThermal,
+        RateBasis, RateLaw, RateTerm, ReactingPhase, ReactionDefinition, ReactionLibrary,
+        SeparatorThermal,
     };
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
@@ -11104,55 +11378,63 @@ fn shift_flowsheet(kind: UnitKind) -> (FlowsheetApp, UnitId) {
         },
     );
     ed.feeds.insert(feed, vec![0.2, 0.3, 0.05, 0.05, 0.4]);
-    let shift = |k0: f64| Kinetics {
-        reactions: vec![KineticReaction {
-            coefficients: vec![
-                ("carbon-monoxide".into(), -1.0),
-                ("water".into(), -1.0),
-                ("carbon-dioxide".into(), 1.0),
-                ("hydrogen".into(), 1.0),
-            ],
-            phase: ReactingPhase::Vapor,
-            basis: ConcentrationBasis::PartialPressure,
-            rate_basis: RateBasis::ReactorVolume,
-            rate: RateLaw::PowerLaw {
-                forward: RateTerm {
-                    constant: Arrhenius {
-                        pre_exponential: Some(k0),
-                        activation_energy_j_mol: 5.0e4,
-                        temperature_exponent: 0.0,
-                        reference_temperature_k: Some(500.0),
-                    },
-                    orders: vec![("carbon-monoxide".into(), 1.0), ("water".into(), 1.0)],
+    let shift = |k0: f64| KineticReaction {
+        coefficients: vec![
+            ("carbon-monoxide".into(), -1.0),
+            ("water".into(), -1.0),
+            ("carbon-dioxide".into(), 1.0),
+            ("hydrogen".into(), 1.0),
+        ],
+        phase: ReactingPhase::Vapor,
+        basis: ConcentrationBasis::PartialPressure,
+        rate_basis: RateBasis::ReactorVolume,
+        rate: RateLaw::PowerLaw {
+            forward: RateTerm {
+                constant: Arrhenius {
+                    pre_exponential: Some(k0),
+                    activation_energy_j_mol: 5.0e4,
+                    temperature_exponent: 0.0,
+                    reference_temperature_k: Some(500.0),
                 },
-                reverse: Some(RateTerm {
-                    constant: Arrhenius {
-                        pre_exponential: Some(k0 / 10.0),
-                        activation_energy_j_mol: 8.0e4,
-                        temperature_exponent: 0.0,
-                        reference_temperature_k: Some(500.0),
-                    },
-                    orders: vec![("carbon-dioxide".into(), 1.0), ("hydrogen".into(), 1.0)],
-                }),
+                orders: vec![("carbon-monoxide".into(), 1.0), ("water".into(), 1.0)],
             },
-        }],
-        catalyst_bulk_density_kg_m3: None,
-        liquid_volume: Default::default(),
+            reverse: Some(RateTerm {
+                constant: Arrhenius {
+                    pre_exponential: Some(k0 / 10.0),
+                    activation_energy_j_mol: 8.0e4,
+                    temperature_exponent: 0.0,
+                    reference_temperature_k: Some(500.0),
+                },
+                orders: vec![("carbon-dioxide".into(), 1.0), ("hydrogen".into(), 1.0)],
+            }),
+        },
     };
     let thermal = SeparatorThermal::OutletTemperature(Some(550.0));
+    let mut library = ReactionLibrary::default();
+    let (kinetic_set, _) = add_test_reaction(
+        &mut library,
+        "Water-gas shift",
+        ReactionDefinition::Kinetic(shift(2e-11)),
+    );
     let spec = if kind == UnitKind::Cstr {
         UnitSpec::Cstr {
-            kinetics: shift(2e-11),
+            reaction_set: Some(kinetic_set),
+            kinetics: KineticOptions::default(),
             volume_m3: Some(0.5),
             thermal,
             pressure_drop_pa: 1.0e4,
         }
     } else {
-        UnitSpec::EquilibriumReactor {
-            reactions: vec![EquilibriumReaction {
-                coefficients: shift(2e-11).reactions.remove(0).coefficients,
+        let (set, _) = add_test_reaction(
+            &mut library,
+            "Shift equilibrium",
+            ReactionDefinition::Equilibrium(EquilibriumReaction {
+                coefficients: shift(2e-11).coefficients,
                 constant: EquilibriumConstant::GibbsEnergy,
-            }],
+            }),
+        );
+        UnitSpec::EquilibriumReactor {
+            reaction_set: Some(set),
             equilibrium: EquilibriumOptions {
                 fugacity: FugacityBasis::IdealGas,
                 ..Default::default()
@@ -11161,11 +11443,13 @@ fn shift_flowsheet(kind: UnitKind) -> (FlowsheetApp, UnitId) {
             pressure_drop_pa: 1.0e4,
         }
     };
+    ed.fs.set_reactions(library);
     ed.fs.set_spec(reactor, spec);
     ed.fs.set_spec(
         pfr,
         UnitSpec::PlugFlow {
-            kinetics: shift(2e-11),
+            reaction_set: Some(kinetic_set),
+            kinetics: KineticOptions::default(),
             length_m: Some(3.0),
             diameter_m: Some(0.3),
             thermal: PlugFlowThermal::Coolant {

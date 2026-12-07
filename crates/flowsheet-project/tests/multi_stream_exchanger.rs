@@ -293,7 +293,7 @@ fn legacy_v4_count_and_connections_survive_without_thermal_settings() {
     let mut line = ExchangerProject::new();
     line.set(fixed_spec());
     let mut value: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
-    assert_eq!(value["format_version"], 4);
+    assert_eq!(value["format_version"], 5);
     let unit = value["units"]
         .as_array_mut()
         .unwrap()

@@ -80,7 +80,7 @@ impl FieldLookup {
         });
     }
 
-    fn record(ui: &Ui, label: &str, response: &Response) {
+    pub(super) fn record(ui: &Ui, label: &str, response: &Response) {
         if !response.enabled() {
             return;
         }

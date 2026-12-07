@@ -1,7 +1,7 @@
 //! Adapter between desktop state and the GUI-independent edit history.
 
 use eframe::egui::{Id, Pos2, Rect, Vec2, pos2};
-use flowsheet_core::UnitId;
+use flowsheet_core::{ReactionLibrary, UnitId};
 use flowsheet_project::{EditInputs, InventoryControlStudy, ProjectClipboard};
 
 use super::{Editor, Selection};
@@ -166,6 +166,17 @@ impl Editor {
     ) {
         self.edit_infallible(label.into(), group, |inputs| {
             inputs.inventory_control = Some(study);
+        });
+    }
+
+    pub(crate) fn replace_reactions(
+        &mut self,
+        reactions: ReactionLibrary,
+        label: &str,
+        field: Option<Id>,
+    ) {
+        self.edit_infallible(label.into(), field, |inputs| {
+            inputs.flowsheet.set_reactions(reactions)
         });
     }
 

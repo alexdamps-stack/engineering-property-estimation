@@ -9,14 +9,14 @@
 //! [`crate::FORMAT_VERSION`] (`docs/a17-architecture.md`).
 
 use flowsheet_core::{
-    EnergySourceDuty, ExchangerSpec, MixerPressure, PressureRise, PressureSpec, Reaction,
-    ReactionExtent, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
+    EnergySourceDuty, ExchangerSpec, MAX_IDENTIFIER, MixerPressure, PressureRise, PressureSpec,
+    ReactionExtent, ReactionId, ReactionSetId, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::reactor_records::{
-    BatchThermalRecord, EquilibriumOptionsRecord, EquilibriumReactionRecord, KineticsRecord,
-    PlugFlowThermalRecord, equilibrium_numbers, kinetics_numbers,
+    BatchThermalRecord, EquilibriumOptionsRecord, KineticOptionsRecord, PlugFlowThermalRecord,
 };
 
 mod columns;
@@ -34,6 +34,14 @@ pub(crate) use reactors::ReactorRecord;
 pub(crate) use rotating::RotatingRecord;
 pub(crate) use simple_logical::{CellRecord, SimpleLogicalRecord};
 pub(crate) use solids::SolidsRecord;
+
+pub(crate) fn check_identifier(value: u64, field: &str) -> Result<(), String> {
+    if (1..=MAX_IDENTIFIER).contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("{field} {value} is outside 1..={MAX_IDENTIFIER}"))
+    }
+}
 
 /// Generates [`KindRecord`] with conversions from and to [`UnitKind`]; the
 /// JSON name is the snake-case variant name.
@@ -161,6 +169,33 @@ pub(crate) enum ExtentRecord {
     MolarExtentMolS(Option<f64>),
 }
 
+impl ExtentRecord {
+    pub(crate) fn number(&self) -> Option<f64> {
+        match self {
+            Self::Conversion { fraction, .. } => *fraction,
+            Self::MolarExtentMolS(e) => *e,
+        }
+    }
+}
+
+impl From<ReactionExtent> for ExtentRecord {
+    fn from(extent: ReactionExtent) -> Self {
+        match extent {
+            ReactionExtent::Conversion { key, fraction } => Self::Conversion { key, fraction },
+            ReactionExtent::MolarExtent(e) => Self::MolarExtentMolS(e),
+        }
+    }
+}
+
+impl From<ExtentRecord> for ReactionExtent {
+    fn from(extent: ExtentRecord) -> Self {
+        match extent {
+            ExtentRecord::Conversion { key, fraction } => Self::Conversion { key, fraction },
+            ExtentRecord::MolarExtentMolS(e) => Self::MolarExtent(e),
+        }
+    }
+}
+
 /// One conversion-reactor reaction (format 4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -218,7 +253,8 @@ pub(crate) enum SpecRecord {
         efficiency: f64,
     },
     ConversionReactor {
-        reactions: Vec<ReactionRecord>,
+        reaction_set: Option<u64>,
+        extents: BTreeMap<u64, ExtentRecord>,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
     },
@@ -229,7 +265,7 @@ pub(crate) enum SpecRecord {
         pressure_drop_pa: f64,
     },
     EquilibriumReactor {
-        reactions: Vec<EquilibriumReactionRecord>,
+        reaction_set: Option<u64>,
         equilibrium: EquilibriumOptionsRecord,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
@@ -241,20 +277,23 @@ pub(crate) enum SpecRecord {
         pressure_drop_pa: f64,
     },
     Cstr {
-        kinetics: KineticsRecord,
+        reaction_set: Option<u64>,
+        kinetics: KineticOptionsRecord,
         volume_m3: Option<f64>,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
     },
     PlugFlow {
-        kinetics: KineticsRecord,
+        reaction_set: Option<u64>,
+        kinetics: KineticOptionsRecord,
         length_m: Option<f64>,
         diameter_m: Option<f64>,
         thermal: PlugFlowThermalRecord,
         pressure_drop_pa: f64,
     },
     Batch {
-        kinetics: KineticsRecord,
+        reaction_set: Option<u64>,
+        kinetics: KineticOptionsRecord,
         reaction_time_s: Option<f64>,
         thermal: BatchThermalRecord,
     },
@@ -347,18 +386,13 @@ impl SpecRecord {
                 efficiency,
             } => vec![pressure(p), Some(*efficiency)],
             SpecRecord::ConversionReactor {
-                reactions,
+                extents,
                 thermal: t,
                 pressure_drop_pa,
+                ..
             } => {
                 let mut v = vec![thermal(t), Some(*pressure_drop_pa)];
-                for r in reactions {
-                    v.extend(r.coefficients.iter().map(|c| Some(c.coefficient)));
-                    v.push(match &r.extent {
-                        ExtentRecord::Conversion { fraction, .. } => *fraction,
-                        ExtentRecord::MolarExtentMolS(e) => *e,
-                    });
-                }
+                v.extend(extents.values().map(|e| e.number()));
                 v
             }
             SpecRecord::YieldReactor {
@@ -372,34 +406,36 @@ impl SpecRecord {
                 v
             }
             SpecRecord::EquilibriumReactor {
-                reactions,
                 equilibrium,
                 thermal: t,
                 pressure_drop_pa,
-            } => {
-                let mut v = vec![thermal(t), Some(*pressure_drop_pa)];
-                v.extend(equilibrium_numbers(reactions, equilibrium));
-                v
+                ..
             }
-            SpecRecord::GibbsReactor {
+            | SpecRecord::GibbsReactor {
                 equilibrium,
                 thermal: t,
                 pressure_drop_pa,
                 ..
             } => {
-                let mut v = vec![thermal(t), Some(*pressure_drop_pa)];
-                v.extend(equilibrium_numbers(&[], equilibrium));
-                v
+                vec![
+                    thermal(t),
+                    Some(*pressure_drop_pa),
+                    Some(equilibrium.temperature_approach_k),
+                ]
             }
             SpecRecord::Cstr {
                 kinetics,
                 volume_m3,
                 thermal: t,
                 pressure_drop_pa,
+                ..
             } => {
-                let mut v = vec![thermal(t), Some(*pressure_drop_pa), *volume_m3];
-                v.extend(kinetics_numbers(kinetics));
-                v
+                vec![
+                    thermal(t),
+                    Some(*pressure_drop_pa),
+                    *volume_m3,
+                    kinetics.catalyst_bulk_density_kg_m3,
+                ]
             }
             SpecRecord::PlugFlow {
                 kinetics,
@@ -407,6 +443,7 @@ impl SpecRecord {
                 diameter_m,
                 thermal: t,
                 pressure_drop_pa,
+                ..
             } => {
                 let mut v = vec![*length_m, *diameter_m, Some(*pressure_drop_pa)];
                 match *t {
@@ -417,19 +454,20 @@ impl SpecRecord {
                         u_w_m2_k,
                     } => v.extend([temperature_k, u_w_m2_k]),
                 }
-                v.extend(kinetics_numbers(kinetics));
+                v.push(kinetics.catalyst_bulk_density_kg_m3);
                 v
             }
             SpecRecord::Batch {
                 kinetics,
                 reaction_time_s,
                 thermal: t,
+                ..
             } => {
                 let mut v = vec![*reaction_time_s];
                 if let BatchThermalRecord::IsothermalK(x) = *t {
                     v.push(x);
                 }
-                v.extend(kinetics_numbers(kinetics));
+                v.push(kinetics.catalyst_bulk_density_kg_m3);
                 v
             }
             SpecRecord::Rotating { unit } => return unit.numbers(),
@@ -556,29 +594,15 @@ impl From<&UnitSpec> for SpecRecord {
                 efficiency,
             },
             UnitSpec::ConversionReactor {
-                ref reactions,
+                reaction_set,
+                ref extents,
                 thermal,
                 pressure_drop_pa,
             } => SpecRecord::ConversionReactor {
-                reactions: reactions
+                reaction_set: reaction_set.map(|id| id.0),
+                extents: extents
                     .iter()
-                    .cloned()
-                    .map(|r| ReactionRecord {
-                        coefficients: r
-                            .coefficients
-                            .into_iter()
-                            .map(|(component, coefficient)| CoefficientRecord {
-                                component,
-                                coefficient,
-                            })
-                            .collect(),
-                        extent: match r.extent {
-                            ReactionExtent::Conversion { key, fraction } => {
-                                ExtentRecord::Conversion { key, fraction }
-                            }
-                            ReactionExtent::MolarExtent(e) => ExtentRecord::MolarExtentMolS(e),
-                        },
-                    })
+                    .map(|(id, e)| (id.0, e.clone().into()))
                     .collect(),
                 thermal: thermal_record(thermal),
                 pressure_drop_pa,
@@ -602,12 +626,12 @@ impl From<&UnitSpec> for SpecRecord {
                 pressure_drop_pa,
             },
             UnitSpec::EquilibriumReactor {
-                ref reactions,
+                reaction_set,
                 equilibrium,
                 thermal,
                 pressure_drop_pa,
             } => SpecRecord::EquilibriumReactor {
-                reactions: reactions.iter().cloned().map(Into::into).collect(),
+                reaction_set: reaction_set.map(|id| id.0),
                 equilibrium: equilibrium.into(),
                 thermal: thermal_record(thermal),
                 pressure_drop_pa,
@@ -624,35 +648,41 @@ impl From<&UnitSpec> for SpecRecord {
                 pressure_drop_pa,
             },
             UnitSpec::Cstr {
-                ref kinetics,
+                reaction_set,
+                kinetics,
                 volume_m3,
                 thermal,
                 pressure_drop_pa,
             } => SpecRecord::Cstr {
-                kinetics: kinetics.clone().into(),
+                reaction_set: reaction_set.map(|id| id.0),
+                kinetics: kinetics.into(),
                 volume_m3,
                 thermal: thermal_record(thermal),
                 pressure_drop_pa,
             },
             UnitSpec::PlugFlow {
-                ref kinetics,
+                reaction_set,
+                kinetics,
                 length_m,
                 diameter_m,
                 thermal,
                 pressure_drop_pa,
             } => SpecRecord::PlugFlow {
-                kinetics: kinetics.clone().into(),
+                reaction_set: reaction_set.map(|id| id.0),
+                kinetics: kinetics.into(),
                 length_m,
                 diameter_m,
                 thermal: thermal.into(),
                 pressure_drop_pa,
             },
             UnitSpec::Batch {
-                ref kinetics,
+                reaction_set,
+                kinetics,
                 reaction_time_s,
                 thermal,
             } => SpecRecord::Batch {
-                kinetics: kinetics.clone().into(),
+                reaction_set: reaction_set.map(|id| id.0),
+                kinetics: kinetics.into(),
                 reaction_time_s,
                 thermal: thermal.into(),
             },
@@ -770,25 +800,15 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 efficiency,
             },
             SpecRecord::ConversionReactor {
-                reactions,
+                reaction_set,
+                extents,
                 thermal,
                 pressure_drop_pa,
             } => UnitSpec::ConversionReactor {
-                reactions: reactions
+                reaction_set: reaction_set.map(ReactionSetId),
+                extents: extents
                     .into_iter()
-                    .map(|r| Reaction {
-                        coefficients: r
-                            .coefficients
-                            .into_iter()
-                            .map(|c| (c.component, c.coefficient))
-                            .collect(),
-                        extent: match r.extent {
-                            ExtentRecord::Conversion { key, fraction } => {
-                                ReactionExtent::Conversion { key, fraction }
-                            }
-                            ExtentRecord::MolarExtentMolS(e) => ReactionExtent::MolarExtent(e),
-                        },
-                    })
+                    .map(|(id, e)| (ReactionId(id), e.into()))
                     .collect(),
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
@@ -808,12 +828,12 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 pressure_drop_pa,
             },
             SpecRecord::EquilibriumReactor {
-                reactions,
+                reaction_set,
                 equilibrium,
                 thermal,
                 pressure_drop_pa,
             } => UnitSpec::EquilibriumReactor {
-                reactions: reactions.into_iter().map(Into::into).collect(),
+                reaction_set: reaction_set.map(ReactionSetId),
                 equilibrium: equilibrium.into(),
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
@@ -830,23 +850,27 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 pressure_drop_pa,
             },
             SpecRecord::Cstr {
+                reaction_set,
                 kinetics,
                 volume_m3,
                 thermal,
                 pressure_drop_pa,
             } => UnitSpec::Cstr {
+                reaction_set: reaction_set.map(ReactionSetId),
                 kinetics: kinetics.into(),
                 volume_m3,
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
             },
             SpecRecord::PlugFlow {
+                reaction_set,
                 kinetics,
                 length_m,
                 diameter_m,
                 thermal,
                 pressure_drop_pa,
             } => UnitSpec::PlugFlow {
+                reaction_set: reaction_set.map(ReactionSetId),
                 kinetics: kinetics.into(),
                 length_m,
                 diameter_m,
@@ -854,10 +878,12 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 pressure_drop_pa,
             },
             SpecRecord::Batch {
+                reaction_set,
                 kinetics,
                 reaction_time_s,
                 thermal,
             } => UnitSpec::Batch {
+                reaction_set: reaction_set.map(ReactionSetId),
                 kinetics: kinetics.into(),
                 reaction_time_s,
                 thermal: thermal.into(),

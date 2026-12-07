@@ -33,6 +33,7 @@ pub(crate) use project::{
     PropertiesSection, interaction_source, project_properties, project_section, property_sections,
     units_dropdown,
 };
+pub(crate) use reaction::ReactionEditor;
 use stream::stream_properties;
 pub(crate) use stream_rows::StreamTableRows;
 use stream_table::stream_table;
@@ -153,6 +154,7 @@ pub(crate) enum ProjectAction {
     SelectionCommand(crate::app::commands::CommandId, Response),
     New,
     EditComponents(egui::Id),
+    OpenReaction(flowsheet_core::ReactionSetId, flowsheet_core::ReactionId),
     ChangeModel(egui::Id),
     ShowCutter(flowsheet_core::UnitId),
     OpenModelBuilder(flowsheet_core::UnitId, egui::Id, Option<String>),

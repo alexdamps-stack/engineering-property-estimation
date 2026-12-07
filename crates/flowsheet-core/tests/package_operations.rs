@@ -345,20 +345,33 @@ fn shortcut_column_rejects_a_three_phase_bubble_point() {
 #[test]
 fn reactors_fail_explicitly_without_a_formation_basis() {
     let package = gerg(&NG, &NG_Z);
-    let (fs, feeds, unit, _) = line(
+    let mut library = ReactionLibrary::default();
+    let set = library
+        .add_set("Test set".into(), ReactionKind::Conversion)
+        .unwrap();
+    let reaction = library
+        .add_reaction(NamedReaction {
+            name: "Test reaction".into(),
+            definition: ReactionDefinition::Conversion(vec![
+                ("ethane".into(), -1.0),
+                ("methane".into(), 2.0),
+            ]),
+        })
+        .unwrap();
+    library.include(set, reaction);
+    let (mut fs, feeds, unit, _) = line(
         &NG,
         &NG_Z,
         (300.0, 2e6, 1.0),
         UnitKind::ConversionReactor,
         UnitSpec::ConversionReactor {
-            reactions: vec![Reaction {
-                coefficients: vec![("ethane".into(), -1.0), ("methane".into(), 2.0)],
-                extent: ReactionExtent::MolarExtent(Some(0.0)),
-            }],
+            reaction_set: Some(set),
+            extents: [(reaction, ReactionExtent::MolarExtent(Some(0.0)))].into(),
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
         },
     );
+    fs.set_reactions(library);
     let e = fs.solve(&package, &feeds).unwrap_err();
     assert_eq!(e.unit, Some(unit));
     assert!(e.message.contains("formation basis"), "{}", e.message);

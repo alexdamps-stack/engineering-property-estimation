@@ -272,7 +272,7 @@ pub(super) struct ReactorTables {
 }
 
 impl ReactorTables {
-    pub(super) fn new(r: &ReactionResult, u: UnitDisplay) -> Self {
+    pub(super) fn new(r: &ReactionResult, u: UnitDisplay, current_names: &[String]) -> Self {
         const REACTION_FIGURES: u8 = 4;
         const COMPONENT_FIGURES: u8 = 5;
         let reactions = r.details.as_ref().map(|d| d.reactions.as_slice());
@@ -331,8 +331,14 @@ impl ReactorTables {
             reactions: ReactorTable {
                 title: "Reaction results",
                 name_header: "Reaction",
-                names: (1..=r.extents_mol_s.len())
-                    .map(|i| format!("Reaction {i}"))
+                names: (0..r.extents_mol_s.len())
+                    .map(|i| {
+                        current_names
+                            .get(i)
+                            .or_else(|| r.reaction_names.get(i))
+                            .cloned()
+                            .unwrap_or_else(|| format!("Reaction {}", i + 1))
+                    })
                     .collect(),
                 columns: reaction_columns,
             },

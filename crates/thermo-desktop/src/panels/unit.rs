@@ -10,8 +10,8 @@ use flowsheet_core::units::simple_logical::{
 };
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
-    ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, Unit, UnitId, UnitKind,
-    UnitSpec,
+    ExchangerSpec, PortDirection, PortMedium, PortRef, RateBasis, ReactionDefinition, SpecProblem,
+    Unit, UnitId, UnitKind, UnitSpec,
 };
 use flowsheet_project::{Currency, Fingerprints, ReactionResult};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
@@ -19,14 +19,15 @@ use thermo_types::COMPOSITION_SUM_TOLERANCE;
 use super::inspector::{Section, Sections};
 use super::messages::Message;
 use super::presentation::{ReactorTable, ReactorTables, StreamProperty};
-use super::reaction::chemistry_form;
+use super::reaction::{equation, extent_form, inerts_form, set_picker, yields_form};
 use super::spec::{
     FieldLookup, adjustable_quantity, columns, difference_quantity, measurement_quantity,
-    spec_form, spreadsheet, user_unit,
+    opt_field, spec_form, spreadsheet, user_unit,
 };
 use super::{
     ProjectAction, numeric_readout, result_value, result_warning, stale_notice, status_style,
 };
+use crate::app::commands::CommandId;
 use crate::editor::{Editor, ItemStatus, Selection, edit_field};
 use crate::symbols::Theme;
 use crate::ui_style::{self, inspector_grid, section_heading};
@@ -36,26 +37,22 @@ const SPECIFICATIONS: Section = Section::new("specifications", "Specifications")
 const CONNECTIONS: Section = Section::new("connections", "Connections");
 const RESULTS: Section = Section::new("results", "Results");
 const REACTIONS: Section = Section::new("reactions", "Reactions");
-const KINETICS: Section = Section::new("kinetics", "Kinetics");
 const YIELDS: Section = Section::new("yields", "Mass yields");
 const INERTS: Section = Section::new("inerts", "Inert components");
 
-fn chemistry_section(spec: &UnitSpec) -> Option<Section> {
+fn reactor_sections(spec: &UnitSpec) -> Vec<Section> {
     match spec {
-        UnitSpec::ConversionReactor { .. } | UnitSpec::EquilibriumReactor { .. } => Some(REACTIONS),
-        UnitSpec::Cstr { .. } | UnitSpec::PlugFlow { .. } | UnitSpec::Batch { .. } => {
-            Some(KINETICS)
-        }
-        UnitSpec::YieldReactor { .. } => Some(YIELDS),
-        UnitSpec::GibbsReactor { .. } => Some(INERTS),
-        _ => None,
+        UnitSpec::YieldReactor { .. } => vec![REACTIONS, YIELDS],
+        UnitSpec::GibbsReactor { .. } => vec![REACTIONS, INERTS],
+        _ if spec.reaction_set().is_some() => vec![REACTIONS],
+        _ => Vec::new(),
     }
 }
 
 pub(super) fn section_list(spec: &UnitSpec) -> Vec<Section> {
     let extra: Vec<_> = match spec {
         UnitSpec::Columns(spec) => columns::section_list(spec).to_vec(),
-        _ => chemistry_section(spec).into_iter().collect(),
+        _ => reactor_sections(spec),
     };
     if extra.is_empty() && !matches!(spec, UnitSpec::Columns(_)) {
         return extra;
@@ -99,10 +96,6 @@ pub(super) fn unit_properties(
     let mut selected_link = None;
     let mut action = None;
     let u = ed.display();
-    let components = ed
-        .package
-        .as_ref()
-        .map_or(&[][..], |p| p.components.as_slice());
     let pending = ui.make_persistent_id(("inspector_diagnostic_field", id));
     let follow_up = ui.data_mut(|data| data.remove_temp::<&'static str>(pending));
     let field = follow_up.or_else(|| activated.and_then(|message| message.field));
@@ -160,16 +153,31 @@ pub(super) fn unit_properties(
             }
         });
     }
-    if let Some(section) = chemistry_section(&spec) {
-        let catalog_supported = ed.package.as_ref().is_some_and(|p| {
-            p.variant.uses_kij() || p.variant == flowsheet_project::PackageChoice::NrtlIdealGas
-        });
-        sections.show(ui, section, true, |ui| {
-            chemistry_form(ui, &mut spec, components, u, catalog_supported);
+    let mut action = None;
+    if !reactor_sections(&spec).is_empty() {
+        sections.show(ui, REACTIONS, true, |ui| {
+            action = reactor_reactions(ui, ed, &mut spec, u);
         });
     }
-    if let UnitSpec::Columns(spec) = &mut spec {
-        columns::extra_form(ui, sections, spec, u, components);
+    let components = ed
+        .package
+        .as_ref()
+        .map_or(&[][..], |p| p.components.as_slice());
+    match &mut spec {
+        UnitSpec::YieldReactor {
+            mass_yields,
+            inerts,
+            ..
+        } => {
+            sections.show(ui, YIELDS, true, |ui| {
+                yields_form(ui, mass_yields, inerts, components)
+            });
+        }
+        UnitSpec::GibbsReactor { inerts, .. } => {
+            sections.show(ui, INERTS, true, |ui| inerts_form(ui, inerts, components));
+        }
+        UnitSpec::Columns(spec) => columns::extra_form(ui, sections, spec, u, components),
+        _ => {}
     }
     let lookup = FieldLookup::finish(ui);
     let target = lookup.as_ref().and_then(FieldLookup::target);
@@ -197,7 +205,6 @@ pub(super) fn unit_properties(
     } else {
         diagnostic_notice(ui, activated, notice);
     }
-    let issues = spec.issues();
     if let Some(s) = BalanceSpec::of(&spec).filter(|s| !matches!(s, BalanceSpec::Legacy))
         && let Some(message) = s.reference_error(&ed.fs)
     {
@@ -207,7 +214,8 @@ pub(super) fn unit_properties(
         // For example fewer column feeds while the last one is connected.
         ed.status = Some(format!("Specification not changed: {e}."));
     }
-    for issue in issues {
+    let updated = ed.fs.unit(id).unwrap_or(unit);
+    for issue in ed.fs.spec_issues(updated) {
         if issue.problem != SpecProblem::Missing {
             ui.colored_label(
                 theme.warning,
@@ -280,6 +288,102 @@ pub(super) fn unit_properties(
         ed.select(Some(item));
     }
     action
+}
+
+fn reactor_reactions(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    spec: &mut UnitSpec,
+    u: UnitDisplay,
+) -> Option<ProjectAction> {
+    let command = CommandId::EditReactions;
+    let button = ui.button(ui_style::button_text(ui, command.command().label));
+    if button.clicked() {
+        return Some(ProjectAction::SelectionCommand(command, button));
+    }
+    let Some((kind, mut selected)) = spec.reaction_set() else {
+        match spec {
+            UnitSpec::YieldReactor { .. } => {
+                ui.label("Uses mass yields and does not use a reaction set.")
+            }
+            UnitSpec::GibbsReactor { .. } => {
+                ui.label("Uses candidate components and does not use a reaction set.");
+                let button = ui.button("Edit components");
+                if button.clicked() {
+                    return Some(ProjectAction::EditComponents(button.id));
+                }
+                button
+            }
+            _ => unreachable!("expected a reactor"),
+        };
+        return None;
+    };
+    let library = ed.fs.reactions();
+    let picker = set_picker(ui, library, &mut selected, Some(kind), "Choose a set");
+    super::spec::FieldLookup::record(ui, "reaction set", &picker);
+    if picker.changed() {
+        spec.set_reaction_set(selected);
+    }
+    let set = match library.resolve_set(kind, selected) {
+        Ok(set) => set,
+        Err(issue) => {
+            ui.label(format!("{} {}.", issue.field, issue.problem));
+            return None;
+        }
+    };
+    let set_id = selected.expect("resolved set");
+    let prepared = ed
+        .package
+        .as_ref()
+        .and_then(|package| ed.package_cache.get(package).built.as_ref().ok());
+    for (index, id) in set.reactions.iter().copied().enumerate() {
+        let reaction = &library.reactions()[&id];
+        let definition = &reaction.definition;
+        let link = ui.push_id(id, |ui| ui.link(&reaction.name)).inner;
+        if link.clicked() {
+            return Some(ProjectAction::OpenReaction(set_id, id));
+        }
+        ui.monospace(equation(definition.coefficients()));
+        if let Some(issue) = definition.issues().first() {
+            ui.label(format!("{} {}.", issue.field, issue.problem));
+        } else if let Some(prepared) = prepared {
+            match definition.check_package(prepared.package(), index + 1) {
+                Ok(()) => ui.label("Ready"),
+                Err(error) => ui.label(error),
+            };
+        } else {
+            ui.label("Package unavailable");
+        }
+        if let UnitSpec::ConversionReactor { extents, .. } = spec {
+            let mut extent = extents.get(&id).cloned().unwrap_or_default();
+            let before = extent.clone();
+            inspector_grid(ui, ("reaction_extent", id)).show(ui, |ui| {
+                extent_form(ui, &mut extent, definition.coefficients(), u);
+            });
+            if extent != before {
+                extents.insert(id, extent);
+            }
+        }
+    }
+    if let UnitSpec::Cstr { kinetics, .. }
+    | UnitSpec::PlugFlow { kinetics, .. }
+    | UnitSpec::Batch { kinetics, .. } = spec
+        && set.reactions.iter().any(|id| {
+            matches!(&library.reactions()[id].definition,
+                ReactionDefinition::Kinetic(r) if r.rate_basis == RateBasis::CatalystMass)
+        })
+    {
+        inspector_grid(ui, "catalyst_loading").show(ui, |ui| {
+            opt_field(
+                ui,
+                "Catalyst bulk density",
+                &mut kinetics.catalyst_bulk_density_kg_m3,
+                Quantity::Density,
+                u,
+            );
+        });
+    }
+    None
 }
 
 fn diagnostic_notice(ui: &mut Ui, activated: Option<&Message>, notice: &mut Option<Message>) {
@@ -941,7 +1045,12 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 }
             });
         if let Some(reaction) = &r.reaction {
-            reactor_tables(ui, reaction, u, status);
+            let names = if stale {
+                Vec::new()
+            } else {
+                ed.fs.unit(id).map_or_else(Vec::new, |unit| ed.fs.reactions().names_for(&unit.spec))
+            };
+            reactor_tables(ui, reaction, u, status, &names);
         }
         for w in &r.warnings {
             result_warning(ui, w, stale);
@@ -949,8 +1058,14 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
     });
 }
 
-fn reactor_tables(ui: &mut Ui, reaction: &ReactionResult, u: UnitDisplay, status: ItemStatus) {
-    let tables = ReactorTables::new(reaction, u);
+fn reactor_tables(
+    ui: &mut Ui,
+    reaction: &ReactionResult,
+    u: UnitDisplay,
+    status: ItemStatus,
+    names: &[String],
+) {
+    let tables = ReactorTables::new(reaction, u, names);
     let stale = status == ItemStatus::Stale;
     let theme = Theme::for_ui(ui);
     if !tables.reactions.names.is_empty() || !tables.components.names.is_empty() {
