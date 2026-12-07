@@ -527,7 +527,7 @@ fn separator_sizing_fields(
         VaporVelocityBasis::AllowableVelocityMps(value) => ("Allowable vapor velocity", value),
         VaporVelocityBasis::SoudersBrownKMps(value) => ("Design K", value),
     };
-    optional_field_from(ui, label, value, Quantity::Velocity, units, true, 0.0);
+    optional_field_from(ui, label, value, Quantity::Velocity, units, true, Some(0.0));
     optional_field_from(
         ui,
         "Liquid holdup time",
@@ -535,7 +535,7 @@ fn separator_sizing_fields(
         Quantity::Time,
         units,
         true,
-        0.0,
+        Some(0.0),
     );
     optional_field_from(
         ui,
@@ -544,7 +544,7 @@ fn separator_sizing_fields(
         Quantity::Fraction,
         units,
         true,
-        0.0,
+        Some(0.0),
     );
 }
 

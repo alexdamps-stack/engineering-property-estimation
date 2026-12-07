@@ -24,16 +24,16 @@
 //! [`Calculation`]: flowsheet_core::Calculation
 
 mod acceptance;
-mod cooler_sizing;
-mod control_valve;
 mod compressor_sizing;
+mod control_valve;
+mod cooler_sizing;
 mod demonstration;
 mod edit;
 mod equilibrium_reactor_sizing;
 mod error;
 mod fingerprint;
-mod heater_sizing;
 mod gibbs_reactor_sizing;
+mod heater_sizing;
 mod inventory_control;
 mod multi_stream_exchanger_sizing;
 mod package;
@@ -48,17 +48,17 @@ mod utility;
 mod utility_evaluation;
 
 pub use acceptance::{AcceptanceReport, run_acceptance};
-pub use cooler_sizing::{
-    CoolerProcessRegime, CoolerSizing, CoolerSizingBasis, CoolerSurface, cooler_on_utility_stream,
-    size_cooler,
+pub use compressor_sizing::{
+    AftercoolerScreen, CompressorSizing, CompressorSizingBasis, CompressorSizingError,
+    CompressorSizingReports, solve_project_with_compressor_sizing,
 };
 pub use control_valve::{
     ControlValveEstimate, ControlValveSizingBasis, ControlValveSizingIssue,
     ControlValveSizingIssueKind, ControlValveSizingResult,
 };
-pub use compressor_sizing::{
-    AftercoolerScreen, CompressorSizing, CompressorSizingBasis, CompressorSizingError,
-    CompressorSizingReports, solve_project_with_compressor_sizing,
+pub use cooler_sizing::{
+    CoolerProcessRegime, CoolerSizing, CoolerSizingBasis, CoolerSurface, cooler_on_utility_stream,
+    size_cooler,
 };
 pub use demonstration::{
     DEMONSTRATION_COMPONENTS, DEMONSTRATION_INTERACTIONS, demonstration, recycle_demonstration,
@@ -70,11 +70,11 @@ pub use equilibrium_reactor_sizing::{
 };
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
-pub use heater_sizing::{HeaterSizingBasis, HeaterSizingEstimate, HeaterUtilityMode};
 pub use gibbs_reactor_sizing::{
     GibbsReactorSizing, GibbsReactorSizingBasis, GibbsReactorSizingError, GibbsVolumetricBasis,
     size_gibbs_reactor,
 };
+pub use heater_sizing::{HeaterSizingBasis, HeaterSizingEstimate, HeaterUtilityMode};
 pub use inventory_control::{
     InletCommand, InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
     InventorySample, MAX_INVENTORY_CONTROL_STEPS,

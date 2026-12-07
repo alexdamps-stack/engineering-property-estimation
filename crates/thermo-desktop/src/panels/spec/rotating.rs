@@ -3,7 +3,9 @@
 
 use eframe::egui::Ui;
 use flowsheet_core::units::RotatingSpec;
-use flowsheet_core::units::rotating::{CompressorSizingBasis, ExpanderSizingSpec, MAX_COMPRESSOR_STAGES};
+use flowsheet_core::units::rotating::{
+    CompressorSizingBasis, ExpanderSizingSpec, MAX_COMPRESSOR_STAGES,
+};
 use flowsheet_core::{PressureRise, PressureSpec, UnitSpec};
 
 use super::{choice, count_field, note_row, opt_field, value_field};

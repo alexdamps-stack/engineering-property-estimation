@@ -40,23 +40,23 @@ pub(super) fn form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
             None => {}
         }
         if let Some(basis) = sizing {
-            optional_field_starting_at(
+            optional_field_from(
                 ui,
                 "Inlet-based residence time",
                 &mut basis.residence_time_s,
                 Quantity::Time,
                 u,
                 true,
-                0.0,
+                Some(0.0),
             );
-            optional_field_starting_at(
+            optional_field_from(
                 ui,
                 "Liquid fill fraction",
                 &mut basis.fill_fraction,
                 Quantity::Fraction,
                 u,
                 false,
-                0.0,
+                Some(0.0),
             );
         }
     }

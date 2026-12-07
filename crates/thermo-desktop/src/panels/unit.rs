@@ -4,20 +4,23 @@
 mod heater_sizing;
 
 use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
-use flowsheet_core::units::columns::ShortcutTraySizing;
 use flowsheet_core::units::columns::DistillationSizingResult;
+use flowsheet_core::units::columns::ShortcutTraySizing;
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal, HeatExchangerSizingEstimate,
     HeatExchangerSizingIssue,
 };
+use flowsheet_core::units::multiphase::DecanterSizingResult;
 use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
 use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimate;
-use flowsheet_core::units::reactors::yield_sizing::{YieldReactorSizingResult, YieldReactorVolumeBasis};
-use flowsheet_core::units::rotating::{CompressorSizingResult
+use flowsheet_core::units::reactors::yield_sizing::{
+    YieldReactorSizingResult, YieldReactorVolumeBasis,
 };
-use flowsheet_core::units::multiphase::DecanterSizingResult;
+use flowsheet_core::units::rotating::CompressorSizingResult;
 use flowsheet_core::units::separator_sizing::SeparatorSizingResult;
-use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec, TankSizing};
+use flowsheet_core::units::simple_logical::{
+    AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec, TankSizing,
+};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, RateBasis, ReactionDefinition, SpecProblem,
