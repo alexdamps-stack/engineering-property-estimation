@@ -400,3 +400,54 @@ fn sankey_export_reasons_distinguish_disabled_zero_missing_invalid_and_pending_r
         assert!(reason(&document).contains(expected));
     }
 }
+
+#[test]
+fn wide_parallel_returns_reserve_stroke_clearance_and_keep_full_block_records() {
+    let mut document = Document::default();
+    let mut ids = Vec::new();
+    for (role, name) in [
+        (Role::Source, "Long feed name for a dense chart"),
+        (Role::Process, "Long first process stage name"),
+        (Role::Process, "Long second process stage name"),
+        (Role::Sink, "Long product name for a dense chart"),
+    ] {
+        ids.push(document.add_block(role, name.into(), [0.0; 2]).unwrap());
+    }
+    let [feed, first, second, product] = ids[..] else {
+        panic!("Expected four blocks")
+    };
+    for (from, to, name, rate) in [
+        (feed, first, "Feed", 10.0),
+        (first, second, "Forward", 30.0),
+        (second, first, "Return one", 10.0),
+        (second, first, "Return two", 10.0),
+        (second, product, "Product", 10.0),
+    ] {
+        document
+            .add_flow(
+                from,
+                to,
+                name.into(),
+                FlowSpec::Material {
+                    mass: Some(MassSpec::Fixed(rate)),
+                    energy: None,
+                },
+            )
+            .unwrap();
+    }
+    let chart = Chart::new(&document, &document.evaluate(), Quantity::Mass);
+    let returns: Vec<_> = chart
+        .ribbons
+        .iter()
+        .filter(|ribbon| ribbon.is_return)
+        .collect();
+    assert_eq!(returns.len(), 2);
+    let [a, b] = [returns[0], returns[1]];
+    let clearance = b.points[2][1] - a.points[2][1] - (a.width + b.width) * 0.5;
+    assert!(clearance >= 9.0, "Return clearance {clearance}");
+    let svg = chart.svg().unwrap();
+    for block in &chart.blocks {
+        assert!(block.label.is_some(), "Missing label for {}", block.name);
+        assert!(svg.contains(&format!("{} (#{}) · In", block.name, block.id)));
+    }
+}
