@@ -270,14 +270,67 @@ PH reports a phase change across sampled duty planes. A phase excursion that
 begins and ends inside an interval with matching sampled phases can escape
 detection, as can a minimum driven by curvature inside a single phase or
 within a resolved transition bracket. With zero transferred duty, the
-normalized coordinate still interpolates pressure. Physical position, area
-and local conductance require geometry and a heat-transfer model. The
+normalized coordinate still interpolates pressure. A physical map from duty
+fraction to position requires geometry and a heat-transfer model. The
 remaining A15/A17 scope includes general heat-allocation optimization,
-intermediate pass entries and exits, pressure profiles from hydraulics, and
-UA, area and plate-fin rating.
+intermediate pass entries and exits, hydraulic pressure profiles, and
+plate-fin rating.
 See the
 [A15 specification goal](development-plan.md) and
 [Watson and Barton, Simulation and Design Methods for Multiphase Multistream Heat Exchangers](https://skoge.folk.ntnu.no/prost/proceedings/dycops-cab-2016/proceedings/media/papers/0172.pdf).
+
+**FEL-1/FEL-2 thermal sizing** is available through
+`flowsheet_project::solve_project_with_multi_stream_exchanger_sizing`.
+Pass a map from exchanger unit ID to sizing basis with the usual project
+solve inputs. The API returns the ordinary result snapshot and a transient
+sizing report or diagnostic for each requested unit. A successful process
+solve retains its stream states, balances and feasibility settings. The
+screen also runs on existing terminal-only project files and reports internal
+approach failures in the sizing result. Core callers with a final
+`Calculation` can use `size_multi_stream_exchanger` with the unit's solved
+package instance.
+
+Enter a finite, positive **service overall U** in W/(m² K) and a finite,
+nonnegative **area margin fraction** (0.15 for 15%). Here U is bulk-to-bulk
+conductance per unit of equivalent single-counted hot-to-cold surface. Use
+a value on that area basis for the assumed service, including both fluid
+films, wall resistance, and the fouling and extended-surface effectiveness
+applicable to the design basis. The screen uses the supplied U uniformly
+across passes and zones. It applies the margin to area after the thermal
+calculation, so the input operating duty and required UA stay fixed.
+
+Each interval between assessed planes transfers
+$Q_z = Q_{\rm transfer}(f_{\rm hot}-f_{\rm cold})$. Approximate the
+minimum-approach envelope as linear in duty within that interval and use
+the logarithmic mean of its two endpoint gaps, with the common gap as the
+equal-temperature-difference limit. Then $UA_z = Q_z/\Delta T_{\rm lm,z}$,
+$A_{\rm base}=\sum_z UA_z/U$, and
+$A_{\rm design}=A_{\rm base}(1+\text{area margin fraction})$. The
+ordinary two-stream LMTD and overall-U definitions are given in
+[U.S. DOE Fundamentals Handbook, DOE-HDBK-1012/2-92, Vol. 2, module HT-02, equations 2-2 and 2-3](https://www.energy.gov/sites/default/files/2026-04/DOE-HDBK-1012-92_VOL2.pdf#page=25).
+Using the limiting full-span gap for all heat in an interval is this
+screen's approximation. The controlling hot/cold pair can change between
+planes. Count the aggregate duty once and sum the interval areas. The
+result is an equivalent aggregate surface, without multiplication by the
+number of passes or a sum over every possible hot/cold pair. Distributing
+it among physical surfaces requires a heat allocation and equipment
+geometry.
+
+The validity domain is the solved, steady, adiabatic full-span
+countercurrent case with working PH evaluations, resolved sampled
+profiles, and a representative service U. The sampling limits above
+apply to sizing as well. Flowing zero-duty passes still constrain the
+envelope. A sampled gap within the existing feasibility tolerance of a
+positive approach limit can be used if the gap itself exceeds $10^{-6}$ K.
+For positive duty, breaches of the approach bound or gaps at or below
+$10^{-6}$ K yield a diagnostic without a design area. Zero total duty
+returns zero UA and area with an empty zone breakdown. Positive duty
+requires solved connected endpoints for all flowing passes. An inlet
+directly on a recycle tear falls outside the screen because the snapshot
+does not retain the inlet guess consumed by the final exchanger solve.
+The report covers thermal conductance and area. Equipment geometry,
+channel allocation, pressure-drop rating and vendor performance require
+separate design inputs.
 
 Tests check feasible explicit and automatic four-pass cases against
 independently integrated dilute-gas heat capacities. Separate cases

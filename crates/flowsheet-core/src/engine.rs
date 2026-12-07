@@ -203,6 +203,15 @@ impl Calculation {
         self.alternate_units.contains(&id)
     }
 
+    pub(crate) fn matches_unit_package(&self, id: UnitId, package: &dyn FlowsheetPackage) -> bool {
+        let identity = if self.unit_uses_alternate_package(id) {
+            self.alternate_package_identity.as_ref()
+        } else {
+            Some(&self.package_identity)
+        };
+        identity.is_some_and(|identity| std::sync::Arc::ptr_eq(identity, package.identity()))
+    }
+
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
         &self.linked_units.get(&unit.id).unwrap_or(unit).spec
     }

@@ -31,6 +31,7 @@ mod error;
 mod fingerprint;
 mod heater_sizing;
 mod inventory_control;
+mod multi_stream_exchanger_sizing;
 mod package;
 mod project;
 mod reactor_records;
@@ -56,6 +57,11 @@ pub use heater_sizing::{HeaterSizingBasis, HeaterSizingEstimate, HeaterUtilityMo
 pub use inventory_control::{
     InletCommand, InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
     InventorySample, MAX_INVENTORY_CONTROL_STEPS,
+};
+pub use multi_stream_exchanger_sizing::{
+    MultiStreamExchangerSizing, MultiStreamExchangerSizingBasis, MultiStreamExchangerSizingError,
+    MultiStreamExchangerSizingResults, MultiStreamExchangerZoneSizing,
+    solve_project_with_multi_stream_exchanger_sizing,
 };
 pub use package::{
     CubicVariantChoice, PackageChoice, PackageSelection, PreparedPackage, Provenance,

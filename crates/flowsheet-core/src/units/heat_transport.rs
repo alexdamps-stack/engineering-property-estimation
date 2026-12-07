@@ -28,7 +28,8 @@ pub use heat_exchanger_sizing::{
 };
 pub use multi_stream_exchanger::{
     ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, ExchangerZonePinch,
-    MAX_PASSES, MultiStreamExchangerSpec,
+    MAX_PASSES, MultiStreamExchangerSizing, MultiStreamExchangerSizingBasis,
+    MultiStreamExchangerSizingError, MultiStreamExchangerSpec, MultiStreamExchangerZoneSizing,
 };
 pub use pipe_segment::{PipeFlowModel, PipeSegmentSpec};
 pub use relief_valve::{ReliefValveEstimate, ReliefValveSpec};

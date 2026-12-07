@@ -8,8 +8,8 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::heat_transport::size_heat_exchanger;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    FeedCompositions, Flowsheet, PortRef, ReactionLibrary, SolveProgress, Stream, StreamId, Unit,
-    UnitId, UnitKind, UnitSpec, UtilityService,
+    Calculation, FeedCompositions, Flowsheet, PortRef, ReactionLibrary, SolveProgress, Stream,
+    StreamId, Unit, UnitId, UnitKind, UnitSpec, UtilityService,
 };
 use serde::{Deserialize, Serialize};
 use thermo_types::{
@@ -856,6 +856,17 @@ pub fn solve_project(
     mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     solved_at_unix_s: u64,
 ) -> Result<ResultSet, SolveFailure> {
+    solve_with_postprocessing(project, package, progress, solved_at_unix_s, |_, _| ())
+        .map(|(results, ())| results)
+}
+
+pub(crate) fn solve_with_postprocessing<T>(
+    project: &Project,
+    package: &PreparedPackage,
+    progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    solved_at_unix_s: u64,
+    postprocess: impl FnOnce(&Calculation, Option<&PreparedPackage>) -> T,
+) -> Result<(ResultSet, T), SolveFailure> {
     if package.selection() != &project.package {
         return Err(SolveFailure {
             unit: None,
@@ -1011,5 +1022,5 @@ pub fn solve_project(
             }
         }
     }
-    Ok(results)
+    Ok((results, postprocess(&calc, alternate)))
 }
