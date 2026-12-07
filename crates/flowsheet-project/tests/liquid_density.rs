@@ -9,7 +9,9 @@ use flowsheet_core::{
     ReactingPhase, ReactionDefinition, ReactionKind, ReactionLibrary, SeparatorThermal, StreamId,
     UnitId, UnitKind, UnitSpec,
 };
-use flowsheet_project::{CubicVariantChoice, PackageSelection, Project, ResultSet, solve_project};
+use flowsheet_project::{
+    CubicVariantChoice, PackageSelection, Project, PumpSizingBasis, ResultSet, solve_project,
+};
 use property_packages::SaturationKind;
 use thermo_models::CostaldLiquidDensity;
 
@@ -144,6 +146,81 @@ fn liquid_pump_reports_engineering_density_volume_flow_and_hydraulic_power() {
     line.project.results = Some(results);
     let loaded = Project::from_json(&line.project.to_json().unwrap()).unwrap();
     assert_eq!(loaded.results, line.project.results);
+}
+
+#[test]
+fn pump_sizing_uses_current_project_results_and_legacy_projects_can_solve() {
+    let mut line = pump_line(&["ethane", "propane"], vec![0.3, 0.7], 260.0, 3e6, 6e6);
+    // Both project inputs and the ordinary saved solve have no sizing fields.
+    let text = line.project.to_json().unwrap();
+    line.project = Project::from_json(&text).unwrap();
+    let results = solve(&line.project);
+    let fps = line.project.fingerprints();
+    let unit = &results.units[&line.pump];
+    let duty = unit.rotating.as_ref().unwrap();
+    let basis = PumpSizingBasis {
+        pump_efficiency: 0.8,
+        driver_service_margin: 0.2,
+        vendor_npsh_required_m: None,
+    };
+    let size = |basis| results.size_pump(&line.project.flowsheet, &fps, line.pump, basis);
+    let estimate = size(basis).unwrap();
+    assert_eq!(estimate.npsh_margin_m, None);
+    let inlet = &results.streams[&line.inlet];
+    let flow = inlet.engineering_liquid_volume_flow_m3_s.unwrap();
+    let expected_rating_w = flow * 3e6 / 0.8 * 1.2;
+    assert!((estimate.driver_rating_w / expected_rating_w - 1.0).abs() < 1e-12);
+    let available = estimate.npsh_available_m.unwrap();
+    let with_vendor = size(PumpSizingBasis {
+        vendor_npsh_required_m: Some(available / 2.0),
+        ..basis
+    })
+    .unwrap();
+    assert_eq!(with_vendor.npsh_margin_m, Some(available / 2.0));
+    assert!((unit.duty_w - duty.power_w()).abs() <= 1e-9 * unit.duty_w.abs());
+
+    line.project.results = Some(results.clone());
+    let mut snapshot: serde_json::Value =
+        serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
+    let saved_pump = &mut snapshot["results"]["units"][line.pump.0.to_string()]["rotating"];
+    saved_pump
+        .as_object_mut()
+        .unwrap()
+        .remove("pump_hydraulics");
+    let legacy = Project::from_json(&snapshot.to_string()).unwrap();
+    assert!(
+        legacy
+            .results
+            .as_ref()
+            .unwrap()
+            .size_pump(&legacy.flowsheet, &fps, line.pump, basis)
+            .unwrap_err()
+            .contains("hydraulics are unavailable")
+    );
+    assert!(
+        solve(&legacy)
+            .size_pump(&legacy.flowsheet, &fps, line.pump, basis)
+            .is_ok()
+    );
+
+    line.project.flowsheet.set_spec(
+        line.pump,
+        UnitSpec::Pressurize {
+            pressure: PressureRise::OutletPressure(Some(5e6)),
+            efficiency: 0.75,
+        },
+    );
+    assert!(
+        results
+            .size_pump(
+                &line.project.flowsheet,
+                &line.project.fingerprints(),
+                line.pump,
+                basis
+            )
+            .unwrap_err()
+            .contains("Solve the current flowsheet")
+    );
 }
 
 #[test]

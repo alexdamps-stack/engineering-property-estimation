@@ -180,7 +180,7 @@ impl TransportResult {
     }
 }
 
-fn validity_label(v: ValidityStatus) -> &'static str {
+pub(crate) fn validity_label(v: ValidityStatus) -> &'static str {
     match v {
         ValidityStatus::WithinDeclaredDomain => "within declared domain",
         ValidityStatus::Extrapolated => "extrapolated",

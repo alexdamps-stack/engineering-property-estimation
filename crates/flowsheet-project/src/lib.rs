@@ -35,6 +35,7 @@ mod inventory_control;
 mod multi_stream_exchanger_sizing;
 mod package;
 mod project;
+mod pump_sizing;
 mod reactor_records;
 mod records;
 mod results;
@@ -76,6 +77,7 @@ pub use project::{
     MAX_UNITS, OLDEST_READABLE_FORMAT_VERSION, Project, SolveFailure, input_issues, solve_project,
     write_atomically,
 };
+pub use pump_sizing::{PumpSizingBasis, PumpSizingEstimate};
 pub use results::{
     AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, Currency,
     DistillationColumnEstimate, EnergyStreamResult, EngineeringDensityResult,

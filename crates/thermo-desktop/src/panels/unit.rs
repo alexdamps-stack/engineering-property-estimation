@@ -1192,6 +1192,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         if kind == Some(UnitKind::Heater) && matches!(status, ItemStatus::Solved | ItemStatus::Warning) {
             heater_sizing::show(ui, ed, id, fps);
         }
+        if kind == Some(UnitKind::Pump) {
+            super::pump_sizing::panel(ui, ed, id, status, fps);
+        }
     });
 }
 
