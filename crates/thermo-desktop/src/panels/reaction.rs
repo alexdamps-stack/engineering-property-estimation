@@ -397,32 +397,30 @@ fn catalog_choice(
     if !supported {
         return None;
     }
-    let catalog = match LocalCatalog::load() {
-        Ok(Some(catalog)) => catalog,
-        Ok(None) => return None,
-        Err(error) => {
-            ui.label("Reaction catalog unavailable")
-                .on_hover_text(error.to_string());
-            return None;
-        }
-    };
-    let mut matching = catalog
-        .reactions
-        .iter()
-        .filter(|reaction| reaction.matches(components))
-        .peekable();
-    if matching.peek().is_none() {
-        ui.label(
-            RichText::new("No catalog reactions match the selected components.")
-                .small()
-                .weak(),
-        );
-        return None;
-    }
     let mut choice = None;
     ComboBox::from_id_salt("catalog_reaction")
         .selected_text("Add from reaction database")
         .show_ui(ui, |ui| {
+            let catalog = match LocalCatalog::load() {
+                Ok(Some(catalog)) => catalog,
+                Ok(None) => {
+                    ui.label("No local reaction database is configured.");
+                    return;
+                }
+                Err(error) => {
+                    ui.label("Reaction database unavailable")
+                        .on_hover_text(error.to_string());
+                    return;
+                }
+            };
+            let mut matching = catalog
+                .reactions
+                .iter()
+                .filter(|reaction| reaction.matches(components))
+                .peekable();
+            if matching.peek().is_none() {
+                ui.label("No database reactions match the selected components.");
+            }
             for reaction in matching {
                 let preview = equation(&reaction.coefficients).replace(" → ", " -> ");
                 let caption = format!("{} · {preview}", reaction.name);
@@ -436,10 +434,8 @@ fn catalog_choice(
             }
         })
         .response
-    .accessible_name("Add from reaction database")
-        .on_hover_text(
-            "Copies the balanced equation. Enter any conversion or rate inputs required by this reactor.",
-        );
+        .accessible_name("Add from reaction database")
+        .on_hover_text("Copies the balanced equation into the selected set.");
     choice
 }
 
