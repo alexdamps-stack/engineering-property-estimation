@@ -74,6 +74,57 @@ the unit decides where a single liquid goes.
 | PH target outside h(T_min)..h(T_max) | `OutsideValidityDomain` |
 | Package without the capability | `UnsupportedCapability` |
 
+## Three-phase separator FEL sizing
+
+The three-phase separator supports an optional FEL-1/FEL-2 screen for a vertical
+circular gravity vessel at one steady operating point. Set
+`MultiphaseSeparatorSpec::sizing` in Rust, or add `sizing` inside the separator's
+`units[].spec.unit` record in project JSON. The calculation runs after the
+VLLE solve, using the outlet phase flows and conditions. The solved unit snapshot exposes
+`three_phase_separator_sizing`. Projects that omit the sizing basis continue to
+solve without a sizing report.
+
+| Input fields | Basis |
+|---|---|
+| `vapor_k_m_s` | Positive Souders–Brown K in m/s, qualified by the user for the expected service, liquid entrainment and proposed internals |
+| `vapor_open_area_fraction` | Fraction of the full cross-section available to vapor, greater than zero and at most one |
+| `light_retention_s`, `heavy_retention_s` | Positive minimum residence time in seconds for each liquid, independently qualified for the service |
+| `light_working_depth_m`, `heavy_working_depth_m` | Positive available working depth in metres for each liquid layer within the straight cylindrical section |
+| `vapor_flow_factor`, `light_flow_factor`, `heavy_flow_factor` | Independent design-flow multipliers, each at least one, applied at the solved conditions and compositions |
+| `light_density_kg_m3`, `heavy_density_kg_m3` | Optional positive, user-qualified liquid densities at the outlet conditions, in kg/m³ |
+
+Vapor volumetric flow uses the flash molar volume. Each liquid volumetric flow
+uses the corresponding solved mass flow divided by the user-specified or
+package engineering density. The latter must be within its declared validity
+domain. A common K gives the lower vapor velocity limit on the light-liquid
+density, so the screen uses
+`u_allow = K sqrt((rho_light - rho_vapor) / rho_vapor)`.
+The open vapor area is `Q_vapor,design / u_allow`. Divide it by the vapor
+open-area fraction to get the full vessel area required by vapor. See the
+[United Technologies Research Center's gas-liquid separator experiments, slide 18](https://www.hydrogen.energy.gov/docs/hydrogenprogramlibraries/pdfs/review14/st006_van_hassel_2014_o.pdf#page=18)
+for the velocity relation. The test-specific coefficient and results from that
+study are specific to its apparatus.
+
+For each liquid, required working volume is `Q_design × retention time`.
+A full-width layer of uniform working depth gives the area required by that
+liquid as `working volume / working depth`. The residence-time relation is
+described by Arnold and Koszela, [Droplet-Settling vs. Retention-Time Theories for Sizing Oil/Water Separator](https://doi.org/10.2118/16640-PA).
+The largest of the three area requirements controls and gives the candidate
+inside diameter `sqrt(4 A / pi)`. The result includes the governing constraint,
+the design volumetric load and area for each constraint, the liquid working
+volumes, and the density sources.
+
+The screen requires flowing vapor and two distinct liquids with densities
+increasing in outlet order. Extrapolated flash properties, a reported
+near-plait-point liquid split, and missing phases or engineering properties
+produce a sizing diagnostic while the solved flash remains available. The
+estimate flags vapor properties supplied without a declared validation
+domain. Use this estimate for steady gravity service with distinct, stratified
+liquids, qualified operating criteria and full-width cylindrical working layers.
+Liquid droplet settling, emulsions, foaming, inlet momentum, internals
+performance, level-control and slug allowances, gas-space height, heads,
+nozzles, pressure-vessel design and multi-case envelopes are outside this screen.
+
 ## Verification
 
 Offline tests: `crates/thermo-solvers/tests/vlle.rs` (structure, roles,

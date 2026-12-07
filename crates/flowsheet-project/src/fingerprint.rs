@@ -280,6 +280,15 @@ fn local_inputs(
         .field(&serde_json::to_string(&KindRecord::from(u.kind)).expect("kind"))
         .field(&spec_text)
         .field(&serde_json::to_string(&feeds.get(&id)).expect("feed"));
+    // The resolved format 4 reactor spelling predates optional batch sizing.
+    if let SpecRecord::Batch {
+        sizing: Some(sizing),
+        ..
+    } = spec
+    {
+        h.field("batch-sizing-v1")
+            .field(&serde_json::to_string(&sizing).expect("batch sizing"));
+    }
     if u.kind == UnitKind::StreamCutter
         && let Some(fp) = alternate_fp
     {

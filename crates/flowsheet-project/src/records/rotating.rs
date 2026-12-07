@@ -5,10 +5,56 @@
 
 use flowsheet_core::DEFAULT_EFFICIENCY;
 use flowsheet_core::units::RotatingSpec;
-use flowsheet_core::units::rotating::{MAX_COMPRESSOR_STAGES, MultistageCompressorSpec};
+use flowsheet_core::units::rotating::{
+    CompressorSizingBasis, ExpanderSizingSpec, MAX_COMPRESSOR_STAGES, MultistageCompressorSpec,
+};
 use serde::{Deserialize, Serialize};
 
 use super::count_in;
+
+/// Optional design basis on the core `expand` record. Blank fields remain
+/// visible as missing sizing inputs in the result.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExpanderSizingRecord {
+    design_molar_flow_mol_s: Option<f64>,
+    flow_margin_factor: Option<f64>,
+    shaft_margin_factor: Option<f64>,
+    generator_efficiency: Option<f64>,
+}
+
+impl ExpanderSizingRecord {
+    pub(crate) fn numbers(&self) -> [Option<f64>; 4] {
+        [
+            self.design_molar_flow_mol_s,
+            self.flow_margin_factor,
+            self.shaft_margin_factor,
+            self.generator_efficiency,
+        ]
+    }
+}
+
+impl From<ExpanderSizingSpec> for ExpanderSizingRecord {
+    fn from(s: ExpanderSizingSpec) -> Self {
+        Self {
+            design_molar_flow_mol_s: s.design_molar_flow_mol_s,
+            flow_margin_factor: s.flow_margin_factor,
+            shaft_margin_factor: s.shaft_margin_factor,
+            generator_efficiency: s.generator_efficiency,
+        }
+    }
+}
+
+impl From<ExpanderSizingRecord> for ExpanderSizingSpec {
+    fn from(s: ExpanderSizingRecord) -> Self {
+        Self {
+            design_molar_flow_mol_s: s.design_molar_flow_mol_s,
+            flow_margin_factor: s.flow_margin_factor,
+            shaft_margin_factor: s.shaft_margin_factor,
+            generator_efficiency: s.generator_efficiency,
+        }
+    }
+}
 
 fn default_stages() -> u16 {
     MultistageCompressorSpec::default().stages
@@ -33,6 +79,8 @@ pub(crate) enum RotatingRecord {
         efficiency: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         intercooler_temperature_k: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<CompressorSizingBasis>,
     },
 }
 
@@ -44,10 +92,17 @@ impl RotatingRecord {
                 outlet_pressure_pa,
                 efficiency,
                 intercooler_temperature_k,
+                sizing,
                 ..
             } => std::iter::once(*efficiency)
                 .chain(*outlet_pressure_pa)
                 .chain(*intercooler_temperature_k)
+                .chain(
+                    sizing
+                        .iter()
+                        .copied()
+                        .flat_map(CompressorSizingBasis::numbers),
+                )
                 .collect(),
         }
     }
@@ -61,6 +116,7 @@ impl From<&RotatingSpec> for RotatingRecord {
                 outlet_pressure_pa: s.outlet_pressure_pa,
                 efficiency: s.efficiency,
                 intercooler_temperature_k: s.intercooler_temperature_k,
+                sizing: s.sizing,
             },
         }
     }
@@ -76,11 +132,13 @@ impl TryFrom<RotatingRecord> for RotatingSpec {
                 outlet_pressure_pa,
                 efficiency,
                 intercooler_temperature_k,
+                sizing,
             } => Self::MultistageCompressor(MultistageCompressorSpec {
                 stages: count_in(stages, "stages", 1..=MAX_COMPRESSOR_STAGES)?,
                 outlet_pressure_pa,
                 efficiency,
                 intercooler_temperature_k,
+                sizing,
             }),
         })
     }
@@ -97,6 +155,7 @@ mod tests {
             outlet_pressure_pa: Some(6e6),
             efficiency: 0.8,
             intercooler_temperature_k: Some(310.0),
+            sizing: None,
         });
         let json = serde_json::to_string(&RotatingRecord::from(&spec)).unwrap();
         let back: RotatingRecord = serde_json::from_str(&json).unwrap();

@@ -2,14 +2,21 @@
 
 use std::ops::ControlFlow;
 
+use flowsheet_core::units::reactors::conversion_sizing::{
+    ConversionReactorSizing, VolumeReference,
+};
 use flowsheet_core::{
-    KineticOptions, MAX_IDENTIFIER, NamedReaction, PortRef, ReactionDefinition, ReactionExtent,
-    ReactionId, ReactionKind, ReactionLibrary, ReactionSetId, SeparatorThermal, UnitKind, UnitSpec,
+    BatchPeakSource, BatchSizingResult, KineticOptions, MAX_IDENTIFIER, NamedReaction, PortRef,
+    ReactionDefinition, ReactionExtent, ReactionId, ReactionKind, ReactionLibrary, ReactionSetId,
+    SeparatorThermal, UnitKind, UnitSpec,
 };
 use flowsheet_project::{
-    CubicVariantChoice, Currency, PackageSelection, Project, ProjectError, solve_project,
+    CubicVariantChoice, Currency, EquilibriumReactorSizingError, EquilibriumReactorSizingInputs,
+    EquilibriumReactorVolumeBasis, PackageSelection, Project, ProjectError, ResultSet,
+    size_equilibrium_reactor, solve_project,
 };
 use serde_json::{Value, json};
+use thermo_types::ValidityStatus;
 
 const COMPONENTS: [&str; 5] = ["methane", "oxygen", "nitrogen", "carbon-dioxide", "water"];
 
@@ -86,6 +93,7 @@ fn combustion() -> (UnitSpec, ReactionLibrary) {
             .into(),
             thermal: SeparatorThermal::OutletTemperature(Some(560.0)),
             pressure_drop_pa: 2.0e4,
+            sizing: None,
         },
         library,
     )
@@ -97,6 +105,7 @@ fn yields() -> UnitSpec {
         inerts: vec!["nitrogen".into()],
         thermal: SeparatorThermal::OutletTemperature(Some(500.0)),
         pressure_drop_pa: 0.0,
+        sizing: None,
     }
 }
 
@@ -145,6 +154,11 @@ fn format_four_inline_conversion_migrates_without_changing_the_solve() {
     let mut migrated_results = solve(&migrated);
     let mut native_results = solve(&native);
     for results in [&mut migrated_results, &mut native_results] {
+        assert!(
+            results.units[&reactor.id]
+                .conversion_reactor_sizing
+                .is_none()
+        );
         results
             .units
             .get_mut(&reactor.id)
@@ -204,6 +218,223 @@ fn format_four_inline_conversion_migrates_without_changing_the_solve() {
         );
         assert_eq!(unit.fingerprint.to_string(), "eb635275fc17cd5b");
     }
+}
+
+#[test]
+fn conversion_reactor_volume_uses_the_selected_solved_flow_and_persists() {
+    let (spec, library) = combustion();
+    let mut project = reactor_project(spec, UnitKind::ConversionReactor, library);
+    let reactor = project.flowsheet.units().nth(1).unwrap().id;
+    let package = project.package.prepare().unwrap();
+    let solve = |project: &Project| {
+        solve_project(project, &package, |_| ControlFlow::Continue(()), 0).unwrap()
+    };
+    let baseline = solve(&project);
+    let mut reference_flows = Vec::new();
+    for (reference, fill_fraction) in [
+        (VolumeReference::InletActual, Some(0.75)),
+        (VolumeReference::OutletActual, None),
+    ] {
+        let mut spec = project.flowsheet.unit(reactor).unwrap().spec.clone();
+        let UnitSpec::ConversionReactor { sizing, .. } = &mut spec else {
+            unreachable!();
+        };
+        *sizing = Some(ConversionReactorSizing {
+            reference,
+            residence_time_s: Some(60.0),
+            fill_fraction,
+        });
+        project.flowsheet.set_spec(reactor, spec);
+        assert_eq!(
+            baseline.unit_currency(reactor, &project.fingerprints()),
+            Currency::Stale
+        );
+        let mut results = solve(&project);
+        let stream = project
+            .flowsheet
+            .stream_at(PortRef::new(reactor, reference.port()))
+            .unwrap();
+        let material = &results.streams[&stream.id];
+        let state = material.state.as_ref().unwrap();
+        let [phase] = state.phases.as_slice() else {
+            panic!("expected single phase for this analytical case");
+        };
+        let flow = material.mass_flow_kg_s / phase.density_kg_m3;
+        let report = results.units[&reactor]
+            .conversion_reactor_sizing
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert_eq!(report.reference, reference);
+        assert_eq!(report.reference_temperature_k, state.temperature_k);
+        assert_eq!(report.reference_pressure_pa, state.pressure_pa);
+        assert_eq!(report.fill_fraction, fill_fraction);
+        assert!((report.reference_volume_flow_m3_s / flow - 1.0).abs() < 1e-12);
+        assert!((report.working_volume_m3 / (60.0 * flow) - 1.0).abs() < 1e-12);
+        match fill_fraction {
+            Some(f) => {
+                assert!((report.gross_volume_m3.unwrap() / (60.0 * flow / f) - 1.0).abs() < 1e-12)
+            }
+            None => assert_eq!(report.gross_volume_m3, None),
+        }
+        reference_flows.push(flow);
+
+        assert_eq!(state, baseline.streams[&stream.id].state.as_ref().unwrap());
+        project.results = Some(results.clone());
+        let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+        assert_eq!(
+            loaded.flowsheet.unit(reactor).unwrap().spec,
+            project.flowsheet.unit(reactor).unwrap().spec
+        );
+        assert_eq!(loaded.results.unwrap(), results);
+
+        let sized = results.units.get_mut(&reactor).unwrap();
+        sized.conversion_reactor_sizing = None;
+        sized.fingerprint = baseline.units[&reactor].fingerprint;
+        assert_eq!(*sized, baseline.units[&reactor]);
+    }
+    assert!(reference_flows[1] > reference_flows[0]);
+}
+
+#[test]
+fn conversion_sizing_errors_leave_the_process_solved() {
+    let (spec, library) = combustion();
+    let mut project = reactor_project(spec, UnitKind::ConversionReactor, library);
+    let reactor = project.flowsheet.units().nth(1).unwrap().id;
+    let package = project.package.prepare().unwrap();
+    for (residence_time_s, fill_fraction, field) in [
+        (None, None, "Enter a residence time"),
+        (Some(0.0), None, "Residence time"),
+        (Some(f64::INFINITY), None, "Residence time"),
+        (Some(60.0), Some(0.0), "Fill fraction"),
+        (Some(60.0), Some(1.1), "Fill fraction"),
+        (Some(60.0), Some(f64::NAN), "Fill fraction"),
+        (Some(60.0), Some(f64::from_bits(1)), "representable range"),
+    ] {
+        let mut spec = project.flowsheet.unit(reactor).unwrap().spec.clone();
+        let UnitSpec::ConversionReactor { sizing, .. } = &mut spec else {
+            unreachable!();
+        };
+        *sizing = Some(ConversionReactorSizing {
+            reference: VolumeReference::InletActual,
+            residence_time_s,
+            fill_fraction,
+        });
+        project.flowsheet.set_spec(reactor, spec);
+        let results = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+        let result = &results.units[&reactor];
+        assert!(result.reaction.is_some());
+        let message = result
+            .conversion_reactor_sizing
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap_err();
+        assert!(message.contains(field), "{message}");
+    }
+}
+
+#[test]
+fn conversion_sizing_checks_the_liquid_density_domain_and_flow_state() {
+    use flowsheet_core::MaterialStream;
+
+    let package = PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["ethane".into(), "propane".into()],
+        "explicit synthetic zero-kij approximation",
+    )
+    .prepare()
+    .unwrap();
+    let package = package.package();
+    let spec = ConversionReactorSizing {
+        reference: VolumeReference::InletActual,
+        residence_time_s: Some(5.0),
+        fill_fraction: Some(1.0),
+    };
+    let mut stream = MaterialStream {
+        molar_flow_mol_s: 2.0,
+        state: Some(package.tp(&[0.3, 0.7], 260.0, 3e6).unwrap()),
+    };
+    let report = spec.estimate(Some(&stream), package).unwrap();
+    assert_eq!(report.reference_phase, "liquid");
+    assert!(report.volume_basis.contains("COSTALD"));
+    assert_eq!(report.gross_volume_m3, Some(report.working_volume_m3));
+    let flow = stream
+        .engineering_liquid_volume_flow_m3_s(package)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.working_volume_m3, 5.0 * flow);
+
+    let state = stream.state.as_mut().unwrap();
+    let mut additional_phase = state.phases[0].clone();
+    additional_phase.phase_fraction = 0.5;
+    state.phases[0].phase_fraction = 0.5;
+    state.phases.push(additional_phase);
+    assert!(
+        spec.estimate(Some(&stream), package)
+            .unwrap_err()
+            .contains("Multiphase")
+    );
+
+    let state = stream.state.as_mut().unwrap();
+    state.phases.pop();
+    state.phases[0].phase_fraction = 1.0;
+    state.phases[0].state.validity = ValidityStatus::Extrapolated;
+    assert!(
+        spec.estimate(Some(&stream), package)
+            .unwrap_err()
+            .contains("validity domain")
+    );
+    stream.molar_flow_mol_s = 0.0;
+    assert!(
+        spec.estimate(Some(&stream), package)
+            .unwrap_err()
+            .contains("positive molar flow")
+    );
+    assert!(
+        spec.estimate(None, package)
+            .unwrap_err()
+            .contains("solved stream")
+    );
+
+    let water = PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["water".into()],
+        "Pure water has no binary interactions",
+    )
+    .prepare()
+    .unwrap();
+    let water = water.package();
+    let stream = MaterialStream {
+        molar_flow_mol_s: 2.0,
+        state: Some(water.tp(&[1.0], 300.0, 1.2e7).unwrap()),
+    };
+    let message = spec.estimate(Some(&stream), water).unwrap_err();
+    assert!(
+        message.contains("Engineering liquid volume unavailable")
+            && message.contains("qualified up to"),
+        "{message}"
+    );
+
+    let nrtl = PackageSelection::default_for(
+        flowsheet_project::PackageChoice::NrtlIdealGas,
+        vec!["methanol".into(), "water".into()],
+        "",
+    )
+    .prepare()
+    .unwrap();
+    let nrtl = nrtl.package();
+    let stream = MaterialStream {
+        molar_flow_mol_s: 2.0,
+        state: Some(nrtl.tp(&[0.5, 0.5], 350.0, 2e5).unwrap()),
+    };
+    let message = spec.estimate(Some(&stream), nrtl).unwrap_err();
+    assert!(
+        message.contains("Engineering liquid volume unavailable")
+            && message.contains("engineering liquid density"),
+        "{message}"
+    );
 }
 
 fn format_four_reactor_specs() -> [(UnitKind, Value); 4] {
@@ -316,6 +547,7 @@ fn format_four_equilibrium_and_kinetic_reactors_migrate_without_changing_the_sol
         let package = migrated.package.prepare().unwrap();
         let results = solve_project(&migrated, &package, |_| ControlFlow::Continue(()), 0).unwrap();
         let unit = &results.units[&reactor.id];
+        assert!(unit.batch_sizing.is_none());
         let reaction = unit.reaction.as_ref().unwrap();
         assert_eq!(reaction.reaction_names, names);
         assert_eq!(reaction.extents_mol_s.len(), names.len());
@@ -334,7 +566,414 @@ fn format_four_equilibrium_and_kinetic_reactors_migrate_without_changing_the_sol
                 .unit_currency(reactor_id, &reloaded.fingerprints()),
             Currency::Current
         );
+        if kind == UnitKind::EquilibriumReactor {
+            check_equilibrium_vapor_sizing(reloaded, reactor_id);
+        }
     }
+}
+
+fn check_equilibrium_vapor_sizing(mut project: Project, reactor: flowsheet_core::UnitId) {
+    use EquilibriumReactorSizingError as Error;
+    use EquilibriumReactorVolumeBasis::{OutletEngineeringLiquid, OutletVapor};
+
+    let inputs = EquilibriumReactorSizingInputs {
+        basis: OutletVapor,
+        residence_time_s: 30.0,
+        volume_margin_fraction: 0.25,
+    };
+    let current = project.fingerprints();
+    let size = |results: Option<&ResultSet>, inputs| {
+        size_equilibrium_reactor(&project.flowsheet, results, &current, reactor, inputs)
+    };
+    let saved = project.to_json().unwrap();
+    let results = project.results.as_ref();
+    let estimate = size(results, inputs).unwrap();
+    let outlet = &results.unwrap().streams[&estimate.outlet_stream];
+    let state = outlet.state.as_ref().unwrap();
+    let expected_flow = outlet.molar_flow_mol_s
+        * state.phases[0].compressibility
+        * thermo_types::MOLAR_GAS_CONSTANT
+        * 510.0
+        / 148_000.0;
+    assert_eq!(estimate.outlet_temperature_k, 510.0);
+    assert_eq!(estimate.outlet_pressure_pa, 148_000.0);
+    assert!((estimate.outlet_volume_flow_m3_s / expected_flow - 1.0).abs() < 1e-12);
+    assert!((estimate.nominal_working_volume_m3 / (expected_flow * 30.0) - 1.0).abs() < 1e-12);
+    assert!((estimate.working_volume_with_margin_m3 / (expected_flow * 37.5) - 1.0).abs() < 1e-12);
+    assert_eq!(project.to_json().unwrap(), saved);
+    assert!(matches!(size(None, inputs), Err(Error::MissingData(_))));
+    for bad_time in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let invalid = EquilibriumReactorSizingInputs {
+            residence_time_s: bad_time,
+            ..inputs
+        };
+        assert!(matches!(
+            size(results, invalid),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    for bad_margin in [-0.01, f64::NAN, f64::INFINITY] {
+        let invalid = EquilibriumReactorSizingInputs {
+            volume_margin_fraction: bad_margin,
+            ..inputs
+        };
+        assert!(matches!(
+            size(results, invalid),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    let overflow = EquilibriumReactorSizingInputs {
+        volume_margin_fraction: f64::MAX,
+        residence_time_s: f64::MAX,
+        ..inputs
+    };
+    assert!(matches!(
+        size(results, overflow),
+        Err(Error::OutsideDomain(_))
+    ));
+    let wrong_basis = EquilibriumReactorSizingInputs {
+        basis: OutletEngineeringLiquid,
+        ..inputs
+    };
+    assert!(matches!(
+        size(results, wrong_basis),
+        Err(Error::OutsideDomain(_))
+    ));
+
+    let mut invalid_state = results.unwrap().clone();
+    let phases = &mut invalid_state
+        .streams
+        .get_mut(&estimate.outlet_stream)
+        .unwrap()
+        .state
+        .as_mut()
+        .unwrap()
+        .phases;
+    let mut second = phases[0].clone();
+    second.label = "liquid".into();
+    phases.push(second);
+    assert!(matches!(
+        size(Some(&invalid_state), inputs),
+        Err(Error::OutsideDomain(_))
+    ));
+    let phases = &mut invalid_state
+        .streams
+        .get_mut(&estimate.outlet_stream)
+        .unwrap()
+        .state
+        .as_mut()
+        .unwrap()
+        .phases;
+    phases.pop();
+    phases[0].validity = "extrapolated".into();
+    assert!(matches!(
+        size(Some(&invalid_state), inputs),
+        Err(Error::OutsideDomain(_))
+    ));
+
+    project.feeds.values_mut().next().unwrap()[0] += 0.01;
+    assert_eq!(
+        size_equilibrium_reactor(
+            &project.flowsheet,
+            project.results.as_ref(),
+            &project.fingerprints(),
+            reactor,
+            inputs
+        ),
+        Err(Error::StaleResults)
+    );
+}
+
+#[test]
+fn equilibrium_liquid_sizing_uses_the_package_engineering_volume() {
+    use flowsheet_core::{
+        Correlation, EquilibriumConstant, EquilibriumOptions, EquilibriumReaction, FugacityBasis,
+    };
+    use flowsheet_project::EquilibriumReactorVolumeBasis::OutletEngineeringLiquid;
+
+    let mut library = ReactionLibrary::default();
+    let reaction_set = set(
+        &mut library,
+        ReactionKind::Equilibrium,
+        [ReactionDefinition::Equilibrium(EquilibriumReaction {
+            coefficients: vec![
+                ("methane".into(), -1.0),
+                ("propane".into(), -1.0),
+                ("ethane".into(), 2.0),
+            ],
+            // Synthetic equilibrium constant used only to exercise the sizing basis.
+            constant: EquilibriumConstant::Correlation(Correlation {
+                a: 8.0,
+                b: 0.0,
+                c: 0.0,
+                d: 0.0,
+            }),
+        })],
+    );
+    let mut project = reactor_project(
+        UnitSpec::EquilibriumReactor {
+            reaction_set: Some(reaction_set),
+            equilibrium: EquilibriumOptions {
+                fugacity: FugacityBasis::IdealGas,
+                temperature_approach_k: 0.0,
+            },
+            thermal: SeparatorThermal::OutletTemperature(Some(230.0)),
+            pressure_drop_pa: 0.0,
+        },
+        UnitKind::EquilibriumReactor,
+        library,
+    );
+    project.package = PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        ["methane", "ethane", "propane"].map(str::to_owned).to_vec(),
+        "explicit synthetic zero-kij approximation for a liquid sizing test",
+    );
+    let feed = project.flowsheet.units().next().unwrap().id;
+    let reactor = project.flowsheet.units().nth(1).unwrap().id;
+    project.feeds.insert(feed, vec![0.05, 0.90, 0.05]);
+    project.flowsheet.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(230.0),
+            pressure_pa: Some(6.0e6),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    let package = project.package.prepare().unwrap();
+    let mut results = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    let current = project.fingerprints();
+    let size = |results: &ResultSet| {
+        size_equilibrium_reactor(
+            &project.flowsheet,
+            Some(results),
+            &current,
+            reactor,
+            EquilibriumReactorSizingInputs {
+                basis: OutletEngineeringLiquid,
+                residence_time_s: 80.0,
+                volume_margin_fraction: 0.0,
+            },
+        )
+    };
+    let estimate = size(&results).unwrap();
+    let stream = &results.streams[&estimate.outlet_stream];
+    let phase = &stream.state.as_ref().unwrap().phases[0];
+    let expected = 80.0 * stream.mass_flow_kg_s
+        / phase
+            .engineering_liquid_density
+            .as_ref()
+            .unwrap()
+            .density_kg_m3
+            .unwrap();
+    assert!(estimate.density_basis.starts_with("COSTALD"));
+    assert!((estimate.density_kg_m3 / phase.density_kg_m3 - 1.0).abs() > 1e-3);
+    assert!((estimate.nominal_working_volume_m3 / expected - 1.0).abs() < 1e-12);
+    assert_eq!(
+        estimate.nominal_working_volume_m3,
+        estimate.working_volume_with_margin_m3
+    );
+
+    let stream = results.streams.get_mut(&estimate.outlet_stream).unwrap();
+    stream.state.as_mut().unwrap().phases[0].engineering_liquid_density = None;
+    assert!(matches!(
+        size(&results),
+        Err(EquilibriumReactorSizingError::MissingData(_))
+    ));
+}
+
+#[test]
+fn batch_sizing_round_trips_and_leaves_the_average_flow_solve_intact() {
+    let kind = UnitKind::BatchReactor;
+    let project = reactor_project(kind.default_spec(), kind, ReactionLibrary::default());
+    let mut legacy: Value = serde_json::from_str(&project.to_json().unwrap()).unwrap();
+    legacy["format_version"] = 4.into();
+    legacy["units"][1]["spec"] = format_four_reactor_specs()
+        .into_iter()
+        .find_map(|(k, spec)| (k == kind).then_some(spec))
+        .unwrap();
+    let legacy = Project::from_json(&legacy.to_string()).unwrap();
+    let reactor = legacy.flowsheet.units().nth(1).unwrap().id;
+    let package = legacy.package.prepare().unwrap();
+    let solve = |project: &Project| {
+        solve_project(project, &package, |_| ControlFlow::Continue(()), 0).unwrap()
+    };
+    let baseline = solve(&legacy);
+    assert!(baseline.units[&reactor].batch_sizing.is_none());
+    let mut json: Value = serde_json::from_str(&legacy.to_json().unwrap()).unwrap();
+    assert!(json["units"][1]["spec"].get("sizing").is_none());
+    let sizing = json!({
+        "cycle_time_s": 100.0,
+        "parallel_vessels": 2,
+        "fill_fraction": 0.8,
+        "volume_basis": {
+            "type": "specified_peak",
+            "peak_m3_per_mol_charged": 0.001
+        }
+    });
+    json["units"][1]["spec"]["sizing"] = sizing.clone();
+    let mut project = Project::from_json(&json.to_string()).unwrap();
+    assert_ne!(
+        baseline.units[&reactor].fingerprint,
+        project.fingerprints().units[&reactor]
+    );
+    let results = solve(&project);
+    assert_eq!(
+        results.units[&reactor].batch_sizing,
+        Some(BatchSizingResult::Estimated {
+            cycle_time_s: 100.0,
+            parallel_vessels: 2,
+            fill_fraction: 0.8,
+            average_inlet_mol_s: 2.0,
+            charge_mol_per_vessel: 100.0,
+            peak_source: BatchPeakSource::Specified,
+            peak_m3_per_mol_charged: 0.001,
+            peak_occupied_volume_m3_per_vessel: 0.1,
+            minimum_internal_volume_m3_per_vessel: 0.125,
+        })
+    );
+    let check_solve = |results: &flowsheet_project::ResultSet| {
+        let actual = &results.units[&reactor];
+        let baseline = &baseline.units[&reactor];
+        assert_eq!(actual.duty_w, baseline.duty_w);
+        assert_eq!(actual.reaction, baseline.reaction);
+        assert_eq!(
+            actual.scaled_energy_residual,
+            baseline.scaled_energy_residual
+        );
+        assert_eq!(
+            actual.max_scaled_component_residual,
+            baseline.max_scaled_component_residual
+        );
+    };
+    check_solve(&results);
+    for (id, stream) in &results.streams {
+        assert_eq!(
+            stream.molar_flow_mol_s,
+            baseline.streams[id].molar_flow_mol_s
+        );
+        assert_eq!(stream.state, baseline.streams[id].state);
+    }
+    project.results = Some(results);
+    let reloaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert_eq!(reloaded.results, project.results);
+    assert_eq!(
+        reloaded
+            .results
+            .unwrap()
+            .unit_currency(reactor, &project.fingerprints()),
+        Currency::Current
+    );
+
+    for (field, value) in [("cycle_time_s", json!(0.01)), ("fill_fraction", json!(1.0))] {
+        json["units"][1]["spec"]["sizing"] = sizing.clone();
+        json["units"][1]["spec"]["sizing"][field] = value;
+        let results = solve(&Project::from_json(&json.to_string()).unwrap());
+        assert!(matches!(
+            &results.units[&reactor].batch_sizing,
+            Some(BatchSizingResult::InvalidInput { field: invalid, .. }) if invalid == field
+        ));
+        check_solve(&results);
+    }
+
+    json["units"][1]["spec"]["sizing"] = sizing;
+    json["units"][1]["spec"]["sizing"]["volume_basis"] =
+        json!({"type": "sampled_liquid_trajectory"});
+    let results = solve(&Project::from_json(&json.to_string()).unwrap());
+    assert!(matches!(
+        &results.units[&reactor].batch_sizing,
+        Some(BatchSizingResult::OutOfDomain { reason }) if reason.contains("single liquid phase")
+    ));
+    check_solve(&results);
+}
+
+#[test]
+fn batch_sizing_samples_the_hotter_single_liquid_reaction_charge() {
+    use flowsheet_core::{
+        Arrhenius, BatchSizingSpec, BatchThermal, BatchVolumeBasis, ConcentrationBasis,
+        KineticReaction, RateBasis, RateLaw, RateTerm, ReactingPhase,
+    };
+
+    // The enabled reaction is vapor-only. A compressed liquid propane charge
+    // remains compositionally constant, isolating the temperature change.
+    let mut library = ReactionLibrary::default();
+    let reaction_set = set(
+        &mut library,
+        ReactionKind::Kinetic,
+        [ReactionDefinition::Kinetic(KineticReaction {
+            orders_from_stoichiometry: false,
+            coefficients: vec![
+                ("ethane".into(), -2.0),
+                ("methane".into(), 1.0),
+                ("propane".into(), 1.0),
+            ],
+            phase: ReactingPhase::Vapor,
+            basis: ConcentrationBasis::MolarConcentration,
+            rate_basis: RateBasis::ReactorVolume,
+            rate: RateLaw::PowerLaw {
+                forward: RateTerm {
+                    constant: Arrhenius {
+                        pre_exponential: Some(0.01),
+                        ..Default::default()
+                    },
+                    orders: vec![("ethane".into(), 1.0)],
+                },
+                reverse: None,
+            },
+        })],
+    );
+    let spec = UnitSpec::Batch {
+        reaction_set: Some(reaction_set),
+        kinetics: KineticOptions::default(),
+        reaction_time_s: Some(100.0),
+        thermal: BatchThermal::Isothermal(Some(300.0)),
+        sizing: Some(BatchSizingSpec {
+            cycle_time_s: Some(600.0),
+            parallel_vessels: Some(2),
+            fill_fraction: Some(0.8),
+            volume_basis: Some(BatchVolumeBasis::SampledLiquidTrajectory),
+        }),
+    };
+    let mut project = reactor_project(spec, UnitKind::BatchReactor, library);
+    project.package = PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        ["methane", "ethane", "propane"].map(str::to_owned).to_vec(),
+        "pure propane sizing test",
+    );
+    let feed = project.flowsheet.units().next().unwrap().id;
+    let reactor = project.flowsheet.units().nth(1).unwrap().id;
+    let pressure_pa = 2.0e6;
+    let composition = vec![0.0, 0.0, 1.0];
+    project.flowsheet.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(280.0),
+            pressure_pa: Some(pressure_pa),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    project.feeds.insert(feed, composition.clone());
+    let package = project.package.prepare().unwrap();
+    let peak = package
+        .package()
+        .engineering_liquid_density(&composition, 300.0, pressure_pa)
+        .unwrap()
+        .molar_volume;
+    let results = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    let Some(BatchSizingResult::Estimated {
+        peak_source: BatchPeakSource::ReactionSample { reaction_elapsed_s },
+        peak_m3_per_mol_charged,
+        minimum_internal_volume_m3_per_vessel,
+        ..
+    }) = &results.units[&reactor].batch_sizing
+    else {
+        panic!(
+            "expected a sampled sizing estimate, got {:?}",
+            results.units[&reactor].batch_sizing
+        );
+    };
+    assert_eq!(*reaction_elapsed_s, 0.0);
+    assert!((peak_m3_per_mol_charged / peak - 1.0).abs() < 1e-12);
+    assert!((minimum_internal_volume_m3_per_vessel / (750.0 * peak) - 1.0).abs() < 1e-12);
 }
 
 #[test]
@@ -687,6 +1326,7 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
                 kinetics,
                 reaction_time_s: Some(3600.0),
                 thermal: BatchThermal::Adiabatic,
+                sizing: None,
             },
         ),
     ];

@@ -13,16 +13,23 @@ use crate::unit::{
 
 mod absorber;
 mod distillation;
+mod distillation_sizing;
 mod mesh;
 mod petroleum;
 mod petroleum_curves;
+mod petroleum_sizing;
 mod shortcut;
+mod shortcut_sizing;
 mod side_sections;
 
 pub use absorber::{AbsorberResult, AbsorberSpec};
 pub use distillation::{
     BottomSpecification, ColumnPressureDrop, ComponentTarget, DistillationColumnResult,
     DistillationColumnSpec, DistillationCondenser, LiquidSideDraw, TopSpecification, VaporSideDraw,
+};
+pub use distillation_sizing::{
+    DistillationHeightBasis, DistillationShellEstimate, DistillationSizingResult,
+    DistillationSizingSpec,
 };
 pub use petroleum::{
     DrawRate, FractionatorBottom, FractionatorTop, PetroleumFractionatorSpec, PumpAround,
@@ -31,7 +38,13 @@ pub use petroleum::{
 pub use petroleum_curves::{
     CUT_POINT_TOLERANCE_K, CurveBasis, CutPoint, GapOverlap, GapProduct, ProductCurve,
 };
+pub use petroleum_sizing::{
+    PetroleumPumpAroundDemand, PetroleumSideStripperDemand, PetroleumSizingBasis,
+    PetroleumSizingDiagnostic, PetroleumSizingHeight, PetroleumSizingIssue, PetroleumSizingLoad,
+    PetroleumSizingPhase, PetroleumSizingResult,
+};
 pub use shortcut::{ShortcutColumnResult, ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
+pub use shortcut_sizing::{ShortcutTraySizing, ShortcutTraySizingEstimate, ShortcutTraySizingSpec};
 pub use side_sections::SideStripperProfile;
 
 // Packed sections resolved to theoretical stages (#186, #187, #190).

@@ -8,6 +8,9 @@
 //! `#[serde(default)]` behind version 4; only the integrator bumps
 //! [`crate::FORMAT_VERSION`] (`docs/a17-architecture.md`).
 
+use flowsheet_core::units::heat_transport::HeatExchangerSizingBasis;
+use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorSizing;
+use flowsheet_core::units::reactors::yield_sizing::YieldReactorSizing;
 use flowsheet_core::{
     EnergySourceDuty, ExchangerSpec, MAX_IDENTIFIER, MixerPressure, PressureRise, PressureSpec,
     ReactionExtent, ReactionId, ReactionSetId, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -16,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::reactor_records::{
-    BatchThermalRecord, EquilibriumOptionsRecord, KineticOptionsRecord, PlugFlowThermalRecord,
+    BatchSizingRecord, BatchThermalRecord, EquilibriumOptionsRecord, KineticOptionsRecord,
+    PlugFlowThermalRecord,
 };
 
 mod columns;
@@ -31,6 +35,7 @@ pub(crate) use columns::ColumnRecord;
 pub(crate) use heat_transport::HeatTransportRecord;
 pub(crate) use multiphase::MultiphaseRecord;
 pub(crate) use reactors::ReactorRecord;
+use rotating::ExpanderSizingRecord;
 pub(crate) use rotating::RotatingRecord;
 pub(crate) use simple_logical::{CellRecord, SimpleLogicalRecord};
 pub(crate) use solids::SolidsRecord;
@@ -235,6 +240,8 @@ pub(crate) enum SpecRecord {
     Separator {
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<flowsheet_core::units::separator_sizing::SeparatorSizingSpec>,
     },
     Splitter {
         fraction_to_first: Option<f64>,
@@ -243,6 +250,8 @@ pub(crate) enum SpecRecord {
         thermal: ExchangerRecord,
         hot_pressure_drop_pa: f64,
         cold_pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<HeatExchangerSizingBasis>,
     },
     Pressurize {
         pressure: PressureRecord,
@@ -251,6 +260,8 @@ pub(crate) enum SpecRecord {
     Expand {
         pressure: PressureRecord,
         efficiency: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ExpanderSizingRecord>,
     },
     ConversionReactor {
         reaction_set: Option<u64>,
@@ -258,12 +269,16 @@ pub(crate) enum SpecRecord {
         extents: BTreeMap<String, ExtentRecord>,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ConversionReactorSizing>,
     },
     YieldReactor {
         mass_yields: Vec<YieldRecord>,
         inerts: Vec<String>,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<YieldReactorSizing>,
     },
     EquilibriumReactor {
         reaction_set: Option<u64>,
@@ -297,6 +312,8 @@ pub(crate) enum SpecRecord {
         kinetics: KineticOptionsRecord,
         reaction_time_s: Option<f64>,
         thermal: BatchThermalRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<BatchSizingRecord>,
     },
     // Format version 4 (A17).
     EnergySource {
@@ -356,18 +373,24 @@ impl SpecRecord {
             SpecRecord::HeatExchange {
                 thermal: t,
                 pressure_drop_pa,
-            }
-            | SpecRecord::Separator {
+            } => vec![thermal(t), Some(*pressure_drop_pa)],
+            SpecRecord::Separator {
                 thermal: t,
                 pressure_drop_pa,
-            } => vec![thermal(t), Some(*pressure_drop_pa)],
+                sizing,
+            } => {
+                let mut values = vec![thermal(t), Some(*pressure_drop_pa)];
+                values.extend(sizing.iter().flat_map(|basis| basis.numbers()).map(Some));
+                values
+            }
             SpecRecord::Valve { pressure: p } => vec![pressure(p)],
             SpecRecord::Splitter { fraction_to_first } => vec![*fraction_to_first],
             SpecRecord::HeatExchanger {
                 thermal: t,
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
-            } => vec![
+                sizing,
+            } => [
                 match *t {
                     ExchangerRecord::HotOutletTemperatureK(v)
                     | ExchangerRecord::ColdOutletTemperatureK(v)
@@ -377,33 +400,51 @@ impl SpecRecord {
                 },
                 Some(*hot_pressure_drop_pa),
                 Some(*cold_pressure_drop_pa),
-            ],
+            ]
+            .into_iter()
+            .chain(sizing.iter().flat_map(|basis| basis.numbers()))
+            .collect(),
             SpecRecord::Pressurize {
                 pressure: p,
                 efficiency,
-            }
-            | SpecRecord::Expand {
+            } => vec![pressure(p), Some(*efficiency)],
+            SpecRecord::Expand {
                 pressure: p,
                 efficiency,
-            } => vec![pressure(p), Some(*efficiency)],
+                sizing,
+            } => {
+                let mut values = vec![pressure(p), Some(*efficiency)];
+                if let Some(sizing) = sizing {
+                    values.extend(sizing.numbers());
+                }
+                values
+            }
             SpecRecord::ConversionReactor {
                 extents,
                 thermal: t,
                 pressure_drop_pa,
+                sizing,
                 ..
             } => {
                 let mut v = vec![thermal(t), Some(*pressure_drop_pa)];
                 v.extend(extents.values().map(|e| e.number()));
+                if let Some(sizing) = sizing {
+                    v.extend([sizing.residence_time_s, sizing.fill_fraction]);
+                }
                 v
             }
             SpecRecord::YieldReactor {
                 mass_yields,
                 thermal: t,
                 pressure_drop_pa,
+                sizing,
                 ..
             } => {
                 let mut v = vec![thermal(t), Some(*pressure_drop_pa)];
                 v.extend(mass_yields.iter().map(|y| Some(y.mass_yield)));
+                if let Some(sizing) = sizing {
+                    v.extend([sizing.residence_time_s, sizing.fill_fraction]);
+                }
                 v
             }
             SpecRecord::EquilibriumReactor {
@@ -462,6 +503,7 @@ impl SpecRecord {
                 kinetics,
                 reaction_time_s,
                 thermal: t,
+                sizing,
                 ..
             } => {
                 let mut v = vec![*reaction_time_s];
@@ -469,6 +511,9 @@ impl SpecRecord {
                     v.push(x);
                 }
                 v.push(kinetics.catalyst_bulk_density_kg_m3);
+                if let Some(sizing) = sizing {
+                    v.extend(sizing.numbers());
+                }
                 v
             }
             SpecRecord::Rotating { unit } => return unit.numbers(),
@@ -549,6 +594,7 @@ impl From<&UnitSpec> for SpecRecord {
             UnitSpec::Separator {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => SpecRecord::Separator {
                 thermal: match thermal {
                     SeparatorThermal::Adiabatic => ThermalRecord::Adiabatic,
@@ -556,12 +602,14 @@ impl From<&UnitSpec> for SpecRecord {
                     SeparatorThermal::Duty(q) => ThermalRecord::DutyW(q),
                 },
                 pressure_drop_pa,
+                sizing,
             },
             UnitSpec::Splitter { fraction_to_first } => SpecRecord::Splitter { fraction_to_first },
             UnitSpec::HeatExchanger {
                 thermal,
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
+                sizing,
             } => SpecRecord::HeatExchanger {
                 thermal: match thermal {
                     ExchangerSpec::HotOutletTemperature(t) => {
@@ -576,6 +624,7 @@ impl From<&UnitSpec> for SpecRecord {
                 },
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
+                sizing,
             },
             UnitSpec::Pressurize {
                 pressure,
@@ -590,15 +639,18 @@ impl From<&UnitSpec> for SpecRecord {
             UnitSpec::Expand {
                 pressure,
                 efficiency,
+                sizing,
             } => SpecRecord::Expand {
                 pressure: drop_or_outlet(pressure),
                 efficiency,
+                sizing: sizing.map(Into::into),
             },
             UnitSpec::ConversionReactor {
                 reaction_set,
                 ref extents,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => SpecRecord::ConversionReactor {
                 reaction_set: reaction_set.map(|id| id.0),
                 extents: extents
@@ -607,12 +659,14 @@ impl From<&UnitSpec> for SpecRecord {
                     .collect(),
                 thermal: thermal_record(thermal),
                 pressure_drop_pa,
+                sizing,
             },
             UnitSpec::YieldReactor {
                 ref mass_yields,
                 ref inerts,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => SpecRecord::YieldReactor {
                 mass_yields: mass_yields
                     .iter()
@@ -625,6 +679,7 @@ impl From<&UnitSpec> for SpecRecord {
                 inerts: inerts.clone(),
                 thermal: thermal_record(thermal),
                 pressure_drop_pa,
+                sizing,
             },
             UnitSpec::EquilibriumReactor {
                 reaction_set,
@@ -681,11 +736,13 @@ impl From<&UnitSpec> for SpecRecord {
                 kinetics,
                 reaction_time_s,
                 thermal,
+                sizing,
             } => SpecRecord::Batch {
                 reaction_set: reaction_set.map(|id| id.0),
                 kinetics: kinetics.into(),
                 reaction_time_s,
                 thermal: thermal.into(),
+                sizing: sizing.map(Into::into),
             },
             UnitSpec::Rotating(ref s) => SpecRecord::Rotating { unit: s.into() },
             UnitSpec::HeatTransport(ref s) => SpecRecord::HeatTransport { unit: s.into() },
@@ -753,6 +810,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
             SpecRecord::Separator {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => UnitSpec::Separator {
                 thermal: match thermal {
                     ThermalRecord::Adiabatic => SeparatorThermal::Adiabatic,
@@ -761,12 +819,14 @@ impl TryFrom<SpecRecord> for UnitSpec {
                     ThermalRecord::EnergyStream => return unexpected("energy_stream"),
                 },
                 pressure_drop_pa,
+                sizing,
             },
             SpecRecord::Splitter { fraction_to_first } => UnitSpec::Splitter { fraction_to_first },
             SpecRecord::HeatExchanger {
                 thermal,
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
+                sizing,
             } => UnitSpec::HeatExchanger {
                 thermal: match thermal {
                     ExchangerRecord::HotOutletTemperatureK(t) => {
@@ -781,6 +841,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 },
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
+                sizing,
             },
             SpecRecord::Pressurize {
                 pressure,
@@ -796,15 +857,18 @@ impl TryFrom<SpecRecord> for UnitSpec {
             SpecRecord::Expand {
                 pressure: p,
                 efficiency,
+                sizing,
             } => UnitSpec::Expand {
                 pressure: pressure(p)?,
                 efficiency,
+                sizing: sizing.map(Into::into),
             },
             SpecRecord::ConversionReactor {
                 reaction_set,
                 extents,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => UnitSpec::ConversionReactor {
                 reaction_set: reaction_set.map(ReactionSetId),
                 extents: extents
@@ -820,12 +884,14 @@ impl TryFrom<SpecRecord> for UnitSpec {
                     .collect::<Result<_, _>>()?,
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
+                sizing,
             },
             SpecRecord::YieldReactor {
                 mass_yields,
                 inerts,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => UnitSpec::YieldReactor {
                 mass_yields: mass_yields
                     .into_iter()
@@ -834,6 +900,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 inerts,
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
+                sizing,
             },
             SpecRecord::EquilibriumReactor {
                 reaction_set,
@@ -890,11 +957,13 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 kinetics,
                 reaction_time_s,
                 thermal,
+                sizing,
             } => UnitSpec::Batch {
                 reaction_set: reaction_set.map(ReactionSetId),
                 kinetics: kinetics.into(),
                 reaction_time_s,
                 thermal: thermal.into(),
+                sizing: sizing.map(Into::into),
             },
             SpecRecord::Rotating { unit } => UnitSpec::Rotating(unit.try_into()?),
             SpecRecord::HeatTransport { unit } => UnitSpec::HeatTransport(unit.try_into()?),
@@ -988,6 +1057,7 @@ mod tests {
         let bad = SpecRecord::Separator {
             thermal: ThermalRecord::EnergyStream,
             pressure_drop_pa: 0.0,
+            sizing: None,
         };
         assert!(UnitSpec::try_from(bad).is_err());
     }

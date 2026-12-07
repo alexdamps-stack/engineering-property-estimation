@@ -100,6 +100,7 @@ fn isothermal(stages: u16, t: f64, p: f64) -> LiquidExtractorSpec {
             temperature_k: Some(t),
         },
         feed_phase: FeedPhase::Detect,
+        sizing: None,
     }
 }
 
@@ -261,6 +262,7 @@ fn adiabatic_cascade_closes_the_energy_balance_and_matches_a_ph_flash_on_one_sta
         pressure_pa: Some(p),
         thermal: ExtractorThermal::Adiabatic,
         feed_phase: FeedPhase::Heavy,
+        sizing: None,
     };
     let rig4 = rig(
         &IDS,

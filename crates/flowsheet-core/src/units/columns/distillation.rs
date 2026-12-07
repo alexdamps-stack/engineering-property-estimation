@@ -13,6 +13,7 @@
 use property_packages::SaturationKind;
 use thermo_types::{CalculationError, Phase};
 
+use super::distillation_sizing::{self, DistillationSizingResult, DistillationSizingSpec};
 use super::mesh::{self, BalanceScale, TEMPERATURE_SCALE};
 use super::side_sections::{Cooling, SideSections, SideStripperProfile, Stripping};
 use super::stages::{
@@ -199,6 +200,8 @@ pub struct DistillationColumnSpec {
     pub top: TopSpecification,
     /// Second specification.
     pub bottom: BottomSpecification,
+    /// Optional post-solve preliminary sizing basis.
+    pub sizing: Option<Box<DistillationSizingSpec>>,
 }
 
 impl Default for DistillationColumnSpec {
@@ -217,6 +220,7 @@ impl Default for DistillationColumnSpec {
             condenser: DistillationCondenser::Total,
             top: TopSpecification::default(),
             bottom: BottomSpecification::default(),
+            sizing: None,
         }
     }
 }
@@ -468,6 +472,8 @@ pub struct DistillationColumnResult {
     pub boilup_mol_s: f64,
     /// Bed height supplied or derived from the specified HETP.
     pub packed_height_m: Option<f64>,
+    /// Preliminary shell estimate or sizing diagnostic, when requested.
+    pub sizing: Option<DistillationSizingResult>,
     /// Accepted Newton iterations of the final solve.
     pub iterations: usize,
     /// TBP/D86 curves of the products (petroleum fractionator, #190);
@@ -479,6 +485,10 @@ pub struct DistillationColumnResult {
     /// Profile of each side stripper of a petroleum fractionator (#190);
     /// empty without side strippers.
     pub side_strippers: Vec<SideStripperProfile>,
+    /// Optional FEL screen of a petroleum fractionator's main shell and side-section demands.
+    pub petroleum_sizing: Option<Box<super::PetroleumSizingResult>>,
+    /// Accepted states for the petroleum postprocessor, removed before returning the result.
+    pub(super) sizing_stages: Option<Vec<Stage>>,
 }
 
 /// Bottom end of a column solved by [`calculate_with`].
@@ -505,6 +515,7 @@ pub(super) struct ColumnOptions {
     /// Trial reflux replacing the reboiler specification when a petroleum
     /// bottoms cut point is paired with a fixed top distillate rate.
     pub(super) fixed_reflux: Option<f64>,
+    pub(super) retain_sizing_stages: bool,
 }
 
 /// How the solve obtains the total distillate.
@@ -1563,10 +1574,20 @@ pub(super) fn calculate_sections(
             bottoms_mol_s: decoded.bottoms,
             boilup_mol_s: cascade.stages[n - 1].vapor_mol_s,
             packed_height_m: packed.map(|section| section.packed.packed_height_m),
+            sizing: spec.sizing.as_deref().map(|basis| {
+                distillation_sizing::calculate(
+                    *basis,
+                    &cascade.stages,
+                    packed.map(|section| section.packed),
+                    ctx,
+                )
+            }),
             iterations,
             product_curves: Vec::new(),
             pump_around_duties_w: pump_around_duties,
             side_strippers: profiles,
+            petroleum_sizing: None,
+            sizing_stages: options.retain_sizing_stages.then_some(cascade.stages),
         },
     ))
 }

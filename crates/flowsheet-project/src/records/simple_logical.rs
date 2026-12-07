@@ -11,7 +11,7 @@ use flowsheet_core::units::simple_logical::{
     CutterDestination, EquationModelSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS,
     MaterialCellProperty, ModuleAssemblySpec, MultiplierSpec, SelectorSpec, SetQuantity, SetSource,
     SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
-    StreamCutterSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
+    StreamCutterSpec, TankSizingSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
 };
 use flowsheet_core::{SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
@@ -212,6 +212,8 @@ pub(crate) enum SimpleLogicalRecord {
         thermal: ThermalRecord,
         #[serde(default)]
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<TankSizingSpec>,
     },
     Adjust {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -575,6 +577,7 @@ impl SimpleLogicalRecord {
             Self::Tank {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => {
                 let set_value = match *thermal {
                     ThermalRecord::OutletTemperatureK(t) | ThermalRecord::DutyW(t) => t,
@@ -582,6 +585,7 @@ impl SimpleLogicalRecord {
                 };
                 std::iter::once(*pressure_drop_pa)
                     .chain(set_value)
+                    .chain(sizing.iter().flat_map(TankSizingSpec::numbers))
                     .collect()
             }
             _ => Vec::new(),
@@ -663,6 +667,7 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                     SeparatorThermal::Duty(q) => ThermalRecord::DutyW(q),
                 },
                 pressure_drop_pa: s.pressure_drop_pa,
+                sizing: s.sizing,
             },
             S::Adjust(s) => Self::Adjust {
                 measurement: s.measurement.map(Into::into),
@@ -776,6 +781,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
             R::Tank {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => Self::Tank(TankSpec {
                 thermal: match thermal {
                     ThermalRecord::Adiabatic => SeparatorThermal::Adiabatic,
@@ -788,6 +794,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                     }
                 },
                 pressure_drop_pa,
+                sizing,
             }),
             R::Adjust {
                 measurement,

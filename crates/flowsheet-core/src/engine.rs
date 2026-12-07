@@ -2,7 +2,9 @@
 use crate::reaction::{self, Chemistry, ReactionBalance, ReactionComponentFlow, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
-use crate::units::multiphase::MultiphaseSeparatorSpec;
+use crate::units::multiphase::{
+    DecanterSizingResult, DecanterSpec, MultiphaseSeparatorSpec, decanter,
+};
 use crate::units::simple_logical::{
     AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec,
     SpreadsheetResults, SpreadsheetSpec, audit,
@@ -137,10 +139,20 @@ pub struct UnitCalculation {
     pub liquid_extractor: Option<units::multiphase::LiquidExtractorResult>,
     /// Stage profile and decanter of a three-phase column (#188).
     pub three_phase_column: Option<units::multiphase::ThreePhaseColumnResult>,
+    /// Optional FEL sizing screen for a three-phase separator.
+    pub three_phase_separator_sizing: Option<units::multiphase::ThreePhaseSeparatorSizing>,
+    /// Optional FEL sizing report for the solved standalone decanter.
+    pub decanter_sizing: Option<DecanterSizingResult>,
     /// Stages, isentropic states and shaft power of a rotating machine.
     pub rotating: Option<units::rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<units::heat_transport::ReliefValveEstimate>,
+    /// Tank working and total storage capacity at the solved outlet.
+    pub tank_sizing: Option<units::simple_logical::TankSizing>,
+    /// Optional preliminary sizing for a duty-only fired heater.
+    pub fired_heater_sizing: Option<units::heat_transport::FiredHeaterSizingEstimate>,
+    /// Optional preliminary batch vessel sizing outcome.
+    pub batch_sizing: Option<crate::BatchSizingResult>,
     /// Named SI values from an equation model or a module assembly.
     pub equation_values: Option<BTreeMap<String, f64>>,
     /// Report-only cells evaluated from the final solved streams.
@@ -191,6 +203,15 @@ impl Calculation {
     /// At a cutter, this identifies the destination package.
     pub fn unit_uses_alternate_package(&self, id: UnitId) -> bool {
         self.alternate_units.contains(&id)
+    }
+
+    pub(crate) fn matches_unit_package(&self, id: UnitId, package: &dyn FlowsheetPackage) -> bool {
+        let identity = if self.unit_uses_alternate_package(id) {
+            self.alternate_package_identity.as_ref()
+        } else {
+            Some(&self.package_identity)
+        };
+        identity.is_some_and(|identity| std::sync::Arc::ptr_eq(identity, package.identity()))
     }
 
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
@@ -763,8 +784,12 @@ impl Flowsheet {
                 absorber,
                 liquid_extractor,
                 three_phase_column,
+                three_phase_separator_sizing,
                 rotating,
                 relief_valve,
+                tank_sizing,
+                fired_heater_sizing,
+                batch_sizing,
                 equation_values,
                 material_exchange,
                 warnings,
@@ -836,6 +861,13 @@ impl Flowsheet {
                     .map_err(|e| fail(id, e))?,
                 )
             };
+            let decanter_sizing = match spec {
+                UnitSpec::Multiphase(MultiphaseSpec::Decanter(s)) => s
+                    .sizing
+                    .as_ref()
+                    .map(|basis| decanter::size(basis, &outlets, package)),
+                _ => None,
+            };
             transfer_energy(&ports.energy, duty_w, &energy, &mut report.energy_streams)
                 .map_err(|e| fail(id, e))?;
             if let Some(cache) = reusable
@@ -859,8 +891,13 @@ impl Flowsheet {
                     absorber,
                     liquid_extractor,
                     three_phase_column,
+                    three_phase_separator_sizing,
+                    decanter_sizing,
                     rotating,
                     relief_valve,
+                    tank_sizing,
+                    fired_heater_sizing,
+                    batch_sizing,
                     equation_values,
                     spreadsheet: None,
                     adjust: None,
@@ -1039,8 +1076,12 @@ pub(crate) fn validate_empty_thermal_spec(
                 thermal: SeparatorThermal::Duty(Some(q)),
                 ..
             })
-            | MultiphaseSpec::Decanter(MultiphaseSeparatorSpec {
-                thermal: SeparatorThermal::Duty(Some(q)),
+            | MultiphaseSpec::Decanter(DecanterSpec {
+                vessel:
+                    MultiphaseSeparatorSpec {
+                        thermal: SeparatorThermal::Duty(Some(q)),
+                        ..
+                    },
                 ..
             }),
         )
@@ -1373,6 +1414,7 @@ fn calculate_unit(
         UnitSpec::Separator {
             thermal,
             pressure_drop_pa,
+            ..
         } => {
             let a = state(&inputs[0])?;
             let n = positive_flow(&inputs[0])?;
@@ -1437,6 +1479,7 @@ fn calculate_unit(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            ..
         } if zero(&inputs[0]) || zero(&inputs[1]) => {
             if matches!(
                 thermal,
@@ -1478,8 +1521,12 @@ fn calculate_unit(
                 absorber: None,
                 liquid_extractor: None,
                 three_phase_column: None,
+                three_phase_separator_sizing: None,
                 rotating: None,
                 relief_valve: None,
+                tank_sizing: None,
+                fired_heater_sizing: None,
+                batch_sizing: None,
                 equation_values: None,
                 material_exchange: None,
                 energy: Vec::new(),
@@ -1493,6 +1540,7 @@ fn calculate_unit(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            ..
         } => {
             let hot = state(&inputs[0])?;
             let cold = state(&inputs[1])?;
@@ -1584,8 +1632,12 @@ fn calculate_unit(
                 absorber: None,
                 liquid_extractor: None,
                 three_phase_column: None,
+                three_phase_separator_sizing: None,
                 rotating: None,
                 relief_valve: None,
+                tank_sizing: None,
+                fired_heater_sizing: None,
+                batch_sizing: None,
                 equation_values: None,
                 material_exchange: None,
                 energy: Vec::new(),
@@ -1623,6 +1675,7 @@ fn calculate_unit(
             ref inerts,
             thermal,
             pressure_drop_pa,
+            ..
         } => {
             let chemistry = Chemistry::of(pkg).map_err(|e| e.to_string())?;
             let a = state(&inputs[0])?;
@@ -1706,6 +1759,7 @@ fn calculate_unit(
         UnitSpec::Batch {
             reaction_time_s: Some(time),
             thermal,
+            sizing,
             ..
         } => {
             let ResolvedReactions::Kinetic(kinetics) = reactions else {
@@ -1716,6 +1770,7 @@ fn calculate_unit(
                 kinetics,
                 time,
                 thermal,
+                sizing,
             )?)
         }
         _ => Err("unsupported or incomplete unit specification".into()),

@@ -12,11 +12,11 @@ use flowsheet_core::units::columns::packing_data::{
 };
 use flowsheet_core::units::columns::{
     BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget, CurveBasis,
-    CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate, FractionatorBottom,
-    FractionatorTop, GapOverlap, GapProduct, MAX_COLUMN_PORTS, MAX_COLUMN_STAGES,
-    MAX_DISTILLATION_INTERNAL_STAGES, PetroleumFractionatorSpec, PumpAround, PumpAroundCooling,
-    ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom,
-    TopSpecification,
+    CutPoint, DistillationColumnSpec, DistillationCondenser, DistillationHeightBasis,
+    DistillationSizingSpec, DrawRate, FractionatorBottom, FractionatorTop, GapOverlap, GapProduct,
+    MAX_COLUMN_PORTS, MAX_COLUMN_STAGES, MAX_DISTILLATION_INTERNAL_STAGES,
+    PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
+    ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom, TopSpecification,
 };
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
 
@@ -71,8 +71,103 @@ pub(in crate::panels) fn extra_form(
                 ColumnSpec::PetroleumFractionator(s) => petroleum_stages(ui, s, units),
                 _ => {}
             });
+            if let ColumnSpec::Distillation(s) = spec {
+                ui.collapsing("Preliminary shell sizing", |ui| {
+                    ui_style::inspector_grid(ui, "distillation_sizing")
+                        .show(ui, |ui| sizing_form(ui, s, units));
+                });
+            }
         });
     }
+}
+
+fn sizing_form(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitDisplay) {
+    let tray_basis = DistillationHeightBasis::Trays {
+        tray_spacing_m: None,
+        overall_tray_efficiency: None,
+    };
+    match choice(
+        ui,
+        "Shell sizing",
+        usize::from(s.sizing.is_some()),
+        &["Off", "FEL estimate"],
+    ) {
+        Some(0) => s.sizing = None,
+        Some(1) if s.sizing.is_none() => {
+            s.sizing = Some(Box::new(DistillationSizingSpec {
+                allowable_vapor_velocity_m_s: None,
+                capacity_fraction: None,
+                vapor_area_fraction: None,
+                non_contacting_height_m: None,
+                height_basis: match s.internals {
+                    ColumnInternals::Trays(_) => tray_basis,
+                    ColumnInternals::Packed(_) => DistillationHeightBasis::Packed,
+                },
+            }));
+        }
+        _ => {}
+    }
+    let Some(basis) = &mut s.sizing else {
+        return;
+    };
+    opt_field(
+        ui,
+        "Allowable vapour velocity",
+        &mut basis.allowable_vapor_velocity_m_s,
+        Quantity::Velocity,
+        units,
+    );
+    opt_field(
+        ui,
+        "Capacity fraction",
+        &mut basis.capacity_fraction,
+        Quantity::Fraction,
+        units,
+    );
+    opt_field(
+        ui,
+        "Vapour area / shell area",
+        &mut basis.vapor_area_fraction,
+        Quantity::Fraction,
+        units,
+    );
+    opt_field(
+        ui,
+        "Non-contacting height",
+        &mut basis.non_contacting_height_m,
+        Quantity::Length,
+        units,
+    );
+    match choice(
+        ui,
+        "Height basis",
+        usize::from(basis.height_basis == DistillationHeightBasis::Packed),
+        &["Tray count and spacing", "Resolved packed height"],
+    ) {
+        Some(0) if basis.height_basis == DistillationHeightBasis::Packed => {
+            basis.height_basis = tray_basis;
+        }
+        Some(1) => basis.height_basis = DistillationHeightBasis::Packed,
+        _ => {}
+    }
+    if let DistillationHeightBasis::Trays {
+        tray_spacing_m,
+        overall_tray_efficiency,
+    } = &mut basis.height_basis
+    {
+        opt_field(ui, "Tray spacing", tray_spacing_m, Quantity::Length, units);
+        opt_field(
+            ui,
+            "Overall tray efficiency",
+            overall_tray_efficiency,
+            Quantity::Fraction,
+            units,
+        );
+    }
+    note_row(
+        ui,
+        "Use an allowable velocity based on the selected vapour area and valid at all solved loads.",
+    );
 }
 
 /// Form of a [`ColumnSpec`]. Feeds and side draws are numbered ports; a
@@ -1786,6 +1881,38 @@ fn shortcut_form(ui: &mut Ui, s: &mut ShortcutColumnSpec, u: UnitDisplay, compon
         ShortcutReflux::Ratio(r) => opt_field(ui, "Reflux ratio L/D", r, Quantity::Factor, u),
         ShortcutReflux::TheoreticalStages(n) => {
             opt_field(ui, "Theoretical stages (> N_min)", n, Quantity::Factor, u)
+        }
+    }
+    ui.label("FEL tray sizing");
+    let mut size_trays = s.tray_sizing.is_some();
+    if ui
+        .checkbox(&mut size_trays, "Estimate tray count and height")
+        .changed()
+    {
+        s.tray_sizing = size_trays.then(Default::default);
+    }
+    ui.end_row();
+    if let Some(basis) = &mut s.tray_sizing {
+        opt_field(
+            ui,
+            "Overall tray efficiency",
+            &mut basis.overall_tray_efficiency,
+            Quantity::Fraction,
+            u,
+        );
+        for (label, value) in [
+            ("Tray spacing", &mut basis.tray_spacing_m),
+            ("Top tangent to top tray", &mut basis.top_allowance_m),
+            (
+                "Bottom tangent to bottom tray",
+                &mut basis.bottom_allowance_m,
+            ),
+            (
+                "Extra tray stack allowance",
+                &mut basis.extra_stack_allowance_m,
+            ),
+        ] {
+            opt_field(ui, label, value, Quantity::Length, u);
         }
     }
     // Keep the longer design notes from forcing the shortcut form to take

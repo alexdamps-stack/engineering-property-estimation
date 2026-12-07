@@ -18,6 +18,7 @@ mod inspector;
 mod messages;
 pub(crate) mod presentation;
 mod project;
+mod pump_sizing;
 mod reaction;
 mod spec;
 mod stream;

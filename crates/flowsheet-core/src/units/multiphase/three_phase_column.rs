@@ -63,6 +63,9 @@ use crate::units::columns::stages::StageFeed;
 use crate::units::columns::{ColumnInternals, MAX_COLUMN_STAGES, packing::PackedStages};
 use crate::units::{CalcContext, UnitOutput};
 
+pub mod sizing;
+use sizing::{ThreePhaseColumnSizing, ThreePhaseColumnSizingBasis};
+
 const TOLERANCE: f64 = 1e-11;
 const MAX_NEWTON: usize = 80;
 const MAX_PASSES: usize = 60;
@@ -167,6 +170,8 @@ pub struct ThreePhaseColumnSpec {
     pub reflux: DecanterReflux,
     /// Fraction of the feed withdrawn as bottoms, strictly between 0 and 1.
     pub bottoms_fraction: Option<f64>,
+    /// Optional post-solve FEL shell diameter screen.
+    pub sizing: Option<ThreePhaseColumnSizingBasis>,
 }
 
 impl Default for ThreePhaseColumnSpec {
@@ -178,6 +183,7 @@ impl Default for ThreePhaseColumnSpec {
             decanter_temperature_k: None,
             reflux: DecanterReflux::default(),
             bottoms_fraction: None,
+            sizing: None,
         }
     }
 }
@@ -303,6 +309,8 @@ pub struct ThreePhaseColumnResult {
     pub reboiler_duty_w: f64,
     /// Bed height supplied or derived from the specified HETP.
     pub packed_height_m: Option<f64>,
+    /// Preliminary sizing outcome, when requested.
+    pub sizing: Option<ThreePhaseColumnSizing>,
     /// Accepted Newton iterations (all phase-set rounds).
     pub iterations: usize,
 }
@@ -1635,6 +1643,9 @@ pub(super) fn calculate(
             condenser_duty_w: condenser,
             reboiler_duty_w: reboiler,
             packed_height_m: bed.map(|b| b.packed_height_m),
+            sizing: spec
+                .sizing
+                .map(|basis| sizing::evaluate(basis, &decoded, &props)),
             iterations,
         },
     ))
@@ -1706,6 +1717,7 @@ mod tests {
                 heavy: Some(0.0),
             },
             bottoms_fraction: Some(1.0),
+            sizing: None,
         };
         let fields: Vec<_> = spec.issues().iter().map(|i| i.field).collect();
         assert_eq!(

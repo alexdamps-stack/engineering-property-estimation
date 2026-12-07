@@ -108,6 +108,39 @@ Before any property calculation, the engine checks:
 - Mass closes by construction. When elements differ by more than 1e-6
   relative, the result carries a per-element warning, as in RYield.
 
+### Preliminary continuous yield reactor volume
+
+In the yield reactor's **Specifications**, enable **FEL sizing → Continuous volume**.
+Supply an independent, positive residence time in seconds, interpreted as space
+time based on actual feed at the reactor inlet including inerts. Yield
+specifications alone provide no reaction rate or design time. The screen uses
+\(V_{\mathrm{work}}=\dot V_{\mathrm{in}}\tau\), the space-time definition
+rearranged for volume. [Glavič, 2022, section 3.2 and Table 2](https://doi.org/10.3390/standards2010004).
+
+The inlet flow (m³/s) is the solved inlet molar flow multiplied by the single
+phase's molar volume at inlet temperature and absolute pressure. For vapor
+and supercritical feeds this volume comes from the solved package state. Liquid
+feeds use the package's engineering liquid density. The optional liquid fill
+fraction is working volume divided by gross internal vessel volume, with
+\(0<f\le1\). When supplied, \(V_{\mathrm{gross}}=V_{\mathrm{work}}/f\).
+For example, enter 75% in percent display or 0.75 in fractional display.
+Both volumes are in m³. Leaving the fraction blank gives the working volume
+only. Project JSON stores the inputs under the yield reactor's
+`spec.sizing` as `residence_time_s` and optional `fill_fraction`. The
+normal project solve stores the estimate or sizing diagnostic under
+`results.units.<id>.yield_reactor_sizing`.
+
+The screen assumes a steady continuous process and requires matching single-phase
+labels at the inlet and outlet. It applies the supplied time to the inlet volume rate
+without modeling changes in volumetric flow through the reactor. The estimate
+does not establish residence-time distribution, internal phase behavior,
+kinetic sufficiency, mixing, heat-transfer area, geometry, or mechanical
+design. Flow, time, and the calculated volumes must be finite and positive.
+Missing or unsupported volume data, multiphase streams, mismatched phase labels, and
+out-of-domain volume properties return a sizing diagnostic. The result flags
+an unassessed property domain. Sizing runs on the final solved streams and
+has no effect on yields, duties, or balances.
+
 ## Equilibrium and Gibbs reactors
 
 Both reactors minimize the Gibbs energy of one fluid phase,
@@ -142,12 +175,52 @@ Options:
 The equilibrium reactor reports one extent per reaction. The Gibbs reactor
 reports none.
 
+After solving, the [Gibbs reactor working-volume screen](gibbs-reactor-sizing.md)
+uses an independently supplied residence time and a named inlet volume basis.
+
 Limits:
 - Only one fluid phase reacts. When the outlet flash splits into vapor and
   liquid, the result carries a warning that equilibrium was computed for a
   single phase. Multiphase chemical equilibrium is not included.
 - Equilibrium reactions must be independent; redundant ones are rejected with a
   message.
+
+### Equilibrium reactor FEL working volume
+
+After solving the project, select the equilibrium reactor and open **Results →
+FEL working-volume estimate**. Choose **Outlet vapor** or **Outlet engineering
+liquid**, enter a nominal residence time in seconds, and enter a nonnegative
+working-volume margin as a fraction (0 for no margin). The entries stay in the
+editor session. For programmatic use, call
+`flowsheet_project::size_equilibrium_reactor` with the current project
+fingerprints and the result of `solve_project` or a current saved result.
+
+The estimate takes the steady outlet as representative of a well-mixed fluid
+inventory. It multiplies actual outlet volumetric flow `Q` in m³/s by the
+user-supplied residence time `τ` to obtain nominal working volume `Qτ` in m³,
+then multiplies that by `1 + margin`. The residence-time relation follows
+Danckwerts' constant-throughput, completely mixed vessel framework. Here
+`τ = V/Q` is a nominal design basis at the outlet state, so it remains a
+screening assumption if flow or density varies inside the vessel.
+[P. V. Danckwerts, *Continuous flow systems. Distribution of residence times*,
+Chemical Engineering Science 2 (1953), 1–13.](https://doi.org/10.1016/0009-2509(53)80001-1)
+
+The vapor basis uses total outlet mass flow divided by the solved package
+vapor density. The liquid basis uses the package's existing engineering liquid
+volumetric flow and its engineering density provenance. Both are evaluated at
+actual outlet temperature and absolute pressure, including when the reactor
+uses a separate temperature approach or ideal-gas fugacity for the chemistry.
+The screen requires a connected, current outlet with positive flow and a
+single phase matching the chosen basis. Multiphase and supercritical results,
+extrapolated states, and missing densities are outside its scope. The estimate
+reports unassessed model validity and any outlet warnings.
+
+The equilibrium solve supplies composition and duty. The user must establish
+residence time separately from kinetics, experiments, or design experience.
+The screen estimates fluid working volume only. Internals, headspace,
+disengagement, geometry, mixing, heat transfer, mechanical design and
+verification of conversion at the selected residence time require separate
+design work.
 
 ## Kinetic reactors
 
@@ -218,11 +291,77 @@ the contents of one mole charged over the reaction time. The reacting volume is
 
 In the steady-state flowsheet, the outlet is the time-averaged product. The
 outlet molar flow is the inlet flow times the final amount per mole charged.
-Cycle and down times do not change the averaged composition and are not
-inputs.
+Cycle and turnaround time enter only the optional vessel sizing screen.
 
 The isothermal duty includes bringing the charge to temperature. Constant
 volume operation would need a TV flash and is not included.
+
+#### Preliminary vessel sizing (FEL-1/FEL-2)
+
+Use the solved average inlet molar flow across the vessel train, an explicitly
+specified repeat time for each vessel, and the number of identical vessels
+sharing the flow equally. Each vessel handles one identical charge per cycle.
+The repeat time must cover the reaction time plus the applicable charging,
+heating or cooling, discharge, cleaning and other turnaround time. The screen
+assumes steady cyclic operation with that schedule. The cycle-throughput
+relation follows the material accounting in equation 2 of the authors' batch
+throughput study. [Koulouris, Siletti and Petrides, ESCAPE 14](https://skoge.folk.ntnu.no/prost/proceedings/escape14/papers/mpop007.pdf)
+
+```text
+charge per vessel [mol] = average inlet [mol/s] × cycle time [s] / vessel count
+peak occupied volume per vessel [m³] = charge per vessel × peak specific volume [m³/mol charged]
+minimum internal volume per vessel [m³] = peak occupied volume per vessel / fill fraction
+```
+
+Set a maximum occupied fraction strictly between zero and one. The volume
+allowance implicit in this fraction is up to the designer. Two volume bases
+are available:
+
+- **Specified peak.** Supply the highest expected occupied charge volume over
+  the cycle per mole of initial charge, from the process design basis. If the
+  basis gives a peak volume in m³ at a reference charge, divide it by that
+  charge in mol. This assumes the peak volume scales with the charge for the
+  same composition and operating procedure. Use the volume that the charge
+  occupies below the headspace, including any governing expansion during
+  charging, heating, reaction, or other cycle operations. This basis requires
+  no density calculation.
+- **Sampled liquid trajectory.** Use the volume at the inlet charge and at
+  every accepted reaction integration point, including the initial and final
+  reaction states. The estimate uses the package's qualified engineering
+  liquid density, independent of the kinetic liquid-volume setting. Each
+  sample uses the total moles remaining per initial mole so the occupied
+  volume can change even at constant molar volume. The domain is a single
+  liquid at each sampled state with no phase-state extrapolation and a
+  density within its declared domain. Missing package density yields an
+  unavailable result. The sampled maximum can miss a peak between points or
+  during unmodeled turnaround and heat-up steps.
+
+The result is a per-vessel capacity screen. Scheduling, continuous-time peak
+search, vapor/pressure inventory, reactive relief, foaming, agitation, heat
+transfer area, internals displacement, mechanical design and equipment
+selection require separate engineering bases.
+
+Set the optional `sizing` object on the batch specification in the project
+JSON or populate `UnitSpec::Batch::sizing` through the core API. For example:
+
+```json
+{
+  "cycle_time_s": 7200.0,
+  "parallel_vessels": 2,
+  "fill_fraction": 0.75,
+  "volume_basis": {
+    "type": "specified_peak",
+    "peak_m3_per_mol_charged": 0.0001
+  }
+}
+```
+
+For the trajectory option use `{"type": "sampled_liquid_trajectory"}` as the
+volume basis. The normal project solve reports `results.units[id].batch_sizing`
+with the SI estimate and peak source, or a status explaining the incomplete,
+invalid, unavailable or out-of-domain basis. Projects without `sizing` omit
+the result. The screen evaluates after the reaction calculation and leaves
+stream conditions, duty and balances as calculated by the reactor.
 
 ## Supported domain and limits
 

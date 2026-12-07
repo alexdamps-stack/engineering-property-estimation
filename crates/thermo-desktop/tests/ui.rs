@@ -10181,6 +10181,7 @@ fn tank_thermal_mode_is_editable_and_duty_is_reported() {
         UnitSpec::SimpleLogical(SimpleLogicalSpec::Tank(TankSpec {
             thermal: SeparatorThermal::OutletTemperature(Some(298.15)),
             pressure_drop_pa: 0.0,
+            sizing: None,
         })),
     );
     key(&mut h, Key::F5);
@@ -10199,7 +10200,10 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     use flowsheet_core::SeparatorThermal;
-    use flowsheet_core::units::{MultiphaseSpec, multiphase::MultiphaseSeparatorSpec};
+    use flowsheet_core::units::MultiphaseSpec;
+    use flowsheet_core::units::multiphase::{
+        DecanterLiquid, DecanterSizingIssue, MultiphaseSeparatorSpec,
+    };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
     use thermo_desktop::{
         editor::ItemStatus,
@@ -10258,22 +10262,43 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
         h.run();
         h.get_by_label("Enter outlet temperature").click();
         h.run();
-        let UnitSpec::Multiphase(
-            MultiphaseSpec::ThreePhaseSeparator(spec) | MultiphaseSpec::Decanter(spec),
-        ) = &h.state().editor().fs.unit(vessel).unwrap().spec
-        else {
-            panic!("expected a flash vessel specification");
+        let spec = match &h.state().editor().fs.unit(vessel).unwrap().spec {
+            UnitSpec::Multiphase(MultiphaseSpec::ThreePhaseSeparator(spec)) => spec,
+            UnitSpec::Multiphase(MultiphaseSpec::Decanter(spec)) => &spec.vessel,
+            _ => panic!("expected a flash vessel specification"),
         };
         assert_eq!(
             *spec,
             MultiphaseSeparatorSpec {
                 thermal: SeparatorThermal::OutletTemperature(Some(298.15)),
                 pressure_drop_pa: 0.0,
+                sizing: None,
             }
         );
+        if kind == UnitKind::Decanter {
+            h.get_by_label("Horizontal gravity settling").click();
+            h.run();
+            h.get_by_label("Light liquid").click();
+            h.run();
+            let UnitSpec::Multiphase(MultiphaseSpec::Decanter(spec)) =
+                &h.state().editor().fs.unit(vessel).unwrap().spec
+            else {
+                panic!("expected a decanter");
+            };
+            assert_eq!(
+                spec.sizing.unwrap().continuous_phase,
+                Some(DecanterLiquid::Light)
+            );
+        }
         key(&mut h, Key::F5);
         finish_solve(&mut h);
         let result = h.state().editor().results.as_ref().unwrap();
+        if kind == UnitKind::Decanter {
+            assert!(matches!(
+                result.units[&vessel].decanter_sizing.as_ref(),
+                Some(Err(DecanterSizingIssue::MissingData(message))) if message.contains("settling velocity")
+            ));
+        }
         for (index, outlet) in outlets.iter().enumerate() {
             let stream = &result.streams[outlet];
             if index + 1 == light_port {
@@ -10331,7 +10356,10 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
 #[test]
 fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     use flowsheet_core::units::HeatTransportSpec;
-    use flowsheet_core::units::heat_transport::{AirCoolerAirSide, AirCoolerSpec, FiredHeaterSpec};
+    use flowsheet_core::units::heat_transport::{
+        AirCoolerAirSide, AirCoolerSpec, FiredHeaterSizingSpec, FiredHeaterSpec,
+        FuelHeatingValueBasis,
+    };
     use flowsheet_core::{EnergySourceDuty, ThermalSpec};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
@@ -10395,6 +10423,26 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
             ..Default::default()
         })),
     );
+    h.get_by_label("Fired input and surface").click();
+    h.run();
+    h.get_by_label("Allowable average absorbed flux");
+    let UnitSpec::HeatTransport(HeatTransportSpec::FiredHeater(mut heater)) =
+        h.state().editor().fs.unit(furnace).unwrap().spec.clone()
+    else {
+        panic!("expected a fired heater");
+    };
+    assert_eq!(heater.sizing, Some(FiredHeaterSizingSpec::default()));
+    heater.sizing = Some(FiredHeaterSizingSpec {
+        thermal_efficiency: Some(0.75),
+        efficiency_basis: Some(FuelHeatingValueBasis::Lhv),
+        allowable_absorbed_flux_w_m2: Some(25_000.0),
+        absorbed_duty_margin: Some(0.2),
+        ..Default::default()
+    });
+    h.state_mut().editor_mut().fs.set_spec(
+        furnace,
+        UnitSpec::HeatTransport(HeatTransportSpec::FiredHeater(heater)),
+    );
     h.state_mut().editor_mut().selection = Some(Selection::Unit(cooler));
     h.run();
     h.get_by_label("Dry-air mass flow");
@@ -10412,6 +10460,8 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     h.state_mut().editor_mut().selection = Some(Selection::Unit(furnace));
     h.run();
     h.get_by_label("Duty (+ into unit)");
+    h.get_by_label("FEL fired input (LHV)");
+    h.get_by_label("FEL effective exposed surface");
 }
 
 #[test]
@@ -11252,6 +11302,7 @@ fn exchanger_app() -> (FlowsheetApp, UnitId) {
             thermal: flowsheet_core::ExchangerSpec::Duty(Some(1000.0)),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     fs.connect(PortRef::new(hot, 0), PortRef::new(ex, 0))
@@ -11314,6 +11365,23 @@ fn exchanger_shows_transferred_duty_in_display_units() {
         .transferred_duty_w = None;
     h.run();
     h.get_by_label("not stored — recalculate");
+}
+
+#[test]
+fn exchanger_sizing_is_opt_in_and_displays_missing_basis_after_solve() {
+    use egui::accesskit::Role;
+
+    let (mut app, ex) = exchanger_app();
+    app.editor_mut().selection = Some(Selection::Unit(ex));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("FEL sizing").click();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Design U");
+    h.get_by_role_and_label(Role::SpinButton, "LMTD correction factor");
+    solve_now(h.state_mut());
+    h.run();
+    h.get_by_label("FEL sizing unavailable");
+    h.get_by_label("Transferred duty (hot to cold)");
 }
 
 #[test]
@@ -14093,6 +14161,7 @@ fn reactor_flowsheet() -> (FlowsheetApp, UnitId) {
             .into(),
             thermal: SeparatorThermal::OutletTemperature(Some(560.0)),
             pressure_drop_pa: 2.0e4,
+            sizing: None,
         },
     );
     ed.fs.set_spec(
@@ -14102,6 +14171,7 @@ fn reactor_flowsheet() -> (FlowsheetApp, UnitId) {
             inerts: vec!["nitrogen".into()],
             thermal: SeparatorThermal::OutletTemperature(Some(500.0)),
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     for (a, b) in [(feed, conv), (conv, yld), (yld, product)] {
@@ -14297,6 +14367,81 @@ fn snapshot_solved_kinetic_reactors() {
 fn show_reactor_results(h: &mut Harness<FlowsheetApp>) {
     h.get_by_label("Element balance residual").scroll_to_me();
     h.run();
+}
+
+#[test]
+fn conversion_reactor_sizing_uses_explicit_inspector_inputs() {
+    use egui::accesskit::Role;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    app.editor_mut().selection = Some(Selection::Unit(reactor));
+    app.editor_mut().units = flowsheet_project::DisplayUnitSet::Si;
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label("Actual inlet").click_accesskit();
+    h.run();
+    h.get_by_label("Enter nominal residence time")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Nominal residence time")
+        .set_value_accesskit(90.0);
+    h.run();
+    h.get_by_label("Enter fill fraction (optional)")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Fill fraction (optional)")
+        .set_value_accesskit(0.75);
+    h.run();
+
+    solve_now(h.state_mut());
+    h.run();
+    h.get_by_label("FEL volume estimate").click_accesskit();
+    h.run();
+    h.get_by_label("Working volume");
+    h.get_by_label("Gross vessel volume");
+    let results = h.state().editor().results.as_ref().unwrap();
+    let estimate = results.units[&reactor]
+        .conversion_reactor_sizing
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert_eq!(estimate.residence_time_s, 90.0);
+    assert_eq!(estimate.fill_fraction, Some(0.75));
+}
+
+#[test]
+fn equilibrium_reactor_working_volume_requires_explicit_sizing_inputs() {
+    use egui::accesskit::Role;
+
+    let (mut app, reactor) = shift_flowsheet(UnitKind::EquilibriumReactor);
+    solve_now(&mut app);
+    let solved = app.editor().results.clone().expect("project solved");
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(1280.0, 1200.0));
+    let heading = "FEL working-volume estimate";
+    h.get_by_label(heading).scroll_to_me();
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, heading)
+        .click_accesskit();
+    h.run();
+    dropdown_trigger(&h, "Volumetric basis").click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "Outlet vapor")
+        .click_accesskit();
+    h.run();
+
+    for (field, value) in [
+        ("Residence time (s)", "20"),
+        ("Working-volume margin (fraction)", "0"),
+    ] {
+        assert!(h.query_by_label("Working volume with margin").is_none());
+        h.get_by_role_and_label(Role::TextInput, field).focus();
+        h.run();
+        h.event(Event::Text(value.into()));
+        h.run();
+    }
+    h.get_by_label("Working volume with margin");
+    assert_eq!(h.state().editor().results.as_ref(), Some(&solved));
 }
 
 #[test]
@@ -14531,7 +14676,9 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     use flowsheet_core::units::ColumnSpec;
-    use flowsheet_core::units::columns::{ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
+    use flowsheet_core::units::columns::{
+        ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux, ShortcutTraySizingSpec,
+    };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
     use thermo_desktop::units::{Quantity, format_quantity};
 
@@ -14573,6 +14720,7 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
         pressure_pa: Some(2.0e6),
         reflux: ShortcutReflux::Ratio(Some(1.75)),
         condenser: ShortcutCondenser::Total,
+        tray_sizing: None,
     };
     ed.fs.set_spec(
         column,
@@ -14610,7 +14758,22 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
         h.state().editor().fs.unit(column).unwrap().spec,
         UnitSpec::Columns(ColumnSpec::Shortcut(spec.clone())),
     );
+    h.get_by_label("Estimate tray count and height").click();
+    h.run();
+    h.get_by_label("Tray spacing");
+    spec.tray_sizing = Some(ShortcutTraySizingSpec::default());
+    assert_eq!(
+        h.state().editor().fs.unit(column).unwrap().spec,
+        UnitSpec::Columns(ColumnSpec::Shortcut(spec.clone())),
+    );
     spec.reflux = ShortcutReflux::MinimumMultiple(Some(1.3));
+    spec.tray_sizing = Some(ShortcutTraySizingSpec {
+        overall_tray_efficiency: Some(0.65),
+        tray_spacing_m: Some(0.6),
+        top_allowance_m: Some(1.25),
+        bottom_allowance_m: Some(1.5),
+        extra_stack_allowance_m: Some(0.3),
+    });
     h.state_mut()
         .editor_mut()
         .fs
@@ -14626,6 +14789,8 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     h.get_by_label("Feed stage from top (Kirkbride)");
     h.get_by_label("Condenser duty (+ removed)");
     h.get_by_label("Reboiler duty (+ supplied)");
+    h.get_by_label("Estimated actual trays");
+    h.get_by_label("Estimated tangent-to-tangent");
     let result = h.state().editor().results.as_ref().unwrap();
     let estimate = result.units[&column].shortcut_column.as_ref().unwrap();
     assert!((estimate.reflux_ratio / estimate.minimum_reflux_ratio - 1.3).abs() < 1e-12);
@@ -14746,12 +14911,40 @@ fn distillation_form_selects_packing_and_displays_solved_stages() {
                 if section.packing == Some(flowsheet_core::units::columns::packing_data::Packing::Mellapak250Y)
                     && section.hetp_m == Some(0.4))
     ));
+    h.get_by_label("Jump to Stages").click_accesskit();
+    h.run();
+    h.get_by_label("Preliminary shell sizing").click_accesskit();
+    h.run();
+    h.get_by_label("FEL estimate").click_accesskit();
+    h.run();
+    {
+        use flowsheet_core::units::columns::DistillationHeightBasis;
+
+        h.get_by_label("Allowable vapour velocity");
+        let ed = h.state_mut().editor_mut();
+        let UnitSpec::Columns(ColumnSpec::Distillation(mut spec)) =
+            ed.fs.unit(column).unwrap().spec.clone()
+        else {
+            unreachable!();
+        };
+        let sizing = spec.sizing.as_mut().expect("enabled FEL estimate");
+        assert_eq!(sizing.height_basis, DistillationHeightBasis::Packed);
+        sizing.allowable_vapor_velocity_m_s = Some(1.0);
+        sizing.capacity_fraction = Some(0.8);
+        sizing.vapor_area_fraction = Some(1.0);
+        sizing.non_contacting_height_m = Some(2.0);
+        ed.fs
+            .set_spec(column, UnitSpec::Columns(ColumnSpec::Distillation(spec)));
+    }
+
     key(&mut h, Key::F5);
     finish_solve(&mut h);
     let results = h.state().editor().results.as_ref().unwrap();
     let column = results.units[&column].distillation_column.as_ref().unwrap();
     assert_eq!(column.packed_height_m, Some(1.6));
     assert_eq!(column.stage_temperatures_k.len(), 6);
+    h.get_by_label("FEL shell inside diameter");
+    h.get_by_label("FEL straight shell height");
     h.get_by_label("Stage 1 temperature");
     h.get_by_label("Reboiler duty (+ supplied)");
 }

@@ -54,6 +54,9 @@ duties, and a single stage built from a cubic TP flash (ethane/propane, PR).
 
 ## Rigorous distillation
 
+The optional [preliminary shell sizing screen](distillation-shell-sizing.md)
+uses the converged stage vapor loads and an explicit tray or packed height basis.
+
 - **Pressure profile.** Specify the absolute condenser (top) pressure, a
   condenser pressure drop to the first tray, and either a drop per stage or
   a drop from the first tray to the reboiler distributed uniformly. Both

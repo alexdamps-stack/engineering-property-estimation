@@ -14,6 +14,7 @@ use std::fmt;
 
 use crate::{KineticOptions, ReactionId, ReactionKind, ReactionSetId, ResolvedReactions};
 
+use crate::units::heat_transport::HeatExchangerSizingBasis;
 use crate::units::{
     self, ColumnSpec, GroupSpec, HeatTransportSpec, MultiphaseSpec, RotatingSpec,
     SimpleLogicalSpec, SolidsSpec,
@@ -635,6 +636,7 @@ impl UnitKind {
                 UnitKind::Expander => UnitSpec::Expand {
                     pressure: PressureSpec::OutletPressure(None),
                     efficiency: DEFAULT_EFFICIENCY,
+                    sizing: None,
                 },
                 _ => UnitSpec::Rotating(units::rotating::default_spec(self)),
             },
@@ -652,12 +654,14 @@ impl UnitKind {
                     extents: BTreeMap::new(),
                     thermal: SeparatorThermal::OutletTemperature(None),
                     pressure_drop_pa: 0.0,
+                    sizing: None,
                 },
                 UnitKind::YieldReactor => UnitSpec::YieldReactor {
                     mass_yields: Vec::new(),
                     inerts: Vec::new(),
                     thermal: SeparatorThermal::OutletTemperature(None),
                     pressure_drop_pa: 0.0,
+                    sizing: None,
                 },
                 UnitKind::EquilibriumReactor => UnitSpec::EquilibriumReactor {
                     reaction_set: None,
@@ -691,6 +695,7 @@ impl UnitKind {
                     kinetics: KineticOptions::default(),
                     reaction_time_s: None,
                     thermal: BatchThermal::Isothermal(None),
+                    sizing: None,
                 },
                 _ => unreachable!("not a reactor kind"),
             },
@@ -782,6 +787,7 @@ fn core_default_spec(kind: UnitKind) -> UnitSpec {
         UnitKind::Separator => UnitSpec::Separator {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
         UnitKind::Splitter => UnitSpec::Splitter {
             fraction_to_first: None,
@@ -790,6 +796,7 @@ fn core_default_spec(kind: UnitKind) -> UnitSpec {
             thermal: ExchangerSpec::HotOutletTemperature(None),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: 0.0,
+            sizing: None,
         },
         _ => unreachable!("{kind:?} is not a core kind"),
     }
@@ -943,6 +950,8 @@ pub enum UnitSpec {
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional FEL sizing basis evaluated on solved project outlets.
+        sizing: Option<crate::units::separator_sizing::SeparatorSizingSpec>,
     },
     /// Splitter with two outlets (n − 1 = 1 split fraction).
     Splitter {
@@ -957,6 +966,8 @@ pub enum UnitSpec {
         hot_pressure_drop_pa: f64,
         /// Cold-side pressure drop in Pa.
         cold_pressure_drop_pa: f64,
+        /// Optional FEL sizing basis evaluated after the project solve.
+        sizing: Option<HeatExchangerSizingBasis>,
     },
     /// Pump or compressor (calculation owned by the rotating group).
     Pressurize {
@@ -971,6 +982,8 @@ pub enum UnitSpec {
         pressure: PressureSpec,
         /// Isentropic efficiency, greater than 0 and at most 1.
         efficiency: f64,
+        /// Optional FEL sizing basis evaluated after the process calculation.
+        sizing: Option<units::rotating::ExpanderSizingSpec>,
     },
     /// Rotating group kinds other than pump, compressor and expander.
     Rotating(RotatingSpec),
@@ -993,6 +1006,8 @@ pub enum UnitSpec {
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional post-solve hydraulic volume estimate.
+        sizing: Option<units::reactors::conversion_sizing::ConversionReactorSizing>,
     },
     /// Yield reactor with one outlet.
     YieldReactor {
@@ -1006,6 +1021,8 @@ pub enum UnitSpec {
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional independent sizing inputs, evaluated after the stream solve.
+        sizing: Option<crate::units::reactors::yield_sizing::YieldReactorSizing>,
     },
     /// Equilibrium reactor: the listed reactions reach chemical equilibrium.
     EquilibriumReactor {
@@ -1064,6 +1081,8 @@ pub enum UnitSpec {
         reaction_time_s: Option<f64>,
         /// Isothermal or adiabatic.
         thermal: BatchThermal,
+        /// Preliminary vessel sizing, evaluated after the reaction calculation.
+        sizing: Option<crate::BatchSizingSpec>,
     },
 }
 
@@ -2376,6 +2395,7 @@ mod tests {
             thermal: ExchangerSpec::Duty(Some(-1.0)),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: -5.0,
+            sizing: None,
         };
         assert_eq!(
             fields(hx),

@@ -9,6 +9,7 @@ use eframe::egui::{
     Align, Color32, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder,
     accesskit::Action, vec2,
 };
+use flowsheet_core::units::separator_sizing::{SeparatorSizingSpec, VaporVelocityBasis};
 use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -21,6 +22,7 @@ use crate::units::{Quantity, UnitDisplay, starting_value};
 
 mod column_reference_catalog;
 pub(super) mod columns;
+mod heat_exchanger_sizing;
 mod heat_transport;
 mod multiphase;
 mod reactors;
@@ -212,7 +214,11 @@ pub(super) fn spec_form(
         UnitSpec::Separator {
             thermal,
             pressure_drop_pa,
-        } => vessel_thermal_fields(ui, thermal, pressure_drop_pa, u),
+            sizing,
+        } => {
+            vessel_thermal_fields(ui, thermal, pressure_drop_pa, u);
+            separator_sizing_fields(ui, sizing, u);
+        }
         UnitSpec::Splitter { fraction_to_first } => {
             opt_field(
                 ui,
@@ -227,6 +233,7 @@ pub(super) fn spec_form(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            sizing,
         } => {
             let current = match thermal {
                 ExchangerSpec::HotOutletTemperature(_) => 0,
@@ -297,6 +304,7 @@ pub(super) fn spec_form(
                 Quantity::PressureDrop,
                 u,
             );
+            heat_exchanger_sizing::form(ui, sizing, u);
         }
         UnitSpec::Pressurize { .. } | UnitSpec::Expand { .. } => rotating::core_form(ui, spec, u),
     }
@@ -486,6 +494,60 @@ pub(super) fn opt_field(
     optional_field(ui, label, value, q, u, true);
 }
 
+fn separator_sizing_fields(
+    ui: &mut Ui,
+    sizing: &mut Option<SeparatorSizingSpec>,
+    units: UnitDisplay,
+) {
+    let active = usize::from(sizing.is_some());
+    match choice(ui, "FEL sizing", active, &["Off", "Vertical gravity"]) {
+        Some(0) => *sizing = None,
+        Some(_) if sizing.is_none() => *sizing = Some(SeparatorSizingSpec::default()),
+        _ => {}
+    }
+    let Some(basis) = sizing else { return };
+    let current = usize::from(matches!(
+        basis.vapor_velocity,
+        VaporVelocityBasis::SoudersBrownKMps(_)
+    ));
+    if let Some(selected) = choice(
+        ui,
+        "Vapor basis",
+        current,
+        &["Allowable velocity", "Souders–Brown K"],
+    ) && selected != current
+    {
+        basis.vapor_velocity = if selected == 0 {
+            VaporVelocityBasis::AllowableVelocityMps(None)
+        } else {
+            VaporVelocityBasis::SoudersBrownKMps(None)
+        };
+    }
+    let (label, value) = match &mut basis.vapor_velocity {
+        VaporVelocityBasis::AllowableVelocityMps(value) => ("Allowable vapor velocity", value),
+        VaporVelocityBasis::SoudersBrownKMps(value) => ("Design K", value),
+    };
+    optional_field_from(ui, label, value, Quantity::Velocity, units, true, Some(0.0));
+    optional_field_from(
+        ui,
+        "Liquid holdup time",
+        &mut basis.liquid_holdup_s,
+        Quantity::Time,
+        units,
+        true,
+        Some(0.0),
+    );
+    optional_field_from(
+        ui,
+        "Liquid operating fraction",
+        &mut basis.liquid_operating_fraction,
+        Quantity::Fraction,
+        units,
+        true,
+        Some(0.0),
+    );
+}
+
 pub(super) fn optional_field(
     ui: &mut Ui,
     label: &str,
@@ -493,6 +555,18 @@ pub(super) fn optional_field(
     q: Quantity,
     u: UnitDisplay,
     required: bool,
+) {
+    optional_field_from(ui, label, value, q, u, required, None);
+}
+
+fn optional_field_from(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Option<f64>,
+    q: Quantity,
+    u: UnitDisplay,
+    required: bool,
+    initial_si: Option<f64>,
 ) {
     let caption = ui.label(label);
     ui.horizontal(|ui| match value {
@@ -519,8 +593,12 @@ pub(super) fn optional_field(
             let button = |ui: &mut Ui| {
                 let enter = ui
                     .button("Enter value")
-                    .accessible_name(field_action_name("Enter", label))
-                    .on_hover_text("Enter a value (starts from standard conditions)");
+                    .accessible_name(field_action_name("Enter", label));
+                let enter = if initial_si.is_some() {
+                    enter.on_hover_text("Enter a value")
+                } else {
+                    enter.on_hover_text("Enter a value (starts from standard conditions)")
+                };
                 FieldLookup::record(ui, label, &enter);
                 if enter.gained_focus() {
                     enter.scroll_to_me(None);
@@ -539,7 +617,7 @@ pub(super) fn optional_field(
                 button(ui)
             };
             if clicked {
-                *value = Some(starting_value(q));
+                *value = Some(initial_si.unwrap_or_else(|| starting_value(q)));
             }
         }
     });

@@ -150,6 +150,7 @@ fn case_column(case: &Value) -> Column {
         pressure_pa: Some(number(&case["p"])),
         reflux,
         condenser,
+        tray_sizing: None,
     };
     Column::new(
         &ids,

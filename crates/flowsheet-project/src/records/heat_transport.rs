@@ -6,8 +6,8 @@ use flowsheet_core::ThermalSpec;
 use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{
     AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal, ExchangerPassDirection,
-    ExchangerPassSpec, ExchangerPassThermal, FiredHeaterSpec, MAX_PASSES, MultiStreamExchangerSpec,
-    PipeFlowModel, PipeSegmentSpec, ReliefValveSpec,
+    ExchangerPassSpec, ExchangerPassThermal, FiredHeaterSizingSpec, FiredHeaterSpec, MAX_PASSES,
+    MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec, ReliefValveSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -142,6 +142,8 @@ pub(crate) enum HeatTransportRecord {
         thermal: ThermalRecord,
         #[serde(default)]
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<FiredHeaterSizingSpec>,
     },
     MultiStreamExchanger {
         #[serde(default = "default_passes")]
@@ -304,8 +306,17 @@ impl HeatTransportRecord {
             Self::FiredHeater {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => [Some(*pressure_drop_pa), thermal_value(thermal)]
                 .into_iter()
+                .chain(sizing.iter().flat_map(|s| {
+                    [
+                        s.thermal_efficiency,
+                        s.allowable_absorbed_flux_w_m2,
+                        s.absorbed_duty_margin,
+                        s.fuel_heating_value_j_kg,
+                    ]
+                }))
                 .flatten()
                 .collect(),
             Self::MultiStreamExchanger {
@@ -405,6 +416,7 @@ impl From<&HeatTransportSpec> for HeatTransportRecord {
                     ThermalSpec::EnergyStream => ThermalRecord::EnergyStream,
                 },
                 pressure_drop_pa: s.pressure_drop_pa,
+                sizing: s.sizing,
             },
             HeatTransportSpec::MultiStreamExchanger(x) => Self::MultiStreamExchanger {
                 passes: u16::try_from(x.passes.len()).unwrap_or(u16::MAX),
@@ -501,6 +513,7 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
             HeatTransportRecord::FiredHeater {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => Self::FiredHeater(FiredHeaterSpec {
                 thermal: match thermal {
                     ThermalRecord::OutletTemperatureK(t) => ThermalSpec::OutletTemperature(t),
@@ -511,6 +524,7 @@ impl TryFrom<HeatTransportRecord> for HeatTransportSpec {
                     }
                 },
                 pressure_drop_pa,
+                sizing,
             }),
             HeatTransportRecord::MultiStreamExchanger {
                 passes,

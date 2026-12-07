@@ -2,8 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use flowsheet_core::units::heat_transport::ExchangerZonePinch;
-use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
+use flowsheet_core::units::columns::ShortcutTraySizing;
+use flowsheet_core::units::heat_transport::{
+    ExchangerZonePinch, HeatExchangerSizingEstimate, HeatExchangerSizingIssue,
+};
+use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
+use flowsheet_core::units::multiphase::{DecanterSizingResult, ThreePhaseSeparatorSizing};
+use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimate;
+use flowsheet_core::units::reactors::yield_sizing::YieldReactorSizingResult;
+use flowsheet_core::units::rotating::CompressorSizingResult;
+use flowsheet_core::units::simple_logical::TankSizing;
+use flowsheet_core::{
+    BatchPeakSource, BatchSizingResult, Calculation, Flowsheet, MaterialStream, PortRef, StreamId,
+    UnitId, UnitSpec,
+};
 use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
@@ -176,7 +188,7 @@ impl TransportResult {
     }
 }
 
-fn validity_label(v: ValidityStatus) -> &'static str {
+pub(crate) fn validity_label(v: ValidityStatus) -> &'static str {
     match v {
         ValidityStatus::WithinDeclaredDomain => "within declared domain",
         ValidityStatus::Extrapolated => "extrapolated",
@@ -256,6 +268,10 @@ pub struct UnitResult {
     /// Full-span zone pinch of a multi-stream exchanger, when calculated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exchanger_zone_pinch: Option<ExchangerZonePinchResult>,
+    /// Optional post-solve FEL estimate, or the reason sizing is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat_exchanger_sizing:
+        Option<Result<HeatExchangerSizingEstimate, HeatExchangerSizingIssue>>,
     /// Material and enthalpy crossing the modeled flowsheet boundary at this unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_exchange: Option<MaterialExchangeResult>,
@@ -274,6 +290,12 @@ pub struct UnitResult {
     /// Three-phase column profile and decanter (#188, added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub three_phase_column: Option<ThreePhaseColumnProfile>,
+    /// Optional FEL sizing result or its diagnostic for a three-phase separator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub three_phase_separator_sizing: Option<ThreePhaseSeparatorSizing>,
+    /// Standalone decanter FEL estimate or a sizing-specific diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decanter_sizing: Option<DecanterSizingResult>,
     /// Pump, compressor, expander or multistage compressor stages and power
     /// (A14, #182; added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,6 +303,29 @@ pub struct UnitResult {
     /// Ideal nozzle estimate for a prescribed choked-gas relief case (#184).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relief_valve: Option<ReliefNozzleEstimate>,
+    /// Optional vertical vapor/liquid separator FEL screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separator_sizing: Option<flowsheet_core::units::separator_sizing::SeparatorSizingResult>,
+    /// Optional FEL tank storage screen with its basis or unavailability reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tank_sizing: Option<TankSizing>,
+    /// Optional fired input and effective exposed surface at the design absorbed load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_heater_sizing:
+        Option<flowsheet_core::units::heat_transport::FiredHeaterSizingEstimate>,
+    /// Optional single-case FEL liquid flow coefficient for a control valve.
+    /// Check the unit currency and compare the stored basis with current inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_valve_sizing: Option<crate::ControlValveSizingResult>,
+    /// Optional post-solve volume estimate or its sizing-specific diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion_reactor_sizing: Option<Result<ConversionReactorEstimate, String>>,
+    /// Optional FEL working and gross internal volumes for a yield reactor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_reactor_sizing: Option<YieldReactorSizingResult>,
+    /// Optional FEL batch vessel sizing outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_sizing: Option<BatchSizingResult>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -417,7 +462,7 @@ pub struct ReactionComponentFlow {
 }
 
 /// Fenske–Underwood–Gilliland estimates of a shortcut column (#185). Stage
-/// counts include the reboiler and exclude the total condenser.
+/// counts include the reboiler and any partial condenser.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShortcutColumnEstimate {
@@ -441,10 +486,21 @@ pub struct ShortcutColumnEstimate {
     /// results saved before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distillate_recoveries: Vec<Option<f64>>,
+    /// Optional FEL tray count and tangent-to-tangent estimate or diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_sizing: Option<ShortcutTraySizing>,
 }
 
 impl ShortcutColumnEstimate {
     fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
+        let sizing_numbers = match &self.tray_sizing {
+            Some(ShortcutTraySizing::Estimated(estimate)) => Some([
+                estimate.internal_theoretical_stages,
+                estimate.tray_stack_height_m,
+                estimate.tangent_to_tangent_m,
+            ]),
+            _ => None,
+        };
         [
             self.relative_volatility,
             self.feed_condition_q,
@@ -461,6 +517,7 @@ impl ShortcutColumnEstimate {
         ]
         .into_iter()
         .chain(self.distillate_recoveries.iter().flatten().copied())
+        .chain(sizing_numbers.into_iter().flatten())
     }
 }
 
@@ -481,6 +538,7 @@ impl From<&flowsheet_core::units::columns::ShortcutColumnResult> for ShortcutCol
             top_vapor_temperature_k: r.top_vapor_temperature_k,
             volatility_iterations: r.volatility_iterations,
             distillate_recoveries: r.distillate_recoveries.clone(),
+            tray_sizing: r.tray_sizing.clone(),
         }
     }
 }
@@ -493,6 +551,9 @@ pub struct DistillationColumnEstimate {
     pub condenser_duty_w: f64,
     pub reboiler_duty_w: f64,
     pub packed_height_m: Option<f64>,
+    /// Optional preliminary shell estimate or sizing diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<flowsheet_core::units::columns::DistillationSizingResult>,
     pub iterations: usize,
     /// Stage pressures (#186 pressure profile, added behind format version 4;
     /// empty in results saved before it).
@@ -522,6 +583,9 @@ pub struct DistillationColumnEstimate {
     /// behind format version 4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub side_strippers: Vec<SideStripperResult>,
+    /// Optional post-solve petroleum fractionator equipment screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub petroleum_sizing: Option<Box<flowsheet_core::units::columns::PetroleumSizingResult>>,
 }
 
 /// Saved TBP and ASTM D86 points of one fractionator product (#190).
@@ -606,12 +670,14 @@ impl From<&flowsheet_core::units::columns::DistillationColumnResult>
             condenser_duty_w: r.condenser_duty_w,
             reboiler_duty_w: r.reboiler_duty_w,
             packed_height_m: r.packed_height_m,
+            sizing: r.sizing.clone(),
             iterations: r.iterations,
             stage_pressures_pa: r.stage_pressures_pa.clone(),
             distillate_mol_s: Some(r.distillate_mol_s),
             reflux_mol_s: Some(r.reflux_mol_s),
             bottoms_mol_s: Some(r.bottoms_mol_s),
             boilup_mol_s: Some(r.boilup_mol_s),
+            petroleum_sizing: r.petroleum_sizing.clone(),
         }
     }
 }
@@ -746,6 +812,9 @@ pub struct ThreePhaseColumnProfile {
     /// `liquid_compositions` holds the total liquid. Empty in older results.
     #[serde(default)]
     pub stage_liquid_splits: Vec<Option<StageLiquidSplitProfile>>,
+    /// Optional FEL sizing screen and diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<ThreePhaseColumnSizing>,
 }
 
 /// Saved two-liquid split of one three-phase column stage.
@@ -783,6 +852,16 @@ impl ThreePhaseColumnProfile {
                     .copied()
                     .chain([s.light_mol_s, s.heavy_mol_s])
             }))
+            .chain(
+                self.sizing
+                    .as_ref()
+                    .and_then(|sizing| match sizing {
+                        ThreePhaseColumnSizing::Screened(screen) => Some(screen.numbers()),
+                        ThreePhaseColumnSizing::Unavailable { .. } => None,
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
     }
 }
 
@@ -804,6 +883,7 @@ impl From<&flowsheet_core::units::multiphase::ThreePhaseColumnResult> for ThreeP
             packed_height_m: r.packed_height_m,
             iterations: r.iterations,
             stage_phase_counts: r.stage_phase_counts.clone(),
+            sizing: r.sizing.clone(),
             stage_liquid_splits: r
                 .stage_liquid_splits
                 .iter()
@@ -836,6 +916,9 @@ pub struct LiquidExtractorProfile {
     pub duty_w: f64,
     pub packed_height_m: Option<f64>,
     pub iterations: usize,
+    /// Preliminary contact-section sizing, if requested and available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<flowsheet_core::units::multiphase::ExtractorSizingEstimate>,
 }
 
 impl LiquidExtractorProfile {
@@ -849,6 +932,7 @@ impl LiquidExtractorProfile {
             .copied()
             .chain([self.duty_w])
             .chain(self.packed_height_m)
+            .chain(self.sizing.iter().flat_map(|estimate| estimate.numbers()))
     }
 }
 
@@ -864,6 +948,7 @@ impl From<&flowsheet_core::units::multiphase::LiquidExtractorResult> for LiquidE
             duty_w: r.duty_w,
             packed_height_m: r.packed_height_m,
             iterations: r.iterations,
+            sizing: r.sizing.clone(),
         }
     }
 }
@@ -906,6 +991,70 @@ pub struct RotatingPerformance {
     /// Pumps: hydraulic quantities on the engineering liquid density (#228).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pump_hydraulics: Option<PumpHydraulicsResult>,
+    /// Optional multistage compressor FEL screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressor_sizing: Option<CompressorSizingResult>,
+    /// Expander FEL estimates or a reason they are unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expander_sizing: Option<ExpanderSizingResult>,
+}
+
+/// Saved expander sizing at one design point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExpanderSizingResult {
+    Calculated {
+        inlet_temperature_k: f64,
+        inlet_pressure_pa: f64,
+        inlet_capacity_m3_s: f64,
+        shaft_rating_w: f64,
+        generator_rating_w: f64,
+        property_domain_unassessed: bool,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+impl ExpanderSizingResult {
+    fn numbers(&self) -> Option<[f64; 5]> {
+        match *self {
+            Self::Calculated {
+                inlet_temperature_k,
+                inlet_pressure_pa,
+                inlet_capacity_m3_s,
+                shaft_rating_w,
+                generator_rating_w,
+                ..
+            } => Some([
+                inlet_temperature_k,
+                inlet_pressure_pa,
+                inlet_capacity_m3_s,
+                shaft_rating_w,
+                generator_rating_w,
+            ]),
+            Self::Unavailable { .. } => None,
+        }
+    }
+}
+
+impl From<&flowsheet_core::units::rotating::ExpanderSizing> for ExpanderSizingResult {
+    fn from(sizing: &flowsheet_core::units::rotating::ExpanderSizing) -> Self {
+        use flowsheet_core::units::rotating::ExpanderSizing;
+        match sizing {
+            ExpanderSizing::Calculated(v) => Self::Calculated {
+                inlet_temperature_k: v.inlet_temperature_k,
+                inlet_pressure_pa: v.inlet_pressure_pa,
+                inlet_capacity_m3_s: v.inlet_capacity_m3_s,
+                shaft_rating_w: v.shaft_rating_w,
+                generator_rating_w: v.generator_rating_w,
+                property_domain_unassessed: v.property_domain_unassessed,
+            },
+            ExpanderSizing::Unavailable(reason) => Self::Unavailable {
+                reason: reason.clone(),
+            },
+        }
+    }
 }
 
 /// Saved pump hydraulics (#228) at inlet conditions on the engineering
@@ -962,6 +1111,22 @@ impl RotatingPerformance {
                 .into_iter()
                 .flatten()
             }))
+            .chain(
+                self.expander_sizing
+                    .as_ref()
+                    .and_then(ExpanderSizingResult::numbers)
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
+                self.compressor_sizing
+                    .iter()
+                    .filter_map(|sizing| match sizing {
+                        CompressorSizingResult::Calculated(report) => Some(report.numbers()),
+                        CompressorSizingResult::Unavailable(_) => None,
+                    })
+                    .flatten(),
+            )
     }
 }
 
@@ -982,6 +1147,8 @@ impl From<&flowsheet_core::units::rotating::RotatingResult> for RotatingPerforma
                 })
                 .collect(),
             intercooler_duty_w: r.intercooler_duty_w,
+            expander_sizing: r.expander_sizing.as_ref().map(Into::into),
+            compressor_sizing: r.compressor_sizing.clone(),
             pump_hydraulics: r.pump_hydraulics.as_ref().map(|h| {
                 use flowsheet_core::units::rotating::PumpHydraulics;
                 match h {
@@ -1100,6 +1267,7 @@ impl ResultSet {
                         duty_w: u.duty_w,
                         transferred_duty_w: u.transferred_duty_w,
                         exchanger_zone_pinch: u.exchanger_zone_pinch.map(Into::into),
+                        heat_exchanger_sizing: None,
                         material_exchange: u.material_exchange.as_ref().map(|x| {
                             MaterialExchangeResult {
                                 molar_flow_mol_s: x.molar_flow_mol_s,
@@ -1112,12 +1280,20 @@ impl ResultSet {
                         absorber: u.absorber.as_ref().map(Into::into),
                         liquid_extractor: u.liquid_extractor.as_ref().map(Into::into),
                         three_phase_column: u.three_phase_column.as_ref().map(Into::into),
+                        three_phase_separator_sizing: u.three_phase_separator_sizing.clone(),
+                        decanter_sizing: u.decanter_sizing.clone(),
                         rotating: u.rotating.as_ref().map(Into::into),
                         relief_valve: u.relief_valve.map(|r| ReliefNozzleEstimate {
                             ideal_throat_area_m2: r.ideal_throat_area_m2,
                             critical_back_pressure_pa: r.critical_back_pressure_pa,
                             subcritical: r.subcritical,
                         }),
+                        separator_sizing: None,
+                        tank_sizing: u.tank_sizing.clone(),
+                        fired_heater_sizing: u.fired_heater_sizing,
+                        conversion_reactor_sizing: None,
+                        yield_reactor_sizing: None,
+                        batch_sizing: u.batch_sizing.clone(),
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1141,6 +1317,7 @@ impl ResultSet {
                             residual_mol_s: r.residual_mol_s,
                             evaluations: r.evaluations,
                         }),
+                        control_valve_sizing: None,
                         warnings: u.warnings.clone(),
                         max_scaled_component_residual: u
                             .balance
@@ -1284,6 +1461,36 @@ impl ResultSet {
         });
     }
 
+    pub(crate) fn attach_conversion_reactor_sizing(
+        &mut self,
+        calc: &Calculation,
+        fs: &Flowsheet,
+        project: &PreparedPackage,
+        alternate: Option<&PreparedPackage>,
+    ) {
+        for unit in fs.units() {
+            let UnitSpec::ConversionReactor {
+                sizing: Some(sizing),
+                ..
+            } = unit.spec
+            else {
+                continue;
+            };
+            let Some(result) = self.units.get_mut(&unit.id) else {
+                continue;
+            };
+            let stream = fs
+                .stream_at(PortRef::new(unit.id, sizing.reference.port()))
+                .and_then(|stream| calc.streams.get(&stream.id));
+            let package = if calc.unit_uses_alternate_package(unit.id) {
+                alternate.expect("an alternate package was used in the solve")
+            } else {
+                project
+            };
+            result.conversion_reactor_sizing = Some(sizing.estimate(stream, package.package()));
+        }
+    }
+
     fn attach_liquid_densities<'a>(
         &mut self,
         calc: &Calculation,
@@ -1392,12 +1599,17 @@ impl ResultSet {
         for (id, u) in &self.units {
             if bad(u.duty_w)
                 || opt(u.transferred_duty_w)
+                || matches!(&u.yield_reactor_sizing, Some(YieldReactorSizingResult::Estimated(r))
+                    if r.numbers().any(bad))
                 || u.adjust
                     .is_some_and(|r| [r.input, r.measured, r.residual].into_iter().any(bad))
                 || u.balance_solve
                     .is_some_and(|r| bad(r.input_mol_s) || bad(r.residual_mol_s))
                 || u.exchanger_zone_pinch
                     .is_some_and(|p| bad(p.temperature_difference_k) || bad(p.duty_fraction))
+                || u.heat_exchanger_sizing
+                    .as_ref()
+                    .is_some_and(|r| r.as_ref().is_ok_and(|r| r.numbers().into_iter().any(bad)))
                 || u.spreadsheet.as_ref().is_some_and(|cells| {
                     cells
                         .values()
@@ -1418,10 +1630,18 @@ impl ResultSet {
                     bad(r.condenser_duty_w)
                         || bad(r.reboiler_duty_w)
                         || opt(r.packed_height_m)
+                        || matches!(
+                            r.sizing.as_ref(),
+                            Some(flowsheet_core::units::columns::DistillationSizingResult::Estimated { estimate })
+                                if estimate.numbers().into_iter().any(bad)
+                        )
                         || r.stage_temperatures_k.iter().copied().any(bad)
                         || r.stage_pressures_pa.iter().copied().any(bad)
                         || r.pump_around_duties_w.iter().copied().any(bad)
                         || r.side_strippers.iter().flat_map(|s| s.numbers()).any(bad)
+                        || r.petroleum_sizing
+                            .as_ref()
+                            .is_some_and(|s| s.numbers().any(bad))
                         || [
                             r.distillate_mol_s,
                             r.reflux_mol_s,
@@ -1441,10 +1661,64 @@ impl ResultSet {
                 || u.three_phase_column
                     .as_ref()
                     .is_some_and(|r| r.numbers().any(bad))
+                || u.three_phase_separator_sizing
+                    .as_ref()
+                    .is_some_and(|r| r.numbers().any(bad))
+                || u.decanter_sizing
+                    .as_ref()
+                    .is_some_and(|r| r.as_ref().is_ok_and(|estimate| estimate.numbers().any(bad)))
                 || u.rotating.as_ref().is_some_and(|r| r.numbers().any(bad))
                 || u.relief_valve.is_some_and(|r| {
                     bad(r.ideal_throat_area_m2) || bad(r.critical_back_pressure_pa)
                 })
+                || u.separator_sizing
+                    .as_ref()
+                    .is_some_and(|r| r.numbers().any(bad))
+                || matches!(&u.tank_sizing, Some(TankSizing::Calculated(r)) if r.numbers().any(bad))
+                || u.fired_heater_sizing.is_some_and(|r| {
+                    bad(r.design_absorbed_duty_w)
+                        || bad(r.fired_input_w)
+                        || bad(r.exposed_surface_m2)
+                        || opt(r.fuel_mass_flow_kg_s)
+                })
+                || u.control_valve_sizing.as_ref().is_some_and(|r| {
+                    r.basis
+                        .as_ref()
+                        .is_some_and(|basis| basis.numbers().into_iter().any(bad))
+                        || r.outcome
+                            .as_ref()
+                            .is_ok_and(|estimate| estimate.numbers().any(bad))
+                })
+                || match u.batch_sizing {
+                    Some(BatchSizingResult::Estimated {
+                        cycle_time_s,
+                        fill_fraction,
+                        average_inlet_mol_s,
+                        charge_mol_per_vessel,
+                        peak_m3_per_mol_charged,
+                        peak_occupied_volume_m3_per_vessel,
+                        minimum_internal_volume_m3_per_vessel,
+                        peak_source,
+                        ..
+                    }) => {
+                        [
+                            cycle_time_s,
+                            fill_fraction,
+                            average_inlet_mol_s,
+                            charge_mol_per_vessel,
+                            peak_m3_per_mol_charged,
+                            peak_occupied_volume_m3_per_vessel,
+                            minimum_internal_volume_m3_per_vessel,
+                        ]
+                        .into_iter()
+                        .any(bad)
+                            || matches!(
+                                peak_source,
+                                BatchPeakSource::ReactionSample { reaction_elapsed_s } if bad(reaction_elapsed_s)
+                            )
+                    }
+                    _ => false,
+                }
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
                 || u.audit_residuals.as_ref().is_some_and(|r| {

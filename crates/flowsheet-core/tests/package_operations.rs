@@ -124,6 +124,7 @@ fn gerg_compressor_and_expander_use_the_gerg_ps_flash() {
             UnitSpec::Expand {
                 pressure: PressureSpec::OutletPressure(Some(3e6)),
                 efficiency: 0.8,
+                sizing: None,
             },
             (340.0, 6e6, 10.0),
             3e6,
@@ -199,6 +200,7 @@ fn nrtl_expander_of_vapor_partially_condenses_on_the_gamma_phi_isentrope() {
         UnitSpec::Expand {
             pressure: PressureSpec::OutletPressure(Some(101_325.0)),
             efficiency: 0.8,
+            sizing: None,
         },
     );
     let calc = fs.solve(&package, &feeds).unwrap();
@@ -255,6 +257,7 @@ fn shortcut(
                     pressure_pa: Some(p),
                     reflux: units::columns::ShortcutReflux::Ratio(Some(1.1)),
                     condenser: Default::default(),
+                    tray_sizing: None,
                 },
             )),
         )
@@ -370,6 +373,7 @@ fn reactors_fail_explicitly_without_a_formation_basis() {
             extents: [(reaction, ReactionExtent::MolarExtent(Some(0.0)))].into(),
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     fs.set_reactions(library);

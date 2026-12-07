@@ -1,11 +1,26 @@
 //! Unit properties view: tag, specification, feed composition, connections
 //! and results.
 
+mod heater_sizing;
+
 use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
+use flowsheet_core::units::columns::DistillationSizingResult;
+use flowsheet_core::units::columns::ShortcutTraySizing;
 use flowsheet_core::units::heat_transport::{
-    AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
+    AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal, HeatExchangerSizingEstimate,
+    HeatExchangerSizingIssue,
 };
-use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
+use flowsheet_core::units::multiphase::DecanterSizingResult;
+use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
+use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimate;
+use flowsheet_core::units::reactors::yield_sizing::{
+    YieldReactorSizingResult, YieldReactorVolumeBasis,
+};
+use flowsheet_core::units::rotating::CompressorSizingResult;
+use flowsheet_core::units::separator_sizing::SeparatorSizingResult;
+use flowsheet_core::units::simple_logical::{
+    AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec, TankSizing,
+};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, RateBasis, ReactionDefinition, SpecProblem,
@@ -30,6 +45,8 @@ use crate::editor::{Editor, ItemStatus, Selection, edit_field};
 use crate::symbols::Theme;
 use crate::ui_style::{self, inspector_grid, section_heading};
 use crate::units::{Quantity, UnitDisplay, format_quantity, format_residual};
+
+mod equilibrium_reactor_sizing;
 
 const SPECIFICATIONS: Section = Section::new("specifications", "Specifications");
 const CONNECTIONS: Section = Section::new("connections", "Connections");
@@ -274,7 +291,10 @@ pub(super) fn unit_properties(
         spreadsheet::show_values(ui, ed, id, &calculator.sheet);
     } else {
         sections.show(ui, RESULTS, false, |ui| {
-            unit_results(ui, ed, id, *status, fingerprints)
+            unit_results(ui, ed, id, *status, fingerprints);
+            if unit.kind == UnitKind::EquilibriumReactor {
+                equilibrium_reactor_sizing::show(ui, ed, id);
+            }
         });
     }
     ui.add_space(12.0);
@@ -492,6 +512,77 @@ fn quantity_readout(ui: &mut Ui, units: UnitDisplay, q: Quantity, si: f64, stale
     }
 }
 
+fn exchanger_sizing_results(
+    ui: &mut Ui,
+    sizing: &Result<HeatExchangerSizingEstimate, HeatExchangerSizingIssue>,
+    units: UnitDisplay,
+    stale: bool,
+) {
+    let estimate = match sizing {
+        Ok(estimate) => estimate,
+        Err(issue) => {
+            ui.label("FEL sizing unavailable");
+            result_warning(ui, issue.message(), stale);
+            ui.end_row();
+            return;
+        }
+    };
+    use Quantity::{Area, Fraction, TemperatureDifference, ThermalConductance};
+    for (label, quantity, value) in [
+        (
+            "Hot-end approach",
+            TemperatureDifference,
+            estimate.hot_end_approach_k,
+        ),
+        (
+            "Cold-end approach",
+            TemperatureDifference,
+            estimate.cold_end_approach_k,
+        ),
+        (
+            "Minimum sampled approach",
+            TemperatureDifference,
+            estimate.minimum_sampled_approach_k,
+        ),
+        (
+            "Pinch location (duty from cold end)",
+            Fraction,
+            estimate.minimum_approach_duty_fraction,
+        ),
+        (
+            "Maximum sampled profile deviation",
+            TemperatureDifference,
+            estimate.maximum_sampled_profile_deviation_k,
+        ),
+        (
+            "Counterflow LMTD",
+            TemperatureDifference,
+            estimate.counterflow_lmtd_k,
+        ),
+        (
+            "Corrected LMTD",
+            TemperatureDifference,
+            estimate.corrected_lmtd_k,
+        ),
+        (
+            "Effective UA (F × U × A)",
+            ThermalConductance,
+            estimate.effective_ua_w_k,
+        ),
+        (
+            "Required UA (U × A)",
+            ThermalConductance,
+            estimate.required_ua_w_k,
+        ),
+        ("Calculated FEL area", Area, estimate.calculated_area_m2),
+        ("FEL area with margin", Area, estimate.area_with_margin_m2),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+}
+
 fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fps: &Fingerprints) {
     let theme = Theme::for_ui(ui);
     let u = ed.display();
@@ -636,8 +727,70 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     quantity_readout(ui, u, Quantity::Duty, reaction.standard_reaction_enthalpy_w, stale);
                     ui.end_row();
                 }
+                if let Some(sizing) = &r.yield_reactor_sizing {
+                    match sizing {
+                        YieldReactorSizingResult::Estimated(v) => {
+                            let basis = match v.basis {
+                                YieldReactorVolumeBasis::LiquidEngineeringDensity => "Engineering liquid density",
+                                YieldReactorVolumeBasis::VaporPackageVolume => "Package vapor volume",
+                                YieldReactorVolumeBasis::SupercriticalPackageVolume => "Package supercritical volume",
+                            };
+                            ui.label("Actual inlet volume basis");
+                            result_value(ui, RichText::new(basis), stale);
+                            ui.end_row();
+                            for (label, quantity, value) in [
+                                ("Inlet volume flow", Quantity::VolumeFlow, v.inlet_volume_flow_m3_s),
+                                ("FEL working volume", Quantity::Volume, v.working_volume_m3),
+                            ] {
+                                ui.label(label);
+                                quantity_readout(ui, u, quantity, value, stale);
+                                ui.end_row();
+                            }
+                            if let Some(volume) = v.gross_volume_m3 {
+                                ui.label("FEL gross internal volume");
+                                quantity_readout(ui, u, Quantity::Volume, volume, stale);
+                                ui.end_row();
+                            }
+                            if v.inlet_volume_domain_unassessed {
+                                ui.label("Inlet volume validity");
+                                result_warning(ui, "Property domain unassessed", stale);
+                                ui.end_row();
+                            }
+                        }
+                        YieldReactorSizingResult::Unavailable { diagnostic } => {
+                            ui.label("FEL sizing unavailable");
+                            result_warning(ui, diagnostic, stale);
+                            ui.end_row();
+                        }
+                    }
+                }
                 if let Some(m) = &r.rotating {
                     rotating_rows(ui, u, stale, m);
+                }
+                if let Some(sizing) = &r.decanter_sizing {
+                    decanter_sizing_rows(ui, u, stale, sizing);
+                }
+                if let Some(sizing) = &r.tank_sizing {
+                    tank_sizing_rows(ui, u, stale, sizing);
+                }
+                if let Some(sizing) = &r.control_valve_sizing {
+                    let stale = stale || sizing.basis.as_ref() != ed.control_valve_sizing.get(&id);
+                    match &sizing.outcome {
+                        Ok(estimate) => {
+                            ui.label("FEL liquid control valve Kᵥ")
+                                .on_hover_text("Design flow coefficient for the current case, including flow margin.");
+                            numeric_readout(ui, format!("{:.6e}", estimate.design_kv_m3_h), "m³/h at 1 bar", stale);
+                            ui.end_row();
+                            ui.label("FEL liquid control valve Cᵥ");
+                            numeric_readout(ui, format!("{:.6e}", estimate.design_cv_us_gpm), "US gal/min at 1 psi", stale);
+                            ui.end_row();
+                        }
+                        Err(issue) => {
+                            ui.label("FEL liquid control valve sizing");
+                            ui.label(if stale { "Stale" } else { "Unavailable" }).on_hover_text(&issue.message);
+                            ui.end_row();
+                        }
+                    }
                 }
                 if let Some(relief) = &r.relief_valve {
                     ui.label(if relief.subcritical {
@@ -650,6 +803,27 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ui.label("Ideal choking limit (back pressure)");
                     quantity_readout(ui, u, Quantity::Pressure, relief.critical_back_pressure_pa, stale);
                     ui.end_row();
+                }
+                if let Some(sizing) = &r.separator_sizing {
+                    separator_sizing_rows(ui, u, stale, sizing);
+                }
+                if let Some(sizing) = &r.fired_heater_sizing {
+                    for (label, quantity, value) in [
+                        ("FEL design absorbed duty", Quantity::Duty, sizing.design_absorbed_duty_w),
+                        ("FEL effective exposed surface", Quantity::Area, sizing.exposed_surface_m2),
+                    ] {
+                        ui.label(label);
+                        quantity_readout(ui, u, quantity, value, stale);
+                        ui.end_row();
+                    }
+                    ui.label(format!("FEL fired input ({})", sizing.efficiency_basis.label()));
+                    quantity_readout(ui, u, Quantity::Duty, sizing.fired_input_w, stale);
+                    ui.end_row();
+                    if let Some(flow) = sizing.fuel_mass_flow_kg_s {
+                        ui.label("FEL fuel mass flow");
+                        quantity_readout(ui, u, Quantity::MassFlow, flow, stale);
+                        ui.end_row();
+                    }
                 }
                 // These quantities combine the solved duty with the current specification.
                 if !stale
@@ -717,6 +891,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ui.label(RichText::new("not stored — recalculate").weak());
                     }
                     ui.end_row();
+                }
+                if let Some(sizing) = &r.heat_exchanger_sizing {
+                    exchanger_sizing_results(ui, sizing, u, stale);
                 }
                 if !stale {
                     let approach = match unit.map(|x| &x.spec) {
@@ -830,6 +1007,14 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             }
                         }
                     }
+                    if let Some(ShortcutTraySizing::Estimated(sizing)) = &c.tray_sizing {
+                        ui.label("Estimated actual trays");
+                        numeric_readout(ui, sizing.actual_trays.to_string(), "", stale);
+                        ui.end_row();
+                        ui.label("Estimated tangent-to-tangent");
+                        quantity_readout(ui, u, Quantity::Length, sizing.tangent_to_tangent_m, stale);
+                        ui.end_row();
+                    }
                 }
                 if let Some(c) = &r.distillation_column {
                     for (label, q) in [
@@ -867,6 +1052,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         );
                         ui.end_row();
                     }
+                    if let Some(sizing) = &c.sizing {
+                        distillation_sizing_rows(ui, u, stale, sizing);
+                    }
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
                     product_curve_rows(ui, u, stale, &c.product_curves);
                 }
@@ -887,6 +1075,51 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     );
                     ui.end_row();
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
+                    if let Some(sizing) = &c.sizing {
+                        for (label, quantity, value) in [
+                            (
+                                "Preliminary cross-section",
+                                Quantity::Area,
+                                Some(sizing.required_cross_section_m2),
+                            ),
+                            (
+                                "Equivalent inside diameter",
+                                Quantity::Length,
+                                Some(sizing.equivalent_inside_diameter_m),
+                            ),
+                            (
+                                "Gross packed section volume",
+                                Quantity::Volume,
+                                sizing.packed_section_volume_m3,
+                            ),
+                        ] {
+                            if let Some(value) = value {
+                                ui.label(label);
+                                quantity_readout(ui, u, quantity, value, stale);
+                                ui.end_row();
+                            }
+                        }
+                        ui.label("Controlling stage (from feed)");
+                        result_value(ui, sizing.controlling_stage.to_string(), stale);
+                        ui.end_row();
+                        if let Some(load) = sizing
+                            .controlling_stage
+                            .checked_sub(1)
+                            .and_then(|stage| sizing.stage_loads.get(stage))
+                        {
+                            ui.label("Stage outlet load (extract / raffinate)");
+                            result_value(
+                                ui,
+                                format!(
+                                    "{} / {}",
+                                    format_quantity(u, Quantity::VolumeFlow, load.extract_m3_s),
+                                    format_quantity(u, Quantity::VolumeFlow, load.raffinate_m3_s),
+                                ),
+                                stale,
+                            );
+                            ui.end_row();
+                        }
+                    }
                     for (j, (e, f)) in c
                         .extract_flows_mol_s
                         .iter()
@@ -929,6 +1162,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         stale,
                     );
                     ui.end_row();
+                    if let Some(sizing) = &c.sizing {
+                        three_phase_sizing_rows(ui, u, stale, sizing);
+                    }
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
                     three_phase_stage_rows(ui, u, stale, c);
                 }
@@ -1042,6 +1278,12 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ui.end_row();
                 }
             });
+        if let Some(sizing) = &r.conversion_reactor_sizing {
+            ui.collapsing("FEL volume estimate", |ui| match sizing {
+                Ok(estimate) => conversion_sizing_results(ui, id, u, estimate, stale),
+                Err(message) => result_warning(ui, message, stale),
+            });
+        }
         if let Some(reaction) = &r.reaction {
             let library = ed.fs.reactions();
             let set = ed.fs.unit(id)
@@ -1064,7 +1306,85 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         for w in &r.warnings {
             result_warning(ui, w, stale);
         }
+        if let Some(ShortcutTraySizing::Unavailable(issues)) =
+            r.shortcut_column.as_ref().and_then(|c| c.tray_sizing.as_ref())
+        {
+            for issue in issues {
+                result_warning(ui, &format!("FEL tray sizing unavailable. {issue}"), stale);
+            }
+        }
+        if kind == Some(UnitKind::Heater) && matches!(status, ItemStatus::Solved | ItemStatus::Warning) {
+            heater_sizing::show(ui, ed, id, fps);
+        }
+        if kind == Some(UnitKind::Pump) {
+            super::pump_sizing::panel(ui, ed, id, status, fps);
+        }
     });
+}
+
+fn conversion_sizing_results(
+    ui: &mut Ui,
+    id: UnitId,
+    units: UnitDisplay,
+    estimate: &ConversionReactorEstimate,
+    stale: bool,
+) {
+    result_value(
+        ui,
+        format!(
+            "{} · {}",
+            estimate.reference.label(),
+            estimate.reference_phase
+        ),
+        stale,
+    );
+    result_value(
+        ui,
+        format!("{} · {}", estimate.volume_basis, estimate.volume_validity),
+        stale,
+    );
+    inspector_grid(ui, ("conversion_reactor_sizing", id)).show(ui, |ui| {
+        for (label, quantity, value) in [
+            (
+                "Reference temperature",
+                Quantity::Temperature,
+                Some(estimate.reference_temperature_k),
+            ),
+            (
+                "Reference pressure",
+                Quantity::Pressure,
+                Some(estimate.reference_pressure_pa),
+            ),
+            (
+                "Reference flow",
+                Quantity::VolumeFlow,
+                Some(estimate.reference_volume_flow_m3_s),
+            ),
+            (
+                "Nominal residence time",
+                Quantity::Time,
+                Some(estimate.residence_time_s),
+            ),
+            ("Fill fraction", Quantity::Fraction, estimate.fill_fraction),
+            (
+                "Working volume",
+                Quantity::Volume,
+                Some(estimate.working_volume_m3),
+            ),
+            (
+                "Gross vessel volume",
+                Quantity::Volume,
+                estimate.gross_volume_m3,
+            ),
+        ] {
+            if let Some(value) = value {
+                ui.label(label);
+                quantity_readout(ui, units, quantity, value, stale);
+                ui.end_row();
+            }
+        }
+    });
+    result_value(ui, &estimate.scope, stale);
 }
 
 fn reactor_tables(
@@ -1284,6 +1604,65 @@ fn product_curve_rows(
     }
 }
 
+fn distillation_sizing_rows(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    stale: bool,
+    result: &DistillationSizingResult,
+) {
+    let estimate = match result {
+        DistillationSizingResult::Estimated { estimate } => estimate,
+        DistillationSizingResult::MissingData { message }
+        | DistillationSizingResult::InvalidBasis { message }
+        | DistillationSizingResult::OutsideValidityDomain { message }
+        | DistillationSizingResult::Unavailable { message } => {
+            ui.label("Preliminary shell sizing");
+            result_warning(ui, message, stale);
+            ui.end_row();
+            return;
+        }
+    };
+    for (label, quantity, value) in [
+        (
+            "FEL shell inside diameter",
+            Quantity::Length,
+            estimate.shell_inside_diameter_m,
+        ),
+        (
+            "FEL straight shell height",
+            Quantity::Length,
+            estimate.shell_straight_height_m,
+        ),
+        (
+            "Contacting height",
+            Quantity::Length,
+            estimate.contacting_height_m,
+        ),
+        (
+            "Design vapour velocity",
+            Quantity::Velocity,
+            estimate.design_vapor_velocity_m_s,
+        ),
+        (
+            "Controlling vapour load",
+            Quantity::VolumeFlow,
+            estimate.controlling_vapor_m3_s,
+        ),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+    ui.label("Controlling vapour stage");
+    numeric_readout(ui, estimate.controlling_stage.to_string(), "", stale);
+    ui.end_row();
+    if let Some(trays) = estimate.actual_trays {
+        ui.label("Physical tray count");
+        numeric_readout(ui, trays.to_string(), "", stale);
+        ui.end_row();
+    }
+}
+
 fn stage_profile(
     ui: &mut Ui,
     units: UnitDisplay,
@@ -1460,6 +1839,92 @@ fn rate_based_rows(
     }
 }
 
+fn three_phase_sizing_rows(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    stale: bool,
+    sizing: &ThreePhaseColumnSizing,
+) {
+    let ThreePhaseColumnSizing::Screened(screen) = sizing else {
+        if let ThreePhaseColumnSizing::Unavailable { message } = sizing {
+            ui.label("FEL shell sizing unavailable");
+            result_value(ui, message.clone(), stale);
+            ui.end_row();
+        }
+        return;
+    };
+    ui.label("Controlling vapor stage");
+    result_value(ui, screen.controlling_stage.to_string(), stale);
+    ui.end_row();
+    if !screen.extrapolated_stages.is_empty() {
+        let stages = screen
+            .extrapolated_stages
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        ui.label("Extrapolated phase states");
+        result_value(ui, format!("Stages {stages}"), stale);
+        ui.end_row();
+    }
+    for (label, quantity, value) in [
+        (
+            "FEL shell inside diameter",
+            Quantity::Length,
+            screen.shell_inside_diameter_m,
+        ),
+        (
+            "FEL gross shell area",
+            Quantity::Area,
+            screen.gross_shell_area_m2,
+        ),
+        (
+            "Design vapor load",
+            Quantity::VolumeFlow,
+            screen.design_vapor_m3_s,
+        ),
+        (
+            "Allowable vapor velocity",
+            Quantity::Velocity,
+            screen.allowable_vapor_velocity_m_s,
+        ),
+        (
+            "Decanter light throughput",
+            Quantity::VolumeFlow,
+            screen.decanter_light_m3_s,
+        ),
+        (
+            "Decanter heavy throughput",
+            Quantity::VolumeFlow,
+            screen.decanter_heavy_m3_s,
+        ),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+    for load in &screen.stage_loads {
+        let mut values = vec![load.vapor_m3_s, load.liquid_m3_s];
+        let phases = if let Some(heavy) = load.heavy_liquid_m3_s {
+            values.push(heavy);
+            "vapor / light / heavy"
+        } else {
+            "vapor / liquid"
+        };
+        ui.label(format!("Stage {} {phases}", load.stage));
+        result_value(
+            ui,
+            values
+                .into_iter()
+                .map(|value| format_quantity(units, Quantity::VolumeFlow, value))
+                .collect::<Vec<_>>()
+                .join(" / "),
+            stale,
+        );
+        ui.end_row();
+    }
+}
+
 /// Phase counts and both liquids of every two-liquid stage of a three-phase
 /// column (#188); stage 1 is the decanter.
 fn three_phase_stage_rows(
@@ -1515,7 +1980,215 @@ fn three_phase_stage_rows(
     }
 }
 
+fn tank_sizing_rows(ui: &mut Ui, units: UnitDisplay, stale: bool, sizing: &TankSizing) {
+    let values = match sizing {
+        TankSizing::Calculated(values) => values,
+        TankSizing::Unavailable { reason } => {
+            ui.label("FEL tank sizing");
+            result_warning(ui, reason, stale);
+            ui.end_row();
+            return;
+        }
+    };
+    for (label, quantity, value) in [
+        (
+            "Sizing liquid flow at outlet",
+            Quantity::VolumeFlow,
+            values.outlet_liquid_flow_m3_s,
+        ),
+        (
+            "Working storage volume",
+            Quantity::Volume,
+            values.working_volume_m3,
+        ),
+        (
+            "Total internal volume",
+            Quantity::Volume,
+            values.total_volume_m3,
+        ),
+        (
+            "Storage / hold-up interval",
+            Quantity::Time,
+            values.interval_s,
+        ),
+        (
+            "Working fill fraction",
+            Quantity::Fraction,
+            values.working_fill_fraction,
+        ),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+    if let Some(d) = values.vertical_flat_end_cylinder {
+        ui.label("Inside diameter (prescribed)");
+        quantity_readout(ui, units, Quantity::Length, d.inside_diameter_m, stale);
+        ui.end_row();
+        ui.label("Inside height (flat-ended cylinder)");
+        quantity_readout(ui, units, Quantity::Length, d.inside_height_m, stale);
+        ui.end_row();
+    }
+    ui.label("Engineering liquid density basis");
+    result_value(
+        ui,
+        format!("{} · {}", values.density_basis, values.density_validity),
+        stale,
+    );
+    ui.end_row();
+}
+
 /// Shaft power, isentropic states and intercooling of a rotating machine.
+fn separator_sizing_rows(ui: &mut Ui, u: UnitDisplay, stale: bool, sizing: &SeparatorSizingResult) {
+    use Quantity::{Area, Length, Velocity, Volume, VolumeFlow};
+    ui.label("FEL sizing");
+    ui.label("Vertical gravity separator");
+    ui.end_row();
+    match &sizing.vapor {
+        Ok(vapor) => {
+            for (label, quantity, value) in [
+                ("Vapor flow at outlet", VolumeFlow, vapor.flow_m3_s),
+                (
+                    "Allowable vapor velocity",
+                    Velocity,
+                    vapor.allowable_velocity_mps,
+                ),
+                ("Minimum free vapor area", Area, vapor.minimum_free_area_m2),
+                (
+                    "Equivalent free-area diameter",
+                    Length,
+                    vapor.equivalent_diameter_m,
+                ),
+            ] {
+                ui.label(label);
+                quantity_readout(ui, u, quantity, value, stale);
+                ui.end_row();
+            }
+            if !vapor.vapor_domain_assessed {
+                ui.label("Vapor properties applicability");
+                ui.label("Unassessed by the property package.");
+                ui.end_row();
+            }
+            if vapor
+                .density_basis
+                .as_ref()
+                .is_some_and(|d| !d.liquid_domain_assessed)
+            {
+                ui.label("Liquid density applicability for K");
+                ui.label("Unassessed by the property package.");
+                ui.end_row();
+            }
+        }
+        Err(issue) => {
+            ui.label("Vapor disengagement");
+            ui.label(issue.message());
+            ui.end_row();
+        }
+    }
+    match &sizing.liquid {
+        Ok(liquid) => {
+            for (label, quantity, value) in [
+                ("Liquid flow at outlet", VolumeFlow, liquid.flow_m3_s),
+                ("Liquid working volume", Volume, liquid.working_volume_m3),
+                (
+                    "Minimum gross internal volume",
+                    Volume,
+                    liquid.minimum_gross_volume_m3,
+                ),
+            ] {
+                ui.label(label);
+                quantity_readout(ui, u, quantity, value, stale);
+                ui.end_row();
+            }
+            ui.label("Engineering liquid density basis");
+            ui.label(&liquid.density_model);
+            ui.end_row();
+            if !liquid.density_domain_assessed {
+                ui.label("Liquid density applicability");
+                ui.label("Unassessed by the property package.");
+                ui.end_row();
+            }
+        }
+        Err(issue) => {
+            ui.label("Liquid holdup");
+            ui.label(issue.message());
+            ui.end_row();
+        }
+    }
+}
+
+fn decanter_sizing_rows(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    stale: bool,
+    result: &DecanterSizingResult,
+) {
+    ui.label("Decanter FEL sizing");
+    let estimate = match result {
+        Ok(estimate) => {
+            ui.label(&estimate.method);
+            ui.end_row();
+            estimate
+        }
+        Err(issue) => {
+            ui.label(issue.to_string());
+            ui.end_row();
+            return;
+        }
+    };
+    ui.label("Continuous / dispersed");
+    ui.label(format!(
+        "{} / {}",
+        estimate.continuous_phase.label(),
+        estimate.dispersed_phase.label()
+    ));
+    ui.end_row();
+    for (label, quantity, value) in [
+        (
+            "Design settling or rising speed",
+            Quantity::Velocity,
+            estimate.settling_velocity_m_s,
+        ),
+        (
+            "Required interface area",
+            Quantity::Area,
+            estimate.required_interface_area_m2,
+        ),
+        (
+            "Total working holdup",
+            Quantity::Volume,
+            estimate.total_working_holdup_m3,
+        ),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+    for (name, load) in [
+        ("Light liquid", &estimate.light),
+        ("Heavy liquid", &estimate.heavy),
+    ] {
+        ui.label(format!("{name} design flow"));
+        quantity_readout(
+            ui,
+            units,
+            Quantity::VolumeFlow,
+            load.design_volumetric_flow_m3_s,
+            stale,
+        );
+        ui.end_row();
+        ui.label(format!("{name} working holdup"));
+        quantity_readout(ui, units, Quantity::Volume, load.working_holdup_m3, stale);
+        ui.end_row();
+        ui.label(format!("{name} sizing density"));
+        ui.horizontal(|ui| {
+            quantity_readout(ui, units, Quantity::Density, load.density_kg_m3, stale);
+            ui.label(&load.density_basis);
+        });
+        ui.end_row();
+    }
+}
+
 fn rotating_rows(
     ui: &mut Ui,
     units: UnitDisplay,
@@ -1577,6 +2250,134 @@ fn rotating_rows(
             Quantity::Duty,
             m.intercooler_duty_w,
         );
+    }
+    use flowsheet_project::ExpanderSizingResult;
+    match &m.expander_sizing {
+        Some(ExpanderSizingResult::Calculated {
+            inlet_temperature_k,
+            inlet_pressure_pa,
+            inlet_capacity_m3_s,
+            shaft_rating_w,
+            generator_rating_w,
+            property_domain_unassessed,
+        }) => {
+            for (label, quantity, value) in [
+                (
+                    "Sizing inlet temperature",
+                    Quantity::Temperature,
+                    *inlet_temperature_k,
+                ),
+                (
+                    "Sizing inlet pressure",
+                    Quantity::Pressure,
+                    *inlet_pressure_pa,
+                ),
+                (
+                    "FEL actual inlet capacity",
+                    Quantity::VolumeFlow,
+                    *inlet_capacity_m3_s,
+                ),
+                ("FEL shaft rating", Quantity::Duty, *shaft_rating_w),
+                (
+                    "FEL generator rating (real power)",
+                    Quantity::Duty,
+                    *generator_rating_w,
+                ),
+            ] {
+                row(ui, label.into(), quantity, value);
+            }
+            if *property_domain_unassessed {
+                ui.label("FEL sizing basis");
+                result_value(
+                    ui,
+                    "Property domain unassessed or based on an inferred interval.",
+                    stale,
+                );
+                ui.end_row();
+            }
+        }
+        Some(ExpanderSizingResult::Unavailable { reason }) => {
+            ui.label("FEL sizing unavailable");
+            result_value(ui, reason.as_str(), stale);
+            ui.end_row();
+        }
+        None => {}
+    }
+    let report = match &m.compressor_sizing {
+        Some(CompressorSizingResult::Calculated(report)) => report,
+        Some(CompressorSizingResult::Unavailable(diagnostic)) => {
+            ui.label("FEL sizing");
+            result_warning(ui, &diagnostic.to_string(), stale);
+            ui.end_row();
+            return;
+        }
+        None => return,
+    };
+    ui.label("FEL capacity control");
+    result_value(
+        ui,
+        RichText::new(format!("Stage {}", report.controlling_capacity_stage)),
+        stale,
+    );
+    ui.end_row();
+    if let Some(flow) = report.basis.design_molar_flow_mol_s {
+        row(
+            ui,
+            "FEL design molar flow".into(),
+            Quantity::MolarFlow,
+            flow,
+        );
+    }
+    row(
+        ui,
+        "FEL driver shaft power with margin".into(),
+        Quantity::Duty,
+        report.driver_shaft_basis_w,
+    );
+    row(
+        ui,
+        "FEL train cooling duty with margin".into(),
+        Quantity::Duty,
+        report.train_intercooler_duty_basis_w,
+    );
+    for stage in &report.stages {
+        let k = stage.stage;
+        for (label, quantity, value) in [
+            (
+                "inlet pressure",
+                Quantity::Pressure,
+                stage.inlet_pressure_pa,
+            ),
+            (
+                "inlet temperature",
+                Quantity::Temperature,
+                stage.inlet_temperature_k,
+            ),
+            (
+                "actual inlet capacity with margin",
+                Quantity::VolumeFlow,
+                stage.inlet_capacity_basis_m3_s,
+            ),
+        ] {
+            row(ui, format!("FEL stage {k} {label}"), quantity, value);
+        }
+        if let Some(duty) = stage.intercooler_duty_basis_w {
+            row(
+                ui,
+                format!("FEL intercooler {k} duty with margin"),
+                Quantity::Duty,
+                duty,
+            );
+        }
+    }
+    if report.property_domain_unassessed {
+        ui.label("FEL property basis");
+        result_warning(
+            ui,
+            "The package has unassessed stage property validity.",
+            stale,
+        );
+        ui.end_row();
     }
 }
 

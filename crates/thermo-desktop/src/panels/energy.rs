@@ -1,5 +1,7 @@
 //! Energy stream results and utility service requirements.
 
+pub(super) mod cooler_sizing;
+
 use eframe::egui::{self, RichText, ScrollArea, Ui, accesskit::Role};
 use flowsheet_core::{StreamId, UtilityService};
 use flowsheet_project::{

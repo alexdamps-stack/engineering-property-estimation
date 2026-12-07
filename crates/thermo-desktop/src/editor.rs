@@ -14,10 +14,10 @@ use flowsheet_core::{
     UnitKind, UnitSpec, UnitStatus,
 };
 use flowsheet_project::{
-    CubicVariantChoice, Currency, EditInputs, EnergyStreamResult, FeedFractions, Fingerprint,
-    Fingerprints, InputIssue, InventoryControlStudy, PackageSelection, Project, ProjectClipboard,
-    ResultSet, StreamResult, UnitResult, UtilityCatalog, export_spreadsheet_csv,
-    read_spreadsheet_csv, write_atomically,
+    ControlValveSizingBasis, CubicVariantChoice, Currency, EditInputs, EnergyStreamResult,
+    FeedFractions, Fingerprint, Fingerprints, InputIssue, InventoryControlStudy, PackageSelection,
+    Project, ProjectClipboard, ResultSet, StreamResult, UnitResult, UtilityCatalog,
+    export_spreadsheet_csv, read_spreadsheet_csv, write_atomically,
 };
 
 use crate::inventory_control::InventoryControlSession;
@@ -124,6 +124,7 @@ struct ModifiedCache {
     results: Option<ResultSet>,
     inventory_control: Option<InventoryControlStudy>,
     utilities: UtilityCatalog,
+    control_valve_sizing: BTreeMap<UnitId, ControlValveSizingBasis>,
     modified: bool,
 }
 
@@ -138,6 +139,7 @@ impl ModifiedCache {
             && self.results == ed.results
             && self.inventory_control == ed.inventory_control
             && self.utilities == ed.utilities
+            && self.control_valve_sizing == ed.control_valve_sizing
     }
 }
 
@@ -179,6 +181,7 @@ pub struct Editor {
     pub(crate) inventory_control_session: InventoryControlSession,
     /// Project utility planning profiles and energy-stream overrides.
     pub utilities: UtilityCatalog,
+    pub(crate) control_valve_sizing: BTreeMap<UnitId, ControlValveSizingBasis>,
     /// Most recent failed solve, if it happened after the last success.
     pub failure: Option<Failure>,
     /// Recalculate automatically after each completed edit.
@@ -234,6 +237,7 @@ impl Default for Editor {
             result_components: None,
             inventory_control: None,
             utilities: UtilityCatalog::default(),
+            control_valve_sizing: BTreeMap::new(),
             inventory_control_session: InventoryControlSession::default(),
             failure: None,
             auto_solve: false,
@@ -673,6 +677,7 @@ impl Editor {
         self.results = project.results;
         self.inventory_control = project.inventory_control;
         self.utilities = project.utilities;
+        self.control_valve_sizing = project.control_valve_sizing;
         self.units = project.display_units;
         self.fit_requested = true;
     }
@@ -694,6 +699,7 @@ impl Editor {
             results: self.result_values().cloned(),
             inventory_control: self.inventory_control,
             utilities: self.utilities.clone(),
+            control_valve_sizing: self.control_valve_sizing.clone(),
         })
     }
 
@@ -820,6 +826,7 @@ impl Editor {
             results: self.results.clone(),
             inventory_control: self.inventory_control,
             utilities: self.utilities.clone(),
+            control_valve_sizing: self.control_valve_sizing.clone(),
             modified,
         });
         modified

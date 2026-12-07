@@ -30,6 +30,9 @@ use crate::{
 use property_packages::{EquilibriumState, FlowsheetPackage, RootSelection};
 use thermo_types::{MOLAR_GAS_CONSTANT as R, Phase, Temperature};
 
+mod batch_sizing;
+pub use batch_sizing::{BatchPeakSource, BatchSizingResult, BatchSizingSpec, BatchVolumeBasis};
+
 const P0: f64 = 1.0e5;
 
 /// What an equilibrium calculation conserves.
@@ -875,6 +878,7 @@ pub(crate) fn batch(
     kinetics: &Kinetics,
     reaction_time: f64,
     thermal: BatchThermal,
+    sizing: Option<BatchSizingSpec>,
 ) -> Result<UnitOutput, String> {
     let nu = kinetic_stoichiometry(&feed.chemistry, kinetics)?;
     let s = feed.flows.len();
@@ -921,7 +925,13 @@ pub(crate) fn batch(
         BatchThermal::Isothermal(t) => SeparatorThermal::OutletTemperature(t),
         BatchThermal::Adiabatic => SeparatorThermal::Adiabatic,
     };
-    react(feed.inlet, flows, terms, Vec::new(), spec, p, feed.pkg)
+    let mut output = react(feed.inlet, flows, terms, Vec::new(), spec, p, feed.pkg)?;
+    output.batch_sizing = sizing.map(|basis| {
+        batch_sizing::estimate(basis, f, reaction_time, || {
+            batch_sizing::sampled_peak(feed, &points, isothermal)
+        })
+    });
+    Ok(output)
 }
 
 fn molar_scale(s: &EquilibriumState) -> f64 {

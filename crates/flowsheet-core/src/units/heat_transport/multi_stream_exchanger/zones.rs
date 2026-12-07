@@ -13,7 +13,7 @@ const MAX_PHASE_BRACKET_WIDTH: f64 = 1.0 / 8192.0;
 const MAX_REFINEMENT_PLANES: usize = 192;
 // Interior temperatures come from PH inversions. Terminal checks retain
 // their existing tolerance on the solved end states.
-const INTERIOR_TOLERANCE_K: f64 = 1e-6;
+pub(super) const INTERIOR_TOLERANCE_K: f64 = 1e-6;
 
 /// Tightest sampled hot/cold separation in the full-span zone profiles.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,8 +37,9 @@ struct FullSpanPass<'a> {
 // Phase ordering can vary, and a pure-fluid PH endpoint may list a zero fraction.
 type PhaseCounts = [usize; 3];
 
-struct ZonePlane {
-    pinch: ExchangerZonePinch,
+#[derive(Debug)]
+pub(super) struct ZonePlane {
+    pub pinch: ExchangerZonePinch,
     phases: [PhaseCounts; MAX_PASSES as usize],
 }
 
@@ -91,6 +92,39 @@ pub(super) fn check(
     outlets: &[MaterialStream],
     ctx: &CalcContext,
 ) -> Result<Option<ExchangerZonePinch>, String> {
+    let Some(assessment) = assess(spec, inlets, outlets, ctx)? else {
+        return Ok(None);
+    };
+    let pinch = assessment.pinch;
+    if !meets_minimum(pinch, spec.minimum_approach_k) {
+        return Err(format!(
+            "hot pass {} and cold pass {} violate the minimum internal zone approach of {} K: {:.6} K at {:.4}% duty from the cold end",
+            pinch.hot_pass,
+            pinch.cold_pass,
+            spec.minimum_approach_k,
+            pinch.temperature_difference_k,
+            pinch.duty_fraction * 100.0,
+        ));
+    }
+    Ok(Some(pinch))
+}
+
+pub(super) fn meets_minimum(pinch: ExchangerZonePinch, minimum_approach_k: f64) -> bool {
+    pinch.temperature_difference_k >= minimum_approach_k - INTERIOR_TOLERANCE_K
+}
+
+#[derive(Debug)]
+pub(super) struct ZoneAssessment {
+    pub pinch: ExchangerZonePinch,
+    pub planes: Vec<ZonePlane>,
+}
+
+pub(super) fn assess(
+    spec: &MultiStreamExchangerSpec,
+    inlets: &[MaterialStream],
+    outlets: &[MaterialStream],
+    ctx: &CalcContext,
+) -> Result<Option<ZoneAssessment>, String> {
     use ExchangerPassDirection::{Cold, Hot};
 
     let passes: Vec<_> = spec
@@ -123,21 +157,11 @@ pub(super) fn check(
     // Each pass takes the same fraction of its endpoint duty in each zone.
     // Hence every zone inherits the overall endpoint heat balance. The
     // fraction is a duty coordinate, with no mapping to length or area.
-    let pinch = find_pinch(
+    let assessment = assess_planes(
         |fraction| sample_plane(&passes, fraction, ctx),
         MAX_REFINEMENT_PLANES,
     )?;
-    if pinch.temperature_difference_k < spec.minimum_approach_k - INTERIOR_TOLERANCE_K {
-        return Err(format!(
-            "hot pass {} and cold pass {} violate the minimum internal zone approach of {} K: {:.6} K at {:.4}% duty from the cold end",
-            pinch.hot_pass,
-            pinch.cold_pass,
-            spec.minimum_approach_k,
-            pinch.temperature_difference_k,
-            pinch.duty_fraction * 100.0,
-        ));
-    }
-    Ok(Some(pinch))
+    Ok(Some(assessment))
 }
 
 fn sample_plane(
@@ -176,10 +200,10 @@ fn sample_plane(
     })
 }
 
-fn find_pinch(
+fn assess_planes(
     mut sample: impl FnMut(f64) -> Result<ZonePlane, String>,
     refinement_limit: usize,
-) -> Result<ExchangerZonePinch, String> {
+) -> Result<ZoneAssessment, String> {
     let mut planes = (0..=ZONE_COUNT)
         .map(|i| sample(f64::from(i) / f64::from(ZONE_COUNT)))
         .collect::<Result<Vec<_>, _>>()?;
@@ -209,14 +233,15 @@ fn find_pinch(
             left += 1;
         }
     }
-    Ok(planes
-        .into_iter()
+    let pinch = planes
+        .iter()
         .map(|plane| plane.pinch)
         .min_by(|a, b| {
             a.temperature_difference_k
                 .total_cmp(&b.temperature_difference_k)
         })
-        .expect("the terminal planes are always sampled"))
+        .expect("the terminal planes are always sampled");
+    Ok(ZoneAssessment { pinch, planes })
 }
 
 #[cfg(test)]
@@ -226,7 +251,7 @@ mod tests {
     #[test]
     fn refinement_limit_reports_unresolved_pass_and_bracket() {
         let mut evaluations = 0;
-        let error = find_pinch(
+        let error = assess_planes(
             |fraction| {
                 evaluations += 1;
                 let mut phases = [[0; 3]; MAX_PASSES as usize];

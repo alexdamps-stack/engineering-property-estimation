@@ -524,6 +524,7 @@ mod tests {
             inerts: ids(&["ethane"]),
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         };
         ed.fs.set_spec(yield_reactor, yield_spec.clone());
 

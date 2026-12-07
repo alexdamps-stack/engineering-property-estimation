@@ -231,6 +231,63 @@ with defaults, so earlier results open with empty lists. On a three-phase stage
 desktop results list the phases per stage and both liquids (flows and mole
 fractions) of every three-phase stage.
 
+## FEL-1/FEL-2 shell sizing
+
+Select **FEL shell sizing → Vapor load** in the three-phase column
+specifications to run the screen after equilibrium converges. Project JSON
+stores the optional `sizing` object in `units[*].spec.unit` and the outcome in
+`results.units[*].three_phase_column.sizing`. The core specification and
+result expose the same optional fields. Earlier projects open with sizing off.
+
+| Sizing input | Basis and range |
+|---|---|
+| `vapor_velocity_limit_m_s` | Positive limiting superficial vapor velocity in m/s based on the gross internal shell area |
+| `velocity_fraction` | Dimensionless fraction in (0, 1] applied to the supplied limit |
+| `vapor_load_factor` | Dimensionless design multiplier of at least 1 applied to the solved vapor load |
+
+Supply a single limiting velocity applicable across the selected tray or bed
+internals and the full solved range of vapor and liquid loads. Its basis must
+cover the coexistence of both liquids on VLLE stages. A limit based on net
+open, active tray or packing void area must first be referred to gross shell
+area. The equilibrium model supplies stage loads, and the designer supplies
+the hydraulic capacity. Apply the load factor and velocity fraction to
+represent distinct margins. All three inputs must be finite.
+
+At each stage, multiply the upward vapor molar rate by its package molar
+volume at the solved stage temperature, pressure and vapor composition.
+Select the largest actual vapor volume rate across stages 2 through N,
+including boilup from the partial reboiler into the contacting section. A tie
+selects the topmost stage. For a uniform circular shell, calculate
+`Q_design = max(Q_vapor) × vapor_load_factor`,
+`u_allow = vapor_velocity_limit × velocity_fraction`,
+`A_gross = Q_design / u_allow` and `D_inside = sqrt(4 × A_gross / π)`.
+The superficial-velocity definition is given in Equation 3 of
+[Vasilev et al., *Plasma bubble column reactor*](https://www.osti.gov/servlets/purl/2566585#page=11).
+The screen uses that definition alone from the study.
+
+The reported liquid loads are the actual rates leaving the corresponding
+stage, including bottoms from stage N. On a VLLE stage, each liquid uses
+its own molar rate and molar volume. Add the two phase rates to obtain the
+combined liquid throughput. For NRTL-IG the liquid volume is a mole-fraction
+sum of pure saturated-liquid volumes and vapor uses the ideal-gas law. For
+PR and PR-BM the screen uses the solved homogeneous phase volumes.
+Check the package and data applicability to the specific mixture before
+using the estimate. The screen identifies stages where the package reports
+an extrapolated phase state. Missing inputs or phase volumes, invalid
+ranges, and unrepresentable sizing calculations give an unavailable sizing
+result while the material and energy balances remain usable.
+
+The diameter is a vapor-capacity estimate for one operating case. Tray or
+packing selection, flooding and entrainment, liquid handling, pressure drop,
+turndown and mechanical design require separate checks. Stage 1 supplies the
+two decanter phase throughputs at the specified decanter state before the
+reflux/product splits. A decanter diameter, volume and holdup require a
+settling and residence-time basis, including the continuous phase, density
+contrast, viscosity, droplet size, coalescence or emulsion behavior and an
+interface and surge allowance. An equilibrium split alone supplies no
+settling or residence-time basis. See
+[Thaker et al., *Experimental investigations of liquid–liquid disengagement in a continuous gravity settler*](https://pure.ul.ie/en/publications/experimental-investigations-of-liquidliquid-disengagement-in-a-co/).
+
 ## Limits
 
 - One column pressure, no side draws (a free-water side draw from a

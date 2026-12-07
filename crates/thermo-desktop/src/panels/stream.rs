@@ -270,6 +270,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
             .filter(|_| result.status == Some(ItemStatus::Solved));
         super::energy::utility_results(ui, ed, id, &fps, current_duty);
     }
+    super::energy::cooler_sizing::show(ui, ed, id, &fps);
     ui.add_space(12.0);
 }
 

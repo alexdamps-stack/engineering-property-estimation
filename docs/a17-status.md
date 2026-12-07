@@ -53,6 +53,50 @@ and driver efficiency, pressure ratio as a specification, intercooler
 pressure drop, power taken from an energy stream (for example an expander
 driving a compressor). The machines call the package PS flash (`FlowsheetPackage::ps`, #226), available for PR/PR-BM/SRK, NRTL-IG, GERG-2008 and the EOS-CG-2021 gas branch. Under NRTL-IG the liquid enthalpy and entropy do not depend on pressure (no Poynting term), so a pump does no work in that model; the unit reports this as a warning. An engineering liquid density is #228.
 
+### Multistage compressor FEL sizing
+
+Select **FEL sizing → Design point** in the multistage compressor's
+Specifications, enter the train design molar flow, then solve and open
+Results. Projects store the optional `sizing` object on the compressor spec
+and report the outcome in `UnitResult::rotating.compressor_sizing`. The design
+flow is entered in mol/s in SI projects. Capacity, driver and intercooler
+margins are independent, finite nonnegative fractions entered as decimals.
+Zero applies no allowance.
+
+The screen holds solved composition, stage pressures, intercooler outlet
+temperature and stage efficiency fixed. For each stage, it calculates actual
+inlet volume flow as `design flow × stage inlet molar volume`, in m³/s.
+The molar volume comes from the package at that stage's own suction
+conditions, including intercooling upstream of later stages. The inlet
+capacity basis is that flow multiplied by `1 + capacity margin`. The largest
+inlet capacity basis controls by this metric, with the first stage reported
+on a tie.
+
+Stage shaft loads and individual intercooler duties scale by
+`design flow / solved flow`, since the respective molar enthalpy changes
+stay fixed. The driver basis in W is the sum of those shaft loads multiplied
+by `1 + driver margin`, at the delivered shaft boundary. Each intercooler's
+heat removal basis in W is its scaled process duty multiplied by
+`1 + intercooler margin`. The train cooling basis sums the individual
+requirements. The last stage has no intercooler. The margins apply to their
+respective outputs independently. The relations follow mass continuity and
+the steady-flow energy balance with negligible kinetic and potential energy
+changes. [NASA Glenn flow continuity](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/mass-flow-rate-equations/),
+[NASA Glenn energy balance and shaft work](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/conservation-of-energy/).
+
+Scope is a single steady design point for one train. The screen requires a
+positive-flow solve with a pressure rise, positive shaft load, and a single
+vapor or supercritical phase at each suction and discharge. It requires a
+positive, finite suction molar volume and nonnegative intercooler duties.
+Extrapolated package states are outside the domain. Unassessed package
+validity is shown with the result. Missing data, invalid inputs and
+out-of-domain conditions make the screen unavailable while preserving
+any successful process solve. Material and energy balances use the simulated
+operating point. Use the results as capacity and duty requirements for later
+equipment selection. Compressor maps, surge/choke and turndown, geometry,
+mechanical transmission losses, motor electrical demand, exchanger area,
+and cooling utility conditions are outside the scope.
+
 ## Heat transport
 
 | Kind | Issue | Status | Specification | Validation / reference | Notes |
@@ -270,14 +314,67 @@ PH reports a phase change across sampled duty planes. A phase excursion that
 begins and ends inside an interval with matching sampled phases can escape
 detection, as can a minimum driven by curvature inside a single phase or
 within a resolved transition bracket. With zero transferred duty, the
-normalized coordinate still interpolates pressure. Physical position, area
-and local conductance require geometry and a heat-transfer model. The
+normalized coordinate still interpolates pressure. A physical map from duty
+fraction to position requires geometry and a heat-transfer model. The
 remaining A15/A17 scope includes general heat-allocation optimization,
-intermediate pass entries and exits, pressure profiles from hydraulics, and
-UA, area and plate-fin rating.
+intermediate pass entries and exits, hydraulic pressure profiles, and
+plate-fin rating.
 See the
 [A15 specification goal](development-plan.md) and
 [Watson and Barton, Simulation and Design Methods for Multiphase Multistream Heat Exchangers](https://skoge.folk.ntnu.no/prost/proceedings/dycops-cab-2016/proceedings/media/papers/0172.pdf).
+
+**FEL-1/FEL-2 thermal sizing** is available through
+`flowsheet_project::solve_project_with_multi_stream_exchanger_sizing`.
+Pass a map from exchanger unit ID to sizing basis with the usual project
+solve inputs. The API returns the ordinary result snapshot and a transient
+sizing report or diagnostic for each requested unit. A successful process
+solve retains its stream states, balances and feasibility settings. The
+screen also runs on existing terminal-only project files and reports internal
+approach failures in the sizing result. Core callers with a final
+`Calculation` can use `size_multi_stream_exchanger` with the unit's solved
+package instance.
+
+Enter a finite, positive **service overall U** in W/(m² K) and a finite,
+nonnegative **area margin fraction** (0.15 for 15%). Here U is bulk-to-bulk
+conductance per unit of equivalent single-counted hot-to-cold surface. Use
+a value on that area basis for the assumed service, including both fluid
+films, wall resistance, and the fouling and extended-surface effectiveness
+applicable to the design basis. The screen uses the supplied U uniformly
+across passes and zones. It applies the margin to area after the thermal
+calculation, so the input operating duty and required UA stay fixed.
+
+Each interval between assessed planes transfers
+$Q_z = Q_{\rm transfer}(f_{\rm hot}-f_{\rm cold})$. Approximate the
+minimum-approach envelope as linear in duty within that interval and use
+the logarithmic mean of its two endpoint gaps, with the common gap as the
+equal-temperature-difference limit. Then $UA_z = Q_z/\Delta T_{\rm lm,z}$,
+$A_{\rm base}=\sum_z UA_z/U$, and
+$A_{\rm design}=A_{\rm base}(1+\text{area margin fraction})$. The
+ordinary two-stream LMTD and overall-U definitions are given in
+[U.S. DOE Fundamentals Handbook, DOE-HDBK-1012/2-92, Vol. 2, module HT-02, equations 2-2 and 2-3](https://www.energy.gov/sites/default/files/2026-04/DOE-HDBK-1012-92_VOL2.pdf#page=25).
+Using the limiting full-span gap for all heat in an interval is this
+screen's approximation. The controlling hot/cold pair can change between
+planes. Count the aggregate duty once and sum the interval areas. The
+result is an equivalent aggregate surface, without multiplication by the
+number of passes or a sum over every possible hot/cold pair. Distributing
+it among physical surfaces requires a heat allocation and equipment
+geometry.
+
+The validity domain is the solved, steady, adiabatic full-span
+countercurrent case with working PH evaluations, resolved sampled
+profiles, and a representative service U. The sampling limits above
+apply to sizing as well. Flowing zero-duty passes still constrain the
+envelope. A sampled gap within the existing feasibility tolerance of a
+positive approach limit can be used if the gap itself exceeds $10^{-6}$ K.
+For positive duty, breaches of the approach bound or gaps at or below
+$10^{-6}$ K yield a diagnostic without a design area. Zero total duty
+returns zero UA and area with an empty zone breakdown. Positive duty
+requires solved connected endpoints for all flowing passes. An inlet
+directly on a recycle tear falls outside the screen because the snapshot
+does not retain the inlet guess consumed by the final exchanger solve.
+The report covers thermal conductance and area. Equipment geometry,
+channel allocation, pressure-drop rating and vendor performance require
+separate design inputs.
 
 Tests check feasible explicit and automatic four-pass cases against
 independently integrated dilute-gas heat capacities. Separate cases
@@ -584,6 +681,36 @@ outlets and a zero-duty warning. Inventory, level and time-dependent
 operations are outside the steady-state model. Existing v4 tank records
 default to adiabatic operation and zero pressure drop.
 
+For a FEL-1/FEL-2 capacity estimate, select **Storage capacity** under **FEL
+tank sizing**, enter the storage or hold-up interval in seconds and the
+working fill fraction, then run the ordinary project solve. The estimate
+uses the positive, single-liquid-phase bulk outlet at its solved
+temperature, pressure and composition. The package's engineering liquid
+molar volume in m³/mol converts outlet molar flow to volumetric flow
+`Q` in m³/s. For constant throughput, integrating `Q` over the specified
+interval gives `V_working = Q × interval`. The total internal capacity is
+`V_total = V_working / working_fill_fraction`. The fill fraction is the
+usable volume divided by total internal volume, in (0, 1]. Choose it to
+account for any reserved heel, freeboard and capacity allowance required
+by the design basis.
+
+For a **Vertical flat-ended cylinder** with a prescribed inside diameter
+`D` in metres, dividing total capacity by the circular cross-section
+gives the inside height `H = 4 V_total / (π D²)`. This ideal interior has
+a uniform cross-section with no head volume or internal displacement.
+The estimate covers capacity and these optional internal dimensions.
+Mechanical and code design, venting and relief, variable-flow surge
+analysis, and the suitability of the specified interval and fill
+fraction require separate engineering.
+
+The tank Results panel reports capacity and the density method and
+validity, or the reason sizing is unavailable. An unassessed engineering
+density is labelled as such. Zero flow, vapor or multiple phases, absent
+engineering density and values outside its domain give sizing diagnostics.
+Sizing is optional in v4 project records and its inputs and results
+round-trip with the project. Its diagnostics are independent of the
+steady-state balance.
+
 Balance Audit evaluates an envelope after the process converges, including
 recycle closure. Select each crossing material or energy stream once and
 mark it In or Out. Energy follows its stream direction and retains the
@@ -748,6 +875,10 @@ bed, yielding the outlet phase flows and the stage temperature profile.
 | Petroleum fractionator | #190 | calculated (partial) | One main column composed on the rigorous MESH solve: numbered feeds carrying characterised pseudo-components, total / partial-vapor / partial vapor-and-liquid condenser, the distillation top specifications or a total-distillate cut point, a reboiler (with a distillation bottom specification or a bottoms cut point) or stripping steam to an adiabatic bottom stage, liquid side products by molar flow, standard liquid volume flow at 60 °F (M/(SG ρw)) or a TBP / ASTM D86 cut point (temperature at a vol%) or signed 5–95% TBP / D86 gap/overlap with another product (outer Broyden iteration on trial molar flows), pressure profile, 1–24 trays or one HETP bed; pump-arounds (draw stage → return stage at or above it, molar circulation, return temperature or duty, `pump-around duty k` energy outlets) and side strippers on side products (1–24 stages at the draw-stage pressure, steam or reboiler with duty or boilup ratio, vapor returned to a chosen stage, bottoms = product), solved simultaneously with the main column in one Newton system. TBP and D86 5/10/30/50/70/90/95 % points of every product in the results and the desktop (default pseudo-component basis; D86 by inverse Riazi–Daubert, with optional ethane/propane TBP on a 60 °F saturated-liquid-equivalent basis). | `petroleum-v1.json` from the independent teqp/NumPy/SciPy generator (8-cut crude-like TBP curve; two molar draws with reboiler; two volume draws plus a molar draw with partial condenser and pressure drop; steam-stripped with water kij = 0.5 approximation); `flowsheet-project/tests/petroleum_fractionator.rs` (reference agreement, balance closure, infeasible draws, missing characterisation, unsupported packages, round trip, drawn-only legacy record); `petroleum-v2.json` from the independent network-MESH generator (two pump-arounds by return temperature and duty; two reboiled strippers by duty and boilup ratio with a volume-specified stripped product; steam stripper plus pump-around on a steam-stripped column) and `petroleum_side_sections.rs` (reference agreement incl. stripper profiles and all duties, balance closure, infeasible pump-around and stripper failures, nonconvergence, ports, records and results round trip, older records).; `petroleum-curves-v1.json` from the standard-library generator (synthetic curves, every reference product's curves, E3.1 read backwards, a TBP 95 % + D86 50 % cut-point case on the two-draw column); `flowsheet-project/tests/petroleum_curves.rs` and `thermo-data/tests/distillation_curves.rs` (curves, side and end cut points recover the independent columns, combined split-distillate curves, gap/overlap targets from independent curve fixtures, invalid or conflicting specifications, round trip, results without curves). | [a17-columns-petroleum.md](a17-columns-petroleum.md). **Not yet modelled:** gap/overlap controlled by reflux or reboiler degrees of freedom, D86 calibration for light-end blends and liquid-equivalent TBP for unqualified species, three-phase condenser with free-water decant (realistic steam stripping with a cold drum fails as a condenser liquid split), monolithic MultiFrac/SCFrac and heat-integrated section networks (see the [dry two-column recycle benchmark](petroleum-column-coupling.md)), furnace/overflash specifications and refinery correlations beyond the pseudo-component characterisation. Pseudo-components exist in the cubic packages only (250–600 K). Fields added behind format version 4. |
 
 ### Shortcut column
+
+The optional [FEL tray sizing screen](a17-columns-shortcut-sizing.md) estimates
+physical tray count and tangent-to-tangent height from the solved stage count
+and a user-entered tray basis.
 
 The column takes one feed and produces a distillate and a bottoms product.
 It has one uniform pressure with no pressure drop. The condenser and

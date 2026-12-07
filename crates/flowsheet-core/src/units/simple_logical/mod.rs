@@ -34,7 +34,9 @@ pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, Set
 pub use spreadsheet::*;
 pub(crate) use stream_cutter::PackageRegions;
 pub use stream_cutter::{CutterDestination, StreamCutterSpec};
-pub use tank::TankSpec;
+pub use tank::{
+    TankCylinderDimensions, TankGeometry, TankSizing, TankSizingSpec, TankSizingValues, TankSpec,
+};
 pub use user_unit::{CalculatorSpec, CustomThermal, CustomUnitSpec, UserUnitSpec};
 pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
 

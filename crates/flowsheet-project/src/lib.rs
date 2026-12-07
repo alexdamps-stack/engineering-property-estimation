@@ -24,13 +24,21 @@
 //! [`Calculation`]: flowsheet_core::Calculation
 
 mod acceptance;
+mod compressor_sizing;
+mod control_valve;
+mod cooler_sizing;
 mod demonstration;
 mod edit;
+mod equilibrium_reactor_sizing;
 mod error;
 mod fingerprint;
+mod gibbs_reactor_sizing;
+mod heater_sizing;
 mod inventory_control;
+mod multi_stream_exchanger_sizing;
 mod package;
 mod project;
+mod pump_sizing;
 mod reactor_records;
 mod records;
 mod results;
@@ -40,15 +48,41 @@ mod utility;
 mod utility_evaluation;
 
 pub use acceptance::{AcceptanceReport, run_acceptance};
+pub use compressor_sizing::{
+    AftercoolerScreen, CompressorSizing, CompressorSizingBasis, CompressorSizingError,
+    CompressorSizingReports, solve_project_with_compressor_sizing,
+};
+pub use control_valve::{
+    ControlValveEstimate, ControlValveSizingBasis, ControlValveSizingIssue,
+    ControlValveSizingIssueKind, ControlValveSizingResult,
+};
+pub use cooler_sizing::{
+    CoolerProcessRegime, CoolerSizing, CoolerSizingBasis, CoolerSurface, cooler_on_utility_stream,
+    size_cooler,
+};
 pub use demonstration::{
     DEMONSTRATION_COMPONENTS, DEMONSTRATION_INTERACTIONS, demonstration, recycle_demonstration,
 };
 pub use edit::{EditInputs, ProjectClipboard};
+pub use equilibrium_reactor_sizing::{
+    EquilibriumReactorSizing, EquilibriumReactorSizingError, EquilibriumReactorSizingInputs,
+    EquilibriumReactorVolumeBasis, size_equilibrium_reactor,
+};
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
+pub use gibbs_reactor_sizing::{
+    GibbsReactorSizing, GibbsReactorSizingBasis, GibbsReactorSizingError, GibbsVolumetricBasis,
+    size_gibbs_reactor,
+};
+pub use heater_sizing::{HeaterSizingBasis, HeaterSizingEstimate, HeaterUtilityMode};
 pub use inventory_control::{
     InletCommand, InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
     InventorySample, MAX_INVENTORY_CONTROL_STEPS,
+};
+pub use multi_stream_exchanger_sizing::{
+    MultiStreamExchangerSizing, MultiStreamExchangerSizingBasis, MultiStreamExchangerSizingError,
+    MultiStreamExchangerSizingResults, MultiStreamExchangerZoneSizing,
+    solve_project_with_multi_stream_exchanger_sizing,
 };
 pub use package::{
     CubicVariantChoice, PackageChoice, PackageSelection, PreparedPackage, Provenance,
@@ -58,15 +92,16 @@ pub use project::{
     MAX_UNITS, OLDEST_READABLE_FORMAT_VERSION, Project, SolveFailure, input_issues, solve_project,
     write_atomically,
 };
+pub use pump_sizing::{PumpSizingBasis, PumpSizingEstimate};
 pub use results::{
     AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, Currency,
     DistillationColumnEstimate, EnergyStreamResult, EngineeringDensityResult,
-    ExchangerZonePinchResult, LiquidExtractorProfile, MaterialExchangeResult, PhaseResult,
-    ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionComponentFlow,
-    ReactionDetail, ReactionResult, ReactorDetails, RecycleResult, ReliefNozzleEstimate, ResultSet,
-    RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate, SideStripperResult,
-    StageLiquidSplitProfile, StateResult, StreamResult, ThreePhaseColumnProfile, TransportResult,
-    UnitResult,
+    ExchangerZonePinchResult, ExpanderSizingResult, LiquidExtractorProfile, MaterialExchangeResult,
+    PhaseResult, ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile,
+    ReactionComponentFlow, ReactionDetail, ReactionResult, ReactorDetails, RecycleResult,
+    ReliefNozzleEstimate, ResultSet, RotatingPerformance, RotatingStageResult,
+    ShortcutColumnEstimate, SideStripperResult, StageLiquidSplitProfile, StateResult, StreamResult,
+    ThreePhaseColumnProfile, TransportResult, UnitResult,
 };
 pub use spreadsheet_csv::{export_spreadsheet_csv, parse_spreadsheet_csv, read_spreadsheet_csv};
 pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};

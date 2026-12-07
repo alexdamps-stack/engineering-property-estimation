@@ -4,14 +4,20 @@ use crate::engine::{MaterialStream, empty};
 use crate::unit::{Sign, SpecIssue, SpecProblem, ThermalSpec, check_optional, check_value};
 use crate::units::{CalcContext, UnitOutput};
 
+mod sizing;
+
+pub use sizing::{FiredHeaterSizingEstimate, FiredHeaterSizingSpec, FuelHeatingValueBasis};
+
 /// Steady-state fired heater specified by its net heat input to the process.
-/// The model excludes combustion, fuel and flue gas, efficiency, and furnace design.
+/// Optional FEL sizing uses the solved duty without modifying the process model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FiredHeaterSpec {
     /// Outlet temperature (K), nonnegative duty (W), or duty from the energy inlet.
     pub thermal: ThermalSpec,
     /// Pressure loss in Pa, subtracted from the inlet absolute pressure.
     pub pressure_drop_pa: f64,
+    /// Preliminary sizing basis. Absent for duty-only operation.
+    pub sizing: Option<FiredHeaterSizingSpec>,
 }
 
 impl Default for FiredHeaterSpec {
@@ -19,6 +25,7 @@ impl Default for FiredHeaterSpec {
         Self {
             thermal: ThermalSpec::OutletTemperature(None),
             pressure_drop_pa: 0.0,
+            sizing: None,
         }
     }
 }
@@ -132,6 +139,9 @@ pub(super) fn calculate(
     if spec.thermal == ThermalSpec::EnergyStream {
         result.energy = vec![Some(duty)];
     }
+    if let Some(sizing) = &spec.sizing {
+        result.fired_heater_sizing = sizing.estimate(duty, &mut result.warnings);
+    }
     Ok(result)
 }
 
@@ -192,6 +202,7 @@ mod tests {
             let spec = FiredHeaterSpec {
                 thermal,
                 pressure_drop_pa: 0.5,
+                sizing: None,
             };
             let result = calculate(&spec, &inlet, &[energy], &ctx).unwrap();
             let [outlet] = result.outlets.as_slice() else {
@@ -227,6 +238,7 @@ mod tests {
         let spec = FiredHeaterSpec {
             thermal: ThermalSpec::Duty(Some(0.0)),
             pressure_drop_pa: 1e5,
+            sizing: None,
         };
         let result = calculate(&spec, &inlet, &[], &ctx).unwrap();
         assert_eq!(result.duty_w, 0.0);
@@ -270,6 +282,7 @@ mod tests {
             let spec = FiredHeaterSpec {
                 thermal: ThermalSpec::EnergyStream,
                 pressure_drop_pa,
+                sizing: None,
             };
             assert_eq!(
                 spec.issues(),

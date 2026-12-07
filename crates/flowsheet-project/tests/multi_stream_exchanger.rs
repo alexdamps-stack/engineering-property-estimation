@@ -6,7 +6,9 @@ use flowsheet_core::units::HeatTransportSpec;
 use flowsheet_core::units::heat_transport::{ExchangerPassThermal, MultiStreamExchangerSpec};
 use flowsheet_core::{PortRef, StreamId, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{
-    CubicVariantChoice, Currency, PackageSelection, Project, ResultSet, SolveFailure, solve_project,
+    CubicVariantChoice, Currency, MultiStreamExchangerSizingBasis, MultiStreamExchangerSizingError,
+    MultiStreamExchangerSizingResults, PackageSelection, Project, ResultSet, SolveFailure,
+    solve_project, solve_project_with_multi_stream_exchanger_sizing,
 };
 use serde_json::{Value, json};
 
@@ -75,6 +77,40 @@ impl ExchangerProject {
         )
     }
 
+    fn solve_with_sizing(
+        &self,
+        basis: MultiStreamExchangerSizingBasis,
+    ) -> (ResultSet, MultiStreamExchangerSizingResults) {
+        solve_project_with_multi_stream_exchanger_sizing(
+            &self.project,
+            &self.project.package.prepare().unwrap(),
+            |_| ControlFlow::Continue(()),
+            0,
+            &[(self.exchanger, basis)].into(),
+        )
+        .unwrap()
+    }
+
+    fn pure_feeds(&mut self, component: &str, conditions: [(f64, f64, f64); 3]) {
+        self.project.package = PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinson,
+            vec![component.into()],
+            "pure-fluid sizing test",
+        );
+        for (inlet, (t, p, n)) in self.inlets.into_iter().zip(conditions) {
+            let feed = self.project.flowsheet.stream(inlet).unwrap().from.unit;
+            self.project.flowsheet.set_spec(
+                feed,
+                UnitSpec::Feed {
+                    temperature_k: Some(t),
+                    pressure_pa: Some(p),
+                    molar_flow_mol_s: Some(n),
+                },
+            );
+            self.project.feeds.insert(feed, vec![1.0]);
+        }
+    }
+
     fn reopen(&mut self) {
         let saved = self.project.to_json().unwrap();
         self.project = Project::from_json(&saved).unwrap();
@@ -96,6 +132,161 @@ fn fixed_spec() -> MultiStreamExchangerSpec {
     spec.passes[2].pressure_drop_pa = 5_000.0;
     spec.minimum_approach_k = 5.0;
     spec
+}
+
+const SIZING_BASIS: MultiStreamExchangerSizingBasis = MultiStreamExchangerSizingBasis {
+    overall_u_w_m2_k: 200.0,
+    area_margin_fraction: 0.15,
+};
+
+#[test]
+fn opt_in_sizing_uses_legacy_project_results_without_changing_them() {
+    let mut line = ExchangerProject::new();
+    line.set(fixed_spec());
+    line.reopen();
+    let legacy = line.solve().unwrap();
+    let (results, sizing) = line.solve_with_sizing(SIZING_BASIS);
+    assert_eq!(
+        serde_json::to_value(&results).unwrap(),
+        serde_json::to_value(&legacy).unwrap()
+    );
+    assert!(
+        results.units[&line.exchanger]
+            .exchanger_zone_pinch
+            .is_none()
+    );
+    let report = sizing[&line.exchanger].as_ref().unwrap();
+    assert_eq!(report.basis, SIZING_BASIS);
+    assert_eq!(
+        Some(report.transferred_duty_w),
+        results.units[&line.exchanger].transferred_duty_w
+    );
+    assert_eq!(report.zones.len(), 32);
+    assert_eq!(report.zones.first().unwrap().cold_end.duty_fraction, 0.0);
+    assert_eq!(report.zones.last().unwrap().hot_end.duty_fraction, 1.0);
+    let zone_duty: f64 = report
+        .zones
+        .iter()
+        .map(|zone| zone.transferred_duty_w)
+        .sum();
+    assert!((zone_duty - report.transferred_duty_w).abs() < 1e-10);
+    assert!(report.effective_ua_w_k > 0.0);
+    assert!((report.base_effective_area_m2 - report.effective_ua_w_k / 200.0).abs() < 1e-12);
+    assert_eq!(
+        report.design_effective_area_m2,
+        report.base_effective_area_m2 * 1.15
+    );
+
+    // At a positive specified pinch limit the same finite area is available.
+    let mut spec = fixed_spec();
+    spec.minimum_approach_k = report.pinch.unwrap().temperature_difference_k;
+    spec.check_internal_zones = true;
+    line.set(spec);
+    let (checked, sizing_at_limit) = line.solve_with_sizing(SIZING_BASIS);
+    let at_limit = sizing_at_limit[&line.exchanger].as_ref().unwrap();
+    let solved_pinch = checked.units[&line.exchanger].exchanger_zone_pinch.unwrap();
+    assert_eq!(
+        at_limit.pinch.unwrap().temperature_difference_k,
+        solved_pinch.temperature_difference_k
+    );
+    assert_eq!(at_limit.effective_ua_w_k, report.effective_ua_w_k);
+}
+
+#[test]
+fn invalid_sizing_basis_preserves_the_successful_project_solve() {
+    let mut line = ExchangerProject::new();
+    line.set(fixed_spec());
+    for (u, margin) in [
+        (0.0, 0.0),
+        (-10.0, 0.0),
+        (f64::NAN, 0.0),
+        (f64::INFINITY, 0.0),
+        (200.0, -0.01),
+        (200.0, f64::INFINITY),
+    ] {
+        let (results, sizing) = line.solve_with_sizing(MultiStreamExchangerSizingBasis {
+            overall_u_w_m2_k: u,
+            area_margin_fraction: margin,
+        });
+        assert!(results.units[&line.exchanger].transferred_duty_w.unwrap() > 0.0);
+        assert!(matches!(
+            sizing[&line.exchanger],
+            Err(MultiStreamExchangerSizingError::InvalidBasis(_))
+        ));
+    }
+}
+
+#[test]
+fn sizing_refuses_positive_duty_at_zero_pinch_and_accepts_zero_duty() {
+    use ExchangerPassThermal::{AutomaticDuty, OutletTemperature};
+
+    let mut line = ExchangerProject::new();
+    line.pure_feeds(
+        "methane",
+        [(400.0, 1e5, 2.0), (300.0, 1e5, 1.0), (300.0, 1e5, 1.0)],
+    );
+    let mut spec = MultiStreamExchangerSpec::default();
+    spec.passes[0].thermal = OutletTemperature(Some(300.0));
+    spec.passes[1].thermal = AutomaticDuty;
+    spec.passes[2].thermal = AutomaticDuty;
+    line.set(spec.clone());
+    let (results, sizing) = line.solve_with_sizing(SIZING_BASIS);
+    assert!(results.units[&line.exchanger].transferred_duty_w.unwrap() > 0.0);
+    let Err(MultiStreamExchangerSizingError::ZeroDrivingForce(pinch)) = &sizing[&line.exchanger]
+    else {
+        panic!("{sizing:?}");
+    };
+    assert!(pinch.temperature_difference_k.abs() <= 1e-6);
+
+    spec.passes[0].thermal = OutletTemperature(Some(400.0));
+    line.set(spec);
+    let (_, sizing) = line.solve_with_sizing(SIZING_BASIS);
+    let idle = sizing[&line.exchanger].as_ref().unwrap();
+    assert_eq!(idle.effective_ua_w_k, 0.0);
+    assert_eq!(idle.design_effective_area_m2, 0.0);
+    assert!(idle.zones.is_empty());
+}
+
+#[test]
+fn sizing_enforces_internal_phase_pinch_in_terminal_only_project() {
+    use ExchangerPassThermal::{Balance, Duty, OutletTemperature};
+
+    let mut line = ExchangerProject::new();
+    line.pure_feeds(
+        "propane",
+        [(345.0, 1.2e6, 1.0), (245.0, 1e6, 1.0), (290.0, 1e6, 0.0)],
+    );
+    let mut spec = MultiStreamExchangerSpec::default();
+    spec.passes[0].thermal = Balance;
+    spec.passes[1].thermal = OutletTemperature(Some(330.0));
+    spec.passes[2].thermal = Duty(Some(0.0));
+    spec.minimum_approach_k = 10.0;
+    line.set(spec.clone());
+    let (results, sizing) = line.solve_with_sizing(SIZING_BASIS);
+    assert!(
+        results.units[&line.exchanger]
+            .exchanger_zone_pinch
+            .is_none()
+    );
+    let Err(MultiStreamExchangerSizingError::InfeasiblePinch {
+        pinch,
+        minimum_approach_k,
+    }) = &sizing[&line.exchanger]
+    else {
+        panic!("{sizing:?}");
+    };
+    assert_eq!(*minimum_approach_k, 10.0);
+    assert_eq!((pinch.hot_pass, pinch.cold_pass), (1, 2));
+    assert!(pinch.duty_fraction > 0.0 && pinch.duty_fraction < 1.0);
+    assert!(pinch.temperature_difference_k > 0.0 && pinch.temperature_difference_k < 10.0);
+
+    spec.minimum_approach_k = 0.0;
+    line.set(spec);
+    let (_, sizing) = line.solve_with_sizing(SIZING_BASIS);
+    let report = sizing[&line.exchanger].as_ref().unwrap();
+    assert_eq!(report.pinch, Some(*pinch));
+    assert!(report.zones.len() > 32);
+    assert!(report.design_effective_area_m2.is_finite());
 }
 
 #[test]

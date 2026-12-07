@@ -138,6 +138,7 @@ fn case_spec(case: &Value, thermal: SeparatorThermal) -> (UnitKind, ReactorSetup
                     .collect(),
                 thermal,
                 pressure_drop_pa,
+                sizing: None,
             }),
         )
     }
@@ -346,6 +347,7 @@ fn conversion_setup(
             extents: Default::default(),
             thermal,
             pressure_drop_pa,
+            sizing: None,
         },
         definitions,
     );
@@ -417,6 +419,7 @@ fn chemistry_is_checked_against_the_package_before_solving() {
                 inerts: vec![],
                 thermal: SeparatorThermal::Adiabatic,
                 pressure_drop_pa: 0.0,
+                sizing: None,
             }),
             "\"propane\" is not in the property package",
         ),
@@ -530,6 +533,7 @@ fn reactor_specifications_report_each_problem() {
             inerts: vec!["water".into()],
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: -1.0,
+            sizing: None,
         })),
         [
             ("mass yields", AllZero),

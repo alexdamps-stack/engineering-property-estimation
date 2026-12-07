@@ -266,6 +266,7 @@ fn kinetic_spec(case: &Value) -> (UnitKind, ReactorSetup) {
                 kinetics,
                 reaction_time_s: case["reaction_time_s"].as_f64(),
                 thermal: BatchThermal::Isothermal(case["temperature_K"].as_f64()),
+                sizing: None,
             },
         ),
     };
