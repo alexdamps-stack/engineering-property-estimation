@@ -10,6 +10,7 @@ use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal, HeatExchangerSizingEstimate,
     HeatExchangerSizingIssue,
 };
+use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
 use flowsheet_core::units::rotating::{CompressorSizingResult
 };
 use flowsheet_core::units::multiphase::DecanterSizingResult;
@@ -1069,6 +1070,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         stale,
                     );
                     ui.end_row();
+                    if let Some(sizing) = &c.sizing {
+                        three_phase_sizing_rows(ui, u, stale, sizing);
+                    }
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
                     three_phase_stage_rows(ui, u, stale, c);
                 }
@@ -1669,6 +1673,92 @@ fn rate_based_rows(
                 .collect::<Vec<_>>()
                 .join(", "),
         );
+    }
+}
+
+fn three_phase_sizing_rows(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    stale: bool,
+    sizing: &ThreePhaseColumnSizing,
+) {
+    let ThreePhaseColumnSizing::Screened(screen) = sizing else {
+        if let ThreePhaseColumnSizing::Unavailable { message } = sizing {
+            ui.label("FEL shell sizing unavailable");
+            result_value(ui, message.clone(), stale);
+            ui.end_row();
+        }
+        return;
+    };
+    ui.label("Controlling vapor stage");
+    result_value(ui, screen.controlling_stage.to_string(), stale);
+    ui.end_row();
+    if !screen.extrapolated_stages.is_empty() {
+        let stages = screen
+            .extrapolated_stages
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        ui.label("Extrapolated phase states");
+        result_value(ui, format!("Stages {stages}"), stale);
+        ui.end_row();
+    }
+    for (label, quantity, value) in [
+        (
+            "FEL shell inside diameter",
+            Quantity::Length,
+            screen.shell_inside_diameter_m,
+        ),
+        (
+            "FEL gross shell area",
+            Quantity::Area,
+            screen.gross_shell_area_m2,
+        ),
+        (
+            "Design vapor load",
+            Quantity::VolumeFlow,
+            screen.design_vapor_m3_s,
+        ),
+        (
+            "Allowable vapor velocity",
+            Quantity::Velocity,
+            screen.allowable_vapor_velocity_m_s,
+        ),
+        (
+            "Decanter light throughput",
+            Quantity::VolumeFlow,
+            screen.decanter_light_m3_s,
+        ),
+        (
+            "Decanter heavy throughput",
+            Quantity::VolumeFlow,
+            screen.decanter_heavy_m3_s,
+        ),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+    for load in &screen.stage_loads {
+        let mut values = vec![load.vapor_m3_s, load.liquid_m3_s];
+        let phases = if let Some(heavy) = load.heavy_liquid_m3_s {
+            values.push(heavy);
+            "vapor / light / heavy"
+        } else {
+            "vapor / liquid"
+        };
+        ui.label(format!("Stage {} {phases}", load.stage));
+        result_value(
+            ui,
+            values
+                .into_iter()
+                .map(|value| format_quantity(units, Quantity::VolumeFlow, value))
+                .collect::<Vec<_>>()
+                .join(" / "),
+            stale,
+        );
+        ui.end_row();
     }
 }
 

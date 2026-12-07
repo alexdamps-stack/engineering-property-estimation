@@ -6,6 +6,7 @@ use flowsheet_core::units::columns::ShortcutTraySizing;
 use flowsheet_core::units::heat_transport::{
     ExchangerZonePinch, HeatExchangerSizingEstimate, HeatExchangerSizingIssue,
 };
+use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
 use flowsheet_core::units::multiphase::{DecanterSizingResult, ThreePhaseSeparatorSizing};
 use flowsheet_core::units::rotating::CompressorSizingResult;
 use flowsheet_core::units::simple_logical::TankSizing;
@@ -793,6 +794,9 @@ pub struct ThreePhaseColumnProfile {
     /// `liquid_compositions` holds the total liquid. Empty in older results.
     #[serde(default)]
     pub stage_liquid_splits: Vec<Option<StageLiquidSplitProfile>>,
+    /// Optional FEL sizing screen and diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<ThreePhaseColumnSizing>,
 }
 
 /// Saved two-liquid split of one three-phase column stage.
@@ -830,6 +834,16 @@ impl ThreePhaseColumnProfile {
                     .copied()
                     .chain([s.light_mol_s, s.heavy_mol_s])
             }))
+            .chain(
+                self.sizing
+                    .as_ref()
+                    .and_then(|sizing| match sizing {
+                        ThreePhaseColumnSizing::Screened(screen) => Some(screen.numbers()),
+                        ThreePhaseColumnSizing::Unavailable { .. } => None,
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
     }
 }
 
@@ -851,6 +865,7 @@ impl From<&flowsheet_core::units::multiphase::ThreePhaseColumnResult> for ThreeP
             packed_height_m: r.packed_height_m,
             iterations: r.iterations,
             stage_phase_counts: r.stage_phase_counts.clone(),
+            sizing: r.sizing.clone(),
             stage_liquid_splits: r
                 .stage_liquid_splits
                 .iter()

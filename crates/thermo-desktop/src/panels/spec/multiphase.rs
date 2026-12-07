@@ -12,7 +12,10 @@ use flowsheet_core::units::multiphase::{
     FeedPhase, LiquidExtractorSpec, MAX_EXTRACTOR_STAGES, PhaseReflux, ThreePhaseColumnSpec,
 };
 
-use super::{choice, count_field, note_row, opt_field, optional_field, vessel_thermal_fields};
+use super::{
+    FieldLookup, choice, count_field, note_row, opt_field, optional_field, quantity_input,
+    vessel_thermal_fields,
+};
 use crate::units::{Quantity, UnitDisplay};
 
 /// Form of a [`MultiphaseSpec`].
@@ -206,8 +209,65 @@ fn three_phase_column_form(ui: &mut Ui, s: &mut ThreePhaseColumnSpec, u: UnitDis
     );
     note_row(
         ui,
-        "Stage 1 is the total condenser with a decanter, the last stage the partial reboiler. Distillate: unrefluxed part of the reflux liquid (light liquid for fractions); decant: the other liquid. Only the decanter may hold two liquids; needs a VLLE/LLE package (PR, PR-BM, NRTL-IG).",
+        "Stage 1 is the total condenser with a decanter. The last stage is the partial reboiler. Distillate is the unrefluxed part of the selected liquid (light liquid for fractions). Decant is the unrefluxed part of the other liquid. Use a VLLE/LLE package (PR, PR-BM, NRTL-IG).",
     );
+    if let Some(selected) = choice(
+        ui,
+        "FEL shell sizing",
+        usize::from(s.sizing.is_some()),
+        &["Off", "Vapor load"],
+    ) {
+        s.sizing = (selected == 1).then(Default::default);
+    }
+    if let Some(basis) = &mut s.sizing {
+        sizing_field(
+            ui,
+            "Gross-area vapor velocity limit",
+            &mut basis.vapor_velocity_limit_m_s,
+            Quantity::Velocity,
+            u,
+        );
+        sizing_field(
+            ui,
+            "Velocity fraction",
+            &mut basis.velocity_fraction,
+            Quantity::Fraction,
+            u,
+        );
+        sizing_field(
+            ui,
+            "Vapor load factor",
+            &mut basis.vapor_load_factor,
+            Quantity::Factor,
+            u,
+        );
+        note_row(
+            ui,
+            "Supply a shell-area velocity limit for the selected internals and all stage phase loads, including stages with two liquids. The decanter results give liquid throughput.",
+        );
+    }
+}
+
+fn sizing_field(ui: &mut Ui, label: &str, value: &mut Option<f64>, q: Quantity, u: UnitDisplay) {
+    let caption = ui.label(label);
+    ui.horizontal(|ui| {
+        // Every sizing input excludes zero. Use it as an editing placeholder.
+        let original = value.unwrap_or_default();
+        let mut entered = original;
+        let response = quantity_input(ui, caption.id, &mut entered, q, u);
+        FieldLookup::record(ui, label, &response);
+        if entered != original {
+            *value = Some(entered);
+        }
+        if ui
+            .add_enabled(value.is_some(), eframe::egui::Button::new("×").small())
+            .on_hover_text("Clear")
+            .clicked()
+        {
+            *value = None;
+        }
+    });
+    ui.end_row();
 }
 
 fn extractor_form(ui: &mut Ui, s: &mut LiquidExtractorSpec, u: UnitDisplay) {

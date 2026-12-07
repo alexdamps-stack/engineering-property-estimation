@@ -15,6 +15,7 @@ use flowsheet_core::units::columns::ColumnInternals;
 use flowsheet_core::units::columns::packing::{
     PackedSectionBasis, PackedSectionSpec, StageRounding,
 };
+use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizingBasis;
 use flowsheet_core::units::multiphase::{
     DecanterReflux, DecanterSizingBasis, DecanterSpec, ExtractorInternals, ExtractorThermal,
     FeedPhase, LiquidExtractorSpec, MultiphaseSeparatorSpec, PhaseReflux, ThreePhaseColumnSpec,
@@ -59,6 +60,8 @@ pub(crate) enum MultiphaseRecord {
         reflux: DecanterRefluxRecord,
         #[serde(default)]
         bottoms_fraction: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ThreePhaseColumnSizingBasis>,
     },
     LiquidExtractor {
         #[serde(default)]
@@ -310,6 +313,7 @@ impl MultiphaseRecord {
                 decanter_temperature_k,
                 reflux,
                 bottoms_fraction,
+                sizing,
                 ..
             } => internals_numbers(*internals)
                 .into_iter()
@@ -317,6 +321,15 @@ impl MultiphaseRecord {
                 .chain(*decanter_temperature_k)
                 .chain(reflux.numbers())
                 .chain(*bottoms_fraction)
+                .chain(sizing.iter().flat_map(|basis| {
+                    [
+                        basis.vapor_velocity_limit_m_s,
+                        basis.velocity_fraction,
+                        basis.vapor_load_factor,
+                    ]
+                    .into_iter()
+                    .flatten()
+                }))
                 .collect(),
             Self::ThreePhaseSeparator {
                 thermal,
@@ -364,6 +377,7 @@ impl From<&MultiphaseSpec> for MultiphaseRecord {
                 decanter_temperature_k: c.decanter_temperature_k,
                 reflux: c.reflux.into(),
                 bottoms_fraction: c.bottoms_fraction,
+                sizing: c.sizing,
             },
             MultiphaseSpec::LiquidExtractor(e) => Self::LiquidExtractor {
                 internals: (&e.internals).into(),
@@ -417,6 +431,7 @@ impl TryFrom<MultiphaseRecord> for MultiphaseSpec {
                 decanter_temperature_k,
                 reflux,
                 bottoms_fraction,
+                sizing,
             } => Self::ThreePhaseColumn(ThreePhaseColumnSpec {
                 internals: internals
                     .map(Into::into)
@@ -426,6 +441,7 @@ impl TryFrom<MultiphaseRecord> for MultiphaseSpec {
                 decanter_temperature_k,
                 reflux: reflux.into(),
                 bottoms_fraction,
+                sizing,
             }),
             MultiphaseRecord::LiquidExtractor {
                 internals,
@@ -523,6 +539,7 @@ mod tests {
             decanter_temperature_k: Some(320.0),
             reflux: DecanterReflux::Heavy(PhaseReflux::Ratio(Some(3.0))),
             bottoms_fraction: Some(0.7),
+            sizing: None,
         });
         let spec = ThreePhaseColumnSpec {
             internals: ColumnInternals::Packed(PackedSectionSpec {

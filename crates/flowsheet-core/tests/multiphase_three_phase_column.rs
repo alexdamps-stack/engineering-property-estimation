@@ -118,6 +118,7 @@ fn base_spec() -> ThreePhaseColumnSpec {
         decanter_temperature_k: Some(320.0),
         reflux: DecanterReflux::Light(PhaseReflux::Total),
         bottoms_fraction: Some(0.71),
+        sizing: None,
     }
 }
 
@@ -187,6 +188,7 @@ fn nrtl_columns_match_the_independent_references() {
             decanter_temperature_k: case["decanter_temperature_K"].as_f64(),
             reflux: reflux_of(&case["reflux"]),
             bottoms_fraction: case["bottoms_fraction"].as_f64(),
+            sizing: None,
         };
         let rig = rig(
             &IDS,
@@ -561,6 +563,7 @@ fn fixture_spec(case: &Value) -> ThreePhaseColumnSpec {
         decanter_temperature_k: case["decanter_temperature_K"].as_f64(),
         reflux: reflux_of(&case["reflux"]),
         bottoms_fraction: case["bottoms_fraction"].as_f64(),
+        sizing: None,
     }
 }
 
