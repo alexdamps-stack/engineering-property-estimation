@@ -137,6 +137,8 @@ pub struct UnitCalculation {
     pub liquid_extractor: Option<units::multiphase::LiquidExtractorResult>,
     /// Stage profile and decanter of a three-phase column (#188).
     pub three_phase_column: Option<units::multiphase::ThreePhaseColumnResult>,
+    /// Optional FEL sizing screen for a three-phase separator.
+    pub three_phase_separator_sizing: Option<units::multiphase::ThreePhaseSeparatorSizing>,
     /// Stages, isentropic states and shaft power of a rotating machine.
     pub rotating: Option<units::rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
@@ -763,6 +765,7 @@ impl Flowsheet {
                 absorber,
                 liquid_extractor,
                 three_phase_column,
+                three_phase_separator_sizing,
                 rotating,
                 relief_valve,
                 equation_values,
@@ -859,6 +862,7 @@ impl Flowsheet {
                     absorber,
                     liquid_extractor,
                     three_phase_column,
+                    three_phase_separator_sizing,
                     rotating,
                     relief_valve,
                     equation_values,
@@ -1479,6 +1483,7 @@ fn calculate_unit(
                 absorber: None,
                 liquid_extractor: None,
                 three_phase_column: None,
+                three_phase_separator_sizing: None,
                 rotating: None,
                 relief_valve: None,
                 equation_values: None,
@@ -1585,6 +1590,7 @@ fn calculate_unit(
                 absorber: None,
                 liquid_extractor: None,
                 three_phase_column: None,
+                three_phase_separator_sizing: None,
                 rotating: None,
                 relief_valve: None,
                 equation_values: None,

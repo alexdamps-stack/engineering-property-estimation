@@ -12,6 +12,11 @@ use crate::unit::{CalculationStatus, KindInfo, PaletteCategory, PortSpec, SpecIs
 
 mod separator;
 pub use separator::MultiphaseSeparatorSpec;
+mod separator_sizing;
+pub use separator_sizing::{
+    SeparatorLiquidDensitySource, SeparatorLiquidHoldup, SeparatorSizingConstraint, SizingIssue,
+    ThreePhaseSeparatorEstimate, ThreePhaseSeparatorSizing, ThreePhaseSeparatorSizingSpec,
+};
 
 // Liquid–liquid extractor (#189).
 pub mod extractor;
@@ -169,7 +174,11 @@ pub(crate) fn calculate(
 ) -> Result<UnitOutput, String> {
     match spec {
         MultiphaseSpec::ThreePhaseSeparator(s) => {
-            separator::calculate(s, inputs.material, ctx, true)
+            let mut output = separator::calculate(s, inputs.material, ctx, true)?;
+            output.three_phase_separator_sizing = s
+                .sizing
+                .map(|basis| separator_sizing::screen(basis, &output.outlets, ctx.package()));
+            Ok(output)
         }
         MultiphaseSpec::Decanter(s) => separator::calculate(s, inputs.material, ctx, false),
         MultiphaseSpec::LiquidExtractor(s) => {

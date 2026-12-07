@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use flowsheet_core::units::heat_transport::ExchangerZonePinch;
+use flowsheet_core::units::multiphase::ThreePhaseSeparatorSizing;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
 use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
@@ -274,6 +275,9 @@ pub struct UnitResult {
     /// Three-phase column profile and decanter (#188, added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub three_phase_column: Option<ThreePhaseColumnProfile>,
+    /// Optional FEL sizing result or its diagnostic for a three-phase separator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub three_phase_separator_sizing: Option<ThreePhaseSeparatorSizing>,
     /// Pump, compressor, expander or multistage compressor stages and power
     /// (A14, #182; added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1115,6 +1119,7 @@ impl ResultSet {
                         absorber: u.absorber.as_ref().map(Into::into),
                         liquid_extractor: u.liquid_extractor.as_ref().map(Into::into),
                         three_phase_column: u.three_phase_column.as_ref().map(Into::into),
+                        three_phase_separator_sizing: u.three_phase_separator_sizing.clone(),
                         rotating: u.rotating.as_ref().map(Into::into),
                         relief_valve: u.relief_valve.map(|r| ReliefNozzleEstimate {
                             ideal_throat_area_m2: r.ideal_throat_area_m2,
@@ -1443,6 +1448,9 @@ impl ResultSet {
                     .as_ref()
                     .is_some_and(|r| r.numbers().any(bad))
                 || u.three_phase_column
+                    .as_ref()
+                    .is_some_and(|r| r.numbers().any(bad))
+                || u.three_phase_separator_sizing
                     .as_ref()
                     .is_some_and(|r| r.numbers().any(bad))
                 || u.rotating.as_ref().is_some_and(|r| r.numbers().any(bad))

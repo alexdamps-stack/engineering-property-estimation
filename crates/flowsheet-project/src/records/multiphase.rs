@@ -17,7 +17,7 @@ use flowsheet_core::units::columns::packing::{
 };
 use flowsheet_core::units::multiphase::{
     DecanterReflux, ExtractorInternals, ExtractorThermal, FeedPhase, LiquidExtractorSpec,
-    MultiphaseSeparatorSpec, PhaseReflux, ThreePhaseColumnSpec,
+    MultiphaseSeparatorSpec, PhaseReflux, ThreePhaseColumnSpec, ThreePhaseSeparatorSizingSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,8 @@ pub(crate) enum MultiphaseRecord {
         thermal: ThermalRecord,
         #[serde(default)]
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ThreePhaseSeparatorSizingSpec>,
     },
     Decanter {
         #[serde(default = "adiabatic")]
@@ -316,21 +318,25 @@ impl MultiphaseRecord {
             Self::ThreePhaseSeparator {
                 thermal,
                 pressure_drop_pa,
-            }
-            | Self::Decanter {
+                sizing,
+            } => vessel_numbers(*thermal, *pressure_drop_pa)
+                .into_iter()
+                .chain(sizing.iter().flat_map(|basis| basis.numbers()))
+                .collect(),
+            Self::Decanter {
                 thermal,
                 pressure_drop_pa,
-            } => {
-                let mut out = vec![*pressure_drop_pa];
-                if let ThermalRecord::OutletTemperatureK(Some(t)) | ThermalRecord::DutyW(Some(t)) =
-                    thermal
-                {
-                    out.push(*t);
-                }
-                out
-            }
+            } => vessel_numbers(*thermal, *pressure_drop_pa),
         }
     }
+}
+
+fn vessel_numbers(thermal: ThermalRecord, pressure_drop_pa: f64) -> Vec<f64> {
+    let mut out = vec![pressure_drop_pa];
+    if let ThermalRecord::OutletTemperatureK(Some(t)) | ThermalRecord::DutyW(Some(t)) = thermal {
+        out.push(t);
+    }
+    out
 }
 
 impl From<&MultiphaseSpec> for MultiphaseRecord {
@@ -339,6 +345,7 @@ impl From<&MultiphaseSpec> for MultiphaseRecord {
             MultiphaseSpec::ThreePhaseSeparator(s) => Self::ThreePhaseSeparator {
                 thermal: thermal_record(s.thermal),
                 pressure_drop_pa: s.pressure_drop_pa,
+                sizing: s.sizing,
             },
             MultiphaseSpec::Decanter(s) => Self::Decanter {
                 thermal: thermal_record(s.thermal),
@@ -379,9 +386,11 @@ impl TryFrom<MultiphaseRecord> for MultiphaseSpec {
             MultiphaseRecord::ThreePhaseSeparator {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => Self::ThreePhaseSeparator(MultiphaseSeparatorSpec {
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
+                sizing,
             }),
             MultiphaseRecord::Decanter {
                 thermal,
@@ -389,6 +398,7 @@ impl TryFrom<MultiphaseRecord> for MultiphaseSpec {
             } => Self::Decanter(MultiphaseSeparatorSpec {
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
+                sizing: None,
             }),
             MultiphaseRecord::ThreePhaseColumn {
                 internals,

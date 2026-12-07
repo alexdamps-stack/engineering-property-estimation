@@ -102,6 +102,8 @@ pub struct UnitOutput {
     pub liquid_extractor: Option<multiphase::LiquidExtractorResult>,
     /// Stage profile and decanter of a three-phase column (#188).
     pub three_phase_column: Option<multiphase::ThreePhaseColumnResult>,
+    /// Optional FEL sizing screen for a three-phase separator.
+    pub three_phase_separator_sizing: Option<multiphase::ThreePhaseSeparatorSizing>,
     /// Stages, isentropic states and power of a rotating machine.
     pub rotating: Option<rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
@@ -136,6 +138,7 @@ impl UnitOutput {
             absorber: None,
             liquid_extractor: None,
             three_phase_column: None,
+            three_phase_separator_sizing: None,
             rotating: None,
             relief_valve: None,
             equation_values: None,

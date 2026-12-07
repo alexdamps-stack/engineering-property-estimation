@@ -10269,6 +10269,7 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
             MultiphaseSeparatorSpec {
                 thermal: SeparatorThermal::OutletTemperature(Some(298.15)),
                 pressure_drop_pa: 0.0,
+                sizing: None,
             }
         );
         key(&mut h, Key::F5);
