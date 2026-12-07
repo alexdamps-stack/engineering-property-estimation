@@ -17,13 +17,24 @@ pub struct SankeyView {
 }
 
 pub enum Action {
-    Export,
+    Export(egui::Id),
     OpenBlockFlow,
+}
+
+fn zoom_button(ui: &mut Ui, symbol: &str, name: &str) -> Response {
+    let response = ui.button(symbol).on_hover_text(name);
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(name));
+    response
 }
 
 impl SankeyView {
     pub fn document_changed(&mut self) {
         self.camera = None;
+    }
+
+    pub fn dialog_open(&self) -> bool {
+        self.appearance_editor.open
     }
 
     pub fn show(
@@ -39,7 +50,7 @@ impl SankeyView {
             self.reveal = false;
         }
         let mut zoom = 1.0;
-        let mut export = false;
+        let mut export = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(format!(
                 "{} · {}",
@@ -55,10 +66,10 @@ impl SankeyView {
                 {
                     self.camera = None;
                 }
-                if ui.button("−").on_hover_text("Zoom out").clicked() {
+                if zoom_button(ui, "−", "Zoom out").clicked() {
                     zoom = 0.8;
                 }
-                if ui.button("+").on_hover_text("Zoom in").clicked() {
+                if zoom_button(ui, "+", "Zoom in").clicked() {
                     zoom = 1.25;
                 }
                 if chart.ribbons.iter().any(|ribbon| ribbon.is_return) {
@@ -68,18 +79,19 @@ impl SankeyView {
                 self.choose_item(ui, chart, selected);
             });
             ui.separator();
-            if ui.button("Appearance…").clicked() {
-                self.appearance_editor.open = true;
+            let appearance = ui.button("Appearance…");
+            if appearance.clicked() {
+                self.appearance_editor.open_from(appearance.id);
             }
-            export = engineering_desktop_style::commands::command_button(
+            let svg = engineering_desktop_style::commands::command_button(
                 ui,
                 crate::app::commands::Command::ExportSvg.label(),
                 None,
                 crate::app::commands::svg_disabled(chart),
                 false,
                 false,
-            )
-            .clicked();
+            );
+            export = svg.clicked().then_some(svg.id);
         });
         let previous_spacing = appearance.spacing;
         if self.appearance_editor.show(ui, appearance) {
@@ -122,7 +134,7 @@ impl SankeyView {
         if open_block_flow {
             Some(Action::OpenBlockFlow)
         } else {
-            export.then_some(Action::Export)
+            export.map(Action::Export)
         }
     }
 
@@ -747,7 +759,9 @@ mod tests {
         harness.get_by_label("FT synthesis");
         harness.get_by_label("Syngas preparation");
 
-        harness.get_by_label("+").click();
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Zoom in")
+            .click();
         harness.run();
         let zoomed = harness.state().0.camera.unwrap();
         assert!(zoomed.zoom > fit.zoom);

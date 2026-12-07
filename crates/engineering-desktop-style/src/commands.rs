@@ -42,6 +42,8 @@ pub fn shortcuts_available(ctx: &Context) -> bool {
 
 use egui::{Id, Key, Modal, Modifiers, ScrollArea, TextEdit};
 
+use crate::dialog::{DialogFocus, name_dialog};
+
 pub struct SearchResult<T> {
     pub target: T,
     pub label: String,
@@ -62,14 +64,21 @@ impl<T> SearchResult<T> {
     }
 }
 
-#[derive(Default)]
 pub struct SearchUi {
     query: String,
     selected: usize,
-    entered: bool,
+    pub focus: DialogFocus,
 }
 
 impl SearchUi {
+    pub fn new(opener: Option<Id>) -> Self {
+        Self {
+            query: String::new(),
+            selected: 0,
+            focus: DialogFocus::new(opener),
+        }
+    }
+
     /// Returns an item on activation or an empty result on dismissal.
     pub fn show<T: Copy>(
         &mut self,
@@ -109,10 +118,7 @@ impl SearchUi {
                         .return_key(None),
                 );
                 ctx.accesskit_node_builder(field, |node| node.set_label(prompt));
-                if !self.entered {
-                    response.request_focus();
-                    self.entered = true;
-                }
+                self.focus.initial(ui, &response);
                 if response.changed() {
                     self.selected = 0;
                     ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -156,7 +162,7 @@ impl SearchUi {
                 });
                 target
             });
-        ctx.accesskit_node_builder(id, |node| node.set_modal());
+        name_dialog(ctx, id, "Command search", true);
         dialog
             .inner
             .map(Some)

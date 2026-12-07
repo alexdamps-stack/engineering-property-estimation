@@ -2,6 +2,7 @@ use block_balance::{
     BlockTemplate, BuiltinTemplate, Direction, EnergyKind, FlowMedium, FlowSpec, TemplatePort,
 };
 use eframe::egui::{self, ComboBox, ScrollArea, Ui};
+use engineering_desktop_style::dialog::{DialogFocus, escape_window, name_dialog};
 use rfd::FileDialog;
 
 use crate::app::{energy_editor, energy_kind_editor, mass_editor};
@@ -13,6 +14,7 @@ pub enum LibraryAction {
 
 pub struct Library {
     pub open: bool,
+    focus: DialogFocus,
     custom: bool,
     preset: BuiltinTemplate,
     draft: BlockTemplate,
@@ -23,6 +25,7 @@ impl Default for Library {
     fn default() -> Self {
         Self {
             open: false,
+            focus: DialogFocus::default(),
             custom: false,
             preset: BuiltinTemplate::Mixer,
             draft: BlockTemplate::blank(),
@@ -39,19 +42,44 @@ impl Library {
         self.notice = None;
     }
 
-    pub fn show(&mut self, context: &egui::Context) -> Option<LibraryAction> {
+    pub fn open_from(&mut self, opener: Option<egui::Id>) {
+        self.open = true;
+        self.focus = DialogFocus::new(opener);
+    }
+
+    pub fn opener(&self) -> Option<egui::Id> {
+        self.focus.opener()
+    }
+
+    pub fn show(
+        &mut self,
+        context: &egui::Context,
+        fallback: Option<egui::Id>,
+    ) -> Option<LibraryAction> {
+        let title = "Block library";
+        let id = egui::Id::unique(title);
         if !self.open {
+            return None;
+        }
+        if escape_window(context, id) {
+            self.open = false;
+            self.focus.restore(context, fallback);
             return None;
         }
         let mut open = self.open;
         let mut action = None;
-        egui::Window::new("Block library")
+        egui::Window::new(title)
+            .id(id)
+            .collapsible(false)
             .open(&mut open)
             .default_width(510.0)
             .show(context, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.custom, false, "Process templates");
-                    ui.selectable_value(&mut self.custom, true, "Custom Modeler");
+                    let templates =
+                        ui.selectable_value(&mut self.custom, false, "Process templates");
+                    let modeler = ui.selectable_value(&mut self.custom, true, "Custom Modeler");
+                    self.focus
+                        .initial(ui, if self.custom { &modeler } else { &templates });
                 });
                 ui.separator();
                 action = if self.custom {
@@ -59,8 +87,15 @@ impl Library {
                 } else {
                     self.presets(ui)
                 };
+                if ui.button("Close").clicked() {
+                    ui.close();
+                }
             });
+        name_dialog(context, id, title, false);
         self.open = open && action.is_none();
+        if !self.open {
+            self.focus.restore(context, fallback);
+        }
         action
     }
 
@@ -104,13 +139,18 @@ impl Library {
                 self.draft = BlockTemplate::blank();
                 self.notice = None;
             }
-            if ui.button("Open template…").clicked()
-                && let Some(path) = template_dialog().pick_file()
-            {
-                match BlockTemplate::open(&path) {
-                    Ok(template) => self.edit(template),
-                    Err(error) => self.notice = Some(format!("Open failed: {error}")),
+            let open = ui.button("Open template…");
+            if open.clicked() {
+                if let Some(path) = template_dialog()
+                    .set_title("Open block template")
+                    .pick_file()
+                {
+                    match BlockTemplate::open(&path) {
+                        Ok(template) => self.edit(template),
+                        Err(error) => self.notice = Some(format!("Open failed: {error}")),
+                    }
                 }
+                open.request_focus();
             }
         });
         let name = ui.label("Template name");
@@ -162,17 +202,19 @@ impl Library {
             {
                 return Some(LibraryAction::Place(self.draft.clone()));
             }
-            if ui
-                .add_enabled(validation.is_ok(), egui::Button::new("Save template…"))
-                .clicked()
-                && let Some(path) = template_dialog()
+            let save = ui.add_enabled(validation.is_ok(), egui::Button::new("Save template…"));
+            if save.clicked() {
+                if let Some(path) = template_dialog()
+                    .set_title("Save block template")
                     .set_file_name("custom.block-template.json")
                     .save_file()
-            {
-                self.notice = Some(match self.draft.save(&path) {
-                    Ok(()) => format!("Saved {}", path.display()),
-                    Err(error) => format!("Save failed: {error}"),
-                });
+                {
+                    self.notice = Some(match self.draft.save(&path) {
+                        Ok(()) => format!("Saved {}", path.display()),
+                        Err(error) => format!("Save failed: {error}"),
+                    });
+                }
+                save.request_focus();
             }
             None
         })

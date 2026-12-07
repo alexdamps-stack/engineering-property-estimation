@@ -1,27 +1,46 @@
 use block_balance::{SankeyAppearance, SankeyColor, SankeySpacing, SankeyTheme};
 use eframe::egui::{self, Color32, ComboBox, Slider, Ui};
+use engineering_desktop_style::dialog::{DialogFocus, escape_window, name_dialog};
 
 #[derive(Default)]
 pub struct Editor {
     pub open: bool,
+    focus: DialogFocus,
     colors_tab: bool,
 }
 
 impl Editor {
+    pub fn open_from(&mut self, opener: egui::Id) {
+        self.open = true;
+        self.focus = DialogFocus::new(Some(opener));
+    }
+
     pub fn show(&mut self, ui: &Ui, appearance: &mut SankeyAppearance) -> bool {
         if !self.open {
             return false;
         }
+        let title = "Sankey appearance";
+        let id = egui::Id::unique(title);
+        if escape_window(ui.ctx(), id) {
+            self.open = false;
+            self.focus.restore(ui.ctx(), None);
+            return false;
+        }
         let before = appearance.clone();
         let system_dark = ui.visuals().dark_mode;
-        egui::Window::new("Sankey appearance")
+        egui::Window::new(title)
+            .id(id)
+            .collapsible(false)
             .open(&mut self.open)
             .default_width(330.0)
             .resizable(false)
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.colors_tab, false, "Layout and style");
-                    ui.selectable_value(&mut self.colors_tab, true, "Colors");
+                    let layout =
+                        ui.selectable_value(&mut self.colors_tab, false, "Layout and style");
+                    let colors = ui.selectable_value(&mut self.colors_tab, true, "Colors");
+                    self.focus
+                        .initial(ui, if self.colors_tab { &colors } else { &layout });
                 });
                 ui.separator();
                 if self.colors_tab {
@@ -30,10 +49,19 @@ impl Editor {
                     settings(ui, appearance);
                 }
                 ui.separator();
-                if ui.button("Reset appearance").clicked() {
-                    *appearance = SankeyAppearance::default();
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Reset appearance").clicked() {
+                        *appearance = SankeyAppearance::default();
+                    }
+                    if ui.button("Close").clicked() {
+                        ui.close();
+                    }
+                });
             });
+        name_dialog(ui.ctx(), id, title, false);
+        if !self.open {
+            self.focus.restore(ui.ctx(), None);
+        }
         *appearance != before
     }
 }

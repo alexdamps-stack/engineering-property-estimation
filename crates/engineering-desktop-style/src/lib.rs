@@ -22,3 +22,4 @@ pub fn apply(style: &mut Style) {
 }
 
 pub mod commands;
+pub mod dialog;
