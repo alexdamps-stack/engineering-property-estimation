@@ -111,7 +111,7 @@ impl SankeyView {
         if chart.quantity == Quantity::Energy && appearance.show_legend {
             ui.horizontal_wrapped(|ui| {
                 for kind in chart.energy_kinds() {
-                    let label = kind.map_or(EnergyKind::MATERIAL_LABEL, EnergyKind::label);
+                    let label = EnergyKind::legend_entry(kind);
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                         ui.painter().rect_filled(
@@ -532,10 +532,15 @@ fn draw(
         } else {
             base_opacity
         };
-        let path = Shape::line(
-            ribbon.points.iter().copied().map(screen).collect(),
-            Stroke::new(ribbon.width * camera.zoom, color.gamma_multiply(opacity)),
-        );
+        let points: Vec<_> = ribbon.points.iter().copied().map(screen).collect();
+        let width = ribbon.width * camera.zoom;
+        if *selected == Some(ribbon.id) {
+            highlighted.push(Shape::line(
+                points.clone(),
+                Stroke::new(width + 2.0, text_color),
+            ));
+        }
+        let path = Shape::line(points, Stroke::new(width, color.gamma_multiply(opacity)));
         if related {
             highlighted.push(path);
         } else {
@@ -543,6 +548,19 @@ fn draw(
         }
     }
     painter.extend(highlighted);
+    if chart.quantity == Quantity::Energy {
+        for ribbon in &chart.ribbons {
+            let at = screen(ribbon.marker_position());
+            let galley = painter.layout_no_wrap(
+                ribbon.category_tag().to_owned(),
+                FontId::proportional(11.0),
+                text_color,
+            );
+            let rect = Rect::from_center_size(at, galley.size());
+            painter.rect_filled(rect.expand2(vec2(2.0, 0.0)), 2.0, background);
+            painter.galley(rect.min, galley, text_color);
+        }
+    }
     let active_ribbons =
         focus.map(|id| id.and_then(|id| chart.ribbons.iter().find(|ribbon| ribbon.id == id)));
     for (block, rect, label) in nodes {
@@ -556,6 +574,14 @@ fn draw(
             block_color
         };
         painter.rect_filled(rect, appearance.block_radius() * camera.zoom, node_fill);
+        if *selected == Some(block.id) {
+            painter.rect_stroke(
+                rect.expand(2.0),
+                appearance.block_radius() * camera.zoom,
+                Stroke::new(1.0, text_color),
+                StrokeKind::Outside,
+            );
+        }
         if let Some((label, at)) = label {
             painter.galley(at, label, text_color);
         }
@@ -584,7 +610,7 @@ fn block_center(block: &ChartBlock) -> Pos2 {
 }
 
 fn ribbon_center(ribbon: &Ribbon) -> Pos2 {
-    Pos2::from(ribbon.points[ribbon.points.len() / 2])
+    Pos2::from(ribbon.marker_position())
 }
 
 fn detail_title(ui: &mut Ui, name: &str, value: &str, category: Option<&str>) {
@@ -647,6 +673,76 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
+
+    #[test]
+    fn energy_categories_share_visible_ribbon_legend_and_rate_tags() {
+        let mut document = Document::default();
+        document.energy_enabled = true;
+        document.energy_reference = "Reference".into();
+        let a = document
+            .add_block(BlockRole::Source, "A".into(), [0.0; 2])
+            .unwrap();
+        let b = document
+            .add_block(BlockRole::Process, "B".into(), [0.0; 2])
+            .unwrap();
+        let c = document
+            .add_block(BlockRole::Sink, "C".into(), [0.0; 2])
+            .unwrap();
+        for (from, to) in [(a, b), (b, c)] {
+            document
+                .add_flow(
+                    from,
+                    to,
+                    "Material".into(),
+                    FlowSpec::Material {
+                        mass: Some(MassSpec::Fixed(1.0)),
+                        energy: Some(EnergySpec::Fixed(1000.0)),
+                    },
+                )
+                .unwrap();
+            for kind in EnergyKind::ALL {
+                document
+                    .add_energy_flow(
+                        from,
+                        to,
+                        kind.label().into(),
+                        kind,
+                        EnergySpec::Fixed(1000.0),
+                    )
+                    .unwrap();
+            }
+        }
+        let chart = Chart::new(&document, &document.evaluate(), Quantity::Energy);
+        let svg = chart.svg().unwrap();
+        let parsed = roxmltree::Document::parse(&svg).unwrap();
+        let texts: Vec<_> = parsed
+            .descendants()
+            .filter(|node| node.has_tag_name("text"))
+            .collect();
+        for ribbon in &chart.ribbons {
+            let tag = ribbon.category_tag();
+            let legend = EnergyKind::legend_entry(ribbon.energy_kind);
+            assert!(texts.iter().any(|text| text.text() == Some(&legend)));
+            assert!(texts.iter().any(|text| {
+                text.text() == Some(tag) && text.attribute("text-anchor") == Some("middle")
+            }));
+            let suffix = format!("1 kW · {tag}");
+            assert!(texts.iter().any(|text| {
+                text.text()
+                    .is_some_and(|row| row.starts_with(&ribbon.name) && row.ends_with(&suffix))
+            }));
+        }
+        let mut appearance = document.sankey_appearance.clone();
+        let harness = Harness::builder().build_ui_state(
+            |ui, view: &mut SankeyView| {
+                view.show(ui, &chart, &mut None, &mut appearance);
+            },
+            SankeyView::default(),
+        );
+        for kind in chart.energy_kinds() {
+            harness.get_by_label(&EnergyKind::legend_entry(kind));
+        }
+    }
 
     #[test]
     fn keyboard_reveals_offscreen_items_and_pans_the_zoomed_chart() {
@@ -799,11 +895,14 @@ mod tests {
             .find(|ribbon| ribbon.name == name)
             .unwrap();
         let row = format!(
-            "{name} (#{}) · {}",
+            "{name} (#{}) · {} · ME",
             ribbon.id,
             Quantity::Energy.format_rate(ribbon.value)
         );
-        assert!(row.contains(" · -1") && row.ends_with("e-7 kW"), "{row}");
+        assert!(
+            row.contains(" · -1") && row.ends_with("e-7 kW · ME"),
+            "{row}"
+        );
         assert!(texts.iter().any(|node| node.text() == Some(row.as_str())));
         assert!(
             texts

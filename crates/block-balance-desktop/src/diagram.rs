@@ -169,6 +169,18 @@ pub fn draw_bfd(
         canvas::describe(ui, &response, "Block Flow canvas", &[], *selected);
         return response;
     }
+    ui.horizontal(|ui| {
+        for medium in [FlowMedium::Material, FlowMedium::Energy] {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+            port_marker(
+                ui.painter(),
+                rect.center(),
+                medium,
+                ui.visuals().text_color(),
+            );
+            ui.weak(format!("{} port", medium.label()));
+        }
+    });
     let scroll_area = ScrollArea::both().id_salt("bfd_scroll");
     let content = scroll_area.show(ui, |ui| {
         let blocks: BTreeMap<_, _> = document
@@ -354,11 +366,9 @@ pub fn draw_bfd(
                 } else {
                     Quantity::Energy
                 };
-                painter.circle_filled(
-                    origin + position.to_vec2(),
-                    3.2,
-                    flow_color(ui, quantity, Some(kind)),
-                );
+                let center = origin + position.to_vec2();
+                let color = flow_color(ui, quantity, Some(kind));
+                port_marker(&painter, center, medium, color);
             }
             control.on_hover_text(&block.name);
         }
@@ -373,16 +383,36 @@ pub fn draw_bfd(
     content.inner
 }
 
+fn port_marker(painter: &egui::Painter, center: Pos2, medium: FlowMedium, color: Color32) {
+    if medium == FlowMedium::Material {
+        painter.circle_filled(center, 3.2, color);
+    } else {
+        painter.add(Shape::convex_polygon(
+            [
+                vec2(0.0, -4.5),
+                vec2(4.5, 0.0),
+                vec2(0.0, 4.5),
+                vec2(-4.5, 0.0),
+            ]
+            .map(|offset| center + offset)
+            .to_vec(),
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
+
 fn flow_label(flow: &Flow, evaluation: &Evaluation) -> String {
+    let tag = flow.duty_kind().map_or("M", EnergyKind::tag);
     let values = [Quantity::Mass, Quantity::Energy]
         .into_iter()
         .filter_map(|quantity| label_rate(evaluation, quantity, flow.id))
         .collect::<Vec<_>>()
         .join(" · ");
     if values.is_empty() {
-        flow.name.clone()
+        format!("[{tag}] {}", flow.name)
     } else {
-        format!("{} · {values}", flow.name)
+        format!("[{tag}] {} · {values}", flow.name)
     }
 }
 

@@ -46,6 +46,19 @@ impl Ribbon {
             [self.from, self.to]
         }
     }
+
+    pub fn category_tag(&self) -> &'static str {
+        self.energy_kind
+            .map_or(EnergyKind::MATERIAL_TAG, EnergyKind::tag)
+    }
+
+    pub fn marker_position(&self) -> [f32; 2] {
+        if self.is_return {
+            let [a, b] = [self.points[2], self.points[3]];
+            return [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        }
+        self.points[self.points.len() / 2]
+    }
 }
 
 #[derive(Debug)]
@@ -254,12 +267,7 @@ impl Chart {
         };
         let legend: Vec<_> = energy_kinds
             .into_iter()
-            .map(|kind| {
-                (
-                    kind,
-                    kind.map_or(EnergyKind::MATERIAL_LABEL, EnergyKind::label),
-                )
-            })
+            .map(|kind| (kind, EnergyKind::legend_entry(kind)))
             .collect();
         let legend_width: f32 = legend
             .iter()
@@ -272,8 +280,13 @@ impl Chart {
             .ribbons
             .iter()
             .map(|ribbon| {
+                let category = if self.quantity == Quantity::Energy {
+                    format!(" · {}", ribbon.category_tag())
+                } else {
+                    String::new()
+                };
                 format!(
-                    "{} (#{}) · {}",
+                    "{} (#{}) · {}{category}",
                     ribbon.name,
                     ribbon.id,
                     self.quantity.format_rate(ribbon.value)
@@ -337,6 +350,17 @@ impl Chart {
             }
             let _ = writeln!(svg, "\"><title>{}{category}</title></polyline>", xml(row));
         }
+        if self.quantity == Quantity::Energy {
+            for ribbon in &self.ribbons {
+                let [x, y] = ribbon.marker_position();
+                let tag = ribbon.category_tag();
+                let _ = writeln!(
+                    svg,
+                    "<text x=\"{x}\" y=\"{}\" font-size=\"12\" font-weight=\"bold\" text-anchor=\"middle\" stroke=\"{background}\" stroke-width=\"4\" paint-order=\"stroke\">{tag}</text>",
+                    y + 4.0
+                );
+            }
+        }
         for (block, label) in self.blocks.iter().zip(&block_labels) {
             let _ = writeln!(
                 svg,
@@ -367,7 +391,7 @@ impl Chart {
                 x + 20.0,
                 self.height + 12.0
             );
-            x += legend_item_width(label);
+            x += legend_item_width(&label);
         }
         let _ = writeln!(
             svg,
