@@ -13,7 +13,7 @@ use super::{
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
 
-const HEATER_EQUATION: &str = "Q = UA * (T_utility - (T_in + T_out) / 2)";
+pub(super) const HEATER_EQUATION: &str = "Q = UA * (T_utility - (T_in + T_out) / 2)";
 const HEATER_ROUTINE: &str = "let driving_force = T_utility - (T_in + T_out) / 2
 if driving_force < 0 => 0
 else => UA * driving_force";
@@ -186,8 +186,7 @@ impl ModelBuilder {
             _ => return,
         };
         ui.separator();
-        let label = if let Some(definition) = current {
-            ui.label(format!("Definition · {}", definition.name));
+        let label = if current.is_some() {
             "Edit module source"
         } else {
             "Fork heat-transfer law"

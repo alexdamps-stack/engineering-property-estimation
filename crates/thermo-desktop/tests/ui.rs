@@ -4513,6 +4513,75 @@ fn module_builder_shared_entry_and_graph_controls() {
 }
 
 #[test]
+fn module_builder_guides_the_first_heater_in_each_theme() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness(app, egui::Theme::Light);
+    for label in [
+        "Custom Unit · Map worksheet cells to outlet pressure, temperature or duty.",
+        "Equation Model · Write equations for the outlet conditions and solve for unknowns.",
+        "Calculator · Use a portless worksheet to set other units' inputs.",
+        "Module assembly · Wire modules together in a visual heater model.",
+    ] {
+        h.get_by_label(label);
+    }
+
+    h.get_by_label("Open model builder").click();
+    h.run();
+    h.get_by_label("Starter heater checklist");
+    for role in [
+        "Process inlet",
+        "Heat-transfer law",
+        "Material/energy balance",
+        "Outlet properties",
+        "Process outlet",
+    ] {
+        h.get_by_label(&format!("Add {role}"));
+    }
+    h.get_by_label_contains("choose Back to flowsheet and Solve (F5)");
+    h.get_by_role_and_label(Role::TextInput, "Search modules")
+        .focus();
+    h.run();
+    h.event(Event::Text("unmatched catalog query".into()));
+    h.run();
+    h.get_by_label("No modules match. Clear the filter to see all modules.");
+    h.get_by_label("Clear filter").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Place Heat-transfer law");
+    assert!(h.get_by_label("Search modules").is_focused());
+
+    h.get_by_label("Load starter heater").click();
+    h.run();
+    h.get_by_label("Select Heat-transfer law").click();
+    h.run();
+    let relation = "Q = UA * (T_utility - (T_in + T_out) / 2)";
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        open_command_search(&mut h);
+        search_for(&mut h, theme);
+        h.get_by_role_and_label(Role::ListItem, theme)
+            .click_accesskit();
+        h.run();
+        h.get_by_label(relation);
+        h.get_by_label("Exposed on User unit");
+    }
+    h.get_by_label("Back to flowsheet").click();
+    h.run();
+    h.get_by_label(relation);
+    h.get_by_label("Exposed parameters");
+}
+
+#[test]
 fn module_graph_pointer_gestures_preserve_group_and_wire_undo() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -5318,7 +5387,14 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     assert_eq!(graph.links, initial_links);
     assert!(matches!(graph.modules[1].kind, ModuleKind::Authored { .. }));
     h.get_by_label("Inputs changed since the last solve");
-    let duty = h.get_by_label_contains("Q = ");
+    let duty = h
+        .get_all_by_role(Role::Label)
+        .find(|node| {
+            node.accesskit_node().data().value().is_some_and(|text| {
+                text.starts_with("Q = ") && (text.ends_with(" W") || text.ends_with(" kW"))
+            })
+        })
+        .expect("numeric duty result");
     assert_eq!(duty.accesskit_node().data().description(), Some("Stale"));
     h.get_by_label("Solve (F5)").click();
     h.step();

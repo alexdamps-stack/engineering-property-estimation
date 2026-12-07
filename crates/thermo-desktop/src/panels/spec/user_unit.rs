@@ -22,11 +22,23 @@ pub(in crate::panels) fn form(
     units: UnitDisplay,
 ) -> Option<(ModuleTarget, Id)> {
     let modes = [
-        "Choose a mode",
-        "Custom Unit",
-        "Equation Model",
-        "Calculator",
-        "Module assembly",
+        ("Choose a mode", ""),
+        (
+            "Custom Unit",
+            "Map worksheet cells to outlet pressure, temperature or duty.",
+        ),
+        (
+            "Equation Model",
+            "Write equations for the outlet conditions and solve for unknowns.",
+        ),
+        (
+            "Calculator",
+            "Use a portless worksheet to set other units' inputs.",
+        ),
+        (
+            "Module assembly",
+            "Wire modules together in a visual heater model.",
+        ),
     ];
     let current = match spec {
         UserUnitSpec::Unconfigured => 0,
@@ -37,10 +49,13 @@ pub(in crate::panels) fn form(
     };
     let mut selected = current;
     ComboBox::from_id_salt("user_unit_mode")
-        .selected_text(modes[current])
+        .selected_text(modes[current].0)
         .show_ui(ui, |ui| {
-            for (index, label) in modes.into_iter().enumerate().skip(1) {
-                ui.selectable_value(&mut selected, index, label);
+            for (index, (label, description)) in modes.into_iter().enumerate().skip(1) {
+                let choice = ui.selectable_value(&mut selected, index, label);
+                ui.ctx()
+                    .accesskit_node_builder(choice.id, |node| node.set_description(description));
+                choice.on_hover_text(description);
             }
         })
         .response
@@ -56,15 +71,17 @@ pub(in crate::panels) fn form(
     }
     match spec {
         UserUnitSpec::Unconfigured => {
-            ui.label(
-                "Open the model builder to assemble modules, or choose another operating mode.",
-            );
+            for (label, description) in modes.into_iter().skip(1) {
+                ui.label(format!("{label} · {description}"));
+            }
         }
         UserUnitSpec::Custom(custom) => custom_form(ui, custom, fs),
         UserUnitSpec::EquationModel(model) => equation_form(ui, model),
         UserUnitSpec::Calculator(calculator) => calculator_form(ui, calculator, fs),
         UserUnitSpec::ModuleAssembly(assembly) => {
-            return crate::model_builder::exposed_form(ui, assembly, units);
+            let locate = crate::model_builder::exposed_form(ui, assembly, units);
+            crate::model_builder::assembly_law_summary(ui, assembly);
+            return locate;
         }
     }
     None
