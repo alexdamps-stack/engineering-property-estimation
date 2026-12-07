@@ -108,6 +108,39 @@ Before any property calculation, the engine checks:
 - Mass closes by construction. When elements differ by more than 1e-6
   relative, the result carries a per-element warning, as in RYield.
 
+### Preliminary continuous yield reactor volume
+
+In the yield reactor's **Specifications**, enable **FEL sizing → Continuous volume**.
+Supply an independent, positive residence time in seconds, interpreted as space
+time based on actual feed at the reactor inlet including inerts. Yield
+specifications alone provide no reaction rate or design time. The screen uses
+\(V_{\mathrm{work}}=\dot V_{\mathrm{in}}\tau\), the space-time definition
+rearranged for volume. [Glavič, 2022, section 3.2 and Table 2](https://doi.org/10.3390/standards2010004).
+
+The inlet flow (m³/s) is the solved inlet molar flow multiplied by the single
+phase's molar volume at inlet temperature and absolute pressure. For vapor
+and supercritical feeds this volume comes from the solved package state. Liquid
+feeds use the package's engineering liquid density. The optional liquid fill
+fraction is working volume divided by gross internal vessel volume, with
+\(0<f\le1\). When supplied, \(V_{\mathrm{gross}}=V_{\mathrm{work}}/f\).
+For example, enter 75% in percent display or 0.75 in fractional display.
+Both volumes are in m³. Leaving the fraction blank gives the working volume
+only. Project JSON stores the inputs under the yield reactor's
+`spec.sizing` as `residence_time_s` and optional `fill_fraction`. The
+normal project solve stores the estimate or sizing diagnostic under
+`results.units.<id>.yield_reactor_sizing`.
+
+The screen assumes a steady continuous process and requires matching single-phase
+labels at the inlet and outlet. It applies the supplied time to the inlet volume rate
+without modeling changes in volumetric flow through the reactor. The estimate
+does not establish residence-time distribution, internal phase behavior,
+kinetic sufficiency, mixing, heat-transfer area, geometry, or mechanical
+design. Flow, time, and the calculated volumes must be finite and positive.
+Missing or unsupported volume data, multiphase streams, mismatched phase labels, and
+out-of-domain volume properties return a sizing diagnostic. The result flags
+an unassessed property domain. Sizing runs on the final solved streams and
+has no effect on yields, duties, or balances.
+
 ## Equilibrium and Gibbs reactors
 
 Both reactors minimize the Gibbs energy of one fluid phase,

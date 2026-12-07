@@ -8,6 +8,8 @@ use crate::{CalculationStatus, KindInfo, PaletteCategory, PortSpec, UnitKind};
 
 pub mod conversion_sizing;
 
+pub mod yield_sizing;
+
 pub(crate) fn info(kind: UnitKind) -> KindInfo {
     const SINGLE: [PortSpec; 2] = [PortSpec::inlet("in"), PortSpec::outlet("out")];
     const DUTY: [PortSpec; 1] = [PortSpec::energy_inlet("duty")];

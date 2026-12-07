@@ -1060,5 +1060,26 @@ pub(crate) fn solve_with_postprocessing<T>(
     }
     crate::control_valve::attach_results(&mut results, project, &calc, package, alternate);
     results.attach_conversion_reactor_sizing(&calc, &project.flowsheet, package, alternate);
+    for unit in project.flowsheet.units() {
+        let UnitSpec::YieldReactor {
+            sizing: Some(sizing),
+            ..
+        } = unit.spec
+        else {
+            continue;
+        };
+        let Some(result) = results.units.get_mut(&unit.id) else {
+            continue;
+        };
+        let stream = |port| {
+            let stream = project.flowsheet.stream_at(PortRef::new(unit.id, port))?;
+            calc.streams.get(&stream.id)
+        };
+        let effective_package = alternate
+            .filter(|_| calc.unit_uses_alternate_package(unit.id))
+            .unwrap_or(package);
+        result.yield_reactor_sizing =
+            Some(sizing.evaluate(stream(0), stream(1), effective_package.package()));
+    }
     Ok((results, postprocess(&calc, alternate)))
 }

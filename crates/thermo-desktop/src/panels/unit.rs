@@ -12,6 +12,7 @@ use flowsheet_core::units::heat_transport::{
 };
 use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
 use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimate;
+use flowsheet_core::units::reactors::yield_sizing::{YieldReactorSizingResult, YieldReactorVolumeBasis};
 use flowsheet_core::units::rotating::{CompressorSizingResult
 };
 use flowsheet_core::units::multiphase::DecanterSizingResult;
@@ -717,6 +718,43 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         .on_hover_text("Sum of generation × ideal-gas formation enthalpy at 298.15 K; negative when exothermic");
                     quantity_readout(ui, u, Quantity::Duty, reaction.standard_reaction_enthalpy_w, stale);
                     ui.end_row();
+                }
+                if let Some(sizing) = &r.yield_reactor_sizing {
+                    match sizing {
+                        YieldReactorSizingResult::Estimated(v) => {
+                            let basis = match v.basis {
+                                YieldReactorVolumeBasis::LiquidEngineeringDensity => "Engineering liquid density",
+                                YieldReactorVolumeBasis::VaporPackageVolume => "Package vapor volume",
+                                YieldReactorVolumeBasis::SupercriticalPackageVolume => "Package supercritical volume",
+                            };
+                            ui.label("Actual inlet volume basis");
+                            result_value(ui, RichText::new(basis), stale);
+                            ui.end_row();
+                            for (label, quantity, value) in [
+                                ("Inlet volume flow", Quantity::VolumeFlow, v.inlet_volume_flow_m3_s),
+                                ("FEL working volume", Quantity::Volume, v.working_volume_m3),
+                            ] {
+                                ui.label(label);
+                                quantity_readout(ui, u, quantity, value, stale);
+                                ui.end_row();
+                            }
+                            if let Some(volume) = v.gross_volume_m3 {
+                                ui.label("FEL gross internal volume");
+                                quantity_readout(ui, u, Quantity::Volume, volume, stale);
+                                ui.end_row();
+                            }
+                            if v.inlet_volume_domain_unassessed {
+                                ui.label("Inlet volume validity");
+                                result_warning(ui, "Property domain unassessed", stale);
+                                ui.end_row();
+                            }
+                        }
+                        YieldReactorSizingResult::Unavailable { diagnostic } => {
+                            ui.label("FEL sizing unavailable");
+                            result_warning(ui, diagnostic, stale);
+                            ui.end_row();
+                        }
+                    }
                 }
                 if let Some(m) = &r.rotating {
                     rotating_rows(ui, u, stale, m);

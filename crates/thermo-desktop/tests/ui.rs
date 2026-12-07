@@ -14171,6 +14171,7 @@ fn reactor_flowsheet() -> (FlowsheetApp, UnitId) {
             inerts: vec!["nitrogen".into()],
             thermal: SeparatorThermal::OutletTemperature(Some(500.0)),
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     for (a, b) in [(feed, conv), (conv, yld), (yld, product)] {

@@ -28,6 +28,38 @@ pub(super) fn form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
             u,
         );
     }
+    if let UnitSpec::YieldReactor { sizing, .. } = spec {
+        match choice(
+            ui,
+            "FEL sizing",
+            usize::from(sizing.is_some()),
+            &["Off", "Continuous volume"],
+        ) {
+            Some(0) => *sizing = None,
+            Some(_) => *sizing = Some(sizing.unwrap_or_default()),
+            None => {}
+        }
+        if let Some(basis) = sizing {
+            optional_field_starting_at(
+                ui,
+                "Inlet-based residence time",
+                &mut basis.residence_time_s,
+                Quantity::Time,
+                u,
+                true,
+                0.0,
+            );
+            optional_field_starting_at(
+                ui,
+                "Liquid fill fraction",
+                &mut basis.fill_fraction,
+                Quantity::Fraction,
+                u,
+                false,
+                0.0,
+            );
+        }
+    }
     match spec {
         UnitSpec::ConversionReactor {
             thermal,

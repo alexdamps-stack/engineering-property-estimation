@@ -10,6 +10,7 @@
 
 use flowsheet_core::units::heat_transport::HeatExchangerSizingBasis;
 use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorSizing;
+use flowsheet_core::units::reactors::yield_sizing::YieldReactorSizing;
 use flowsheet_core::{
     EnergySourceDuty, ExchangerSpec, MAX_IDENTIFIER, MixerPressure, PressureRise, PressureSpec,
     ReactionExtent, ReactionId, ReactionSetId, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -275,6 +276,8 @@ pub(crate) enum SpecRecord {
         inerts: Vec<String>,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<YieldReactorSizing>,
     },
     EquilibriumReactor {
         reaction_set: Option<u64>,
@@ -431,10 +434,14 @@ impl SpecRecord {
                 mass_yields,
                 thermal: t,
                 pressure_drop_pa,
+                sizing,
                 ..
             } => {
                 let mut v = vec![thermal(t), Some(*pressure_drop_pa)];
                 v.extend(mass_yields.iter().map(|y| Some(y.mass_yield)));
+                if let Some(sizing) = sizing {
+                    v.extend([sizing.residence_time_s, sizing.fill_fraction]);
+                }
                 v
             }
             SpecRecord::EquilibriumReactor {
@@ -652,6 +659,7 @@ impl From<&UnitSpec> for SpecRecord {
                 ref inerts,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => SpecRecord::YieldReactor {
                 mass_yields: mass_yields
                     .iter()
@@ -664,6 +672,7 @@ impl From<&UnitSpec> for SpecRecord {
                 inerts: inerts.clone(),
                 thermal: thermal_record(thermal),
                 pressure_drop_pa,
+                sizing,
             },
             UnitSpec::EquilibriumReactor {
                 reaction_set,
@@ -873,6 +882,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 inerts,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => UnitSpec::YieldReactor {
                 mass_yields: mass_yields
                     .into_iter()
@@ -881,6 +891,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 inerts,
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
+                sizing,
             },
             SpecRecord::EquilibriumReactor {
                 reaction_set,

@@ -1669,6 +1669,7 @@ fn calculate_unit(
             ref inerts,
             thermal,
             pressure_drop_pa,
+            ..
         } => {
             let chemistry = Chemistry::of(pkg).map_err(|e| e.to_string())?;
             let a = state(&inputs[0])?;

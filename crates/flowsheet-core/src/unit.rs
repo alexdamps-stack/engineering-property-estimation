@@ -661,6 +661,7 @@ impl UnitKind {
                     inerts: Vec::new(),
                     thermal: SeparatorThermal::OutletTemperature(None),
                     pressure_drop_pa: 0.0,
+                    sizing: None,
                 },
                 UnitKind::EquilibriumReactor => UnitSpec::EquilibriumReactor {
                     reaction_set: None,
@@ -1019,6 +1020,8 @@ pub enum UnitSpec {
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional independent sizing inputs, evaluated after the stream solve.
+        sizing: Option<crate::units::reactors::yield_sizing::YieldReactorSizing>,
     },
     /// Equilibrium reactor: the listed reactions reach chemical equilibrium.
     EquilibriumReactor {

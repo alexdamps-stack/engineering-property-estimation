@@ -102,6 +102,7 @@ fn yields() -> UnitSpec {
         inerts: vec!["nitrogen".into()],
         thermal: SeparatorThermal::OutletTemperature(Some(500.0)),
         pressure_drop_pa: 0.0,
+        sizing: None,
     }
 }
 

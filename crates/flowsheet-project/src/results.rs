@@ -9,6 +9,7 @@ use flowsheet_core::units::heat_transport::{
 use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
 use flowsheet_core::units::multiphase::{DecanterSizingResult, ThreePhaseSeparatorSizing};
 use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimate;
+use flowsheet_core::units::reactors::yield_sizing::YieldReactorSizingResult;
 use flowsheet_core::units::rotating::CompressorSizingResult;
 use flowsheet_core::units::simple_logical::TankSizing;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, PortRef, StreamId, UnitId, UnitSpec};
@@ -316,6 +317,9 @@ pub struct UnitResult {
     /// Optional post-solve volume estimate or its sizing-specific diagnostic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversion_reactor_sizing: Option<Result<ConversionReactorEstimate, String>>,
+    /// Optional FEL working and gross internal volumes for a yield reactor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_reactor_sizing: Option<YieldReactorSizingResult>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -1282,6 +1286,7 @@ impl ResultSet {
                         tank_sizing: u.tank_sizing.clone(),
                         fired_heater_sizing: u.fired_heater_sizing,
                         conversion_reactor_sizing: None,
+                        yield_reactor_sizing: None,
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1587,6 +1592,8 @@ impl ResultSet {
         for (id, u) in &self.units {
             if bad(u.duty_w)
                 || opt(u.transferred_duty_w)
+                || matches!(&u.yield_reactor_sizing, Some(YieldReactorSizingResult::Estimated(r))
+                    if r.numbers().any(bad))
                 || u.adjust
                     .is_some_and(|r| [r.input, r.measured, r.residual].into_iter().any(bad))
                 || u.balance_solve
