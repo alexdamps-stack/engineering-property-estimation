@@ -1373,6 +1373,7 @@ fn calculate_unit(
         UnitSpec::Separator {
             thermal,
             pressure_drop_pa,
+            ..
         } => {
             let a = state(&inputs[0])?;
             let n = positive_flow(&inputs[0])?;

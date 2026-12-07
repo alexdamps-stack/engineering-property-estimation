@@ -5,6 +5,7 @@ use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
+use flowsheet_core::units::separator_sizing::SeparatorSizingResult;
 use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
@@ -650,6 +651,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ui.label("Ideal choking limit (back pressure)");
                     quantity_readout(ui, u, Quantity::Pressure, relief.critical_back_pressure_pa, stale);
                     ui.end_row();
+                }
+                if let Some(sizing) = &r.separator_sizing {
+                    separator_sizing_rows(ui, u, stale, sizing);
                 }
                 // These quantities combine the solved duty with the current specification.
                 if !stale
@@ -1516,6 +1520,84 @@ fn three_phase_stage_rows(
 }
 
 /// Shaft power, isentropic states and intercooling of a rotating machine.
+fn separator_sizing_rows(ui: &mut Ui, u: UnitDisplay, stale: bool, sizing: &SeparatorSizingResult) {
+    use Quantity::{Area, Length, Velocity, Volume, VolumeFlow};
+    ui.label("FEL sizing");
+    ui.label("Vertical gravity separator");
+    ui.end_row();
+    match &sizing.vapor {
+        Ok(vapor) => {
+            for (label, quantity, value) in [
+                ("Vapor flow at outlet", VolumeFlow, vapor.flow_m3_s),
+                (
+                    "Allowable vapor velocity",
+                    Velocity,
+                    vapor.allowable_velocity_mps,
+                ),
+                ("Minimum free vapor area", Area, vapor.minimum_free_area_m2),
+                (
+                    "Equivalent free-area diameter",
+                    Length,
+                    vapor.equivalent_diameter_m,
+                ),
+            ] {
+                ui.label(label);
+                quantity_readout(ui, u, quantity, value, stale);
+                ui.end_row();
+            }
+            if !vapor.vapor_domain_assessed {
+                ui.label("Vapor properties applicability");
+                ui.label("Unassessed by the property package.");
+                ui.end_row();
+            }
+            if vapor
+                .density_basis
+                .as_ref()
+                .is_some_and(|d| !d.liquid_domain_assessed)
+            {
+                ui.label("Liquid density applicability for K");
+                ui.label("Unassessed by the property package.");
+                ui.end_row();
+            }
+        }
+        Err(issue) => {
+            ui.label("Vapor disengagement");
+            ui.label(issue.message());
+            ui.end_row();
+        }
+    }
+    match &sizing.liquid {
+        Ok(liquid) => {
+            for (label, quantity, value) in [
+                ("Liquid flow at outlet", VolumeFlow, liquid.flow_m3_s),
+                ("Liquid working volume", Volume, liquid.working_volume_m3),
+                (
+                    "Minimum gross internal volume",
+                    Volume,
+                    liquid.minimum_gross_volume_m3,
+                ),
+            ] {
+                ui.label(label);
+                quantity_readout(ui, u, quantity, value, stale);
+                ui.end_row();
+            }
+            ui.label("Engineering liquid density basis");
+            ui.label(&liquid.density_model);
+            ui.end_row();
+            if !liquid.density_domain_assessed {
+                ui.label("Liquid density applicability");
+                ui.label("Unassessed by the property package.");
+                ui.end_row();
+            }
+        }
+        Err(issue) => {
+            ui.label("Liquid holdup");
+            ui.label(issue.message());
+            ui.end_row();
+        }
+    }
+}
+
 fn rotating_rows(
     ui: &mut Ui,
     units: UnitDisplay,

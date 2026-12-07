@@ -235,6 +235,8 @@ pub(crate) enum SpecRecord {
     Separator {
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<flowsheet_core::units::separator_sizing::SeparatorSizingSpec>,
     },
     Splitter {
         fraction_to_first: Option<f64>,
@@ -356,11 +358,16 @@ impl SpecRecord {
             SpecRecord::HeatExchange {
                 thermal: t,
                 pressure_drop_pa,
-            }
-            | SpecRecord::Separator {
+            } => vec![thermal(t), Some(*pressure_drop_pa)],
+            SpecRecord::Separator {
                 thermal: t,
                 pressure_drop_pa,
-            } => vec![thermal(t), Some(*pressure_drop_pa)],
+                sizing,
+            } => {
+                let mut values = vec![thermal(t), Some(*pressure_drop_pa)];
+                values.extend(sizing.iter().flat_map(|basis| basis.numbers()).map(Some));
+                values
+            }
             SpecRecord::Valve { pressure: p } => vec![pressure(p)],
             SpecRecord::Splitter { fraction_to_first } => vec![*fraction_to_first],
             SpecRecord::HeatExchanger {
@@ -549,6 +556,7 @@ impl From<&UnitSpec> for SpecRecord {
             UnitSpec::Separator {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => SpecRecord::Separator {
                 thermal: match thermal {
                     SeparatorThermal::Adiabatic => ThermalRecord::Adiabatic,
@@ -556,6 +564,7 @@ impl From<&UnitSpec> for SpecRecord {
                     SeparatorThermal::Duty(q) => ThermalRecord::DutyW(q),
                 },
                 pressure_drop_pa,
+                sizing,
             },
             UnitSpec::Splitter { fraction_to_first } => SpecRecord::Splitter { fraction_to_first },
             UnitSpec::HeatExchanger {
@@ -753,6 +762,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
             SpecRecord::Separator {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => UnitSpec::Separator {
                 thermal: match thermal {
                     ThermalRecord::Adiabatic => SeparatorThermal::Adiabatic,
@@ -761,6 +771,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                     ThermalRecord::EnergyStream => return unexpected("energy_stream"),
                 },
                 pressure_drop_pa,
+                sizing,
             },
             SpecRecord::Splitter { fraction_to_first } => UnitSpec::Splitter { fraction_to_first },
             SpecRecord::HeatExchanger {
@@ -988,6 +999,7 @@ mod tests {
         let bad = SpecRecord::Separator {
             thermal: ThermalRecord::EnergyStream,
             pressure_drop_pa: 0.0,
+            sizing: None,
         };
         assert!(UnitSpec::try_from(bad).is_err());
     }

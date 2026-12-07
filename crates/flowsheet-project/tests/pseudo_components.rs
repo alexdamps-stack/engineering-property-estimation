@@ -62,6 +62,7 @@ fn pseudo_component_flash_closes_balances_and_survives_reload() {
         UnitSpec::Separator {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     project.feeds.insert(feed, x.clone());

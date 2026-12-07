@@ -281,6 +281,9 @@ pub struct UnitResult {
     /// Ideal nozzle estimate for a prescribed choked-gas relief case (#184).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relief_valve: Option<ReliefNozzleEstimate>,
+    /// Optional vertical vapor/liquid separator FEL screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separator_sizing: Option<flowsheet_core::units::separator_sizing::SeparatorSizingResult>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -1118,6 +1121,7 @@ impl ResultSet {
                             critical_back_pressure_pa: r.critical_back_pressure_pa,
                             subcritical: r.subcritical,
                         }),
+                        separator_sizing: None,
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1445,6 +1449,9 @@ impl ResultSet {
                 || u.relief_valve.is_some_and(|r| {
                     bad(r.ideal_throat_area_m2) || bad(r.critical_back_pressure_pa)
                 })
+                || u.separator_sizing
+                    .as_ref()
+                    .is_some_and(|r| r.numbers().any(bad))
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
                 || u.audit_residuals.as_ref().is_some_and(|r| {

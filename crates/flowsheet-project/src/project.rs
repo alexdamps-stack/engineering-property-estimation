@@ -948,5 +948,28 @@ pub fn solve_project(
     } else {
         results.attach_engineering_liquid_densities(&calc, package.package());
     }
+    for unit in project.flowsheet.units() {
+        let UnitSpec::Separator {
+            sizing: Some(basis),
+            ..
+        } = unit.spec
+        else {
+            continue;
+        };
+        let Some(result) = results.units.get_mut(&unit.id) else {
+            continue;
+        };
+        let outlet = |port| {
+            let stream = project.flowsheet.stream_at(PortRef::new(unit.id, port))?;
+            calc.streams.get(&stream.id)
+        };
+        let outlet_package = if calc.unit_uses_alternate_package(unit.id) {
+            alternate.unwrap_or(package)
+        } else {
+            package
+        };
+        result.separator_sizing =
+            Some(basis.evaluate(outlet(1), outlet(2), outlet_package.package()));
+    }
     Ok(results)
 }

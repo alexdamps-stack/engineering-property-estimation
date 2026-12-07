@@ -30,6 +30,7 @@ pub mod heat_transport;
 pub mod multiphase;
 pub mod reactors;
 pub mod rotating;
+pub mod separator_sizing;
 pub mod simple_logical;
 pub mod solids;
 mod transport;

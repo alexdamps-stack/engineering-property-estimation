@@ -782,6 +782,7 @@ fn core_default_spec(kind: UnitKind) -> UnitSpec {
         UnitKind::Separator => UnitSpec::Separator {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
         UnitKind::Splitter => UnitSpec::Splitter {
             fraction_to_first: None,
@@ -943,6 +944,8 @@ pub enum UnitSpec {
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional FEL sizing basis evaluated on solved project outlets.
+        sizing: Option<crate::units::separator_sizing::SeparatorSizingSpec>,
     },
     /// Splitter with two outlets (n − 1 = 1 split fraction).
     Splitter {

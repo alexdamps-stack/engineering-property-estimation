@@ -149,6 +149,7 @@ fn separator_thermal_modes_and_empty_outlet_have_closed_balances() {
             UnitSpec::Separator {
                 thermal,
                 pressure_drop_pa: 1e5,
+                sizing: None,
             },
             330.0,
             10.0,
@@ -189,6 +190,7 @@ fn separator_thermal_modes_and_empty_outlet_have_closed_balances() {
         UnitSpec::Separator {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
         330.0,
         10.0,
@@ -839,6 +841,7 @@ fn liquid_separator_and_zero_feed_network_behave_explicitly() {
         UnitSpec::Separator {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
         240.0,
         10.0,
@@ -1054,6 +1057,7 @@ fn zero_flow_streams_pass_through_downstream_units() {
         UnitSpec::Separator {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
         330.0,
         10.0,
@@ -1088,6 +1092,7 @@ fn zero_flow_streams_pass_through_downstream_units() {
             UnitSpec::Separator {
                 thermal: SeparatorThermal::Duty(Some(5e3)),
                 pressure_drop_pa: 0.0,
+                sizing: None,
             },
         ),
     ] {

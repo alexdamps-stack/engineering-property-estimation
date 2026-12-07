@@ -9,6 +9,7 @@ use eframe::egui::{
     Align, Color32, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder,
     accesskit::Action, vec2,
 };
+use flowsheet_core::units::separator_sizing::{SeparatorSizingSpec, VaporVelocityBasis};
 use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -212,7 +213,11 @@ pub(super) fn spec_form(
         UnitSpec::Separator {
             thermal,
             pressure_drop_pa,
-        } => vessel_thermal_fields(ui, thermal, pressure_drop_pa, u),
+            sizing,
+        } => {
+            vessel_thermal_fields(ui, thermal, pressure_drop_pa, u);
+            separator_sizing_fields(ui, sizing, u);
+        }
         UnitSpec::Splitter { fraction_to_first } => {
             opt_field(
                 ui,
@@ -486,6 +491,60 @@ pub(super) fn opt_field(
     optional_field(ui, label, value, q, u, true);
 }
 
+fn separator_sizing_fields(
+    ui: &mut Ui,
+    sizing: &mut Option<SeparatorSizingSpec>,
+    units: UnitDisplay,
+) {
+    let active = usize::from(sizing.is_some());
+    match choice(ui, "FEL sizing", active, &["Off", "Vertical gravity"]) {
+        Some(0) => *sizing = None,
+        Some(_) if sizing.is_none() => *sizing = Some(SeparatorSizingSpec::default()),
+        _ => {}
+    }
+    let Some(basis) = sizing else { return };
+    let current = usize::from(matches!(
+        basis.vapor_velocity,
+        VaporVelocityBasis::SoudersBrownKMps(_)
+    ));
+    if let Some(selected) = choice(
+        ui,
+        "Vapor basis",
+        current,
+        &["Allowable velocity", "Souders–Brown K"],
+    ) && selected != current
+    {
+        basis.vapor_velocity = if selected == 0 {
+            VaporVelocityBasis::AllowableVelocityMps(None)
+        } else {
+            VaporVelocityBasis::SoudersBrownKMps(None)
+        };
+    }
+    let (label, value) = match &mut basis.vapor_velocity {
+        VaporVelocityBasis::AllowableVelocityMps(value) => ("Allowable vapor velocity", value),
+        VaporVelocityBasis::SoudersBrownKMps(value) => ("Design K", value),
+    };
+    optional_field_from(ui, label, value, Quantity::Velocity, units, true, 0.0);
+    optional_field_from(
+        ui,
+        "Liquid holdup time",
+        &mut basis.liquid_holdup_s,
+        Quantity::Time,
+        units,
+        true,
+        0.0,
+    );
+    optional_field_from(
+        ui,
+        "Liquid operating fraction",
+        &mut basis.liquid_operating_fraction,
+        Quantity::Fraction,
+        units,
+        true,
+        0.0,
+    );
+}
+
 pub(super) fn optional_field(
     ui: &mut Ui,
     label: &str,
@@ -493,6 +552,18 @@ pub(super) fn optional_field(
     q: Quantity,
     u: UnitDisplay,
     required: bool,
+) {
+    optional_field_from(ui, label, value, q, u, required, starting_value(q));
+}
+
+fn optional_field_from(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Option<f64>,
+    q: Quantity,
+    u: UnitDisplay,
+    required: bool,
+    seed: f64,
 ) {
     let caption = ui.label(label);
     ui.horizontal(|ui| match value {
@@ -520,7 +591,7 @@ pub(super) fn optional_field(
                 let enter = ui
                     .button("Enter value")
                     .accessible_name(field_action_name("Enter", label))
-                    .on_hover_text("Enter a value (starts from standard conditions)");
+                    .on_hover_text("Enter a value");
                 FieldLookup::record(ui, label, &enter);
                 if enter.gained_focus() {
                     enter.scroll_to_me(None);
@@ -539,7 +610,7 @@ pub(super) fn optional_field(
                 button(ui)
             };
             if clicked {
-                *value = Some(starting_value(q));
+                *value = Some(seed);
             }
         }
     });
