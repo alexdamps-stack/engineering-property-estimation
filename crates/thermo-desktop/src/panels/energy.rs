@@ -307,7 +307,7 @@ fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
         .collect()
 }
 
-pub(super) fn energy_streams_tsv(ed: &mut Editor) -> String {
+pub(crate) fn energy_streams_tsv(ed: &mut Editor) -> String {
     use super::stream_table::write_delimited_row;
 
     let mut out = String::new();

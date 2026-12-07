@@ -26,7 +26,9 @@ mod stream_table;
 mod unit;
 mod utilities;
 
+pub(crate) use energy::energy_streams_tsv;
 use messages::messages;
+pub(crate) use messages::messages_tsv;
 pub(crate) use messages::{Message, MessageCounts, MessageFilter, MessageSeverity, messages_of};
 use project::project_shortcuts;
 pub(crate) use project::{
@@ -34,8 +36,15 @@ pub(crate) use project::{
     units_dropdown,
 };
 pub(crate) use reaction::ReactionEditor;
+pub(crate) use spec::columns::{
+    catalog_reason as column_catalog_reason, open_catalog as open_column_catalog,
+};
+pub(crate) use spec::spreadsheet::{
+    command_reason as worksheet_command_reason, execute_command as execute_worksheet_command,
+};
 use stream::stream_properties;
 pub(crate) use stream_rows::StreamTableRows;
+pub(crate) use stream_rows::open_stream_rows;
 use stream_table::stream_table;
 pub(crate) use stream_table::stream_table_export;
 pub use stream_table::stream_table_tsv;
@@ -334,7 +343,7 @@ pub(crate) fn bottom_panel(
             }
             let command = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    table_tools(ui, ed, *tab, items, *filter)
+                    table_tools(ui, ed, *tab)
                 })
                 .inner;
             (messages_tab, command)
@@ -403,31 +412,20 @@ pub(crate) fn bottom_panel(
         .or_else(|| message.map(BottomPanelAction::Message))
 }
 
-fn table_tools(
-    ui: &mut Ui,
-    ed: &mut Editor,
-    tab: BottomTab,
-    items: &[Message],
-    filter: MessageFilter,
-) -> Option<CommandId> {
+fn table_tools(ui: &mut Ui, ed: &mut Editor, tab: BottomTab) -> Option<CommandId> {
     let mut command = None;
-    if ui
-        .button("Copy")
+    let copy = match tab {
+        BottomTab::Messages => CommandId::CopyMessages,
+        BottomTab::StreamTable => CommandId::CopyTable,
+        BottomTab::EnergyStreams => CommandId::CopyEnergyStreams,
+    };
+    if copy
+        .command()
+        .button(ui, "Copy", copy.result_reason(ed))
         .on_hover_text("Copy the table as tab-separated text for spreadsheets")
         .clicked()
     {
-        let table = match tab {
-            BottomTab::Messages => Some((messages::messages_tsv(items, filter), "Messages")),
-            BottomTab::StreamTable => {
-                command = Some(CommandId::CopyTable);
-                None
-            }
-            BottomTab::EnergyStreams => Some((energy::energy_streams_tsv(ed), "Energy streams")),
-        };
-        if let Some((table, name)) = table {
-            ui.ctx().copy_text(table);
-            ed.status = Some(format!("{name} copied as tab-separated text."));
-        }
+        command = Some(copy);
     }
     if tab == BottomTab::StreamTable {
         egui::ComboBox::from_id_salt("stream_csv_separator")

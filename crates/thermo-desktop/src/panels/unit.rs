@@ -170,7 +170,7 @@ pub(super) fn unit_properties(
         UnitSpec::GibbsReactor { inerts, .. } => {
             sections.show(ui, INERTS, true, |ui| inerts_form(ui, inerts, components));
         }
-        UnitSpec::Columns(spec) => columns::extra_form(ui, sections, spec, u, components),
+        UnitSpec::Columns(spec) => columns::extra_form(ui, sections, id, spec, u, components),
         _ => {}
     }
     let lookup = FieldLookup::finish(ui);

@@ -7,6 +7,7 @@ use property_packages::{AminePackage, EquilibriumState};
 use thermo_types::{Phase, ValidityStatus};
 
 use super::{Draft, MAX_SAMPLES, Measurement, PropertyAnalysis, Report};
+use crate::app::commands::{AnalysisAction, CommandId};
 use crate::dropdown::dropdown;
 use crate::panels::{
     accessibility_bounds, finish_row, interaction_source, project_section, set_cell_role,
@@ -24,6 +25,7 @@ impl PropertyAnalysis {
     ) {
         let theme = Theme::for_ui(ui);
         let mut submitted = false;
+        let run_reason = self.command_reason(AnalysisAction::Run, Some(package));
         match package {
             Ok(package)
                 if package
@@ -34,7 +36,9 @@ impl PropertyAnalysis {
                 return;
             }
             Ok(package) if package.selection().variant == PackageChoice::EosCg2021 => {
-                ui.label("EOS-CG-2021 provides gas-branch properties only. Select an equilibrium property model to run TP analysis.");
+                if let Some(reason) = &run_reason {
+                    ui.label(reason);
+                }
             }
             Ok(package) => {
                 ui.label("Calculate at fixed absolute pressure with the project's default property model. Inputs and results stay in this session.");
@@ -46,19 +50,19 @@ impl PropertyAnalysis {
                 ) {
                     self.inputs_changed();
                 }
-                if ui
-                    .add_enabled(self.job.is_none(), egui::Button::new("Run analysis"))
+                let command = CommandId::Analysis(AnalysisAction::Run).command();
+                if command
+                    .button(ui, command.label, run_reason.as_deref())
                     .clicked()
                 {
-                    self.start(package, ui.ctx());
+                    self.execute(AnalysisAction::Run, package, ui.ctx());
                     submitted = true;
                 }
             }
-            Err(error) => {
-                ui.colored_label(
-                    theme.error,
-                    format!("Review the default property model before running analysis. {error}"),
-                );
+            Err(_) => {
+                if let Some(reason) = &run_reason {
+                    ui.colored_label(theme.error, reason);
+                }
             }
         }
         if self.job.is_some() {
@@ -101,25 +105,9 @@ impl PropertyAnalysis {
         if changed {
             self.inputs_changed();
         }
-        if ui.button("Estimate CO₂ partial pressure").clicked() {
-            let result = self
-                .draft
-                .first_temperature
-                .positive("Temperature", "K")
-                .and_then(|temperature| {
-                    let fractions = self.draft.parse_fractions(roster)?;
-                    prepared
-                        .package()
-                        .equilibrium_co2_partial_pressure(&fractions, temperature)
-                        .map_err(|error| error.to_string())
-                });
-            self.error = match result {
-                Ok(result) => {
-                    self.amine_result = Some((self.revision, result));
-                    None
-                }
-                Err(error) => Some(error),
-            };
+        let command = CommandId::Analysis(AnalysisAction::Estimate).command();
+        if command.button(ui, command.label, None).clicked() {
+            self.execute(AnalysisAction::Estimate, prepared, ui.ctx());
         }
         if let Some(error) = &self.error {
             ui.colored_label(theme.error, error);

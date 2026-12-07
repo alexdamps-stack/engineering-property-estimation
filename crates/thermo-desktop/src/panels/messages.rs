@@ -188,7 +188,7 @@ impl MessageFilter {
     }
 }
 
-pub(super) fn messages_tsv(items: &[Message], filter: MessageFilter) -> String {
+pub(crate) fn messages_tsv(items: &[Message], filter: MessageFilter) -> String {
     let mut out = String::new();
     write_delimited_row(&mut out, '\t', ["Severity", "Message"]);
     for item in items.iter().filter(|item| filter.includes(item)) {

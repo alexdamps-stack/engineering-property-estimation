@@ -320,11 +320,21 @@ fn results(app: &mut FlowsheetApp, ctx: &Context, query: &str) -> Vec<SearchResu
     let query = query.to_lowercase();
     let terms: Vec<_> = words(&query).collect();
     let mut ranked = Vec::new();
-    for id in CommandId::all() {
+    for id in CommandId::all()
+        .into_iter()
+        .chain(super::utility_profile_commands(&app.editor))
+    {
         let command = id.command();
         let label = command.menu_label(&app.editor);
         let key = label.to_lowercase();
-        if let Some(rank) = match_rank(&terms, &key) {
+        let rank = match_rank(&terms, &key).or_else(|| {
+            let aliases = id.specialist_search_terms();
+            if aliases.is_empty() {
+                return None;
+            }
+            match_rank(&terms, &format!("{key} {aliases}")).map(|rank| rank + 2)
+        });
+        if let Some(rank) = rank {
             ranked.push((
                 rank,
                 key,

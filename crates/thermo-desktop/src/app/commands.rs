@@ -8,7 +8,7 @@ use eframe::egui::{
     accesskit::{Action, HasPopup},
     gui_zoom::kb_shortcuts,
 };
-use flowsheet_core::UnitKind;
+use flowsheet_core::{PortDirection, PortMedium, PortRef, UnitKind, UnitSpec};
 
 use super::{FlowsheetApp, Pending, WorkspaceTab, palette_categories, palette_kinds};
 use crate::appearance::ThemePreset;
@@ -24,8 +24,11 @@ use crate::workspace_layout::LayoutPreset;
 
 mod dialog;
 mod search;
+mod specialist;
 pub(super) use dialog::CommandDialog;
 pub(super) use search::{SearchDialog, show_search};
+pub(super) use specialist::utility_profile_commands;
+pub(crate) use specialist::{AnalysisAction, ColumnCatalogAction, UtilityAction, WorksheetAction};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Workbench {
@@ -135,10 +138,8 @@ command_ids! {
     ConnectModulePorts,
     DisconnectModulePorts,
     EditModuleSource,
-    ShowValues,
     ShowInStreamTable,
     ShowInEnergyStreams,
-    Disconnect,
     Fit,
     ZoomOut,
     ZoomIn,
@@ -147,9 +148,13 @@ command_ids! {
     TogglePalette,
     ToggleResults,
     ToggleMinimap,
+    ToggleCanvasOnly,
     ApplyLayout(LayoutPreset) => LayoutPreset::ALL,
     ResetLayout,
     CopyTable,
+    CopyMessages,
+    CopyEnergyStreams,
+    StreamRows,
     ExportTable(CsvSeparator) => CsvSeparator::ALL,
     Overlay(StreamOverlay) => StreamOverlay::ALL,
     Theme(Option<ThemePreset>) => preferences::theme_options(),
@@ -166,9 +171,16 @@ command_ids! {
     Equipment,
     Components,
     PropertyModel,
+    EditComponents,
+    ChangeModel,
     EditReactions,
     Reaction(ReactionAction) => ReactionAction::ALL,
     Workbench(Workbench) => [Workbench::Utilities, Workbench::PropertyAnalysis],
+    Analysis(AnalysisAction) => AnalysisAction::ALL,
+    CalculatePhasePlot,
+    Worksheet(WorksheetAction) => WorksheetAction::ALL,
+    ColumnCatalog(ColumnCatalogAction) => ColumnCatalogAction::ALL,
+    Utility(UtilityAction) => UtilityAction::GENERAL,
     InventoryStudy,
     Shortcuts,
     SymbolReference,
@@ -191,6 +203,11 @@ pub(crate) enum Check {
 }
 
 impl CommandId {
+    pub(crate) fn result_reason(self, editor: &Editor) -> Option<&'static str> {
+        (self == Self::CopyEnergyStreams && editor.fs.energy_streams().next().is_none())
+            .then_some("Add an energy stream first.")
+    }
+
     pub(crate) fn command(self) -> Command {
         use Key::*;
         use Modifiers as M;
@@ -222,10 +239,8 @@ impl CommandId {
             Self::ConnectModulePorts => ("Connect module ports", None),
             Self::DisconnectModulePorts => ("Disconnect module ports…", None),
             Self::EditModuleSource => ("Edit module source", None),
-            Self::ShowValues => ("Show values", None),
             Self::ShowInStreamTable => ("Show in stream table", None),
             Self::ShowInEnergyStreams => ("Show in energy streams", None),
-            Self::Disconnect => ("Disconnect", None),
             Self::Fit => ("Fit view", plain(F)),
             Self::ZoomOut => ("Zoom out", plain(Minus)),
             Self::ZoomIn => ("Zoom in", plain(Plus)),
@@ -234,12 +249,13 @@ impl CommandId {
             Self::TogglePalette => ("Palette", None),
             Self::ToggleResults => ("Results", None),
             Self::ToggleMinimap => ("Minimap", None),
-            Self::ApplyLayout(preset) => (
-                preset.label(),
-                (preset == LayoutPreset::CanvasOnly).then(|| KeyboardShortcut::new(M::NONE, F11)),
-            ),
+            Self::ToggleCanvasOnly => ("Toggle canvas only", plain(F11)),
+            Self::ApplyLayout(preset) => (preset.label(), None),
             Self::ResetLayout => ("Reset layout", None),
             Self::CopyTable => ("Copy stream table (tab-separated)", None),
+            Self::CopyMessages => ("Copy messages (tab-separated)", None),
+            Self::CopyEnergyStreams => ("Copy energy streams (tab-separated)", None),
+            Self::StreamRows => ("Choose stream table rows", None),
             Self::ExportTable(CsvSeparator::Preferred) => ("Export stream table as CSV", None),
             Self::ExportTable(CsvSeparator::Comma) => ("Export stream table as CSV (comma)", None),
             Self::ExportTable(CsvSeparator::Semicolon) => {
@@ -263,6 +279,8 @@ impl CommandId {
             Self::Equipment => ("Equipment and streams…", None),
             Self::Components => ("Components…", None),
             Self::PropertyModel => ("Property model…", None),
+            Self::EditComponents => ("Edit components", None),
+            Self::ChangeModel => ("Change model", None),
             Self::EditReactions => ("Edit in Properties → Reactions", None),
             Self::Reaction(action) => (
                 match action {
@@ -277,6 +295,11 @@ impl CommandId {
             ),
             Self::Workbench(Workbench::Utilities) => ("Utilities…", None),
             Self::Workbench(Workbench::PropertyAnalysis) => ("Property analysis…", None),
+            Self::Analysis(action) => (action.label(), None),
+            Self::CalculatePhasePlot => ("Calculate phase plot", None),
+            Self::Worksheet(action) => (action.label(), None),
+            Self::ColumnCatalog(action) => (action.label(), None),
+            Self::Utility(action) => (action.label(), None),
             Self::InventoryStudy => ("PI inventory study…", None),
             Self::Shortcuts => ("Keyboard shortcuts", cmd(Slash)),
             Self::SymbolReference => ("Symbol reference (ISO 10628)", None),
@@ -297,6 +320,17 @@ impl CommandId {
 }
 
 impl Command {
+    pub(crate) fn button(&self, ui: &mut Ui, label: &str, reason: Option<&str>) -> Response {
+        let response = ui.add_enabled(reason.is_none(), egui::Button::new(label));
+        if let Some(reason) = reason {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(reason));
+            response.on_disabled_hover_text(reason)
+        } else {
+            response
+        }
+    }
+
     pub(crate) fn shortcut_label(&self, ctx: &Context) -> Option<String> {
         self.shortcut.map(|shortcut| format_shortcut(ctx, shortcut))
     }
@@ -344,12 +378,26 @@ impl Command {
         match self.id {
             CommandId::Undo if editor.can_undo() => editor.undo_label().into(),
             CommandId::Redo if editor.can_redo() => editor.redo_label().into(),
+            CommandId::Utility(action)
+                if let Some(id) = action.profile()
+                    && let Some(profile) = editor.utilities.profile(id) =>
+            {
+                format!("{} · {}", self.label, profile.name).into()
+            }
             _ => self.label.into(),
         }
     }
 
     pub(crate) fn disabled_reason(&self, app: &mut FlowsheetApp) -> Option<String> {
         use CommandId::*;
+        if matches!(
+            self.id,
+            Analysis(_) | Utility(_) | EditComponents | ChangeModel
+        ) && (app.editing_project_properties()
+            || app.workspace_tab == WorkspaceTab::Properties && app.model_editor.is_some())
+        {
+            return Some("Finish reviewing the current project settings first.".into());
+        }
         if self.id == OpenModelBuilder {
             return app.builder_entry_reason().map(str::to_owned);
         }
@@ -374,7 +422,9 @@ impl Command {
         }
         let editor = &mut app.editor;
         match self.id {
-            ApplyLayout(_) | ResetLayout | ToggleMinimap | Overlay(_) if in_builder => {
+            ApplyLayout(_) | ResetLayout | ToggleCanvasOnly | ToggleMinimap | Overlay(_)
+                if in_builder =>
+            {
                 Some("This control applies to the flowsheet.".into())
             }
             Undo if !editor.can_undo() => Some("Nothing to undo.".into()),
@@ -389,13 +439,13 @@ impl Command {
                 Some("Select a unit on the canvas first.".into())
             }
             Paste if !editor.can_paste() => Some("Copy or cut a unit first.".into()),
-            Delete | Rename | Disconnect | OpenInspector | ShowValues | ShowInStreamTable
-            | ShowInEnergyStreams
+            Delete | Rename | OpenInspector | ShowInStreamTable | ShowInEnergyStreams
+            | CalculatePhasePlot | Worksheet(_) | ColumnCatalog(_)
                 if app.workspace_tab == WorkspaceTab::ModelBuilder =>
             {
                 Some("Open the flowsheet first.".into())
             }
-            Delete | Rename | Disconnect if app.workspace_tab == WorkspaceTab::Properties => {
+            Delete | Rename if app.workspace_tab == WorkspaceTab::Properties => {
                 Some("Open the flowsheet to edit the selection.".into())
             }
             SelectAll if editor.fs.units().next().is_none() => {
@@ -407,16 +457,11 @@ impl Command {
                 let count = arrangement.minimum_units();
                 Some(format!("Select at least {count} units on the canvas."))
             }
-            Rename | ShowValues | ShowInStreamTable | ShowInEnergyStreams | Disconnect
-                if editor.selection_count() > 1 =>
-            {
+            Rename | ShowInStreamTable | ShowInEnergyStreams if editor.selection_count() > 1 => {
                 Some("Select a single item first.".into())
             }
             Delete | Rename | OpenInspector | ShowInStreamTable if editor.selection.is_none() => {
                 Some("Select equipment or a stream first.".into())
-            }
-            ShowValues | Disconnect if !matches!(editor.selection, Some(Selection::Stream(_))) => {
-                Some("Select a stream first.".into())
             }
             ShowInStreamTable
                 if matches!(editor.selection, Some(Selection::Stream(id))
@@ -444,7 +489,8 @@ impl Command {
                         .map(str::to_owned)
                 }
             }
-            Components | PropertyModel | EditReactions | Workbench(_) | InventoryStudy
+            Components | PropertyModel | EditComponents | ChangeModel | EditReactions
+            | Workbench(_) | InventoryStudy
                 if editor.package.is_none() =>
             {
                 Some("Create or open a project first.".into())
@@ -456,6 +502,36 @@ impl Command {
             }
             Solve => solve_disabled_reason(editor),
             CancelSolve if !editor.is_solving() => Some("No calculation is running.".into()),
+            CopyTable | CopyMessages | CopyEnergyStreams | StreamRows | ExportTable(_)
+                if in_builder =>
+            {
+                Some("Open the flowsheet first.".into())
+            }
+            CopyTable | CopyMessages | CopyEnergyStreams | StreamRows | ExportTable(_) => {
+                self.id.result_reason(editor).map(str::to_owned)
+            }
+            Analysis(action) => {
+                let package = editor
+                    .package
+                    .as_ref()
+                    .map(|p| &editor.package_cache.get(p).built);
+                app.property_analysis.command_reason(action, package)
+            }
+            CalculatePhasePlot => {
+                match editor.selection.filter(|_| editor.selection_count() == 1) {
+                    Some(Selection::Stream(id))
+                        if editor.fs.stream_medium(id) == Some(PortMedium::Material) =>
+                    {
+                        editor.phase_plot_reason(id)
+                    }
+                    _ => Some("Select a single material stream first.".into()),
+                }
+            }
+            Worksheet(action) => panels::worksheet_command_reason(editor, action),
+            ColumnCatalog(action) => {
+                panels::column_catalog_reason(editor, action).map(str::to_owned)
+            }
+            Utility(action) => app.utility_manager.command_reason(editor, action),
             _ => None,
         }
     }
@@ -464,6 +540,9 @@ impl Command {
         match self.id {
             CommandId::AutoSolve => Check::Checkbox(app.editor.auto_solve),
             CommandId::ToggleMinimap => Check::Checkbox(app.minimap_visible()),
+            CommandId::ToggleCanvasOnly => {
+                Check::Checkbox(app.workspace_layout.preset() == Some(LayoutPreset::CanvasOnly))
+            }
             CommandId::ToggleInspector => {
                 Check::Checkbox(app.workspace_layout.panels.inspector.visible)
             }
@@ -571,9 +650,8 @@ impl Command {
                 }
                 ctx.request_repaint();
             }
-            Disconnect => app.editor.delete_selection(),
             Rename => app.command_dialog = CommandDialog::rename(&app.editor, return_focus),
-            OpenInspector | ShowValues => {
+            OpenInspector => {
                 if app.workspace_tab == WorkspaceTab::Properties {
                     app.select_workspace_tab(WorkspaceTab::Flowsheet);
                     app.reveal_target = app.editor.selection;
@@ -619,6 +697,11 @@ impl Command {
             ToggleInspector => app.workspace_layout.panels.inspector.visible ^= true,
             TogglePalette => app.workspace_layout.panels.palette.visible ^= true,
             ToggleResults => app.workspace_layout.panels.results.visible ^= true,
+            ToggleCanvasOnly => {
+                app.workspace_layout.toggle_canvas_only();
+                app.select_workspace_tab(WorkspaceTab::Flowsheet);
+                ctx.request_repaint();
+            }
             ApplyLayout(preset) => {
                 app.workspace_layout.apply(preset);
                 app.select_workspace_tab(WorkspaceTab::Flowsheet);
@@ -632,6 +715,26 @@ impl Command {
                 ctx.copy_text(panels::stream_table_tsv(&mut app.editor));
                 app.editor.status = Some("Stream table copied as tab-separated text.".into());
                 ctx.request_repaint();
+            }
+            CopyMessages | CopyEnergyStreams => {
+                let (table, name) = if self.id == CopyMessages {
+                    let items = panels::messages_of(&mut app.editor);
+                    (panels::messages_tsv(&items, app.message_filter), "Messages")
+                } else {
+                    (
+                        panels::energy_streams_tsv(&mut app.editor),
+                        "Energy streams",
+                    )
+                };
+                ctx.copy_text(table);
+                app.editor.status = Some(format!("{name} copied as tab-separated text."));
+                ctx.request_repaint();
+            }
+            StreamRows => {
+                app.select_workspace_tab(WorkspaceTab::Flowsheet);
+                app.workspace_layout.panels.results.visible = true;
+                app.bottom_tab = panels::BottomTab::StreamTable;
+                panels::open_stream_rows(ctx);
             }
             ExportTable(separator) => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -696,7 +799,9 @@ impl Command {
             ConnectEnergy => {
                 app.select_workspace_tab(WorkspaceTab::Flowsheet);
                 app.workspace_layout.panels.inspector.visible = true;
-                app.canvas_dialog = Some(CanvasDialog::connect_energy(trigger(), None));
+                let mut ports = selected_energy_ports(&app.editor);
+                let anchor = ports.next().filter(|_| ports.next().is_none());
+                app.canvas_dialog = Some(CanvasDialog::connect_energy(trigger(), anchor));
             }
             Solve => app.editor.start_solve(Some(ctx.clone())),
             CancelSolve => app.editor.cancel_solve(),
@@ -704,6 +809,12 @@ impl Command {
             Equipment => app.canvas_dialog = Some(CanvasDialog::select(trigger())),
             Components => app.open_properties_section(PropertiesSection::Components),
             PropertyModel => app.open_properties_section(PropertiesSection::PropertyModel),
+            EditComponents => {
+                app.handle_project_action(Some(panels::ProjectAction::EditComponents(trigger())))
+            }
+            ChangeModel => {
+                app.handle_project_action(Some(panels::ProjectAction::ChangeModel(trigger())))
+            }
             EditReactions => {
                 if let Some(unit) = selected_reactor(&app.editor) {
                     app.open_reactions(unit.spec.reaction_set().and_then(|(_, id)| id), None);
@@ -712,6 +823,40 @@ impl Command {
             Reaction(action) => app
                 .reaction_editor
                 .execute(action, &mut app.editor, trigger()),
+            Utility(action) => {
+                app.open_properties_section(PropertiesSection::Utilities);
+                app.utility_manager.execute(&mut app.editor, action);
+                ctx.request_repaint();
+            }
+            Analysis(action) => {
+                app.open_properties_section(PropertiesSection::PropertyAnalysis);
+                if let Some(package) = &app.editor.package
+                    && let Ok(package) = &app.editor.package_cache.get(package).built
+                {
+                    app.property_analysis.execute(action, package, ctx);
+                }
+                ctx.request_repaint();
+            }
+            CalculatePhasePlot => {
+                if let Some(Selection::Stream(id)) = app.editor.selection {
+                    app.reveal_selection(Selection::Stream(id));
+                    app.editor.calculate_phase_plot(id, ctx);
+                }
+            }
+            Worksheet(action) => {
+                if let Some(Selection::Unit(id)) = app.editor.selection {
+                    if action.opens_inspector() {
+                        app.reveal_selection(Selection::Unit(id));
+                    }
+                    panels::execute_worksheet_command(&mut app.editor, ctx, id, action);
+                }
+            }
+            ColumnCatalog(action) => {
+                if let Some(Selection::Unit(id)) = app.editor.selection {
+                    app.reveal_selection(Selection::Unit(id));
+                    panels::open_column_catalog(&app.editor, ctx, id, action);
+                }
+            }
             Workbench(workbench) => {
                 app.open_properties_section(match workbench {
                     self::Workbench::Utilities => PropertiesSection::Utilities,
@@ -770,12 +915,35 @@ pub(super) fn inspector_items(app: &mut FlowsheetApp) -> Vec<(Command, Option<St
     };
     items
         .iter()
-        .map(|&id| {
+        .copied()
+        .chain(selection_specialist_items(&app.editor))
+        .map(|id| {
             let command = id.command();
             let disabled = command.disabled_reason(app);
             (command, disabled)
         })
         .collect()
+}
+
+fn selection_specialist_items(editor: &Editor) -> Vec<CommandId> {
+    use CommandId::*;
+    if editor.selection_count() != 1 {
+        return Vec::new();
+    }
+    match editor.selection {
+        Some(Selection::Unit(id)) => match editor.fs.unit(id).map(|unit| &unit.spec) {
+            Some(UnitSpec::Columns(_)) => ColumnCatalogAction::ALL.map(ColumnCatalog).to_vec(),
+            Some(UnitSpec::SimpleLogical(
+                flowsheet_core::units::SimpleLogicalSpec::Spreadsheet(_),
+            )) => WorksheetAction::ALL.map(Worksheet).to_vec(),
+            _ => Vec::new(),
+        },
+        Some(Selection::Stream(id)) if editor.fs.stream_medium(id) == Some(PortMedium::Energy) => {
+            vec![CopyEnergyStreams]
+        }
+        Some(Selection::Stream(_)) => vec![CalculatePhasePlot, CopyTable, StreamRows],
+        None => Vec::new(),
+    }
 }
 
 fn selected_reactor(editor: &Editor) -> Option<&flowsheet_core::Unit> {
@@ -797,6 +965,27 @@ fn stream_table_command(editor: &Editor, id: flowsheet_core::StreamId) -> Comman
     } else {
         CommandId::ShowInStreamTable
     }
+}
+
+fn selected_energy_ports(editor: &Editor) -> impl Iterator<Item = (PortRef, PortDirection)> + '_ {
+    editor
+        .selection
+        .filter(|_| editor.selection_count() == 1)
+        .and_then(|item| match item {
+            Selection::Unit(id) => editor.fs.unit(id),
+            Selection::Stream(_) => None,
+        })
+        .into_iter()
+        .flat_map(move |unit| {
+            unit.ports()
+                .into_iter()
+                .enumerate()
+                .filter_map(move |(index, spec)| {
+                    let port = PortRef::new(unit.id, index);
+                    (spec.medium == PortMedium::Energy && editor.fs.stream_at(port).is_none())
+                        .then_some((port, spec.direction))
+                })
+        })
 }
 
 pub(super) fn active_zoom(app: &FlowsheetApp) -> f32 {
@@ -865,7 +1054,7 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     if app.dialog_open() || app.editing_project_properties() {
         return;
     }
-    let canvas_only = ApplyLayout(LayoutPreset::CanvasOnly).command();
+    let canvas_only = ToggleCanvasOnly.command();
     let fresh_f11 = ctx.input(|input| {
         input.events.iter().any(|event| {
             matches!(
@@ -880,9 +1069,7 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
         })
     });
     if fresh_f11 && canvas_only.disabled_reason(app).is_none() && canvas_only.take_shortcut(ctx) {
-        app.workspace_layout.toggle_canvas_only();
-        app.select_workspace_tab(WorkspaceTab::Flowsheet);
-        ctx.request_repaint();
+        canvas_only.execute(app, ctx, None);
     }
     let solve = Solve.command();
     if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
@@ -965,7 +1152,7 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
             ZoomOut,
             ZoomIn,
             Fit,
-            ApplyLayout(LayoutPreset::CanvasOnly),
+            ToggleCanvasOnly,
             Shortcuts,
             ScaleUp,
             ScaleDown,
@@ -986,6 +1173,11 @@ pub(crate) fn show_shortcuts(ui: &mut Ui) {
         ] {
             ui.label(label);
             ui.label(shortcut);
+            ui.end_row();
+        }
+        for id in [ToggleInspector, TogglePalette, ToggleResults] {
+            ui.label(id.command().label);
+            ui.label("View menu");
             ui.end_row();
         }
     });
@@ -1095,13 +1287,14 @@ pub(super) fn canvas_menu(
                     if selected_reactor(&app.editor).is_some() {
                         rows(app, ui, &[EditReactions]);
                     }
+                    rows(app, ui, &[OpenInspector, Rename, Connect]);
+                    if selected_energy_ports(&app.editor).next().is_some() {
+                        rows(app, ui, &[ConnectEnergy]);
+                    }
                     rows(
                         app,
                         ui,
                         &[
-                            OpenInspector,
-                            Rename,
-                            Connect,
                             ShowInStreamTable,
                             Cut,
                             Copy,
@@ -1112,7 +1305,7 @@ pub(super) fn canvas_menu(
                 }
                 Some(Selection::Stream(id)) => {
                     let table = stream_table_command(&app.editor, id);
-                    rows(app, ui, &[ShowValues, table, Disconnect])
+                    rows(app, ui, &[OpenInspector, table, Delete])
                 }
                 None => {
                     menu_bar::submenu(ui, "Add unit here", |ui| {
@@ -1134,6 +1327,7 @@ pub(super) fn canvas_menu(
                     });
                 }
             }
+            rows(app, ui, &selection_specialist_items(&app.editor));
         });
     if popup.is_some_and(|popup| popup.response.should_close())
         && !ctx.input(|input| input.pointer.any_click())

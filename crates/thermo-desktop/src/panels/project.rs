@@ -13,6 +13,7 @@ use thermo_data::{ComponentDatabase, LiquidDatabase};
 use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
 
 use super::ProjectAction;
+use crate::app::commands::CommandId;
 use crate::component_picker::component_database;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
@@ -123,15 +124,22 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
     ui.separator();
     ui.strong(format!("Default model · {}", package.variant.label()));
     if package.variant == PackageChoice::Amine {
-        ui.label("Pressure screening only. Open Property analysis from the Properties menu.");
+        ui.label("Pressure screening only. Open Property analysis from the Tools menu.");
     }
-    let change = ui.button("Change model");
-    let edit = ui.button("Edit components");
+    let change = CommandId::ChangeModel.command();
+    let edit = CommandId::EditComponents.command();
+    let change = change.button(ui, change.label, None);
+    let edit = edit.button(ui, edit.label, None);
     if change.clicked() {
-        Some(ProjectAction::ChangeModel(change.id))
+        Some(ProjectAction::SelectionCommand(
+            CommandId::ChangeModel,
+            change,
+        ))
     } else {
-        edit.clicked()
-            .then_some(ProjectAction::EditComponents(edit.id))
+        edit.clicked().then_some(ProjectAction::SelectionCommand(
+            CommandId::EditComponents,
+            edit,
+        ))
     }
 }
 
@@ -174,12 +182,16 @@ pub(crate) fn project_properties(
                 let edit = ui
                     .horizontal_wrapped(|ui| {
                         ui.add(egui::Label::new(package.components.join(", ")).wrap());
-                        ui.button("Edit components")
+                        let command = CommandId::EditComponents.command();
+                        command.button(ui, command.label, None)
                     })
                     .inner;
                 reveal_control(&edit, reveal);
                 if edit.clicked() {
-                    action = Some(ProjectAction::EditComponents(edit.id));
+                    action = Some(ProjectAction::SelectionCommand(
+                        CommandId::EditComponents,
+                        edit,
+                    ));
                 }
             }
             PropertyModel => {
@@ -232,7 +244,8 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
     let change = ui
         .horizontal(|ui| {
             ui.strong(package.variant.label());
-            ui.button("Change model")
+            let command = CommandId::ChangeModel.command();
+            command.button(ui, command.label, None)
         })
         .inner;
     reveal_control(&change, reveal);
@@ -271,7 +284,10 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
     }
 
     if change.clicked() {
-        Some(ProjectAction::ChangeModel(change.id))
+        Some(ProjectAction::SelectionCommand(
+            CommandId::ChangeModel,
+            change,
+        ))
     } else {
         cutter.map(ProjectAction::ShowCutter)
     }

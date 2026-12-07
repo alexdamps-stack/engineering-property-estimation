@@ -975,8 +975,16 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     let ed = h.state().editor();
     let profile = ed.utilities.default_for(UtilityService::SteamLp).unwrap();
     assert_eq!(ed.utilities.effective_profile(&ed.fs, id), Some(profile));
-    click(&mut h, Role::Button, "Delete Site steam");
-    h.get_by_label_contains("Change that stream's profile first");
+    let delete = h.get_by_role_and_label(Role::Button, "Delete Site steam");
+    assert!(delete.accesskit_node().is_disabled());
+    assert!(
+        delete
+            .accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .contains("Change that stream's profile first")
+    );
 
     click(&mut h, Role::Tab, "Flowsheet");
     let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
@@ -1618,6 +1626,7 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
     h.run();
     h.get_by_label("Default model · Amine Package — Experimental");
+    h.get_by_label("Pressure screening only. Open Property analysis from the Tools menu.");
     assert!(h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
     h.get_by_role_and_label(Role::MenuItem, "Flowsheet").click();
     h.run();
@@ -1627,9 +1636,10 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     );
     key(&mut h, Key::Escape);
 
-    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_role_and_label(Role::MenuItem, "Property analysis…")
+        .click();
     h.run();
-    select_property_section(&mut h, "Property analysis");
     h.get_by_label("Experimental CO₂ partial-pressure screening");
     open_units_preferences(&mut h);
     choose_preference(&mut h, "Decimal separator", "Comma (,)");
@@ -1645,7 +1655,9 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     ] {
         fill(&mut h, field, value);
     }
-    h.get_by_label("Estimate CO₂ partial pressure").click();
+    open_command_search(&mut h);
+    search_for(&mut h, "estimate co");
+    key(&mut h, Key::Enter);
     h.run();
     h.get_by_label("Experimental result");
     h.get_by_label_contains("Equilibrium CO₂ partial pressure · 2,7");
@@ -3142,6 +3154,213 @@ fn command_search_lists_layout_presets_and_reset() {
 }
 
 #[test]
+fn canvas_only_toggle_matches_menu_search_and_f11() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    choose_layout(&mut h, "Inspect");
+    let inspect = h.state().editor().canvas_rect;
+    key(&mut h, Key::F11);
+    assert_eq!(layout_name(&h), "Canvas only");
+    open_menu_path(&mut h, &["View"]);
+    for label in ["Inspector", "Palette", "Results"] {
+        h.get_by_role_and_label(Role::MenuItemCheckBox, label);
+    }
+    h.get_by_role_and_label(Role::MenuItemCheckBox, "Toggle canvas only")
+        .click();
+    h.run();
+    assert_eq!(layout_name(&h), "Inspect");
+    assert_eq!(h.state().editor().canvas_rect, inspect);
+
+    for expected in ["Canvas only", "Inspect"] {
+        open_command_search(&mut h);
+        search_for(&mut h, "Toggle canvas only");
+        key(&mut h, Key::Enter);
+        assert_eq!(layout_name(&h), expected);
+    }
+    open_menu_path(&mut h, &["View", "Layout"]);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Canvas only")
+        .click();
+    h.run();
+    open_command_search(&mut h);
+    search_for(&mut h, "Canvas only");
+    h.get_by_role_and_label(Role::ListItem, "Canvas only")
+        .click_accesskit();
+    h.run();
+    assert_eq!(layout_name(&h), "Canvas only");
+    key(&mut h, Key::F11);
+    assert_eq!(layout_name(&h), "Inspect");
+    open_menu_path(&mut h, &["View", "Interface scale"]);
+    for label in [
+        "Increase interface scale",
+        "Decrease interface scale",
+        "Reset interface scale",
+    ] {
+        h.get_by_role_and_label(Role::MenuItem, label);
+    }
+}
+
+#[test]
+fn unit_context_seeds_energy_connection_with_the_selected_port() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let source = app
+        .editor_mut()
+        .add_unit_at(UnitKind::EnergySource, egui::pos2(230.0, -180.0));
+    app.editor_mut()
+        .add_unit_at(UnitKind::EnergySink, egui::pos2(390.0, -180.0));
+    let tag = app.editor().fs.unit(source).unwrap().name.clone();
+    app.editor_mut().select(Some(Selection::Unit(source)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::Menu);
+    h.get_by_role_and_label(Role::Menu, "Unit context menu")
+        .get_by_role_and_label(Role::MenuItem, "Connect energy stream…")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, "Connect energy stream");
+    let outlet = dropdown_trigger(&h, "Source outlet");
+    assert!(
+        outlet
+            .accesskit_node()
+            .data()
+            .value()
+            .unwrap_or_default()
+            .contains(&tag)
+    );
+}
+
+#[test]
+fn specialist_actions_use_search_and_selected_target_menus() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let sheet = app
+        .editor_mut()
+        .add_unit_at(UnitKind::Spreadsheet, egui::pos2(360.0, 340.0));
+    app.editor_mut().select(Some(Selection::Unit(sheet)));
+    let mut h = harness(app, egui::Theme::Light);
+
+    let reason = "Add a numeric cell that can be exported via Set.";
+    let set = h.get_by_role_and_label(Role::ComboBox, "Export cell via Set");
+    assert!(set.accesskit_node().is_disabled());
+    assert_eq!(set.accesskit_node().data().description(), Some(reason));
+    open_menu_path(&mut h, &["Tools", "Worksheet"]);
+    assert_eq!(
+        h.get_by_role_and_label(Role::MenuItem, "Export cell via Set")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some(reason)
+    );
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::Escape);
+    open_command_search(&mut h);
+    search_for(&mut h, "export cell via set");
+    assert_eq!(
+        h.get_by_role_and_label(Role::ListItem, "Export cell via Set")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Commands. Add a numeric cell that can be exported via Set.")
+    );
+    search_for(&mut h, "worksheet csv");
+    assert!(
+        !h.get_by_role_and_label(Role::ListItem, "Replace cells from CSV…")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_role_and_label(Role::ListItem, "Export values to CSV…");
+    search_for(&mut h, "open worksheet");
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Back to flowsheet")
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    h.get_by_role_and_label(Role::Button, "Inspector actions")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::MenuItem, "Replace cells from CSV…");
+    key(&mut h, Key::Escape);
+
+    open_command_search(&mut h);
+    search_for(&mut h, "copy messages");
+    key(&mut h, Key::Enter);
+    assert!(
+        h.state()
+            .editor()
+            .status
+            .as_deref()
+            .is_some_and(|text| text.starts_with("Messages copied"))
+    );
+    open_command_search(&mut h);
+    search_for(&mut h, "choose stream table rows");
+    key(&mut h, Key::Enter);
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "Status");
+    key(&mut h, Key::Escape);
+
+    open_command_search(&mut h);
+    search_for(&mut h, "new utility profile");
+    key(&mut h, Key::Enter);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Save profile");
+    open_command_search(&mut h);
+    search_for(&mut h, "cancel utility profile edit");
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Save profile")
+            .is_none()
+    );
+    open_command_search(&mut h);
+    search_for(&mut h, "run analysis");
+    key(&mut h, Key::Enter);
+    h.get_by_label_contains("Enter a mole fraction from 0 to 1 for");
+}
+
+#[test]
+fn column_catalog_command_opens_a_collapsed_internals_section() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let column = app
+        .editor_mut()
+        .add_unit_at(UnitKind::DistillationColumn, egui::pos2(360.0, 340.0));
+    app.editor_mut().select(Some(Selection::Unit(column)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::Button, "Jump to Packing")
+        .click();
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Packing")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Browse local catalog")
+            .is_none()
+    );
+    open_command_search(&mut h);
+    search_for(&mut h, "browse packings");
+    let item = h.get_by_role_and_label(Role::ListItem, "Browse packings");
+    assert!(item.accesskit_node().is_disabled());
+    search_for(&mut h, "browse local catalog");
+    key(&mut h, Key::Enter);
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, "Local internals catalog");
+}
+
+#[test]
 fn properties_commands_reveal_and_focus_stream_results() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -3180,11 +3399,7 @@ fn properties_commands_reveal_and_focus_stream_results() {
         h.get_by_role_and_label(Role::Tab, "Properties").click();
         h.run();
         open_command_search(&mut h);
-        for (label, query) in [
-            ("Delete", "delete"),
-            ("Rename tag…", "rename"),
-            ("Disconnect", "disconnect"),
-        ] {
+        for (label, query) in [("Delete", "delete"), ("Rename tag…", "rename")] {
             search_for(&mut h, query);
             let item = h.get_by_role_and_label(Role::ListItem, label);
             assert!(item.accesskit_node().is_disabled());
@@ -3217,11 +3432,7 @@ fn properties_commands_reveal_and_focus_stream_results() {
         h.get_by_role_and_label(Role::Tab, "Properties").click();
         h.run();
         open_command_search(&mut h);
-        let label = if id == energy {
-            "Open inspector"
-        } else {
-            "Show values"
-        };
+        let label = "Open inspector";
         search_for(&mut h, label);
         h.get_by_role_and_label(Role::ListItem, label)
             .click_accesskit();
@@ -5686,7 +5897,9 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     h.run();
     h.get_by_label("C1 = 3.0000");
 
-    h.get_by_label("Export cell via Set").click();
+    open_command_search(&mut h);
+    search_for(&mut h, "export cell via set");
+    key(&mut h, Key::Enter);
     h.run();
     h.get_by_label("Export C1").click();
     h.run();
@@ -6112,7 +6325,7 @@ fn multi_selection_delete_reviews_each_stream_and_undo_restores_group() {
         key(&mut h, Key::Delete);
         let dialog = h.get_by_role_and_label(Role::Dialog, "Delete selection");
         dialog.get_by_label("Delete 2 selected items?");
-        dialog.get_by_label("Streams to disconnect");
+        dialog.get_by_label("Streams to delete");
         for id in &streams {
             dialog.get_by_label(&format!("S{}", id.0));
         }
@@ -6386,7 +6599,7 @@ fn canvas_context_menus_select_objects_and_run_shared_commands() {
         Some(Selection::Stream(stream))
     );
     let menu = h.get_by_role_and_label(Role::Menu, "Stream context menu");
-    menu.get_by_role_and_label(Role::MenuItem, "Show values")
+    menu.get_by_role_and_label(Role::MenuItem, "Open inspector")
         .click();
     h.run();
     h.get_by_role_and_label(Role::TextInput, "Stream");
@@ -6409,8 +6622,7 @@ fn canvas_context_menus_select_objects_and_run_shared_commands() {
         .focus();
     h.run();
     key(&mut h, Key::Menu);
-    h.get_by_role_and_label(Role::MenuItem, "Disconnect")
-        .click();
+    h.get_by_role_and_label(Role::MenuItem, "Delete").click();
     h.run();
     assert!(h.state().editor().fs.stream(stream).is_none());
     key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);

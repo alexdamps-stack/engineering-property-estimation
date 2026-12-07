@@ -274,17 +274,31 @@ pub(crate) fn command(
             }
             (ui.add_enabled(disabled.is_none(), button), Role::MenuItem)
         }
-        Check::Checkbox(mut checked) => (ui.checkbox(&mut checked, label), Role::MenuItemCheckBox),
-        Check::Radio(checked) => {
+        Check::Checkbox(mut checked) => {
+            let checkbox = egui::Checkbox::new(&mut checked, label);
             let response = if let Some(shortcut) = &shortcut {
                 ui.horizontal(|ui| {
-                    let response = ui.radio(checked, label);
+                    let response = ui.add_enabled(disabled.is_none(), checkbox);
                     ui.label(egui::RichText::new(shortcut).weak());
                     response
                 })
                 .inner
             } else {
-                ui.radio(checked, label)
+                ui.add_enabled(disabled.is_none(), checkbox)
+            };
+            (response, Role::MenuItemCheckBox)
+        }
+        Check::Radio(checked) => {
+            let response = if let Some(shortcut) = &shortcut {
+                ui.horizontal(|ui| {
+                    let response =
+                        ui.add_enabled(disabled.is_none(), egui::RadioButton::new(checked, label));
+                    ui.label(egui::RichText::new(shortcut).weak());
+                    response
+                })
+                .inner
+            } else {
+                ui.add_enabled(disabled.is_none(), egui::RadioButton::new(checked, label))
             };
             (response, Role::MenuItemRadio)
         }

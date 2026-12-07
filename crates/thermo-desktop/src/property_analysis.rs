@@ -11,10 +11,11 @@ use std::sync::{
 };
 
 use eframe::egui::Context;
-use flowsheet_project::{PackageSelection, PreparedPackage};
+use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage};
 use property_packages::{EquilibriumCo2PartialPressure, EquilibriumState};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
+use crate::app::commands::AnalysisAction;
 use crate::units::{Measurement, Quantity, UnitDisplay};
 
 const MAX_SAMPLES: usize = 41;
@@ -33,6 +34,67 @@ pub(crate) struct PropertyAnalysis {
 }
 
 impl PropertyAnalysis {
+    pub(crate) fn command_reason(
+        &self,
+        action: AnalysisAction,
+        package: Option<&Result<PreparedPackage, String>>,
+    ) -> Option<String> {
+        let package = match package {
+            None => return Some("Create or open a project first.".into()),
+            Some(Err(error)) => {
+                return Some(format!(
+                    "Review the default property model before running analysis. {error}"
+                ));
+            }
+            Some(Ok(package)) => package,
+        };
+        let amine = package
+            .package()
+            .supports_equilibrium_co2_partial_pressure();
+        match action {
+            AnalysisAction::Run if amine => Some("Use Estimate CO₂ partial pressure for this model.".into()),
+            AnalysisAction::Run if package.selection().variant == PackageChoice::EosCg2021 => {
+                Some("EOS-CG-2021 provides gas-branch properties only. Select an equilibrium property model to run TP analysis.".into())
+            }
+            AnalysisAction::Run if self.job.is_some() => Some("A property analysis is running.".into()),
+            AnalysisAction::Estimate if !amine => Some("Select the Amine property model first.".into()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn execute(
+        &mut self,
+        action: AnalysisAction,
+        package: &PreparedPackage,
+        ctx: &Context,
+    ) {
+        match action {
+            AnalysisAction::Run => self.start(package, ctx),
+            AnalysisAction::Estimate => {
+                let result = self
+                    .draft
+                    .first_temperature
+                    .positive("Temperature", "K")
+                    .and_then(|temperature| {
+                        let fractions = self
+                            .draft
+                            .parse_fractions(&package.selection().components)?;
+                        package
+                            .package()
+                            .equilibrium_co2_partial_pressure(&fractions, temperature)
+                            .map_err(|error| error.to_string())
+                    });
+                self.error = match result {
+                    Ok(result) => {
+                        self.amine_result = Some((self.revision, result));
+                        None
+                    }
+                    Err(error) => Some(error),
+                };
+            }
+        }
+    }
+
     pub(crate) fn sync_project(&mut self, generation: u64, selection: Option<&PackageSelection>) {
         if self.project_generation != generation {
             *self = Self {

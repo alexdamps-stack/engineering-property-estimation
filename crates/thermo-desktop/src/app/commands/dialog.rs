@@ -119,7 +119,7 @@ impl CommandDialog {
                         ui.label(format!("Delete {count} selected items?"));
                     }
                     if !streams.is_empty() {
-                        ui.strong("Streams to disconnect");
+                        ui.strong("Streams to delete");
                         egui::ScrollArea::vertical()
                             .max_height((ctx.content_rect().height() * 0.4).max(40.0))
                             .show(ui, |ui| {
