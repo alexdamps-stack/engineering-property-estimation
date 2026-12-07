@@ -149,6 +149,13 @@ manual rates workflow available for projects with limited state data.
   different active reference leaves the input pending, including after reopen.
   Versions 1 through 5 migrate by affirming existing manual inputs on the
   saved nonblank reference. Inputs without a reference still require review.
+- Format 7 stores the display unit preset and per-quantity overrides.
+- Format 8 stores each stage's name, process block IDs, and collapsed state.
+  Use **Edit → Group blocks into stage** to select connected blocks and the
+  **Stages** menu to inspect a stage in Block Flow or Sankey. The stage details
+  show both boundary balances and provide access to member diagnostics.
+  Deleting a block or flow dissolves a stage when fewer than two members remain
+  or the remaining members are disconnected. Undo restores the previous group.
 - Format 6 also stores optional material supply and return flow IDs on a
   boundary thermal duty. A valid pair crosses the duty's process block from a
   source and to a sink. The material energy alone enters closure and the Sankey.

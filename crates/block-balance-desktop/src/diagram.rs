@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use block_balance::{
     Block, BlockTemplate, Direction, Document, Endpoint, EnergyKind, Evaluation, Flow, FlowMedium,
-    FlowSpec, Id, Quantity, Role, curve,
+    FlowSpec, Id, Quantity, Role, StageLayout, curve,
 };
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui,
@@ -141,11 +141,20 @@ struct Route {
     label_at: Pos2,
 }
 
-fn routes<'a>(flows: &'a [Flow], blocks: &BTreeMap<Id, BlockLayout>) -> Vec<(&'a Flow, Route)> {
+fn routes<'a>(
+    document: &'a Document,
+    stages: &StageLayout<'_>,
+    blocks: &BTreeMap<Id, BlockLayout>,
+) -> Vec<(&'a Flow, Route)> {
+    let flows: Vec<_> = document
+        .flows
+        .iter()
+        .filter_map(|flow| stages.endpoints(flow).map(|ends| (flow, ends)))
+        .collect();
     let mut groups = BTreeMap::<_, Vec<Id>>::new();
-    for flow in flows {
+    for (flow, [from, to]) in &flows {
         groups
-            .entry((flow.from, flow.to))
+            .entry((from.block, to.block))
             .or_default()
             .push(flow.id);
     }
@@ -157,18 +166,18 @@ fn routes<'a>(flows: &'a [Flow], blocks: &BTreeMap<Id, BlockLayout>) -> Vec<(&'a
         }
     }
     flows
-        .iter()
-        .filter_map(|flow| {
-            let from = blocks.get(&flow.from)?;
-            let to = blocks.get(&flow.to)?;
+        .into_iter()
+        .filter_map(|(flow, [source, target])| {
+            let from = blocks.get(&source.block)?;
+            let to = blocks.get(&target.block)?;
             let (index, other_lanes) = lanes[&flow.id];
             let centered = index as f32 - other_lanes as f32 * 0.5;
             let offset = |block: &BlockLayout| {
                 centered * 10.0_f32.min((block.rect.height() - 12.0) / other_lanes.max(1) as f32)
             };
             let base = generic_port_offset(flow.spec.medium());
-            let start = from.position(flow.from_port, Direction::Outlet, base + offset(from));
-            let end = to.position(flow.to_port, Direction::Inlet, base + offset(to));
+            let start = from.position(source.port, Direction::Outlet, base + offset(from));
+            let end = to.position(target.port, Direction::Inlet, base + offset(to));
             let mut midpoint = start.lerp(end, 0.5);
             let points = if end.x <= start.x {
                 let clearance = 22.0 + index as f32 * 8.0;
@@ -270,9 +279,11 @@ pub fn draw_bfd(
         }
     }
     let scroll_area = ScrollArea::both().id_salt("bfd_scroll");
+    let mut moved = None;
     let content = scroll_area.show(ui, |ui| {
-        let blocks: BTreeMap<_, _> = document
-            .blocks
+        let stages = StageLayout::new(document);
+        let visible = stages.blocks();
+        let blocks: BTreeMap<_, _> = visible
             .iter()
             .map(|block| (block.id, BlockLayout::new(block)))
             .collect();
@@ -281,7 +292,7 @@ pub fn draw_bfd(
             bounds.extend_with(layout.rect.max + vec2(45.0, 33.0));
         }
         let text_color = ui.visuals().text_color();
-        let flows: Vec<_> = routes(&document.flows, &blocks)
+        let flows: Vec<_> = routes(document, &stages, &blocks)
             .into_iter()
             .map(|(flow, route)| {
                 let label = flow_label(ui, flow, evaluation);
@@ -328,17 +339,23 @@ pub fn draw_bfd(
         let origin = canvas_rect.min - bounds.min.to_vec2() * zoom;
         let screen = |point: Pos2| origin + point.to_vec2() * zoom;
         let to_world = |point: Pos2| ((point - origin) / zoom).to_pos2();
-        let items: Vec<_> = document
-            .blocks
+        let items: Vec<_> = visible
             .iter()
             .map(|block| Item {
                 id: block.id,
-                name: format!(
-                    "{} · {} block · #{}",
-                    block.name,
-                    block.role.label(),
-                    block.id
-                ),
+                name: if document.stage(block.id).is_some() {
+                    format!("{} · Stage · #{}", block.name, block.id)
+                } else {
+                    let membership = stages
+                        .stage_of(block.id)
+                        .map_or_else(String::new, |stage| format!(" · Member of {}", stage.name));
+                    format!(
+                        "{} · {} block · #{}{membership}",
+                        block.name,
+                        block.role.label(),
+                        block.id
+                    )
+                },
                 point: screen(blocks[&block.id].rect.center()),
             })
             .chain(flows.iter().map(|(flow, route, _, _)| Item {
@@ -362,7 +379,7 @@ pub fn draw_bfd(
         let mut delta = Vec2::ZERO;
         if response.has_focus() && canvas::keyboard_available(ui) {
             delta = canvas::arrow_delta(ui, 8.0, 40.0);
-            if selected.is_none_or(|id| !blocks.contains_key(&id)) {
+            if selected.is_none_or(|id| !blocks.contains_key(&id) || document.stage(id).is_some()) {
                 ui.scroll_with_delta(-delta * 5.0);
             }
         }
@@ -428,13 +445,18 @@ pub fn draw_bfd(
             }
         }
         let mut menu_anchor = response.clone();
-        for block in &mut document.blocks {
+        for block in &visible {
+            let is_stage = document.stage(block.id).is_some();
             let layout = &blocks[&block.id];
             let rect = Rect::from_min_max(screen(layout.rect.min), screen(layout.rect.max));
             let control = ui.interact(
                 rect,
                 ui.scope_id().with(("block", block.id)),
-                Sense::CLICK | Sense::DRAG,
+                if is_stage {
+                    Sense::click()
+                } else {
+                    Sense::click_and_drag()
+                },
             );
             if control.secondary_clicked() || control.context_menu_opened() {
                 menu_anchor = control.clone();
@@ -452,9 +474,14 @@ pub fn draw_bfd(
             } else {
                 Vec2::ZERO
             };
-            if movement != Vec2::ZERO {
-                block.position[0] = (block.position[0] + movement.x).clamp(0.0, 50_000.0);
-                block.position[1] = (block.position[1] + movement.y).clamp(0.0, 50_000.0);
+            if !is_stage && movement != Vec2::ZERO {
+                moved = Some((
+                    block.id,
+                    [
+                        (block.position[0] + movement.x).clamp(0.0, 50_000.0),
+                        (block.position[1] + movement.y).clamp(0.0, 50_000.0),
+                    ],
+                ));
                 ui.ctx().request_repaint();
             }
             let visuals = ui.visuals();
@@ -470,10 +497,19 @@ pub fn draw_bfd(
                 stroke,
                 StrokeKind::Inside,
             );
-            let caption = match &block.template {
-                Some(template) if template.name == block.name => None,
-                Some(template) => Some(short_label(&template.name)),
-                None => Some(block.role.label().to_owned()),
+            if is_stage && zoom >= 0.2 {
+                painter.rect_stroke(rect.shrink(4.0 * zoom), 3.0, stroke, StrokeKind::Inside);
+            }
+            let caption = if is_stage {
+                Some("Stage · Collapsed".into())
+            } else if let Some(stage) = stages.stage_of(block.id) {
+                Some(short_label(&format!("In {}", stage.name)))
+            } else {
+                match &block.template {
+                    Some(template) if template.name == block.name => None,
+                    Some(template) => Some(short_label(&template.name)),
+                    None => Some(block.role.label().to_owned()),
+                }
             };
             let center = rect.center();
             if 14.0 * zoom >= 7.0 {
@@ -511,6 +547,11 @@ pub fn draw_bfd(
         canvas::describe(ui, &response, "Block Flow canvas", &items, *selected);
         menu_anchor
     });
+    if let Some((id, position)) = moved
+        && let Some(block) = document.blocks.iter_mut().find(|block| block.id == id)
+    {
+        block.position = position;
+    }
     (content.inner, action)
 }
 
@@ -612,7 +653,10 @@ fn draw_ports(
 ) -> Option<Action> {
     let mut action = None;
     for block in &document.blocks {
-        for port in port_controls(block, &blocks[&block.id]) {
+        let Some(layout) = blocks.get(&block.id) else {
+            continue;
+        };
+        for port in port_controls(block, layout) {
             let center = screen(port.position);
             let armed = view.outlet == Some((port.endpoint, port.medium))
                 && port.direction == Direction::Outlet;
@@ -766,7 +810,7 @@ mod tests {
                 .add_flow(a, b, name.into(), medium.empty_spec())
                 .unwrap();
         }
-        let paths = routes(&document.flows, &layouts(&document));
+        let paths = routes(&document, &StageLayout::new(&document), &layouts(&document));
         let labels = Align2::CENTER_BOTTOM;
         let hit_paths = || {
             paths.iter().map(|(flow, route)| {
@@ -792,7 +836,7 @@ mod tests {
         }
 
         let mut reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
-        let loaded = routes(&reopened.flows, &layouts(&reopened));
+        let loaded = routes(&reopened, &StageLayout::new(&reopened), &layouts(&reopened));
         assert_eq!(paths, loaded);
         drop(loaded);
         reopened
@@ -801,10 +845,11 @@ mod tests {
             .find(|block| block.id == b)
             .unwrap()
             .position[1] += 60.0;
-        for ((_, original), (_, moved)) in paths
-            .iter()
-            .zip(routes(&reopened.flows, &layouts(&reopened)))
-        {
+        for ((_, original), (_, moved)) in paths.iter().zip(routes(
+            &reopened,
+            &StageLayout::new(&reopened),
+            &layouts(&reopened),
+        )) {
             assert_eq!(original.points[0], moved.points[0]);
             assert_eq!(
                 original.points.last().unwrap().y + 60.0,
@@ -848,7 +893,7 @@ mod tests {
                 .unwrap();
         }
         let blocks = layouts(&document);
-        let paths = routes(&document.flows, &blocks);
+        let paths = routes(&document, &StageLayout::new(&document), &blocks);
         for (flow, route) in &paths {
             assert_eq!(
                 route.points[0],

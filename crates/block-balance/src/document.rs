@@ -5,11 +5,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ProjectUnits;
-
+use crate::stage::StageGraph;
 use crate::{
-    BlockTemplate, Direction, ProcessPackage, SankeyAppearance, StreamState, TemplatePort,
-    UtilityEntry,
+    BlockTemplate, Direction, ProcessPackage, ProjectUnits, SankeyAppearance, Stage, StreamState,
+    TemplatePort, UtilityEntry,
 };
 
 pub type Id = u64;
@@ -17,7 +16,8 @@ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ID: Id = (1 << 53) - 1;
 const MANUAL_REFERENCE_VERSION: u32 = 6;
 const DISPLAY_UNITS_VERSION: u32 = 7;
-const FORMAT_VERSION: u32 = DISPLAY_UNITS_VERSION;
+const STAGE_FORMAT_VERSION: u32 = 8;
+const FORMAT_VERSION: u32 = STAGE_FORMAT_VERSION;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -278,6 +278,8 @@ pub struct Document {
     next_id: Id,
     pub blocks: Vec<Block>,
     pub flows: Vec<Flow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) stages: Vec<Stage>,
     pub energy_enabled: bool,
     pub energy_reference: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +298,7 @@ impl Default for Document {
             next_id: 1,
             blocks: Vec::new(),
             flows: Vec::new(),
+            stages: Vec::new(),
             energy_enabled: false,
             energy_reference: String::new(),
             process_package: None,
@@ -306,7 +309,7 @@ impl Default for Document {
 }
 
 impl Document {
-    fn assign_id(&mut self) -> Result<Id, String> {
+    pub(crate) fn assign_id(&mut self) -> Result<Id, String> {
         if self.next_id >= MAX_ID {
             return Err("The document has exhausted its identifiers.".into());
         }
@@ -501,6 +504,13 @@ impl Document {
         self.blocks.retain(|block| block.id != id);
         self.flows
             .retain(|flow| flow.id != id && flow.from != id && flow.to != id);
+        if !self.stages.is_empty() {
+            let graph = StageGraph::new(self);
+            self.stages.retain_mut(|stage| {
+                stage.members.remove(&id);
+                stage.id != id && graph.validate_members(&stage.members).is_ok()
+            });
+        }
     }
 
     pub fn from_json(text: &str) -> Result<Self, String> {
@@ -508,6 +518,17 @@ impl Document {
             return Err("The balance document exceeds 8 MiB.".into());
         }
         let mut document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if document.format_version < STAGE_FORMAT_VERSION {
+            #[derive(Deserialize)]
+            struct LegacyFields {
+                stages: Option<serde::de::IgnoredAny>,
+            }
+            let fields: LegacyFields =
+                serde_json::from_str(text).map_err(|error| error.to_string())?;
+            if fields.stages.is_some() {
+                return Err(format!("Stage groups require format {STAGE_FORMAT_VERSION}."));
+            }
+        }
         let original_format = document.format_version == 1
             && document.process_package.is_none()
             && document.flows.iter().all(|flow| {
@@ -554,6 +575,9 @@ impl Document {
                 );
             }
             document.format_version = DISPLAY_UNITS_VERSION;
+        }
+        if document.format_version == DISPLAY_UNITS_VERSION {
+            document.format_version = STAGE_FORMAT_VERSION;
         }
         document.validate()?;
         Ok(document)
@@ -658,6 +682,22 @@ impl Document {
                         .is_some_and(|rate| !rate.is_finite() || rate < 0.0))
             {
                 return Err(format!("Invalid utility inputs for flow {}.", flow.id));
+            }
+        }
+        if !self.stages.is_empty() {
+            let graph = StageGraph::new(self);
+            let mut members = BTreeSet::new();
+            for stage in &self.stages {
+                if stage.id == 0 || stage.id >= self.next_id || !seen.insert(stage.id) {
+                    return Err("Invalid or duplicate stage identifier.".into());
+                }
+                if stage.name.trim().is_empty() {
+                    return Err("Enter a stage name.".into());
+                }
+                graph.validate_members(&stage.members)?;
+                if !stage.members.iter().all(|id| members.insert(id)) {
+                    return Err("A block can belong to only one stage.".into());
+                }
             }
         }
         Ok(())

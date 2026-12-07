@@ -1,4 +1,5 @@
 pub(crate) mod commands;
+mod stages;
 
 use std::path::PathBuf;
 
@@ -106,6 +107,7 @@ pub struct App {
     focus_document: bool,
     fallback_focus: Option<egui::Id>,
     search: Option<SearchDialog>,
+    stage_dialog: Option<stages::StageDialog>,
     feedback: Option<String>,
     allow_close: bool,
     properties_open: bool,
@@ -140,6 +142,7 @@ impl App {
             focus_document: false,
             fallback_focus: None,
             search: None,
+            stage_dialog: None,
             feedback: None,
             allow_close: false,
             properties_open: false,
@@ -188,6 +191,7 @@ impl App {
         self.feedback = None;
         self.properties_open = false;
         self.library.open = false;
+        self.stage_dialog = None;
     }
 
     fn active_edit(ctx: &egui::Context) -> Option<egui::Id> {
@@ -217,9 +221,11 @@ impl App {
         self.tracked = document.clone();
         self.document = document;
         let has_block = |id| self.document.blocks.iter().any(|block| block.id == id);
-        self.selected = self
-            .selected
-            .filter(|&id| has_block(id) || self.document.flows.iter().any(|flow| flow.id == id));
+        self.selected = self.selected.filter(|&id| {
+            has_block(id)
+                || self.document.stage(id).is_some()
+                || self.document.flows.iter().any(|flow| flow.id == id)
+        });
         self.start = self.start.filter(|&id| has_block(id));
         self.end = self.end.filter(|&id| has_block(id));
         if self.start.is_none() {
@@ -378,6 +384,7 @@ impl App {
             }
             ui.separator();
             self.command_button(ui, Command::ExportCsv, false);
+            self.stages_menu(ui);
         });
     }
 
@@ -508,8 +515,9 @@ impl App {
                                     .find(|flow| flow.id == id)
                                     .map(|flow| flow.name.as_str())
                             })
+                            .or_else(|| self.document.stage(id).map(|stage| stage.name.as_str()))
                     })
-                    .unwrap_or("Select a block or flow"),
+                    .unwrap_or("Select a block, stage or flow"),
             )
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.selected, None, "None");
@@ -527,9 +535,30 @@ impl App {
                         format!("{} · #{}", flow.name, flow.id),
                     );
                 }
+                for stage in self.document.stages() {
+                    ui.selectable_value(
+                        &mut self.selected,
+                        Some(stage.id),
+                        format!("{} · Stage · #{}", stage.name, stage.id),
+                    );
+                }
             });
         let Some(id) = self.selected else { return };
         ui.separator();
+        if self.document.stage(id).is_some() {
+            self.stage_details(ui, evaluation, id);
+            return;
+        }
+        if let Some(stage) = self
+            .document
+            .stages()
+            .iter()
+            .find(|stage| stage.members.contains(&id))
+            && ui.link(format!("Open stage · {}", stage.name)).clicked()
+        {
+            self.selected = Some(stage.id);
+            return;
+        }
         if let Some(block) = self.document.blocks.iter_mut().find(|block| block.id == id) {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(block.role.label());
@@ -859,6 +888,21 @@ impl App {
             });
         }
         let mut inspect = None;
+        if !self.document.stages().is_empty() {
+            ui.heading("Stage balances");
+            for stage in self.document.stages() {
+                if ui.link(format!("{} · #{}", stage.name, stage.id)).clicked() {
+                    inspect = Some(stage.id);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for quantity in [Quantity::Mass, Quantity::Energy] {
+                        if let Some(balance) = evaluation.stage(quantity, stage.id) {
+                            ui.vertical(|ui| show_balance(ui, quantity, balance));
+                        }
+                    }
+                });
+            }
+        }
         if !self.document.blocks.is_empty() {
             ui.heading("Block balances");
             egui::Grid::new("block_balances")
@@ -944,6 +988,7 @@ impl App {
         if let Some(id) = inspect {
             self.selected = Some(id);
             self.view = View::Diagram;
+            self.layout.inspector = true;
         }
     }
 
@@ -1141,6 +1186,17 @@ impl eframe::App for App {
                         .show(ui, |ui| self.inspector(ui, &evaluation));
                 });
         }
+        if viewing_sankey
+            && let Some(id) = self
+                .selected
+                .filter(|&id| self.document.stage(id).is_some())
+        {
+            Panel::right("stage_details")
+                .default_size(258.0)
+                .show(ui, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| self.stage_details(ui, &evaluation, id));
+                });
+        }
         egui::CentralPanel::default().show(ui, |ui| match self.view {
             View::Diagram => {
                 let (response, action) = diagram::draw_bfd(
@@ -1217,6 +1273,7 @@ impl eframe::App for App {
             }
             None => {}
         }
+        self.show_stage_dialog(&ctx);
         self.record_edit("Edit document", Self::active_edit(&ctx));
         if std::mem::take(&mut self.focus_document) {
             self.restore_focus = Some(DialogFocus::default());
@@ -1618,6 +1675,152 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn stage_commands_group_undo_and_switch_both_canvases() {
+        let document = Document::example();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(document.clone(), None, true);
+                app
+            });
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        harness.run();
+        harness.event(egui::Event::Text("group blocks into stage".into()));
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        harness.get_by_role_and_label(egui::Role::Dialog, "Group blocks into stage");
+        assert!(harness.get_by_label("Stage name").is_focused());
+        for block in document
+            .blocks
+            .iter()
+            .filter(|block| block.role == Role::Process)
+        {
+            harness
+                .get_by_label(&format!("{} · #{}", block.name, block.id))
+                .click();
+            harness.run();
+        }
+        harness.get_by_label("Create stage").click();
+        harness.run();
+        let stage = harness.state().document.stages()[0].id;
+        let stage_label = format!("Stage 1 · Stage · #{stage}");
+        let preheat = document
+            .blocks
+            .iter()
+            .find(|block| block.name == "Preheat")
+            .unwrap()
+            .id;
+        let member_label = format!("Preheat · {} block · #{preheat}", Role::Process.label());
+        harness.get_by_role_and_label(egui::Role::Button, &stage_label);
+        assert!(harness.query_by_label(&member_label).is_none());
+        let internal = document
+            .flows
+            .iter()
+            .find(|flow| flow.name == "Heated feed")
+            .unwrap()
+            .id;
+        let evaluation = document.evaluate();
+        let label_rate = |quantity: Quantity| {
+            quantity.format_rate(evaluation.rate(quantity, internal).value().unwrap())
+        };
+        let bfd_internal = format!(
+            "[M] Heated feed · {} · {} · Material flow · #{internal}",
+            label_rate(Quantity::Mass),
+            label_rate(Quantity::Energy),
+        );
+        assert!(harness.query_by_label(&bfd_internal).is_none());
+
+        harness.get_by_label("Undo").click();
+        harness.run();
+        assert!(harness.state().document.stages().is_empty());
+        harness.get_by_label(&member_label);
+        harness.get_by_label(&bfd_internal);
+        harness.get_by_label("Redo").click();
+        harness.run();
+        for view in ["Mass Sankey", "Energy Sankey"] {
+            harness.get_by_label(view).click();
+            harness.run();
+            harness
+                .get_by_role_and_label(egui::Role::Button, &stage_label)
+                .click();
+            harness.run();
+            harness.get_by_label("Expand stage").click();
+            harness.run();
+            assert!(!harness.state().document.stage(stage).unwrap().collapsed);
+            assert!(
+                harness
+                    .query_by_role_and_label(egui::Role::Button, &stage_label)
+                    .is_none()
+            );
+            harness.get_by_label("Collapse stage").click();
+            harness.run();
+            harness.get_by_role_and_label(egui::Role::Button, &stage_label);
+        }
+        harness.get_by_label("Ungroup stage").click();
+        harness.run();
+        assert!(harness.state().document.stages().is_empty());
+        harness.get_by_label("Undo").click();
+        harness.run();
+        assert!(harness.state().document.stage(stage).unwrap().collapsed);
+        harness.get_by_label("Block Flow").click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::Role::Button, &stage_label)
+            .click();
+        harness.run();
+        harness.get_by_label("Expand stage").click();
+        harness.run();
+        harness.get_by_label(&format!("{member_label} · Member of Stage 1"));
+        harness.get_by_label(&bfd_internal);
+    }
+
+    #[test]
+    fn a_collapsed_stage_exposes_internal_flow_diagnostics_in_each_sankey_theme() {
+        for theme in block_balance::SankeyTheme::ALL {
+            let mut document = Document::example();
+            document.sankey_appearance.theme = theme;
+            let flow = document
+                .flows
+                .iter_mut()
+                .find(|flow| flow.name == "Heated feed")
+                .unwrap();
+            flow.spec = FlowMedium::Material.empty_spec();
+            let internal = flow.id;
+            let members = document
+                .blocks
+                .iter()
+                .filter(|block| block.role == Role::Process)
+                .map(|block| block.id)
+                .collect();
+            let stage = document.add_stage("Process".into(), members).unwrap();
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(1240.0, 770.0))
+                .build_eframe(|_| {
+                    let mut app = App::new(None);
+                    app.replace(document.clone(), None, true);
+                    app.view = View::Mass;
+                    app
+                });
+            let stage_label = format!("Process · Stage · #{stage}");
+            harness
+                .get_by_role_and_label(egui::Role::Button, &stage_label)
+                .click();
+            harness.run();
+            harness.get_by_label("Mass · Missing input");
+            harness.get_by_label("Energy · Missing input");
+            harness
+                .get_by_role_and_label(egui::Role::Link, &format!("Heated feed · #{internal}"))
+                .click();
+            harness.run();
+            assert_eq!(harness.state().selected, Some(internal));
+            assert!(harness.state().document.stage(stage).unwrap().collapsed);
+            harness.get_by_label("Flow name");
+        }
+    }
 
     #[test]
     fn palette_placement_and_typed_port_connections_are_undoable() {

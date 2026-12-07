@@ -7,6 +7,7 @@ mod display;
 mod document;
 mod examples;
 mod properties;
+mod stage;
 mod template;
 
 pub use appearance::{SankeyAppearance, SankeyColor, SankeySpacing, SankeyTheme};
@@ -27,4 +28,5 @@ pub use properties::{
 pub use property_packages::utility::{
     UtilityMassBasis, UtilityService, UtilitySpec, UtilityState, required_utility_package,
 };
+pub use stage::{Stage, StageLayout};
 pub use template::{BlockTemplate, BuiltinTemplate, Direction, TemplatePort};

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::{
-    Document, EnergyKind, EnergySpec, Evaluation, FlowSpec, Id, Quantity, Role, SankeyAppearance,
-    SankeyColor, Status,
+    Balance, Document, EnergyKind, EnergySpec, Evaluation, FlowSpec, Id, Quantity, Role,
+    SankeyAppearance, SankeyColor, StageLayout, Status,
 };
 
 const NODE_WIDTH: f32 = 13.0;
@@ -17,11 +17,33 @@ pub struct ChartBlock {
     pub id: Id,
     pub name: String,
     pub role: Role,
+    pub stage_name: Option<String>,
+    pub stage_balance: Option<Balance>,
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
     pub label: Option<ChartLabel>,
+}
+
+impl ChartBlock {
+    pub fn caption(&self) -> String {
+        if self.stage_balance.is_some() {
+            format!("{} · Stage", self.name)
+        } else if let Some(stage) = &self.stage_name {
+            format!("{} · {stage}", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+
+    pub fn kind(&self) -> String {
+        if self.stage_balance.is_some() {
+            "Stage".into()
+        } else {
+            format!("{} block", self.role.label())
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -38,6 +60,7 @@ pub struct Ribbon {
     /// Endpoints in the drawn direction, including reversed energy flows.
     pub from: Id,
     pub to: Id,
+    pub original_endpoints: Option<[String; 2]>,
     pub is_return: bool,
     pub energy_kind: Option<EnergyKind>,
     pub points: Vec<[f32; 2]>,
@@ -94,6 +117,7 @@ struct Link<'a> {
     name: &'a str,
     from: Id,
     to: Id,
+    original_endpoints: Option<[Id; 2]>,
     value: f64,
     energy_kind: Option<EnergyKind>,
 }
@@ -114,6 +138,7 @@ impl Chart {
 
     pub fn new(document: &Document, evaluation: &Evaluation, quantity: Quantity) -> Self {
         let appearance = &document.sankey_appearance;
+        let stage_layout = StageLayout::new(document);
         let [mut column_spacing, row_spacing] = appearance.spacing.spacing();
         let links: Vec<_> = document
             .flows
@@ -123,16 +148,16 @@ impl Chart {
                 if value == 0.0 {
                     return None;
                 }
-                let (from, to) = if value < 0.0 {
-                    (flow.to, flow.from)
-                } else {
-                    (flow.from, flow.to)
-                };
+                let [from, to] = stage_layout.endpoints(flow)?.map(|endpoint| endpoint.block);
+                let original_endpoints =
+                    ((from, to) != (flow.from, flow.to)).then_some([flow.from, flow.to]);
+                let (from, to) = if value < 0.0 { (to, from) } else { (from, to) };
                 Some(Link {
                     id: flow.id,
                     name: &flow.name,
                     from,
                     to,
+                    original_endpoints,
                     value,
                     energy_kind: flow.duty_kind(),
                 })
@@ -178,12 +203,17 @@ impl Chart {
         let mut blocks = Vec::new();
         let mut max_x: f32 = 280.0;
         let mut max_y: f32 = 170.0;
-        for block in &document.blocks {
-            let Some(&column) = columns.get(&block.id) else {
+        for block in stage_layout.blocks() {
+            let stage_balance = evaluation.stage(quantity, block.id);
+            let Some(column) = columns.get(&block.id).copied().or(stage_balance.map(|_| 0)) else {
                 continue;
             };
             let row = rows.entry(column).or_default();
-            let [incoming, outgoing] = totals[&block.id].map(|total| (total * scale) as f32);
+            let [incoming, outgoing] = totals
+                .get(&block.id)
+                .copied()
+                .unwrap_or_default()
+                .map(|total| (total * scale) as f32);
             let height = incoming.max(outgoing).max(5.0);
             let x = left_margin + column as f32 * column_spacing;
             let y = top_margin + *row as f32 * row_spacing;
@@ -200,6 +230,10 @@ impl Chart {
                 id: block.id,
                 name: block.name.clone(),
                 role: block.role,
+                stage_name: stage_layout
+                    .stage_of(block.id)
+                    .map(|stage| stage.name.clone()),
+                stage_balance,
                 x,
                 y,
                 width: NODE_WIDTH,
@@ -213,6 +247,11 @@ impl Chart {
         let mut next_top = RETURN_TOP;
         let mut next_sides = BTreeMap::<_, [f32; 2]>::new();
         let mut ribbons = Vec::new();
+        let original_names: BTreeMap<_, _> = document
+            .blocks
+            .iter()
+            .map(|block| (block.id, &block.name))
+            .collect();
         for link in links {
             let width = ribbon_width(link.value);
             let (source_x, _, outgoing) = anchors.get_mut(&link.from).expect("chart source");
@@ -250,6 +289,9 @@ impl Chart {
                 value: link.value,
                 from: link.from,
                 to: link.to,
+                original_endpoints: link
+                    .original_endpoints
+                    .map(|ids| ids.map(|id| original_names[&id].clone())),
                 is_return,
                 energy_kind: link.energy_kind,
                 points,
@@ -384,10 +426,27 @@ impl Chart {
             .blocks
             .iter()
             .map(|block| {
+                if let Some(balance) = block.stage_balance {
+                    let format = |value: Option<f64>| {
+                        value.map_or_else(|| "Incomplete".into(), |value| self.format_rate(value))
+                    };
+                    let residual = balance.residual.map_or_else(
+                        || "Incomplete".into(),
+                        |value| self.units.format_residual(self.quantity, value, self.decimal),
+                    );
+                    return format!(
+                        "{} (#{}), {} · In {} · Out {} · Residual {residual}",
+                        block.caption(),
+                        block.id,
+                        balance.status.label(),
+                        format(balance.inlet),
+                        format(balance.outlet)
+                    );
+                }
                 let [incoming, outgoing] = self.block_rates(block.id);
                 format!(
                     "{} (#{}) · In {} · Out {}",
-                    block.name,
+                    block.caption(),
                     block.id,
                     self.format_rate(incoming),
                     self.format_rate(outgoing)
@@ -465,8 +524,17 @@ impl Chart {
                 block.y,
                 block.width,
                 block.height,
-                xml(&block.name)
+                xml(&block.caption())
             );
+            if block.stage_balance.is_some() {
+                let center = block.x + block.width * 0.5;
+                let _ = writeln!(
+                    svg,
+                    "<line x1=\"{center}\" x2=\"{center}\" y1=\"{}\" y2=\"{}\" stroke=\"{background}\"/>",
+                    block.y,
+                    block.y + block.height
+                );
+            }
             if let Some(label) = &block.label {
                 let _ = writeln!(
                     svg,
@@ -609,8 +677,9 @@ fn place_labels(
     'blocks: for block in blocks {
         let above = block.y - size - 7.0;
         let below = block.y + block.height + 5.0;
+        let caption = block.caption();
         for available in [max_width, max_width * 0.75, max_width * 0.5] {
-            let text = truncate_label(&block.name, available, size);
+            let text = truncate_label(&caption, available, size);
             let text_width = svg_text_width(&text, size);
             for y in [above, below, below + size, below + 2.0 * size] {
                 for x in [

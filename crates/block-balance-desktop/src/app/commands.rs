@@ -17,6 +17,10 @@ pub(crate) enum Command {
     Undo,
     Redo,
     Delete,
+    GroupStage,
+    UngroupStage,
+    CollapseStage,
+    ExpandStage,
     Diagram,
     Mass,
     Energy,
@@ -39,8 +43,11 @@ const MENUS: &[(&str, &[Command])] = &[
         "File",
         &[New, Open, Save, SaveAs, ExportCsv, ExportSvg, Preferences],
     ),
-    ("Edit", &[Undo, Redo, Delete]),
-    ("View", &[Diagram, Mass, Energy, Table]),
+    ("Edit", &[Undo, Redo, Delete, GroupStage, UngroupStage]),
+    (
+        "View",
+        &[Diagram, Mass, Energy, Table, CollapseStage, ExpandStage],
+    ),
     (
         "Insert",
         &[
@@ -68,6 +75,10 @@ impl Command {
             Undo => "Undo",
             Redo => "Redo",
             Delete => "Delete selected",
+            GroupStage => "Group blocks into stage…",
+            UngroupStage => "Ungroup stage",
+            CollapseStage => "Collapse stage",
+            ExpandStage => "Expand stage",
             Diagram => "Block Flow",
             Mass => "Mass Sankey",
             Energy => "Energy Sankey",
@@ -126,6 +137,22 @@ impl Command {
             Undo if app.history.undo_label().is_none() => Some("Nothing to undo."),
             Redo if app.history.redo_label().is_none() => Some("Nothing to redo."),
             Delete if app.selected.is_none() => Some("Select a block or flow to delete."),
+            Delete if app.selected.and_then(|id| app.document.stage(id)).is_some() => {
+                Some("Use Ungroup stage to remove the stage.")
+            }
+            GroupStage if !app.can_add_stage() => {
+                Some("Add at least two ungrouped process blocks.")
+            }
+            UngroupStage | CollapseStage | ExpandStage => {
+                let Some(stage) = app.selected.and_then(|id| app.document.stage(id)) else {
+                    return Some("Select a stage.");
+                };
+                match self {
+                    CollapseStage if stage.collapsed => Some("The stage is already collapsed."),
+                    ExpandStage if !stage.collapsed => Some("The stage is already expanded."),
+                    _ => None,
+                }
+            }
             MaterialFlow | EnergyFlow => {
                 let medium = self.medium();
                 match app.connection() {
@@ -299,11 +326,19 @@ impl App {
 
     pub(super) fn diagram_menu(&mut self, response: &Response) {
         response.context_menu(|ui| {
-            let commands: &[Command] = if self.selected.is_some() {
-                &[Delete, Search]
-            } else {
-                &[AddProcess, AddSource, AddSink, Search]
-            };
+            let commands: &[Command] =
+                if let Some(stage) = self.selected.and_then(|id| self.document.stage(id)) {
+                    let toggle = if stage.collapsed {
+                        ExpandStage
+                    } else {
+                        CollapseStage
+                    };
+                    &[toggle, UngroupStage, Search]
+                } else if self.selected.is_some() {
+                    &[Delete, GroupStage, Search]
+                } else {
+                    &[AddProcess, AddSource, AddSink, GroupStage, Search]
+                };
             if let Some(command) = self.menu_selection(ui, commands.iter().copied()) {
                 self.execute(command, ui.ctx(), Some(response.id), ui.visuals().dark_mode);
             }
@@ -316,6 +351,7 @@ impl App {
             || self.properties_open
             || self.preferences_focus.is_some()
             || self.library.open
+            || self.stage_dialog.is_some()
             || (self.sankey_quantity().is_some() && self.sankey.dialog_open())
         {
             return;
@@ -387,6 +423,24 @@ impl App {
                         self.end = None;
                         self.end_port = None;
                     }
+                    self.sankey.document_changed();
+                }
+            }
+            GroupStage => {
+                self.open_stage_dialog(opener.or_else(|| ctx.memory(|mem| mem.focused())))
+            }
+            UngroupStage => {
+                if let Some(id) = self.selected.take() {
+                    self.document.remove(id);
+                    self.sankey.document_changed();
+                }
+            }
+            CollapseStage | ExpandStage => {
+                if let Some(id) = self.selected {
+                    self.document
+                        .set_stage_collapsed(id, matches!(command, CollapseStage));
+                    self.diagram.cancel_tool();
+                    self.sankey.document_changed();
                 }
             }
             Diagram | Mass | Energy | Table => {
@@ -455,6 +509,9 @@ impl App {
                 SearchOutcome::Run(Target::Item(id)) => {
                     self.selected = Some(id);
                     self.view = View::Diagram;
+                    if self.document.stage(id).is_some() {
+                        self.layout.inspector = true;
+                    }
                 }
             }
             return;
@@ -482,6 +539,9 @@ impl App {
                         }))
                         .chain(self.document.flows.iter().map(|flow| {
                             SearchResult::item(Target::Item(flow.id), &flow.name, "Flows")
+                        }))
+                        .chain(self.document.stages().iter().map(|stage| {
+                            SearchResult::item(Target::Item(stage.id), &stage.name, "Stages")
                         }))
                         .filter(|result| result.label.to_lowercase().contains(&query))
                         .collect()

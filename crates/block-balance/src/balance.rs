@@ -146,6 +146,7 @@ pub struct LinkedUtilityDuty {
 struct QuantityResult {
     rates: BTreeMap<Id, Rate>,
     blocks: BTreeMap<Id, Balance>,
+    stages: BTreeMap<Id, Balance>,
     boundary: Balance,
     energy_boundary_rates: Vec<EnergyBoundaryRates>,
     missing_ports: BTreeMap<Id, Vec<(Direction, String)>>,
@@ -445,7 +446,15 @@ impl Evaluation {
         } else if unresolved || self.status(quantity) == Status::Incomplete {
             Some("Set the input rates needed by the calculated flows in Balances.")
         } else if self.status(quantity) == Status::Unbalanced {
-            Some("Resolve the unbalanced blocks or plant boundary in Balances.")
+            if result
+                .stages
+                .values()
+                .any(|balance| balance.status == Status::Unbalanced)
+            {
+                Some("Resolve the unbalanced stages in Balances.")
+            } else {
+                Some("Resolve the unbalanced blocks or plant boundary in Balances.")
+            }
         } else if !nonzero && known {
             Some("All rates are zero. Enter a nonzero rate in Block Flow.")
         } else if !nonzero {
@@ -457,6 +466,10 @@ impl Evaluation {
 
     pub fn block(&self, quantity: Quantity, id: Id) -> Option<Balance> {
         self.result(quantity).blocks.get(&id).copied()
+    }
+
+    pub fn stage(&self, quantity: Quantity, id: Id) -> Option<Balance> {
+        self.result(quantity).stages.get(&id).copied()
     }
 
     pub fn missing_ports(&self, quantity: Quantity, id: Id) -> &[(Direction, String)] {
@@ -477,7 +490,8 @@ impl Evaluation {
     pub fn status(&self, quantity: Quantity) -> Status {
         let result = self.result(quantity);
         let statuses = std::iter::once(result.boundary.status)
-            .chain(result.blocks.values().map(|balance| balance.status));
+            .chain(result.blocks.values().map(|balance| balance.status))
+            .chain(result.stages.values().map(|balance| balance.status));
         let mut status = Status::Empty;
         for next in statuses {
             match (status, next) {
@@ -690,7 +704,15 @@ impl Evaluation {
                 self.block(quantity, block.id)
                     .map(|balance| (block.id, block.name.as_str(), balance))
             });
-            for (id, name, balance) in boundary.chain(blocks) {
+            let stages = document.stages().iter().filter_map(|stage| {
+                self.stage(quantity, stage.id)
+                    .map(|balance| (stage.id, stage.name.as_str(), balance))
+            });
+            let balances = boundary
+                .chain(blocks)
+                .map(|row| ("balance", row))
+                .chain(stages.map(|row| ("stage", row)));
+            for (kind, (id, name, balance)) in balances {
                 let mut status = balance.status.label().to_owned();
                 for (direction, port) in self.missing_ports(quantity, id) {
                     let _ = write!(status, " · {} {} is unconnected", direction.label(), port);
@@ -706,7 +728,7 @@ impl Evaluation {
                     &mut csv,
                     &separator,
                     [
-                        "balance",
+                        kind,
                         &id.to_string(),
                         &csv_text(name),
                         "",
@@ -1185,7 +1207,31 @@ fn resolve(
         .collect();
     let mut plant = Ports::default();
     let mut by_energy_kind = BTreeMap::<Option<EnergyKind>, Ports>::new();
+    let membership = document.stage_membership();
+    let mut stage_boundaries: BTreeMap<_, _> = document
+        .stages()
+        .iter()
+        .map(|stage| (stage.id, Ports::default()))
+        .collect();
     for (index, flow) in document.flows.iter().enumerate() {
+        let from_stage = membership.get(&flow.from).map(|stage| stage.id);
+        let to_stage = membership.get(&flow.to).map(|stage| stage.id);
+        if from_stage != to_stage {
+            if let Some(id) = from_stage {
+                stage_boundaries
+                    .get_mut(&id)
+                    .expect("stage")
+                    .outlet
+                    .push(index);
+            }
+            if let Some(id) = to_stage {
+                stage_boundaries
+                    .get_mut(&id)
+                    .expect("stage")
+                    .inlet
+                    .push(index);
+            }
+        }
         let inlet = roles.get(&flow.from) == Some(&Role::Source);
         let outlet = roles.get(&flow.to) == Some(&Role::Sink);
         if inlet {
@@ -1223,6 +1269,10 @@ fn resolve(
         boundary: balance(quantity, &rates, &plant.inlet, &plant.outlet),
         energy_boundary_rates,
         blocks,
+        stages: stage_boundaries
+            .into_iter()
+            .map(|(id, ports)| (id, balance(quantity, &rates, &ports.inlet, &ports.outlet)))
+            .collect(),
         missing_ports,
         rates: document
             .flows

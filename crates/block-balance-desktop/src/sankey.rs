@@ -58,7 +58,7 @@ impl SankeyView {
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("{} · {}", chart.unit(), chart.status.label()));
             ui.separator();
-            ui.add_enabled_ui(!chart.ribbons.is_empty(), |ui| {
+            ui.add_enabled_ui(!chart.blocks.is_empty(), |ui| {
                 if ui
                     .button("Fit")
                     .on_hover_text("Fit the diagram to the canvas")
@@ -100,7 +100,7 @@ impl SankeyView {
             }
             ui.ctx().request_repaint();
         }
-        if chart.ribbons.is_empty() {
+        if chart.blocks.is_empty() {
             ui.label(chart.export_blocker().unwrap_or("No flows to plot."));
             return if ui.link("Open Block Flow").clicked() {
                 Some(Action::OpenBlockFlow)
@@ -169,15 +169,13 @@ impl SankeyView {
                                 .blocks
                                 .iter()
                                 .map(|block| {
-                                    let [incoming, outgoing] = chart.block_rates(block.id);
                                     (
                                         block.id,
                                         format!(
-                                            "{} · #{} · In {} · Out {}",
-                                            block.name,
+                                            "{} · #{} · {}",
+                                            block.caption(),
                                             block.id,
-                                            chart.format_rate(incoming),
-                                            chart.format_rate(outgoing)
+                                            block_summary(chart, block)
                                         ),
                                     )
                                 })
@@ -233,10 +231,14 @@ impl SankeyView {
             .map(|block| Item {
                 id: block.id,
                 name: format!(
-                    "{} · {} block · #{}",
+                    "{} · {} · #{}{}",
                     block.name,
-                    block.role.label(),
-                    block.id
+                    block.kind(),
+                    block.id,
+                    block
+                        .stage_name
+                        .as_ref()
+                        .map_or_else(String::new, |stage| format!(" · Member of {stage}"))
                 ),
                 point: block_center(block),
             })
@@ -351,7 +353,9 @@ impl SankeyView {
             let [from, to] = ribbon.flow_endpoints();
             ui.horizontal_wrapped(|ui| {
                 if is_energy {
-                    ui.weak(if ribbon.energy_kind.is_none() {
+                    ui.weak(if ribbon.original_endpoints.is_some() {
+                        "Diagram endpoints"
+                    } else if ribbon.energy_kind.is_none() {
                         "Material direction"
                     } else {
                         "Duty direction"
@@ -379,19 +383,17 @@ impl SankeyView {
                     ui.label(format!("Material energy reference: {reference}"));
                 }
             }
+            if let Some([source, target]) = &ribbon.original_endpoints {
+                let direction = if !is_energy || ribbon.energy_kind.is_none() {
+                    "Material direction"
+                } else {
+                    "Duty direction"
+                };
+                ui.label(format!("{direction}: {source} to {target}"));
+            }
         } else if let Some(block) = chart.blocks.iter().find(|block| block.id == id) {
             let connected = || chart.ribbons.iter().filter(|r| r.from == id || r.to == id);
-            let [incoming, outgoing] = chart.block_rates(id);
-            detail_title(
-                ui,
-                &block.name,
-                &format!(
-                    "In {} · Out {}",
-                    chart.format_rate(incoming),
-                    chart.format_rate(outgoing)
-                ),
-                None,
-            );
+            detail_title(ui, &block.caption(), &block_summary(chart, block), None);
             ui.horizontal(|ui| {
                 ui.menu_button("Connected flows", |ui| {
                     egui::ScrollArea::vertical()
@@ -611,6 +613,13 @@ fn draw(
             block_color
         };
         painter.rect_filled(rect, appearance.block_radius() * camera.zoom, node_fill);
+        if block.stage_balance.is_some() {
+            painter.vline(
+                rect.center().x,
+                rect.y_range(),
+                Stroke::new(camera.zoom, background),
+            );
+        }
         if *selected == Some(block.id) {
             painter.rect_stroke(
                 rect.expand(2.0),
@@ -629,7 +638,7 @@ fn draw(
         if let Some(ribbon) = chart.ribbons.iter().find(|ribbon| ribbon.id == id) {
             response.on_hover_text_at_pointer(ribbon_tooltip(chart, ribbon));
         } else if let Some(block) = chart.blocks.iter().find(|block| block.id == id) {
-            response.on_hover_text_at_pointer(&block.name);
+            response.on_hover_text_at_pointer(block.caption());
         }
     } else if response.dragged() {
         response.clone().on_hover_cursor(CursorIcon::Grabbing);
@@ -670,6 +679,17 @@ fn block_name(chart: &Chart, id: Id) -> &str {
         .map_or("Unknown block", |block| block.name.as_str())
 }
 
+fn block_summary(chart: &Chart, block: &ChartBlock) -> String {
+    let [incoming, outgoing] = block.stage_balance.map_or_else(
+        || chart.block_rates(block.id).map(Some),
+        |balance| [balance.inlet, balance.outlet],
+    );
+    let rate = |value: Option<f64>| {
+        value.map_or_else(|| "Incomplete".into(), |value| chart.format_rate(value))
+    };
+    format!("In {} · Out {}", rate(incoming), rate(outgoing))
+}
+
 fn material_reference<'a>(chart: &'a Chart, ribbon: &Ribbon) -> Option<&'a str> {
     let reference = chart.energy_reference();
     (chart.quantity == Quantity::Energy
@@ -683,7 +703,10 @@ fn ribbon_tooltip(chart: &Chart, ribbon: &Ribbon) -> String {
 
     let mut description = format!("{} · {}", ribbon.name, chart.format_rate(ribbon.value));
     if chart.quantity == Quantity::Energy {
-        let [from, to] = ribbon.flow_endpoints().map(|id| block_name(chart, id));
+        let [from, to] = ribbon.original_endpoints.as_ref().map_or_else(
+            || ribbon.flow_endpoints().map(|id| block_name(chart, id)),
+            |endpoints| endpoints.each_ref().map(String::as_str),
+        );
         let category = ribbon.energy_label();
         let _ = write!(
             description,

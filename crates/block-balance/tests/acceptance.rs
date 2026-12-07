@@ -104,6 +104,14 @@ fn legacy_projects_keep_their_energy_rates_and_gain_default_display_units() {
         let path = dir.path().join(format!("legacy-v{version}.balance.json"));
         std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
         let loaded = Document::open(&path).unwrap();
+        assert!(loaded.stages().is_empty());
+        let mut expected_document = example.clone();
+        if version < 5 {
+            for flow in &mut expected_document.flows {
+                flow.energy_kind = EnergyKind::Unspecified;
+            }
+        }
+        assert_eq!(loaded, expected_document);
         let evaluation = loaded.evaluate();
         assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
         for flow in &loaded.flows {
@@ -119,12 +127,42 @@ fn legacy_projects_keep_their_energy_rates_and_gain_default_display_units() {
         loaded.save(&path).unwrap();
         let migrated: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let current: serde_json::Value = serde_json::from_str(&saved).unwrap();
-        assert_eq!(migrated["format_version"], current["format_version"]);
+        assert_eq!(migrated["format_version"], 8);
         assert_eq!(loaded.display_units.rate_symbol(Quantity::Mass), "kg/h");
         assert_eq!(loaded.display_units.rate_symbol(Quantity::Energy), "kW");
         assert_eq!(Document::open(&path).unwrap(), loaded);
     }
+}
+
+#[test]
+fn version_seven_resaves_as_eight_with_its_display_units() {
+    use engineering_units::{DisplayUnits, Quantity as Measure, UnitOverride};
+
+    let mut example = Document::example();
+    example.display_units.preset = DisplayUnits::Si;
+    example
+        .display_units
+        .set_override(Measure::Duty, Some(UnitOverride::Megawatt));
+
+    let mut legacy: serde_json::Value = serde_json::from_str(&example.to_json().unwrap()).unwrap();
+    legacy["format_version"] = 7.into();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("version-seven.balance.json");
+    std::fs::write(&path, legacy.to_string()).unwrap();
+    let loaded = Document::open(&path).unwrap();
+    assert_eq!(loaded, example);
+    loaded.save(&path).unwrap();
+    legacy["format_version"] = 8.into();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved, legacy);
+
+    legacy["format_version"] = 7.into();
+    legacy["stages"] = serde_json::json!([]);
+    assert_eq!(
+        Document::from_json(&legacy.to_string()).unwrap_err(),
+        "Stage groups require format 8."
+    );
 }
 
 #[test]
