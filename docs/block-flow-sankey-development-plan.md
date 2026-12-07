@@ -143,14 +143,29 @@ manual rates workflow available for projects with limited state data.
   stable graph IDs, quantity specifications, property settings and reference,
   diagram layout, groups, and display units. Store canonical rates in kg/s and
   W. Default to kg/h and kW on screen.
+- Block Flow format 6 saves the caloric reference last confirmed on each fixed
+  material energy rate and specific enthalpy. Editing the input on the active
+  reference or confirming it in the inspector records that reference. A
+  different active reference leaves the input pending, including after reopen.
+  Versions 1 through 5 migrate by affirming existing manual inputs on the
+  saved nonblank reference. Inputs without a reference still require review.
+- Format 6 also stores optional material supply and return flow IDs on a
+  boundary thermal duty. A valid pair crosses the duty's process block from a
+  source and to a sink. The material energy alone enters closure and the Sankey.
+  The duty remains visible in the inspector and CSV, with a diagnostic when
+  its value differs from the material enthalpy change beyond the energy closure
+  tolerance. A broken association requires repair or explicit unlinking.
+  Unlinking restores the duty's contribution. Older documents migrate with
+  their duties standalone.
 - Store a copy of each placed block template and bind links to its named ports.
   Keep standalone custom templates in versioned `.block-template.json` files.
   Required connections affect closure for the quantities they carry. Outlet
   defaults create editable flow specifications when the link is drawn.
 - Write atomically. Reject unsupported file versions, duplicate IDs, dangling
   references, invalid connections, nonfinite values, and invalid groups before
-  replacing the open document. Persist the inputs and recompute results on
-  open. Save drafts with unfinished specifications.
+  replacing the open document. A broken utility association is an energy
+  diagnostic and can be saved as a draft. Persist the inputs and recompute
+  results on open. Save drafts with unfinished specifications.
 - Return per-link values and origins, per-boundary closure, and diagnostics
   from one evaluated snapshot. After an input edit, mark affected results stale
   while recalculating. Commit a background property result only when its input
