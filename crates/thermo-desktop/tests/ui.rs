@@ -10356,7 +10356,10 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
 #[test]
 fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     use flowsheet_core::units::HeatTransportSpec;
-    use flowsheet_core::units::heat_transport::{AirCoolerAirSide, AirCoolerSpec, FiredHeaterSpec};
+    use flowsheet_core::units::heat_transport::{
+        AirCoolerAirSide, AirCoolerSpec, FiredHeaterSizingSpec, FiredHeaterSpec,
+        FuelHeatingValueBasis,
+    };
     use flowsheet_core::{EnergySourceDuty, ThermalSpec};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
@@ -10420,6 +10423,26 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
             ..Default::default()
         })),
     );
+    h.get_by_label("Fired input and surface").click();
+    h.run();
+    h.get_by_label("Allowable average absorbed flux");
+    let UnitSpec::HeatTransport(HeatTransportSpec::FiredHeater(mut heater)) =
+        h.state().editor().fs.unit(furnace).unwrap().spec.clone()
+    else {
+        panic!("expected a fired heater");
+    };
+    assert_eq!(heater.sizing, Some(FiredHeaterSizingSpec::default()));
+    heater.sizing = Some(FiredHeaterSizingSpec {
+        thermal_efficiency: Some(0.75),
+        efficiency_basis: Some(FuelHeatingValueBasis::Lhv),
+        allowable_absorbed_flux_w_m2: Some(25_000.0),
+        absorbed_duty_margin: Some(0.2),
+        ..Default::default()
+    });
+    h.state_mut().editor_mut().fs.set_spec(
+        furnace,
+        UnitSpec::HeatTransport(HeatTransportSpec::FiredHeater(heater)),
+    );
     h.state_mut().editor_mut().selection = Some(Selection::Unit(cooler));
     h.run();
     h.get_by_label("Dry-air mass flow");
@@ -10437,6 +10460,8 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     h.state_mut().editor_mut().selection = Some(Selection::Unit(furnace));
     h.run();
     h.get_by_label("Duty (+ into unit)");
+    h.get_by_label("FEL fired input (LHV)");
+    h.get_by_label("FEL effective exposed surface");
 }
 
 #[test]

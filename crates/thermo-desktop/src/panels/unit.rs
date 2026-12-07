@@ -736,6 +736,24 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 if let Some(sizing) = &r.separator_sizing {
                     separator_sizing_rows(ui, u, stale, sizing);
                 }
+                if let Some(sizing) = &r.fired_heater_sizing {
+                    for (label, quantity, value) in [
+                        ("FEL design absorbed duty", Quantity::Duty, sizing.design_absorbed_duty_w),
+                        ("FEL effective exposed surface", Quantity::Area, sizing.exposed_surface_m2),
+                    ] {
+                        ui.label(label);
+                        quantity_readout(ui, u, quantity, value, stale);
+                        ui.end_row();
+                    }
+                    ui.label(format!("FEL fired input ({})", sizing.efficiency_basis.label()));
+                    quantity_readout(ui, u, Quantity::Duty, sizing.fired_input_w, stale);
+                    ui.end_row();
+                    if let Some(flow) = sizing.fuel_mass_flow_kg_s {
+                        ui.label("FEL fuel mass flow");
+                        quantity_readout(ui, u, Quantity::MassFlow, flow, stale);
+                        ui.end_row();
+                    }
+                }
                 // These quantities combine the solved duty with the current specification.
                 if !stale
                     && let Some(UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(s))) =

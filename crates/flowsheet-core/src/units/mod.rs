@@ -110,6 +110,8 @@ pub struct UnitOutput {
     pub relief_valve: Option<heat_transport::ReliefValveEstimate>,
     /// Tank working and total storage capacity at the solved outlet.
     pub tank_sizing: Option<simple_logical::TankSizing>,
+    /// Optional preliminary sizing for a duty-only fired heater.
+    pub fired_heater_sizing: Option<heat_transport::FiredHeaterSizingEstimate>,
     /// Named SI values from an equation model or a module assembly.
     pub equation_values: Option<std::collections::BTreeMap<String, f64>>,
     /// Material crossing the flowsheet boundary at this unit.
@@ -144,6 +146,7 @@ impl UnitOutput {
             rotating: None,
             relief_valve: None,
             tank_sizing: None,
+            fired_heater_sizing: None,
             equation_values: None,
             material_exchange: None,
             reaction: None,

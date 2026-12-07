@@ -4,8 +4,8 @@
 use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::heat_transport::{
     AirCoolerAirSide, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec,
-    ExchangerPassThermal, MAX_PASSES, MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec,
-    ReliefValveSpec,
+    ExchangerPassThermal, FiredHeaterSizingSpec, FuelHeatingValueBasis, MAX_PASSES,
+    MultiStreamExchangerSpec, PipeFlowModel, PipeSegmentSpec, ReliefValveSpec,
 };
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
@@ -112,16 +112,92 @@ pub(super) fn form(ui: &mut Ui, spec: &mut HeatTransportSpec, u: UnitDisplay) {
                 u,
                 Some("The energy stream at the duty port supplies the heat."),
             );
-            note_row(
-                ui,
-                "Process-side heat duty only. Combustion and fuel use are outside this model.",
-            );
+            fired_heater_sizing_form(ui, &mut s.sizing, u);
         }
         HeatTransportSpec::MultiStreamExchanger(s) => multi_stream_form(ui, s, u),
         HeatTransportSpec::PipeSegment(s) => pipe_form(ui, s, u),
         HeatTransportSpec::ReliefValve(s) => relief_form(ui, s, u),
     }
     drawn_only_note(ui, kind);
+}
+
+fn fired_heater_sizing_form(
+    ui: &mut Ui,
+    sizing: &mut Option<FiredHeaterSizingSpec>,
+    u: UnitDisplay,
+) {
+    let active = usize::from(sizing.is_some());
+    if let Some(picked) = choice(
+        ui,
+        "FEL sizing",
+        active,
+        &["Off", "Fired input and surface"],
+    ) {
+        *sizing = (picked == 1).then(FiredHeaterSizingSpec::default);
+    }
+    let Some(sizing) = sizing else {
+        return;
+    };
+    opt_field(
+        ui,
+        "Thermal efficiency",
+        &mut sizing.thermal_efficiency,
+        Quantity::FiredHeaterEfficiency,
+        u,
+    );
+    heating_value_basis(ui, "Efficiency basis", &mut sizing.efficiency_basis);
+    opt_field(
+        ui,
+        "Allowable average absorbed flux",
+        &mut sizing.allowable_absorbed_flux_w_m2,
+        Quantity::AbsorbedHeatFlux,
+        u,
+    );
+    opt_field(
+        ui,
+        "Absorbed duty margin",
+        &mut sizing.absorbed_duty_margin,
+        Quantity::DutyMargin,
+        u,
+    );
+    note_row(
+        ui,
+        "Use a flux based on the effective exposed surface carrying the entire process duty.",
+    );
+    optional_field(
+        ui,
+        "Fuel heating value",
+        &mut sizing.fuel_heating_value_j_kg,
+        Quantity::FuelHeatingValue,
+        u,
+        false,
+    );
+    if sizing.fuel_heating_value_j_kg.is_some() {
+        heating_value_basis(
+            ui,
+            "Fuel heating value basis",
+            &mut sizing.fuel_heating_value_basis,
+        );
+        note_row(
+            ui,
+            "Use the same LHV or HHV basis for the fuel value and the efficiency.",
+        );
+    }
+}
+
+fn heating_value_basis(ui: &mut Ui, label: &str, basis: &mut Option<FuelHeatingValueBasis>) {
+    let options = [
+        None,
+        Some(FuelHeatingValueBasis::Lhv),
+        Some(FuelHeatingValueBasis::Hhv),
+    ];
+    let current = options
+        .iter()
+        .position(|option| option == basis)
+        .unwrap_or_default();
+    if let Some(picked) = choice(ui, label, current, &["Unset", "LHV", "HHV"]) {
+        *basis = options[picked];
+    }
 }
 
 fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: UnitDisplay) {

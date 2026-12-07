@@ -301,6 +301,10 @@ pub struct UnitResult {
     /// Optional FEL tank storage screen with its basis or unavailability reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tank_sizing: Option<TankSizing>,
+    /// Optional fired input and effective exposed surface at the design absorbed load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_heater_sizing:
+        Option<flowsheet_core::units::heat_transport::FiredHeaterSizingEstimate>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -1143,6 +1147,7 @@ impl ResultSet {
                         }),
                         separator_sizing: None,
                         tank_sizing: u.tank_sizing.clone(),
+                        fired_heater_sizing: u.fired_heater_sizing,
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1483,6 +1488,12 @@ impl ResultSet {
                     .as_ref()
                     .is_some_and(|r| r.numbers().any(bad))
                 || matches!(&u.tank_sizing, Some(TankSizing::Calculated(r)) if r.numbers().any(bad))
+                || u.fired_heater_sizing.is_some_and(|r| {
+                    bad(r.design_absorbed_duty_w)
+                        || bad(r.fired_input_w)
+                        || bad(r.exposed_surface_m2)
+                        || opt(r.fuel_mass_flow_kg_s)
+                })
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
                 || u.audit_residuals.as_ref().is_some_and(|r| {

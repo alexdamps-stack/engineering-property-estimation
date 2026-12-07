@@ -64,6 +64,14 @@ pub enum Quantity {
     Time,
     /// Heat-transfer coefficient, stored in W/(m² K).
     HeatTransferCoefficient,
+    /// Absorbed heat per exposed surface area, stored in W/m².
+    AbsorbedHeatFlux,
+    /// Fuel heating value per mass, stored in J/kg.
+    FuelHeatingValue,
+    /// Absorbed-to-fired heat ratio, stored as a fraction.
+    FiredHeaterEfficiency,
+    /// Nonnegative increase in absorbed duty, stored as a fraction.
+    DutyMargin,
 }
 
 pub(crate) const STANDARD_ATMOSPHERE_PA: f64 = 101_325.0;
@@ -240,6 +248,10 @@ impl UnitDisplay {
     }
 
     fn unit(self, quantity: Quantity) -> UnitOverride {
+        let quantity = match quantity {
+            Quantity::FiredHeaterEfficiency | Quantity::DutyMargin => Quantity::Fraction,
+            _ => quantity,
+        };
         OVERRIDABLE
             .iter()
             .position(|&(q, _)| q == quantity)
@@ -369,7 +381,9 @@ impl UnitDisplay {
 
     pub(crate) fn display_max(self, quantity: Quantity) -> f64 {
         match quantity {
-            Quantity::Fraction => self.si_to_display(quantity, 1.0),
+            Quantity::Fraction | Quantity::FiredHeaterEfficiency => {
+                self.si_to_display(quantity, 1.0)
+            }
             _ => f64::INFINITY,
         }
     }
@@ -566,6 +580,10 @@ impl DisplayUnitsExt for DisplayUnits {
             (_, Quantity::Time) => "s",
             (_, Quantity::TemperatureDifference) => "K",
             (_, Quantity::HeatTransferCoefficient) => "W/(m² K)",
+            (DisplayUnits::Si, Quantity::AbsorbedHeatFlux) => "W/m²",
+            (DisplayUnits::ProcessMetric, Quantity::AbsorbedHeatFlux) => "kW/m²",
+            (DisplayUnits::Si, Quantity::FuelHeatingValue) => "J/kg",
+            (DisplayUnits::ProcessMetric, Quantity::FuelHeatingValue) => "MJ/kg",
             (DisplayUnits::ProcessMetric, Quantity::Temperature) => "°C",
             (DisplayUnits::ProcessMetric, Quantity::Pressure) => "bar(a)",
             (DisplayUnits::ProcessMetric, Quantity::PressureDrop) => "bar",
@@ -574,6 +592,11 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::Duty) => "kW",
             (DisplayUnits::ProcessMetric, Quantity::ThermalConductance) => "kW/K",
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => "%",
+            (DisplayUnits::Si, Quantity::FiredHeaterEfficiency | Quantity::DutyMargin) => "–",
+            (
+                DisplayUnits::ProcessMetric,
+                Quantity::FiredHeaterEfficiency | Quantity::DutyMargin,
+            ) => "%",
             (DisplayUnits::ProcessMetric, Quantity::MassFlow) => "kg/h",
             (DisplayUnits::ProcessMetric, Quantity::MolarEnthalpy) => "kJ/kmol",
             (DisplayUnits::ProcessMetric, Quantity::ActivationEnergy) => "kJ/mol",
@@ -591,9 +614,16 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => si * 3.6,
             (
                 DisplayUnits::ProcessMetric,
-                Quantity::Duty | Quantity::ThermalConductance | Quantity::ActivationEnergy,
+                Quantity::Duty
+                | Quantity::ThermalConductance
+                | Quantity::ActivationEnergy
+                | Quantity::AbsorbedHeatFlux,
             ) => si / 1.0e3,
-            (DisplayUnits::ProcessMetric, Quantity::Fraction) => si * 100.0,
+            (DisplayUnits::ProcessMetric, Quantity::FuelHeatingValue) => si / 1.0e6,
+            (
+                DisplayUnits::ProcessMetric,
+                Quantity::Fraction | Quantity::FiredHeaterEfficiency | Quantity::DutyMargin,
+            ) => si * 100.0,
             (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => si / 100.0,
             (DisplayUnits::ProcessMetric, Quantity::MassFlow | Quantity::VolumeFlow) => si * 3600.0,
             // kJ/kmol and kJ/(kmol K) equal J/mol and J/(mol K) numerically.
@@ -628,9 +658,16 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => shown / 3.6,
             (
                 DisplayUnits::ProcessMetric,
-                Quantity::Duty | Quantity::ThermalConductance | Quantity::ActivationEnergy,
+                Quantity::Duty
+                | Quantity::ThermalConductance
+                | Quantity::ActivationEnergy
+                | Quantity::AbsorbedHeatFlux,
             ) => shown * 1.0e3,
-            (DisplayUnits::ProcessMetric, Quantity::Fraction) => shown / 100.0,
+            (DisplayUnits::ProcessMetric, Quantity::FuelHeatingValue) => shown * 1.0e6,
+            (
+                DisplayUnits::ProcessMetric,
+                Quantity::Fraction | Quantity::FiredHeaterEfficiency | Quantity::DutyMargin,
+            ) => shown / 100.0,
             (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => shown * 100.0,
             (DisplayUnits::ProcessMetric, Quantity::MassFlow | Quantity::VolumeFlow) => {
                 shown / 3600.0
@@ -658,7 +695,10 @@ impl DisplayUnitsExt for DisplayUnits {
 
     fn drag_speed(self, q: Quantity) -> f64 {
         match (self, q) {
-            (DisplayUnits::Si, Quantity::Fraction) => 0.001,
+            (
+                DisplayUnits::Si,
+                Quantity::Fraction | Quantity::FiredHeaterEfficiency | Quantity::DutyMargin,
+            ) => 0.001,
             (
                 DisplayUnits::Si,
                 Quantity::Pressure
@@ -686,7 +726,7 @@ impl DisplayUnitsExt for DisplayUnits {
 
     fn display_max(self, q: Quantity) -> f64 {
         match q {
-            Quantity::Fraction => self.si_to_display(q, 1.0),
+            Quantity::Fraction | Quantity::FiredHeaterEfficiency => self.si_to_display(q, 1.0),
             _ => f64::INFINITY,
         }
     }
@@ -703,6 +743,10 @@ pub fn starting_value(q: Quantity) -> f64 {
         Quantity::TemperatureDifference
         | Quantity::PressureDrop
         | Quantity::Duty
+        | Quantity::DutyMargin
+        | Quantity::FiredHeaterEfficiency
+        | Quantity::AbsorbedHeatFlux
+        | Quantity::FuelHeatingValue
         | Quantity::ElevationChange => 0.0,
         Quantity::Fraction => 0.5,
         Quantity::PressureGradient => 100.0,
