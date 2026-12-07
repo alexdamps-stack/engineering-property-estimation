@@ -4587,6 +4587,59 @@ fn module_graph_pointer_gestures_preserve_group_and_wire_undo() {
 }
 
 #[test]
+fn module_graph_traces_the_outlet_route_at_compact_width() {
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(810.0, 750.0));
+    open_command_search(&mut h);
+    search_for(&mut h, "open model builder");
+    key(&mut h, Key::Enter);
+    for label in ["Load starter heater", "Fit module graph", "Module ports"] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let connection = "Outlet properties · outlet (material) to Process outlet · outlet (material)";
+    let label = format!("Trace {connection}");
+    h.get_by_label(&label).focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(h.query_by_label(&label).is_none());
+    let wire = format!("Select wire from {connection}");
+    assert_eq!(
+        h.get_by_label(&wire).accesskit_node().data().is_selected(),
+        Some(true)
+    );
+    let graph = h.get_by_label("Module graph").rect();
+    let properties = h.get_by_label("Select Outlet properties").rect();
+    let outlet = h.get_by_label("Select Process outlet").rect();
+    let balance = h.get_by_label("Select Material/energy balance").rect();
+    let balance_card = egui::Rect::from_min_size(
+        balance.min,
+        vec2(balance.width(), balance.height() * 122.0 / 36.0),
+    );
+    let trace = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| {
+            let egui::Shape::Path(path) = &clipped.shape else {
+                return None;
+            };
+            (path.stroke.width == 6.0).then_some(&path.points)
+        })
+        .unwrap();
+    assert!(trace.iter().all(|&point| graph.contains(point)));
+    assert!((trace.first().unwrap().x - properties.right()).abs() < 1.0);
+    assert!((trace.last().unwrap().x - outlet.left()).abs() < 1.0);
+    assert!(!line_crosses_rect(trace, balance_card.shrink(1.0)));
+}
+
+#[test]
 fn incomplete_module_graph_blocks_solve_and_explains_the_missing_role() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
