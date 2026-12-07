@@ -52,6 +52,12 @@ enum Pending {
     Close,
 }
 
+#[derive(Clone)]
+enum Confirmation {
+    SourceDraft(Pending),
+    ProjectChanges(Pending),
+}
+
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 enum WorkspaceTab {
     #[default]
@@ -90,7 +96,7 @@ pub struct FlowsheetApp {
     model_editor: Option<ModelEditor>,
     model_editor_origin: WorkspaceTab,
     model_builder: Option<ModelBuilder>,
-    confirm: Option<Pending>,
+    confirm: Option<Confirmation>,
     canvas_dialog: Option<CanvasDialog>,
     command_dialog: Option<CommandDialog>,
     search_dialog: Option<commands::SearchDialog>,
@@ -157,8 +163,22 @@ impl FlowsheetApp {
     }
 
     fn request(&mut self, action: Pending) {
+        if self.has_source_draft() {
+            self.confirm = Some(Confirmation::SourceDraft(action));
+        } else {
+            self.confirm_project_changes(action);
+        }
+    }
+
+    fn has_source_draft(&self) -> bool {
+        self.model_builder
+            .as_ref()
+            .is_some_and(ModelBuilder::has_dirty_source)
+    }
+
+    fn confirm_project_changes(&mut self, action: Pending) {
         if self.editor.is_modified() {
-            self.confirm = Some(action);
+            self.confirm = Some(Confirmation::ProjectChanges(action));
         } else {
             self.perform(action);
         }
@@ -174,6 +194,7 @@ impl FlowsheetApp {
                 self.project_setup = None;
                 self.component_editor = None;
                 self.model_editor = None;
+                self.model_builder = None;
                 self.workspace_tab = WorkspaceTab::Flowsheet;
             }
             Pending::Open => {
@@ -187,6 +208,7 @@ impl FlowsheetApp {
                             self.project_setup = None;
                             self.component_editor = None;
                             self.model_editor = None;
+                            self.model_builder = None;
                             self.workspace_tab = WorkspaceTab::Flowsheet;
                         }
                         Err(error) => self.editor.status = Some(error),
@@ -199,6 +221,7 @@ impl FlowsheetApp {
 
     /// Saves to the current file, or asks for one. Returns `true` if saved.
     fn save(&mut self, choose: bool) -> bool {
+        let has_source_draft = self.has_source_draft();
         let ed = &mut self.editor;
         if ed.package.is_none() {
             ed.status = Some("Create a project with a property package before saving.".into());
@@ -215,7 +238,13 @@ impl FlowsheetApp {
             return false;
         };
         match ed.save_to(&path) {
-            Ok(()) => true,
+            Ok(()) => {
+                if has_source_draft {
+                    ed.status =
+                        Some("Project saved. Save the source draft in the model builder.".into());
+                }
+                true
+            }
             Err(e) => {
                 ed.status = Some(e);
                 false
@@ -268,7 +297,7 @@ impl FlowsheetApp {
                 || "Untitled".to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
-        let marker = if self.editor.is_modified() {
+        let marker = if self.editor.is_modified() || self.has_source_draft() {
             " •"
         } else {
             ""
@@ -298,20 +327,24 @@ impl eframe::App for FlowsheetApp {
             self.preferences_window = None;
             self.component_editor = None;
             self.model_editor = None;
-            if self.editor.is_modified() {
+            if self.editor.is_modified() || self.has_source_draft() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.confirm = Some(Pending::Close);
+                if self.confirm.is_none() {
+                    self.request(Pending::Close);
+                }
             } else {
                 self.editor.cancel_solve();
             }
         }
         commands::project_shortcuts(self, &ctx);
-        if self.workspace_tab == WorkspaceTab::ModelBuilder
-            && self
-                .model_builder
-                .as_ref()
-                .is_none_or(|builder| !builder.matches(&self.editor))
+        if self
+            .model_builder
+            .as_ref()
+            .is_some_and(|builder| !builder.matches(&self.editor))
         {
+            self.model_builder = None;
+        }
+        if self.workspace_tab == WorkspaceTab::ModelBuilder && self.model_builder.is_none() {
             self.select_workspace_tab(WorkspaceTab::Flowsheet);
         }
         self.property_analysis
@@ -443,7 +476,7 @@ impl eframe::App for FlowsheetApp {
 
 impl FlowsheetApp {
     fn select_workspace_tab(&mut self, tab: WorkspaceTab) {
-        if tab != WorkspaceTab::ModelBuilder {
+        if tab != WorkspaceTab::ModelBuilder && !self.has_source_draft() {
             self.model_builder = None;
         }
         if self.workspace_tab == WorkspaceTab::Properties
@@ -466,17 +499,20 @@ impl FlowsheetApp {
     }
 
     fn workspace_header(&mut self, ui: &mut Ui) {
-        let labels = [
-            WorkspaceTab::Flowsheet.label(),
-            WorkspaceTab::Properties.label(),
+        let tabs = [
+            WorkspaceTab::Flowsheet,
+            WorkspaceTab::Properties,
+            WorkspaceTab::ModelBuilder,
         ];
-        if menu_bar::width(ui) + menu_bar::button_row_width(ui, labels) > ui.available_width() {
+        let tabs = &tabs[..2 + usize::from(self.has_source_draft())];
+        let labels = || tabs.iter().map(|tab| tab.label());
+        if menu_bar::width(ui) + menu_bar::button_row_width(ui, labels()) > ui.available_width() {
             // Tighten horizontal spacing at high interface scales, preserving text and height.
             ui.spacing_mut().button_padding.x = 1.0;
             ui.spacing_mut().item_spacing.x = 1.0;
         }
         let menu_width = menu_bar::width(ui);
-        let tab_width = menu_bar::button_row_width(ui, labels);
+        let tab_width = menu_bar::button_row_width(ui, labels());
         ui.horizontal(|ui| {
             let width = menu_width.max(ui.available_width() - tab_width);
             ui.allocate_ui_with_layout(
@@ -484,11 +520,11 @@ impl FlowsheetApp {
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| self.menu_bar(ui),
             );
-            self.workspace_tabs(ui);
+            self.workspace_tabs(ui, tabs);
         });
     }
 
-    fn workspace_tabs(&mut self, ui: &mut Ui) {
+    fn workspace_tabs(&mut self, ui: &mut Ui, tabs: &[WorkspaceTab]) {
         ui.horizontal(|ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(Role::TabList);
@@ -497,34 +533,32 @@ impl FlowsheetApp {
             if self.dialog_open() {
                 ui.disable();
             }
-            let tabs = [WorkspaceTab::Flowsheet, WorkspaceTab::Properties];
-            let responses =
-                tabs.map(|tab| ui.selectable_label(self.workspace_tab == tab, tab.label()));
-            for ((tab, response), other) in
-                tabs.into_iter().zip(&responses).zip(responses.iter().rev())
-            {
-                let arrow = ui.is_enabled()
-                    && response.has_focus()
-                    && ui.input_mut(|input| {
-                        input.consume_key(Modifiers::NONE, Key::ArrowLeft)
-                            || input.consume_key(Modifiers::NONE, Key::ArrowRight)
-                    });
-                if response.clicked() || arrow {
-                    let target = if arrow {
-                        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-                        other.request_focus();
-                        if tab == WorkspaceTab::Flowsheet {
-                            WorkspaceTab::Properties
+            let responses: Vec<_> = tabs
+                .iter()
+                .map(|&tab| ui.selectable_label(self.workspace_tab == tab, tab.label()))
+                .collect();
+            for (index, response) in responses.iter().enumerate() {
+                if response.clicked() {
+                    self.select_workspace_tab(tabs[index]);
+                }
+                if ui.is_enabled() && response.has_focus() {
+                    let neighbor = ui.input_mut(|input| {
+                        if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                            Some((index + tabs.len() - 1) % tabs.len())
+                        } else if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                            Some((index + 1) % tabs.len())
                         } else {
-                            WorkspaceTab::Flowsheet
+                            None
                         }
-                    } else {
-                        tab
-                    };
-                    self.select_workspace_tab(target);
+                    });
+                    if let Some(neighbor) = neighbor {
+                        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                        responses[neighbor].request_focus();
+                        self.select_workspace_tab(tabs[neighbor]);
+                    }
                 }
             }
-            for (tab, response) in tabs.into_iter().zip(responses) {
+            for (&tab, response) in tabs.iter().zip(responses) {
                 ui.ctx().accesskit_node_builder(response.id, |node| {
                     node.set_role(Role::Tab);
                     node.clear_toggled();
@@ -706,12 +740,25 @@ impl FlowsheetApp {
                     return;
                 }
                 self.model_editor = None;
-                self.model_builder = Some(ModelBuilder::new(
-                    unit,
-                    trigger,
-                    &self.editor,
-                    diagnostic.as_deref(),
-                ));
+                if self.has_source_draft() {
+                    if self
+                        .model_builder
+                        .as_ref()
+                        .is_some_and(|builder| !builder.is_for_unit(unit))
+                    {
+                        self.editor.status = Some(
+                            "Save or cancel the open source draft before opening another model."
+                                .into(),
+                        );
+                    }
+                } else {
+                    self.model_builder = Some(ModelBuilder::new(
+                        unit,
+                        trigger,
+                        &self.editor,
+                        diagnostic.as_deref(),
+                    ));
+                }
                 self.select_workspace_tab(WorkspaceTab::ModelBuilder);
             }
             None => {}
@@ -946,8 +993,33 @@ impl FlowsheetApp {
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.confirm.clone() else {
+        let Some(confirmation) = self.confirm.clone() else {
             return;
+        };
+        let action = match confirmation {
+            Confirmation::ProjectChanges(action) => action,
+            Confirmation::SourceDraft(action) => {
+                let response = egui::Modal::new(Id::unique("unsaved_source_draft")).show(ctx, |ui| {
+                    ui.set_width(360.0);
+                    ui.heading("Unsaved module source");
+                    ui.label("The source draft belongs to this project. Save it in the model builder or discard it to continue.");
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Keep editing").clicked() {
+                            self.confirm = None;
+                            self.select_workspace_tab(WorkspaceTab::ModelBuilder);
+                        }
+                        if ui.button("Discard source draft and continue").clicked() {
+                            self.confirm = None;
+                            self.confirm_project_changes(action);
+                        }
+                    });
+                });
+                if response.should_close() {
+                    self.confirm = None;
+                }
+                return;
+            }
         };
         let mut choice = None;
         let response = egui::Modal::new(Id::unique("unsaved_changes")).show(ctx, |ui| {

@@ -62,6 +62,7 @@ pub(crate) struct ModelBuilder {
     view: canvas::View,
     module_to_reveal: Option<u32>,
     source: Option<source::Draft>,
+    source_return_focus: Option<Id>,
 }
 
 enum Edit {
@@ -95,18 +96,31 @@ impl ModelBuilder {
             view: canvas::View::default(),
             module_to_reveal: selected,
             source,
+            source_return_focus: None,
         }
     }
 
     pub(crate) fn matches(&self, ed: &Editor) -> bool {
-        self.generation == ed.project_generation && ed.module_assembly(self.unit).is_some()
+        self.generation == ed.project_generation
+            && (self.has_dirty_source() || ed.module_assembly(self.unit).is_some())
+    }
+
+    pub(crate) fn is_for_unit(&self, unit: UnitId) -> bool {
+        self.unit == unit
+    }
+
+    pub(crate) fn has_dirty_source(&self) -> bool {
+        self.source.as_ref().is_some_and(source::Draft::is_dirty)
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) -> bool {
-        let Some(assembly) = ed.module_assembly(self.unit) else {
-            return true;
-        };
         let mut edit = None;
+        let Some(assembly) = ed.module_assembly(self.unit) else {
+            let back = ui.button("Back to flowsheet").clicked();
+            ui.label("Restore the assembly with Undo to save this draft.");
+            self.source_editor(ui, None, &mut edit);
+            return back;
+        };
         let mut close = false;
         let tag = &ed.fs.unit(self.unit).expect("builder unit").name;
         ui.horizontal_wrapped(|ui| {
@@ -156,9 +170,10 @@ impl ModelBuilder {
             }
         });
         if self.source.is_some() {
-            self.source_editor(ui, &assembly, &mut edit);
+            self.source_editor(ui, Some(&assembly), &mut edit);
         } else {
             let wide = ui.available_width() >= 1030.0;
+            let mut inspector_menu = None;
             ui.horizontal_wrapped(|ui| {
                 let fit = ui.button("Fit graph");
                 if fit.clicked() {
@@ -172,9 +187,10 @@ impl ModelBuilder {
                 }
                 if !wide {
                     ui.menu_button("Module palette", |ui| self.palette(ui, &palette, &mut edit));
-                    ui.menu_button("Module inspector", |ui| {
+                    let menu = ui.menu_button("Module inspector", |ui| {
                         self.inspector(ui, ed, &assembly, &palette, status, &mut edit);
                     });
+                    inspector_menu = Some(menu.response);
                 }
             });
             ui.separator();
@@ -191,6 +207,20 @@ impl ModelBuilder {
                     });
             }
             self.canvas(ui, &assembly, &positions, &mut edit);
+            if let Some(opener) = self.source_return_focus.take() {
+                if let Some(response) = ui.ctx().read_response(opener) {
+                    response.request_focus();
+                } else if let Some(menu) = inspector_menu {
+                    let popup = egui::Popup::default_response_id(&menu);
+                    if egui::Popup::is_id_open(ui.ctx(), popup) || opener == Id::NULL {
+                        menu.request_focus();
+                    } else {
+                        egui::Popup::open_id(ui.ctx(), popup);
+                        self.source_return_focus = Some(opener);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
         }
         if let Some(edit) = edit {
             self.apply(ed, assembly, positions, edit);
@@ -212,11 +242,14 @@ impl ModelBuilder {
                 .link(message)
                 .accessible_name(format!("Locate module {id}: {message}"));
             theme.focus_outline(ui, &response, -1.0);
-            if response.clicked() {
+            if response.clicked() && !self.has_dirty_source() {
                 self.selected = Some(id);
                 self.module_to_reveal = Some(id);
                 if self.source.as_ref().is_none_or(|draft| draft.module != id) {
                     self.source = source::draft_for_diagnostic(assembly, id, message);
+                    if let Some(draft) = &mut self.source {
+                        draft.opener = Some(response.id);
+                    }
                 }
             }
         } else {

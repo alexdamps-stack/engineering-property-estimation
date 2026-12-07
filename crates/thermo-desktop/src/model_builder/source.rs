@@ -1,4 +1,4 @@
-use eframe::egui::{self, RichText, ScrollArea, TextEdit, Ui};
+use eframe::egui::{self, Id, RichText, ScrollArea, TextEdit, Ui};
 use flowsheet_core::units::simple_logical::module_assembly::{
     MAX_MODULE_SOURCE_BYTES, MODULE_INTERFACE_VERSION, ModuleAssemblySpec, ModuleDefinition,
     ModuleImplementation, ModuleInstance, ModuleKind,
@@ -25,18 +25,23 @@ enum Implementation {
 pub(super) struct Draft {
     pub(super) module: u32,
     definition: Option<u32>,
+    content: DraftContent,
+    original: DraftContent,
+    pub(super) opener: Option<Id>,
+    reveal_line: Option<usize>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct DraftContent {
     name: String,
     implementation: Implementation,
     equation: String,
     routine: String,
-    reveal_line: Option<usize>,
 }
 
 impl Draft {
     fn new(module: u32, definition: Option<&ModuleDefinition>) -> Self {
-        let mut draft = Self {
-            module,
-            definition: definition.map(|definition| definition.id),
+        let mut content = DraftContent {
             name: definition.map_or_else(
                 || "Authored heater law".into(),
                 |definition| definition.name.clone(),
@@ -44,39 +49,49 @@ impl Draft {
             implementation: Implementation::Equation,
             equation: HEATER_EQUATION.into(),
             routine: HEATER_ROUTINE.into(),
-            reveal_line: None,
         };
         if let Some(definition) = definition {
             match &definition.implementation {
-                ModuleImplementation::Equation { source } => draft.equation = source.clone(),
+                ModuleImplementation::Equation { source } => content.equation = source.clone(),
                 ModuleImplementation::Routine { source } => {
-                    draft.implementation = Implementation::Routine;
-                    draft.routine = source.clone();
+                    content.implementation = Implementation::Routine;
+                    content.routine = source.clone();
                 }
             }
         }
-        draft
+        Self {
+            module,
+            definition: definition.map(|definition| definition.id),
+            original: content.clone(),
+            content,
+            opener: None,
+            reveal_line: None,
+        }
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.content != self.original
     }
 
     fn source(&mut self) -> &mut String {
-        match self.implementation {
-            Implementation::Equation => &mut self.equation,
-            Implementation::Routine => &mut self.routine,
+        match self.content.implementation {
+            Implementation::Equation => &mut self.content.equation,
+            Implementation::Routine => &mut self.content.routine,
         }
     }
 
     fn to_definition(&self, id: u32) -> ModuleDefinition {
-        let implementation = match self.implementation {
+        let implementation = match self.content.implementation {
             Implementation::Equation => ModuleImplementation::Equation {
-                source: self.equation.clone(),
+                source: self.content.equation.clone(),
             },
             Implementation::Routine => ModuleImplementation::Routine {
-                source: self.routine.clone(),
+                source: self.content.routine.clone(),
             },
         };
         ModuleDefinition {
             id,
-            name: self.name.trim().into(),
+            name: self.content.name.trim().into(),
             interface_version: MODULE_INTERFACE_VERSION,
             implementation,
         }
@@ -151,14 +166,17 @@ impl ModelBuilder {
             _ => return,
         };
         ui.separator();
-        if let Some(definition) = current {
+        let label = if let Some(definition) = current {
             ui.label(format!("Definition · {}", definition.name));
-            if ui.button("Edit module source").clicked() {
-                self.source = Some(Draft::new(module.id, Some(definition)));
-                ui.close();
-            }
-        } else if ui.button("Fork heat-transfer law").clicked() {
-            self.source = Some(Draft::new(module.id, None));
+            "Edit module source"
+        } else {
+            "Fork heat-transfer law"
+        };
+        let opener = ui.button(label);
+        if opener.clicked() {
+            let mut draft = Draft::new(module.id, current);
+            draft.opener = Some(opener.id);
+            self.source = Some(draft);
             ui.close();
         }
         ui.menu_button("Replace module", |ui| {
@@ -188,18 +206,18 @@ impl ModelBuilder {
     pub(super) fn source_editor(
         &mut self,
         ui: &mut Ui,
-        assembly: &ModuleAssemblySpec,
+        assembly: Option<&ModuleAssemblySpec>,
         edit: &mut Option<Edit>,
     ) {
         let Some(draft) = &mut self.source else {
             return;
         };
-        let module = instance(assembly, draft.module);
+        let module = assembly.and_then(|assembly| instance(assembly, draft.module));
         let mut cancel = false;
         ScrollArea::vertical().id_salt("module_source_editor").show(ui, |ui| {
             section_heading(ui, "Module source");
             let name = ui.label("Definition name");
-            ui.add(TextEdit::singleline(&mut draft.name).char_limit(96)).labelled_by(name.id);
+            ui.add(TextEdit::singleline(&mut draft.content.name).char_limit(96)).labelled_by(name.id);
             ui.label(if draft.definition.is_some() {
                 "Saving updates every instance of this definition in this assembly. The instance inspector edits individual parameter values."
             } else {
@@ -207,8 +225,8 @@ impl ModelBuilder {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Implementation");
-                ui.radio_value(&mut draft.implementation, Implementation::Equation, "Equation");
-                ui.radio_value(&mut draft.implementation, Implementation::Routine, "Piecewise routine");
+                ui.radio_value(&mut draft.content.implementation, Implementation::Equation, "Equation");
+                ui.radio_value(&mut draft.content.implementation, Implementation::Routine, "Piecewise routine");
             });
             let source_label = ui.label("Module implementation source");
             let mut source = TextEdit::multiline(draft.source())
@@ -253,7 +271,7 @@ impl ModelBuilder {
                 response.request_focus();
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(validation.is_ok(), egui::Button::new("Save to module library")).clicked() {
+                if ui.add_enabled(assembly.is_some() && validation.is_ok(), egui::Button::new("Save to module library")).clicked() {
                     *edit = Some(Edit::SaveSource(draft.clone(), false));
                 }
                 if draft.definition.is_none() && ui.add_enabled(
@@ -264,10 +282,13 @@ impl ModelBuilder {
                 }
                 cancel = ui.button("Cancel source edit").clicked();
             });
-            source_interface(ui, draft.implementation);
+            source_interface(ui, draft.content.implementation);
         });
         if cancel {
+            self.selected = Some(draft.module);
+            self.source_return_focus = Some(draft.opener.unwrap_or(Id::NULL));
             self.source = None;
+            ui.ctx().request_repaint();
         }
     }
 }
