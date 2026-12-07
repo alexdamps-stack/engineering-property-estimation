@@ -157,7 +157,7 @@ pub(crate) enum ProjectAction {
     OpenReaction(flowsheet_core::ReactionSetId, flowsheet_core::ReactionId),
     ChangeModel(egui::Id),
     ShowCutter(flowsheet_core::UnitId),
-    OpenModelBuilder(flowsheet_core::UnitId, egui::Id, Option<String>),
+    OpenModelBuilder(flowsheet_core::UnitId, egui::Id),
     ConnectEnergy(
         egui::Id,
         flowsheet_core::PortRef,

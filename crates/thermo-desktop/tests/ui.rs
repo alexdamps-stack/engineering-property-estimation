@@ -4433,6 +4433,143 @@ fn incomplete_module_graph_blocks_solve_and_explains_the_missing_role() {
 }
 
 #[test]
+fn module_diagnostics_focus_the_missing_input_and_pressure_drop() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::module_assembly::{
+        MODULE_INTERFACE_VERSION, ModuleDefinition, ModuleImplementation, ModuleKind,
+    };
+    use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    for width in [900.0, 1440.0] {
+        let mut app = FlowsheetApp::default();
+        let ed = app.editor_mut();
+        ed.new_project(PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinson,
+            vec!["methane".into()],
+            "Module diagnostics",
+        ));
+        let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 160.0));
+        let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+        let product = ed.add_unit_at(UnitKind::Product, egui::pos2(390.0, 160.0));
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(300.0),
+                pressure_pa: Some(500_000.0),
+                molar_flow_mol_s: Some(2.0),
+            },
+        );
+        ed.feeds.insert(feed, vec![1.0]);
+        ed.fs
+            .connect(PortRef::new(feed, 0), PortRef::new(unit, 0))
+            .unwrap();
+        ed.fs
+            .connect(PortRef::new(unit, 1), PortRef::new(product, 0))
+            .unwrap();
+        let set_graph = |ed: &mut thermo_desktop::editor::Editor, graph| {
+            assert!(ed.fs.set_spec(
+                unit,
+                UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+                    graph
+                ),))
+            ));
+        };
+        let mut graph = ModuleAssemblySpec::heater_starter();
+        graph.modules[3]
+            .parameter_overrides
+            .insert("dp".into(), 600_000.0);
+        let mut incomplete = graph.clone();
+        incomplete.links.pop();
+        set_graph(ed, incomplete);
+        ed.selection = Some(Selection::Unit(unit));
+        let mut h = harness_at_size(app, egui::Theme::Light, vec2(width, 680.0));
+        h.get_by_label("Open model builder").click();
+        h.run();
+        h.get_by_label_contains("Locate module 3: Module 3 port Q")
+            .click();
+        h.run();
+        assert!(
+            h.get_by_label("Input Material/energy balance · Q (W)")
+                .is_focused()
+        );
+
+        set_graph(h.state_mut().editor_mut(), graph.clone());
+        h.run();
+        h.get_by_label("Solve (F5)").click();
+        h.step();
+        finish_solve(&mut h);
+        h.get_by_label_contains("Locate module 4: ").click();
+        h.run();
+        assert!(
+            h.get_all_by_label("dp").any(|control| control.is_focused()),
+            "width {width}"
+        );
+
+        if width > 1000.0 {
+            let source = "let headroom = p_out - 600000\nif headroom < 0 => error see module 4, line 1\nelse => 15";
+            let mut authored = graph;
+            authored.modules[3].parameter_overrides.clear();
+            authored.modules[1].kind = ModuleKind::Authored { definition: 1 };
+            authored.definitions.push(ModuleDefinition {
+                id: 1,
+                name: "Diagnostic law".into(),
+                interface_version: MODULE_INTERFACE_VERSION,
+                implementation: ModuleImplementation::Routine {
+                    source: source.into(),
+                },
+            });
+            h.get_by_label("Back to flowsheet").click();
+            h.run();
+            set_graph(h.state_mut().editor_mut(), authored);
+            for label in [
+                "Open model builder",
+                "Select Heat-transfer law",
+                "Edit module source",
+            ] {
+                h.get_by_label(label).click();
+                h.run();
+            }
+            h.get_by_label("Solve (F5)").click();
+            h.step();
+            finish_solve(&mut h);
+            h.get_by_label_contains("Locate module 2: ").click();
+            h.run();
+            let assert_source_target = |h: &mut Harness<FlowsheetApp>| {
+                use egui::accesskit::Role;
+                use egui_kittest::kittest::NodeT;
+                let label = "Module implementation source";
+                assert!(
+                    h.get_by_role_and_label(Role::MultilineTextInput, label)
+                        .is_focused()
+                );
+                h.event(Event::Paste("# target\n".into()));
+                h.run();
+                assert_eq!(
+                    h.get_by_role_and_label(Role::MultilineTextInput, label)
+                        .accesskit_node()
+                        .data()
+                        .value(),
+                    Some(
+                        "let headroom = p_out - 600000\n# target\nif headroom < 0 => error see module 4, line 1\nelse => 15"
+                    )
+                );
+            };
+            assert_source_target(&mut h);
+            h.get_by_label("Cancel source edit").click();
+            h.run();
+            h.get_by_label("Back to flowsheet").click();
+            h.run();
+            h.get_by_label_contains("Messages, ").click();
+            h.run();
+            h.get_by_label_contains("Solve failed: ").click();
+            h.run();
+            assert_source_target(&mut h);
+        }
+    }
+}
+
+#[test]
 fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -4900,6 +5037,10 @@ fn desktop_module_builder_connects_by_keyboard_in_a_compact_window() {
     }
     let rejected = "Locate module 2: Module 2 port feed: source module 1 port T_in carries Temperature, expected Material";
     activate(&mut h, rejected);
+    assert!(
+        h.get_by_label("Input Outlet properties · feed (material)")
+            .is_focused()
+    );
     activate(&mut h, "Output Process inlet · feed (material)");
     activate(&mut h, "Input Outlet properties · feed (material)");
 
@@ -12872,6 +13013,7 @@ fn severity_counts_open_matching_messages_and_filters_can_be_combined() {
     ed.failure = Some(Failure {
         unit: None,
         field: None,
+        module_target: None,
         unit_fingerprint: None,
         message: "Count this error".into(),
         inputs: ed.fingerprints().combined(),

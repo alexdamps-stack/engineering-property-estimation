@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::UserUnitSpec;
+use flowsheet_core::units::simple_logical::module_assembly::ModuleTarget;
 use flowsheet_core::{PaletteCategory, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
 
@@ -810,8 +811,8 @@ impl FlowsheetApp {
                     .command()
                     .execute(self, &response.ctx, Some(response.id));
             }
-            Some(ProjectAction::OpenModelBuilder(unit, trigger, diagnostic)) => {
-                self.open_model_builder(unit, trigger, diagnostic.as_deref())
+            Some(ProjectAction::OpenModelBuilder(unit, trigger)) => {
+                self.open_model_builder(unit, trigger, None)
             }
             None => {}
         }
@@ -831,7 +832,7 @@ impl FlowsheetApp {
         ModelBuilder::entry_reason(&self.editor, unit, self.model_builder.as_ref())
     }
 
-    fn open_model_builder(&mut self, unit: UnitId, trigger: Id, diagnostic: Option<&str>) {
+    fn open_model_builder(&mut self, unit: UnitId, trigger: Id, diagnostic: Option<ModuleTarget>) {
         if let Some(reason) =
             ModelBuilder::entry_reason(&self.editor, unit, self.model_builder.as_ref())
         {
@@ -919,6 +920,17 @@ impl FlowsheetApp {
             }
             None => None,
         };
+        if let Some(message) = &activated
+            && let (Some(unit), Some(target)) = (message.unit, message.module_target)
+            && self.editor.module_assembly(unit).is_some()
+        {
+            self.editor.select(Some(Selection::Unit(unit)));
+            let trigger = ctx.memory(|mem| mem.focused()).unwrap_or(Id::NULL);
+            self.open_model_builder(unit, trigger, Some(target));
+            if self.workspace_tab == WorkspaceTab::ModelBuilder {
+                ctx.request_repaint();
+            }
+        }
         let ed = &mut self.editor;
         let target_unit = activated.as_ref().and_then(|message| message.unit);
         if let Some(unit) = target_unit {

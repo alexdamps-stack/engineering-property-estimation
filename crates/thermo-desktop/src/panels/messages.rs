@@ -1,6 +1,7 @@
 //! Message list of the bottom panel.
 
 use eframe::egui::{Color32, RichText, ScrollArea, TextFormat, TextStyle, Ui, text::LayoutJob};
+use flowsheet_core::units::simple_logical::module_assembly::ModuleTarget;
 use flowsheet_core::{CalculationStatus, DiagnosticKind, StreamId, UnitId};
 use flowsheet_project::Currency;
 
@@ -14,6 +15,7 @@ use crate::symbols::Theme;
 pub(crate) struct Message {
     pub(crate) unit: Option<UnitId>,
     pub(crate) field: Option<&'static str>,
+    pub(crate) module_target: Option<ModuleTarget>,
     pub(crate) status: ItemStatus,
     pub(crate) text: String,
 }
@@ -218,6 +220,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         out.push(Message {
             unit: None,
             field: None,
+            module_target: None,
             status: if current {
                 ItemStatus::Solved
             } else {
@@ -239,6 +242,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         out.push(Message {
             unit: f.unit,
             field: f.field,
+            module_target: f.module_target,
             status: ItemStatus::Failed,
             text: format!("Solve failed: {}", f.message),
         });
@@ -247,6 +251,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         out.push(Message {
             unit: None,
             field: None,
+            module_target: None,
             status: ItemStatus::Underspecified,
             text: reason,
         });
@@ -256,6 +261,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             DiagnosticKind::UnconnectedPort(p) => Some(p.unit),
             DiagnosticKind::MissingSpecification(u, _)
             | DiagnosticKind::InvalidSpecification(u, _)
+            | DiagnosticKind::ModuleAssembly(u, _)
             | DiagnosticKind::InvalidBalanceReference(u)
             | DiagnosticKind::InvalidSetLink(u)
             | DiagnosticKind::InvalidAdjustLink(u)
@@ -277,6 +283,17 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         out.push(Message {
             unit,
             field,
+            module_target: match d.kind {
+                DiagnosticKind::InvalidSpecification(unit, issue)
+                    if issue.problem == flowsheet_core::SpecProblem::IncompleteModuleAssembly =>
+                {
+                    ed.module_assembly(unit)
+                        .and_then(|assembly| assembly.diagnostic())
+                        .and_then(|diagnostic| diagnostic.target)
+                }
+                DiagnosticKind::ModuleAssembly(_, target) => Some(target),
+                _ => None,
+            },
             status: ItemStatus::Underspecified,
             text: d.message,
         });
@@ -292,6 +309,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             out.push(Message {
                 unit: Some(u.id),
                 field: None,
+                module_target: None,
                 status: ItemStatus::Warning,
                 text: format!(
                     "{}: {} {reason}{issue}; the flowsheet cannot be solved while it is placed.",
@@ -304,6 +322,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         out.push(Message {
             unit: Some(i.unit),
             field: None,
+            module_target: None,
             status: ItemStatus::Underspecified,
             text: i.message,
         });
@@ -318,6 +337,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 out.push(Message {
                     unit: Some(*id),
                     field: None,
+                    module_target: None,
                     status: if current {
                         ItemStatus::Warning
                     } else {

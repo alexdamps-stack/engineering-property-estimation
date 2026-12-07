@@ -9,8 +9,8 @@ use crate::{MaterialStream, PortDirection};
 
 use super::program::{CompiledLaw, HeatLawInputs, HeatLawOutput};
 use super::{
-    ModuleAssemblySpec, ModuleDiagnostic as D, ModuleEndpoint, ModuleInstance, ModuleKind,
-    ModulePort,
+    ModuleAssemblySpec, ModuleDiagnostic as D, ModuleEndpoint, ModuleField, ModuleInstance,
+    ModuleKind, ModulePort, SourceDiagnostic,
 };
 
 /// One independent thermal unknown after eliminating linked values, enforcing
@@ -93,8 +93,9 @@ impl<'a> Assembly<'a> {
                     .find(|spec| spec.name == name)
                     .ok_or_else(|| D::instance(module, format!("unknown parameter {name}")))?;
                 if !(parameter.min..=parameter.max).contains(value) {
-                    return Err(D::instance(
+                    return Err(D::field(
                         module,
+                        ModuleField::Parameter(parameter.name),
                         format!(
                             "{name} must be between {} and {} {} (got {value})",
                             parameter.min,
@@ -112,7 +113,8 @@ impl<'a> Assembly<'a> {
                 .find(|record| record.id == definition),
             _ => None,
         };
-        let heat_law = CompiledLaw::compile(definition).map_err(|error| D::instance(law, error))?;
+        let heat_law =
+            CompiledLaw::compile(definition).map_err(|error| source_error(law, error))?;
         let source = |port| {
             sources[&ModuleEndpoint {
                 module: law.id,
@@ -136,7 +138,7 @@ impl<'a> Assembly<'a> {
         inlet: &MaterialStream,
         ctx: &CalcContext<'_>,
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<UnitOutput, String> {
+    ) -> Result<UnitOutput, D> {
         let flow = inlet.molar_flow_mol_s;
         if flow == 0.0 {
             return Ok(UnitOutput::new(
@@ -153,23 +155,21 @@ impl<'a> Assembly<'a> {
                 self.inlet,
                 "the external material inlet has no thermodynamic state",
             )
-            .to_string()
         })?;
         let p_out = feed.pressure_pa - parameter(self.properties, "dp");
         if !p_out.is_finite() || p_out <= 0.0 {
-            return Err(D::instance(
+            return Err(D::field(
                 self.properties,
+                ModuleField::Parameter("dp"),
                 "dp leaves a nonpositive absolute outlet pressure",
-            )
-            .to_string());
+            ));
         }
         let [lo, hi] = ctx.package().temperature_interval();
         if !(lo.is_finite() && hi.is_finite() && 0.0 < lo && lo < hi) {
             return Err(D::instance(
                 self.properties,
                 "package returned an invalid temperature interval",
-            )
-            .to_string());
+            ));
         }
         let ua = parameter(self.law, "UA");
         let t_utility = parameter(self.law, "T_utility");
@@ -177,7 +177,7 @@ impl<'a> Assembly<'a> {
 
         let mut trial = |temperature| {
             if cancelled() {
-                return Err("module assembly calculation cancelled".into());
+                return Err(D::graph("module assembly calculation cancelled"));
             }
             let outlet = ctx
                 .tp(&feed.mole_fractions, temperature, p_out)
@@ -186,7 +186,6 @@ impl<'a> Assembly<'a> {
                         self.properties,
                         format!("TP trial at {temperature:.6} K, {p_out:.6} Pa: {error}"),
                     )
-                    .to_string()
                 })?;
             let linked_temperature = |source| match source {
                 ModulePort::TIn => feed.temperature_k,
@@ -202,7 +201,7 @@ impl<'a> Assembly<'a> {
                     ua_w_k: ua,
                     utility_temperature_k: t_utility,
                 })
-                .map_err(|error| D::instance(self.law, error).to_string())?;
+                .map_err(|error| source_error(self.law, error))?;
             let enthalpy_rate = flow * (outlet.enthalpy() - h_in);
             let trial = Trial {
                 outlet,
@@ -210,9 +209,7 @@ impl<'a> Assembly<'a> {
                 enthalpy_rate,
             };
             if !trial.residual().is_finite() {
-                return Err(
-                    D::instance(self.balance, "nonfinite trial energy residual").to_string()
-                );
+                return Err(D::instance(self.balance, "nonfinite trial energy residual"));
             }
             Ok(trial)
         };
@@ -223,8 +220,8 @@ impl<'a> Assembly<'a> {
             |temperature| trial(temperature).map(|trial| trial.residual()),
             feed.temperature_k,
             [lo, hi],
-        )
-        .map_err(|error| D::instance(self.balance, error).to_string())?;
+            self.balance,
+        )?;
         let solution = trial(temperature)?;
         let duty = solution.law.duty_w;
         let t_out = solution.outlet.temperature_k;
@@ -252,7 +249,6 @@ impl<'a> Assembly<'a> {
                 self.balance,
                 format!("at {t_out:.6} K (trial energy residual {residual:.6e} W): {error}"),
             )
-            .to_string()
         })?;
         let mut values: BTreeMap<String, f64> = [
             ("T_in", feed.temperature_k),
@@ -288,10 +284,11 @@ impl<'a> Assembly<'a> {
 /// A doubling step may jump from a valid trial past a root and outside a
 /// property or correlation's domain. Approach that edge from the valid side.
 fn solve_temperature(
-    mut residual: impl FnMut(f64) -> Result<f64, String>,
+    mut residual: impl FnMut(f64) -> Result<f64, D>,
     start: f64,
     [lo, hi]: [f64; 2],
-) -> Result<f64, String> {
+    balance: &ModuleInstance,
+) -> Result<f64, D> {
     let start = start.clamp(lo, hi);
     let initial = residual(start)?;
     if initial == 0.0 {
@@ -314,7 +311,18 @@ fn solve_temperature(
             match residual(trial) {
                 Ok(0.0) => return Ok(trial),
                 Ok(value) if value.signum() != initial.signum() => {
-                    return brent(&mut residual, valid.min(trial), valid.max(trial), 1e-10);
+                    let mut trial_error = None;
+                    let mut evaluate = |temperature| {
+                        residual(temperature).map_err(|error| {
+                            let message = error.to_string();
+                            trial_error = Some(error);
+                            message
+                        })
+                    };
+                    return brent(&mut evaluate, valid.min(trial), valid.max(trial), 1e-10)
+                        .map_err(|error| {
+                            trial_error.unwrap_or_else(|| D::instance(balance, error))
+                        });
                 }
                 Ok(_) => valid = trial,
                 Err(error) => {
@@ -325,10 +333,26 @@ fn solve_temperature(
             step *= 2.0;
         }
     }
-    Err(format!(
-        "could not bracket the energy balance between {lo:.2} K and {hi:.2} K; residual at {start:.2} K is {initial:.6e} W{}",
-        last_error.map_or_else(String::new, |error| format!("; last trial error: {error}")),
-    ))
+    let message = format!(
+        "could not bracket the energy balance between {lo:.2} K and {hi:.2} K; residual at {start:.2} K is {initial:.6e} W"
+    );
+    if let Some(error) = last_error {
+        return Err(D {
+            target: error.target,
+            message: format!("{message}; last trial error: {error}"),
+        });
+    }
+    Err(D::instance(balance, message))
+}
+
+fn source_error(module: &ModuleInstance, error: SourceDiagnostic) -> D {
+    D::field(
+        module,
+        error
+            .line
+            .map_or(ModuleField::Module, ModuleField::SourceLine),
+        error,
+    )
 }
 
 struct Trial<'a> {
@@ -353,8 +377,8 @@ impl ModuleAssemblySpec {
         inlet: &MaterialStream,
         ctx: &CalcContext<'_>,
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> Result<UnitOutput, String> {
-        let assembly = Assembly::compile(self).map_err(|error| error.to_string())?;
+    ) -> Result<UnitOutput, D> {
+        let assembly = Assembly::compile(self)?;
         assembly.solve(inlet, ctx, cancelled)
     }
 }

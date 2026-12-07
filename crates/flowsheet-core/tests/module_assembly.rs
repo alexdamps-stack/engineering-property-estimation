@@ -273,20 +273,44 @@ fn routine_uses_both_regimes_and_reusable_definition_with_local_overrides() {
 #[test]
 fn domain_failures_and_discontinuities_report_the_responsible_module() {
     let pkg = ConstantCp(package());
-    for (source, expected) in [
+    for (source, expected, target) in [
         (
-            "if p_out < 600000 => error correlation requires 600 kPa\nelse => 15",
+            "if p_out < 600000 => error see module 4, line 7\nelse => 15",
             "Module 2",
+            ModuleTarget {
+                module: 2,
+                field: ModuleField::SourceLine(1),
+            },
         ),
-        ("else => sqrt(-1)", "Non-finite value"),
-        ("if T_out < 330 => 5000\nelse => 0", "Module 3"),
+        (
+            "else => sqrt(-1)",
+            "Non-finite value",
+            ModuleTarget {
+                module: 2,
+                field: ModuleField::SourceLine(1),
+            },
+        ),
+        (
+            "if T_out < 330 => 5000\nelse => 0",
+            "Module 3",
+            ModuleTarget {
+                module: 3,
+                field: ModuleField::Module,
+            },
+        ),
     ] {
         let graph = authored(ModuleImplementation::Routine {
             source: source.into(),
         });
-        let (fs, feeds, _, _, _) = flowsheet(graph, 300.0);
+        let (fs, feeds, unit, _, _) = flowsheet(graph, 300.0);
         let error = fs.solve(&pkg, &feeds).unwrap_err();
         assert!(error.message.contains(expected), "{error:?}");
+        assert!(
+            error
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.kind == DiagnosticKind::ModuleAssembly(unit, target))
+        );
     }
 }
 
@@ -321,8 +345,11 @@ fn storage_accepts_drafts_and_topology_rejects_bad_links_and_ownership() {
     let duty = graph.links.pop().unwrap();
     graph.check_storage().unwrap();
     let missing = graph.diagnostic().unwrap();
-    assert_eq!(missing.module, Some(3));
-    assert_eq!(missing.port, Some(ModulePort::Duty));
+    let target = Some(ModuleTarget {
+        module: 3,
+        field: ModuleField::Port(ModulePort::Duty),
+    });
+    assert_eq!(missing.target, target);
     let wrong = ModuleLink {
         from: ModuleEndpoint {
             module: 4,
@@ -331,7 +358,7 @@ fn storage_accepts_drafts_and_topology_rejects_bad_links_and_ownership() {
         ..duty
     };
     let incompatible = graph.check_link(wrong).unwrap_err();
-    assert_eq!(incompatible.module, Some(3));
+    assert_eq!(incompatible.target, target);
     assert!(incompatible.message.contains("expected Power"));
     graph.check_link(duty).unwrap();
     graph.links.push(duty);

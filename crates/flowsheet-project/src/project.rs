@@ -83,6 +83,8 @@ pub struct SolveFailure {
     pub unit: Option<UnitId>,
     /// The specification field responsible for a named unit failure, if known.
     pub field: Option<&'static str>,
+    /// The internal User unit field responsible for a module assembly failure, if known.
+    pub module_target: Option<flowsheet_core::units::simple_logical::module_assembly::ModuleTarget>,
     /// User-facing cause.
     pub message: String,
     /// The solve was cancelled by the caller rather than failing.
@@ -857,6 +859,7 @@ pub fn solve_project(
         return Err(SolveFailure {
             unit: None,
             field: None,
+            module_target: None,
             message: "The property package was prepared for a different package selection \
                       than the project's; prepare it again from the project's selection."
                 .into(),
@@ -869,12 +872,14 @@ pub fn solve_project(
         .map_err(|error| SolveFailure {
             unit: None,
             field: None,
+            module_target: None,
             message: error.to_string(),
             cancelled: false,
         })?;
     let feeds = project.feed_compositions().map_err(|issues| SolveFailure {
         unit: issues.first().map(|i| i.unit),
         field: None,
+        module_target: None,
         message: issues
             .iter()
             .map(|i| i.message.as_str())
@@ -891,6 +896,7 @@ pub fn solve_project(
             package.cutter_alternate().map_err(|e| SolveFailure {
                 unit: Some(u.id),
                 field: None,
+                module_target: None,
                 message: format!("{}: {e}", u.name),
                 cancelled: false,
             })
@@ -916,6 +922,14 @@ pub fn solve_project(
                 if Some(unit) == e.unit =>
             {
                 Some(issue.field)
+            }
+            _ => None,
+        }),
+        module_target: e.diagnostics.iter().find_map(|d| match d.kind {
+            flowsheet_core::DiagnosticKind::ModuleAssembly(unit, target)
+                if Some(unit) == e.unit =>
+            {
+                Some(target)
             }
             _ => None,
         }),
