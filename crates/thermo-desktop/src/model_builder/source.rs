@@ -149,6 +149,24 @@ pub(super) fn save(
 }
 
 impl ModelBuilder {
+    pub(super) fn open_source(
+        &mut self,
+        assembly: &ModuleAssemblySpec,
+        module: &ModuleInstance,
+        opener: Id,
+    ) {
+        let definition = match module.kind {
+            ModuleKind::Authored { definition } => assembly
+                .definitions
+                .iter()
+                .find(|item| item.id == definition),
+            _ => None,
+        };
+        let mut draft = Draft::new(module.id, definition);
+        draft.opener = Some(opener);
+        self.source = Some(draft);
+    }
+
     pub(super) fn source_actions(
         &mut self,
         ui: &mut Ui,
@@ -174,9 +192,7 @@ impl ModelBuilder {
         };
         let opener = ui.button(label);
         if opener.clicked() {
-            let mut draft = Draft::new(module.id, current);
-            draft.opener = Some(opener.id);
-            self.source = Some(draft);
+            self.open_source(assembly, module, opener.id);
             ui.close();
         }
         ui.menu_button("Replace module", |ui| {

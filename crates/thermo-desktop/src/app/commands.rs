@@ -130,6 +130,11 @@ command_ids! {
     Delete,
     Rename,
     OpenInspector,
+    OpenModelBuilder,
+    PlaceModule,
+    ConnectModulePorts,
+    DisconnectModulePorts,
+    EditModuleSource,
     ShowValues,
     ShowInStreamTable,
     ShowInEnergyStreams,
@@ -212,6 +217,11 @@ impl CommandId {
             Self::Delete => ("Delete", plain(Delete)),
             Self::Rename => ("Rename tag…", plain(F2)),
             Self::OpenInspector => ("Open inspector", plain(Enter)),
+            Self::OpenModelBuilder => ("Open model builder", None),
+            Self::PlaceModule => ("Place module…", None),
+            Self::ConnectModulePorts => ("Connect module ports", None),
+            Self::DisconnectModulePorts => ("Disconnect module ports…", None),
+            Self::EditModuleSource => ("Edit module source", None),
             Self::ShowValues => ("Show values", None),
             Self::ShowInStreamTable => ("Show in stream table", None),
             Self::ShowInEnergyStreams => ("Show in energy streams", None),
@@ -340,8 +350,33 @@ impl Command {
 
     pub(crate) fn disabled_reason(&self, app: &mut FlowsheetApp) -> Option<String> {
         use CommandId::*;
+        if self.id == OpenModelBuilder {
+            return app.builder_entry_reason().map(str::to_owned);
+        }
+        let in_builder = app.workspace_tab == WorkspaceTab::ModelBuilder;
+        if matches!(
+            self.id,
+            PlaceModule | ConnectModulePorts | DisconnectModulePorts | EditModuleSource
+        ) || in_builder && matches!(self.id, Fit | ZoomIn | ZoomOut | ZoomReset)
+        {
+            return app
+                .model_builder
+                .as_ref()
+                .filter(|_| in_builder)
+                .map_or_else(
+                    || Some("Open the model builder first.".into()),
+                    |builder| {
+                        builder
+                            .command_reason(self.id, &app.editor)
+                            .map(str::to_owned)
+                    },
+                );
+        }
         let editor = &mut app.editor;
         match self.id {
+            ApplyLayout(_) | ResetLayout | ToggleMinimap | Overlay(_) if in_builder => {
+                Some("This control applies to the flowsheet.".into())
+            }
             Undo if !editor.can_undo() => Some("Nothing to undo.".into()),
             Redo if !editor.can_redo() => Some("Nothing to redo.".into()),
             Cut | Copy | Paste | Duplicate | SelectAll | Arrange(_) | Fit | ZoomOut | ZoomIn
@@ -466,6 +501,21 @@ impl Command {
         // The property editors need a focus target even when started outside a menu.
         let trigger = || return_focus.unwrap_or(Id::NULL);
         match self.id {
+            OpenModelBuilder => {
+                if app.builder_entry_reason().is_none()
+                    && let Some(Selection::Unit(unit)) = app.editor.selection
+                {
+                    app.open_model_builder(unit, trigger(), None);
+                }
+            }
+            PlaceModule | ConnectModulePorts | DisconnectModulePorts | EditModuleSource => {
+                if app.workspace_tab == WorkspaceTab::ModelBuilder
+                    && let Some(builder) = &mut app.model_builder
+                {
+                    builder.run_command(self.id, &app.editor, trigger(), None);
+                    ctx.request_repaint();
+                }
+            }
             New => app.begin_project_setup(return_focus),
             Open => app.request(Pending::Open, return_focus),
             Save | SaveAs => {
@@ -546,12 +596,18 @@ impl Command {
                 ctx.request_repaint();
             }
             Fit => {
-                app.editor.fit_requested = true;
+                if app.workspace_tab == WorkspaceTab::ModelBuilder {
+                    if let Some(builder) = &mut app.model_builder {
+                        builder.run_command(Fit, &app.editor, trigger(), None);
+                    }
+                } else {
+                    app.editor.fit_requested = true;
+                }
                 ctx.request_repaint();
             }
             ZoomOut | ZoomIn | ZoomReset => {
                 const STEP: f32 = 1.2;
-                let zoom = app.editor.viewport.zoom;
+                let zoom = active_zoom(app);
                 let target = match self.id {
                     ZoomOut => zoom / STEP,
                     ZoomIn => zoom * STEP,
@@ -743,7 +799,27 @@ fn stream_table_command(editor: &Editor, id: flowsheet_core::StreamId) -> Comman
     }
 }
 
+pub(super) fn active_zoom(app: &FlowsheetApp) -> f32 {
+    if app.workspace_tab == WorkspaceTab::ModelBuilder
+        && let Some(builder) = &app.model_builder
+    {
+        return builder.zoom();
+    }
+    app.editor.viewport.zoom
+}
+
 pub(super) fn set_canvas_zoom(app: &mut FlowsheetApp, ctx: &Context, zoom: f32) {
+    if app.workspace_tab == WorkspaceTab::ModelBuilder {
+        if let Some(builder) = &mut app.model_builder
+            && builder
+                .command_reason(CommandId::ZoomReset, &app.editor)
+                .is_none()
+        {
+            builder.set_zoom(zoom);
+            ctx.request_repaint();
+        }
+        return;
+    }
     let editor = &mut app.editor;
     let canvas = editor.canvas_rect;
     if canvas.is_positive() {
@@ -803,7 +879,7 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
             )
         })
     });
-    if fresh_f11 && canvas_only.take_shortcut(ctx) {
+    if fresh_f11 && canvas_only.disabled_reason(app).is_none() && canvas_only.take_shortcut(ctx) {
         app.workspace_layout.toggle_canvas_only();
         app.select_workspace_tab(WorkspaceTab::Flowsheet);
         ctx.request_repaint();
@@ -1011,6 +1087,11 @@ pub(super) fn canvas_menu(
             }
             match selection {
                 Some(Selection::Unit(_)) => {
+                    if matches!(selection, Some(Selection::Unit(id))
+                        if app.editor.fs.unit(id).is_some_and(|unit| unit.kind == UnitKind::UserUnit))
+                    {
+                        rows(app, ui, &[OpenModelBuilder]);
+                    }
                     if selected_reactor(&app.editor).is_some() {
                         rows(app, ui, &[EditReactions]);
                     }

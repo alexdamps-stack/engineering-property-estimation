@@ -1125,7 +1125,7 @@ pub(crate) fn nudge_group(ctx: &Context) -> Option<Id> {
     ctx.input(|input| input.key_down(key)).then_some(group)
 }
 
-fn context_menu_requested(ui: &Ui, response: &Response) -> bool {
+pub(crate) fn context_menu_requested(ui: &Ui, response: &Response) -> bool {
     let focused = response.has_focus();
     ui.input_mut(|input| {
         input.has_accesskit_action_request(response.id, Action::ShowContextMenu)

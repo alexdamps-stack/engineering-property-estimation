@@ -5,9 +5,7 @@ use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
-use flowsheet_core::units::simple_logical::{
-    AdjustSpec, BalanceSpec, CalculatorSpec, ModuleAssemblySpec, SetSpec, UserUnitSpec,
-};
+use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, RateBasis, ReactionDefinition, SpecProblem,
@@ -112,22 +110,22 @@ pub(super) fn unit_properties(
             if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
                 ui.push_id(("user_unit", id), |ui| {
                     user_unit::form(ui, spec, &ed.fs);
-                    if matches!(
-                        spec,
-                        UserUnitSpec::Unconfigured | UserUnitSpec::ModuleAssembly(_)
-                    ) {
-                        let response = ui.button("Open model builder");
-                        theme.focus_outline(ui, &response, -1.0);
-                        if response.clicked() {
-                            if matches!(spec, UserUnitSpec::Unconfigured) {
-                                *spec = UserUnitSpec::ModuleAssembly(ModuleAssemblySpec::default());
-                            }
-                            let diagnostic = activated
-                                .or(notice.as_ref())
-                                .map(|message| message.text.clone());
-                            action =
-                                Some(ProjectAction::OpenModelBuilder(id, response.id, diagnostic));
-                        }
+                    let command = CommandId::OpenModelBuilder.command();
+                    let reason = crate::model_builder::ModelBuilder::mode_reason(spec);
+                    let response =
+                        ui.add_enabled(reason.is_none(), egui::Button::new(command.label));
+                    theme.focus_outline(ui, &response, -1.0);
+                    if let Some(reason) = reason {
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_description(reason)
+                        });
+                        response.clone().on_disabled_hover_text(reason);
+                    }
+                    if response.clicked() {
+                        let diagnostic = activated
+                            .or(notice.as_ref())
+                            .map(|message| message.text.clone());
+                        action = Some(ProjectAction::OpenModelBuilder(id, response.id, diagnostic));
                     }
                 });
             } else {
