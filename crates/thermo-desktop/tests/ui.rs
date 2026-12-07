@@ -10181,6 +10181,7 @@ fn tank_thermal_mode_is_editable_and_duty_is_reported() {
         UnitSpec::SimpleLogical(SimpleLogicalSpec::Tank(TankSpec {
             thermal: SeparatorThermal::OutletTemperature(Some(298.15)),
             pressure_drop_pa: 0.0,
+            sizing: None,
         })),
     );
     key(&mut h, Key::F5);

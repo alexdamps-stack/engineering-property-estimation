@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use flowsheet_core::units::heat_transport::ExchangerZonePinch;
 use flowsheet_core::units::multiphase::ThreePhaseSeparatorSizing;
 use flowsheet_core::units::multiphase::DecanterSizingResult;
+use flowsheet_core::units::simple_logical::TankSizing;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
 use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
@@ -292,6 +293,9 @@ pub struct UnitResult {
     /// Optional vertical vapor/liquid separator FEL screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub separator_sizing: Option<flowsheet_core::units::separator_sizing::SeparatorSizingResult>,
+    /// Optional FEL tank storage screen with its basis or unavailability reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tank_sizing: Option<TankSizing>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -1132,6 +1136,7 @@ impl ResultSet {
                             subcritical: r.subcritical,
                         }),
                         separator_sizing: None,
+                        tank_sizing: u.tank_sizing.clone(),
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1468,6 +1473,7 @@ impl ResultSet {
                 || u.separator_sizing
                     .as_ref()
                     .is_some_and(|r| r.numbers().any(bad))
+                || matches!(&u.tank_sizing, Some(TankSizing::Calculated(r)) if r.numbers().any(bad))
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
                 || u.audit_residuals.as_ref().is_some_and(|r| {

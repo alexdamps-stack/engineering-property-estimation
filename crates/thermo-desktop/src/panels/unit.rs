@@ -7,7 +7,7 @@ use flowsheet_core::units::heat_transport::{
 };
 use flowsheet_core::units::multiphase::DecanterSizingResult;
 use flowsheet_core::units::separator_sizing::SeparatorSizingResult;
-use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
+use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec, TankSizing};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, RateBasis, ReactionDefinition, SpecProblem,
@@ -643,6 +643,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 }
                 if let Some(sizing) = &r.decanter_sizing {
                     decanter_sizing_rows(ui, u, stale, sizing);
+                }
+                if let Some(sizing) = &r.tank_sizing {
+                    tank_sizing_rows(ui, u, stale, sizing);
                 }
                 if let Some(relief) = &r.relief_valve {
                     ui.label(if relief.subcritical {
@@ -1521,6 +1524,64 @@ fn three_phase_stage_rows(
         result_value(ui, fractions(&s.heavy_composition), stale);
         ui.end_row();
     }
+}
+
+fn tank_sizing_rows(ui: &mut Ui, units: UnitDisplay, stale: bool, sizing: &TankSizing) {
+    let values = match sizing {
+        TankSizing::Calculated(values) => values,
+        TankSizing::Unavailable { reason } => {
+            ui.label("FEL tank sizing");
+            result_warning(ui, reason, stale);
+            ui.end_row();
+            return;
+        }
+    };
+    for (label, quantity, value) in [
+        (
+            "Sizing liquid flow at outlet",
+            Quantity::VolumeFlow,
+            values.outlet_liquid_flow_m3_s,
+        ),
+        (
+            "Working storage volume",
+            Quantity::Volume,
+            values.working_volume_m3,
+        ),
+        (
+            "Total internal volume",
+            Quantity::Volume,
+            values.total_volume_m3,
+        ),
+        (
+            "Storage / hold-up interval",
+            Quantity::Time,
+            values.interval_s,
+        ),
+        (
+            "Working fill fraction",
+            Quantity::Fraction,
+            values.working_fill_fraction,
+        ),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+    if let Some(d) = values.vertical_flat_end_cylinder {
+        ui.label("Inside diameter (prescribed)");
+        quantity_readout(ui, units, Quantity::Length, d.inside_diameter_m, stale);
+        ui.end_row();
+        ui.label("Inside height (flat-ended cylinder)");
+        quantity_readout(ui, units, Quantity::Length, d.inside_height_m, stale);
+        ui.end_row();
+    }
+    ui.label("Engineering liquid density basis");
+    result_value(
+        ui,
+        format!("{} · {}", values.density_basis, values.density_validity),
+        stale,
+    );
+    ui.end_row();
 }
 
 /// Shaft power, isentropic states and intercooling of a rotating machine.

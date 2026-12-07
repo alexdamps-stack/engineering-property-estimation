@@ -147,6 +147,8 @@ pub struct UnitCalculation {
     pub rotating: Option<units::rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<units::heat_transport::ReliefValveEstimate>,
+    /// Tank working and total storage capacity at the solved outlet.
+    pub tank_sizing: Option<units::simple_logical::TankSizing>,
     /// Named SI values from an equation model or a module assembly.
     pub equation_values: Option<BTreeMap<String, f64>>,
     /// Report-only cells evaluated from the final solved streams.
@@ -772,6 +774,7 @@ impl Flowsheet {
                 three_phase_separator_sizing,
                 rotating,
                 relief_valve,
+                tank_sizing,
                 equation_values,
                 material_exchange,
                 warnings,
@@ -877,6 +880,7 @@ impl Flowsheet {
                     decanter_sizing,
                     rotating,
                     relief_valve,
+                    tank_sizing,
                     equation_values,
                     spreadsheet: None,
                     adjust: None,
@@ -1502,6 +1506,7 @@ fn calculate_unit(
                 three_phase_separator_sizing: None,
                 rotating: None,
                 relief_valve: None,
+                tank_sizing: None,
                 equation_values: None,
                 material_exchange: None,
                 energy: Vec::new(),
@@ -1609,6 +1614,7 @@ fn calculate_unit(
                 three_phase_separator_sizing: None,
                 rotating: None,
                 relief_valve: None,
+                tank_sizing: None,
                 equation_values: None,
                 material_exchange: None,
                 energy: Vec::new(),

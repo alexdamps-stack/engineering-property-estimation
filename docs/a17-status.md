@@ -584,6 +584,36 @@ outlets and a zero-duty warning. Inventory, level and time-dependent
 operations are outside the steady-state model. Existing v4 tank records
 default to adiabatic operation and zero pressure drop.
 
+For a FEL-1/FEL-2 capacity estimate, select **Storage capacity** under **FEL
+tank sizing**, enter the storage or hold-up interval in seconds and the
+working fill fraction, then run the ordinary project solve. The estimate
+uses the positive, single-liquid-phase bulk outlet at its solved
+temperature, pressure and composition. The package's engineering liquid
+molar volume in m³/mol converts outlet molar flow to volumetric flow
+`Q` in m³/s. For constant throughput, integrating `Q` over the specified
+interval gives `V_working = Q × interval`. The total internal capacity is
+`V_total = V_working / working_fill_fraction`. The fill fraction is the
+usable volume divided by total internal volume, in (0, 1]. Choose it to
+account for any reserved heel, freeboard and capacity allowance required
+by the design basis.
+
+For a **Vertical flat-ended cylinder** with a prescribed inside diameter
+`D` in metres, dividing total capacity by the circular cross-section
+gives the inside height `H = 4 V_total / (π D²)`. This ideal interior has
+a uniform cross-section with no head volume or internal displacement.
+The estimate covers capacity and these optional internal dimensions.
+Mechanical and code design, venting and relief, variable-flow surge
+analysis, and the suitability of the specified interval and fill
+fraction require separate engineering.
+
+The tank Results panel reports capacity and the density method and
+validity, or the reason sizing is unavailable. An unassessed engineering
+density is labelled as such. Zero flow, vapor or multiple phases, absent
+engineering density and values outside its domain give sizing diagnostics.
+Sizing is optional in v4 project records and its inputs and results
+round-trip with the project. Its diagnostics are independent of the
+steady-state balance.
+
 Balance Audit evaluates an envelope after the process converges, including
 recycle closure. Select each crossing material or energy stream once and
 mark it In or Out. Energy follows its stream direction and retains the

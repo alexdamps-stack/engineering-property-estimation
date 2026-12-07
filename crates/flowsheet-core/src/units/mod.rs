@@ -108,6 +108,8 @@ pub struct UnitOutput {
     pub rotating: Option<rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<heat_transport::ReliefValveEstimate>,
+    /// Tank working and total storage capacity at the solved outlet.
+    pub tank_sizing: Option<simple_logical::TankSizing>,
     /// Named SI values from an equation model or a module assembly.
     pub equation_values: Option<std::collections::BTreeMap<String, f64>>,
     /// Material crossing the flowsheet boundary at this unit.
@@ -141,6 +143,7 @@ impl UnitOutput {
             three_phase_separator_sizing: None,
             rotating: None,
             relief_valve: None,
+            tank_sizing: None,
             equation_values: None,
             material_exchange: None,
             reaction: None,

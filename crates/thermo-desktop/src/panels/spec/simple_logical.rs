@@ -5,7 +5,8 @@ use eframe::egui::{ComboBox, Ui};
 use flowsheet_core::units::simple_logical::{
     AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec,
     CutterDestination, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, SetQuantity, SetSource,
-    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetSpec,
+    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetSpec, TankGeometry,
+    TankSizingSpec,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
 use flowsheet_core::{Flowsheet, PortMedium};
@@ -185,6 +186,7 @@ pub(super) fn form(
                 ui,
                 "Steady state with one bulk outlet. Outlet flow equals inlet flow.",
             );
+            tank_sizing_form(ui, &mut s.sizing, u);
         }
         SimpleLogicalSpec::RecycleBlock(_) => note_row(
             ui,
@@ -196,6 +198,58 @@ pub(super) fn form(
         _ => {}
     }
     drawn_only_note(ui, kind);
+}
+
+fn tank_sizing_form(ui: &mut Ui, sizing: &mut Option<TankSizingSpec>, u: UnitDisplay) {
+    if let Some(picked) = choice(
+        ui,
+        "FEL tank sizing",
+        usize::from(sizing.is_some()),
+        &["Off", "Storage capacity"],
+    ) {
+        *sizing = (picked == 1).then(TankSizingSpec::default);
+    }
+    let Some(sizing) = sizing else {
+        return;
+    };
+    opt_field(
+        ui,
+        "Storage / hold-up interval",
+        &mut sizing.interval_s,
+        Quantity::Time,
+        u,
+    );
+    opt_field(
+        ui,
+        "Working fill fraction",
+        &mut sizing.working_fill_fraction,
+        Quantity::Fraction,
+        u,
+    );
+    if let Some(picked) = choice(
+        ui,
+        "Internal geometry",
+        usize::from(sizing.geometry.is_some()),
+        &["Volume only", "Vertical flat-ended cylinder"],
+    ) {
+        sizing.geometry = (picked == 1).then_some(TankGeometry::VerticalFlatEndCylinder {
+            inside_diameter_m: None,
+        });
+    }
+    if let Some(TankGeometry::VerticalFlatEndCylinder { inside_diameter_m }) = &mut sizing.geometry
+    {
+        opt_field(
+            ui,
+            "Inside diameter",
+            inside_diameter_m,
+            Quantity::Length,
+            u,
+        );
+    }
+    note_row(
+        ui,
+        "Uses constant liquid throughput at the solved tank outlet. Working fill is the usable fraction of total capacity.",
+    );
 }
 
 fn set_form(ui: &mut Ui, spec: &mut SetSpec, fs: &Flowsheet) {
