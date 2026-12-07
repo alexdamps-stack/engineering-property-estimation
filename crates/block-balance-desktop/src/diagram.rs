@@ -9,6 +9,8 @@ use eframe::egui::{
     Vec2, vec2,
 };
 
+use crate::canvas::{self, Item};
+
 const BLOCK_SIZE: Vec2 = vec2(140.0, 52.0);
 const LANE_SPACING: f32 = 24.0;
 const HIT_RADIUS: f32 = 7.0;
@@ -163,7 +165,9 @@ pub fn draw_bfd(
     if document.blocks.is_empty() {
         ui.heading("Block Flow");
         ui.label("Add process blocks, sources and sinks, or open an example.");
-        return ui.allocate_response(ui.available_size(), Sense::click());
+        let response = ui.allocate_response(ui.available_size(), Sense::click());
+        canvas::describe(ui, &response, "Block Flow canvas", &[], *selected);
+        return response;
     }
     let scroll_area = ScrollArea::both().id_salt("bfd_scroll");
     let content = scroll_area.show(ui, |ui| {
@@ -193,12 +197,44 @@ pub fn draw_bfd(
                 (flow, route, rect, galley)
             })
             .collect();
-        let (response, painter) =
-            ui.allocate_painter(bounds.size().max(ui.available_size()), Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Block Flow canvas")
-        });
-        let origin = response.rect.min - bounds.min.to_vec2();
+        let canvas_id = ui.make_persistent_id("diagram_canvas");
+        let (_, canvas_rect) = ui.allocate_space(bounds.size().max(ui.available_size()));
+        let origin = canvas_rect.min - bounds.min.to_vec2();
+        let items: Vec<_> = document
+            .blocks
+            .iter()
+            .map(|block| Item {
+                id: block.id,
+                name: format!(
+                    "{} · {} block · #{}",
+                    block.name,
+                    block.role.label(),
+                    block.id
+                ),
+                point: origin + blocks[&block.id].rect.center().to_vec2(),
+            })
+            .chain(flows.iter().map(|(flow, route, _, _)| Item {
+                id: flow.id,
+                name: format!(
+                    "{} · {} flow · #{}",
+                    flow_label(flow, evaluation),
+                    flow.duty_kind().map_or("Material", EnergyKind::label),
+                    flow.id
+                ),
+                point: origin + route.label_at.to_vec2(),
+            }))
+            .collect();
+        let traveled = canvas::navigate(ui, canvas_id, &items, selected);
+        let response = ui.interact(canvas_rect, canvas_id, Sense::click());
+        let painter = ui.painter().with_clip_rect(canvas_rect);
+        let mut reveal = traveled
+            || ui.data(|data| {
+                data.get_temp::<Option<Id>>(response.id.with("selection")) != Some(*selected)
+            });
+        let mut delta = Vec2::ZERO;
+        if response.has_focus() && canvas::keyboard_available(ui) {
+            delta = canvas::arrow_delta(ui, 8.0, 40.0);
+        }
         for (flow, route, label_rect, galley) in &flows {
             let quantity = if matches!(flow.spec, FlowSpec::Material { .. }) {
                 Quantity::Mass
@@ -234,7 +270,10 @@ pub fn draw_bfd(
                 text_color,
             );
         }
-        if response.clicked() || response.secondary_clicked() {
+        if (response.clicked() || response.secondary_clicked())
+            && response.interact_pointer_pos().is_some()
+        {
+            response.request_focus();
             *selected = response.interact_pointer_pos().and_then(|point| {
                 nearest(
                     flows
@@ -244,25 +283,34 @@ pub fn draw_bfd(
                 )
             });
         }
-        let mut menu_anchor = response;
+        let mut menu_anchor = response.clone();
         for block in &mut document.blocks {
             let layout = &blocks[&block.id];
             let rect = layout.rect.translate(origin.to_vec2());
             let control = ui.interact(
                 rect,
                 ui.scope_id().with(("block", block.id)),
-                Sense::click_and_drag(),
+                Sense::CLICK | Sense::DRAG,
             );
             if control.secondary_clicked() || control.context_menu_opened() {
                 menu_anchor = control.clone();
             }
             if control.clicked() || control.secondary_clicked() || control.dragged() {
                 *selected = Some(block.id);
+                response.request_focus();
             }
-            if control.dragged() {
-                let delta = ui.input(|input| input.pointer.delta());
-                block.position[0] = (block.position[0] + delta.x).clamp(0.0, 50_000.0);
-                block.position[1] = (block.position[1] + delta.y).clamp(0.0, 50_000.0);
+            let movement = if control.dragged() {
+                reveal = false;
+                ui.input(|input| input.pointer.delta())
+            } else if *selected == Some(block.id) {
+                reveal |= delta != Vec2::ZERO;
+                delta
+            } else {
+                Vec2::ZERO
+            };
+            if movement != Vec2::ZERO {
+                block.position[0] = (block.position[0] + movement.x).clamp(0.0, 50_000.0);
+                block.position[1] = (block.position[1] + movement.y).clamp(0.0, 50_000.0);
                 ui.ctx().request_repaint();
             }
             let visuals = ui.visuals();
@@ -314,6 +362,12 @@ pub fn draw_bfd(
             }
             control.on_hover_text(&block.name);
         }
+        if reveal && let Some(item) = items.iter().find(|item| Some(item.id) == *selected) {
+            let target = Rect::from_center_size(item.point + delta, BLOCK_SIZE);
+            ui.scroll_to_rect(target, None);
+        }
+        ui.data_mut(|data| data.insert_temp(response.id.with("selection"), *selected));
+        canvas::describe(ui, &response, "Block Flow canvas", &items, *selected);
         menu_anchor
     });
     content.inner
