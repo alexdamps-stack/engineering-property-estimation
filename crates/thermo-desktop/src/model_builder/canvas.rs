@@ -632,7 +632,7 @@ impl ModelBuilder {
             painter.rect(
                 bounds,
                 0.0,
-                theme.select_fill,
+                theme.select_fill.gamma_multiply(0.25),
                 Stroke::new(1.0, theme.select),
                 egui::StrokeKind::Inside,
             );
