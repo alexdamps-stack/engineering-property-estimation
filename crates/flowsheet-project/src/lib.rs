@@ -33,6 +33,7 @@ mod equilibrium_reactor_sizing;
 mod error;
 mod fingerprint;
 mod heater_sizing;
+mod gibbs_reactor_sizing;
 mod inventory_control;
 mod multi_stream_exchanger_sizing;
 mod package;
@@ -70,6 +71,10 @@ pub use equilibrium_reactor_sizing::{
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
 pub use heater_sizing::{HeaterSizingBasis, HeaterSizingEstimate, HeaterUtilityMode};
+pub use gibbs_reactor_sizing::{
+    GibbsReactorSizing, GibbsReactorSizingBasis, GibbsReactorSizingError, GibbsVolumetricBasis,
+    size_gibbs_reactor,
+};
 pub use inventory_control::{
     InletCommand, InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
     InventorySample, MAX_INVENTORY_CONTROL_STEPS,

@@ -175,6 +175,9 @@ Options:
 The equilibrium reactor reports one extent per reaction. The Gibbs reactor
 reports none.
 
+After solving, the [Gibbs reactor working-volume screen](gibbs-reactor-sizing.md)
+uses an independently supplied residence time and a named inlet volume basis.
+
 Limits:
 - Only one fluid phase reacts. When the outlet flash splits into vapor and
   liquid, the result carries a warning that equilibrium was computed for a
