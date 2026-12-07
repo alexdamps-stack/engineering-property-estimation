@@ -2,8 +2,8 @@ use block_balance::{
     Chart, ChartBlock, EnergyKind, Id, Quantity, Ribbon, SankeyAppearance, SankeyColor,
 };
 use eframe::egui::{
-    self, Color32, CursorIcon, FontId, Key, Label, Modifiers, Painter, Pos2, Rect, Response,
-    RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    self, CursorIcon, FontId, Key, Label, Modifiers, Painter, Pos2, Rect, Response, RichText,
+    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use crate::canvas::{self, Item};
@@ -172,7 +172,19 @@ impl SankeyView {
                             chart
                                 .blocks
                                 .iter()
-                                .map(|block| (block.id, block.name.as_str()))
+                                .map(|block| {
+                                    let [incoming, outgoing] = chart.block_rates(block.id);
+                                    (
+                                        block.id,
+                                        format!(
+                                            "{} · #{} · In {} · Out {}",
+                                            block.name,
+                                            block.id,
+                                            chart.quantity.format_rate(incoming),
+                                            chart.quantity.format_rate(outgoing)
+                                        ),
+                                    )
+                                })
                                 .collect::<Vec<_>>(),
                         ),
                         (
@@ -180,7 +192,17 @@ impl SankeyView {
                             chart
                                 .ribbons
                                 .iter()
-                                .map(|ribbon| (ribbon.id, ribbon.name.as_str()))
+                                .map(|ribbon| {
+                                    (
+                                        ribbon.id,
+                                        format!(
+                                            "{} · #{} · {}",
+                                            ribbon.name,
+                                            ribbon.id,
+                                            chart.quantity.format_rate(ribbon.value)
+                                        ),
+                                    )
+                                })
                                 .collect(),
                         ),
                     ] {
@@ -363,10 +385,7 @@ impl SankeyView {
             }
         } else if let Some(block) = chart.blocks.iter().find(|block| block.id == id) {
             let connected = || chart.ribbons.iter().filter(|r| r.from == id || r.to == id);
-            let [incoming, outgoing] = connected().fold([0.0, 0.0], |mut total, ribbon| {
-                total[usize::from(ribbon.from == id)] += ribbon.value.abs();
-                total
-            });
+            let [incoming, outgoing] = chart.block_rates(id);
             detail_title(
                 ui,
                 &block.name,
@@ -461,8 +480,8 @@ fn draw(
         StrokeKind::Inside,
     );
     let screen = |point: [f32; 2]| camera.to_screen(canvas, pos2(point[0], point[1]));
-    let font =
-        FontId::proportional((f32::from(appearance.label_size) * camera.zoom).clamp(9.0, 26.0));
+    let label_size = f32::from(appearance.label_size) * camera.zoom;
+    let font = FontId::proportional(label_size.min(26.0));
     let nodes: Vec<_> = chart
         .blocks
         .iter()
@@ -471,19 +490,15 @@ fn draw(
                 screen([block.x, block.y]),
                 vec2(block.width, block.height) * camera.zoom,
             );
-            let label = appearance.show_labels.then(|| {
-                let mut label = egui::text::LayoutJob::simple_singleline(
-                    block.name.clone(),
-                    font.clone(),
-                    Color32::PLACEHOLDER,
-                );
-                label.wrap.max_width = (chart.label_width * camera.zoom).max(2.0);
-                label.wrap.max_rows = 1;
-                label.wrap.break_anywhere = true;
-                let label = painter.layout_job(label);
-                let at = rect.left_top() + vec2(rect.width() + 4.0, -label.size().y - 2.0);
-                (label, at)
-            });
+            let label = block
+                .label
+                .as_ref()
+                .filter(|_| label_size >= 7.0)
+                .map(|label| {
+                    let galley =
+                        painter.layout_no_wrap(label.text.clone(), font.clone(), text_color);
+                    (galley, screen(label.position))
+                });
             (block, rect, label)
         })
         .collect();
@@ -534,6 +549,7 @@ fn draw(
         })
     });
     let mut highlighted = Vec::new();
+    let mut selection_guide = Vec::new();
     let base_opacity = appearance.ribbon_opacity();
     for ribbon in &chart.ribbons {
         let related = focus
@@ -551,10 +567,16 @@ fn draw(
         let points: Vec<_> = ribbon.points.iter().copied().map(screen).collect();
         let width = ribbon.width * camera.zoom;
         if *selected == Some(ribbon.id) {
-            highlighted.push(Shape::line(
-                points.clone(),
-                Stroke::new(width + 2.0, text_color),
-            ));
+            if width < 3.0 {
+                let guide: Vec<_> = points.iter().map(|point| *point - vec2(0.0, 5.0)).collect();
+                selection_guide =
+                    Shape::dashed_line(&guide, Stroke::new(1.5, text_color), 5.0, 3.0);
+            } else {
+                highlighted.push(Shape::line(
+                    points.clone(),
+                    Stroke::new(width + 2.0, text_color),
+                ));
+            }
         }
         let path = Shape::line(points, Stroke::new(width, color.gamma_multiply(opacity)));
         if related {
@@ -564,6 +586,7 @@ fn draw(
         }
     }
     painter.extend(highlighted);
+    painter.extend(selection_guide);
     if chart.quantity == Quantity::Energy {
         for ribbon in &chart.ribbons {
             let at = screen(ribbon.marker_position());
@@ -689,6 +712,62 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
+
+    #[test]
+    fn finder_reveals_a_thin_ribbon_without_changing_proportional_widths() {
+        let mut document = Document::example();
+        let [from, to] = [document.flows[0].from, document.flows[0].to];
+        let tiny = document
+            .add_flow(
+                from,
+                to,
+                "Trace feed".into(),
+                FlowSpec::Material {
+                    mass: Some(MassSpec::Fixed(1.0e-8)),
+                    energy: None,
+                },
+            )
+            .unwrap();
+        let chart = Chart::new(&document, &document.evaluate(), Quantity::Mass);
+        let ribbon = chart
+            .ribbons
+            .iter()
+            .find(|ribbon| ribbon.id == tiny)
+            .unwrap();
+        let feed = &chart.ribbons[0];
+        let original_width = ribbon.width;
+        assert!(
+            (f64::from(ribbon.width / feed.width) / (ribbon.value / feed.value) - 1.0).abs() < 1e-6
+        );
+        let mut appearance = document.sankey_appearance.clone();
+        let mut harness = Harness::builder()
+            .with_size(vec2(800.0, 530.0))
+            .build_ui_state(
+                |ui, (view, selection)| {
+                    view.show(ui, &chart, selection, &mut appearance);
+                },
+                (SankeyView::default(), None),
+            );
+        harness.state_mut().0.camera = Some(Camera {
+            center: pos2(chart.width, chart.height),
+            zoom: 4.0,
+        });
+        harness.run();
+        harness.get_by_label("Find in Sankey").click();
+        harness.run();
+        harness
+            .get_by_label(&format!(
+                "Trace feed · #{tiny} · {}",
+                Quantity::Mass.format_rate(ribbon.value)
+            ))
+            .click_accesskit();
+        harness.run();
+        assert_eq!(harness.state().1, Some(tiny));
+        let camera = harness.state().0.camera.unwrap();
+        assert_eq!(camera.center, ribbon_center(ribbon));
+        assert!(original_width * camera.zoom < 3.0);
+        assert_eq!(ribbon.width, original_width);
+    }
 
     #[test]
     fn energy_categories_share_visible_ribbon_legend_and_rate_tags() {

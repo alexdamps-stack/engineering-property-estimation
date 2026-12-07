@@ -7,6 +7,8 @@ use crate::{
 };
 
 const NODE_WIDTH: f32 = 13.0;
+const RETURN_GAP: f32 = 10.0;
+const RETURN_TOP: f32 = 54.0;
 
 #[derive(Debug)]
 pub struct ChartBlock {
@@ -17,6 +19,13 @@ pub struct ChartBlock {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    pub label: Option<ChartLabel>,
+}
+
+#[derive(Debug)]
+pub struct ChartLabel {
+    pub text: String,
+    pub position: [f32; 2],
 }
 
 #[derive(Debug)]
@@ -69,7 +78,6 @@ pub struct Chart {
     pub height: f32,
     pub blocks: Vec<ChartBlock>,
     pub ribbons: Vec<Ribbon>,
-    pub label_width: f32,
     export_blocker: Option<&'static str>,
     appearance: SankeyAppearance,
     energy_reference: String,
@@ -88,8 +96,7 @@ struct Link<'a> {
 impl Chart {
     pub fn new(document: &Document, evaluation: &Evaluation, quantity: Quantity) -> Self {
         let appearance = &document.sankey_appearance;
-        let [column_spacing, row_spacing] = appearance.spacing.spacing();
-        let label_width = column_spacing - NODE_WIDTH - 18.0;
+        let [mut column_spacing, row_spacing] = appearance.spacing.spacing();
         let links: Vec<_> = document
             .flows
             .iter()
@@ -126,11 +133,27 @@ impl Chart {
         }
         let largest_node = totals.values().flatten().copied().fold(1.0, f64::max);
         let scale = 78.0 / largest_node;
-        let return_count = links
-            .iter()
-            .filter(|link| columns[&link.from] >= columns[&link.to])
-            .count();
-        let top_margin = 62.0 + return_count as f32 * 15.0;
+        let ribbon_width = |value: f64| (value.abs() / max_rate * scale) as f32;
+        let mut return_bands = BTreeMap::<usize, [f32; 2]>::new();
+        let mut return_bottom = RETURN_TOP;
+        for link in &links {
+            let [from, to] = [columns[&link.from], columns[&link.to]];
+            if from >= to {
+                let band = ribbon_width(link.value) + RETURN_GAP;
+                return_bottom += band;
+                return_bands.entry(from).or_default()[1] += band;
+                return_bands.entry(to).or_default()[0] += band;
+            }
+        }
+        for (&column, &[_, right]) in &return_bands {
+            let left = return_bands
+                .get(&(column + 1))
+                .map_or(0.0, |[left, _]| *left);
+            column_spacing = column_spacing.max(NODE_WIDTH + left + right + 36.0);
+        }
+        let left_margin = 56.0 + return_bands.get(&0).map_or(0.0, |[left, _]| *left);
+        let top_margin = 62.0_f32.max(return_bottom + f32::from(appearance.label_size) + 10.0);
+        let label_width = column_spacing - NODE_WIDTH - 18.0;
         let mut rows = BTreeMap::<usize, usize>::new();
         let mut anchors = BTreeMap::new();
         let mut blocks = Vec::new();
@@ -143,7 +166,7 @@ impl Chart {
             let row = rows.entry(column).or_default();
             let [incoming, outgoing] = totals[&block.id].map(|total| (total * scale) as f32);
             let height = incoming.max(outgoing).max(5.0);
-            let x = 56.0 + column as f32 * column_spacing;
+            let x = left_margin + column as f32 * column_spacing;
             let y = top_margin + *row as f32 * row_spacing;
             *row += 1;
             anchors.insert(
@@ -162,16 +185,16 @@ impl Chart {
                 y,
                 width: NODE_WIDTH,
                 height,
+                label: None,
             });
-            let name_width =
-                block.name.chars().count() as f32 * f32::from(appearance.label_size) * 0.66;
-            max_x = max_x.max(x + name_width.min(label_width).max(80.0) + 32.0);
-            max_y = max_y.max(y + height + 24.0);
+            max_x = max_x.max(x + label_width + 32.0);
+            max_y = max_y.max(y + height + 3.0 * f32::from(appearance.label_size) + 25.0);
         }
-        let mut lane = 0;
+        let mut next_top = RETURN_TOP;
+        let mut next_sides = BTreeMap::<_, [f32; 2]>::new();
         let mut ribbons = Vec::new();
         for link in links {
-            let width = (link.value.abs() / max_rate * scale) as f32;
+            let width = ribbon_width(link.value);
             let (source_x, _, outgoing) = anchors.get_mut(&link.from).expect("chart source");
             let start = [*source_x + NODE_WIDTH, *outgoing + width * 0.5];
             *outgoing += width;
@@ -182,14 +205,22 @@ impl Chart {
             let points = if !is_return {
                 curve(start, end)
             } else {
-                lane += 1;
-                let top = 35.0 + lane as f32 * 15.0;
+                let band = width + RETURN_GAP;
+                let top = next_top + width * 0.5;
+                next_top += band;
+                let outgoing = &mut next_sides.entry(columns[&link.from]).or_insert([12.0; 2])[1];
+                let right = start[0] + *outgoing + width * 0.5;
+                *outgoing += band;
+                let incoming = &mut next_sides.entry(columns[&link.to]).or_insert([12.0; 2])[0];
+                let left = end[0] - *incoming - width * 0.5;
+                *incoming += band;
+                max_x = max_x.max(right + width * 0.5 + 16.0);
                 vec![
                     start,
-                    [start[0] + 25.0, start[1]],
-                    [start[0] + 29.0, top],
-                    [end[0] - 29.0, top],
-                    [end[0] - 25.0, end[1]],
+                    [right, start[1]],
+                    [right, top],
+                    [left, top],
+                    [left, end[1]],
                     end,
                 ]
             };
@@ -205,6 +236,15 @@ impl Chart {
                 width,
             });
         }
+        if appearance.show_labels {
+            place_labels(
+                &mut blocks,
+                &ribbons,
+                label_width,
+                appearance.label_size,
+                [max_x, max_y],
+            );
+        }
         Self {
             quantity,
             status: evaluation.status(quantity),
@@ -212,7 +252,6 @@ impl Chart {
             height: max_y,
             blocks,
             ribbons,
-            label_width,
             export_blocker: evaluation.sankey_blocker(document, quantity),
             appearance: appearance.clone(),
             energy_reference: document.energy_reference.clone(),
@@ -237,6 +276,18 @@ impl Chart {
 
     pub fn energy_reference(&self) -> &str {
         &self.energy_reference
+    }
+
+    pub fn block_rates(&self, id: Id) -> [f64; 2] {
+        self.ribbons.iter().fold([0.0; 2], |mut rates, ribbon| {
+            if ribbon.to == id {
+                rates[0] += ribbon.value.abs();
+            }
+            if ribbon.from == id {
+                rates[1] += ribbon.value.abs();
+            }
+            rates
+        })
     }
 
     pub fn export_blocker(&self) -> Option<&'static str> {
@@ -297,35 +348,33 @@ impl Chart {
                 )
             })
             .collect();
-        let block_labels: Vec<_> = self
+        let block_rows: Vec<_> = self
             .blocks
             .iter()
-            .map(|block| truncate_label(&block.name, self.label_width, label_size))
+            .map(|block| {
+                let [incoming, outgoing] = self.block_rates(block.id);
+                format!(
+                    "{} (#{}) · In {} · Out {}",
+                    block.name,
+                    block.id,
+                    self.quantity.format_rate(incoming),
+                    self.quantity.format_rate(outgoing)
+                )
+            })
             .collect();
         let flow_table_y = self.height + if legend.is_empty() { 0.0 } else { 23.0 };
-        let height =
-            flow_table_y + ((self.ribbons.len() + self.property_sources.len()) as f32 + 2.0) * 18.0;
+        let block_table_y = flow_table_y + (flow_rows.len() as f32 + 1.0) * 18.0;
+        let source_y = block_table_y + (block_rows.len() as f32 + 1.0) * 18.0;
+        let height = source_y + (self.property_sources.len() as f32 + 1.0) * 18.0;
         let text_width = [(title.as_str(), 16.0)]
             .into_iter()
             .chain(reference.iter().map(|row| (row.as_str(), 11.0)))
             .chain(flow_rows.iter().map(|row| (row.as_str(), 12.0)))
+            .chain(block_rows.iter().map(|row| (row.as_str(), 12.0)))
             .chain(self.property_sources.iter().map(|row| (row.as_str(), 11.0)))
             .map(|(row, size)| 36.0 + svg_text_width(row, size))
             .fold(0.0, f32::max);
-        let node_label_width = self
-            .blocks
-            .iter()
-            .zip(&block_labels)
-            .filter(|_| appearance.show_labels)
-            .map(|(block, label)| {
-                block.x + block.width + 23.0 + svg_text_width(label, f32::from(label_size))
-            })
-            .fold(0.0, f32::max);
-        let width = self
-            .width
-            .max(legend_width + 36.0)
-            .max(text_width)
-            .max(node_label_width);
+        let width = self.width.max(legend_width + 36.0).max(text_width);
         let mut svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">\n<title>{title}</title>\n<rect width=\"100%\" height=\"100%\" fill=\"{background}\"/>\n<g fill=\"{text}\" font-family=\"sans-serif\">\n<text x=\"18\" y=\"23\" font-size=\"16\">{title}</text>\n",
             width, height, width, height,
@@ -365,7 +414,7 @@ impl Chart {
                 );
             }
         }
-        for (block, label) in self.blocks.iter().zip(&block_labels) {
+        for block in &self.blocks {
             let _ = writeln!(
                 svg,
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{block_radius}\" fill=\"{nodes}\"><title>{}</title></rect>",
@@ -375,13 +424,13 @@ impl Chart {
                 block.height,
                 xml(&block.name)
             );
-            if appearance.show_labels {
+            if let Some(label) = &block.label {
                 let _ = writeln!(
                     svg,
                     "<text x=\"{}\" y=\"{}\" font-size=\"{label_size}\">{}</text>",
-                    block.x + block.width + 5.0,
-                    block.y - 5.0,
-                    xml(label)
+                    label.position[0],
+                    label.position[1] + f32::from(label_size),
+                    xml(&label.text)
                 );
             }
         }
@@ -410,11 +459,24 @@ impl Chart {
                 xml(row)
             );
         }
+        let _ = writeln!(
+            svg,
+            "<text x=\"18\" y=\"{}\" font-size=\"13\" font-weight=\"bold\">Block records</text>",
+            block_table_y + 13.0
+        );
+        for (index, row) in block_rows.iter().enumerate() {
+            let _ = writeln!(
+                svg,
+                "<text x=\"18\" y=\"{}\" font-size=\"12\">{}</text>",
+                block_table_y + (index as f32 + 2.0) * 18.0 - 4.0,
+                xml(row)
+            );
+        }
         for (index, source) in self.property_sources.iter().enumerate() {
             let _ = writeln!(
                 svg,
                 "<text x=\"18\" y=\"{}\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
-                flow_table_y + (self.ribbons.len() as f32 + index as f32 + 2.0) * 18.0 - 4.0,
+                source_y + (index as f32 + 1.0) * 18.0 - 4.0,
                 xml(source)
             );
         }
@@ -440,15 +502,95 @@ fn svg_color([red, green, blue]: [u8; 3]) -> String {
     format!("#{red:02x}{green:02x}{blue:02x}")
 }
 
-fn truncate_label(name: &str, width: f32, font_size: u8) -> String {
-    let limit = (width / (f32::from(font_size) * 0.66)).floor() as usize;
-    if name.chars().count() <= limit {
+fn truncate_label(name: &str, width: f32, font_size: f32) -> String {
+    if svg_text_width(name, font_size) <= width {
         return name.to_owned();
     }
+    let mut remaining = width - svg_text_width("…", font_size);
     name.chars()
-        .take(limit.saturating_sub(1))
+        .take_while(|character| {
+            remaining -= if character.is_ascii() {
+                font_size
+            } else {
+                font_size * 1.5
+            };
+            remaining >= 0.0
+        })
         .chain(['…'])
         .collect()
+}
+
+#[derive(Clone, Copy)]
+struct LabelRect {
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+impl LabelRect {
+    fn at([x, y]: [f32; 2], width: f32, height: f32) -> Self {
+        Self {
+            min: [x, y],
+            max: [x + width, y + height],
+        }
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        (0..2).all(|axis| self.min[axis] < other.max[axis] && self.max[axis] > other.min[axis])
+    }
+}
+
+fn place_labels(
+    blocks: &mut [ChartBlock],
+    ribbons: &[Ribbon],
+    max_width: f32,
+    font_size: u8,
+    [width, height]: [f32; 2],
+) {
+    let size = f32::from(font_size);
+    let mut occupied: Vec<_> = blocks
+        .iter()
+        .map(|block| LabelRect::at([block.x, block.y], block.width, block.height))
+        .collect();
+    for ribbon in ribbons {
+        let padding = ribbon.width * 0.5 + 2.0;
+        occupied.extend(ribbon.points.windows(2).map(|pair| {
+            let [a, b] = [pair[0], pair[1]];
+            LabelRect {
+                min: [a[0].min(b[0]) - padding, a[1].min(b[1]) - padding],
+                max: [a[0].max(b[0]) + padding, a[1].max(b[1]) + padding],
+            }
+        }));
+        let [x, y] = ribbon.marker_position();
+        occupied.push(LabelRect::at([x - 15.0, y - 9.0], 30.0, 18.0));
+    }
+    'blocks: for block in blocks {
+        let above = block.y - size - 7.0;
+        let below = block.y + block.height + 5.0;
+        for available in [max_width, max_width * 0.75, max_width * 0.5] {
+            let text = truncate_label(&block.name, available, size);
+            let text_width = svg_text_width(&text, size);
+            for y in [above, below, below + size, below + 2.0 * size] {
+                for x in [
+                    block.x + block.width + 5.0,
+                    block.x,
+                    block.x - text_width - 5.0,
+                ] {
+                    let position = [x, y];
+                    let rect = LabelRect::at(position, text_width, size + 4.0);
+                    if rect.min[0] >= 12.0
+                        && rect.min[1] >= 48.0
+                        && rect.max[0] <= width - 8.0
+                        && rect.max[1] <= height - 8.0
+                        && !occupied.iter().any(|other| rect.intersects(*other))
+                    {
+                        occupied.push(rect);
+                        block.label = Some(ChartLabel { text, position });
+                        continue 'blocks;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn legend_item_width(label: &str) -> f32 {

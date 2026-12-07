@@ -2097,7 +2097,19 @@ mod tests {
 
         harness.get_by_label("Find in Sankey").click();
         harness.run();
-        harness.get_by_label("Product split").click();
+        let id = harness
+            .state()
+            .document
+            .blocks
+            .iter()
+            .find(|block| block.name == "Product split")
+            .unwrap()
+            .id;
+        harness
+            .get_by_label(&format!(
+                "Product split · #{id} · In 1000 kg/h · Out 1000 kg/h"
+            ))
+            .click();
         harness.run();
         harness.get_by_label("Connected flows").click();
         harness.run();
