@@ -495,7 +495,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if status == ItemStatus::Failed
-            && let Some(f) = &ed.failure
+            && let Some(f) = ed.unit_failure(id, fps)
         {
             ui.colored_label(theme.error, format!("✖ {}", f.message));
             ui.label(
@@ -524,13 +524,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         }
         let unit = ed.fs.unit(id);
         let kind = unit.map(|x| x.kind);
-        let result = ed.result_values().and_then(|r| r.units.get(&id));
-        let Some(r) = result.filter(|_| {
-            matches!(
-                status,
-                ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale
-            )
-        }) else {
+        let Some(r) = ed.unit_result_values(id, status) else {
             if status == ItemStatus::Stale {
                 ui.label("Solve again to calculate values for the updated components.");
             } else {

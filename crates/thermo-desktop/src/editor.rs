@@ -16,7 +16,7 @@ use flowsheet_core::{
 use flowsheet_project::{
     CubicVariantChoice, Currency, EditInputs, EnergyStreamResult, FeedFractions, Fingerprint,
     Fingerprints, InputIssue, InventoryControlStudy, PackageSelection, Project, ProjectClipboard,
-    ResultSet, StreamResult, UtilityCatalog, export_spreadsheet_csv, read_spreadsheet_csv,
+    ResultSet, StreamResult, UnitResult, UtilityCatalog, export_spreadsheet_csv, read_spreadsheet_csv,
     write_atomically,
 };
 
@@ -873,6 +873,21 @@ impl Editor {
         self.results.as_ref()
     }
 
+    pub(crate) fn unit_result_values(&self, id: UnitId, status: ItemStatus) -> Option<&UnitResult> {
+        self.result_values_for_status(status)?.units.get(&id)
+    }
+
+    fn result_values_for_status(&self, status: ItemStatus) -> Option<&ResultSet> {
+        if matches!(
+            status,
+            ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale
+        ) {
+            self.result_values()
+        } else {
+            None
+        }
+    }
+
     /// Display status of a unit.
     pub fn unit_status(&self, id: UnitId, fps: &Fingerprints, issues: &[InputIssue]) -> ItemStatus {
         if self.fs.unit_status(id) != Some(UnitStatus::Ready)
@@ -906,7 +921,7 @@ impl Editor {
     }
 
     fn ready_unit_status(&self, id: UnitId, fps: &Fingerprints) -> ItemStatus {
-        if self.unit_failed(id, fps) {
+        if self.unit_failure(id, fps).is_some() {
             return ItemStatus::Failed;
         }
         let Some(results) = &self.results else {
@@ -931,8 +946,8 @@ impl Editor {
         }
     }
 
-    pub(crate) fn unit_failed(&self, id: UnitId, fps: &Fingerprints) -> bool {
-        self.failure.as_ref().is_some_and(|f| {
+    pub(crate) fn unit_failure(&self, id: UnitId, fps: &Fingerprints) -> Option<&Failure> {
+        self.failure.as_ref().filter(|f| {
             f.unit == Some(id)
                 && f.unit_fingerprint.is_some()
                 && f.unit_fingerprint == fps.units.get(&id).copied()
@@ -953,11 +968,14 @@ impl Editor {
         let Some(stream) = self.fs.stream(id) else {
             return StreamPresentation::default();
         };
-        if let Some(failure) = &self.failure
-            && (self.unit_failed(stream.from.unit, fps)
-                || (self.unit_failed(stream.to.unit, fps)
-                    && self.fs.stream_medium(id) == Some(PortMedium::Energy)))
-        {
+        let failure = self.unit_failure(stream.from.unit, fps).or_else(|| {
+            if self.fs.stream_medium(id) == Some(PortMedium::Energy) {
+                self.unit_failure(stream.to.unit, fps)
+            } else {
+                None
+            }
+        });
+        if let Some(failure) = failure {
             return StreamPresentation {
                 status: Some(ItemStatus::Failed),
                 diagnostic: Some(&failure.message),
@@ -980,7 +998,7 @@ impl Editor {
             Currency::Stale => ItemStatus::Stale,
             Currency::Missing => return StreamPresentation::default(),
         };
-        let values = self.result_values();
+        let values = self.result_values_for_status(status);
         StreamPresentation {
             status: Some(status),
             material: values.and_then(|r| r.streams.get(&id)),

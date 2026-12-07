@@ -11,7 +11,7 @@ use flowsheet_core::{PortDirection, UnitId};
 
 use crate::editor::{Editor, ItemStatus, edit_field};
 use crate::model_builder_visual;
-use crate::panels::status_style;
+use crate::panels::{result_value, status_style};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
 
@@ -63,6 +63,13 @@ pub(crate) struct ModelBuilder {
     module_to_reveal: Option<u32>,
     source: Option<source::Draft>,
     source_return_focus: Option<Id>,
+    pending_delete: Option<PendingDelete>,
+}
+
+struct PendingDelete {
+    module: u32,
+    opener: Id,
+    entering: bool,
 }
 
 enum Edit {
@@ -97,6 +104,7 @@ impl ModelBuilder {
             module_to_reveal: selected,
             source,
             source_return_focus: None,
+            pending_delete: None,
         }
     }
 
@@ -111,6 +119,10 @@ impl ModelBuilder {
 
     pub(crate) fn has_dirty_source(&self) -> bool {
         self.source.as_ref().is_some_and(source::Draft::is_dirty)
+    }
+
+    pub(crate) fn confirming_delete(&self) -> bool {
+        self.pending_delete.is_some()
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) -> bool {
@@ -145,13 +157,6 @@ impl ModelBuilder {
             .unwrap_or_default();
         let palette = catalog(ed, self.unit);
         let diagnostic = assembly.diagnostic();
-        let raw_failure = ed
-            .failure
-            .as_ref()
-            .filter(|failure| failure.unit == Some(self.unit));
-        let solver_module =
-            raw_failure.and_then(|failure| diagnostic_module(assembly, &failure.message));
-        let failure = raw_failure.map(|failure| failure.message.clone());
         let assembly = assembly.clone();
         let fps = ed.fingerprints();
         let status = ed.unit_status(self.unit, &fps, &ed.input_issues());
@@ -159,14 +164,15 @@ impl ModelBuilder {
         let (glyph, label, color) = status_style(status, &theme);
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(color, format!("{glyph} {label}"));
-            if let Some(diagnostic) = self.rejection.as_ref().or(diagnostic.as_ref()) {
+            if status == ItemStatus::Failed
+                && let Some(failure) = ed.unit_failure(self.unit, &fps)
+            {
+                let module = diagnostic_module(&assembly, &failure.message);
+                self.diagnostic_link(ui, &assembly, module, &failure.message);
+            } else if let Some(diagnostic) = self.rejection.as_ref().or(diagnostic.as_ref()) {
                 let module = diagnostic.module;
                 let message = diagnostic.to_string();
                 self.diagnostic_link(ui, &assembly, module, &message);
-            } else if status == ItemStatus::Failed
-                && let Some(message) = &failure
-            {
-                self.diagnostic_link(ui, &assembly, solver_module, message);
             }
         });
         if self.source.is_some() {
@@ -222,6 +228,7 @@ impl ModelBuilder {
                 }
             }
         }
+        self.confirm_delete(ui.ctx(), &assembly, &mut edit);
         if let Some(edit) = edit {
             self.apply(ed, assembly, positions, edit);
             ui.ctx().request_repaint();
@@ -329,22 +336,26 @@ impl ModelBuilder {
                     self.connection_form(ui, assembly, edit);
                 }
                 if let Some(values) = ed
-                    .results
-                    .as_ref()
-                    .and_then(|result| result.units.get(&self.unit))
+                    .unit_result_values(self.unit, status)
                     .and_then(|result| result.equation_values.as_ref())
+                    // The Equation model accepts only identifiers without periods.
+                    // A stale assembly result still carries its component balances.
+                    .filter(|values| {
+                        values
+                            .keys()
+                            .any(|name| name.starts_with("component_residual_mol_s."))
+                    })
                 {
                     ui.separator();
                     section_heading(ui, "Solved values (SI)");
+                    let stale = status == ItemStatus::Stale;
+                    if stale {
+                        ui.label("Inputs changed since the last solve");
+                    }
                     for (name, value) in values {
-                        let text = format!("{name} = {value:.7e}");
-                        ui.label(
-                            if matches!(status, ItemStatus::Solved | ItemStatus::Warning) {
-                                egui::RichText::new(text)
-                            } else {
-                                egui::RichText::new(format!("{text} (stale)")).italics()
-                            },
-                        );
+                        let number = crate::units::DecimalSeparator::for_context(ui.ctx())
+                            .format(format!("{value:.7e}"));
+                        result_value(ui, format!("{name} = {number}"), stale);
                     }
                 }
             });
@@ -397,10 +408,86 @@ impl ModelBuilder {
             }
         }
         self.source_actions(ui, assembly, module, catalog, edit);
-        if ui.button("Delete module").clicked() {
-            *edit = Some(Edit::Delete(module.id));
+        let delete = ui.button("Delete module");
+        if delete.clicked() {
+            self.request_delete(assembly, module.id, delete.id, edit);
             ui.close();
         }
+    }
+
+    fn request_delete(
+        &mut self,
+        assembly: &ModuleAssemblySpec,
+        module: u32,
+        opener: Id,
+        edit: &mut Option<Edit>,
+    ) {
+        if assembly
+            .links
+            .iter()
+            .any(|link| link.from.module == module || link.to.module == module)
+        {
+            self.pending_delete = Some(PendingDelete {
+                module,
+                opener,
+                entering: true,
+            });
+        } else {
+            *edit = Some(Edit::Delete(module));
+        }
+    }
+
+    fn confirm_delete(
+        &mut self,
+        ctx: &egui::Context,
+        assembly: &ModuleAssemblySpec,
+        edit: &mut Option<Edit>,
+    ) {
+        let Some(pending) = &mut self.pending_delete else {
+            return;
+        };
+        let id = pending.module;
+        let Some(module) = instance(assembly, id) else {
+            self.pending_delete = None;
+            return;
+        };
+        let wires = assembly
+            .links
+            .iter()
+            .filter(|link| link.from.module == id || link.to.module == id)
+            .count();
+        let dialog_id = Id::unique(("delete_module", self.unit));
+        let area = egui::Modal::default_area(dialog_id)
+            .role(egui::accesskit::Role::Dialog)
+            .accessible_name("Delete module");
+        let dialog = egui::Modal::new(dialog_id).area(area).show(ctx, |ui| {
+            ui.set_width(ui.ctx().content_rect().width().min(360.0));
+            ui.heading(format!("Delete {}?", module.name));
+            ui.label(if wires == 1 {
+                "This removes 1 wire connected to the module.".to_owned()
+            } else {
+                format!("This removes all {wires} wires connected to the module.")
+            });
+            ui.horizontal(|ui| {
+                let cancel = ui.button("Cancel");
+                if !ui.is_sizing_pass() && std::mem::take(&mut pending.entering) {
+                    cancel.request_focus();
+                }
+                (cancel.clicked(), ui.button("Delete").clicked())
+            })
+            .inner
+        });
+        ctx.accesskit_node_builder(dialog_id, |node| node.set_modal());
+        let (cancel, delete) = dialog.inner;
+        if delete {
+            *edit = Some(Edit::Delete(id));
+        } else if cancel || dialog.should_close() {
+            ctx.memory_mut(|mem| mem.request_focus(pending.opener));
+        } else {
+            return;
+        }
+        self.pending_delete = None;
+        ctx.request_repaint();
     }
 
     fn connection_form(
