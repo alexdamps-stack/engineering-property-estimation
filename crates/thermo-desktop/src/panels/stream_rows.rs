@@ -133,3 +133,99 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
         .response
         .accessible_name("Rows");
 }
+
+#[cfg(test)]
+mod tests {
+    use flowsheet_core::{PortRef, PressureSpec, UnitKind, UnitSpec};
+
+    use super::*;
+    use crate::panels::stream_table_export;
+    use crate::units::{DecimalPreference, DisplayUnits};
+
+    #[test]
+    fn csv_preserves_validity_precision_and_visible_order_with_status_hidden() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        ed.units = DisplayUnits::Si;
+        ed.display_options.decimal = DecimalPreference::Comma.resolve();
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        let valve = ed
+            .fs
+            .units()
+            .find(|unit| unit.kind == UnitKind::Valve)
+            .unwrap()
+            .id;
+        ed.fs.set_spec(
+            valve,
+            UnitSpec::Valve {
+                pressure: PressureSpec::OutletPressure(Some(2.0e6)),
+            },
+        );
+        let feed = ed.fs.add_unit(UnitKind::Feed);
+        let product = ed.fs.add_unit(UnitKind::Product);
+        let unsolved = ed
+            .fs
+            .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+        ed.fs.rename_stream(unsolved, "Unsolved");
+        let mut values = ed.results.as_mut().unwrap().streams.values_mut();
+        values.next().unwrap().state.as_mut().unwrap().temperature_k = 321.123_456_789_012_3;
+        ed.stream_table_rows = StreamTableRows(vec![
+            RowChoice {
+                key: StreamRowKey::Status,
+                visible: false,
+            },
+            RowChoice {
+                key: StreamRowKey::Property(StreamProperty::Pressure),
+                visible: true,
+            },
+            RowChoice {
+                key: StreamRowKey::Property(StreamProperty::Temperature),
+                visible: true,
+            },
+        ]);
+        let separator = ed.display().decimal().csv_separator();
+        assert_eq!(separator, ';');
+        let csv = stream_table_export(&mut ed, separator);
+        let rows: Vec<_> = csv
+            .lines()
+            .map(|line| line.split(separator).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            rows[0],
+            [
+                "Quantity",
+                "Units",
+                "A",
+                "B",
+                "mix",
+                "cool",
+                "expand",
+                "separator_vapor",
+                "separator_liquid",
+                "Unsolved"
+            ]
+        );
+        assert_eq!(
+            rows[1],
+            [
+                "Status",
+                "",
+                "Solved",
+                "Solved",
+                "Solved",
+                "Solved",
+                "Stale (recalculate)",
+                "Stale (recalculate)",
+                "Stale (recalculate)",
+                "Unavailable"
+            ]
+        );
+        assert_eq!(rows[2][0], "Pressure");
+        assert_eq!(rows[3][0], "Temperature");
+        assert_eq!(rows[3][2], "321,1234567890123");
+        assert!(rows[3][6].replace(',', ".").parse::<f64>().is_ok());
+        assert_eq!(rows[3][9], "");
+    }
+}

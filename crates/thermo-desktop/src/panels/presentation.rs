@@ -1,10 +1,10 @@
 //! Shared formatting and table data for the stream and reactor results and
 //! their tab-separated exports.
 
-use flowsheet_core::{PortMedium, Stream, StreamId};
+use flowsheet_core::{Stream, StreamId};
 use flowsheet_project::{Fingerprints, ReactionResult, StreamResult};
 
-use crate::editor::{Editor, ItemStatus};
+use crate::editor::{Editor, ItemStatus, StreamPresentation};
 use crate::units::{
     Quantity, UnitDisplay, format_quantity, format_residual, format_table_value, table_decimals,
 };
@@ -111,73 +111,63 @@ impl StreamProperty {
     }
 }
 
-/// The stored result and its display status for the current inputs.
-pub(super) fn stream_result<'a>(
-    ed: &'a Editor,
-    id: StreamId,
-    fps: &Fingerprints,
-) -> Option<(ItemStatus, &'a StreamResult)> {
-    let status = ed.stream_status(id, fps)?;
-    let result = ed.result_values()?.streams.get(&id)?;
-    Some((status, result))
-}
-
 pub(super) fn duty_text(duty_w: f64, units: UnitDisplay) -> String {
     format_quantity(units, Quantity::Duty, duty_w)
 }
 
 /// The canvas only presents values that are current. A missing status means
 /// there are no available results for this readout.
-pub(crate) struct StreamReadout {
+pub(crate) struct StreamReadout<'a> {
     pub(crate) status: Option<ItemStatus>,
     pub(crate) values: Vec<(&'static str, String)>,
+    pub(crate) detail: Option<&'a str>,
 }
 
-pub(crate) fn stream_readout(ed: &Editor, stream: &Stream, fps: &Fingerprints) -> StreamReadout {
-    let id = stream.id;
-    let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
-    let status = if ed.unit_failed(stream.from.unit, fps)
-        || (energy && ed.unit_failed(stream.to.unit, fps))
-    {
-        Some(ItemStatus::Failed)
-    } else {
-        ed.stream_status(id, fps)
+pub(crate) fn stream_readout<'a>(
+    ed: &'a Editor,
+    stream: &Stream,
+    fps: &Fingerprints,
+) -> StreamReadout<'a> {
+    let result = ed.stream_presentation(stream.id, fps);
+    let mut readout = StreamReadout {
+        status: result.status,
+        values: Vec::new(),
+        detail: result.diagnostic,
     };
-    let Some(current @ (ItemStatus::Solved | ItemStatus::Warning)) = status else {
-        return StreamReadout {
-            status,
-            values: Vec::new(),
-        };
-    };
-    let values = if energy {
-        ed.result_values()
-            .and_then(|values| values.energy_streams.get(&id))
-            .map(|result| vec![("Duty", duty_text(result.duty_w, ed.display()))])
-    } else {
-        ed.result_values()
-            .and_then(|values| values.streams.get(&id))
-            .filter(|result| result.state.is_some())
-            .map(|result| {
-                [
+    if matches!(
+        result.status,
+        Some(ItemStatus::Solved | ItemStatus::Warning)
+    ) {
+        if let Some(energy) = result.energy {
+            readout
+                .values
+                .push(("Duty", duty_text(energy.duty_w, ed.display())));
+        } else if let Some(material) = result.material {
+            let properties: &[StreamProperty] = if material.state.is_some() {
+                &[
                     StreamProperty::Temperature,
                     StreamProperty::Pressure,
                     StreamProperty::MolarFlow,
                 ]
-                .map(|property| (property.label(), property.panel_text(result, ed.display())))
-                .into()
-            })
-    };
-    StreamReadout {
-        status: values.as_ref().map(|_| current),
-        values: values.unwrap_or_default(),
+            } else {
+                readout.detail = Some("Absent phase. Temperature and pressure are unavailable.");
+                &StreamProperty::PANEL_FLOWS
+            };
+            readout.values.extend(properties.iter().map(|property| {
+                (
+                    property.label(),
+                    property.panel_text(material, ed.display()),
+                )
+            }));
+        }
     }
+    readout
 }
 
 /// One stream of the stream table.
 pub(super) struct StreamColumn<'a> {
     pub(super) name: &'a str,
-    pub(super) status: Option<ItemStatus>,
-    pub(super) result: Option<&'a StreamResult>,
+    pub(super) result: StreamPresentation<'a>,
 }
 
 /// Every material stream in flowsheet order with its status and, when it has a
@@ -193,8 +183,7 @@ pub(super) fn stream_columns<'a>(
                 stream.id,
                 StreamColumn {
                     name: &stream.name,
-                    status: ed.stream_status(stream.id, fps),
-                    result: ed.result_values().and_then(|r| r.streams.get(&stream.id)),
+                    result: ed.stream_presentation(stream.id, fps),
                 },
             )
         })

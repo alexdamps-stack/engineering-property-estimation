@@ -957,14 +957,16 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     let Some(s) = ed.fs.stream_at(PortRef::new(id, i)) else {
                         continue;
                     };
-                    let Some(e) = ed
-                        .results
-                        .as_ref()
-                        .and_then(|r| r.energy_streams.get(&s.id))
-                    else {
+                    let result = ed.stream_presentation(s.id, fps);
+                    let Some(e) = result.energy else {
+                        if let Some(reason) = result.diagnostic {
+                            ui.label(format!("{port} ({})", s.name));
+                            ui.label(format!("Failed. {reason}"));
+                            ui.end_row();
+                        }
                         continue;
                     };
-                    let st = ed.stream_status(s.id, fps) == Some(ItemStatus::Stale) || stale;
+                    let st = result.status == Some(ItemStatus::Stale) || stale;
                     let arrow = match port.direction {
                         PortDirection::Inlet => "in",
                         PortDirection::Outlet => "out",
@@ -984,12 +986,11 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         let Some(s) = ed.fs.stream_at(PortRef::new(id, i)) else {
                             continue;
                         };
-                        let Some(sr) = ed.result_values().and_then(|r| r.streams.get(&s.id))
-                        else {
+                        let result = ed.stream_presentation(s.id, fps);
+                        let Some(sr) = result.material else {
                             continue;
                         };
-                        let current = ed.stream_status(s.id, fps);
-                        let st = current == Some(ItemStatus::Stale) || stale;
+                        let st = result.status == Some(ItemStatus::Stale) || stale;
                         result_value(ui, format!("{} ({})", port.label(), s.name), st);
                         if sr.state.is_some() {
                             ui.vertical(|ui| {

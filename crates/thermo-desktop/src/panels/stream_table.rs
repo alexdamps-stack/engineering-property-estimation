@@ -33,16 +33,23 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
         separator,
         HEADINGS.into_iter().chain(cols.iter().map(|(_, c)| c.name)),
     );
-    for row in ed.stream_table_rows.visible(&components) {
+    let mut rows: Vec<_> = ed.stream_table_rows.visible(&components).collect();
+    if !rows.contains(&StreamRowKey::Status) {
+        rows.insert(0, StreamRowKey::Status);
+    }
+    let has_diagnostics = cols.iter().any(|(_, c)| c.result.diagnostic.is_some());
+    for row in rows {
         let quantity = row.label();
         let unit = row.unit(units);
         let values = cols
             .iter()
             .map(|(id, c)| match row {
                 StreamRowKey::From | StreamRowKey::To => row.endpoint(ed, *id).to_owned(),
-                StreamRowKey::Status => c.status.map_or_else(String::new, |status| {
-                    super::status_mark(status).1.to_owned()
-                }),
+                StreamRowKey::Status => c
+                    .result
+                    .status
+                    .map_or("Unavailable", |status| super::status_mark(status).1)
+                    .to_owned(),
                 _ => row
                     .number(c, units, &components)
                     .map_or_else(String::new, |value| {
@@ -57,6 +64,15 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
                 .into_iter()
                 .chain(values.iter().map(String::as_str)),
         );
+        if row == StreamRowKey::Status && has_diagnostics {
+            write_delimited_row(
+                &mut out,
+                separator,
+                ["Diagnostic", ""]
+                    .into_iter()
+                    .chain(cols.iter().map(|(_, c)| c.result.diagnostic.unwrap_or(""))),
+            );
+        }
     }
     out
 }
@@ -88,7 +104,7 @@ pub(super) fn write_delimited_row<'a>(
 }
 
 /// Streams as columns, properties as rows (proposal section 4.2).
-pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
+pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor, reveal_selection: bool) {
     let fps = ed.fingerprints();
     let theme = Theme::for_ui(ui);
     let solve_failed = ed
@@ -127,7 +143,7 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
     let selection_id = ui.make_persistent_id("stream_table_selection");
     let previous = ui.data_mut(|d| d.get_temp::<(u64, Option<Selection>)>(selection_id));
     let current = (ed.project_generation, ed.selection);
-    let reveal_col = (previous != Some(current))
+    let reveal_col = (reveal_selection || previous != Some(current))
         .then(|| selected.iter().position(|&selected| selected))
         .flatten();
     ui.data_mut(|d| d.insert_temp(selection_id, current));
@@ -236,7 +252,7 @@ impl TableRow {
                         text
                     }
                 }
-                StreamRowKey::Status => c.status.map_or_else(
+                StreamRowKey::Status => c.result.status.map_or_else(
                     || missing_value(selected, theme),
                     |status| {
                         let (glyph, label, color) = status_style(status, theme);
@@ -251,7 +267,7 @@ impl TableRow {
                     Some(number) => {
                         let text = units.decimal().format(format_table_value(number, decimals));
                         let mut text = RichText::new(text).monospace();
-                        if c.status == Some(ItemStatus::Stale) {
+                        if c.result.status == Some(ItemStatus::Stale) {
                             text = text.italics().color(theme.stale);
                         }
                         if selected {
@@ -530,6 +546,13 @@ impl ValueColumns<'_> {
                     label = label.sense(Sense::focusable_noninteractive());
                 }
                 let cell = cell_ui.add(label);
+                let cell = if let Some(reason) = column.result.diagnostic
+                    && !matches!(row.key, StreamRowKey::From | StreamRowKey::To)
+                {
+                    cell.on_hover_text(format!("Failed. {reason}"))
+                } else {
+                    cell
+                };
                 move_cell_to_grid(&cell_ui);
                 if focus_requested {
                     cell.request_focus();
@@ -600,7 +623,7 @@ impl StreamRowKey {
         units: UnitDisplay,
         components: &[String],
     ) -> Option<f64> {
-        let result = col.result?;
+        let result = col.result.material?;
         match self {
             Self::Property(p) => p.display_value(result, units),
             Self::Fraction(name) => {
@@ -621,18 +644,24 @@ impl StreamRowKey {
         value: &str,
         solve_failed: bool,
     ) -> String {
-        let status = match c.status {
+        let status = match c.result.status {
             Some(ItemStatus::Solved) => "Current result",
             Some(ItemStatus::Warning) => "Current result with warning",
             Some(ItemStatus::Stale) => "Stale result. Recalculation needed",
+            Some(ItemStatus::Failed) => "Failed",
             _ => "No result",
         };
-        let failure = if solve_failed
-            && !matches!(c.status, Some(ItemStatus::Solved | ItemStatus::Warning))
+        let failure = if let Some(reason) = c.result.diagnostic {
+            format!(". {reason}")
+        } else if solve_failed
+            && !matches!(
+                c.result.status,
+                Some(ItemStatus::Solved | ItemStatus::Warning)
+            )
         {
-            ". Latest flowsheet solve failed"
+            ". Latest flowsheet solve failed".into()
         } else {
-            ""
+            String::new()
         };
         let stream = c.name;
         match self {

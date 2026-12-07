@@ -367,6 +367,9 @@ pub(crate) fn show_revealing(
                     }
                 });
             }
+            if let Some(detail) = readout.detail {
+                ui.label(detail);
+            }
         });
     }
 
@@ -1155,6 +1158,10 @@ fn describe_canvas(
             let mut description = format!("{tag}. {status}");
             for (label, value) in readout.values {
                 description.push_str(&format!(". {label} {value}"));
+            }
+            if let Some(detail) = readout.detail {
+                description.push_str(". ");
+                description.push_str(detail);
             }
             node.set_description(description);
         });

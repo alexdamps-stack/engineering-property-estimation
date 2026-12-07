@@ -49,27 +49,24 @@ impl StreamOverlay {
             .failure
             .as_ref()
             .is_some_and(|f| f.inputs == fps.combined());
-        let results = ed.result_values();
         let mut range: Option<ScalarRange> = None;
         let readings = ed
             .fs
             .material_streams()
             .map(|stream| {
                 let id = stream.id;
-                let reading = if ed.unit_failed(stream.from.unit, &fps) {
-                    Reading::Missing(Marker::Failed)
-                } else {
-                    match ed.stream_status(id, &fps) {
-                        Some(status @ (ItemStatus::Solved | ItemStatus::Warning)) => results
-                            .and_then(|r| r.streams.get(&id))
-                            .and_then(|r| r.state.as_ref())
-                            .and_then(|s| self.value(s))
-                            .map_or(Reading::Missing(Marker::Unavailable), |value| {
-                                Reading::Current(value, status)
-                            }),
-                        Some(ItemStatus::Stale) => Reading::Missing(Marker::Stale),
-                        _ => Reading::Missing(Marker::Unavailable),
-                    }
+                let result = ed.stream_presentation(id, &fps);
+                let reading = match result.status {
+                    Some(status @ (ItemStatus::Solved | ItemStatus::Warning)) => result
+                        .material
+                        .and_then(|r| r.state.as_ref())
+                        .and_then(|s| self.value(s))
+                        .map_or(Reading::Missing(Marker::Unavailable), |value| {
+                            Reading::Current(value, status)
+                        }),
+                    Some(ItemStatus::Failed) => Reading::Missing(Marker::Failed),
+                    Some(ItemStatus::Stale) => Reading::Missing(Marker::Stale),
+                    _ => Reading::Missing(Marker::Unavailable),
                 };
                 if let Reading::Current(Value::Scalar(_, value), _) = reading {
                     let range = range.get_or_insert(ScalarRange {

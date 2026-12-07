@@ -10,13 +10,14 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::SpreadsheetSpec;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    ConnectError, EditHistory, Flowsheet, PortRef, SpecChangeError, StreamId, UnitId, UnitKind,
-    UnitSpec, UnitStatus,
+    ConnectError, EditHistory, Flowsheet, PortMedium, PortRef, SpecChangeError, StreamId, UnitId,
+    UnitKind, UnitSpec, UnitStatus,
 };
 use flowsheet_project::{
-    CubicVariantChoice, Currency, EditInputs, FeedFractions, Fingerprint, Fingerprints, InputIssue,
-    InventoryControlStudy, PackageSelection, Project, ProjectClipboard, ResultSet, UtilityCatalog,
-    export_spreadsheet_csv, read_spreadsheet_csv, write_atomically,
+    CubicVariantChoice, Currency, EditInputs, EnergyStreamResult, FeedFractions, Fingerprint,
+    Fingerprints, InputIssue, InventoryControlStudy, PackageSelection, Project, ProjectClipboard,
+    ResultSet, StreamResult, UtilityCatalog, export_spreadsheet_csv, read_spreadsheet_csv,
+    write_atomically,
 };
 
 use crate::inventory_control::InventoryControlSession;
@@ -75,10 +76,18 @@ pub enum ItemStatus {
     Solved,
     /// Current result with at least one warning.
     Warning,
-    /// The last solve failed at this unit and its inputs are unchanged.
+    /// The last solve failed at the relevant unit and its inputs are unchanged.
     Failed,
     /// A result exists but inputs changed since it was calculated.
     Stale,
+}
+
+#[derive(Default)]
+pub(crate) struct StreamPresentation<'a> {
+    pub(crate) status: Option<ItemStatus>,
+    pub(crate) material: Option<&'a StreamResult>,
+    pub(crate) energy: Option<&'a EnergyStreamResult>,
+    pub(crate) diagnostic: Option<&'a str>,
 }
 
 /// The most recent failed solve attempt.
@@ -932,20 +941,51 @@ impl Editor {
 
     /// Display status of a stream result, or `None` if it has none.
     pub fn stream_status(&self, id: StreamId, fps: &Fingerprints) -> Option<ItemStatus> {
-        let results = self.results.as_ref()?;
-        match results.stream_currency(&self.fs, id, fps) {
-            // Energy streams carry no warnings.
+        self.stream_presentation(id, fps).status
+    }
+
+    /// Resolve validity, displayable values and the failure cause together.
+    pub(crate) fn stream_presentation(
+        &self,
+        id: StreamId,
+        fps: &Fingerprints,
+    ) -> StreamPresentation<'_> {
+        let Some(stream) = self.fs.stream(id) else {
+            return StreamPresentation::default();
+        };
+        if let Some(failure) = &self.failure
+            && (self.unit_failed(stream.from.unit, fps)
+                || (self.unit_failed(stream.to.unit, fps)
+                    && self.fs.stream_medium(id) == Some(PortMedium::Energy)))
+        {
+            return StreamPresentation {
+                status: Some(ItemStatus::Failed),
+                diagnostic: Some(&failure.message),
+                ..Default::default()
+            };
+        }
+        let Some(results) = &self.results else {
+            return StreamPresentation::default();
+        };
+        let status = match results.stream_currency(&self.fs, id, fps) {
             Currency::Current
                 if results
                     .streams
                     .get(&id)
-                    .is_none_or(|r| r.warnings.is_empty()) =>
+                    .is_some_and(|r| !r.warnings.is_empty()) =>
             {
-                Some(ItemStatus::Solved)
+                ItemStatus::Warning
             }
-            Currency::Current => Some(ItemStatus::Warning),
-            Currency::Stale => Some(ItemStatus::Stale),
-            Currency::Missing => None,
+            Currency::Current => ItemStatus::Solved,
+            Currency::Stale => ItemStatus::Stale,
+            Currency::Missing => return StreamPresentation::default(),
+        };
+        let values = self.result_values();
+        StreamPresentation {
+            status: Some(status),
+            material: values.and_then(|r| r.streams.get(&id)),
+            energy: values.and_then(|r| r.energy_streams.get(&id)),
+            diagnostic: None,
         }
     }
 
@@ -1326,6 +1366,15 @@ mod tests {
         assert_eq!(ed.unit_status(valve, &fps, &[]), ItemStatus::Failed);
         let failure = ed.failure.as_ref().unwrap();
         assert!(failure.message.contains("V-100"));
+        let inlet = ed.fs.stream_at(PortRef::new(valve, 0)).unwrap().id;
+        let outlet = ed.fs.stream_at(PortRef::new(valve, 1)).unwrap().id;
+        let presented = ed.stream_presentation(outlet, &fps);
+        assert_eq!(presented.status, Some(ItemStatus::Failed));
+        assert_eq!(presented.diagnostic, Some(failure.message.as_str()));
+        assert!(presented.material.is_none());
+        assert!(ed.results.as_ref().unwrap().streams.contains_key(&outlet));
+        assert!(ed.stream_presentation(inlet, &fps).material.is_some());
+        assert_eq!(ed.stream_status(inlet, &fps), Some(ItemStatus::Solved));
         let mixer = ed
             .fs
             .units()

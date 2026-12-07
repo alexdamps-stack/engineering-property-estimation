@@ -16,12 +16,13 @@ use crate::{menu_bar, ui_style};
 pub(super) fn header(
     ui: &mut Ui,
     ed: &mut Editor,
-    selection: Selection,
     mut name: String,
     kind: &str,
     status: ItemStatus,
     items: &[(Command, Option<String>)],
+    focus: bool,
 ) -> Option<ProjectAction> {
+    let selection = ed.selection?;
     let theme = Theme::for_ui(ui);
     let action = ui
         .push_id(("inspector_header", selection), |ui| {
@@ -45,7 +46,7 @@ pub(super) fn header(
                     tag.scroll_to_me(None);
                 }
                 tag.on_hover_text(&name);
-                actions_menu(ui, items, &theme)
+                actions_menu(ui, items, &theme, focus)
             })
             .inner
         })
@@ -70,9 +71,13 @@ fn actions_menu(
     ui: &mut Ui,
     items: &[(Command, Option<String>)],
     theme: &Theme,
+    focus: bool,
 ) -> Option<ProjectAction> {
     let trigger = ui.button("···").accessible_name("Inspector actions");
-    if ui_style::short_workspace(ui) && trigger.gained_focus() {
+    if focus {
+        trigger.request_focus();
+    }
+    if ui_style::short_workspace(ui) && (focus || trigger.gained_focus()) {
         trigger.scroll_to_me(None);
     }
     theme.focus_outline(ui, &trigger, -1.0);

@@ -173,6 +173,7 @@ pub(crate) fn properties(
     activated: Option<&Message>,
     notice: &mut Option<Message>,
     items: &[(Command, Option<String>)],
+    focus_inspector: bool,
 ) -> Option<ProjectAction> {
     use flowsheet_core::PortMedium;
 
@@ -194,11 +195,11 @@ pub(crate) fn properties(
                         action = inspector::header(
                             ui,
                             ed,
-                            selection,
                             unit.name.clone(),
                             unit.kind.label(),
                             status,
                             items,
+                            focus_inspector,
                         );
                         let list = unit::section_list(&unit.spec);
                         let sections = inspector::Sections::navigation(ui, unit.kind, &list);
@@ -220,15 +221,16 @@ pub(crate) fn properties(
                             "Material stream"
                         };
                         let fps = ed.fingerprints();
-                        let status = if ed.unit_failed(stream.from.unit, &fps)
-                            || (energy && ed.unit_failed(stream.to.unit, &fps))
-                        {
-                            ItemStatus::Failed
-                        } else {
-                            ed.stream_status(id, &fps).unwrap_or(ItemStatus::Ready)
-                        };
-                        action =
-                            inspector::header(ui, ed, selection, stream.name, kind, status, items);
+                        let status = ed.stream_status(id, &fps).unwrap_or(ItemStatus::Ready);
+                        action = inspector::header(
+                            ui,
+                            ed,
+                            stream.name,
+                            kind,
+                            status,
+                            items,
+                            focus_inspector,
+                        );
                         ui.separator();
                     }
                 }
@@ -295,7 +297,7 @@ pub(crate) fn bottom_panel(
     tab: &mut BottomTab,
     items: &[Message],
     filter: &mut MessageFilter,
-    focus_messages: bool,
+    focus_results: Option<BottomTab>,
 ) -> Option<BottomPanelAction> {
     let counts = MessageCounts::of(items);
     let (messages_tab, command) = ui
@@ -312,9 +314,23 @@ pub(crate) fn bottom_panel(
                 node.set_role(Role::Tab);
                 node.set_selected(*tab == BottomTab::Messages);
             });
-            ui.selectable_value(tab, BottomTab::StreamTable, "Stream table");
-            if *tab == BottomTab::EnergyStreams || ed.fs.energy_streams().next().is_some() {
-                ui.selectable_value(tab, BottomTab::EnergyStreams, "Energy streams");
+            let show_energy =
+                *tab == BottomTab::EnergyStreams || ed.fs.energy_streams().next().is_some();
+            for (target, label) in [
+                (BottomTab::StreamTable, "Stream table"),
+                (BottomTab::EnergyStreams, "Energy streams"),
+            ] {
+                if target == BottomTab::EnergyStreams && !show_energy {
+                    continue;
+                }
+                let response = ui.selectable_value(tab, target, label);
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_role(Role::Tab);
+                    node.set_selected(*tab == target);
+                });
+                if focus_results == Some(target) {
+                    response.request_focus();
+                }
             }
             let command = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -324,7 +340,7 @@ pub(crate) fn bottom_panel(
             (messages_tab, command)
         })
         .inner;
-    if focus_messages {
+    if focus_results == Some(BottomTab::Messages) {
         messages_tab.request_focus();
     }
     if let Some(status) = &ed.status
@@ -374,11 +390,11 @@ pub(crate) fn bottom_panel(
     let message = match tab {
         BottomTab::Messages => messages(ui, items, filter),
         BottomTab::StreamTable => {
-            stream_table(ui, ed);
+            stream_table(ui, ed, focus_results == Some(BottomTab::StreamTable));
             None
         }
         BottomTab::EnergyStreams => {
-            energy::energy_streams(ui, ed);
+            energy::energy_streams(ui, ed, focus_results == Some(BottomTab::EnergyStreams));
             None
         }
     };
