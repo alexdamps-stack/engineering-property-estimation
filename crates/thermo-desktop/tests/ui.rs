@@ -671,6 +671,7 @@ fn snapshot_comfortable_density(theme: egui::Theme, name: &str) {
 #[test]
 fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::{EnergySourceDuty, ThermalSpec, UnitStatus, UtilityService};
     use flowsheet_project::{CubicVariantChoice, PackageSelection, Project, UtilityAssignment};
 
@@ -916,6 +917,52 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     click(&mut h, Role::Tab, "Properties");
     click(&mut h, Role::Button, "Delete Site steam");
     assert!(h.state().editor().utilities.profiles().next().is_none());
+    click(&mut h, Role::Tab, "Flowsheet");
+
+    // The energy stream comes from a working source, but its receiving unit fails.
+    h.state_mut().editor_mut().fs.set_spec(
+        heater,
+        UnitSpec::HeatExchange {
+            thermal: ThermalSpec::EnergyStream,
+            pressure_drop_pa: 6.0e6,
+        },
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let ed = h.state().editor();
+    let failure = ed.failure.as_ref().unwrap();
+    assert_eq!(failure.unit, Some(heater));
+    assert_eq!(
+        ed.results.as_ref().unwrap().energy_streams[&id].duty_w,
+        5_000.0
+    );
+    let reason = failure.message.clone();
+    h.get_by_role_and_label(Role::Label, "✖ Failed");
+    h.get_by_label(&reason);
+    assert!(h.query_by_label("Duty (positive along stream)").is_none());
+    assert!(h.query_by_label("Utility results").is_none());
+    let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
+    results.get_by_label(&format!("Failed. {reason}"));
+    assert!(results.query_by_label("5.00000 kW").is_none());
+    h.get_by_label("Fit view").click();
+    h.run();
+    h.hover_at(diamond(&h, &energy_tag).center());
+    h.run_steps(90);
+    let tooltip = h.get_by_role(Role::Tooltip);
+    tooltip.get_by_label("✖ Failed");
+    tooltip.get_by_label(&reason);
+    assert!(tooltip.query_by_label("Duty").is_none());
+    let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
+    assert_eq!(
+        canvas.accesskit_node().data().description(),
+        Some(format!("{energy_tag}. Failed. {reason}").as_str()),
+    );
+    h.get_by_role_and_label(Role::Button, "Copy").click();
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text)
+            if text.contains(&format!("\t\tFailed\t{reason}\n")))
+    }));
 }
 
 #[test]
@@ -1179,6 +1226,11 @@ fn stream_readout_follows_result_status_and_display_units() {
     finish_solve(&mut h);
     hover_expand(&mut h);
     assert_readout(&h, "✖ Failed", false);
+    let reason = &h.state().editor().failure.as_ref().unwrap().message;
+    h.get_by_role(Role::Tooltip).get_by_label(reason);
+    let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
+    let description = canvas.accesskit_node().data().description().unwrap();
+    assert_eq!(description, format!("S5. Failed. {reason}"));
 
     let at = diamond(&h, "S5").center();
     right_click_at(&mut h, at);
@@ -2906,6 +2958,99 @@ fn command_search_lists_layout_presets_and_reset() {
     }
     key(&mut h, Key::Enter);
     assert_eq!(layout_name(&h), "Review");
+}
+
+#[test]
+fn properties_commands_reveal_and_focus_stream_results() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let material = ed.fs.material_streams().next().unwrap().id;
+    let source = ed.add_unit_at(UnitKind::EnergySource, egui::pos2(0.0, -180.0));
+    let sink = ed.add_unit_at(UnitKind::EnergySink, egui::pos2(160.0, -180.0));
+    let energy = ed
+        .connect(PortRef::new(source, 0), PortRef::new(sink, 0))
+        .unwrap();
+    let mut h = harness(app, egui::Theme::Light);
+    for (id, label, tab, role, table) in [
+        (
+            material,
+            "Show in stream table",
+            "Stream table",
+            Role::Grid,
+            "Stream results",
+        ),
+        (
+            energy,
+            "Show in energy streams",
+            "Energy streams",
+            Role::Table,
+            "Energy stream results",
+        ),
+    ] {
+        h.state_mut()
+            .editor_mut()
+            .select(Some(Selection::Stream(id)));
+        h.get_by_role_and_label(Role::Button, "Results").click();
+        h.run();
+        assert!(h.query_by_role_and_label(Role::Tab, tab).is_none());
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        open_command_search(&mut h);
+        for (label, query) in [
+            ("Delete", "delete"),
+            ("Rename tag…", "rename"),
+            ("Disconnect", "disconnect"),
+        ] {
+            search_for(&mut h, query);
+            let item = h.get_by_role_and_label(Role::ListItem, label);
+            assert!(item.accesskit_node().is_disabled());
+            assert_eq!(
+                item.accesskit_node().data().description(),
+                Some("Commands. Open the flowsheet to edit the selection.")
+            );
+            key(&mut h, Key::Enter);
+            h.get_by_role_and_label(Role::Dialog, "Command search");
+        }
+        if id == energy {
+            search_for(&mut h, "show in stream table");
+            let item = h.get_by_role_and_label(Role::ListItem, "Show in stream table");
+            assert!(item.accesskit_node().is_disabled());
+            assert_eq!(
+                item.accesskit_node().data().description(),
+                Some("Commands. Use Show in energy streams for this selection.")
+            );
+        }
+        search_for(&mut h, label);
+        h.get_by_role_and_label(Role::ListItem, label)
+            .click_accesskit();
+        h.run();
+        assert!(h.get_by_role_and_label(Role::Tab, tab).is_focused());
+        h.get_by_role_and_label(role, table);
+        assert_eq!(h.state().editor().selection, Some(Selection::Stream(id)));
+
+        h.get_by_role_and_label(Role::Button, "Inspector").click();
+        h.run();
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        open_command_search(&mut h);
+        let label = if id == energy {
+            "Open inspector"
+        } else {
+            "Show values"
+        };
+        search_for(&mut h, label);
+        h.get_by_role_and_label(Role::ListItem, label)
+            .click_accesskit();
+        h.run();
+        assert!(
+            h.get_by_role_and_label(Role::Button, "Inspector actions")
+                .is_focused()
+        );
+        h.get_by_role_and_label(Role::TextInput, "Stream");
+    }
 }
 
 #[test]
@@ -5730,9 +5875,10 @@ fn valve_workflow_at_desktop_sizes_and_larger_text_scale() {
             solve(&mut h);
             assert!(statuses(&mut h).contains(&("V-100".into(), ItemStatus::Failed)));
             h.get_by_label("✖ Latest flowsheet solve failed. See Messages.");
+            let reason = &h.state().editor().failure.as_ref().unwrap().message;
             h.get_by_role_and_label(
                 Role::GridCell,
-                "Stream expand, Pressure, 2.0000e6 Pa(a). Stale result. Recalculation needed. Latest flowsheet solve failed",
+                &format!("Stream expand, Pressure, No value (Pa(a)). Failed. {reason}"),
             );
             assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
         }
@@ -7635,9 +7781,15 @@ fn tank_thermal_mode_is_editable_and_duty_is_reported() {
 
 #[test]
 fn multiphase_vessel_forms_edit_temperature_and_solve() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::SeparatorThermal;
     use flowsheet_core::units::{MultiphaseSpec, multiphase::MultiphaseSeparatorSpec};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
+    use thermo_desktop::{
+        editor::ItemStatus,
+        units::{Quantity, format_quantity},
+    };
 
     for (kind, light_port, last_port) in [
         (UnitKind::ThreePhaseSeparator, 2, 3),
@@ -7673,8 +7825,20 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
                     .unwrap()
             })
             .collect();
+        let absent = outlets[0];
+        ed.fs.rename_stream(absent, "Absent phase outlet");
         ed.selection = Some(Selection::Unit(vessel));
         let mut h = harness(app, egui::Theme::Dark);
+        let tag = format!("S{}", absent.0);
+        if kind == UnitKind::ThreePhaseSeparator {
+            h.get_by_label("Fit view").click();
+            h.run();
+            h.hover_at(diamond(&h, &tag).center());
+            h.run_steps(90);
+            h.get_by_role(Role::Tooltip).get_by_label("? Unavailable");
+            h.event(Event::PointerGone);
+            h.run();
+        }
         h.get_by_label("Outlet T").click();
         h.run();
         h.get_by_label("Enter value").click();
@@ -7703,6 +7867,48 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
             } else {
                 assert!(stream.state.is_none());
             }
+        }
+        if kind == UnitKind::ThreePhaseSeparator {
+            h.get_by_label("Stream table").click();
+            h.run();
+            h.get_by_label("Fit view").click();
+            h.run();
+            let ed = h.state_mut().editor_mut();
+            let name = ed.fs.stream(absent).unwrap().name.clone();
+            let fps = ed.fingerprints();
+            let (glyph, status, table_status) = match ed.stream_status(absent, &fps) {
+                Some(ItemStatus::Solved) => ("✔", "Solved", "Current result"),
+                Some(ItemStatus::Warning) => ("⚠", "Warning", "Current result with warning"),
+                other => panic!("expected a current absent phase, got {other:?}"),
+            };
+            let zero_molar = format_quantity(ed.units, Quantity::MolarFlow, 0.0);
+            let zero_mass = format_quantity(ed.units, Quantity::MassFlow, 0.0);
+            h.get_by_role_and_label(
+                Role::GridCell,
+                &format!("Stream {name}, Status, {table_status}"),
+            );
+            let at = diamond(&h, &tag).center();
+            h.hover_at(at);
+            h.run_steps(90);
+            let tooltip = h.get_by_role(Role::Tooltip);
+            tooltip.get_by_label(&format!("{glyph} {status}"));
+            tooltip.get_by_label("Molar flow");
+            tooltip.get_by_label(&zero_molar);
+            tooltip.get_by_label("Mass flow");
+            tooltip.get_by_label(&zero_mass);
+            tooltip.get_by_label("Absent phase. Temperature and pressure are unavailable.");
+            assert!(tooltip.query_by_label("Temperature").is_none());
+            assert!(tooltip.query_by_label("Pressure").is_none());
+
+            click_at(&mut h, at);
+            let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
+            let description = canvas.accesskit_node().data().description().unwrap();
+            assert_eq!(
+                description,
+                format!(
+                    "{tag}. {status}. Molar flow {zero_molar}. Mass flow {zero_mass}. Absent phase. Temperature and pressure are unavailable."
+                )
+            );
         }
     }
 }
@@ -10447,12 +10653,73 @@ fn stream_table_announces_missing_stale_and_failed_results() {
         h.state().editor().failure.as_ref().unwrap().unit,
         Some(valve)
     );
-    assert!(
-        name(&h, "expand")
-            .ends_with("°C. Stale result. Recalculation needed. Latest flowsheet solve failed")
+    let reason = h.state().editor().failure.as_ref().unwrap().message.clone();
+    assert_eq!(
+        name(&h, "expand"),
+        format!("Stream expand, Temperature, No value (°C). Failed. {reason}")
     );
     h.get_by_label_contains("Latest flowsheet solve failed. See Messages.");
     assert!(name(&h, "A").ends_with("°C. Current result"));
+    let downstream = name(&h, "separator_vapor");
+    assert!(!downstream.contains("No value"), "{downstream}");
+    assert!(downstream.contains("Stale result. Recalculation needed"));
+
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Stream(StreamId(5))));
+    h.run();
+    h.get_by_role_and_label(Role::Label, "✖ Failed");
+    h.get_by_label(&reason);
+    assert!(h.query_by_label("Not solved — no values.").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Label, "Molar flow")
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, "Copy").click();
+    h.step();
+    let tsv = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .unwrap();
+    let export = |row: &str, stream: &str| {
+        let column = tsv
+            .lines()
+            .next()
+            .unwrap()
+            .split('\t')
+            .position(|name| name == stream)
+            .unwrap();
+        tsv.lines()
+            .find(|line| line.split('\t').next() == Some(row))
+            .unwrap()
+            .split('\t')
+            .nth(column)
+            .unwrap()
+    };
+    assert_eq!(export("Status", "expand"), "Failed");
+    assert_eq!(export("Diagnostic", "expand"), reason);
+    for row in [
+        "Temperature",
+        "Pressure",
+        "Molar flow",
+        "Mass flow",
+        "Vapor fraction",
+        "Molar enthalpy",
+        "Molar entropy",
+        "x methane",
+    ] {
+        assert_eq!(export(row, "expand"), "", "{row}");
+    }
+    assert_eq!(export("Status", "A"), "Solved");
+    assert!(!export("Temperature", "A").is_empty());
+    assert_eq!(export("Status", "separator_vapor"), "Stale (recalculate)");
+    assert!(!export("Temperature", "separator_vapor").is_empty());
 }
 
 #[test]
@@ -10529,6 +10796,78 @@ fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
         egui::Theme::Light,
     );
     check_order(&mut h);
+}
+
+#[test]
+fn copy_stream_table_always_includes_validity_when_status_row_is_hidden() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let ed = app.editor_mut();
+    let valve = ed
+        .fs
+        .units()
+        .find(|unit| unit.kind == UnitKind::Valve)
+        .unwrap()
+        .id;
+    ed.fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(2.0e6)),
+        },
+    );
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, -180.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(160.0, -180.0));
+    let fresh = ed
+        .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+        .unwrap();
+    ed.fs.rename_stream(fresh, "Unsolved");
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_label("Rows").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::CheckBox, "Status").focus();
+    h.run();
+    key(&mut h, Key::Space);
+    key(&mut h, Key::Escape);
+    assert!(
+        h.query_by_role_and_label(Role::RowHeader, "Status")
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, "Copy").click();
+    h.step();
+    let tsv = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .unwrap();
+    let rows = tsv
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    let names = &rows[0];
+    let statuses = &rows[1];
+    assert_eq!(names.len(), statuses.len());
+    assert_eq!(&statuses[..2], ["Status", ""]);
+    assert_eq!(
+        [rows[2][0], rows[3][0], rows[4][0], rows[5][0]],
+        ["From", "To", "Temperature", "Pressure"]
+    );
+    let column = |stream| names.iter().position(|name| *name == stream).unwrap();
+    assert_eq!(statuses[column("A")], "Solved");
+    assert_eq!(statuses[column("expand")], "Stale (recalculate)");
+    assert_eq!(statuses[column("Unsolved")], "Unavailable");
+    assert!(rows[4][column("A")].parse::<f64>().is_ok());
+    assert!(rows[4][column("expand")].parse::<f64>().is_ok());
+    assert!(rows[4][column("Unsolved")].is_empty());
 }
 
 #[test]
@@ -11171,10 +11510,10 @@ fn snapshot_semantic_states(theme: egui::Theme, name: &str) {
 
     h.get_by_label("Stream table").click();
     h.run();
-    let stale_cell = "Stream expand, Temperature, ";
-    h.get_by_label_contains(stale_cell).focus();
+    let failed_cell = "Stream expand, Temperature, ";
+    h.get_by_label_contains(failed_cell).focus();
     h.run();
-    assert!(h.get_by_label_contains(stale_cell).is_focused());
+    assert!(h.get_by_label_contains(failed_cell).is_focused());
     // The light table has more isolated glyph edge differences between
     // Windows CI and Mesa than the snapshot budget allows.
     let table_theme = if cfg!(windows) && theme == egui::Theme::Light {

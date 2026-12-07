@@ -75,7 +75,8 @@ impl WorkspaceTab {
 pub struct FlowsheetApp {
     editor: Editor,
     bottom_tab: BottomTab,
-    focus_messages: bool,
+    focus_results: Option<BottomTab>,
+    focus_inspector: bool,
     message_filter: panels::MessageFilter,
     diagnostic_notice: Option<panels::Message>,
     reveal_target: Option<Selection>,
@@ -729,7 +730,7 @@ impl FlowsheetApp {
             self.bottom_tab = BottomTab::Messages;
             self.message_filter = panels::MessageFilter::only(severity);
             self.workspace_layout.panels.results.visible = true;
-            self.focus_messages = true;
+            self.focus_results = Some(BottomTab::Messages);
             ui.request_repaint();
         }
     }
@@ -754,7 +755,7 @@ impl FlowsheetApp {
         }
         let items = panels::messages_of(&mut self.editor);
         self.show_status_bar(ui, panels::MessageCounts::of(&items));
-        let focus_messages = std::mem::take(&mut self.focus_messages);
+        let focus_results = self.focus_results.take();
         if self.diagnostic_notice.as_ref().is_some_and(|notice| {
             notice.unit.map(Selection::Unit) != self.editor.selection || !items.contains(notice)
         }) {
@@ -768,7 +769,7 @@ impl FlowsheetApp {
                 &mut self.bottom_tab,
                 &items,
                 &mut self.message_filter,
-                focus_messages,
+                focus_results,
             )
         });
         let activated = match action {
@@ -796,6 +797,7 @@ impl FlowsheetApp {
             CommandId::Insert(kind).command().execute(self, ctx, None);
         }
         let inspector_items = commands::inspector_items(self);
+        let focus_inspector = std::mem::take(&mut self.focus_inspector);
         let ed = &mut self.editor;
         let mut project_action = None;
         self.workspace_layout
@@ -807,6 +809,7 @@ impl FlowsheetApp {
                     activated.as_ref(),
                     &mut self.diagnostic_notice,
                     &inspector_items,
+                    focus_inspector,
                 );
             });
         let previous_canvas = ed.canvas_rect;

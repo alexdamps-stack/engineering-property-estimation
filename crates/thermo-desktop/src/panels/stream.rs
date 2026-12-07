@@ -4,9 +4,7 @@ use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::format_utc;
 
-use super::presentation::{
-    StreamProperty, component_names, duty_text, fraction_text, stream_result,
-};
+use super::presentation::{StreamProperty, component_names, duty_text, fraction_text};
 use super::{result_value, result_warning, stale_notice};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
@@ -43,17 +41,25 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
             ui.end_row();
         });
     let fps = ed.fingerprints();
-    crate::stream_phase::show(ui, ed, id, &fps);
+    let status = ed.stream_status(id, &fps);
+    if status != Some(ItemStatus::Failed) {
+        crate::stream_phase::show(ui, ed, id, &fps);
+    }
     section_heading(ui, "Results");
     let u = ed.display();
     let components = component_names(ed);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let stale = ed.stream_status(id, &fps) == Some(ItemStatus::Stale);
+        let stale = status == Some(ItemStatus::Stale);
         if stale {
             stale_notice(ui, ed);
         }
-        let Some((_, r)) = stream_result(ed, id, &fps) else {
+        let result = ed.stream_presentation(id, &fps);
+        if let Some(reason) = result.diagnostic {
+            ui.label(reason);
+            return;
+        }
+        let Some(r) = result.material else {
             if stale {
                 ui.label("Solve again to calculate values for the updated components.");
             } else {
@@ -225,7 +231,12 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
         if stale {
             stale_notice(ui, ed);
         }
-        let Some(r) = ed.result_values().and_then(|r| r.energy_streams.get(&id)) else {
+        let result = ed.stream_presentation(id, &fps);
+        if let Some(reason) = result.diagnostic {
+            ui.label(reason);
+            return;
+        }
+        let Some(r) = result.energy else {
             ui.label(RichText::new("Not solved — no values.").weak());
             return;
         };
@@ -237,15 +248,13 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
                 ui.end_row();
             });
     });
-    let current_duty = ed
-        .result_values()
-        .and_then(|results| results.energy_streams.get(&id))
-        .filter(|_| {
-            status == Some(ItemStatus::Solved)
-                && !ed.unit_failed(from_unit, &fps)
-                && !ed.unit_failed(to_unit, &fps)
-        });
-    super::energy::utility_results(ui, ed, id, &fps, current_duty);
+    let result = ed.stream_presentation(id, &fps);
+    if result.diagnostic.is_none() {
+        let current_duty = result
+            .energy
+            .filter(|_| result.status == Some(ItemStatus::Solved));
+        super::energy::utility_results(ui, ed, id, &fps, current_duty);
+    }
     ui.add_space(12.0);
 }
 

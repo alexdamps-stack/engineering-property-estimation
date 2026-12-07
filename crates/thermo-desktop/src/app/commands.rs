@@ -312,6 +312,9 @@ impl Command {
             {
                 Some("Open the flowsheet first.".into())
             }
+            Delete | Rename | Disconnect if app.workspace_tab == WorkspaceTab::Properties => {
+                Some("Open the flowsheet to edit the selection.".into())
+            }
             SelectAll if editor.fs.units().next().is_none() => {
                 Some("Place a unit on the canvas first.".into())
             }
@@ -331,6 +334,12 @@ impl Command {
             }
             ShowValues | Disconnect if !matches!(editor.selection, Some(Selection::Stream(_))) => {
                 Some("Select a stream first.".into())
+            }
+            ShowInStreamTable
+                if matches!(editor.selection, Some(Selection::Stream(id))
+                    if editor.fs.stream_medium(id) == Some(flowsheet_core::PortMedium::Energy)) =>
+            {
+                Some("Use Show in energy streams for this selection.".into())
             }
             ShowInEnergyStreams
                 if !matches!(editor.selection, Some(Selection::Stream(id))
@@ -456,6 +465,11 @@ impl Command {
             Disconnect => app.editor.delete_selection(),
             Rename => app.command_dialog = CommandDialog::rename(&app.editor, return_focus),
             OpenInspector | ShowValues => {
+                if app.workspace_tab == WorkspaceTab::Properties {
+                    app.select_workspace_tab(WorkspaceTab::Flowsheet);
+                    app.reveal_target = app.editor.selection;
+                    app.focus_inspector = true;
+                }
                 app.workspace_layout.panels.inspector.visible = true;
                 ctx.request_repaint();
             }
@@ -464,6 +478,11 @@ impl Command {
                     ShowInEnergyStreams => panels::BottomTab::EnergyStreams,
                     _ => panels::BottomTab::StreamTable,
                 };
+                if app.workspace_tab == WorkspaceTab::Properties {
+                    app.select_workspace_tab(WorkspaceTab::Flowsheet);
+                    app.reveal_target = app.editor.selection;
+                    app.focus_results = Some(app.bottom_tab);
+                }
                 app.workspace_layout.panels.results.visible = true;
                 ctx.request_repaint();
             }
