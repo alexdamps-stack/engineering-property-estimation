@@ -1,5 +1,6 @@
 use eframe::egui::{self, PointerButton, ScrollArea, TextEdit, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection, ProjectError};
+use thermo_data::LocalCatalog;
 
 /// Include entries from each model's component data in the shared catalog.
 pub(crate) fn component_database() -> Result<Vec<String>, ProjectError> {
@@ -39,6 +40,7 @@ impl ComponentPicker {
         supported: Option<&[String]>,
         focus_filter: bool,
     ) -> bool {
+        ui.label(LocalCatalog::health().to_string());
         let filter = ui
             .horizontal_wrapped(|ui| {
                 let label = ui.label("Filter components");

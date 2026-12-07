@@ -13,8 +13,10 @@ The import checks CAS, formula, source units and NASA7 temperature coverage for
 the mapped compounds, and retains the source record and database hashes. Place
 the output at `%LOCALAPPDATA%/property-estimation-prototype/local-catalog.json`
 on Windows or `${XDG_DATA_HOME:-~/.local/share}/property-estimation-prototype/local-catalog.json`
-on Linux and WSL. Set `FLOWSHEET_LOCAL_CATALOG` to use another file. Restart the
-simulator after replacing the catalog.
+on Linux and WSL. Set `FLOWSHEET_LOCAL_CATALOG` to use another file. The component
+picker reports the catalog's status, including the path and cause if a configured
+file is missing or a file cannot be loaded. Built-in components remain available.
+Restart the simulator after adding, correcting, or replacing the catalog.
 
 Imported neutral compounds have `aspen:` IDs and are available in PR, PR-BM,
 and SRK. Supply cubic interaction values or an explicit approximation as usual.

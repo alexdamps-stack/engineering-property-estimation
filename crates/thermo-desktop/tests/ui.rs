@@ -1298,6 +1298,140 @@ fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
 }
 
 #[test]
+fn local_catalog_failures_keep_builtin_components_available() {
+    use std::{fs, process::Command};
+
+    use flowsheet_project::{PackageChoice, PackageSelection, Project};
+
+    const SCENARIO: &str = "THERMO_UI_TEST_CATALOG_SCENARIO";
+    const LOCAL_ID: &str = "aspen:test-methane";
+    let built_in = PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["methane".into()],
+        "test",
+    );
+    let imported = PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec![LOCAL_ID.into(), "aspen:another-missing-id".into()],
+        "test",
+    );
+    if let Ok(case) = std::env::var(SCENARIO) {
+        let mut h = harness(FlowsheetApp::default(), egui::Theme::Light);
+        h.get_by_label("New").click();
+        h.run();
+        match case.as_str() {
+            "absent" => {
+                h.get_by_label_contains("No local catalog configured. Built-in data is active.");
+            }
+            "repaired" => {
+                h.get_by_label_contains("Local catalog test loaded from");
+                h.get_by_label_contains("Restart to pick up changes");
+                h.event(Event::Text(LOCAL_ID.into()));
+                h.run();
+                h.get_by_label(LOCAL_ID).click();
+                h.run();
+                h.get_by_label(&format!("Remove {LOCAL_ID}"));
+                PackageSelection::zero_interactions(
+                    PackageChoice::PengRobinson,
+                    vec![LOCAL_ID.into()],
+                    "test",
+                )
+                .build()
+                .unwrap();
+                return;
+            }
+            _ => {
+                let path = std::env::var("FLOWSHEET_LOCAL_CATALOG").unwrap();
+                h.get_by_label_contains(&path);
+                h.get_by_label_contains("Restart after correcting the catalog");
+                match case.as_str() {
+                    "missing" => h.get_by_label_contains("configured file is missing"),
+                    "malformed" => h.get_by_label_contains("line 1 column"),
+                    "unreadable" => {
+                        assert!(thermo_data::LocalCatalog::load().is_err());
+                        h.get_by_label_contains("Built-in data is active")
+                    }
+                    _ => panic!("unknown catalog test case {case}"),
+                };
+            }
+        }
+        built_in.build().unwrap();
+        let mut project = FlowsheetApp::with_demonstration()
+            .editor()
+            .to_project()
+            .unwrap();
+        project.package = imported;
+        let error = Project::from_json(&project.to_json().unwrap())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("Unavailable local components"));
+        assert!(error.contains(LOCAL_ID) && error.contains("aspen:another-missing-id"));
+        h.event(Event::Text("methane".into()));
+        h.run();
+        h.get_by_label("methane").click();
+        h.run();
+        h.get_by_label("Remove methane");
+        return;
+    }
+
+    // The catalog is sampled once per process. Isolate environment and cache
+    // state, and exercise an actual restart after repairing the same file.
+    let dir = std::env::temp_dir().join(format!("thermo-ui-catalog-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("local-catalog.json");
+    let run = |case, configured: Option<&std::path::Path>| {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "local_catalog_failures_keep_builtin_components_available",
+            ])
+            .env(SCENARIO, case)
+            .env("XDG_DATA_HOME", &dir)
+            .env("LOCALAPPDATA", &dir);
+        if let Some(configured) = configured {
+            child.env("FLOWSHEET_LOCAL_CATALOG", configured);
+        } else {
+            child.env_remove("FLOWSHEET_LOCAL_CATALOG");
+        }
+        let result = child.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{case}: {}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run("absent", None);
+    run("missing", Some(&path));
+    run("unreadable", Some(&dir));
+    fs::write(&path, "broken json").unwrap();
+    run("malformed", Some(&path));
+
+    let embedded: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../data/source-extracts/components.provisional.json"
+    ))
+    .unwrap();
+    let mut record = embedded["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == "methane")
+        .unwrap()
+        .clone();
+    record["id"] = LOCAL_ID.into();
+    let catalog = serde_json::json!({
+        "schema": "local-aspen-catalog-v1", "version": "test",
+        "components": [record], "reactions": []
+    });
+    fs::write(&path, catalog.to_string()).unwrap();
+    run("repaired", Some(&path));
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

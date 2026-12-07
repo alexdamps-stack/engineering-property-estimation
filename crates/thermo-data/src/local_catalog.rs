@@ -1,6 +1,10 @@
 //! Optional, machine-local catalog prepared from the user's source databases.
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use serde::Deserialize;
 use thermo_types::CalculationError;
@@ -30,27 +34,106 @@ pub struct LocalCatalog {
     pub reactions: Vec<CatalogReaction>,
 }
 
+/// Health of the optional catalog sampled once per process.
+#[derive(Debug)]
+pub enum LocalCatalogHealth {
+    NotConfigured,
+    Unavailable(CalculationError),
+    Loaded { path: PathBuf, version: String },
+}
+
+impl fmt::Display for LocalCatalogHealth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConfigured => {
+                f.write_str("No local catalog configured. Built-in data is active.")
+            }
+            Self::Unavailable(error) => write!(
+                f,
+                "{error}. Built-in data is active. Restart after correcting the catalog."
+            ),
+            Self::Loaded { path, version } => write!(
+                f,
+                "Local catalog {version} loaded from {}. Restart to pick up changes.",
+                path.display()
+            ),
+        }
+    }
+}
+
+struct CatalogSnapshot {
+    health: LocalCatalogHealth,
+    loaded: Option<(LocalCatalog, ComponentDatabase)>,
+}
+
+impl CatalogSnapshot {
+    fn load(path: Option<&Path>, explicitly_configured: bool) -> Self {
+        let absent = || Self {
+            health: LocalCatalogHealth::NotConfigured,
+            loaded: None,
+        };
+        let Some(path) = path else {
+            return absent();
+        };
+        let unavailable = |cause: &dyn fmt::Display| Self {
+            health: LocalCatalogHealth::Unavailable(invalid(format!(
+                "{}: {cause}",
+                path.display()
+            ))),
+            loaded: None,
+        };
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return if explicitly_configured {
+                    unavailable(&"configured file is missing")
+                } else {
+                    absent()
+                };
+            }
+            Err(error) => return unavailable(&error),
+        };
+        match LocalCatalog::parse(&content) {
+            Ok((catalog, database)) => Self {
+                health: LocalCatalogHealth::Loaded {
+                    path: path.into(),
+                    version: catalog.version.clone(),
+                },
+                loaded: Some((catalog, database)),
+            },
+            Err(error) => unavailable(&error),
+        }
+    }
+}
+
+fn snapshot() -> &'static CatalogSnapshot {
+    static CATALOG: OnceLock<CatalogSnapshot> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let configured = std::env::var_os("FLOWSHEET_LOCAL_CATALOG").map(PathBuf::from);
+        if let Some(path) = &configured {
+            return CatalogSnapshot::load(Some(path), true);
+        }
+        CatalogSnapshot::load(default_catalog_path().as_deref(), false)
+    })
+}
+
 impl LocalCatalog {
     pub fn load() -> Result<Option<&'static Self>, CalculationError> {
-        static CATALOG: OnceLock<Result<Option<LocalCatalog>, CalculationError>> = OnceLock::new();
-        CATALOG
-            .get_or_init(|| {
-                let Some(path) = catalog_path() else {
-                    return Ok(None);
-                };
-                let content = match std::fs::read_to_string(&path) {
-                    Ok(content) => content,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                    Err(err) => return Err(invalid(format!("{}: {err}", path.display()))),
-                };
-                Self::parse(&content).map(Some)
-            })
-            .as_ref()
-            .map(Option::as_ref)
-            .map_err(Clone::clone)
+        match Self::health() {
+            LocalCatalogHealth::Unavailable(error) => Err(error.clone()),
+            _ => Ok(snapshot().loaded.as_ref().map(|(catalog, _)| catalog)),
+        }
     }
 
-    fn parse(content: &str) -> Result<Self, CalculationError> {
+    pub fn health() -> &'static LocalCatalogHealth {
+        &snapshot().health
+    }
+
+    pub(crate) fn database() -> Option<&'static ComponentDatabase> {
+        snapshot().loaded.as_ref().map(|(_, database)| database)
+    }
+
+    fn parse(content: &str) -> Result<(Self, ComponentDatabase), CalculationError> {
         let catalog: Self = serde_json::from_str(content).map_err(invalid)?;
         if catalog.schema != "local-aspen-catalog-v1" || catalog.version.is_empty() {
             return Err(invalid("unexpected catalog schema or missing version"));
@@ -80,7 +163,7 @@ impl LocalCatalog {
                 return Err(invalid(format!("unbalanced equation in {}", reaction.name)));
             }
         }
-        Ok(catalog)
+        Ok((catalog, db))
     }
 
     pub(crate) fn extend(&self, db: &mut ComponentDatabase) -> Result<(), CalculationError> {
@@ -124,10 +207,7 @@ fn invalid(err: impl std::fmt::Display) -> CalculationError {
     CalculationError::MissingParameter(format!("local Aspen catalog: {err}"))
 }
 
-fn catalog_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("FLOWSHEET_LOCAL_CATALOG") {
-        return Some(path.into());
-    }
+fn default_catalog_path() -> Option<PathBuf> {
     let data_dir = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -156,7 +236,7 @@ mod tests {
                 "coefficients":[["carbon-monoxide",-1],["water",-1],["carbon-dioxide",1],["hydrogen",1]]
             }]
         }"#;
-        let catalog = LocalCatalog::parse(input).unwrap();
+        let (catalog, _) = LocalCatalog::parse(input).unwrap();
         let components = [
             "nitrogen",
             "hydrogen",
