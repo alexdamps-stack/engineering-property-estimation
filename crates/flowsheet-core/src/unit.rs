@@ -695,6 +695,7 @@ impl UnitKind {
                     kinetics: KineticOptions::default(),
                     reaction_time_s: None,
                     thermal: BatchThermal::Isothermal(None),
+                    sizing: None,
                 },
                 _ => unreachable!("not a reactor kind"),
             },
@@ -1080,6 +1081,8 @@ pub enum UnitSpec {
         reaction_time_s: Option<f64>,
         /// Isothermal or adiabatic.
         thermal: BatchThermal,
+        /// Preliminary vessel sizing, evaluated after the reaction calculation.
+        sizing: Option<crate::BatchSizingSpec>,
     },
 }
 

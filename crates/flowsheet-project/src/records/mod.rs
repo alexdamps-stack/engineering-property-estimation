@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::reactor_records::{
-    BatchThermalRecord, EquilibriumOptionsRecord, KineticOptionsRecord, PlugFlowThermalRecord,
+    BatchSizingRecord, BatchThermalRecord, EquilibriumOptionsRecord, KineticOptionsRecord,
+    PlugFlowThermalRecord,
 };
 
 mod columns;
@@ -311,6 +312,8 @@ pub(crate) enum SpecRecord {
         kinetics: KineticOptionsRecord,
         reaction_time_s: Option<f64>,
         thermal: BatchThermalRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<BatchSizingRecord>,
     },
     // Format version 4 (A17).
     EnergySource {
@@ -500,6 +503,7 @@ impl SpecRecord {
                 kinetics,
                 reaction_time_s,
                 thermal: t,
+                sizing,
                 ..
             } => {
                 let mut v = vec![*reaction_time_s];
@@ -507,6 +511,9 @@ impl SpecRecord {
                     v.push(x);
                 }
                 v.push(kinetics.catalyst_bulk_density_kg_m3);
+                if let Some(sizing) = sizing {
+                    v.extend(sizing.numbers());
+                }
                 v
             }
             SpecRecord::Rotating { unit } => return unit.numbers(),
@@ -729,11 +736,13 @@ impl From<&UnitSpec> for SpecRecord {
                 kinetics,
                 reaction_time_s,
                 thermal,
+                sizing,
             } => SpecRecord::Batch {
                 reaction_set: reaction_set.map(|id| id.0),
                 kinetics: kinetics.into(),
                 reaction_time_s,
                 thermal: thermal.into(),
+                sizing: sizing.map(Into::into),
             },
             UnitSpec::Rotating(ref s) => SpecRecord::Rotating { unit: s.into() },
             UnitSpec::HeatTransport(ref s) => SpecRecord::HeatTransport { unit: s.into() },
@@ -948,11 +957,13 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 kinetics,
                 reaction_time_s,
                 thermal,
+                sizing,
             } => UnitSpec::Batch {
                 reaction_set: reaction_set.map(ReactionSetId),
                 kinetics: kinetics.into(),
                 reaction_time_s,
                 thermal: thermal.into(),
+                sizing: sizing.map(Into::into),
             },
             SpecRecord::Rotating { unit } => UnitSpec::Rotating(unit.try_into()?),
             SpecRecord::HeatTransport { unit } => UnitSpec::HeatTransport(unit.try_into()?),

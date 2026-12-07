@@ -291,11 +291,77 @@ the contents of one mole charged over the reaction time. The reacting volume is
 
 In the steady-state flowsheet, the outlet is the time-averaged product. The
 outlet molar flow is the inlet flow times the final amount per mole charged.
-Cycle and down times do not change the averaged composition and are not
-inputs.
+Cycle and turnaround time enter only the optional vessel sizing screen.
 
 The isothermal duty includes bringing the charge to temperature. Constant
 volume operation would need a TV flash and is not included.
+
+#### Preliminary vessel sizing (FEL-1/FEL-2)
+
+Use the solved average inlet molar flow across the vessel train, an explicitly
+specified repeat time for each vessel, and the number of identical vessels
+sharing the flow equally. Each vessel handles one identical charge per cycle.
+The repeat time must cover the reaction time plus the applicable charging,
+heating or cooling, discharge, cleaning and other turnaround time. The screen
+assumes steady cyclic operation with that schedule. The cycle-throughput
+relation follows the material accounting in equation 2 of the authors' batch
+throughput study. [Koulouris, Siletti and Petrides, ESCAPE 14](https://skoge.folk.ntnu.no/prost/proceedings/escape14/papers/mpop007.pdf)
+
+```text
+charge per vessel [mol] = average inlet [mol/s] × cycle time [s] / vessel count
+peak occupied volume per vessel [m³] = charge per vessel × peak specific volume [m³/mol charged]
+minimum internal volume per vessel [m³] = peak occupied volume per vessel / fill fraction
+```
+
+Set a maximum occupied fraction strictly between zero and one. The volume
+allowance implicit in this fraction is up to the designer. Two volume bases
+are available:
+
+- **Specified peak.** Supply the highest expected occupied charge volume over
+  the cycle per mole of initial charge, from the process design basis. If the
+  basis gives a peak volume in m³ at a reference charge, divide it by that
+  charge in mol. This assumes the peak volume scales with the charge for the
+  same composition and operating procedure. Use the volume that the charge
+  occupies below the headspace, including any governing expansion during
+  charging, heating, reaction, or other cycle operations. This basis requires
+  no density calculation.
+- **Sampled liquid trajectory.** Use the volume at the inlet charge and at
+  every accepted reaction integration point, including the initial and final
+  reaction states. The estimate uses the package's qualified engineering
+  liquid density, independent of the kinetic liquid-volume setting. Each
+  sample uses the total moles remaining per initial mole so the occupied
+  volume can change even at constant molar volume. The domain is a single
+  liquid at each sampled state with no phase-state extrapolation and a
+  density within its declared domain. Missing package density yields an
+  unavailable result. The sampled maximum can miss a peak between points or
+  during unmodeled turnaround and heat-up steps.
+
+The result is a per-vessel capacity screen. Scheduling, continuous-time peak
+search, vapor/pressure inventory, reactive relief, foaming, agitation, heat
+transfer area, internals displacement, mechanical design and equipment
+selection require separate engineering bases.
+
+Set the optional `sizing` object on the batch specification in the project
+JSON or populate `UnitSpec::Batch::sizing` through the core API. For example:
+
+```json
+{
+  "cycle_time_s": 7200.0,
+  "parallel_vessels": 2,
+  "fill_fraction": 0.75,
+  "volume_basis": {
+    "type": "specified_peak",
+    "peak_m3_per_mol_charged": 0.0001
+  }
+}
+```
+
+For the trajectory option use `{"type": "sampled_liquid_trajectory"}` as the
+volume basis. The normal project solve reports `results.units[id].batch_sizing`
+with the SI estimate and peak source, or a status explaining the incomplete,
+invalid, unavailable or out-of-domain basis. Projects without `sizing` omit
+the result. The screen evaluates after the reaction calculation and leaves
+stream conditions, duty and balances as calculated by the reactor.
 
 ## Supported domain and limits
 

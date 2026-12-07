@@ -151,6 +151,8 @@ pub struct UnitCalculation {
     pub tank_sizing: Option<units::simple_logical::TankSizing>,
     /// Optional preliminary sizing for a duty-only fired heater.
     pub fired_heater_sizing: Option<units::heat_transport::FiredHeaterSizingEstimate>,
+    /// Optional preliminary batch vessel sizing outcome.
+    pub batch_sizing: Option<crate::BatchSizingResult>,
     /// Named SI values from an equation model or a module assembly.
     pub equation_values: Option<BTreeMap<String, f64>>,
     /// Report-only cells evaluated from the final solved streams.
@@ -787,6 +789,7 @@ impl Flowsheet {
                 relief_valve,
                 tank_sizing,
                 fired_heater_sizing,
+                batch_sizing,
                 equation_values,
                 material_exchange,
                 warnings,
@@ -894,6 +897,7 @@ impl Flowsheet {
                     relief_valve,
                     tank_sizing,
                     fired_heater_sizing,
+                    batch_sizing,
                     equation_values,
                     spreadsheet: None,
                     adjust: None,
@@ -1522,6 +1526,7 @@ fn calculate_unit(
                 relief_valve: None,
                 tank_sizing: None,
                 fired_heater_sizing: None,
+                batch_sizing: None,
                 equation_values: None,
                 material_exchange: None,
                 energy: Vec::new(),
@@ -1632,6 +1637,7 @@ fn calculate_unit(
                 relief_valve: None,
                 tank_sizing: None,
                 fired_heater_sizing: None,
+                batch_sizing: None,
                 equation_values: None,
                 material_exchange: None,
                 energy: Vec::new(),
@@ -1753,6 +1759,7 @@ fn calculate_unit(
         UnitSpec::Batch {
             reaction_time_s: Some(time),
             thermal,
+            sizing,
             ..
         } => {
             let ResolvedReactions::Kinetic(kinetics) = reactions else {
@@ -1763,6 +1770,7 @@ fn calculate_unit(
                 kinetics,
                 time,
                 thermal,
+                sizing,
             )?)
         }
         _ => Err("unsupported or incomplete unit specification".into()),

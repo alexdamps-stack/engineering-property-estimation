@@ -3,10 +3,10 @@
 
 use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorSizing;
 use flowsheet_core::{
-    Arrhenius, BatchThermal, ConcentrationBasis, Correlation, EquilibriumConstant,
-    EquilibriumOptions, EquilibriumReaction, FugacityBasis, KineticOptions, KineticReaction,
-    Kinetics, LhhwTerm, LiquidVolumeBasis, PlugFlowThermal, RateBasis, RateLaw, RateTerm,
-    ReactingPhase,
+    Arrhenius, BatchSizingSpec, BatchThermal, BatchVolumeBasis, ConcentrationBasis, Correlation,
+    EquilibriumConstant, EquilibriumOptions, EquilibriumReaction, FugacityBasis, KineticOptions,
+    KineticReaction, Kinetics, LhhwTerm, LiquidVolumeBasis, PlugFlowThermal, RateBasis, RateLaw,
+    RateTerm, ReactingPhase,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,76 @@ use flowsheet_core::{
     ReactionSetId, ResolvedReactions, UnitSpec,
 };
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BatchSizingRecord {
+    cycle_time_s: Option<f64>,
+    parallel_vessels: Option<u32>,
+    fill_fraction: Option<f64>,
+    volume_basis: Option<BatchVolumeRecord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum BatchVolumeRecord {
+    SpecifiedPeak {
+        peak_m3_per_mol_charged: Option<f64>,
+    },
+    SampledLiquidTrajectory {},
+}
+
+impl BatchSizingRecord {
+    pub(crate) fn numbers(self) -> [Option<f64>; 3] {
+        let peak = match self.volume_basis {
+            Some(BatchVolumeRecord::SpecifiedPeak {
+                peak_m3_per_mol_charged,
+            }) => peak_m3_per_mol_charged,
+            _ => None,
+        };
+        [self.cycle_time_s, self.fill_fraction, peak]
+    }
+}
+
+impl From<BatchSizingSpec> for BatchSizingRecord {
+    fn from(sizing: BatchSizingSpec) -> Self {
+        Self {
+            cycle_time_s: sizing.cycle_time_s,
+            parallel_vessels: sizing.parallel_vessels,
+            fill_fraction: sizing.fill_fraction,
+            volume_basis: sizing.volume_basis.map(|basis| match basis {
+                BatchVolumeBasis::SpecifiedPeak {
+                    peak_m3_per_mol_charged,
+                } => BatchVolumeRecord::SpecifiedPeak {
+                    peak_m3_per_mol_charged,
+                },
+                BatchVolumeBasis::SampledLiquidTrajectory => {
+                    BatchVolumeRecord::SampledLiquidTrajectory {}
+                }
+            }),
+        }
+    }
+}
+
+impl From<BatchSizingRecord> for BatchSizingSpec {
+    fn from(sizing: BatchSizingRecord) -> Self {
+        Self {
+            cycle_time_s: sizing.cycle_time_s,
+            parallel_vessels: sizing.parallel_vessels,
+            fill_fraction: sizing.fill_fraction,
+            volume_basis: sizing.volume_basis.map(|basis| match basis {
+                BatchVolumeRecord::SpecifiedPeak {
+                    peak_m3_per_mol_charged,
+                } => BatchVolumeBasis::SpecifiedPeak {
+                    peak_m3_per_mol_charged,
+                },
+                BatchVolumeRecord::SampledLiquidTrajectory {} => {
+                    BatchVolumeBasis::SampledLiquidTrajectory
+                }
+            }),
+        }
+    }
+}
 
 pub(crate) fn coefficients_to(c: Vec<(String, f64)>) -> Vec<CoefficientRecord> {
     c.into_iter()
@@ -1007,6 +1077,7 @@ impl LegacyReactorSpec {
                 kinetics: kinetics_to_options(kinetics),
                 reaction_time_s,
                 thermal,
+                sizing: None,
             },
         }
     }

@@ -12,7 +12,10 @@ use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimat
 use flowsheet_core::units::reactors::yield_sizing::YieldReactorSizingResult;
 use flowsheet_core::units::rotating::CompressorSizingResult;
 use flowsheet_core::units::simple_logical::TankSizing;
-use flowsheet_core::{Calculation, Flowsheet, MaterialStream, PortRef, StreamId, UnitId, UnitSpec};
+use flowsheet_core::{
+    BatchPeakSource, BatchSizingResult, Calculation, Flowsheet, MaterialStream, PortRef, StreamId,
+    UnitId, UnitSpec,
+};
 use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
@@ -320,6 +323,9 @@ pub struct UnitResult {
     /// Optional FEL working and gross internal volumes for a yield reactor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yield_reactor_sizing: Option<YieldReactorSizingResult>,
+    /// Optional FEL batch vessel sizing outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_sizing: Option<BatchSizingResult>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -1287,6 +1293,7 @@ impl ResultSet {
                         fired_heater_sizing: u.fired_heater_sizing,
                         conversion_reactor_sizing: None,
                         yield_reactor_sizing: None,
+                        batch_sizing: u.batch_sizing.clone(),
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1682,6 +1689,36 @@ impl ResultSet {
                             .as_ref()
                             .is_ok_and(|estimate| estimate.numbers().any(bad))
                 })
+                || match u.batch_sizing {
+                    Some(BatchSizingResult::Estimated {
+                        cycle_time_s,
+                        fill_fraction,
+                        average_inlet_mol_s,
+                        charge_mol_per_vessel,
+                        peak_m3_per_mol_charged,
+                        peak_occupied_volume_m3_per_vessel,
+                        minimum_internal_volume_m3_per_vessel,
+                        peak_source,
+                        ..
+                    }) => {
+                        [
+                            cycle_time_s,
+                            fill_fraction,
+                            average_inlet_mol_s,
+                            charge_mol_per_vessel,
+                            peak_m3_per_mol_charged,
+                            peak_occupied_volume_m3_per_vessel,
+                            minimum_internal_volume_m3_per_vessel,
+                        ]
+                        .into_iter()
+                        .any(bad)
+                            || matches!(
+                                peak_source,
+                                BatchPeakSource::ReactionSample { reaction_elapsed_s } if bad(reaction_elapsed_s)
+                            )
+                    }
+                    _ => false,
+                }
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
                 || u.audit_residuals.as_ref().is_some_and(|r| {

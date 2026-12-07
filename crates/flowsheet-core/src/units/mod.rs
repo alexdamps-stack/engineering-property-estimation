@@ -112,6 +112,8 @@ pub struct UnitOutput {
     pub tank_sizing: Option<simple_logical::TankSizing>,
     /// Optional preliminary sizing for a duty-only fired heater.
     pub fired_heater_sizing: Option<heat_transport::FiredHeaterSizingEstimate>,
+    /// Optional preliminary batch vessel sizing outcome.
+    pub batch_sizing: Option<crate::BatchSizingResult>,
     /// Named SI values from an equation model or a module assembly.
     pub equation_values: Option<std::collections::BTreeMap<String, f64>>,
     /// Material crossing the flowsheet boundary at this unit.
@@ -147,6 +149,7 @@ impl UnitOutput {
             relief_valve: None,
             tank_sizing: None,
             fired_heater_sizing: None,
+            batch_sizing: None,
             equation_values: None,
             material_exchange: None,
             reaction: None,
