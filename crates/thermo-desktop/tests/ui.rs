@@ -5195,6 +5195,86 @@ fn module_graph_tab_reveals_offscreen_modules_and_held_nudges_undo_together() {
 }
 
 #[test]
+fn module_port_list_at_minimum_size_and_double_scale() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    for theme in [
+        "LightClassic",
+        "DarkClassic",
+        "Blueprint",
+        "DraftingPaper",
+        "HighContrast",
+    ] {
+        let storage = LayoutStorage(BTreeMap::from([
+            ("desktop_theme_v1".into(), theme.into()),
+            (
+                "desktop_appearance_v1".into(),
+                "(scale:200,density:Comfortable,smallest_text:12)".into(),
+            ),
+        ]));
+        let mut app =
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        let unit = app
+            .editor_mut()
+            .add_unit_at(UnitKind::UserUnit, egui::pos2(200.0, 200.0));
+        app.editor_mut().selection = Some(Selection::Unit(unit));
+        // The harness size is in egui points. At 200%, this is an 800 × 500 render.
+        let mut h = harness_at_size(app, egui::Theme::Light, vec2(400.0, 250.0));
+        assert_eq!(h.ctx.zoom_factor(), 2.0);
+        open_command_search(&mut h);
+        search_for(&mut h, "open model builder");
+        key(&mut h, Key::Enter);
+        h.run();
+        h.get_by_label("Place a module or load the starter heater");
+        h.get_by_label("Load starter heater").click();
+        h.run();
+        h.get_by_label("Module ports").click();
+        h.run();
+        if theme == "HighContrast" {
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, "model_builder_ports_high_contrast");
+        }
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Module ports");
+        dialog.get_by_label("Output Heat-transfer law · Q (W)");
+        dialog.get_by_label("Input Heat-transfer law · p_out (Pa)");
+        let disconnect = "Disconnect Heat-transfer law · Q (W) to Material/energy balance · Q (W)";
+        dialog.get_by_label(disconnect).focus();
+        h.run();
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Module ports");
+        let disconnect = dialog.get_by_label(disconnect);
+        assert!(disconnect.is_focused(), "{theme}");
+        assert!(disconnect.rect().height() >= 28.0, "{theme}");
+        key(&mut h, Key::Enter);
+
+        h.get_by_label("Module ports").click();
+        h.run();
+        for label in [
+            "Output Heat-transfer law · Q (W)",
+            "Input Material/energy balance · Q (W)",
+            "Connect ports",
+        ] {
+            h.get_by_role_and_label(Role::Dialog, "Module ports")
+                .get_by_label(label)
+                .focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            if label != "Connect ports" {
+                let port = h
+                    .get_by_role_and_label(Role::Dialog, "Module ports")
+                    .get_by_label(label);
+                assert_eq!(port.accesskit_node().is_selected(), Some(true));
+            }
+        }
+        assert!(
+            h.query_by_role_and_label(Role::Dialog, "Module ports")
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn desktop_module_builder_connects_by_keyboard_in_a_compact_window() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

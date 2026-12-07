@@ -581,6 +581,11 @@ impl FlowsheetApp {
         }
         let menu_width = menu_bar::width(ui);
         let tab_width = menu_bar::button_row_width(ui, labels());
+        if self.model_builder.is_some() && menu_width + tab_width > ui.available_width() {
+            self.menu_bar(ui);
+            self.workspace_tabs(ui, tabs);
+            return;
+        }
         ui.horizontal(|ui| {
             let width = menu_width.max(ui.available_width() - tab_width);
             ui.allocate_ui_with_layout(

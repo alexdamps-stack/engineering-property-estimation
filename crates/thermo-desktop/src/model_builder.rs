@@ -192,7 +192,7 @@ impl ModelBuilder {
             return Some("Restore the assembly with Undo first.");
         };
         match id {
-            ConnectModulePorts if assembly.modules.len() < 2 => Some("Place two modules first."),
+            ConnectModulePorts if assembly.modules.is_empty() => Some("Place a module first."),
             DisconnectModulePorts if assembly.links.is_empty() => Some("Connect ports first."),
             EditModuleSource
                 if self
@@ -295,10 +295,30 @@ impl ModelBuilder {
             return;
         };
         let dialog_id = Id::unique("module_graph_command");
-        let title = id.command().label.trim_end_matches('…');
+        let title = if id == ConnectModulePorts {
+            "Module ports"
+        } else {
+            id.command().label.trim_end_matches('…')
+        };
         let dialog = dialog_focus::modal(ctx, dialog_id, title, |ui| {
+            ui.set_width((ctx.content_rect().width() - 32.0).clamp(128.0, 420.0));
             ui.heading(title);
-            let cancel = ui.button("Cancel");
+            let cancel = ui
+                .horizontal(|ui| {
+                    let cancel = ui.button("Cancel");
+                    if id == ConnectModulePorts {
+                        let selected = self.output.zip(self.input);
+                        let connect =
+                            ui.add_enabled(selected.is_some(), egui::Button::new("Connect ports"));
+                        if connect.clicked()
+                            && let Some((from, to)) = selected
+                        {
+                            *edit = Some(Edit::Connect(ModuleLink { from, to }));
+                        }
+                    }
+                    cancel
+                })
+                .inner;
             dialog_focus::initial(ui, &cancel, &mut entering);
             ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 115.0).max(80.0))
@@ -309,7 +329,7 @@ impl ModelBuilder {
                             *at = position;
                         }
                     }
-                    ConnectModulePorts => self.connection_form(ui, assembly, edit),
+                    ConnectModulePorts => self.port_list(ui, assembly, edit),
                     DisconnectModulePorts => self.disconnect_form(ui, assembly, edit, None),
                     _ => {}
                 });
@@ -342,6 +362,13 @@ impl ModelBuilder {
             ui.heading(format!("{tag} · Model builder"));
             if assembly.modules.is_empty() && ui.button("Load starter heater").clicked() {
                 edit = Some(Edit::LoadStarter);
+            }
+            if !assembly.modules.is_empty() && self.source.is_none() {
+                let ports = ui.button("Module ports");
+                if ports.clicked() {
+                    self.command_dialog =
+                        Some((CommandId::ConnectModulePorts, ports.id, None, true));
+                }
             }
         });
 
@@ -747,6 +774,63 @@ impl ModelBuilder {
         self.disconnect_form(ui, assembly, edit, self.selected);
     }
 
+    fn port_list(&mut self, ui: &mut Ui, assembly: &ModuleAssemblySpec, edit: &mut Option<Edit>) {
+        for (direction, selected) in [
+            (PortDirection::Outlet, &mut self.output),
+            (PortDirection::Inlet, &mut self.input),
+        ] {
+            section_heading(
+                ui,
+                if direction == PortDirection::Outlet {
+                    "Outputs"
+                } else {
+                    "Inputs"
+                },
+            );
+            for module in &assembly.modules {
+                for port in module
+                    .kind
+                    .ports()
+                    .iter()
+                    .filter(|port| port.direction == direction)
+                {
+                    let endpoint = ModuleEndpoint {
+                        module: module.id,
+                        port: port.port,
+                    };
+                    let label = endpoint_label(assembly, endpoint);
+                    let is_selected = *selected == Some(endpoint);
+                    let visible = if is_selected {
+                        format!("Selected · {label}")
+                    } else {
+                        label.clone()
+                    };
+                    let response = ui
+                        .add(
+                            egui::Button::new(visible)
+                                .selected(is_selected)
+                                .wrap_mode(egui::TextWrapMode::Wrap),
+                        )
+                        .accessible_name(format!("{} {label}", direction_label(direction)));
+                    ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.clear_toggled();
+                        node.set_selected(is_selected);
+                    });
+                    if response.gained_focus() {
+                        response.scroll_to_me(None);
+                    }
+                    if response.clicked() {
+                        *selected = Some(endpoint);
+                    }
+                }
+            }
+        }
+        if !assembly.links.is_empty() {
+            section_heading(ui, "Connected ports");
+            self.disconnect_form(ui, assembly, edit, None);
+        }
+    }
+
     fn disconnect_form(
         &self,
         ui: &mut Ui,
@@ -763,11 +847,13 @@ impl ModelBuilder {
                         endpoint_label(assembly, link.to)
                     );
                     ui.label(&label);
-                    if ui
+                    let disconnect = ui
                         .button("Disconnect")
-                        .accessible_name(format!("Disconnect {label}"))
-                        .clicked()
-                    {
+                        .accessible_name(format!("Disconnect {label}"));
+                    if disconnect.gained_focus() {
+                        disconnect.scroll_to_me(None);
+                    }
+                    if disconnect.clicked() {
                         *edit = Some(Edit::Disconnect(*link));
                     }
                 });
