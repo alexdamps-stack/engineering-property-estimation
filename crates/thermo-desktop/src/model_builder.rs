@@ -1,6 +1,6 @@
 //! Internal workspace for the selected User unit's physical module graph.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, ComboBox, Id, Pos2, ScrollArea, Ui};
 use flowsheet_core::units::SimpleLogicalSpec;
@@ -71,6 +71,8 @@ pub(crate) struct ModelBuilder {
     pending_delete: Option<PendingDelete>,
     filter: String,
     selected: Option<u32>,
+    other_selected: BTreeSet<u32>,
+    selected_wire: Option<ModuleLink>,
     output: Option<ModuleEndpoint>,
     input: Option<ModuleEndpoint>,
     rejection: Option<ModuleDiagnostic>,
@@ -86,7 +88,7 @@ enum Edit {
     Place(PaletteEntry, Option<Pos2>),
     Connect(ModuleLink),
     Disconnect(ModuleLink),
-    Move(u32, Pos2, Option<Id>),
+    Move(Positions, Option<Id>),
     Delete(u32),
     SetParameter(u32, String, f64, Option<Id>),
     Expose(ModuleParameterRef, bool),
@@ -110,6 +112,8 @@ impl ModelBuilder {
             pending_delete: None,
             filter: String::new(),
             selected: None,
+            other_selected: BTreeSet::new(),
+            selected_wire: None,
             output: None,
             input: None,
             rejection: None,
@@ -171,6 +175,33 @@ impl ModelBuilder {
 
     pub(crate) fn set_zoom(&mut self, zoom: f32) {
         self.view.set_zoom(zoom);
+    }
+
+    fn select_module(&mut self, id: Option<u32>) {
+        self.selected = id;
+        self.other_selected.clear();
+        self.selected_wire = None;
+    }
+
+    fn focus_module(&mut self, id: u32) {
+        if self.other_selected.remove(&id) {
+            self.other_selected.extend(self.selected.replace(id));
+        } else if self.selected != Some(id) {
+            self.select_module(Some(id));
+        }
+    }
+
+    fn toggle_module(&mut self, id: u32) {
+        self.selected_wire = None;
+        if self.selected == Some(id) {
+            self.selected = self.other_selected.pop_first();
+        } else if !self.other_selected.remove(&id) {
+            self.other_selected.extend(self.selected.replace(id));
+        }
+    }
+
+    fn module_selected(&self, id: u32) -> bool {
+        self.selected == Some(id) || self.other_selected.contains(&id)
     }
 
     pub(crate) fn nudge_group(&self, ctx: &egui::Context) -> Option<Id> {
@@ -374,7 +405,15 @@ impl ModelBuilder {
             }
         });
 
-        self.selected = self.selected.filter(|id| instance(assembly, *id).is_some());
+        self.other_selected
+            .retain(|id| instance(assembly, *id).is_some());
+        self.selected = self
+            .selected
+            .filter(|id| instance(assembly, *id).is_some())
+            .or_else(|| self.other_selected.pop_first());
+        self.selected_wire = self
+            .selected_wire
+            .filter(|wire| assembly.links.contains(wire));
         self.output = self
             .output
             .filter(|end| has_port(assembly, *end, PortDirection::Outlet));
@@ -495,7 +534,7 @@ impl ModelBuilder {
         target: ModuleTarget,
         opener: Id,
     ) {
-        self.selected = Some(target.module);
+        self.select_module(Some(target.module));
         self.module_to_reveal = Some(target.module);
         self.diagnostic_focus = None;
         if let ModuleField::SourceLine(line) = target.field {
@@ -584,9 +623,10 @@ impl ModelBuilder {
                     .show_ui(ui, |ui| {
                         for module in &assembly.modules {
                             if ui
-                                .selectable_value(&mut self.selected, Some(module.id), &module.name)
+                                .selectable_label(self.selected == Some(module.id), &module.name)
                                 .clicked()
                             {
+                                self.select_module(Some(module.id));
                                 self.module_to_reveal = Some(module.id);
                             }
                         }
@@ -904,7 +944,7 @@ impl ModelBuilder {
                 module.name = name;
                 assembly.modules.push(module);
                 positions.insert(id, [position.x, position.y]);
-                self.selected = Some(id);
+                self.select_module(Some(id));
                 self.module_to_reveal = Some(id);
                 "place module"
             }
@@ -920,12 +960,18 @@ impl ModelBuilder {
             }
             Edit::Disconnect(link) => {
                 assembly.links.retain(|candidate| *candidate != link);
+                self.selected_wire = None;
                 "disconnect modules"
             }
-            Edit::Move(id, p, gesture) => {
-                positions.insert(id, [p.x, p.y]);
+            Edit::Move(moved, gesture) => {
+                let count = moved.len();
+                positions.extend(moved);
                 group = gesture;
-                "move module"
+                if count == 1 {
+                    "move module"
+                } else {
+                    "move modules"
+                }
             }
             Edit::Delete(id) => {
                 assembly.modules.retain(|module| module.id != id);
@@ -936,7 +982,10 @@ impl ModelBuilder {
                     .exposed_parameters
                     .retain(|parameter| parameter.module != id);
                 positions.remove(&id);
-                self.selected = None;
+                self.other_selected.remove(&id);
+                if self.selected == Some(id) {
+                    self.selected = self.other_selected.pop_first();
+                }
                 "delete module"
             }
             Edit::SetParameter(id, name, value, field) => {

@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{
-    self, Button, Event, FocusDirection, Id, Key, Modifiers, Pos2, Rect, RichText, Sense,
-    TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Button, Event, FocusDirection, Id, Key, Modifiers, PointerButton, Pos2, Rect, RichText,
+    Sense, Stroke, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use flowsheet_core::PortDirection;
 use flowsheet_core::units::simple_logical::module_assembly::{
@@ -16,6 +16,7 @@ use super::{
 use crate::app::commands::CommandId;
 use crate::model_builder_visual::{PortKind, PortState, draw_card, draw_port, draw_wire};
 use crate::symbols::Theme;
+use crate::view::distance_to_polyline;
 
 const CARD_WIDTH: f32 = 234.0;
 const HEADER_HEIGHT: f32 = 36.0;
@@ -23,12 +24,21 @@ const PORT_ROW: f32 = 26.0;
 const MIN_ZOOM: f32 = 0.75;
 const MAX_ZOOM: f32 = 1.65;
 const MAX_DRAWING_COORDINATE: f32 = 1e6;
+const WIRE_HIT_DISTANCE: f32 = 6.0;
+
+struct ModuleDrag {
+    anchor: u32,
+    modules: BTreeSet<u32>,
+    offset: Vec2,
+}
 
 pub(super) struct View {
     zoom: f32,
     origin: Vec2,
     center: Vec2,
-    drag: Option<(u32, Pos2)>,
+    drag: Option<ModuleDrag>,
+    connecting: Option<(ModuleEndpoint, PortDirection)>,
+    marquee: Option<(Pos2, Pos2)>,
     focused_card: Option<(u32, Id)>,
     reveal_focus: Option<u32>,
     nudge: Option<(Id, Key, Id)>,
@@ -43,6 +53,8 @@ impl Default for View {
             origin: vec2(20.0, 20.0),
             center: Vec2::ZERO,
             drag: None,
+            connecting: None,
+            marquee: None,
             focused_card: None,
             reveal_focus: None,
             nudge: None,
@@ -75,9 +87,12 @@ impl View {
     }
 
     fn position(&self, module: &ModuleInstance, index: usize, positions: &Positions) -> Pos2 {
-        self.drag
-            .filter(|(id, _)| *id == module.id)
-            .map_or_else(|| saved_position(module.id, index, positions), |(_, p)| p)
+        let offset = self
+            .drag
+            .as_ref()
+            .filter(|drag| drag.modules.contains(&module.id))
+            .map_or(Vec2::ZERO, |drag| drag.offset);
+        saved_position(module.id, index, positions) + offset
     }
 
     fn point(&self, canvas: Rect, world: Pos2) -> Pos2 {
@@ -108,6 +123,24 @@ fn grid_position(index: usize) -> Pos2 {
         20.0 + (index % 3) as f32 * 270.0,
         20.0 + (index / 3) as f32 * 160.0,
     )
+}
+
+fn moved_positions(
+    assembly: &ModuleAssemblySpec,
+    positions: &Positions,
+    selected: impl Fn(u32) -> bool,
+    offset: Vec2,
+) -> Positions {
+    assembly
+        .modules
+        .iter()
+        .enumerate()
+        .filter(|(_, module)| selected(module.id))
+        .map(|(index, module)| {
+            let p = saved_position(module.id, index, positions) + offset;
+            (module.id, [p.x, p.y])
+        })
+        .collect()
 }
 
 pub(super) fn free_position(assembly: &ModuleAssemblySpec, positions: &Positions) -> Pos2 {
@@ -175,7 +208,12 @@ impl ModelBuilder {
         positions: &Positions,
         edit: &mut Option<Edit>,
     ) {
-        if !ui.is_enabled() || self.view.drag.is_some() || egui::Popup::is_any_open(ui.ctx()) {
+        if !ui.is_enabled()
+            || self.view.drag.is_some()
+            || self.view.connecting.is_some()
+            || self.view.marquee.is_some()
+            || egui::Popup::is_any_open(ui.ctx())
+        {
             self.view.nudge = None;
             return;
         }
@@ -187,7 +225,7 @@ impl ModelBuilder {
             self.view.nudge = None;
             return;
         }
-        let selected = card.map(|(id, _)| id).or(self.selected);
+        let selected = self.selected;
         let tab = ui.input(|input| {
             input.events.iter().find_map(|event| match event {
                 Event::Key {
@@ -211,7 +249,7 @@ impl ModelBuilder {
             if let Some(next) = order.next() {
                 ui.input_mut(|input| input.consume_key(modifiers, Key::Tab));
                 ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
-                self.selected = Some(next);
+                self.select_module(Some(next));
                 self.module_to_reveal = Some(next);
                 self.view.reveal_focus = Some(next);
                 self.view.nudge = None;
@@ -222,11 +260,8 @@ impl ModelBuilder {
         let Some(id) = selected else {
             return;
         };
-        let Some(index) = assembly.modules.iter().position(|module| module.id == id) else {
-            return;
-        };
         let widget = card.map_or(surface, |(_, id)| id);
-        let mut position = saved_position(id, index, positions);
+        let mut offset = Vec2::ZERO;
         let mut moved = None;
         for event in ui.input(|input| input.events.clone()) {
             let Event::Key {
@@ -258,14 +293,20 @@ impl ModelBuilder {
                 self.view.nudge_generation += 1;
             }
             let group = widget.with((id, key, self.view.nudge_generation));
-            position += direction * if modifiers.shift { 40.0 } else { 8.0 };
+            offset += direction * if modifiers.shift { 40.0 } else { 8.0 };
             moved = Some(group);
             self.view.nudge = Some((widget, key, group));
             ui.input_mut(|input| input.consume_key(modifiers, key));
             ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
         }
         if let Some(group) = moved {
-            *edit = Some(Edit::Move(id, position, Some(group)));
+            let moved = moved_positions(
+                assembly,
+                positions,
+                |module| module == id || self.module_selected(module),
+                offset,
+            );
+            *edit = Some(Edit::Move(moved, Some(group)));
             self.module_to_reveal = Some(id);
             ui.ctx().request_repaint();
         }
@@ -291,7 +332,9 @@ impl ModelBuilder {
         ui.ctx().accesskit_node_builder(background.id, |node| {
             node.set_role(egui::accesskit::Role::Pane);
             node.set_label("Module graph");
-            node.set_description("Use Tab and Shift+Tab to select modules");
+            node.set_description(
+                "Use Tab and Shift+Tab to select modules. Shift-drag to select several modules.",
+            );
             node.set_has_popup(egui::accesskit::HasPopup::Menu);
             node.add_action(egui::accesskit::Action::ShowContextMenu);
         });
@@ -301,19 +344,31 @@ impl ModelBuilder {
         graph.set_clip_rect(graph.clip_rect().intersect(rect));
         self.view.focused_card = None;
 
-        if background.dragged() {
-            self.view.origin += background.drag_delta();
-        }
-        if background.hovered() {
-            let (scroll, pointer) =
-                ui.input(|input| (input.smooth_scroll_delta.y, input.pointer.hover_pos()));
-            if scroll != 0.0
-                && let Some(pointer) = pointer
-            {
+        if background.container_hovered() && !egui::Popup::is_any_open(ui.ctx()) {
+            let (zoom, scroll, pointer) = ui.input(|input| {
+                (
+                    input.zoom_delta(),
+                    input.smooth_scroll_delta,
+                    input.pointer.hover_pos(),
+                )
+            });
+            if zoom != 1.0 {
+                let pointer = pointer.unwrap_or(rect.center());
                 let anchor = self.view.world(rect, pointer);
-                self.view.zoom_by((scroll * 0.003).exp());
+                self.view.zoom_by(zoom);
                 self.view.origin = pointer - rect.min - anchor.to_vec2() * self.view.zoom;
             }
+            self.view.origin += scroll;
+        }
+        let middle_pan = ui.input(|input| {
+            input.pointer.button_down(PointerButton::Middle)
+                && input
+                    .pointer
+                    .press_origin()
+                    .is_some_and(|p| rect.contains(p))
+        });
+        if ui.is_enabled() && middle_pan && !egui::Popup::is_any_open(ui.ctx()) {
+            self.view.origin += ui.input(|input| input.pointer.delta());
         }
         let pointer_menu = ui
             .input(|input| {
@@ -357,7 +412,10 @@ impl ModelBuilder {
                 .find(|(_, module)| module.id == id)
         {
             let position = match edit {
-                Some(Edit::Move(moved, position, Some(_))) if *moved == id => *position,
+                Some(Edit::Move(moved, Some(_))) => moved.get(&id).map_or_else(
+                    || self.view.position(module, index, positions),
+                    |&[x, y]| pos2(x, y),
+                ),
                 _ => self.view.position(module, index, positions),
             };
             let top_left = self.view.point(rect, position);
@@ -428,13 +486,15 @@ impl ModelBuilder {
             );
         }
 
-        let mut centers = std::collections::BTreeMap::new();
+        let mut cards = BTreeMap::new();
+        let mut centers = BTreeMap::new();
         for (index, module) in assembly.modules.iter().enumerate() {
             let card = Rect::from_min_size(
                 self.view
                     .point(rect, self.view.position(module, index, positions)),
                 card_size(module) * self.view.zoom,
             );
+            cards.insert(module.id, card);
             for direction in [PortDirection::Inlet, PortDirection::Outlet] {
                 for (row, port) in module
                     .kind
@@ -451,54 +511,110 @@ impl ModelBuilder {
             }
         }
         let route_bounds = rect.expand(32.0);
-        for link in &assembly.links {
-            if let (Some(&from), Some(&to)) = (
-                centers.get(&(link.from.module, link.from.port, true)),
-                centers.get(&(link.to.module, link.to.port, false)),
-            ) {
-                draw_wire(
-                    &painter,
-                    &wire_path(route_bounds.clamp(from), route_bounds.clamp(to)),
-                    port_kind(link.from.port),
-                    false,
-                    &theme,
-                );
+        let wires: Vec<_> = assembly
+            .links
+            .iter()
+            .filter_map(|&link| {
+                let from = centers.get(&(link.from.module, link.from.port, true))?;
+                let to = centers.get(&(link.to.module, link.to.port, false))?;
+                Some((
+                    link,
+                    wire_path(route_bounds.clamp(*from), route_bounds.clamp(*to)),
+                ))
+            })
+            .collect();
+        let wire_at = |point| {
+            if cards.values().any(|card| card.contains(point)) {
+                return None;
+            }
+            wires
+                .iter()
+                .filter_map(|(link, path)| {
+                    let distance = distance_to_polyline(point, path);
+                    (distance <= WIRE_HIT_DISTANCE).then_some((*link, distance))
+                })
+                .min_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map(|(link, _)| link)
+        };
+        if background.drag_started_by(PointerButton::Primary)
+            && let Some(start) = ui.input(|input| input.pointer.press_origin())
+            && ui.input(|input| input.modifiers.shift)
+            && wire_at(start).is_none()
+        {
+            self.view.marquee = Some((start, start));
+        }
+        if let Some((_, end)) = &mut self.view.marquee {
+            if let Some(pointer) = background.interact_pointer_pos() {
+                *end = pointer;
+            }
+        } else if background.dragged_by(PointerButton::Primary) {
+            self.view.origin += background.drag_delta();
+            ui.ctx().request_repaint();
+        }
+        if background.clicked_by(PointerButton::Primary)
+            && let Some(pointer) = background.interact_pointer_pos()
+        {
+            self.select_module(None);
+            self.selected_wire = wire_at(pointer);
+            background.request_focus();
+        }
+        if let Some(pointer) = pointer_menu
+            && let Some(wire) = wire_at(pointer)
+        {
+            self.select_module(None);
+            self.selected_wire = Some(wire);
+        }
+        for (link, path) in &wires {
+            if self.selected_wire != Some(*link) {
+                draw_wire(&painter, path, port_kind(link.from.port), false, &theme);
             }
         }
-        if let Some(from) = self.output
-            && let Some(&start) = centers.get(&(from.module, from.port, true))
+        if let Some((link, path)) = wires
+            .iter()
+            .find(|(link, _)| self.selected_wire == Some(*link))
+        {
+            painter.line(path.to_vec(), Stroke::new(6.0, theme.select));
+            painter.line(path.to_vec(), Stroke::new(4.0, theme.background));
+            draw_wire(&painter, path, port_kind(link.from.port), false, &theme);
+        }
+        let connecting = self
+            .view
+            .connecting
+            .or(self.output.map(|port| (port, PortDirection::Outlet)));
+        if let Some((port, direction)) = connecting
+            && let Some(&start) =
+                centers.get(&(port.module, port.port, direction == PortDirection::Outlet))
             && let Some(pointer) = ui
                 .input(|input| input.pointer.hover_pos())
                 .filter(|p| rect.contains(*p))
         {
+            let (from, to) = if direction == PortDirection::Outlet {
+                (route_bounds.clamp(start), pointer)
+            } else {
+                (pointer, route_bounds.clamp(start))
+            };
             draw_wire(
                 &painter,
-                &wire_path(route_bounds.clamp(start), pointer),
-                port_kind(from.port),
+                &wire_path(from, to),
+                port_kind(port.port),
                 false,
                 &theme,
             );
         }
-        for (index, module) in assembly.modules.iter().enumerate() {
-            let position = self.view.position(module, index, positions);
-            let card = Rect::from_min_size(
-                self.view.point(rect, position),
-                card_size(module) * self.view.zoom,
-            );
+        for module in &assembly.modules {
+            let card = cards[&module.id];
             if card.intersects(rect) {
                 if pointer_menu.is_some_and(|point| card.contains(point)) {
-                    self.selected = Some(module.id);
+                    self.focus_module(module.id);
                 }
                 let focus = graph
-                    .push_id(module.id, |ui| {
-                        self.card(ui, assembly, module, position, card, edit)
-                    })
+                    .push_id(module.id, |ui| self.card(ui, assembly, module, card, edit))
                     .inner;
                 if let Some(focus) = focus
                     && let Some(response) = ui.ctx().read_response(focus)
                     && crate::canvas::context_menu_requested(ui, &response)
                 {
-                    self.selected = Some(module.id);
+                    self.focus_module(module.id);
                     menu_anchor = Some((rect.clamp(card.center()), true));
                 }
                 if let Some(focus) = focus
@@ -511,11 +627,84 @@ impl ModelBuilder {
                 }
             }
         }
+        if let Some((start, end)) = self.view.marquee {
+            let bounds = Rect::from_two_pos(start, end);
+            painter.rect(
+                bounds,
+                0.0,
+                theme.select_fill,
+                Stroke::new(1.0, theme.select),
+                egui::StrokeKind::Inside,
+            );
+            if background.drag_stopped_by(PointerButton::Primary) {
+                self.select_module(None);
+                self.other_selected.extend(
+                    cards
+                        .iter()
+                        .filter_map(|(&id, card)| bounds.contains_rect(*card).then_some(id)),
+                );
+                self.selected = self.other_selected.pop_first();
+                self.view.marquee = None;
+                ui.ctx().request_repaint();
+            }
+        }
+        if ui.input(|input| input.pointer.button_released(PointerButton::Primary)) {
+            if let Some(drag) = self.view.drag.take()
+                && drag.offset != Vec2::ZERO
+            {
+                let moved = moved_positions(
+                    assembly,
+                    positions,
+                    |module| drag.modules.contains(&module),
+                    drag.offset,
+                );
+                *edit = Some(Edit::Move(moved, None));
+            }
+            if let Some((start, direction)) = self.view.connecting.take()
+                && let Some(pointer) = ui
+                    .input(|input| input.pointer.interact_pos())
+                    .filter(|p| rect.contains(*p))
+                && let Some((&(module, port, _), _)) = centers
+                    .iter()
+                    .filter(|&(&(_, _, output), _)| output != (direction == PortDirection::Outlet))
+                    .filter(|&(&(module, _, output), center)| {
+                        let card = cards[&module];
+                        port_hit_rect(card, *center, output, self.view.zoom).contains(pointer)
+                    })
+                    .min_by(|(_, a), (_, b)| a.distance(pointer).total_cmp(&b.distance(pointer)))
+            {
+                let end = ModuleEndpoint { module, port };
+                let (from, to) = if direction == PortDirection::Outlet {
+                    (start, end)
+                } else {
+                    (end, start)
+                };
+                *edit = Some(Edit::Connect(ModuleLink { from, to }));
+            }
+        }
+        for (link, path) in &wires {
+            self.wire_control(&graph, assembly, *link, path, rect, edit);
+        }
+        if ui.is_enabled()
+            && background.has_focus()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && let Some(wire) = self.selected_wire
+            && take_delete_shortcut(ui)
+        {
+            *edit = Some(Edit::Disconnect(wire));
+        }
         if let Some(module) = self.selected.and_then(|id| super::instance(assembly, id)) {
             let status = background.id.with("selection");
             ui.ctx().accesskit_node_builder(status, |node| {
                 node.set_role(egui::accesskit::Role::Status);
-                node.set_label(format!("Selected {}", module.name));
+                if self.other_selected.is_empty() {
+                    node.set_label(format!("Selected {}", module.name));
+                } else {
+                    node.set_label(format!(
+                        "{} modules selected",
+                        self.other_selected.len() + 1
+                    ));
+                }
                 node.set_live(egui::accesskit::Live::Polite);
             });
         }
@@ -536,6 +725,12 @@ impl ModelBuilder {
                         ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::Down));
                         ui.data_mut(|data| data.insert_temp(popup, (point, false)));
                     }
+                    if let Some(link) = self.selected_wire
+                        && ui.button("Disconnect selected wire").clicked()
+                    {
+                        *edit = Some(Edit::Disconnect(link));
+                        ui.close();
+                    }
                     self.graph_commands(ui, assembly, background.id, self.view.world(rect, point));
                 });
         }
@@ -550,12 +745,83 @@ impl ModelBuilder {
         if ui.is_enabled()
             && !ui.ctx().text_edit_focused()
             && !egui::Popup::is_any_open(ui.ctx())
-            && (self.output.is_some() || self.input.is_some() || self.rejection.is_some())
+            && (self.output.is_some()
+                || self.input.is_some()
+                || self.rejection.is_some()
+                || self.view.connecting.is_some()
+                || self.view.marquee.is_some()
+                || self.view.drag.is_some()
+                || background.has_focus() && self.selected_wire.is_some())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
             self.output = None;
             self.input = None;
             self.rejection = None;
+            self.view.connecting = None;
+            self.view.marquee = None;
+            self.view.drag = None;
+            self.selected_wire = None;
+            ui.ctx().stop_dragging();
+        }
+    }
+
+    fn wire_control(
+        &mut self,
+        ui: &Ui,
+        assembly: &ModuleAssemblySpec,
+        link: ModuleLink,
+        path: &[Pos2],
+        canvas: Rect,
+        edit: &mut Option<Edit>,
+    ) {
+        let Some(bounds) = path
+            .windows(2)
+            .filter(|pair| pair[0] != pair[1])
+            .map(|pair| {
+                Rect::from_two_pos(pair[0], pair[1])
+                    .expand(WIRE_HIT_DISTANCE)
+                    .intersect(canvas)
+            })
+            .filter(|bounds| bounds.is_positive())
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+        else {
+            return;
+        };
+        use egui::accesskit::{Action, Role};
+        let id = ui.make_persistent_id((
+            "module_wire",
+            link.from.module,
+            link.from.port.label(),
+            link.to.module,
+            link.to.port.label(),
+        ));
+        let response = ui.interact(bounds, id, Sense::focusable_noninteractive());
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_role(Role::Button);
+            node.set_label(format!(
+                "Select wire from {} to {}",
+                endpoint_label(assembly, link.from),
+                endpoint_label(assembly, link.to)
+            ));
+            node.set_selected(self.selected_wire == Some(link));
+            node.set_description("Press Delete to disconnect this wire");
+            node.add_action(Action::Click);
+        });
+        if ui.is_enabled()
+            && (response.gained_focus()
+                || ui.input(|input| input.num_accesskit_action_requests(id, Action::Click) > 0))
+        {
+            self.select_module(None);
+            self.selected_wire = Some(link);
+            response.request_focus();
+            ui.ctx().request_repaint();
+        }
+        if ui.is_enabled()
+            && response.has_focus()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && take_delete_shortcut(ui)
+        {
+            *edit = Some(Edit::Disconnect(link));
         }
     }
 
@@ -564,7 +830,6 @@ impl ModelBuilder {
         ui: &mut Ui,
         assembly: &ModuleAssemblySpec,
         module: &ModuleInstance,
-        position: Pos2,
         card: Rect,
         edit: &mut Option<Edit>,
     ) -> Option<egui::Id> {
@@ -577,7 +842,7 @@ impl ModelBuilder {
         draw_card(
             ui.painter(),
             card,
-            self.selected == Some(module.id),
+            self.module_selected(module.id),
             focused,
             &theme,
         );
@@ -602,14 +867,30 @@ impl ModelBuilder {
         if response.has_focus() {
             self.view.focused_card = Some((module.id, response.id));
         }
-        if (response.has_focus() || response.clicked() || response.drag_started())
-            && self.selected != Some(module.id)
-        {
-            self.selected = Some(module.id);
+        if response.clicked() {
+            if ui.input(|input| input.modifiers.shift) {
+                self.toggle_module(module.id);
+            } else {
+                self.select_module(Some(module.id));
+            }
+            ui.ctx().request_repaint();
+        } else if response.drag_started_by(PointerButton::Primary) {
+            self.focus_module(module.id);
+            self.view.drag = Some(ModuleDrag {
+                anchor: module.id,
+                modules: self
+                    .selected
+                    .into_iter()
+                    .chain(self.other_selected.iter().copied())
+                    .collect(),
+                offset: Vec2::ZERO,
+            });
+        } else if response.gained_focus() {
+            self.focus_module(module.id);
             ui.ctx().request_repaint();
         }
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_selected(self.selected == Some(module.id));
+            node.set_selected(self.module_selected(module.id));
             node.set_description("Press Enter to focus the first port");
         });
         let mut enter_port = response.has_focus()
@@ -617,24 +898,17 @@ impl ModelBuilder {
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
         let mut focus = response.has_focus().then_some(response.id);
         theme.focus_outline(ui, &response, -1.0);
-        if response.dragged() {
-            let delta = response.drag_delta() / zoom;
-            let p = self
+        if response.dragged_by(PointerButton::Primary)
+            && let Some(drag) = self
                 .view
                 .drag
-                .filter(|(id, _)| *id == module.id)
-                .map_or(position, |(_, p)| p);
-            self.view.drag = Some((module.id, p + delta));
-        }
-        if response.drag_stopped()
-            && let Some((_, p)) = self.view.drag.take()
+                .as_mut()
+                .filter(|drag| drag.anchor == module.id)
         {
-            *edit = Some(Edit::Move(module.id, p, None));
-        }
-        if self.view.drag.is_some_and(|(id, _)| id == module.id)
-            && !ui.input(|input| input.pointer.any_down())
-        {
-            self.view.drag = None;
+            if let Some(delta) = response.total_drag_delta() {
+                drag.offset = delta / zoom;
+            }
+            ui.ctx().request_repaint();
         }
         for direction in [PortDirection::Inlet, PortDirection::Outlet] {
             for (row, port) in module
@@ -655,22 +929,14 @@ impl ModelBuilder {
                 } else {
                     format!("{} · {}", port.port.label(), port.port.quantity().unit())
                 };
-                let width = card.width() / 2.0 + 5.0;
-                let x = if direction == PortDirection::Inlet {
-                    card.left() - 7.0
-                } else {
-                    card.center().x + 2.0
-                };
-                let rect = Rect::from_min_size(
-                    pos2(x, p.y - PORT_ROW * zoom / 2.0),
-                    vec2(width, PORT_ROW * zoom),
-                );
+                let rect = port_hit_rect(card, p, direction == PortDirection::Outlet, zoom);
                 let response = ui
                     .put(
                         rect,
                         Button::new(RichText::new(label).size((12.0 * zoom).max(min_text_size)))
                             .truncate()
-                            .frame(false),
+                            .frame(false)
+                            .sense(Sense::click_and_drag()),
                     )
                     .accessible_name(format!(
                         "{} {}",
@@ -685,15 +951,35 @@ impl ModelBuilder {
                 if response.has_focus() {
                     focus = Some(response.id);
                 }
-                let link = match direction {
-                    PortDirection::Inlet => self.output.map(|from| ModuleLink { from, to: end }),
-                    PortDirection::Outlet => self.input.map(|to| ModuleLink { from: end, to }),
+                if response.drag_started_by(PointerButton::Primary) {
+                    self.select_module(Some(module.id));
+                    self.output = None;
+                    self.input = None;
+                    self.rejection = None;
+                    self.view.connecting = Some((end, direction));
+                    ui.ctx().request_repaint();
+                }
+                let link = match (direction, self.view.connecting) {
+                    (PortDirection::Inlet, Some((from, PortDirection::Outlet))) => {
+                        Some(ModuleLink { from, to: end })
+                    }
+                    (PortDirection::Outlet, Some((to, PortDirection::Inlet))) => {
+                        Some(ModuleLink { from: end, to })
+                    }
+                    (PortDirection::Inlet, _) => {
+                        self.output.map(|from| ModuleLink { from, to: end })
+                    }
+                    (PortDirection::Outlet, _) => self.input.map(|to| ModuleLink { from: end, to }),
                 };
                 let compatibility = link.map(|link| assembly.check_link(link));
                 let state = match &compatibility {
                     Some(Ok(())) => PortState::Compatible,
                     Some(Err(_)) => PortState::Invalid,
-                    None if self.output == Some(end) => PortState::Focused,
+                    None if self.output == Some(end)
+                        || self.view.connecting == Some((end, direction)) =>
+                    {
+                        PortState::Focused
+                    }
                     None => PortState::Normal,
                 };
                 ui.ctx()
@@ -711,7 +997,7 @@ impl ModelBuilder {
                 theme.focus_outline(ui, &response, -1.0);
                 draw_port(ui.painter(), p, port_kind, state, &theme);
                 if response.clicked() {
-                    self.selected = Some(module.id);
+                    self.select_module(Some(module.id));
                     match direction {
                         PortDirection::Outlet => self.output = Some(end),
                         PortDirection::Inlet => {
@@ -755,6 +1041,18 @@ fn port_point(card: Rect, direction: PortDirection, row: usize, zoom: f32) -> Po
     pos2(
         x,
         card.top() + (HEADER_HEIGHT + PORT_ROW * (row as f32 + 0.5)) * zoom,
+    )
+}
+
+fn port_hit_rect(card: Rect, center: Pos2, output: bool, zoom: f32) -> Rect {
+    let x = if output {
+        card.center().x + 2.0
+    } else {
+        card.left() - 7.0
+    };
+    Rect::from_min_size(
+        pos2(x, center.y - PORT_ROW * zoom / 2.0),
+        vec2(card.width() / 2.0 + 5.0, PORT_ROW * zoom),
     )
 }
 
