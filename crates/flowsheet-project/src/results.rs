@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use flowsheet_core::units::columns::ShortcutTraySizing;
 use flowsheet_core::units::heat_transport::{
     ExchangerZonePinch, HeatExchangerSizingEstimate, HeatExchangerSizingIssue,
 };
@@ -446,7 +447,7 @@ pub struct ReactionComponentFlow {
 }
 
 /// Fenske–Underwood–Gilliland estimates of a shortcut column (#185). Stage
-/// counts include the reboiler and exclude the total condenser.
+/// counts include the reboiler and any partial condenser.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShortcutColumnEstimate {
@@ -470,10 +471,21 @@ pub struct ShortcutColumnEstimate {
     /// results saved before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distillate_recoveries: Vec<Option<f64>>,
+    /// Optional FEL tray count and tangent-to-tangent estimate or diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_sizing: Option<ShortcutTraySizing>,
 }
 
 impl ShortcutColumnEstimate {
     fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
+        let sizing_numbers = match &self.tray_sizing {
+            Some(ShortcutTraySizing::Estimated(estimate)) => Some([
+                estimate.internal_theoretical_stages,
+                estimate.tray_stack_height_m,
+                estimate.tangent_to_tangent_m,
+            ]),
+            _ => None,
+        };
         [
             self.relative_volatility,
             self.feed_condition_q,
@@ -490,6 +502,7 @@ impl ShortcutColumnEstimate {
         ]
         .into_iter()
         .chain(self.distillate_recoveries.iter().flatten().copied())
+        .chain(sizing_numbers.into_iter().flatten())
     }
 }
 
@@ -510,6 +523,7 @@ impl From<&flowsheet_core::units::columns::ShortcutColumnResult> for ShortcutCol
             top_vapor_temperature_k: r.top_vapor_temperature_k,
             volatility_iterations: r.volatility_iterations,
             distillate_recoveries: r.distillate_recoveries.clone(),
+            tray_sizing: r.tray_sizing.clone(),
         }
     }
 }

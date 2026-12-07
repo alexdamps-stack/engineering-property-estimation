@@ -876,6 +876,10 @@ bed, yielding the outlet phase flows and the stage temperature profile.
 
 ### Shortcut column
 
+The optional [FEL tray sizing screen](a17-columns-shortcut-sizing.md) estimates
+physical tray count and tangent-to-tangent height from the solved stage count
+and a user-entered tray basis.
+
 The column takes one feed and produces a distillate and a bottoms product.
 It has one uniform pressure with no pressure drop. The condenser and
 partial reboiler both operate at that pressure. The bottoms leave as

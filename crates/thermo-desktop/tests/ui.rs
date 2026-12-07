@@ -14599,7 +14599,9 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     use flowsheet_core::units::ColumnSpec;
-    use flowsheet_core::units::columns::{ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
+    use flowsheet_core::units::columns::{
+        ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux, ShortcutTraySizingSpec,
+    };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
     use thermo_desktop::units::{Quantity, format_quantity};
 
@@ -14641,6 +14643,7 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
         pressure_pa: Some(2.0e6),
         reflux: ShortcutReflux::Ratio(Some(1.75)),
         condenser: ShortcutCondenser::Total,
+        tray_sizing: None,
     };
     ed.fs.set_spec(
         column,
@@ -14678,7 +14681,22 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
         h.state().editor().fs.unit(column).unwrap().spec,
         UnitSpec::Columns(ColumnSpec::Shortcut(spec.clone())),
     );
+    h.get_by_label("Estimate tray count and height").click();
+    h.run();
+    h.get_by_label("Tray spacing");
+    spec.tray_sizing = Some(ShortcutTraySizingSpec::default());
+    assert_eq!(
+        h.state().editor().fs.unit(column).unwrap().spec,
+        UnitSpec::Columns(ColumnSpec::Shortcut(spec.clone())),
+    );
     spec.reflux = ShortcutReflux::MinimumMultiple(Some(1.3));
+    spec.tray_sizing = Some(ShortcutTraySizingSpec {
+        overall_tray_efficiency: Some(0.65),
+        tray_spacing_m: Some(0.6),
+        top_allowance_m: Some(1.25),
+        bottom_allowance_m: Some(1.5),
+        extra_stack_allowance_m: Some(0.3),
+    });
     h.state_mut()
         .editor_mut()
         .fs
@@ -14694,6 +14712,8 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     h.get_by_label("Feed stage from top (Kirkbride)");
     h.get_by_label("Condenser duty (+ removed)");
     h.get_by_label("Reboiler duty (+ supplied)");
+    h.get_by_label("Estimated actual trays");
+    h.get_by_label("Estimated tangent-to-tangent");
     let result = h.state().editor().results.as_ref().unwrap();
     let estimate = result.units[&column].shortcut_column.as_ref().unwrap();
     assert!((estimate.reflux_ratio / estimate.minimum_reflux_ratio - 1.3).abs() < 1e-12);

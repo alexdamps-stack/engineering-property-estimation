@@ -1788,6 +1788,38 @@ fn shortcut_form(ui: &mut Ui, s: &mut ShortcutColumnSpec, u: UnitDisplay, compon
             opt_field(ui, "Theoretical stages (> N_min)", n, Quantity::Factor, u)
         }
     }
+    ui.label("FEL tray sizing");
+    let mut size_trays = s.tray_sizing.is_some();
+    if ui
+        .checkbox(&mut size_trays, "Estimate tray count and height")
+        .changed()
+    {
+        s.tray_sizing = size_trays.then(Default::default);
+    }
+    ui.end_row();
+    if let Some(basis) = &mut s.tray_sizing {
+        opt_field(
+            ui,
+            "Overall tray efficiency",
+            &mut basis.overall_tray_efficiency,
+            Quantity::Fraction,
+            u,
+        );
+        for (label, value) in [
+            ("Tray spacing", &mut basis.tray_spacing_m),
+            ("Top tangent to top tray", &mut basis.top_allowance_m),
+            (
+                "Bottom tangent to bottom tray",
+                &mut basis.bottom_allowance_m,
+            ),
+            (
+                "Extra tray stack allowance",
+                &mut basis.extra_stack_allowance_m,
+            ),
+        ] {
+            opt_field(ui, label, value, Quantity::Length, u);
+        }
+    }
     // Keep the longer design notes from forcing the shortcut form to take
     // most of the window. The full text wraps below the editable fields.
     let note = |ui: &mut Ui, text: &str| {

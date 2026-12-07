@@ -17,6 +17,7 @@ mod mesh;
 mod petroleum;
 mod petroleum_curves;
 mod shortcut;
+mod shortcut_sizing;
 mod side_sections;
 
 pub use absorber::{AbsorberResult, AbsorberSpec};
@@ -32,6 +33,7 @@ pub use petroleum_curves::{
     CUT_POINT_TOLERANCE_K, CurveBasis, CutPoint, GapOverlap, GapProduct, ProductCurve,
 };
 pub use shortcut::{ShortcutColumnResult, ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
+pub use shortcut_sizing::{ShortcutTraySizing, ShortcutTraySizingEstimate, ShortcutTraySizingSpec};
 pub use side_sections::SideStripperProfile;
 
 // Packed sections resolved to theoretical stages (#186, #187, #190).

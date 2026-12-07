@@ -4,6 +4,7 @@
 mod heater_sizing;
 
 use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
+use flowsheet_core::units::columns::ShortcutTraySizing;
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal, HeatExchangerSizingEstimate,
     HeatExchangerSizingIssue,
@@ -957,6 +958,14 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             }
                         }
                     }
+                    if let Some(ShortcutTraySizing::Estimated(sizing)) = &c.tray_sizing {
+                        ui.label("Estimated actual trays");
+                        numeric_readout(ui, sizing.actual_trays.to_string(), "", stale);
+                        ui.end_row();
+                        ui.label("Estimated tangent-to-tangent");
+                        quantity_readout(ui, u, Quantity::Length, sizing.tangent_to_tangent_m, stale);
+                        ui.end_row();
+                    }
                 }
                 if let Some(c) = &r.distillation_column {
                     for (label, q) in [
@@ -1190,6 +1199,13 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         }
         for w in &r.warnings {
             result_warning(ui, w, stale);
+        }
+        if let Some(ShortcutTraySizing::Unavailable(issues)) =
+            r.shortcut_column.as_ref().and_then(|c| c.tray_sizing.as_ref())
+        {
+            for issue in issues {
+                result_warning(ui, &format!("FEL tray sizing unavailable. {issue}"), stale);
+            }
         }
         if kind == Some(UnitKind::Heater) && matches!(status, ItemStatus::Solved | ItemStatus::Warning) {
             heater_sizing::show(ui, ed, id, fps);

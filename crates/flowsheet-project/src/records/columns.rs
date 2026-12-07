@@ -16,8 +16,8 @@ use flowsheet_core::units::columns::{
     CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate,
     FractionatorBottom, FractionatorTop, GapOverlap, GapProduct, LiquidSideDraw, MAX_COLUMN_PORTS,
     PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
-    ShortcutCondenser, ShortcutReflux, SideProduct, SideStripper, SideStripperBottom,
-    TopSpecification, VaporSideDraw,
+    ShortcutCondenser, ShortcutReflux, ShortcutTraySizingSpec, SideProduct, SideStripper,
+    SideStripperBottom, TopSpecification, VaporSideDraw,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1195,6 +1195,8 @@ pub(crate) enum ColumnRecord {
         reflux: ShortcutRefluxRecord,
         #[serde(default, skip_serializing_if = "ShortcutCondenserRecord::is_total")]
         condenser: ShortcutCondenserRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tray_sizing: Option<ShortcutTraySizingSpec>,
     },
     DistillationColumn {
         #[serde(default = "one")]
@@ -1299,6 +1301,7 @@ impl ColumnRecord {
                 heavy_key_recovery,
                 pressure_pa,
                 reflux,
+                tray_sizing,
                 ..
             } => {
                 let reflux = match reflux {
@@ -1314,6 +1317,7 @@ impl ColumnRecord {
                 ]
                 .into_iter()
                 .flatten()
+                .chain(tray_sizing.iter().flat_map(ShortcutTraySizingSpec::numbers))
                 .collect()
             }
             Self::DistillationColumn {
@@ -1423,6 +1427,7 @@ impl From<&ColumnSpec> for ColumnRecord {
                 pressure_pa: x.pressure_pa,
                 reflux: x.reflux.into(),
                 condenser: x.condenser.into(),
+                tray_sizing: x.tray_sizing,
             },
             ColumnSpec::Distillation(x) => {
                 let (reflux_ratio, top_specification) = top_record(&x.top);
@@ -1528,6 +1533,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 pressure_pa,
                 reflux,
                 condenser,
+                tray_sizing,
             } => Self::Shortcut(ShortcutColumnSpec {
                 light_key,
                 heavy_key,
@@ -1536,6 +1542,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 pressure_pa,
                 reflux: reflux.into(),
                 condenser: condenser.into(),
+                tray_sizing,
             }),
             ColumnRecord::DistillationColumn {
                 feeds,

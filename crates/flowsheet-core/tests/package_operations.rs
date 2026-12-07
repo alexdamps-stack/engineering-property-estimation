@@ -257,6 +257,7 @@ fn shortcut(
                     pressure_pa: Some(p),
                     reflux: units::columns::ShortcutReflux::Ratio(Some(1.1)),
                     condenser: Default::default(),
+                    tray_sizing: None,
                 },
             )),
         )
