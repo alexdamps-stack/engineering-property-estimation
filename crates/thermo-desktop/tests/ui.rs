@@ -6886,7 +6886,15 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
     if scale == 2.0 {
         h.event(Event::PointerGone);
         h.run();
-        check_snapshot(&mut h, &format!("comfortable_200_{width}x{height}"));
+        let platform = if cfg!(windows) && width == 800 {
+            "_windows"
+        } else {
+            ""
+        };
+        check_snapshot(
+            &mut h,
+            &format!("comfortable_200_{width}x{height}{platform}"),
+        );
     }
     click_at(&mut h, hetp.center());
     h.run();
