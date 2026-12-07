@@ -27,15 +27,17 @@ impl Minimap {
             return None;
         }
         let rect = Rect::from_min_size(canvas.right_bottom() - Vec2::splat(margin) - size, size);
-        let response = ui.interact(
-            rect,
-            ui.make_persistent_id("canvas_minimap"),
-            Sense::click_and_drag(),
-        );
+        let response = ui
+            .interact(
+                rect,
+                ui.make_persistent_id("canvas_minimap"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_text("Geometry only. Click or drag to pan.");
         response.widget_info(|| WidgetInfo::labeled(Role::Pane, enabled, "Minimap"));
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_description(
-                "Click or drag to pan. Use the arrow keys to pan from the keyboard.",
+                "Geometry only. Click or drag to pan. Use the arrow keys to pan from the keyboard.",
             );
         });
 

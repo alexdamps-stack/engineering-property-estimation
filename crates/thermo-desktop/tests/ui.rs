@@ -892,6 +892,23 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
 
     h.get_by_label("Energy streams").click();
     h.run();
+    h.state_mut().editor_mut().select(None);
+    h.run();
+    let tag = h.get_by_role_and_label(Role::RowHeader, &energy_tag);
+    let node = tag.accesskit_node();
+    assert_eq!(node.data().is_selected(), Some(false));
+    assert!(node.data().supports_action(egui::accesskit::Action::Click));
+    tag.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().selection, Some(Selection::Stream(id)));
+    assert_eq!(
+        h.get_by_role_and_label(Role::RowHeader, &energy_tag)
+            .accesskit_node()
+            .data()
+            .is_selected(),
+        Some(true)
+    );
     let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
     results.get_by_label("LP steam");
     results.get_by_role_and_label(Role::ColumnHeader, "Duty (kW)");
@@ -1075,7 +1092,8 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
 
 #[test]
 fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
-    use egui::accesskit::Role;
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::NodeT;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     open_menu_path(&mut h, &["View", "Stream overlay"]);
@@ -1090,15 +1108,29 @@ fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
     let project = h.state().editor().to_project().unwrap().to_json().unwrap();
     h.get_by_label("50.0000 bar(a)");
 
-    let feed = diamond(&h, "A").center();
-    click_at(&mut h, feed);
+    let last_unit = *h.state().editor().fs.flow_order().last().unwrap();
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(last_unit)));
+    h.run();
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::Tab);
     h.get_by_role_and_label(Role::Label, "A · 50.0000 bar(a) · Solved");
+    let reading = h.get_by_role_and_label(Role::Status, "A. Pressure. 50.0000 bar(a) · Solved");
+    assert_eq!(reading.accesskit_node().data().live(), Some(Live::Polite));
     assert_eq!(
         project,
         h.state().editor().to_project().unwrap().to_json().unwrap()
     );
     switch_to_si(&mut h);
     h.get_by_role_and_label(Role::Label, "A · 5.0000e6 Pa(a) · Solved");
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    h.get_by_label_contains("B. Pressure.");
 
     let valve = unit_of_kind(&h, UnitKind::Valve);
     h.state_mut().editor_mut().selection = Some(Selection::Stream(StreamId(5)));
@@ -1111,6 +1143,7 @@ fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
     );
     h.run();
     h.get_by_role_and_label(Role::Label, "S5 · Stale (recalculate)");
+    h.get_by_role_and_label(Role::Status, "S5. Pressure. Stale (recalculate)");
     h.get_by_role_and_label(Role::Button, "Drafting view")
         .click();
     h.run();
@@ -1120,6 +1153,7 @@ fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
 #[test]
 fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
     let open = |h: &mut Harness<FlowsheetApp>, label| {
@@ -1194,7 +1228,7 @@ fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
     open(&mut h, temperature);
     switch_to_si(&mut h);
     h.get_by_label("350.000 K");
-    h.get_by_label_contains(" K · Solved");
+    h.get(By::new().role(Role::Label).label_contains(" K · Solved"));
     open(&mut h, phase);
     zoom_to_separator(&mut h);
     assert!((h.state().editor().viewport.zoom - 1.0).abs() < 1e-5);
@@ -4252,6 +4286,7 @@ fn minimap_uses_the_threshold_until_toggled_and_saves_the_choice() {
 #[test]
 fn minimap_click_drag_and_keyboard_pan_the_canvas() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
 
     let mut h = harness(minimap_flowsheet(12), egui::Theme::Light);
     let center = |h: &Harness<FlowsheetApp>| {
@@ -4261,7 +4296,15 @@ fn minimap_click_drag_and_keyboard_pan_the_canvas() {
     };
     let before = center(&h);
     let zoom = h.state().editor().viewport.zoom;
-    let rect = h.get_by_role_and_label(Role::Pane, "Minimap").rect();
+    let map = h.get_by_role_and_label(Role::Pane, "Minimap");
+    assert!(
+        map.accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .starts_with("Geometry only.")
+    );
+    let rect = map.rect();
     let right = rect.center() + vec2(rect.width() * 0.25, 0.0);
     click_at(&mut h, right);
     let after_click = center(&h);

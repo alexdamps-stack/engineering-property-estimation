@@ -386,8 +386,9 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: boo
                         let status = stream.status;
                         let item = Selection::Stream(stream.id);
                         let [name, from, to, service, profile] = &stream.labels;
-                        let tag = ui.selectable_label(ed.selected(item), name);
-                        if reveal_selection && ed.selection == Some(item) {
+                        let selected = ed.selected(item);
+                        let tag = ui.selectable_label(selected, name);
+                        if tag.gained_focus() || reveal_selection && ed.selection == Some(item) {
                             tag.scroll_to_me(None);
                         }
                         if tag.clicked() {
@@ -427,7 +428,11 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: boo
                             duty,
                             status_cell,
                         ];
-                        for (column, cell) in cells.iter().enumerate() {
+                        set_cell_role(&cells[0], Role::RowHeader, row, 0);
+                        ui.ctx().accesskit_node_builder(cells[0].id, |node| {
+                            node.set_selected(selected)
+                        });
+                        for (column, cell) in cells.iter().enumerate().skip(1) {
                             set_cell_role(cell, Role::GridCell, row, column);
                         }
                         rows.push(finish_row(ui, row, &cells));

@@ -627,7 +627,7 @@ pub(crate) fn show_revealing(
     if let Some(minimap) = minimap {
         minimap.draw(ui, ed, canvas, &routes, &theme);
     }
-    describe_canvas(ui, &response, ed, &fps, &theme, dialog_open);
+    describe_canvas(ui, &response, ed, &fps, &theme, dialog_open, overlay);
     (response, menu)
 }
 
@@ -1162,8 +1162,16 @@ fn describe_canvas(
     fps: &Fingerprints,
     theme: &Theme,
     dialog_open: bool,
+    overlay: Option<&OverlayData>,
 ) {
     response.widget_info(|| WidgetInfo::labeled(Role::Pane, !dialog_open, "Flowsheet canvas"));
+    let active_reading = ed.selection.and_then(|selected| {
+        let Selection::Stream(id) = selected else {
+            return None;
+        };
+        let stream = ed.fs.stream(id)?;
+        overlay?.reading_label(&stream_tag_name(&ed.fs, stream), id, ed.display(), theme)
+    });
     if let Some(Selection::Stream(id)) = ed.selection
         && let Some(stream) = ed.fs.stream(id)
     {
@@ -1181,6 +1189,12 @@ fn describe_canvas(
             }
             node.set_description(description);
         });
+    } else if overlay.is_some() {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(
+                "Press Tab to move through the flowsheet and read stream overlay values.",
+            );
+        });
     }
     ui.ctx()
         .accesskit_node_builder(response.id.with("selection"), |node| {
@@ -1194,6 +1208,9 @@ fn describe_canvas(
                         .unit(id)
                         .map(|unit| format!("{} ({})", unit.name, unit.kind.label())),
                     Some(Selection::Stream(id)) => ed.fs.stream(id).map(|stream| {
+                        if let Some(reading) = &active_reading {
+                            return reading.clone();
+                        }
                         let kind = if ed.fs.stream_medium(id) == Some(PortMedium::Energy) {
                             "Energy stream"
                         } else {
@@ -1206,6 +1223,7 @@ fn describe_canvas(
             };
             node.set_role(Role::Status);
             node.set_live(Live::Polite);
+            node.set_live_atomic();
             node.set_label(label.unwrap_or_else(|| "No canvas selection".into()));
         });
 }
