@@ -20,3 +20,5 @@ pub fn apply(style: &mut Style) {
     style.spacing.button_padding = vec2(6.0, 2.0);
     style.spacing.interact_size = vec2(64.0, CONTROL_HEIGHT);
 }
+
+pub mod commands;
