@@ -24,6 +24,9 @@ use crate::unit::{
 use property_packages::EquilibriumState;
 use thermo_types::Phase;
 
+mod expander_sizing;
+pub use expander_sizing::{ExpanderSizing, ExpanderSizingSpec, ExpanderSizingValues};
+
 /// Relative precision of the isentropic enthalpy change, scaled by
 /// max(|h_in|, T_in |s_in|, 1 J/mol): a hundred times the PS entropy tolerance.
 const ISENTROPIC_RESOLUTION: f64 = 1e-8;
@@ -188,6 +191,8 @@ pub struct RotatingResult {
     /// Pumps with flow only: hydraulic quantities on the engineering liquid
     /// density (#228), or why they are unavailable.
     pub pump_hydraulics: Option<PumpHydraulics>,
+    /// Expander capacity and rating estimates when explicitly requested.
+    pub expander_sizing: Option<ExpanderSizing>,
 }
 
 /// Hydraulic quantities of a pump on the package's engineering liquid
@@ -435,7 +440,12 @@ fn stage(
     Ok((out, result, warnings))
 }
 
-fn zero_flow_output(kind: UnitKind, efficiency: f64, energy_ports: usize) -> UnitOutput {
+fn zero_flow_output(
+    kind: UnitKind,
+    efficiency: f64,
+    energy_ports: usize,
+    expander_sizing: Option<ExpanderSizing>,
+) -> UnitOutput {
     let mut out = UnitOutput::new(
         vec![empty()],
         0.0,
@@ -450,6 +460,7 @@ fn zero_flow_output(kind: UnitKind, efficiency: f64, energy_ports: usize) -> Uni
         stages: Vec::new(),
         intercooler_duty_w: 0.0,
         pump_hydraulics: None,
+        expander_sizing,
     });
     out
 }
@@ -492,18 +503,26 @@ pub(crate) fn calculate_core(
     ctx: &CalcContext,
 ) -> Result<UnitOutput, String> {
     first_issue(spec.issues())?;
-    let (machine, efficiency) = match (kind, spec) {
-        (UnitKind::Pump, UnitSpec::Pressurize { efficiency, .. }) => (Machine::Pump, *efficiency),
+    let (machine, efficiency, sizing) = match (kind, spec) {
+        (UnitKind::Pump, UnitSpec::Pressurize { efficiency, .. }) => {
+            (Machine::Pump, *efficiency, None)
+        }
         (UnitKind::Compressor, UnitSpec::Pressurize { efficiency, .. }) => {
-            (Machine::Compressor, *efficiency)
+            (Machine::Compressor, *efficiency, None)
         }
-        (UnitKind::Expander, UnitSpec::Expand { efficiency, .. }) => {
-            (Machine::Expander, *efficiency)
-        }
+        (
+            UnitKind::Expander,
+            UnitSpec::Expand {
+                efficiency, sizing, ..
+            },
+        ) => (Machine::Expander, *efficiency, *sizing),
         _ => return Err(format!("{kind} has a specification of another kind")),
     };
     let Some((state, n)) = inlet_state(kind, inputs)? else {
-        return Ok(zero_flow_output(kind, efficiency, 1));
+        let sizing = sizing.map(|_| {
+            ExpanderSizing::Unavailable("Sizing requires positive solved inlet flow.".into())
+        });
+        return Ok(zero_flow_output(kind, efficiency, 1, sizing));
     };
     let p_in = state.pressure_pa;
     let p_out = match *spec {
@@ -534,6 +553,7 @@ pub(crate) fn calculate_core(
     let pump_hydraulics =
         (machine == Machine::Pump).then(|| pump_hydraulics(state, n, p_out - p_in, ctx));
     let power = result.power_w;
+    let expander_sizing = sizing.map(|sizing| sizing.estimate(state, &out, n, power));
     let mut output = UnitOutput::new(
         vec![MaterialStream {
             molar_flow_mol_s: n,
@@ -547,6 +567,7 @@ pub(crate) fn calculate_core(
         stages: vec![result],
         intercooler_duty_w: 0.0,
         pump_hydraulics,
+        expander_sizing,
     });
     Ok(output)
 }
@@ -571,7 +592,7 @@ fn multistage(
 ) -> Result<UnitOutput, String> {
     first_issue(spec.issues())?;
     let Some((state, n)) = inlet_state(kind, inputs)? else {
-        return Ok(zero_flow_output(kind, spec.efficiency, 2));
+        return Ok(zero_flow_output(kind, spec.efficiency, 2, None));
     };
     let p_in = state.pressure_pa;
     let p_out = spec.outlet_pressure_pa.ok_or("missing outlet pressure")?;
@@ -631,6 +652,7 @@ fn multistage(
         stages,
         intercooler_duty_w: cooled_w,
         pump_hydraulics: None,
+        expander_sizing: None,
     };
     let power = result.power_w();
     let mut output = UnitOutput::new(

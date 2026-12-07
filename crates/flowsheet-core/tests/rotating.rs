@@ -189,6 +189,7 @@ fn machine_for(case: &Value) -> Machine {
             UnitSpec::Expand {
                 pressure: PressureSpec::OutletPressure(Some(p_out)),
                 efficiency,
+                sizing: None,
             },
         ),
         "multistage_compressor" => (
@@ -515,6 +516,7 @@ fn inlet_phase_rules_and_pressure_direction_fail_explicitly() {
         UnitSpec::Expand {
             pressure: PressureSpec::OutletPressure(Some(3e6)),
             efficiency: 0.8,
+            sizing: None,
         },
     );
     assert!(

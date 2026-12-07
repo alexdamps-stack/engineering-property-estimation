@@ -5,10 +5,56 @@
 
 use flowsheet_core::DEFAULT_EFFICIENCY;
 use flowsheet_core::units::RotatingSpec;
-use flowsheet_core::units::rotating::{MAX_COMPRESSOR_STAGES, MultistageCompressorSpec};
+use flowsheet_core::units::rotating::{
+    ExpanderSizingSpec, MAX_COMPRESSOR_STAGES, MultistageCompressorSpec,
+};
 use serde::{Deserialize, Serialize};
 
 use super::count_in;
+
+/// Optional design basis on the core `expand` record. Blank fields remain
+/// visible as missing sizing inputs in the result.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExpanderSizingRecord {
+    design_molar_flow_mol_s: Option<f64>,
+    flow_margin_factor: Option<f64>,
+    shaft_margin_factor: Option<f64>,
+    generator_efficiency: Option<f64>,
+}
+
+impl ExpanderSizingRecord {
+    pub(crate) fn numbers(&self) -> [Option<f64>; 4] {
+        [
+            self.design_molar_flow_mol_s,
+            self.flow_margin_factor,
+            self.shaft_margin_factor,
+            self.generator_efficiency,
+        ]
+    }
+}
+
+impl From<ExpanderSizingSpec> for ExpanderSizingRecord {
+    fn from(s: ExpanderSizingSpec) -> Self {
+        Self {
+            design_molar_flow_mol_s: s.design_molar_flow_mol_s,
+            flow_margin_factor: s.flow_margin_factor,
+            shaft_margin_factor: s.shaft_margin_factor,
+            generator_efficiency: s.generator_efficiency,
+        }
+    }
+}
+
+impl From<ExpanderSizingRecord> for ExpanderSizingSpec {
+    fn from(s: ExpanderSizingRecord) -> Self {
+        Self {
+            design_molar_flow_mol_s: s.design_molar_flow_mol_s,
+            flow_margin_factor: s.flow_margin_factor,
+            shaft_margin_factor: s.shaft_margin_factor,
+            generator_efficiency: s.generator_efficiency,
+        }
+    }
+}
 
 fn default_stages() -> u16 {
     MultistageCompressorSpec::default().stages

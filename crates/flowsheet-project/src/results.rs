@@ -934,6 +934,67 @@ pub struct RotatingPerformance {
     /// Pumps: hydraulic quantities on the engineering liquid density (#228).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pump_hydraulics: Option<PumpHydraulicsResult>,
+    /// Expander FEL estimates or a reason they are unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expander_sizing: Option<ExpanderSizingResult>,
+}
+
+/// Saved expander sizing at one design point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExpanderSizingResult {
+    Calculated {
+        inlet_temperature_k: f64,
+        inlet_pressure_pa: f64,
+        inlet_capacity_m3_s: f64,
+        shaft_rating_w: f64,
+        generator_rating_w: f64,
+        property_domain_unassessed: bool,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+impl ExpanderSizingResult {
+    fn numbers(&self) -> Option<[f64; 5]> {
+        match *self {
+            Self::Calculated {
+                inlet_temperature_k,
+                inlet_pressure_pa,
+                inlet_capacity_m3_s,
+                shaft_rating_w,
+                generator_rating_w,
+                ..
+            } => Some([
+                inlet_temperature_k,
+                inlet_pressure_pa,
+                inlet_capacity_m3_s,
+                shaft_rating_w,
+                generator_rating_w,
+            ]),
+            Self::Unavailable { .. } => None,
+        }
+    }
+}
+
+impl From<&flowsheet_core::units::rotating::ExpanderSizing> for ExpanderSizingResult {
+    fn from(sizing: &flowsheet_core::units::rotating::ExpanderSizing) -> Self {
+        use flowsheet_core::units::rotating::ExpanderSizing;
+        match sizing {
+            ExpanderSizing::Calculated(v) => Self::Calculated {
+                inlet_temperature_k: v.inlet_temperature_k,
+                inlet_pressure_pa: v.inlet_pressure_pa,
+                inlet_capacity_m3_s: v.inlet_capacity_m3_s,
+                shaft_rating_w: v.shaft_rating_w,
+                generator_rating_w: v.generator_rating_w,
+                property_domain_unassessed: v.property_domain_unassessed,
+            },
+            ExpanderSizing::Unavailable(reason) => Self::Unavailable {
+                reason: reason.clone(),
+            },
+        }
+    }
 }
 
 /// Saved pump hydraulics (#228) at inlet conditions on the engineering
@@ -990,6 +1051,13 @@ impl RotatingPerformance {
                 .into_iter()
                 .flatten()
             }))
+            .chain(
+                self.expander_sizing
+                    .as_ref()
+                    .and_then(ExpanderSizingResult::numbers)
+                    .into_iter()
+                    .flatten(),
+            )
     }
 }
 
@@ -1010,6 +1078,7 @@ impl From<&flowsheet_core::units::rotating::RotatingResult> for RotatingPerforma
                 })
                 .collect(),
             intercooler_duty_w: r.intercooler_duty_w,
+            expander_sizing: r.expander_sizing.as_ref().map(Into::into),
             pump_hydraulics: r.pump_hydraulics.as_ref().map(|h| {
                 use flowsheet_core::units::rotating::PumpHydraulics;
                 match h {

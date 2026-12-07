@@ -1917,6 +1917,58 @@ fn rotating_rows(
             m.intercooler_duty_w,
         );
     }
+    use flowsheet_project::ExpanderSizingResult;
+    match &m.expander_sizing {
+        Some(ExpanderSizingResult::Calculated {
+            inlet_temperature_k,
+            inlet_pressure_pa,
+            inlet_capacity_m3_s,
+            shaft_rating_w,
+            generator_rating_w,
+            property_domain_unassessed,
+        }) => {
+            for (label, quantity, value) in [
+                (
+                    "Sizing inlet temperature",
+                    Quantity::Temperature,
+                    *inlet_temperature_k,
+                ),
+                (
+                    "Sizing inlet pressure",
+                    Quantity::Pressure,
+                    *inlet_pressure_pa,
+                ),
+                (
+                    "FEL actual inlet capacity",
+                    Quantity::VolumeFlow,
+                    *inlet_capacity_m3_s,
+                ),
+                ("FEL shaft rating", Quantity::Duty, *shaft_rating_w),
+                (
+                    "FEL generator rating (real power)",
+                    Quantity::Duty,
+                    *generator_rating_w,
+                ),
+            ] {
+                row(ui, label.into(), quantity, value);
+            }
+            if *property_domain_unassessed {
+                ui.label("FEL sizing basis");
+                result_value(
+                    ui,
+                    "Property domain unassessed or based on an inferred interval.",
+                    stale,
+                );
+                ui.end_row();
+            }
+        }
+        Some(ExpanderSizingResult::Unavailable { reason }) => {
+            ui.label("FEL sizing unavailable");
+            result_value(ui, reason.as_str(), stale);
+            ui.end_row();
+        }
+        None => {}
+    }
 }
 
 /// Equal mole fractions for `n > 0` components, summing to exactly one.

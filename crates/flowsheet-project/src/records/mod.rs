@@ -32,6 +32,7 @@ pub(crate) use columns::ColumnRecord;
 pub(crate) use heat_transport::HeatTransportRecord;
 pub(crate) use multiphase::MultiphaseRecord;
 pub(crate) use reactors::ReactorRecord;
+use rotating::ExpanderSizingRecord;
 pub(crate) use rotating::RotatingRecord;
 pub(crate) use simple_logical::{CellRecord, SimpleLogicalRecord};
 pub(crate) use solids::SolidsRecord;
@@ -256,6 +257,8 @@ pub(crate) enum SpecRecord {
     Expand {
         pressure: PressureRecord,
         efficiency: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ExpanderSizingRecord>,
     },
     ConversionReactor {
         reaction_set: Option<u64>,
@@ -395,11 +398,18 @@ impl SpecRecord {
             SpecRecord::Pressurize {
                 pressure: p,
                 efficiency,
-            }
-            | SpecRecord::Expand {
+            } => vec![pressure(p), Some(*efficiency)],
+            SpecRecord::Expand {
                 pressure: p,
                 efficiency,
-            } => vec![pressure(p), Some(*efficiency)],
+                sizing,
+            } => {
+                let mut values = vec![pressure(p), Some(*efficiency)];
+                if let Some(sizing) = sizing {
+                    values.extend(sizing.numbers());
+                }
+                values
+            }
             SpecRecord::ConversionReactor {
                 extents,
                 thermal: t,
@@ -608,9 +618,11 @@ impl From<&UnitSpec> for SpecRecord {
             UnitSpec::Expand {
                 pressure,
                 efficiency,
+                sizing,
             } => SpecRecord::Expand {
                 pressure: drop_or_outlet(pressure),
                 efficiency,
+                sizing: sizing.map(Into::into),
             },
             UnitSpec::ConversionReactor {
                 reaction_set,
@@ -818,9 +830,11 @@ impl TryFrom<SpecRecord> for UnitSpec {
             SpecRecord::Expand {
                 pressure: p,
                 efficiency,
+                sizing,
             } => UnitSpec::Expand {
                 pressure: pressure(p)?,
                 efficiency,
+                sizing: sizing.map(Into::into),
             },
             SpecRecord::ConversionReactor {
                 reaction_set,

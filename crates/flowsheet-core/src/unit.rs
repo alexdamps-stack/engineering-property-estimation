@@ -636,6 +636,7 @@ impl UnitKind {
                 UnitKind::Expander => UnitSpec::Expand {
                     pressure: PressureSpec::OutletPressure(None),
                     efficiency: DEFAULT_EFFICIENCY,
+                    sizing: None,
                 },
                 _ => UnitSpec::Rotating(units::rotating::default_spec(self)),
             },
@@ -978,6 +979,8 @@ pub enum UnitSpec {
         pressure: PressureSpec,
         /// Isentropic efficiency, greater than 0 and at most 1.
         efficiency: f64,
+        /// Optional FEL sizing basis evaluated after the process calculation.
+        sizing: Option<units::rotating::ExpanderSizingSpec>,
     },
     /// Rotating group kinds other than pump, compressor and expander.
     Rotating(RotatingSpec),
