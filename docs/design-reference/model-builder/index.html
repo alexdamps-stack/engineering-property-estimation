@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>User unit model builder design reference</title>
+  <link rel="stylesheet" href="preview.css">
+  <script src="preview.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="reference-header">
+    <div>
+      <a href="README.md">Model builder design notes</a>
+      <h1>Steady-state heater</h1>
+    </div>
+    <form class="preview-options" aria-label="Preview settings">
+      <label>Theme
+        <select id="theme">
+          <option value="light">Light Classic</option>
+          <option value="dark">Dark Classic</option>
+          <option value="contrast">High Contrast</option>
+        </select>
+      </label>
+      <label>Heat-transfer module
+        <select id="law">
+          <option value="built-in">Built-in</option>
+          <option value="authored">User-authored</option>
+        </select>
+      </label>
+      <label class="compact-toggle"><input type="checkbox" id="compact"> Compact</label>
+    </form>
+  </header>
+
+  <section class="builder" aria-label="Model builder layout preview">
+    <header class="toolbar">
+      <span class="back">← Back to flowsheet</span>
+      <h2>User unit model builder</h2>
+      <span class="status ready"><span aria-hidden="true">–</span> Ready (not solved)</span>
+    </header>
+    <div class="workspace">
+      <aside class="palette" aria-labelledby="palette-heading">
+        <h3 id="palette-heading">Module palette</h3>
+        <div class="search">Search modules</div>
+        <ul id="palette-tiles"></ul>
+      </aside>
+      <figure class="canvas" aria-labelledby="canvas-heading">
+        <div class="canvas-heading">
+          <figcaption id="canvas-heading">Heater assembly</figcaption>
+          <span class="muted">Fit graph</span>
+        </div>
+        <div class="canvas-scroll" tabindex="0" aria-label="Scrollable heater assembly">
+          <div class="graph" id="graph">
+            <svg id="wires" aria-hidden="true"></svg>
+          </div>
+        </div>
+      </figure>
+      <aside class="inspector" aria-labelledby="inspector-heading">
+        <h3 id="inspector-heading">Module inspector</h3>
+        <p class="muted" id="law-kind">Correlation</p>
+        <h4>Heat-transfer law</h4>
+        <p class="muted" id="law-definition" hidden>Definition · Film correlation</p>
+        <dl class="parameters" id="parameters"></dl>
+        <h4>Relation</h4>
+        <code class="relation" id="law-relation">Q = UA * (T_utility - (T_in + T_out) / 2)</code>
+        <div class="exposed">
+          <h4>Exposed on User unit</h4>
+          <ul>
+            <li><code>UA</code> (W/K)</li>
+            <li><code>T_utility</code> (K)</li>
+            <li><code>dp</code> = 0 Pa · Outlet properties</li>
+          </ul>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="legend" aria-label="Drawing states">
+    <div>
+      <h2>Port types</h2>
+      <ul class="samples" id="type-samples"></ul>
+    </div>
+    <div>
+      <h2>Connection and card states</h2>
+      <ul class="samples" id="state-samples"></ul>
+    </div>
+    <div>
+      <h2>Solve status</h2>
+      <ul class="samples">
+        <li class="status warning"><span aria-hidden="true">!</span> Underspecified</li>
+        <li class="status ready"><span aria-hidden="true">–</span> Ready (not solved)</li>
+        <li class="status solved"><span aria-hidden="true">✔</span> Solved</li>
+        <li class="status warning"><span aria-hidden="true">⚠</span> Warning</li>
+        <li class="status failed"><span aria-hidden="true">✖</span> Failed</li>
+        <li class="status stale"><span aria-hidden="true">--</span> Stale (recalculate)</li>
+      </ul>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -5,7 +5,9 @@ use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
-use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
+use flowsheet_core::units::simple_logical::{
+    AdjustSpec, BalanceSpec, CalculatorSpec, ModuleAssemblySpec, SetSpec, UserUnitSpec,
+};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
 use flowsheet_core::{
     ExchangerSpec, PortDirection, PortMedium, PortRef, SpecProblem, Unit, UnitId, UnitKind,
@@ -95,6 +97,7 @@ pub(super) fn unit_properties(
     }
     let mut spec = unit.spec.clone();
     let mut selected_link = None;
+    let mut action = None;
     let u = ed.display();
     let components = ed
         .package
@@ -114,7 +117,26 @@ pub(super) fn unit_properties(
     if !matches!(spec, UnitSpec::Product | UnitSpec::EnergySink) {
         sections.show(ui, SPECIFICATIONS, true, |ui| {
             if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
-                ui.push_id(("user_unit", id), |ui| user_unit::form(ui, spec, &ed.fs));
+                ui.push_id(("user_unit", id), |ui| {
+                    user_unit::form(ui, spec, &ed.fs);
+                    if matches!(
+                        spec,
+                        UserUnitSpec::Unconfigured | UserUnitSpec::ModuleAssembly(_)
+                    ) {
+                        let response = ui.button("Open model builder");
+                        theme.focus_outline(ui, &response, -1.0);
+                        if response.clicked() {
+                            if matches!(spec, UserUnitSpec::Unconfigured) {
+                                *spec = UserUnitSpec::ModuleAssembly(ModuleAssemblySpec::default());
+                            }
+                            let diagnostic = activated
+                                .or(notice.as_ref())
+                                .map(|message| message.text.clone());
+                            action =
+                                Some(ProjectAction::OpenModelBuilder(id, response.id, diagnostic));
+                        }
+                    }
+                });
             } else {
                 let grid = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
                     inspector_grid(ui, ("spec", id))
@@ -197,7 +219,6 @@ pub(super) fn unit_properties(
         feed_composition(ui, ed, id);
     }
 
-    let mut action = None;
     let updated = ed.fs.unit(id).unwrap_or(unit);
     let ports = updated.ports();
     if !ports.is_empty() && !matches!(unit.kind, UnitKind::Set | UnitKind::Adjust) {
@@ -413,6 +434,17 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         };
         if let Some(p) = &r.provenance {
             result_value(ui, format!("Model {} ({})", p.model, p.model_version), stale);
+        }
+        if let Some(values) = &r.equation_values {
+            ui.collapsing("Equation values (SI)", |ui| {
+                inspector_grid(ui, ("equation_values", id)).show(ui, |ui| {
+                    for (name, value) in values {
+                        ui.label(name);
+                        numeric_readout(ui, format!("{value:.8e}"), "", stale);
+                        ui.end_row();
+                    }
+                });
+            });
         }
         if let Some(solution) = r.balance_solve {
             inspector_grid(ui, ("balance_solve_results", id)).show(ui, |ui| {

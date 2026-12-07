@@ -22,6 +22,8 @@ mod dropdown;
 pub mod editor;
 mod inventory_control;
 mod menu_bar;
+mod model_builder;
+mod model_builder_visual;
 mod model_edit;
 mod model_editor;
 pub mod panels;

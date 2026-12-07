@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
     FeedCompositions, Flowsheet, PortRef, SolveProgress, Stream, StreamId, Unit, UnitId, UnitKind,
     UnitSpec, UtilityService,
@@ -98,6 +99,8 @@ pub struct Project {
     pub feeds: FeedFractions,
     /// Canvas position (world coordinates) of each unit.
     pub layout: BTreeMap<UnitId, [f32; 2]>,
+    /// Internal module positions, independent of calculation inputs.
+    pub module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     /// Display unit set.
     pub display_units: DisplayUnitSet,
     /// Most recent successful results, if any. Check currency before use.
@@ -152,6 +155,15 @@ struct LayoutRecord {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ModuleLayoutRecord {
+    unit: u64,
+    module: u32,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DisplayRecord {
     unit_set: DisplayUnitSet,
 }
@@ -166,6 +178,8 @@ struct ProjectFile {
     streams: Vec<StreamRecord>,
     feeds: Vec<FeedRecord>,
     layout: Vec<LayoutRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    module_layout: Vec<ModuleLayoutRecord>,
     display: DisplayRecord,
     results: Option<ResultSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +196,7 @@ impl Project {
             package,
             feeds: FeedFractions::new(),
             layout: BTreeMap::new(),
+            module_layout: BTreeMap::new(),
             display_units: DisplayUnitSet::default(),
             results: None,
             inventory_control: None,
@@ -259,6 +274,22 @@ impl Project {
                     y: *y,
                 })
                 .collect(),
+            module_layout: self
+                .module_layout
+                .iter()
+                .filter_map(|(&unit, modules)| Some((unit, modules, module_assembly(fs, unit)?)))
+                .flat_map(|(unit, modules, model)| {
+                    modules
+                        .iter()
+                        .filter(move |(id, _)| model.modules.iter().any(|m| m.id == **id))
+                        .map(move |(&module, &[x, y])| ModuleLayoutRecord {
+                            unit: unit.0,
+                            module,
+                            x,
+                            y,
+                        })
+                })
+                .collect(),
             display: DisplayRecord {
                 unit_set: self.display_units,
             },
@@ -306,6 +337,17 @@ impl Project {
         for (id, [x, y]) in &self.layout {
             if self.flowsheet.unit(*id).is_some() && !(x.is_finite() && y.is_finite()) {
                 return Err(non_finite(&format!("layout position of {id}")));
+            }
+        }
+        for (&unit, modules) in &self.module_layout {
+            if let Some(model) = module_assembly(&self.flowsheet, unit)
+                && model.modules.iter().any(|module| {
+                    modules
+                        .get(&module.id)
+                        .is_some_and(|[x, y]| !x.is_finite() || !y.is_finite())
+                })
+            {
+                return Err(non_finite(&format!("module layout of {unit}")));
             }
         }
         Ok(())
@@ -454,11 +496,37 @@ impl Project {
                 )));
             }
         }
+        let mut module_layout = BTreeMap::<UnitId, BTreeMap<u32, [f32; 2]>>::new();
+        for l in file.module_layout {
+            let unit = UnitId(l.unit);
+            if !l.x.is_finite()
+                || !l.y.is_finite()
+                || !module_assembly(&flowsheet, unit)
+                    .is_some_and(|model| model.modules.iter().any(|m| m.id == l.module))
+            {
+                return Err(ProjectError::Invalid(format!(
+                    "module layout for {unit}, module {} is invalid",
+                    l.module
+                )));
+            }
+            if module_layout
+                .entry(unit)
+                .or_default()
+                .insert(l.module, [l.x, l.y])
+                .is_some()
+            {
+                return Err(ProjectError::Invalid(format!(
+                    "module layout for {unit}, module {} appears twice",
+                    l.module
+                )));
+            }
+        }
         Ok(Self {
             flowsheet,
             package: file.package,
             feeds,
             layout,
+            module_layout,
             display_units: file.display.unit_set,
             results: file.results,
             inventory_control: file.inventory_control,
@@ -503,6 +571,15 @@ impl Project {
     /// Feed compositions with identities for the engine.
     pub fn feed_compositions(&self) -> Result<FeedCompositions, Vec<InputIssue>> {
         feed_compositions(&self.flowsheet, &self.feeds, &self.package)
+    }
+}
+
+fn module_assembly(fs: &Flowsheet, unit: UnitId) -> Option<&ModuleAssemblySpec> {
+    match &fs.unit(unit)?.spec {
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            model,
+        ))) => Some(model),
+        _ => None,
     }
 }
 

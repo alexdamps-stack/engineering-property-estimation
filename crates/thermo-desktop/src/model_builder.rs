@@ -1,0 +1,775 @@
+//! Internal workspace for the selected User unit's physical module graph.
+
+use std::collections::BTreeMap;
+
+use eframe::egui::{self, ComboBox, Id, Pos2, ScrollArea, Ui};
+use flowsheet_core::units::simple_logical::module_assembly::{
+    ModuleAssemblySpec, ModuleDefinition, ModuleDiagnostic, ModuleEndpoint, ModuleInstance,
+    ModuleKind, ModuleLink, ModuleParameterRef, ModuleParameterSpec,
+};
+use flowsheet_core::{PortDirection, UnitId};
+
+use crate::editor::{Editor, ItemStatus, edit_field};
+use crate::model_builder_visual;
+use crate::panels::status_style;
+use crate::symbols::Theme;
+use crate::ui_style::section_heading;
+
+mod canvas;
+mod source;
+
+type Positions = BTreeMap<u32, [f32; 2]>;
+
+const BUILT_INS: [ModuleKind; 5] = [
+    ModuleKind::ProcessInlet,
+    ModuleKind::HeatTransferLaw,
+    ModuleKind::MaterialEnergyBalance,
+    ModuleKind::OutletProperties,
+    ModuleKind::ProcessOutlet,
+];
+
+#[derive(Clone, Debug)]
+enum PaletteEntry {
+    BuiltIn(ModuleKind),
+    Authored(ModuleDefinition),
+}
+
+impl PaletteEntry {
+    fn name(&self) -> &str {
+        match self {
+            Self::BuiltIn(kind) => kind.label(),
+            Self::Authored(definition) => &definition.name,
+        }
+    }
+
+    fn visual_kind(&self) -> model_builder_visual::ModuleKind {
+        match self {
+            Self::BuiltIn(kind) => visual_kind(*kind),
+            Self::Authored(_) => model_builder_visual::ModuleKind::Authored,
+        }
+    }
+}
+
+pub(crate) struct ModelBuilder {
+    unit: UnitId,
+    generation: u64,
+    pub(crate) trigger: Id,
+    filter: String,
+    selected: Option<u32>,
+    output: Option<ModuleEndpoint>,
+    input: Option<ModuleEndpoint>,
+    rejection: Option<ModuleDiagnostic>,
+    view: canvas::View,
+    module_to_reveal: Option<u32>,
+    source: Option<source::Draft>,
+}
+
+enum Edit {
+    LoadStarter,
+    Place(PaletteEntry, Option<Pos2>),
+    Connect(ModuleLink),
+    Disconnect(ModuleLink),
+    Move(u32, Pos2),
+    Delete(u32),
+    SetParameter(u32, String, f64, Option<Id>),
+    Expose(ModuleParameterRef, bool),
+    SaveSource(source::Draft, bool),
+    Replace(u32, PaletteEntry),
+}
+
+impl ModelBuilder {
+    pub(crate) fn new(unit: UnitId, trigger: Id, ed: &Editor, diagnostic: Option<&str>) -> Self {
+        let assembly = ed.module_assembly(unit);
+        let selected = diagnostic.and_then(|message| diagnostic_module(assembly?, message));
+        let source = diagnostic
+            .and_then(|message| source::draft_for_diagnostic(assembly?, selected?, message));
+        Self {
+            unit,
+            generation: ed.project_generation,
+            trigger,
+            filter: String::new(),
+            selected,
+            output: None,
+            input: None,
+            rejection: None,
+            view: canvas::View::default(),
+            module_to_reveal: selected,
+            source,
+        }
+    }
+
+    pub(crate) fn matches(&self, ed: &Editor) -> bool {
+        self.generation == ed.project_generation && ed.module_assembly(self.unit).is_some()
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) -> bool {
+        let Some(assembly) = ed.module_assembly(self.unit) else {
+            return true;
+        };
+        let mut edit = None;
+        let mut close = false;
+        let tag = &ed.fs.unit(self.unit).expect("builder unit").name;
+        ui.horizontal_wrapped(|ui| {
+            close = ui.button("Back to flowsheet").clicked();
+            ui.heading(format!("{tag} · Model builder"));
+            if assembly.modules.is_empty() && ui.button("Load starter heater").clicked() {
+                edit = Some(Edit::LoadStarter);
+            }
+        });
+
+        self.selected = self.selected.filter(|id| instance(assembly, *id).is_some());
+        self.output = self
+            .output
+            .filter(|end| has_port(assembly, *end, PortDirection::Outlet));
+        self.input = self
+            .input
+            .filter(|end| has_port(assembly, *end, PortDirection::Inlet));
+        let positions = ed
+            .module_layout
+            .get(&self.unit)
+            .cloned()
+            .unwrap_or_default();
+        let palette = catalog(ed, self.unit);
+        let diagnostic = assembly.diagnostic();
+        let raw_failure = ed
+            .failure
+            .as_ref()
+            .filter(|failure| failure.unit == Some(self.unit));
+        let solver_module =
+            raw_failure.and_then(|failure| diagnostic_module(assembly, &failure.message));
+        let failure = raw_failure.map(|failure| failure.message.clone());
+        let assembly = assembly.clone();
+        let fps = ed.fingerprints();
+        let status = ed.unit_status(self.unit, &fps, &ed.input_issues());
+        let theme = Theme::for_ui(ui);
+        let (glyph, label, color) = status_style(status, &theme);
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(color, format!("{glyph} {label}"));
+            if let Some(diagnostic) = self.rejection.as_ref().or(diagnostic.as_ref()) {
+                let module = diagnostic.module;
+                let message = diagnostic.to_string();
+                self.diagnostic_link(ui, &assembly, module, &message);
+            } else if status == ItemStatus::Failed
+                && let Some(message) = &failure
+            {
+                self.diagnostic_link(ui, &assembly, solver_module, message);
+            }
+        });
+        if self.source.is_some() {
+            self.source_editor(ui, &assembly, &mut edit);
+        } else {
+            let wide = ui.available_width() >= 1030.0;
+            ui.horizontal_wrapped(|ui| {
+                let fit = ui.button("Fit graph");
+                if fit.clicked() {
+                    self.view.fit = true;
+                }
+                if ui.button("Zoom out").clicked() {
+                    self.view.zoom_by(0.8);
+                }
+                if ui.button("Zoom in").clicked() {
+                    self.view.zoom_by(1.25);
+                }
+                if !wide {
+                    ui.menu_button("Module palette", |ui| self.palette(ui, &palette, &mut edit));
+                    ui.menu_button("Module inspector", |ui| {
+                        self.inspector(ui, ed, &assembly, &palette, status, &mut edit);
+                    });
+                }
+            });
+            ui.separator();
+            if wide {
+                egui::Panel::left(ui.scope_id().with("module_palette"))
+                    .exact_size(177.0)
+                    .show(ui, |ui| self.palette(ui, &palette, &mut edit));
+                egui::Panel::right(ui.scope_id().with("module_inspector"))
+                    .default_size(245.0)
+                    .size_range(210.0..=360.0)
+                    .resizable(true)
+                    .show(ui, |ui| {
+                        self.inspector(ui, ed, &assembly, &palette, status, &mut edit)
+                    });
+            }
+            self.canvas(ui, &assembly, &positions, &mut edit);
+        }
+        if let Some(edit) = edit {
+            self.apply(ed, assembly, positions, edit);
+            ui.ctx().request_repaint();
+        }
+        close
+    }
+
+    fn diagnostic_link(
+        &mut self,
+        ui: &mut Ui,
+        assembly: &ModuleAssemblySpec,
+        module: Option<u32>,
+        message: &str,
+    ) {
+        let theme = Theme::for_ui(ui);
+        if let Some(id) = module {
+            let response = ui
+                .link(message)
+                .accessible_name(format!("Locate module {id}: {message}"));
+            theme.focus_outline(ui, &response, -1.0);
+            if response.clicked() {
+                self.selected = Some(id);
+                self.module_to_reveal = Some(id);
+                if self.source.as_ref().is_none_or(|draft| draft.module != id) {
+                    self.source = source::draft_for_diagnostic(assembly, id, message);
+                }
+            }
+        } else {
+            ui.colored_label(theme.warning, message);
+        }
+    }
+
+    fn palette(&mut self, ui: &mut Ui, items: &[PaletteEntry], edit: &mut Option<Edit>) {
+        ui.set_min_width(155.0);
+        section_heading(ui, "Modules");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter)
+                .hint_text("Search modules")
+                .desired_width(155.0),
+        )
+        .accessible_name("Search modules");
+        let filter = self.filter.trim().to_lowercase();
+        ScrollArea::vertical()
+            .id_salt("module_catalog")
+            .max_height(ui.available_height().clamp(150.0, 620.0))
+            .show(ui, |ui| {
+                for (index, item) in items.iter().enumerate().filter(|(_, item)| {
+                    item.name().to_lowercase().contains(&filter)
+                        || item.visual_kind().label().to_lowercase().contains(&filter)
+                }) {
+                    let id = ui.scope_id().with(index);
+                    let name = item.name();
+                    let visual = item.visual_kind();
+                    let response = ui
+                        .dnd_drag_source(id, item.clone(), |ui| {
+                            ui.button(format!("{} {name}", visual.glyph()))
+                                .accessible_name(format!("Place {name}"))
+                        })
+                        .inner;
+                    Theme::for_ui(ui).focus_outline(ui, &response, -1.0);
+                    if response.clicked() {
+                        *edit = Some(Edit::Place(item.clone(), None));
+                        ui.close();
+                    }
+                }
+            });
+    }
+
+    fn inspector(
+        &mut self,
+        ui: &mut Ui,
+        ed: &Editor,
+        assembly: &ModuleAssemblySpec,
+        catalog: &[PaletteEntry],
+        status: ItemStatus,
+        edit: &mut Option<Edit>,
+    ) {
+        ScrollArea::vertical()
+            .id_salt("module_inspector")
+            .max_height(ui.available_height().clamp(180.0, 680.0))
+            .show(ui, |ui| {
+                let module = self.selected.and_then(|id| instance(assembly, id));
+                ComboBox::from_id_salt("selected_module")
+                    .selected_text(module.map_or("Select a module", |module| module.name.as_str()))
+                    .show_ui(ui, |ui| {
+                        for module in &assembly.modules {
+                            if ui
+                                .selectable_value(&mut self.selected, Some(module.id), &module.name)
+                                .clicked()
+                            {
+                                self.module_to_reveal = Some(module.id);
+                            }
+                        }
+                    })
+                    .response
+                    .accessible_name("Select a module");
+                if let Some(module) = module {
+                    self.instance_form(ui, assembly, module, catalog, edit);
+                }
+                if !assembly.modules.is_empty() {
+                    ui.separator();
+                    self.connection_form(ui, assembly, edit);
+                }
+                if let Some(values) = ed
+                    .results
+                    .as_ref()
+                    .and_then(|result| result.units.get(&self.unit))
+                    .and_then(|result| result.equation_values.as_ref())
+                {
+                    ui.separator();
+                    section_heading(ui, "Solved values (SI)");
+                    for (name, value) in values {
+                        let text = format!("{name} = {value:.7e}");
+                        ui.label(
+                            if matches!(status, ItemStatus::Solved | ItemStatus::Warning) {
+                                egui::RichText::new(text)
+                            } else {
+                                egui::RichText::new(format!("{text} (stale)")).italics()
+                            },
+                        );
+                    }
+                }
+            });
+    }
+
+    fn instance_form(
+        &mut self,
+        ui: &mut Ui,
+        assembly: &ModuleAssemblySpec,
+        module: &ModuleInstance,
+        catalog: &[PaletteEntry],
+        edit: &mut Option<Edit>,
+    ) {
+        section_heading(ui, &module.name);
+        if matches!(
+            module.kind,
+            ModuleKind::ProcessInlet | ModuleKind::ProcessOutlet
+        ) {
+            ui.label("Material boundary exposed on the User unit.");
+        }
+        for port in module.kind.ports() {
+            ui.label(format!(
+                "{} · {}",
+                direction_label(port.direction),
+                port_label(port.port)
+            ));
+        }
+        for parameter in module.kind.parameters() {
+            let mut value = module
+                .parameter(parameter.name)
+                .unwrap_or(parameter.default);
+            if parameter_input(ui, parameter.name, parameter, &mut value) {
+                *edit = Some(Edit::SetParameter(
+                    module.id,
+                    parameter.name.to_owned(),
+                    value,
+                    edit_field(ui.ctx()),
+                ));
+            }
+            let parameter_ref = ModuleParameterRef {
+                module: module.id,
+                name: parameter.name.to_owned(),
+            };
+            let mut exposed = assembly.exposed_parameters.contains(&parameter_ref);
+            if ui
+                .checkbox(&mut exposed, format!("Expose {}", parameter.name))
+                .changed()
+            {
+                *edit = Some(Edit::Expose(parameter_ref, exposed));
+            }
+        }
+        self.source_actions(ui, assembly, module, catalog, edit);
+        if ui.button("Delete module").clicked() {
+            *edit = Some(Edit::Delete(module.id));
+            ui.close();
+        }
+    }
+
+    fn connection_form(
+        &mut self,
+        ui: &mut Ui,
+        assembly: &ModuleAssemblySpec,
+        edit: &mut Option<Edit>,
+    ) {
+        section_heading(ui, "Connect ports");
+        endpoint_choice(ui, assembly, PortDirection::Outlet, &mut self.output);
+        endpoint_choice(ui, assembly, PortDirection::Inlet, &mut self.input);
+        if let (Some(from), Some(to)) = (self.output, self.input)
+            && ui.button("Connect ports").clicked()
+        {
+            *edit = Some(Edit::Connect(ModuleLink { from, to }));
+        }
+        for link in &assembly.links {
+            if self
+                .selected
+                .is_none_or(|id| link.from.module == id || link.to.module == id)
+            {
+                ui.horizontal_wrapped(|ui| {
+                    let label = format!(
+                        "{} to {}",
+                        endpoint_label(assembly, link.from),
+                        endpoint_label(assembly, link.to)
+                    );
+                    ui.label(&label);
+                    if ui
+                        .button("Disconnect")
+                        .accessible_name(format!("Disconnect {label}"))
+                        .clicked()
+                    {
+                        *edit = Some(Edit::Disconnect(*link));
+                    }
+                });
+            }
+        }
+    }
+
+    fn apply(
+        &mut self,
+        ed: &mut Editor,
+        mut assembly: ModuleAssemblySpec,
+        mut positions: Positions,
+        edit: Edit,
+    ) {
+        let mut group = None;
+        let close_source = matches!(&edit, Edit::SaveSource(..));
+        let label = match edit {
+            Edit::LoadStarter => {
+                let definitions = std::mem::take(&mut assembly.definitions);
+                assembly = ModuleAssemblySpec::heater_starter();
+                assembly.definitions = definitions;
+                positions = [
+                    (1, [12.0, 150.0]),
+                    (2, [286.0, 12.0]),
+                    (3, [563.0, 200.0]),
+                    (4, [286.0, 220.0]),
+                    (5, [840.0, 150.0]),
+                ]
+                .into();
+                self.view.fit = true;
+                "load starter heater"
+            }
+            Edit::Place(entry, position) => {
+                let Some(id) = next_id(assembly.modules.iter().map(|module| module.id)) else {
+                    self.reject(None, "No module IDs are available.");
+                    return;
+                };
+                let name = entry.name().to_owned();
+                let Some(kind) = import(&mut assembly, entry) else {
+                    self.reject(None, "No definition IDs are available.");
+                    return;
+                };
+                let position =
+                    position.unwrap_or_else(|| canvas::free_position(&assembly, &positions));
+                let mut module = ModuleInstance::new(id, kind);
+                module.name = name;
+                assembly.modules.push(module);
+                positions.insert(id, [position.x, position.y]);
+                self.selected = Some(id);
+                self.module_to_reveal = Some(id);
+                "place module"
+            }
+            Edit::Connect(link) => {
+                if let Err(diagnostic) = assembly.check_link(link) {
+                    self.rejection = Some(diagnostic);
+                    return;
+                }
+                assembly.links.push(link);
+                self.output = None;
+                self.input = None;
+                "connect modules"
+            }
+            Edit::Disconnect(link) => {
+                assembly.links.retain(|candidate| *candidate != link);
+                "disconnect modules"
+            }
+            Edit::Move(id, p) => {
+                positions.insert(id, [p.x, p.y]);
+                "move module"
+            }
+            Edit::Delete(id) => {
+                assembly.modules.retain(|module| module.id != id);
+                assembly
+                    .links
+                    .retain(|link| link.from.module != id && link.to.module != id);
+                assembly
+                    .exposed_parameters
+                    .retain(|parameter| parameter.module != id);
+                positions.remove(&id);
+                self.selected = None;
+                "delete module"
+            }
+            Edit::SetParameter(id, name, value, field) => {
+                let Some(module) = assembly.modules.iter_mut().find(|module| module.id == id)
+                else {
+                    return;
+                };
+                module.parameter_overrides.insert(name, value);
+                group = field;
+                "edit module parameter"
+            }
+            Edit::Expose(parameter, exposed) => {
+                if exposed {
+                    assembly.exposed_parameters.push(parameter);
+                } else {
+                    assembly
+                        .exposed_parameters
+                        .retain(|candidate| *candidate != parameter);
+                }
+                "edit exposed parameters"
+            }
+            Edit::SaveSource(draft, replace_instance) => {
+                if let Err(error) = source::save(&mut assembly, &draft, replace_instance) {
+                    self.reject(Some(draft.module), &error);
+                    return;
+                }
+                "save module definition"
+            }
+            Edit::Replace(id, entry) => {
+                let Some(kind) = import(&mut assembly, entry) else {
+                    self.reject(Some(id), "No definition IDs are available.");
+                    return;
+                };
+                if let Err(error) = replace(&mut assembly, id, kind) {
+                    self.reject(Some(id), &error);
+                    return;
+                }
+                "replace module"
+            }
+        };
+        match ed.edit_module_assembly(self.unit, assembly, positions, label, group) {
+            Ok(()) => {
+                self.rejection = None;
+                if close_source {
+                    self.source = None;
+                }
+            }
+            Err(error) => self.reject(self.selected, &error),
+        }
+    }
+
+    fn reject(&mut self, module: Option<u32>, message: &str) {
+        self.rejection = Some(ModuleDiagnostic {
+            module,
+            port: None,
+            message: message.to_owned(),
+        });
+    }
+}
+
+fn endpoint_choice(
+    ui: &mut Ui,
+    assembly: &ModuleAssemblySpec,
+    direction: PortDirection,
+    selected: &mut Option<ModuleEndpoint>,
+) {
+    let label = format!("Connection {}", direction_label(direction).to_lowercase());
+    ComboBox::from_id_salt(&label)
+        .selected_text(selected.map_or_else(|| label.clone(), |end| endpoint_label(assembly, end)))
+        .show_ui(ui, |ui| {
+            for module in &assembly.modules {
+                for port in module
+                    .kind
+                    .ports()
+                    .iter()
+                    .filter(|port| port.direction == direction)
+                {
+                    let end = ModuleEndpoint {
+                        module: module.id,
+                        port: port.port,
+                    };
+                    ui.selectable_value(selected, Some(end), endpoint_label(assembly, end));
+                }
+            }
+        })
+        .response
+        .accessible_name(label);
+}
+
+fn has_port(assembly: &ModuleAssemblySpec, end: ModuleEndpoint, direction: PortDirection) -> bool {
+    instance(assembly, end.module).is_some_and(|module| {
+        module
+            .kind
+            .ports()
+            .iter()
+            .any(|port| port.port == end.port && port.direction == direction)
+    })
+}
+
+fn instance(assembly: &ModuleAssemblySpec, id: u32) -> Option<&ModuleInstance> {
+    assembly.modules.iter().find(|module| module.id == id)
+}
+
+fn port_label(port: flowsheet_core::units::simple_logical::module_assembly::ModulePort) -> String {
+    let unit = port.quantity().unit();
+    if unit.is_empty() {
+        format!("{} (material)", port.label())
+    } else {
+        format!("{} ({unit})", port.label())
+    }
+}
+
+fn endpoint_label(assembly: &ModuleAssemblySpec, end: ModuleEndpoint) -> String {
+    let name =
+        instance(assembly, end.module).map_or("Missing module", |module| module.name.as_str());
+    format!("{name} · {}", port_label(end.port))
+}
+
+fn direction_label(direction: PortDirection) -> &'static str {
+    match direction {
+        PortDirection::Outlet => "Output",
+        PortDirection::Inlet => "Input",
+    }
+}
+
+fn diagnostic_module(assembly: &ModuleAssemblySpec, message: &str) -> Option<u32> {
+    if let Some(diagnostic) = assembly.diagnostic()
+        && diagnostic.module.is_some()
+    {
+        return diagnostic.module;
+    }
+    // Runtime failures cross the solver boundary as messages. Prefer the
+    // stable module ID and then a matching instance or kind name.
+    let lower = message.to_ascii_lowercase();
+    lower
+        .rmatch_indices("module ")
+        .filter_map(|(start, prefix)| {
+            let suffix = &lower[start + prefix.len()..];
+            let end = suffix
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(suffix.len());
+            suffix[..end].parse::<u32>().ok()
+        })
+        .find(|id| instance(assembly, *id).is_some())
+        .or_else(|| {
+            assembly
+                .modules
+                .iter()
+                .find(|module| {
+                    message.contains(&module.name) || message.contains(module.kind.label())
+                })
+                .map(|module| module.id)
+        })
+}
+
+fn visual_kind(kind: ModuleKind) -> model_builder_visual::ModuleKind {
+    use model_builder_visual::ModuleKind as Visual;
+    match kind {
+        ModuleKind::ProcessInlet | ModuleKind::ProcessOutlet => Visual::Boundary,
+        ModuleKind::HeatTransferLaw => Visual::Correlation,
+        ModuleKind::MaterialEnergyBalance => Visual::Balance,
+        ModuleKind::OutletProperties => Visual::Property,
+        ModuleKind::Authored { .. } => Visual::Authored,
+    }
+}
+
+fn catalog(ed: &Editor, unit: UnitId) -> Vec<PaletteEntry> {
+    let mut items: Vec<_> = BUILT_INS.into_iter().map(PaletteEntry::BuiltIn).collect();
+    for id in
+        std::iter::once(unit).chain(ed.fs.units().map(|unit| unit.id).filter(|id| *id != unit))
+    {
+        if let Some(assembly) = ed.module_assembly(id) {
+            for definition in &assembly.definitions {
+                if !items.iter().any(|entry| matches!(entry, PaletteEntry::Authored(existing) if same_definition(existing, definition))) {
+                    items.push(PaletteEntry::Authored(definition.clone()));
+                }
+            }
+        }
+    }
+    items
+}
+
+fn same_definition(a: &ModuleDefinition, b: &ModuleDefinition) -> bool {
+    a.name == b.name
+        && a.implementation == b.implementation
+        && a.interface_version == b.interface_version
+}
+
+fn import(assembly: &mut ModuleAssemblySpec, entry: PaletteEntry) -> Option<ModuleKind> {
+    match entry {
+        PaletteEntry::BuiltIn(kind) => Some(kind),
+        PaletteEntry::Authored(mut definition) => {
+            if let Some(existing) = assembly
+                .definitions
+                .iter()
+                .find(|existing| same_definition(existing, &definition))
+            {
+                return Some(ModuleKind::Authored {
+                    definition: existing.id,
+                });
+            }
+            definition.id = next_id(assembly.definitions.iter().map(|definition| definition.id))?;
+            let id = definition.id;
+            assembly.definitions.push(definition);
+            Some(ModuleKind::Authored { definition: id })
+        }
+    }
+}
+
+fn replace(assembly: &mut ModuleAssemblySpec, id: u32, kind: ModuleKind) -> Result<(), String> {
+    let module = assembly
+        .modules
+        .iter_mut()
+        .find(|module| module.id == id)
+        .ok_or("The selected module was removed.")?;
+    if module.kind.ports() != kind.ports() {
+        return Err("The replacement needs the same port interface.".into());
+    }
+    module.kind = kind;
+    Ok(())
+}
+
+fn next_id(ids: impl Iterator<Item = u32>) -> Option<u32> {
+    ids.max().unwrap_or(0).checked_add(1)
+}
+
+fn parameter_input(
+    ui: &mut Ui,
+    label: &str,
+    parameter: &ModuleParameterSpec,
+    value: &mut f64,
+) -> bool {
+    let units = parameter.quantity.unit();
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(label);
+        let changed = ui
+            .add(
+                egui::DragValue::new(value)
+                    .range(parameter.min..=parameter.max)
+                    .clamp_existing_to_range(false),
+            )
+            .labelled_by(label.id)
+            .on_hover_text(format!("{} to {} {units}", parameter.min, parameter.max))
+            .changed();
+        ui.label(units);
+        changed && value.is_finite()
+    })
+    .inner
+}
+
+pub(crate) fn exposed_form(ui: &mut Ui, assembly: &mut ModuleAssemblySpec) {
+    if !assembly.exposed_parameters.is_empty() {
+        section_heading(ui, "Exposed parameters");
+    }
+    for exposed in &assembly.exposed_parameters {
+        let Some(module) = assembly
+            .modules
+            .iter_mut()
+            .find(|module| module.id == exposed.module)
+        else {
+            continue;
+        };
+        let Some(parameter) = module
+            .kind
+            .parameters()
+            .iter()
+            .find(|parameter| parameter.name == exposed.name)
+        else {
+            continue;
+        };
+        let mut value = module
+            .parameter(parameter.name)
+            .unwrap_or(parameter.default);
+        let label = format!("{} · {}", module.name, parameter.name);
+        if ui
+            .push_id((exposed.module, parameter.name), |ui| {
+                parameter_input(ui, &label, parameter, &mut value)
+            })
+            .inner
+        {
+            module
+                .parameter_overrides
+                .insert(parameter.name.to_owned(), value);
+        }
+        ui.weak(format!(
+            "Range {} to {} {}",
+            parameter.min,
+            parameter.max,
+            parameter.quantity.unit()
+        ));
+    }
+}

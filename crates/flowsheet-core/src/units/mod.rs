@@ -105,6 +105,8 @@ pub struct UnitOutput {
     pub rotating: Option<rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<heat_transport::ReliefValveEstimate>,
+    /// Named SI values from an equation model or a module assembly.
+    pub equation_values: Option<std::collections::BTreeMap<String, f64>>,
     /// Material crossing the flowsheet boundary at this unit.
     pub material_exchange: Option<MaterialExchange>,
     /// Species generation and formation-enthalpy terms for reacting units.
@@ -135,6 +137,7 @@ impl UnitOutput {
             three_phase_column: None,
             rotating: None,
             relief_valve: None,
+            equation_values: None,
             material_exchange: None,
             reaction: None,
             warnings,

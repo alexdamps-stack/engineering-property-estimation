@@ -155,6 +155,7 @@ pub(crate) enum ProjectAction {
     EditComponents(egui::Id),
     ChangeModel(egui::Id),
     ShowCutter(flowsheet_core::UnitId),
+    OpenModelBuilder(flowsheet_core::UnitId, egui::Id, Option<String>),
     ConnectEnergy(
         egui::Id,
         flowsheet_core::PortRef,

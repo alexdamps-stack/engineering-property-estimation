@@ -392,7 +392,7 @@ pub enum UnitKind {
     RecycleBlock,
     /// Control blocks: PID, ratio, surge, transfer function (#217).
     ControlBlock,
-    /// Native Custom Unit or Calculator (#218).
+    /// Native Custom Unit, Equation Model or Calculator (#218).
     UserUnit,
 }
 
