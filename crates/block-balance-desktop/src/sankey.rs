@@ -22,6 +22,10 @@ pub enum Action {
 }
 
 impl SankeyView {
+    pub fn document_changed(&mut self) {
+        self.camera = None;
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,

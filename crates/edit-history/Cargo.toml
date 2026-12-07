@@ -1,0 +1,10 @@
+[package]
+name = "edit-history"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Bounded snapshot history for reversible document edits."
+
+[lints]
+workspace = true
