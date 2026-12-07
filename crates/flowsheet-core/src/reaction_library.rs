@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::{
-    EquilibriumReaction, KineticReaction, Kinetics, LiquidVolumeBasis, MAX_IDENTIFIER, Reaction,
-    ReactionExtent, SpecIssue, SpecProblem, UnitSpec,
+    EquilibriumReaction, KineticReaction, Kinetics, LiquidVolumeBasis, MAX_IDENTIFIER, RateLaw,
+    Reaction, ReactionExtent, SpecIssue, SpecProblem, UnitSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -52,6 +52,48 @@ impl ReactionDefinition {
             Self::Conversion(coefficients) => coefficients,
             Self::Equilibrium(reaction) => &reaction.coefficients,
             Self::Kinetic(reaction) => &reaction.coefficients,
+        }
+    }
+
+    pub fn coefficients_mut(&mut self) -> &mut Vec<(String, f64)> {
+        match self {
+            Self::Conversion(coefficients) => coefficients,
+            Self::Equilibrium(reaction) => &mut reaction.coefficients,
+            Self::Kinetic(reaction) => &mut reaction.coefficients,
+        }
+    }
+
+    pub fn is_reversible(&self) -> bool {
+        match self {
+            Self::Conversion(_) => false,
+            Self::Equilibrium(_) => true,
+            Self::Kinetic(reaction) => match &reaction.rate {
+                RateLaw::PowerLaw { reverse, .. } => reverse.is_some(),
+                RateLaw::Lhhw {
+                    driving_reverse, ..
+                } => driving_reverse.is_some(),
+            },
+        }
+    }
+
+    /// Applying an equation changes the direction of a kinetic rate law.
+    /// Conversion and equilibrium definitions have fixed direction semantics.
+    pub fn set_kinetic_reversible(&mut self, reversible: bool) {
+        let Self::Kinetic(reaction) = self else {
+            return;
+        };
+        fn update<T: Default>(term: &mut Option<T>, reversible: bool) {
+            if reversible {
+                term.get_or_insert_with(T::default);
+            } else {
+                *term = None;
+            }
+        }
+        match &mut reaction.rate {
+            RateLaw::PowerLaw { reverse, .. } => update(reverse, reversible),
+            RateLaw::Lhhw {
+                driving_reverse, ..
+            } => update(driving_reverse, reversible),
         }
     }
 }
@@ -184,6 +226,28 @@ impl ReactionLibrary {
         if let Some(set) = self.sets.get_mut(&set) {
             set.reactions.retain(|&id| id != reaction);
         }
+    }
+
+    pub fn move_reaction(
+        &mut self,
+        set: ReactionSetId,
+        reaction: ReactionId,
+        offset: isize,
+    ) -> bool {
+        let Some(set) = self.sets.get_mut(&set) else {
+            return false;
+        };
+        let Some(from) = set.reactions.iter().position(|&id| id == reaction) else {
+            return false;
+        };
+        let Some(to) = from
+            .checked_add_signed(offset)
+            .filter(|&i| i < set.reactions.len())
+        else {
+            return false;
+        };
+        set.reactions.swap(from, to);
+        true
     }
 
     pub fn remove_reaction(&mut self, reaction: ReactionId) {

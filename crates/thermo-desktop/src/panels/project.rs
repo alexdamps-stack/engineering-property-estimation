@@ -194,7 +194,7 @@ pub(crate) fn project_properties(
                 if selected.is_none() {
                     section_heading(ui, section.label());
                 }
-                reactions.show(ui, ed, reveal);
+                action = reactions.show(ui, ed, reveal).or(action);
             }
             ReferenceData => {
                 if selected.is_none() {

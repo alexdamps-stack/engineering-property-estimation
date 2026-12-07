@@ -1,10 +1,6 @@
-//! Reactor chemistry editors: stoichiometric reactions of a conversion
-//! reactor and mass yields of a yield reactor (#191, #192).
-//!
-//! Coefficients and yields are edited per package component; a zero entry is
-//! not stored. Components named in the specification but missing from the
-//! package (for example after the package changed) stay listed so they can be
-//! removed; the engine reports them before solving.
+//! Project reaction library and the chemistry fields of reactor inspectors.
+
+use std::collections::BTreeSet;
 
 use eframe::egui::{self, ComboBox, DragValue, RichText, Ui};
 use flowsheet_core::{
@@ -14,18 +10,52 @@ use flowsheet_core::{
 };
 use thermo_data::{CatalogReaction, LocalCatalog};
 
+mod equation;
+pub(super) use equation::Chemistry;
+use equation::Notation;
+use equation::{Balance, component_name};
+
+use super::ProjectAction;
 use super::spec::{choice, opt_field};
+use crate::app::commands::{Check, ReactionAction};
 use crate::editor::{Editor, edit_field};
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay};
+use crate::{menu_bar, ui_style};
 
 #[derive(Default)]
 pub(crate) struct ReactionEditor {
-    set: Option<ReactionSetId>,
-    reaction: Option<ReactionId>,
+    open_sets: BTreeSet<Option<ReactionSetId>>,
+    initialized: bool,
+    linked_set: Option<ReactionSetId>,
+    reaction: Option<ReactionTarget>,
+    target: Option<ReactionTarget>,
+    draft: Option<EquationDraft>,
     new_kind: Option<ReactionKind>,
-    reveal: bool,
+    reveal: Option<Reveal>,
     pending: Option<PendingRemoval>,
+    dialog: Option<ActionDialog>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reveal {
+    Set(ReactionSetId),
+    Reaction(ReactionTarget),
+}
+
+type ReactionTarget = (Option<ReactionSetId>, ReactionId);
+
+struct EquationDraft {
+    source: String,
+    text: String,
+}
+
+struct ActionDialog {
+    action: ReactionAction,
+    id: ReactionId,
+    trigger: egui::Id,
+    name: String,
+    focus: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -40,48 +70,66 @@ struct PendingRemoval {
     trigger: egui::Id,
     name: String,
     reactors: String,
+    project_reactors: Option<String>,
     focus: bool,
 }
 
 impl ReactionEditor {
     pub(crate) fn select(&mut self, set: Option<ReactionSetId>, reaction: Option<ReactionId>) {
-        self.set = set;
-        self.reaction = reaction;
-        self.reveal = reaction.is_some();
+        self.initialized = set.is_some();
+        self.linked_set = set;
+        self.open_sets.clear();
+        if set.is_some() {
+            self.open_sets.insert(set);
+        }
+        self.reaction = reaction.map(|id| (set, id));
+        self.target = self.reaction;
+        self.draft = None;
+        self.reveal = self
+            .reaction
+            .map(Reveal::Reaction)
+            .or_else(|| set.map(Reveal::Set));
         self.new_kind = None;
     }
 
     pub(crate) fn confirming(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.dialog.is_some()
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, ed: &mut Editor, reveal_section: bool) {
-        let Some(package) = ed.package.as_ref() else {
-            return;
-        };
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        ed: &mut Editor,
+        reveal_section: bool,
+    ) -> Option<ProjectAction> {
+        let package = ed.package.as_ref()?;
         let components = &package.components;
+        let chemistry = Chemistry::new(components);
         let catalog_supported = package.variant.uses_kij()
             || package.variant == flowsheet_project::PackageChoice::NrtlIdealGas;
+        let units = ed.display();
         let mut library = ed.fs.reactions().clone();
         let mut edit = "edit reaction";
         let mut remove = None;
-        let set_picker = set_picker(
-            ui,
-            &library,
-            &mut self.set,
-            None,
-            "Browse project reactions",
-        );
-        if set_picker.changed() {
-            self.reaction = None;
-            self.new_kind = None;
+        let mut action = None;
+        let mut navigation = Vec::new();
+        if !self.initialized && !ui.is_sizing_pass() {
+            self.initialized = true;
+            self.open_sets.insert(library.sets().keys().next().copied());
         }
-        if reveal_section && !self.reveal {
-            set_picker.scroll_to_me(None);
-            set_picker.request_focus();
+        let missing_set = self
+            .linked_set
+            .is_some_and(|id| !library.sets().contains_key(&id));
+        if missing_set {
+            ui.label("The reactor’s reaction set is missing.");
         }
 
-        if ui.button("New reaction set").clicked() {
+        let create = ui.button("New reaction set");
+        if reveal_section && (self.reveal.is_none() || missing_set) {
+            create.scroll_to_me(None);
+            create.request_focus();
+        }
+        if create.clicked() {
             self.new_kind = Some(ReactionKind::Conversion);
         }
         if let Some(kind) = &mut self.new_kind {
@@ -98,169 +146,467 @@ impl ReactionEditor {
                         library.add_set(format!("Reaction set {}", library.sets().len() + 1), *kind)
                 {
                     edit = "add reaction set";
-                    self.set = Some(id);
-                    self.reaction = None;
+                    self.open_sets.insert(Some(id));
+                    self.reveal = Some(Reveal::Set(id));
                 }
             });
             if edit == "add reaction set" {
                 self.new_kind = None;
             }
         }
-        let set = self
-            .set
-            .and_then(|id| library.sets().get(&id).cloned().map(|set| (id, set)));
-        let mut ids = Vec::new();
-        if let Some((id, set)) = &set {
-            let id = *id;
+
+        for (id, set) in library.sets().clone() {
             ui.push_id(id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let label = ui.label("Set name");
-                    let mut name = set.name.clone();
-                    if ui
-                        .text_edit_singleline(&mut name)
-                        .labelled_by(label.id)
-                        .changed()
-                    {
-                        library.rename_set(id, name);
-                        edit = "rename reaction set";
-                    }
-                    ui.label(set.kind.to_string());
-                    let button = ui.button("Delete set");
-                    if button.clicked() {
-                        remove = Some((Removal::Set(id), set.name.clone(), button.id));
-                    }
-                });
-                let catalog = catalog_choice(ui, components, catalog_supported);
-                if ui.button("Add reaction").clicked() || catalog.is_some() {
-                    let name = catalog.map_or_else(
-                        || format!("Reaction {}", library.reactions().len() + 1),
-                        |r| r.name.clone(),
-                    );
-                    let coefficients = catalog.map_or_else(Vec::new, |r| r.coefficients.clone());
-                    if let Some(reaction) = library.add_reaction(NamedReaction {
-                        name,
-                        definition: new_definition(set.kind, coefficients),
-                    }) {
-                        library.include(id, reaction);
-                        self.reaction = Some(reaction);
-                        edit = "add reaction";
-                    }
+                let group = Some(id);
+                let open = self.open_sets.contains(&group);
+                let header = disclosure(ui, open, &format!("{} · {}", set.name, set.kind));
+                navigation.push(header.clone());
+                if self.reveal == Some(Reveal::Set(id)) && !ui.is_sizing_pass() {
+                    self.reveal = None;
+                    header.scroll_to_me(None);
+                    header.request_focus();
                 }
-                let existing: Vec<_> = library
-                    .reactions()
-                    .iter()
-                    .filter(|(rid, r)| {
-                        r.definition.kind() == set.kind && !set.reactions.contains(rid)
-                    })
-                    .map(|(&id, r)| (id, r.name.clone()))
-                    .collect();
-                if !existing.is_empty() {
-                    ComboBox::from_id_salt("include_reaction")
-                        .selected_text("Add existing reaction")
-                        .show_ui(ui, |ui| {
-                            for (rid, name) in existing {
-                                if ui
-                                    .push_id(rid, |ui| ui.selectable_label(false, name))
-                                    .inner
-                                    .clicked()
-                                    && library.include(id, rid)
-                                {
-                                    self.reaction = Some(rid);
-                                    edit = "add reaction to set";
-                                }
+                if header.clicked() {
+                    self.toggle_group(group);
+                }
+                if !self.open_sets.contains(&group) {
+                    return;
+                }
+                ui.indent("set", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label("Set name");
+                        let mut name = set.name.clone();
+                        if ui
+                            .text_edit_singleline(&mut name)
+                            .labelled_by(label.id)
+                            .changed()
+                        {
+                            library.rename_set(id, name);
+                            edit = "rename reaction set";
+                        }
+                        let button = ui.button("Delete set");
+                        if button.clicked() {
+                            remove = Some((Removal::Set(id), set.name.clone(), header.id));
+                        }
+                    });
+
+                    let mut ids = set.reactions.clone();
+                    ui.horizontal_wrapped(|ui| {
+                        let add = ui.button("Add reaction").clicked();
+                        let catalog = catalog_choice(ui, components, catalog_supported, &chemistry);
+                        if add || catalog.is_some() {
+                            let name = catalog.map_or_else(
+                                || format!("Reaction {}", library.reactions().len() + 1),
+                                |reaction| reaction.name.clone(),
+                            );
+                            let coefficients = catalog
+                                .map_or_else(Vec::new, |reaction| reaction.coefficients.clone());
+                            if let Some(reaction) = library.add_reaction(NamedReaction {
+                                name,
+                                definition: new_definition(set.kind, coefficients),
+                            }) {
+                                library.include(id, reaction);
+                                ids.push(reaction);
+                                self.open_row(Some(id), reaction);
+                                edit = "add reaction";
                             }
-                        })
-                        .response
-                        .accessible_name("Add existing reaction");
-                }
+                        }
+                        let existing: Vec<_> = library
+                            .reactions()
+                            .iter()
+                            .filter(|(rid, reaction)| {
+                                reaction.definition.kind() == set.kind && !ids.contains(rid)
+                            })
+                            .map(|(&id, reaction)| (id, reaction.name.clone()))
+                            .collect();
+                        if !existing.is_empty() {
+                            ComboBox::from_id_salt("include_reaction")
+                                .selected_text("Add existing reaction")
+                                .show_ui(ui, |ui| {
+                                    for (rid, name) in existing {
+                                        if ui
+                                            .push_id(rid, |ui| ui.selectable_label(false, name))
+                                            .inner
+                                            .clicked()
+                                            && library.include(id, rid)
+                                        {
+                                            ids.push(rid);
+                                            self.open_row(Some(id), rid);
+                                            edit = "add reaction to set";
+                                        }
+                                    }
+                                })
+                                .response
+                                .accessible_name("Add existing reaction");
+                        }
+                    });
+                    if ids.is_empty() {
+                        ui.label("This set has no reactions.");
+                    }
+                    self.rows(
+                        ui,
+                        Some(id),
+                        &ids,
+                        &mut library,
+                        &chemistry,
+                        components,
+                        units,
+                        &mut navigation,
+                        &mut action,
+                    );
+                });
             });
-            ids.clone_from(&library.sets()[&id].reactions);
-        } else {
-            if self.set.is_some() {
-                ui.label("The selected reaction set is missing.");
-            }
-            ids.extend(library.reactions().keys().copied());
         }
 
-        ids.retain(|id| library.reactions().contains_key(id));
-        if self.reaction.is_none_or(|id| !ids.contains(&id)) {
-            self.reaction = ids.first().copied();
-        }
-        if !ids.is_empty() {
-            let label = ui.label("Reaction");
-            let picker = ComboBox::from_id_salt("project_reaction")
-                .selected_text(self.reaction.map_or("Choose a reaction", |id| {
-                    library.reactions()[&id].name.as_str()
-                }))
-                .show_ui(ui, |ui| {
-                    for id in ids {
-                        ui.push_id(id, |ui| {
-                            ui.selectable_value(
-                                &mut self.reaction,
-                                Some(id),
-                                &library.reactions()[&id].name,
-                            );
-                        });
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-            if self.reveal && !ui.is_sizing_pass() {
-                self.reveal = false;
-                picker.scroll_to_me(None);
-                picker.request_focus();
+        let unassigned: Vec<_> = library
+            .reactions()
+            .keys()
+            .copied()
+            .filter(|id| {
+                !library
+                    .sets()
+                    .values()
+                    .any(|set| set.reactions.contains(id))
+            })
+            .collect();
+        if !unassigned.is_empty() {
+            let header = disclosure(ui, self.open_sets.contains(&None), "Unassigned reactions");
+            navigation.push(header.clone());
+            if header.clicked() {
+                self.toggle_group(None);
             }
-        }
-        if let Some(id) = self.reaction
-            && let Some(reaction) = library.reaction_mut(id)
-        {
-            ui.push_id(id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let label = ui.label("Reaction name");
-                    ui.text_edit_singleline(&mut reaction.name)
-                        .labelled_by(label.id);
-                    let button = ui.button("Delete reaction");
-                    if button.clicked() {
-                        remove = Some((Removal::Reaction(id), reaction.name.clone(), button.id));
-                    }
-                    if let Some((set_id, _)) = set {
-                        let button = ui.button("Remove from set");
-                        if button.clicked() {
-                            remove = Some((
-                                Removal::Membership(set_id, id),
-                                reaction.name.clone(),
-                                button.id,
-                            ));
-                        }
-                    }
+            if self.open_sets.contains(&None) {
+                ui.indent("unassigned", |ui| {
+                    self.rows(
+                        ui,
+                        None,
+                        &unassigned,
+                        &mut library,
+                        &chemistry,
+                        components,
+                        units,
+                        &mut navigation,
+                        &mut action,
+                    );
                 });
-                definition_form(ui, &mut reaction.definition, components);
+            }
+        } else if library.sets().is_empty() && self.new_kind.is_none() {
+            ui.label("Create a reaction set to add reactions.");
+        }
+
+        navigate_list(ui, &navigation);
+        if let Some((removal, name, trigger)) = remove {
+            self.remove(ed, removal, name, trigger);
+        } else if &library != ed.fs.reactions() {
+            ed.replace_reactions(library, edit, edit_field(ui.ctx()));
+        }
+        action
+    }
+
+    fn toggle_group(&mut self, group: Option<ReactionSetId>) {
+        self.linked_set = None;
+        self.reveal = None;
+        if !self.open_sets.remove(&group) {
+            self.open_sets.insert(group);
+            return;
+        }
+        if self.reaction.is_some_and(|(set, _)| set == group) {
+            self.reaction = None;
+            self.draft = None;
+        }
+        if self.target.is_some_and(|(set, _)| set == group) {
+            self.target = None;
+        }
+    }
+
+    fn open_row(&mut self, set: Option<ReactionSetId>, id: ReactionId) {
+        let target = (set, id);
+        self.reaction = Some(target);
+        self.target = Some(target);
+        self.draft = None;
+        self.reveal = Some(Reveal::Reaction(target));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rows(
+        &mut self,
+        ui: &mut Ui,
+        set: Option<ReactionSetId>,
+        ids: &[ReactionId],
+        library: &mut ReactionLibrary,
+        chemistry: &Chemistry,
+        components: &[String],
+        units: UnitDisplay,
+        navigation: &mut Vec<egui::Response>,
+        action: &mut Option<ProjectAction>,
+    ) {
+        for &id in ids {
+            let Some(reaction) = library.reactions().get(&id) else {
+                ui.label("Missing reaction");
+                continue;
+            };
+            let target = (set, id);
+            let name = reaction.name.clone();
+            let definition = &reaction.definition;
+            let open = self.reaction == Some(target);
+            let preview = self
+                .draft
+                .as_ref()
+                .filter(|draft| open && draft.source == input(chemistry, definition))
+                .map(|draft| chemistry.parse(&draft.text, |s| parse_number(units, s)));
+            let parsed = preview.as_ref().and_then(|result| result.as_ref().ok());
+            let coefficients =
+                parsed.map_or(definition.coefficients(), |result| &result.coefficients);
+            let reversible = parsed
+                .filter(|_| definition.kind() == ReactionKind::Kinetic)
+                .map_or(definition.is_reversible(), |result| result.reversible);
+            let balance = chemistry.balance(coefficients);
+            let status = match preview.as_ref() {
+                Some(Err(_)) => "Equation error".into(),
+                _ => balance.status(),
+            };
+            let equation = chemistry.format(coefficients, reversible, Notation::Formula);
+            let names = chemistry.format(coefficients, reversible, Notation::Name);
+
+            ui.push_id(id, |ui| {
+                let button = ui
+                    .horizontal_wrapped(|ui| {
+                        let button = disclosure(ui, open, &name)
+                            .accessible_name(format!("{name}, {equation}, {status}"))
+                            .on_hover_text(RichText::new(&names).monospace());
+                        ui.monospace(&equation)
+                            .on_hover_text(RichText::new(&names).monospace());
+                        let theme = Theme::for_ui(ui);
+                        let color = if status == Balance::BALANCED {
+                            theme.ok
+                        } else {
+                            theme.warning
+                        };
+                        egui::Frame::NONE
+                            .corner_radius(5)
+                            .inner_margin(egui::Margin::symmetric(5, 2))
+                            .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(&status).color(color).strong())
+                            });
+                        let title = format!("Actions for {name}");
+                        let menu = ui
+                            .button(RichText::new("⋯").monospace())
+                            .accessible_name(&title);
+                        theme.focus_outline(ui, &menu, -1.0);
+                        let selected = egui::Popup::menu(&menu)
+                            .accessible_name(&title)
+                            .style(ui_style::menu)
+                            .show(|ui| reaction_menu(ui, library, target));
+                        let expanded = egui::Popup::is_id_open(
+                            ui.ctx(),
+                            egui::Popup::default_response_id(&menu),
+                        );
+                        ui.ctx().accesskit_node_builder(menu.id, |node| {
+                            node.set_has_popup(egui::accesskit::HasPopup::Menu);
+                            node.set_expanded(expanded);
+                        });
+                        let context = egui::Popup::context_menu(&button)
+                            .accessible_name("Reaction context menu")
+                            .style(ui_style::menu)
+                            .show(|ui| reaction_menu(ui, library, target));
+                        let command = selected
+                            .and_then(|out| out.inner)
+                            .map(|id| (id, menu))
+                            .or_else(|| {
+                                context
+                                    .and_then(|out| out.inner)
+                                    .map(|id| (id, button.clone()))
+                            });
+                        if let Some((command, trigger)) = command {
+                            self.target = Some(target);
+                            *action = Some(ProjectAction::SelectionCommand(command, trigger));
+                        }
+                        button
+                    })
+                    .inner;
+                navigation.push(button.clone());
+                if self.reveal == Some(Reveal::Reaction(target)) && !ui.is_sizing_pass() {
+                    self.reveal = None;
+                    button.scroll_to_me(None);
+                    button.request_focus();
+                }
+                if button.clicked() {
+                    button.request_focus();
+                    self.target = Some(target);
+                    self.reaction = (!open).then_some(target);
+                    self.draft = None;
+                }
+                if button.has_focus() && action.is_none() {
+                    self.target = Some(target);
+                }
+                if self.reaction == Some(target) {
+                    let definition = &mut library
+                        .reaction_mut(id)
+                        .expect("listed reaction")
+                        .definition;
+                    ui.indent("definition", |ui| {
+                        equation_form(ui, &mut self.draft, definition, chemistry, units);
+                        structured_form(ui, definition, components, units);
+                        definition_form(ui, definition, components);
+                    });
+                }
             });
         }
-        if let Some((removal, name, trigger)) = remove {
-            let reactors = removal.reactors(ed);
-            if reactors.is_empty() {
-                edit = removal.apply(&mut library);
-            } else {
-                self.pending = Some(PendingRemoval {
-                    removal,
+    }
+
+    pub(crate) fn command_reason(
+        &self,
+        action: ReactionAction,
+        ed: &Editor,
+    ) -> Option<&'static str> {
+        self.target
+            .map_or(Some("Select a reaction first."), |target| {
+                action_reason(ed.fs.reactions(), target, action)
+            })
+    }
+
+    pub(crate) fn execute(&mut self, action: ReactionAction, ed: &mut Editor, trigger: egui::Id) {
+        let Some((set, id)) = self.target else { return };
+        let mut library = ed.fs.reactions().clone();
+        if action_reason(&library, (set, id), action).is_some() {
+            return;
+        }
+        let reaction = &library.reactions()[&id];
+        let name = reaction.name.clone();
+        let edit = match action {
+            ReactionAction::Rename | ReactionAction::AddToSet => {
+                self.dialog = Some(ActionDialog {
+                    action,
+                    id,
                     trigger,
                     name,
-                    reactors,
                     focus: true,
                 });
+                return;
             }
+            ReactionAction::Duplicate => {
+                let mut copy = reaction.clone();
+                copy.name.push_str(" copy");
+                let Some(copy) = library.add_reaction(copy) else {
+                    return;
+                };
+                if let Some(set) = set {
+                    library.include(set, copy);
+                }
+                self.open_row(set, copy);
+                "duplicate reaction"
+            }
+            ReactionAction::MoveUp | ReactionAction::MoveDown => {
+                let offset = if action == ReactionAction::MoveUp {
+                    -1
+                } else {
+                    1
+                };
+                library.move_reaction(set.expect("checked set"), id, offset);
+                "move reaction"
+            }
+            ReactionAction::Remove => {
+                let removal = set.map_or(Removal::Reaction(id), |set| Removal::Membership(set, id));
+                self.remove(ed, removal, name, trigger);
+                return;
+            }
+        };
+        ed.replace_reactions(library, edit, None);
+    }
+
+    fn remove(&mut self, ed: &mut Editor, removal: Removal, name: String, trigger: egui::Id) {
+        let reactors = removal.reactors(ed);
+        let project_reactors = match removal {
+            Removal::Membership(_, reaction) => Some(Removal::Reaction(reaction).reactors(ed)),
+            _ => None,
+        };
+        if reactors.is_empty() && project_reactors.is_none() {
+            let mut library = ed.fs.reactions().clone();
+            let edit = removal.apply(&mut library);
+            ed.replace_reactions(library, edit, None);
+        } else {
+            self.pending = Some(PendingRemoval {
+                removal,
+                trigger,
+                name,
+                reactors,
+                project_reactors,
+                focus: true,
+            });
         }
-        if &library != ed.fs.reactions() {
-            ed.replace_reactions(library, edit, edit_field(ui.ctx()));
+    }
+
+    fn show_action_dialog(&mut self, ctx: &egui::Context, ed: &mut Editor) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        let mut library = ed.fs.reactions().clone();
+        let mut edit = None;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique("reaction_action")).show(ctx, |ui| {
+            let title = dialog.action.command().label;
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(egui::accesskit::Role::Dialog);
+                node.set_label(title);
+                node.set_modal();
+            });
+            ui.heading(title);
+            let focus = !ui.is_sizing_pass() && std::mem::take(&mut dialog.focus);
+            match dialog.action {
+                ReactionAction::Rename => {
+                    let label = ui.label("Reaction name");
+                    let field = ui
+                        .text_edit_singleline(&mut dialog.name)
+                        .labelled_by(label.id);
+                    if focus {
+                        field.request_focus();
+                    }
+                    let enter =
+                        field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if (ui
+                        .add_enabled(!dialog.name.trim().is_empty(), egui::Button::new("Rename"))
+                        .clicked()
+                        || enter)
+                        && !dialog.name.trim().is_empty()
+                        && let Some(reaction) = library.reaction_mut(dialog.id)
+                    {
+                        reaction.name = dialog.name.trim().to_owned();
+                        edit = Some("rename reaction");
+                    }
+                }
+                ReactionAction::AddToSet => {
+                    ui.label(&dialog.name);
+                    let targets = available_sets(&library, dialog.id);
+                    for (i, (set, name)) in targets.into_iter().enumerate() {
+                        let button = ui.push_id(set, |ui| ui.button(name)).inner;
+                        if focus && i == 0 {
+                            button.request_focus();
+                        }
+                        if button.clicked() && library.include(set, dialog.id) {
+                            edit = Some("add reaction to set");
+                        }
+                    }
+                }
+                _ => unreachable!("only commands that need input open a dialog"),
+            }
+            cancel = ui.button("Cancel").clicked();
+        });
+        if edit.is_some() || cancel || modal.should_close() {
+            ctx.memory_mut(|mem| mem.request_focus(dialog.trigger));
+            self.dialog = None;
+            if let Some(edit) = edit {
+                ed.replace_reactions(library, edit, None);
+            }
         }
     }
 
     pub(crate) fn show_confirmation(&mut self, ctx: &egui::Context, ed: &mut Editor) {
+        self.show_action_dialog(ctx, ed);
         let Some(pending) = &mut self.pending else {
             return;
         };
-        let mut confirm = false;
+        let mut confirm = None;
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique("remove_shared_reaction")).show(ctx, |ui| {
             let (title, label) = match pending.removal {
@@ -274,22 +620,40 @@ impl ReactionEditor {
                 node.set_modal();
             });
             ui.heading(title);
-            ui.label(format!("{} is used by {}.", pending.name, pending.reactors));
-            ui.horizontal(|ui| {
+            ui.label(&pending.name);
+            if !pending.reactors.is_empty() {
+                ui.label(format!("Used by {}.", pending.reactors));
+            }
+            if let Some(reactors) = &pending.project_reactors {
+                let effect = if reactors.is_empty() || reactors == &pending.reactors {
+                    "Deleting the reaction removes it from all sets.".to_owned()
+                } else {
+                    format!("Deleting the reaction removes it from all sets, affecting {reactors}.")
+                };
+                ui.label(effect);
+            }
+            ui.horizontal_wrapped(|ui| {
                 let button = ui.button("Cancel");
                 if !ui.is_sizing_pass() && std::mem::take(&mut pending.focus) {
                     button.request_focus();
                 }
                 cancel = button.clicked();
-                confirm = ui.button(label).clicked();
+                if ui.button(label).clicked() {
+                    confirm = Some(pending.removal);
+                }
+                if let Removal::Membership(_, id) = pending.removal
+                    && ui.button("Delete reaction").clicked()
+                {
+                    confirm = Some(Removal::Reaction(id));
+                }
             });
         });
-        if confirm || cancel || modal.should_close() {
+        if confirm.is_some() || cancel || modal.should_close() {
             let pending = self.pending.take().expect("open reaction confirmation");
             ctx.memory_mut(|mem| mem.request_focus(pending.trigger));
-            if confirm {
+            if let Some(removal) = confirm {
                 let mut library = ed.fs.reactions().clone();
-                let edit = pending.removal.apply(&mut library);
+                let edit = removal.apply(&mut library);
                 ed.replace_reactions(library, edit, None);
             }
         }
@@ -334,6 +698,308 @@ impl Removal {
             }
         }
     }
+}
+
+fn disclosure(ui: &mut Ui, open: bool, label: &str) -> egui::Response {
+    let glyph = if open { "▾" } else { "▸" };
+    let response = ui
+        .add(egui::Button::new((
+            RichText::new(glyph).monospace(),
+            ui_style::button_text(ui, label),
+        )))
+        .accessible_name(label);
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_expanded(open));
+    Theme::for_ui(ui).focus_outline(ui, &response, -1.0);
+    response
+}
+
+fn navigate_list(ui: &Ui, rows: &[egui::Response]) {
+    let Some(index) = rows.iter().position(egui::Response::has_focus) else {
+        return;
+    };
+    let offset = ui.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+            1
+        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+            -1
+        } else {
+            0
+        }
+    });
+    if offset != 0 {
+        ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
+        if let Some(next) = index.checked_add_signed(offset).and_then(|i| rows.get(i)) {
+            next.request_focus();
+            next.scroll_to_me(None);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+fn available_sets(library: &ReactionLibrary, id: ReactionId) -> Vec<(ReactionSetId, String)> {
+    let Some(reaction) = library.reactions().get(&id) else {
+        return Vec::new();
+    };
+    library
+        .sets()
+        .iter()
+        .filter(|(_, set)| set.kind == reaction.definition.kind() && !set.reactions.contains(&id))
+        .map(|(&id, set)| (id, set.name.clone()))
+        .collect()
+}
+
+fn action_reason(
+    library: &ReactionLibrary,
+    (set, id): ReactionTarget,
+    action: ReactionAction,
+) -> Option<&'static str> {
+    let members = set
+        .and_then(|set| library.sets().get(&set))
+        .map(|set| &set.reactions);
+    let position = members.and_then(|ids| ids.iter().position(|&member| member == id));
+    if !library.reactions().contains_key(&id) || (set.is_some() && position.is_none()) {
+        return Some("Select a reaction first.");
+    }
+    match action {
+        ReactionAction::MoveUp if position.is_none_or(|i| i == 0) => {
+            Some("There is no reaction above this one.")
+        }
+        ReactionAction::MoveDown
+            if position
+                .zip(members)
+                .is_none_or(|(i, ids)| i + 1 == ids.len()) =>
+        {
+            Some("There is no reaction below this one.")
+        }
+        ReactionAction::AddToSet if available_sets(library, id).is_empty() => {
+            Some("No other compatible reaction sets are available.")
+        }
+        _ => None,
+    }
+}
+
+fn reaction_menu(
+    ui: &mut Ui,
+    library: &ReactionLibrary,
+    target: ReactionTarget,
+) -> Option<crate::app::commands::CommandId> {
+    for action in ReactionAction::ALL {
+        let command = action.command();
+        if menu_bar::command(
+            ui,
+            &command,
+            action.menu_label(),
+            action_reason(library, target, action),
+            Check::None,
+        ) {
+            return Some(command.id);
+        }
+    }
+    None
+}
+
+fn parse_number(units: UnitDisplay, text: &str) -> Option<f64> {
+    // The canonical equation uses a period, even with localized input.
+    units
+        .parse_quantity(Quantity::Factor, text)
+        .or_else(|| text.parse::<f64>().ok().filter(|value| value.is_finite()))
+}
+
+fn input(chemistry: &Chemistry, definition: &ReactionDefinition) -> String {
+    if definition.coefficients().is_empty() {
+        return String::new();
+    }
+    chemistry.format(
+        definition.coefficients(),
+        definition.is_reversible(),
+        Notation::Input,
+    )
+}
+
+fn equation_form(
+    ui: &mut Ui,
+    draft: &mut Option<EquationDraft>,
+    definition: &mut ReactionDefinition,
+    chemistry: &Chemistry,
+    units: UnitDisplay,
+) {
+    let source = input(chemistry, definition);
+    if draft.as_ref().is_some_and(|draft| draft.source != source) {
+        *draft = None;
+    }
+    let mut text = draft
+        .as_ref()
+        .map_or_else(|| source.clone(), |draft| draft.text.clone());
+    let label = ui.label("Equation");
+    let field = ui
+        .add(
+            egui::TextEdit::singleline(&mut text)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(360.0)
+                .hint_text("CO + H2O = CO2 + H2"),
+        )
+        .labelled_by(label.id)
+        .on_hover_text("Use component names, IDs or formulas.");
+    if field.changed() {
+        *draft = (text != source).then(|| EquationDraft {
+            source: source.clone(),
+            text: text.clone(),
+        });
+        ui.ctx().request_repaint();
+    }
+    let parsed = chemistry.parse(&text, |s| parse_number(units, s));
+    let pending = text != source;
+    let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    if pending && let Err(error) = &parsed {
+        ui.colored_label(Theme::for_ui(ui).warning, error);
+    }
+    ui.label(match definition.kind() {
+        ReactionKind::Kinetic => "Use = for a reverse rate or -> for a forward-only rate.",
+        ReactionKind::Conversion => "Conversion reactions always use the forward direction.",
+        ReactionKind::Equilibrium => "Equilibrium reactions are always reversible.",
+    });
+    let balance = match (&parsed, pending) {
+        (Ok(parsed), true) => chemistry.balance(&parsed.coefficients),
+        (Err(_), true) => Balance::Problem("Check the equation.".into()),
+        (_, false) => chemistry.balance(definition.coefficients()),
+    };
+    ui.strong(format!("Element balance · {}", balance.line()));
+    let apply = ui.add_enabled(
+        pending && parsed.is_ok(),
+        egui::Button::new("Apply equation"),
+    );
+    if (apply.clicked() || enter)
+        && pending
+        && let Ok(parsed) = parsed
+    {
+        *definition.coefficients_mut() = parsed.coefficients;
+        definition.set_kinetic_reversible(parsed.reversible);
+        *draft = None;
+    }
+}
+
+fn structured_form(
+    ui: &mut Ui,
+    definition: &mut ReactionDefinition,
+    components: &[String],
+    units: UnitDisplay,
+) {
+    egui::CollapsingHeader::new("Edit components and coefficients")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(560.0));
+            let entries = definition.coefficients_mut();
+            if ui.available_width() >= 440.0 {
+                ui.columns(2, |columns| {
+                    coefficient_side(
+                        &mut columns[0],
+                        entries,
+                        components,
+                        units,
+                        -1.0,
+                        "Reactants",
+                    );
+                    coefficient_side(&mut columns[1], entries, components, units, 1.0, "Products");
+                });
+            } else {
+                coefficient_side(ui, entries, components, units, -1.0, "Reactants");
+                coefficient_side(ui, entries, components, units, 1.0, "Products");
+            }
+        });
+}
+
+fn coefficient_side(
+    ui: &mut Ui,
+    entries: &mut Vec<(String, f64)>,
+    components: &[String],
+    units: UnitDisplay,
+    sign: f64,
+    side: &str,
+) {
+    ui.push_id(side, |ui| {
+        ui.strong(side);
+        let mut invalid_input = false;
+        egui::Grid::new("coefficients")
+            .num_columns(3)
+            .max_col_width(144.0)
+            .show(ui, |ui| {
+                for (id, value) in entries
+                    .clone()
+                    .into_iter()
+                    .filter(|(_, value)| *value * sign > 0.0)
+                {
+                    let name = component_name(&id);
+                    let label = ui.label(&name);
+                    let field_id = ui.make_persistent_id(("coefficient", &id));
+                    let initial = units.decimal().format(value.abs().to_string());
+                    let mut text = ui
+                        .ctx()
+                        .data_mut(|data| data.remove_temp::<String>(field_id))
+                        .unwrap_or(initial);
+                    let response = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut text)
+                                .id(field_id)
+                                .desired_width(56.0),
+                        )
+                        .labelled_by(label.id);
+                    let parsed = parse_number(units, &text).filter(|v| *v > 0.0);
+                    if response.changed()
+                        && let Some(value) = parsed
+                    {
+                        set_entry(entries, &id, value * sign);
+                        ui.ctx().request_repaint();
+                    }
+                    if response.has_focus() {
+                        invalid_input = parsed.is_none();
+                        ui.ctx().data_mut(|data| data.insert_temp(field_id, text));
+                    }
+                    if ui
+                        .push_id(&id, |ui| {
+                            ui.small_button("×")
+                                .accessible_name(format!("Remove {name}"))
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        set_entry(entries, &id, 0.0);
+                        ui.ctx().request_repaint();
+                    }
+                    ui.end_row();
+                }
+            });
+        if invalid_input {
+            ui.colored_label(Theme::for_ui(ui).warning, "Enter a positive coefficient.");
+        }
+        let available: Vec<_> = components
+            .iter()
+            .filter(|id| {
+                !entries
+                    .iter()
+                    .any(|(member, value)| member == *id && *value != 0.0)
+            })
+            .collect();
+        ui.add_enabled_ui(!available.is_empty(), |ui| {
+            ComboBox::from_id_salt("add_component")
+                .width(132.0)
+                .selected_text("Add component")
+                .show_ui(ui, |ui| {
+                    for id in available {
+                        if ui
+                            .push_id(id, |ui| ui.selectable_label(false, component_name(id)))
+                            .inner
+                            .clicked()
+                        {
+                            set_entry(entries, id, sign);
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                })
+                .response
+                .accessible_name(format!("Add component to {}", side.to_ascii_lowercase()));
+        });
+    });
 }
 
 pub(super) fn set_picker(
@@ -393,6 +1059,7 @@ fn catalog_choice(
     ui: &mut Ui,
     components: &[String],
     supported: bool,
+    chemistry: &Chemistry,
 ) -> Option<&'static CatalogReaction> {
     if !supported {
         return None;
@@ -422,10 +1089,10 @@ fn catalog_choice(
                 ui.label("No database reactions match the selected components.");
             }
             for reaction in matching {
-                let preview = equation(&reaction.coefficients).replace(" → ", " -> ");
+                let preview = chemistry.format(&reaction.coefficients, false, Notation::Formula);
                 let caption = format!("{} · {preview}", reaction.name);
                 if ui
-                    .selectable_label(false, caption)
+                    .selectable_label(false, RichText::new(caption).monospace())
                     .on_hover_text(&reaction.source)
                     .clicked()
                 {
@@ -499,31 +1166,6 @@ fn entry_rows(
         }
         ui.end_row();
     }
-}
-
-/// `2 methane + oxygen → …` with unit coefficients omitted.
-pub(crate) fn equation(coefficients: &[(String, f64)]) -> String {
-    let side = |sign: f64| {
-        coefficients
-            .iter()
-            .filter(|(_, v)| v.is_finite() && *v * sign > 0.0)
-            .map(|(id, v)| {
-                let v = v.abs();
-                if v == 1.0 {
-                    id.clone()
-                } else {
-                    format!("{} {id}", trim(v))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" + ")
-    };
-    format!("{} → {}", side(-1.0), side(1.0))
-}
-
-fn trim(v: f64) -> String {
-    let s = format!("{v:.6}");
-    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 pub(super) fn extent_form(
@@ -780,13 +1422,6 @@ const BASES: [(ConcentrationBasis, &str); 6] = [
 ];
 
 fn kinetic_rows(ui: &mut Ui, r: &mut KineticReaction, components: &[String], theme: &Theme) {
-    entry_rows(
-        ui,
-        &mut r.coefficients,
-        components,
-        theme,
-        "Stoichiometric coefficient; 0 = not taking part",
-    );
     let phase = matches!(r.phase, ReactingPhase::Liquid) as usize;
     match choice(ui, "Phase", phase, &["Vapor", "Liquid"]) {
         Some(0) => r.phase = ReactingPhase::Vapor,
@@ -920,28 +1555,16 @@ fn kinetic_rows(ui: &mut Ui, r: &mut KineticReaction, components: &[String], the
 }
 
 fn definition_form(ui: &mut Ui, definition: &mut ReactionDefinition, components: &[String]) {
+    if matches!(definition, ReactionDefinition::Conversion(_)) {
+        return;
+    }
     let theme = Theme::for_ui(ui);
-    ui.label(RichText::new(equation(definition.coefficients())).monospace());
-    ui.label("Use negative coefficients for reactants and positive coefficients for products.");
     egui::Grid::new("reaction_definition")
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| match definition {
-            ReactionDefinition::Conversion(c) => entry_rows(
-                ui,
-                c,
-                components,
-                &theme,
-                "Stoichiometric coefficient; 0 = not taking part",
-            ),
+            ReactionDefinition::Conversion(_) => (),
             ReactionDefinition::Equilibrium(r) => {
-                entry_rows(
-                    ui,
-                    &mut r.coefficients,
-                    components,
-                    &theme,
-                    "Stoichiometric coefficient; 0 = not taking part",
-                );
                 let current = matches!(r.constant, EquilibriumConstant::Correlation(_)) as usize;
                 match choice(ui, "K from", current, &["Gibbs energies", "Correlation"]) {
                     Some(0) => r.constant = EquilibriumConstant::GibbsEnergy,
@@ -961,29 +1584,6 @@ fn definition_form(ui: &mut Ui, definition: &mut ReactionDefinition, components:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flowsheet_core::Reaction;
-
-    #[test]
-    fn equations_omit_unit_coefficients() {
-        let r = Reaction {
-            coefficients: vec![
-                ("methane".into(), -1.0),
-                ("oxygen".into(), -2.0),
-                ("carbon-dioxide".into(), 1.0),
-                ("water".into(), 2.0),
-            ],
-            extent: ReactionExtent::MolarExtent(None),
-        };
-        assert_eq!(
-            equation(&r.coefficients),
-            "methane + 2 oxygen → carbon-dioxide + 2 water"
-        );
-        let half = Reaction {
-            coefficients: vec![("ethane".into(), -1.0), ("oxygen".into(), -3.5)],
-            ..r
-        };
-        assert_eq!(equation(&half.coefficients), "ethane + 3.5 oxygen → ");
-    }
 
     #[test]
     fn zero_entries_are_not_stored() {
