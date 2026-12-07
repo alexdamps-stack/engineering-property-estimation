@@ -16,8 +16,8 @@ use flowsheet_core::{
 use flowsheet_project::{
     CubicVariantChoice, Currency, EditInputs, EnergyStreamResult, FeedFractions, Fingerprint,
     Fingerprints, InputIssue, InventoryControlStudy, PackageSelection, Project, ProjectClipboard,
-    ResultSet, StreamResult, UnitResult, UtilityCatalog, export_spreadsheet_csv, read_spreadsheet_csv,
-    write_atomically,
+    ResultSet, StreamResult, UnitResult, UtilityCatalog, export_spreadsheet_csv,
+    read_spreadsheet_csv, write_atomically,
 };
 
 use crate::inventory_control::InventoryControlSession;
@@ -969,11 +969,8 @@ impl Editor {
             return StreamPresentation::default();
         };
         let failure = self.unit_failure(stream.from.unit, fps).or_else(|| {
-            if self.fs.stream_medium(id) == Some(PortMedium::Energy) {
-                self.unit_failure(stream.to.unit, fps)
-            } else {
-                None
-            }
+            self.unit_failure(stream.to.unit, fps)
+                .filter(|_| self.fs.stream_medium(id) == Some(PortMedium::Energy))
         });
         if let Some(failure) = failure {
             return StreamPresentation {
