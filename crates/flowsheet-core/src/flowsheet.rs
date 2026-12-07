@@ -8,9 +8,10 @@ use crate::unit::{
     EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue, SpecProblem, Unit, UnitId,
     UnitKind, UnitSpec, ports_for,
 };
+use crate::units::SimpleLogicalSpec;
 use crate::units::simple_logical::{
     AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CalculatorSpec, LinkPlan, SetSource,
-    SetSpec, SpreadsheetCell, SpreadsheetSpec,
+    SetSpec, SpreadsheetCell, SpreadsheetSpec, UserUnitSpec,
 };
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
@@ -878,8 +879,18 @@ impl Flowsheet {
                 });
             }
             for issue in invalid {
+                let message = if issue.problem == SpecProblem::IncompleteModuleAssembly
+                    && let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(
+                        UserUnitSpec::ModuleAssembly(assembly),
+                    )) = &unit.spec
+                    && let Some(diagnostic) = assembly.diagnostic()
+                {
+                    format!("{} · Module assembly: {diagnostic}.", unit.name)
+                } else {
+                    format!("{}: {} {}.", unit.name, issue.field, issue.problem)
+                };
                 out.push(Diagnostic {
-                    message: format!("{}: {} {}.", unit.name, issue.field, issue.problem),
+                    message,
                     kind: DiagnosticKind::InvalidSpecification(unit.id, issue),
                 });
             }

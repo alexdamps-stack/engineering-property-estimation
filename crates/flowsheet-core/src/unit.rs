@@ -1380,6 +1380,8 @@ pub enum SpecProblem {
     /// A value lies outside a model-specific admissible range (for example a
     /// key recovery of exactly 1 or a multiple of minimum reflux of 1 or less).
     OutOfRange,
+    /// The module graph cannot be compiled for calculation.
+    IncompleteModuleAssembly,
 }
 
 impl fmt::Display for SpecProblem {
@@ -1406,6 +1408,7 @@ impl fmt::Display for SpecProblem {
             SpecProblem::NotAvailableForKind => "is not available for this unit kind",
             SpecProblem::CountOutOfRange => "is outside the admissible range",
             SpecProblem::OutOfRange => "is outside the admissible range",
+            SpecProblem::IncompleteModuleAssembly => "is incomplete or invalid",
         })
     }
 }

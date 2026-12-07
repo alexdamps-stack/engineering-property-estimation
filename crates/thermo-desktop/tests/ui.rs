@@ -4014,6 +4014,103 @@ fn desktop_equation_model_loads_a_starter_and_solves_it() {
 }
 
 #[test]
+fn incomplete_module_graph_blocks_solve_and_explains_the_missing_role() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::UnitStatus;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Builder readiness test",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 160.0));
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(390.0, 160.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: Some(500_000.0),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![1.0]);
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(unit, 0))
+        .unwrap();
+    ed.fs
+        .connect(PortRef::new(unit, 1), PortRef::new(product, 0))
+        .unwrap();
+
+    let starter = ModuleAssemblySpec::heater_starter();
+    let set_graph = |ed: &mut thermo_desktop::editor::Editor, graph| {
+        ed.fs.set_spec(
+            unit,
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+                graph,
+            ))),
+        );
+    };
+    set_graph(
+        ed,
+        ModuleAssemblySpec {
+            modules: starter.modules[..1].to_vec(),
+            ..Default::default()
+        },
+    );
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness(app, egui::Theme::Light);
+    let diagnostic = "add a Process outlet module";
+    assert_eq!(
+        h.state().editor().fs.unit_status(unit),
+        Some(UnitStatus::Underspecified)
+    );
+    h.get_by_label_contains("Underspecified");
+    let solve = h.get_by_label("Solve (F5)");
+    assert!(solve.accesskit_node().is_disabled());
+    let reason = solve
+        .accesskit_node()
+        .data()
+        .description()
+        .unwrap()
+        .to_owned();
+    assert!(reason.contains(diagnostic));
+    key(&mut h, Key::F5);
+    assert!(!h.state().editor().is_solving());
+    assert!(h.state().editor().failure.is_none());
+    h.get_by_label_contains("Messages, ").click();
+    h.run();
+    h.get_by_role_and_label(Role::Link, &format!("! {reason}"));
+    h.get_by_label("Open model builder").click();
+    h.run();
+    h.get_by_label("! Underspecified");
+    h.get_by_label(diagnostic);
+
+    set_graph(h.state_mut().editor_mut(), starter);
+    h.run();
+    h.get_by_label("- Ready (not solved)");
+    assert!(!h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    assert!(
+        h.state()
+            .editor()
+            .results
+            .as_ref()
+            .unwrap()
+            .units
+            .contains_key(&unit)
+    );
+}
+
+#[test]
 fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     use egui::accesskit::Role;
     use flowsheet_core::units::SimpleLogicalSpec;
