@@ -162,7 +162,7 @@ fn air_cooler_rated_fan_round_trips_and_reports_shaft_work() {
     assert!((fan_power - 2_214.195_991_780_71).abs() < 1e-8);
 
     let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
-    assert_eq!(saved["format_version"], 4);
+    assert_eq!(saved["format_version"], 5);
     let unit = saved["units"]
         .as_array_mut()
         .unwrap()
@@ -416,7 +416,7 @@ fn legacy_exchanger_fixed_approaches_round_trip_and_close_both_passes() {
         );
         let json = project.to_json().unwrap();
         let record: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(record["format_version"], 4);
+        assert_eq!(record["format_version"], 5);
         project = Project::from_json(&json).unwrap();
         assert_eq!(project.to_json().unwrap(), json);
         let result = solve_project(
@@ -550,7 +550,7 @@ fn legacy_v4_heat_transport_records_load_with_inputs_unset() {
             line = ProcessLine::new(kind, line.project.package, vec![1.0], 360.0, 2e6, 25.0);
         }
         let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
-        assert_eq!(saved["format_version"], 4);
+        assert_eq!(saved["format_version"], 5);
         let unit = saved["units"]
             .as_array_mut()
             .unwrap()

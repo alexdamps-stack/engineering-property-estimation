@@ -1,14 +1,22 @@
-//! Format 4 records of the equilibrium, Gibbs and kinetic reactor
+//! Project file records of the reaction library and reactor
 //! specifications (JSON spelling in SI units; `null` means unset).
 
 use flowsheet_core::{
     Arrhenius, BatchThermal, ConcentrationBasis, Correlation, EquilibriumConstant,
-    EquilibriumOptions, EquilibriumReaction, FugacityBasis, KineticReaction, Kinetics, LhhwTerm,
-    LiquidVolumeBasis, PlugFlowThermal, RateBasis, RateLaw, RateTerm, ReactingPhase,
+    EquilibriumOptions, EquilibriumReaction, FugacityBasis, KineticOptions, KineticReaction,
+    Kinetics, LhhwTerm, LiquidVolumeBasis, PlugFlowThermal, RateBasis, RateLaw, RateTerm,
+    ReactingPhase,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::records::CoefficientRecord;
+use crate::records::{
+    CoefficientRecord, ReactionRecord, SpecRecord, ThermalRecord, check_identifier,
+};
+use flowsheet_core::{
+    NamedReaction, ReactionDefinition, ReactionId, ReactionKind, ReactionLibrary, ReactionSet,
+    ReactionSetId, ResolvedReactions, UnitSpec,
+};
+use std::collections::BTreeMap;
 
 pub(crate) fn coefficients_to(c: Vec<(String, f64)>) -> Vec<CoefficientRecord> {
     c.into_iter()
@@ -176,6 +184,32 @@ pub(crate) struct KineticsRecord {
     pub liquid_volume: LiquidVolumeRecord,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KineticOptionsRecord {
+    pub catalyst_bulk_density_kg_m3: Option<f64>,
+    #[serde(default, skip_serializing_if = "LiquidVolumeRecord::is_default")]
+    pub liquid_volume: LiquidVolumeRecord,
+}
+
+impl From<KineticOptions> for KineticOptionsRecord {
+    fn from(options: KineticOptions) -> Self {
+        Self {
+            catalyst_bulk_density_kg_m3: options.catalyst_bulk_density_kg_m3,
+            liquid_volume: options.liquid_volume.into(),
+        }
+    }
+}
+
+impl From<KineticOptionsRecord> for KineticOptions {
+    fn from(options: KineticOptionsRecord) -> Self {
+        Self {
+            catalyst_bulk_density_kg_m3: options.catalyst_bulk_density_kg_m3,
+            liquid_volume: options.liquid_volume.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LiquidVolumeRecord {
@@ -322,54 +356,8 @@ impl From<Kinetics> for KineticsRecord {
     fn from(k: Kinetics) -> Self {
         Self {
             catalyst_bulk_density_kg_m3: k.catalyst_bulk_density_kg_m3,
-            liquid_volume: match k.liquid_volume {
-                LiquidVolumeBasis::EquationOfState => LiquidVolumeRecord::EquationOfState,
-                LiquidVolumeBasis::EngineeringDensity => LiquidVolumeRecord::EngineeringDensity,
-            },
-            reactions: k
-                .reactions
-                .into_iter()
-                .map(|r| KineticReactionRecord {
-                    coefficients: coefficients_to(r.coefficients),
-                    phase: match r.phase {
-                        ReactingPhase::Vapor => PhaseRecord::Vapor,
-                        ReactingPhase::Liquid => PhaseRecord::Liquid,
-                    },
-                    basis: match r.basis {
-                        ConcentrationBasis::MolarConcentration => {
-                            BasisRecord::MolarConcentrationMolM3
-                        }
-                        ConcentrationBasis::MassConcentration => BasisRecord::MassConcentrationKgM3,
-                        ConcentrationBasis::MoleFraction => BasisRecord::MoleFraction,
-                        ConcentrationBasis::MassFraction => BasisRecord::MassFraction,
-                        ConcentrationBasis::PartialPressure => BasisRecord::PartialPressurePa,
-                        ConcentrationBasis::Fugacity => BasisRecord::FugacityPa,
-                    },
-                    rate_basis: match r.rate_basis {
-                        RateBasis::ReactorVolume => RateBasisRecord::ReactorVolume,
-                        RateBasis::CatalystMass => RateBasisRecord::CatalystMass,
-                    },
-                    rate: match r.rate {
-                        RateLaw::PowerLaw { forward, reverse } => RateLawRecord::PowerLaw {
-                            forward: term_to(forward),
-                            reverse: reverse.map(term_to),
-                        },
-                        RateLaw::Lhhw {
-                            kinetic,
-                            driving_forward,
-                            driving_reverse,
-                            adsorption,
-                            exponent,
-                        } => RateLawRecord::Lhhw {
-                            kinetic: kinetic.into(),
-                            driving_forward: lhhw_to(driving_forward),
-                            driving_reverse: driving_reverse.map(lhhw_to),
-                            adsorption: adsorption.into_iter().map(lhhw_to).collect(),
-                            exponent,
-                        },
-                    },
-                })
-                .collect(),
+            liquid_volume: k.liquid_volume.into(),
+            reactions: k.reactions.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -378,54 +366,8 @@ impl From<KineticsRecord> for Kinetics {
     fn from(k: KineticsRecord) -> Self {
         Self {
             catalyst_bulk_density_kg_m3: k.catalyst_bulk_density_kg_m3,
-            liquid_volume: match k.liquid_volume {
-                LiquidVolumeRecord::EquationOfState => LiquidVolumeBasis::EquationOfState,
-                LiquidVolumeRecord::EngineeringDensity => LiquidVolumeBasis::EngineeringDensity,
-            },
-            reactions: k
-                .reactions
-                .into_iter()
-                .map(|r| KineticReaction {
-                    coefficients: coefficients_from(r.coefficients),
-                    phase: match r.phase {
-                        PhaseRecord::Vapor => ReactingPhase::Vapor,
-                        PhaseRecord::Liquid => ReactingPhase::Liquid,
-                    },
-                    basis: match r.basis {
-                        BasisRecord::MolarConcentrationMolM3 => {
-                            ConcentrationBasis::MolarConcentration
-                        }
-                        BasisRecord::MassConcentrationKgM3 => ConcentrationBasis::MassConcentration,
-                        BasisRecord::MoleFraction => ConcentrationBasis::MoleFraction,
-                        BasisRecord::MassFraction => ConcentrationBasis::MassFraction,
-                        BasisRecord::PartialPressurePa => ConcentrationBasis::PartialPressure,
-                        BasisRecord::FugacityPa => ConcentrationBasis::Fugacity,
-                    },
-                    rate_basis: match r.rate_basis {
-                        RateBasisRecord::ReactorVolume => RateBasis::ReactorVolume,
-                        RateBasisRecord::CatalystMass => RateBasis::CatalystMass,
-                    },
-                    rate: match r.rate {
-                        RateLawRecord::PowerLaw { forward, reverse } => RateLaw::PowerLaw {
-                            forward: term_from(forward),
-                            reverse: reverse.map(term_from),
-                        },
-                        RateLawRecord::Lhhw {
-                            kinetic,
-                            driving_forward,
-                            driving_reverse,
-                            adsorption,
-                            exponent,
-                        } => RateLaw::Lhhw {
-                            kinetic: kinetic.into(),
-                            driving_forward: lhhw_from(driving_forward),
-                            driving_reverse: driving_reverse.map(lhhw_from),
-                            adsorption: adsorption.into_iter().map(lhhw_from).collect(),
-                            exponent,
-                        },
-                    },
-                })
-                .collect(),
+            liquid_volume: k.liquid_volume.into(),
+            reactions: k.reactions.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -482,8 +424,8 @@ impl From<BatchThermalRecord> for BatchThermal {
 
 // ----- numbers for the finite-value check -----
 
-pub(crate) fn kinetics_numbers(k: &KineticsRecord) -> Vec<Option<f64>> {
-    let mut v = vec![k.catalyst_bulk_density_kg_m3];
+fn kinetic_numbers(r: &KineticReactionRecord) -> Vec<Option<f64>> {
+    let mut v = Vec::new();
     let arrhenius = |v: &mut Vec<Option<f64>>, a: &ArrheniusRecord| {
         v.extend([
             a.pre_exponential,
@@ -498,7 +440,7 @@ pub(crate) fn kinetics_numbers(k: &KineticsRecord) -> Vec<Option<f64>> {
         v.extend([t.constant.a, t.constant.b, t.constant.c, t.constant.d].map(Some));
         orders(v, &t.orders);
     };
-    for r in &k.reactions {
+    {
         v.extend(r.coefficients.iter().map(|c| Some(c.coefficient)));
         match &r.rate {
             RateLawRecord::PowerLaw { forward, reverse } => {
@@ -528,16 +470,524 @@ pub(crate) fn kinetics_numbers(k: &KineticsRecord) -> Vec<Option<f64>> {
     v
 }
 
-pub(crate) fn equilibrium_numbers(
-    reactions: &[EquilibriumReactionRecord],
-    options: &EquilibriumOptionsRecord,
-) -> Vec<Option<f64>> {
-    let mut v = vec![Some(options.temperature_approach_k)];
-    for r in reactions {
-        v.extend(r.coefficients.iter().map(|c| Some(c.coefficient)));
-        if let ConstantRecord::Correlation(c) = r.constant {
-            v.extend([c.a, c.b, c.c, c.d].map(Some));
+/// Format 4 reactor records, also used to preserve numerical fingerprints on migration.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum LegacyReactorSpec {
+    ConversionReactor {
+        reactions: Vec<ReactionRecord>,
+        thermal: ThermalRecord,
+        pressure_drop_pa: f64,
+    },
+    EquilibriumReactor {
+        reactions: Vec<EquilibriumReactionRecord>,
+        equilibrium: EquilibriumOptionsRecord,
+        thermal: ThermalRecord,
+        pressure_drop_pa: f64,
+    },
+    Cstr {
+        kinetics: KineticsRecord,
+        volume_m3: Option<f64>,
+        thermal: ThermalRecord,
+        pressure_drop_pa: f64,
+    },
+    PlugFlow {
+        kinetics: KineticsRecord,
+        length_m: Option<f64>,
+        diameter_m: Option<f64>,
+        thermal: PlugFlowThermalRecord,
+        pressure_drop_pa: f64,
+    },
+    Batch {
+        kinetics: KineticsRecord,
+        reaction_time_s: Option<f64>,
+        thermal: BatchThermalRecord,
+    },
+}
+
+impl From<KineticReaction> for KineticReactionRecord {
+    fn from(r: KineticReaction) -> Self {
+        Self {
+            coefficients: coefficients_to(r.coefficients),
+            phase: match r.phase {
+                ReactingPhase::Vapor => PhaseRecord::Vapor,
+                ReactingPhase::Liquid => PhaseRecord::Liquid,
+            },
+            basis: match r.basis {
+                ConcentrationBasis::MolarConcentration => BasisRecord::MolarConcentrationMolM3,
+                ConcentrationBasis::MassConcentration => BasisRecord::MassConcentrationKgM3,
+                ConcentrationBasis::MoleFraction => BasisRecord::MoleFraction,
+                ConcentrationBasis::MassFraction => BasisRecord::MassFraction,
+                ConcentrationBasis::PartialPressure => BasisRecord::PartialPressurePa,
+                ConcentrationBasis::Fugacity => BasisRecord::FugacityPa,
+            },
+            rate_basis: match r.rate_basis {
+                RateBasis::ReactorVolume => RateBasisRecord::ReactorVolume,
+                RateBasis::CatalystMass => RateBasisRecord::CatalystMass,
+            },
+            rate: match r.rate {
+                RateLaw::PowerLaw { forward, reverse } => RateLawRecord::PowerLaw {
+                    forward: term_to(forward),
+                    reverse: reverse.map(term_to),
+                },
+                RateLaw::Lhhw {
+                    kinetic,
+                    driving_forward,
+                    driving_reverse,
+                    adsorption,
+                    exponent,
+                } => RateLawRecord::Lhhw {
+                    kinetic: kinetic.into(),
+                    driving_forward: lhhw_to(driving_forward),
+                    driving_reverse: driving_reverse.map(lhhw_to),
+                    adsorption: adsorption.into_iter().map(lhhw_to).collect(),
+                    exponent,
+                },
+            },
         }
     }
-    v
+}
+
+impl From<KineticReactionRecord> for KineticReaction {
+    fn from(r: KineticReactionRecord) -> Self {
+        Self {
+            coefficients: coefficients_from(r.coefficients),
+            phase: match r.phase {
+                PhaseRecord::Vapor => ReactingPhase::Vapor,
+                PhaseRecord::Liquid => ReactingPhase::Liquid,
+            },
+            basis: match r.basis {
+                BasisRecord::MolarConcentrationMolM3 => ConcentrationBasis::MolarConcentration,
+                BasisRecord::MassConcentrationKgM3 => ConcentrationBasis::MassConcentration,
+                BasisRecord::MoleFraction => ConcentrationBasis::MoleFraction,
+                BasisRecord::MassFraction => ConcentrationBasis::MassFraction,
+                BasisRecord::PartialPressurePa => ConcentrationBasis::PartialPressure,
+                BasisRecord::FugacityPa => ConcentrationBasis::Fugacity,
+            },
+            rate_basis: match r.rate_basis {
+                RateBasisRecord::ReactorVolume => RateBasis::ReactorVolume,
+                RateBasisRecord::CatalystMass => RateBasis::CatalystMass,
+            },
+            rate: match r.rate {
+                RateLawRecord::PowerLaw { forward, reverse } => RateLaw::PowerLaw {
+                    forward: term_from(forward),
+                    reverse: reverse.map(term_from),
+                },
+                RateLawRecord::Lhhw {
+                    kinetic,
+                    driving_forward,
+                    driving_reverse,
+                    adsorption,
+                    exponent,
+                } => RateLaw::Lhhw {
+                    kinetic: kinetic.into(),
+                    driving_forward: lhhw_from(driving_forward),
+                    driving_reverse: driving_reverse.map(lhhw_from),
+                    adsorption: adsorption.into_iter().map(lhhw_from).collect(),
+                    exponent,
+                },
+            },
+        }
+    }
+}
+
+impl From<LiquidVolumeBasis> for LiquidVolumeRecord {
+    fn from(basis: LiquidVolumeBasis) -> Self {
+        match basis {
+            LiquidVolumeBasis::EquationOfState => Self::EquationOfState,
+            LiquidVolumeBasis::EngineeringDensity => Self::EngineeringDensity,
+        }
+    }
+}
+
+impl From<LiquidVolumeRecord> for LiquidVolumeBasis {
+    fn from(basis: LiquidVolumeRecord) -> Self {
+        match basis {
+            LiquidVolumeRecord::EquationOfState => Self::EquationOfState,
+            LiquidVolumeRecord::EngineeringDensity => Self::EngineeringDensity,
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReactionLibraryRecord {
+    reactions: BTreeMap<u64, NamedReactionRecord>,
+    sets: BTreeMap<u64, ReactionSetRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedReactionRecord {
+    name: String,
+    definition: ReactionDefinitionRecord,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    content = "reaction",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum ReactionDefinitionRecord {
+    Conversion(Vec<CoefficientRecord>),
+    Equilibrium(EquilibriumReactionRecord),
+    Kinetic(KineticReactionRecord),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReactionSetRecord {
+    name: String,
+    kind: ReactionKindRecord,
+    reactions: Vec<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReactionKindRecord {
+    Conversion,
+    Equilibrium,
+    Kinetic,
+}
+
+impl From<&ReactionLibrary> for ReactionLibraryRecord {
+    fn from(library: &ReactionLibrary) -> Self {
+        let reactions = library
+            .reactions()
+            .iter()
+            .map(|(id, r)| {
+                let definition = match r.definition.clone() {
+                    ReactionDefinition::Conversion(c) => {
+                        ReactionDefinitionRecord::Conversion(coefficients_to(c))
+                    }
+                    ReactionDefinition::Equilibrium(r) => {
+                        ReactionDefinitionRecord::Equilibrium(r.into())
+                    }
+                    ReactionDefinition::Kinetic(r) => ReactionDefinitionRecord::Kinetic(r.into()),
+                };
+                (
+                    id.0,
+                    NamedReactionRecord {
+                        name: r.name.clone(),
+                        definition,
+                    },
+                )
+            })
+            .collect();
+        let sets = library
+            .sets()
+            .iter()
+            .map(|(id, set)| {
+                (
+                    id.0,
+                    ReactionSetRecord {
+                        name: set.name.clone(),
+                        kind: match set.kind {
+                            ReactionKind::Conversion => ReactionKindRecord::Conversion,
+                            ReactionKind::Equilibrium => ReactionKindRecord::Equilibrium,
+                            ReactionKind::Kinetic => ReactionKindRecord::Kinetic,
+                        },
+                        reactions: set.reactions.iter().map(|id| id.0).collect(),
+                    },
+                )
+            })
+            .collect();
+        Self { reactions, sets }
+    }
+}
+
+impl From<ReactionLibraryRecord> for ReactionLibrary {
+    fn from(library: ReactionLibraryRecord) -> Self {
+        Self::restore(
+            library
+                .reactions
+                .into_iter()
+                .map(|(id, r)| {
+                    (
+                        ReactionId(id),
+                        NamedReaction {
+                            name: r.name,
+                            definition: match r.definition {
+                                ReactionDefinitionRecord::Conversion(c) => {
+                                    ReactionDefinition::Conversion(coefficients_from(c))
+                                }
+                                ReactionDefinitionRecord::Equilibrium(r) => {
+                                    ReactionDefinition::Equilibrium(r.into())
+                                }
+                                ReactionDefinitionRecord::Kinetic(r) => {
+                                    ReactionDefinition::Kinetic(r.into())
+                                }
+                            },
+                        },
+                    )
+                })
+                .collect(),
+            library
+                .sets
+                .into_iter()
+                .map(|(id, set)| {
+                    (
+                        ReactionSetId(id),
+                        ReactionSet {
+                            name: set.name,
+                            kind: match set.kind {
+                                ReactionKindRecord::Conversion => ReactionKind::Conversion,
+                                ReactionKindRecord::Equilibrium => ReactionKind::Equilibrium,
+                                ReactionKindRecord::Kinetic => ReactionKind::Kinetic,
+                            },
+                            reactions: set.reactions.into_iter().map(ReactionId).collect(),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+impl ReactionLibraryRecord {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.reactions.is_empty() && self.sets.is_empty()
+    }
+
+    pub(crate) fn check_identifiers(&self) -> Result<(), String> {
+        for &id in self.reactions.keys() {
+            check_identifier(id, "reaction ID")?;
+        }
+        for (&id, set) in &self.sets {
+            check_identifier(id, "reaction set ID")?;
+            for &reaction in &set.reactions {
+                check_identifier(reaction, "set member reaction ID")
+                    .map_err(|e| format!("reaction set {}: {e}", set.name))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn first_non_finite(&self) -> Option<&str> {
+        self.reactions.values().find_map(|r| {
+            let invalid = match &r.definition {
+                ReactionDefinitionRecord::Conversion(c) => invalid_coefficients(c),
+                ReactionDefinitionRecord::Equilibrium(r) => {
+                    invalid_coefficients(&r.coefficients)
+                        || match r.constant {
+                            ConstantRecord::GibbsEnergy => false,
+                            ConstantRecord::Correlation(c) => {
+                                [c.a, c.b, c.c, c.d].iter().any(|v| !v.is_finite())
+                            }
+                        }
+                }
+                ReactionDefinitionRecord::Kinetic(r) => kinetic_numbers(r)
+                    .into_iter()
+                    .flatten()
+                    .any(|v| !v.is_finite()),
+            };
+            invalid.then_some(r.name.as_str())
+        })
+    }
+}
+
+pub(crate) fn check_reactor_identifiers(spec: &UnitSpec) -> Result<(), String> {
+    if let Some((_, Some(set))) = spec.reaction_set() {
+        check_identifier(set.0, "reaction set reference")?;
+    }
+    if let UnitSpec::ConversionReactor { extents, .. } = spec {
+        for reaction in extents.keys() {
+            check_identifier(reaction.0, "extent reaction ID")?;
+        }
+    }
+    Ok(())
+}
+
+fn invalid_coefficients(coefficients: &[CoefficientRecord]) -> bool {
+    coefficients.iter().any(|c| !c.coefficient.is_finite())
+}
+
+impl LegacyReactorSpec {
+    pub(crate) fn from_resolved(spec: SpecRecord, resolved: ResolvedReactions) -> Option<Self> {
+        Some(match (spec, resolved) {
+            (
+                SpecRecord::ConversionReactor {
+                    thermal,
+                    pressure_drop_pa,
+                    ..
+                },
+                ResolvedReactions::Conversion(reactions),
+            ) => Self::ConversionReactor {
+                reactions: reactions
+                    .into_iter()
+                    .map(|r| ReactionRecord {
+                        coefficients: coefficients_to(r.coefficients),
+                        extent: r.extent.into(),
+                    })
+                    .collect(),
+                thermal,
+                pressure_drop_pa,
+            },
+            (
+                SpecRecord::EquilibriumReactor {
+                    equilibrium,
+                    thermal,
+                    pressure_drop_pa,
+                    ..
+                },
+                ResolvedReactions::Equilibrium(reactions),
+            ) => Self::EquilibriumReactor {
+                reactions: reactions.into_iter().map(Into::into).collect(),
+                equilibrium,
+                thermal,
+                pressure_drop_pa,
+            },
+            (
+                SpecRecord::Cstr {
+                    volume_m3,
+                    thermal,
+                    pressure_drop_pa,
+                    ..
+                },
+                ResolvedReactions::Kinetic(kinetics),
+            ) => Self::Cstr {
+                kinetics: kinetics.into(),
+                volume_m3,
+                thermal,
+                pressure_drop_pa,
+            },
+            (
+                SpecRecord::PlugFlow {
+                    length_m,
+                    diameter_m,
+                    thermal,
+                    pressure_drop_pa,
+                    ..
+                },
+                ResolvedReactions::Kinetic(kinetics),
+            ) => Self::PlugFlow {
+                kinetics: kinetics.into(),
+                length_m,
+                diameter_m,
+                thermal,
+                pressure_drop_pa,
+            },
+            (
+                SpecRecord::Batch {
+                    reaction_time_s,
+                    thermal,
+                    ..
+                },
+                ResolvedReactions::Kinetic(kinetics),
+            ) => Self::Batch {
+                kinetics: kinetics.into(),
+                reaction_time_s,
+                thermal,
+            },
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn migrate(self, tag: &str, library: &mut ReactionLibrary) -> SpecRecord {
+        let kind = match self {
+            Self::ConversionReactor { .. } => ReactionKind::Conversion,
+            Self::EquilibriumReactor { .. } => ReactionKind::Equilibrium,
+            _ => ReactionKind::Kinetic,
+        };
+        let set = library
+            .add_set(tag.to_owned(), kind)
+            .expect("migration starts with empty library");
+        let reaction_set = Some(set.0);
+        let mut count = 0;
+        let mut add = |definition| {
+            count += 1;
+            let name = format!("{tag} reaction {count}");
+            let id = library
+                .add_reaction(NamedReaction { name, definition })
+                .expect("file size bounds reaction count");
+            library.include(set, id);
+            id.0
+        };
+        let mut kinetics_to_options = |k: KineticsRecord| {
+            for r in k.reactions {
+                add(ReactionDefinition::Kinetic(r.into()));
+            }
+            KineticOptionsRecord {
+                catalyst_bulk_density_kg_m3: k.catalyst_bulk_density_kg_m3,
+                liquid_volume: k.liquid_volume,
+            }
+        };
+        match self {
+            Self::ConversionReactor {
+                reactions,
+                thermal,
+                pressure_drop_pa,
+            } => SpecRecord::ConversionReactor {
+                reaction_set,
+                extents: reactions
+                    .into_iter()
+                    .map(|r| {
+                        (
+                            add(ReactionDefinition::Conversion(coefficients_from(
+                                r.coefficients,
+                            )))
+                            .to_string(),
+                            r.extent,
+                        )
+                    })
+                    .collect(),
+                thermal,
+                pressure_drop_pa,
+            },
+            Self::EquilibriumReactor {
+                reactions,
+                equilibrium,
+                thermal,
+                pressure_drop_pa,
+            } => {
+                for r in reactions {
+                    add(ReactionDefinition::Equilibrium(r.into()));
+                }
+                SpecRecord::EquilibriumReactor {
+                    reaction_set,
+                    equilibrium,
+                    thermal,
+                    pressure_drop_pa,
+                }
+            }
+            Self::Cstr {
+                kinetics,
+                volume_m3,
+                thermal,
+                pressure_drop_pa,
+            } => SpecRecord::Cstr {
+                reaction_set,
+                kinetics: kinetics_to_options(kinetics),
+                volume_m3,
+                thermal,
+                pressure_drop_pa,
+            },
+            Self::PlugFlow {
+                kinetics,
+                length_m,
+                diameter_m,
+                thermal,
+                pressure_drop_pa,
+            } => SpecRecord::PlugFlow {
+                reaction_set,
+                kinetics: kinetics_to_options(kinetics),
+                length_m,
+                diameter_m,
+                thermal,
+                pressure_drop_pa,
+            },
+            Self::Batch {
+                kinetics,
+                reaction_time_s,
+                thermal,
+            } => SpecRecord::Batch {
+                reaction_set,
+                kinetics: kinetics_to_options(kinetics),
+                reaction_time_s,
+                thermal,
+            },
+        }
+    }
 }

@@ -4,8 +4,9 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::{
-    Arrhenius, ConcentrationBasis, EnergySourceDuty, KineticReaction, Kinetics, LiquidVolumeBasis,
-    PortRef, PressureRise, RateBasis, RateLaw, RateTerm, ReactingPhase, SeparatorThermal, StreamId,
+    Arrhenius, ConcentrationBasis, EnergySourceDuty, KineticOptions, KineticReaction,
+    LiquidVolumeBasis, NamedReaction, PortRef, PressureRise, RateBasis, RateLaw, RateTerm,
+    ReactingPhase, ReactionDefinition, ReactionKind, ReactionLibrary, SeparatorThermal, StreamId,
     UnitId, UnitKind, UnitSpec,
 };
 use flowsheet_project::{CubicVariantChoice, PackageSelection, Project, ResultSet, solve_project};
@@ -267,32 +268,44 @@ fn liquid_cstr(basis: LiquidVolumeBasis, t: f64, z: Vec<f64>) -> (Project, UnitI
     );
     project.feeds.insert(feed, z);
     let reactor = fs.add_unit(UnitKind::Cstr);
+    let mut library = ReactionLibrary::default();
+    let set = library
+        .add_set("Liquid kinetics".into(), ReactionKind::Kinetic)
+        .unwrap();
+    let reaction = library
+        .add_reaction(NamedReaction {
+            name: "Reaction 1".into(),
+            definition: ReactionDefinition::Kinetic(KineticReaction {
+                coefficients: vec![
+                    ("ethane".into(), -2.0),
+                    ("methane".into(), 1.0),
+                    ("propane".into(), 1.0),
+                ],
+                phase: ReactingPhase::Liquid,
+                basis: ConcentrationBasis::MolarConcentration,
+                rate_basis: RateBasis::ReactorVolume,
+                rate: RateLaw::PowerLaw {
+                    forward: RateTerm {
+                        constant: Arrhenius {
+                            pre_exponential: Some(1e-4),
+                            ..Default::default()
+                        },
+                        orders: vec![("ethane".into(), 1.0)],
+                    },
+                    reverse: None,
+                },
+            }),
+        })
+        .unwrap();
+    assert!(library.include(set, reaction));
+    fs.set_reactions(library);
     fs.set_spec(
         reactor,
         UnitSpec::Cstr {
-            kinetics: Kinetics {
-                reactions: vec![KineticReaction {
-                    coefficients: vec![
-                        ("ethane".into(), -2.0),
-                        ("methane".into(), 1.0),
-                        ("propane".into(), 1.0),
-                    ],
-                    phase: ReactingPhase::Liquid,
-                    basis: ConcentrationBasis::MolarConcentration,
-                    rate_basis: RateBasis::ReactorVolume,
-                    rate: RateLaw::PowerLaw {
-                        forward: RateTerm {
-                            constant: Arrhenius {
-                                pre_exponential: Some(1e-4),
-                                ..Default::default()
-                            },
-                            orders: vec![("ethane".into(), 1.0)],
-                        },
-                        reverse: None,
-                    },
-                }],
-                catalyst_bulk_density_kg_m3: None,
+            reaction_set: Some(set),
+            kinetics: KineticOptions {
                 liquid_volume: basis,
+                ..Default::default()
             },
             volume_m3: Some(0.05),
             thermal: SeparatorThermal::OutletTemperature(Some(t)),

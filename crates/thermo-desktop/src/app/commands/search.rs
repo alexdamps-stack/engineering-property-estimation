@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use super::{Check, CommandId, FlowsheetApp};
-use crate::{canvas, canvas_dialog::selection_items, editor::Selection};
+use crate::{canvas, canvas_dialog::selection_items, editor::Selection, ui_style};
 
 pub(in crate::app) struct SearchDialog {
     query: String,
@@ -282,7 +282,7 @@ impl SearchResult {
             description.push_str(". ");
             description.push_str(reason);
         }
-        let mut button = Button::selectable(selected, label)
+        let mut button = Button::selectable(selected, ui_style::button_text(ui, &label))
             .min_size(egui::vec2(
                 ui.available_width(),
                 ui.spacing().interact_size.y,

@@ -13,10 +13,10 @@ use flowsheet_core::units::simple_logical::{
     SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
     StreamCutterSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
 };
-use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
+use flowsheet_core::{SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
 
-use super::{ThermalRecord, count_in};
+use super::{ThermalRecord, check_identifier as check_link_id, count_in};
 
 fn default_inlets() -> u16 {
     SelectorSpec::default().inlets
@@ -31,14 +31,6 @@ fn adiabatic() -> ThermalRecord {
 pub(crate) enum CutterDestinationRecord {
     Project,
     Alternate,
-}
-
-fn check_link_id(value: u64, field: &str) -> Result<(), String> {
-    if (1..=MAX_IDENTIFIER).contains(&value) {
-        Ok(())
-    } else {
-        Err(format!("{field} {value} is outside 1..={MAX_IDENTIFIER}"))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

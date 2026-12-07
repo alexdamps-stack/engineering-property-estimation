@@ -385,7 +385,7 @@ fn legacy_project_records_keep_ports_and_send_one_liquid_to_light_outlet() {
         let mut line = VesselLine::new(kind, nrtl(), vec![1.0, 0.0], 310.0, 2e5, FLOW);
         line.set(SeparatorThermal::Duty(Some(100.0)), 1e5);
         let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
-        assert_eq!(saved["format_version"], 4);
+        assert_eq!(saved["format_version"], 5);
         let vessel = saved["units"]
             .as_array_mut()
             .unwrap()

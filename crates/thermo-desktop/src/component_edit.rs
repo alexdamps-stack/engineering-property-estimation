@@ -6,7 +6,9 @@ use flowsheet_core::units::columns::{
     BottomSpecification, FractionatorBottom, FractionatorTop, TopSpecification,
 };
 use flowsheet_core::units::{ColumnSpec, SimpleLogicalSpec};
-use flowsheet_core::{Flowsheet, RateLaw, ReactionExtent, UnitKind, UnitSpec};
+use flowsheet_core::{
+    Flowsheet, RateLaw, ReactionDefinition, ReactionExtent, ReactionLibrary, UnitKind, UnitSpec,
+};
 use flowsheet_project::{FeedFractions, PackageSelection};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
@@ -208,7 +210,7 @@ impl ComponentEdit {
                     let references: Vec<_> = removed_ids
                         .iter()
                         .copied()
-                        .filter(|id| reactor_references(&spec, id))
+                        .filter(|id| reactor_references(&spec, ed.fs.reactions(), id))
                         .collect();
                     if !references.is_empty() {
                         effects.push(format!(
@@ -314,35 +316,47 @@ fn clear_target(
 
 /// Chemistry is already keyed by name, and the reactor forms expose unknown
 /// names for repair. Keep whole reactions rather than rewriting the chemistry.
-fn reactor_references(spec: &UnitSpec, id: &str) -> bool {
+fn reactor_references(spec: &UnitSpec, library: &ReactionLibrary, id: &str) -> bool {
     let names = |entries: &[(String, f64)]| entries.iter().any(|(name, _)| name == id);
-    match spec {
-        UnitSpec::ConversionReactor { reactions, .. } => reactions.iter().any(|r| {
-            names(&r.coefficients)
-                || matches!(&r.extent, ReactionExtent::Conversion { key, .. } if key.as_deref() == Some(id))
-        }),
-        UnitSpec::YieldReactor { mass_yields, inerts, .. } => {
-            names(mass_yields) || inerts.iter().any(|name| name == id)
-        }
-        UnitSpec::GibbsReactor { inerts, .. } => inerts.iter().any(|name| name == id),
-        UnitSpec::EquilibriumReactor { reactions, .. } => {
-            reactions.iter().any(|r| names(&r.coefficients))
-        }
-        UnitSpec::Cstr { kinetics, .. }
-        | UnitSpec::PlugFlow { kinetics, .. }
-        | UnitSpec::Batch { kinetics, .. } => kinetics.reactions.iter().any(|r| {
-            names(&r.coefficients)
-                || match &r.rate {
-                    RateLaw::PowerLaw { forward, reverse } => {
-                        names(&forward.orders) || reverse.as_ref().is_some_and(|r| names(&r.orders))
-                    }
-                    RateLaw::Lhhw { driving_forward, driving_reverse, adsorption, .. } => {
-                        names(&driving_forward.orders)
-                            || driving_reverse.as_ref().is_some_and(|r| names(&r.orders))
-                            || adsorption.iter().any(|a| names(&a.orders))
+    let selected = spec
+        .reaction_set()
+        .and_then(|(_, set)| library.sets().get(&set?));
+    if let Some(set) = selected {
+        for rid in &set.reactions {
+            if let Some(reaction) = library.reactions().get(rid) {
+                if names(reaction.definition.coefficients()) {
+                    return true;
+                }
+                if let ReactionDefinition::Kinetic(r) = &reaction.definition {
+                    let references_rate = match &r.rate {
+                        RateLaw::PowerLaw { forward, reverse } => {
+                            names(&forward.orders)
+                                || reverse.as_ref().is_some_and(|r| names(&r.orders))
+                        }
+                        RateLaw::Lhhw {
+                            driving_forward,
+                            driving_reverse,
+                            adsorption,
+                            ..
+                        } => {
+                            names(&driving_forward.orders)
+                                || driving_reverse.as_ref().is_some_and(|r| names(&r.orders))
+                                || adsorption.iter().any(|a| names(&a.orders))
+                        }
+                    };
+                    if references_rate {
+                        return true;
                     }
                 }
+            }
+        }
+    }
+    match spec {
+        UnitSpec::ConversionReactor { extents, .. } => selected.is_some_and(|set| {
+            set.reactions.iter().any(|rid| matches!(extents.get(rid), Some(ReactionExtent::Conversion { key, .. }) if key.as_deref() == Some(id)))
         }),
+        UnitSpec::YieldReactor { mass_yields, inerts, .. } => names(mass_yields) || inerts.iter().any(|name| name == id),
+        UnitSpec::GibbsReactor { inerts, .. } => inerts.iter().any(|name| name == id),
         _ => false,
     }
 }
@@ -355,7 +369,9 @@ mod tests {
         ComponentTarget, DistillationColumnSpec, PetroleumFractionatorSpec, ShortcutColumnSpec,
     };
     use flowsheet_core::units::simple_logical::ComponentSplitterSpec;
-    use flowsheet_core::{KineticReaction, LhhwTerm, SeparatorThermal};
+    use flowsheet_core::{
+        KineticReaction, LhhwTerm, NamedReaction, ReactionKind, SeparatorThermal,
+    };
     use flowsheet_project::{PackageChoice, Project, PseudoComponentInput};
 
     fn ids(names: &[&str]) -> Vec<String> {
@@ -470,25 +486,34 @@ mod tests {
             })),
         );
         let mut kinetic_spec = ed.fs.unit(reactor).unwrap().spec.clone();
-        let UnitSpec::Cstr { kinetics, .. } = &mut kinetic_spec else {
-            panic!("CSTR expected");
-        };
-        kinetics.reactions.push(KineticReaction {
-            coefficients: vec![("methane".into(), -1.0)],
-            phase: Default::default(),
-            basis: Default::default(),
-            rate_basis: Default::default(),
-            rate: RateLaw::Lhhw {
-                kinetic: Default::default(),
-                driving_forward: Default::default(),
-                driving_reverse: None,
-                adsorption: vec![LhhwTerm {
-                    orders: vec![("ethane".into(), 1.0)],
-                    ..Default::default()
-                }],
-                exponent: 1.0,
-            },
-        });
+        let mut library = ReactionLibrary::default();
+        let set = library
+            .add_set("Kinetic set".into(), ReactionKind::Kinetic)
+            .unwrap();
+        let reaction = library
+            .add_reaction(NamedReaction {
+                name: "Reaction 1".into(),
+                definition: ReactionDefinition::Kinetic(KineticReaction {
+                    coefficients: vec![("methane".into(), -1.0)],
+                    phase: Default::default(),
+                    basis: Default::default(),
+                    rate_basis: Default::default(),
+                    rate: RateLaw::Lhhw {
+                        kinetic: Default::default(),
+                        driving_forward: Default::default(),
+                        driving_reverse: None,
+                        adsorption: vec![LhhwTerm {
+                            orders: vec![("ethane".into(), 1.0)],
+                            ..Default::default()
+                        }],
+                        exponent: 1.0,
+                    },
+                }),
+            })
+            .unwrap();
+        library.include(set, reaction);
+        ed.fs.set_reactions(library);
+        kinetic_spec.set_reaction_set(Some(set));
         ed.fs.set_spec(reactor, kinetic_spec.clone());
         let yield_spec = UnitSpec::YieldReactor {
             mass_yields: vec![("methane".into(), 1.0)],

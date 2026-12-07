@@ -1,8 +1,10 @@
 //! Shared egui typography and dimensions for the desktop controls.
 
 use eframe::egui::{
-    Align, AsIdSalt, Color32, Grid, Id, Layout, RichText, Stroke, Style, Theme, ThemePreference,
-    Ui, vec2,
+    Align, AsIdSalt, Color32, FontFamily, Grid, Id, Layout, RichText, Stroke, Style, TextStyle,
+    Theme, ThemePreference, Ui, WidgetText,
+    text::{LayoutJob, TextFormat},
+    vec2,
 };
 
 use crate::appearance::ThemePreset;
@@ -81,6 +83,26 @@ pub(crate) fn menu(style: &mut Style) {
     let inactive = &mut style.visuals.widgets.inactive;
     inactive.weak_bg_fill = Color32::TRANSPARENT;
     inactive.bg_stroke = Stroke::NONE;
+}
+
+pub(crate) fn button_text(ui: &Ui, label: &str) -> WidgetText {
+    if !label.contains('→') {
+        return label.into();
+    }
+    // The bundled proportional font lacks this glyph. Keep the surrounding text proportional.
+    let font = TextStyle::Button.resolve(ui.style());
+    let format = TextFormat::simple(font, Color32::PLACEHOLDER);
+    let mut arrow = format.clone();
+    arrow.font_id.family = FontFamily::Monospace;
+    let mut job = LayoutJob::default();
+    let mut start = 0;
+    for (index, glyph) in label.match_indices('→') {
+        job.append(&label[start..index], 0.0, format.clone());
+        job.append(glyph, 0.0, arrow.clone());
+        start = index + glyph.len();
+    }
+    job.append(&label[start..], 0.0, format);
+    job.into()
 }
 
 pub(crate) fn section_heading(ui: &mut Ui, title: impl Into<RichText>) {

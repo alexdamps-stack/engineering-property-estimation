@@ -164,7 +164,7 @@ fn partial_condenser_and_stage_count_survive_a_v4_round_trip() {
     line.project.results = Some(results.clone());
     let saved = line.project.to_json().unwrap();
     let mut value: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(value["format_version"], 4);
+    assert_eq!(value["format_version"], 5);
     let record = shortcut_record(&mut value);
     assert_eq!(record["condenser"], "partial");
     assert_eq!(
@@ -222,7 +222,7 @@ fn shortcut_estimate_saved_before_the_distribution_loads() {
 fn legacy_empty_shortcut_record_loads_unset_and_reports_the_missing_inputs() {
     let mut line = ColumnProject::new();
     let mut value: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
-    assert_eq!(value["format_version"], 4);
+    assert_eq!(value["format_version"], 5);
     let record = &mut value["units"]
         .as_array_mut()
         .unwrap()

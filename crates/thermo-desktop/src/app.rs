@@ -83,6 +83,7 @@ pub struct FlowsheetApp {
     project_setup: Option<ProjectSetup>,
     property_analysis: PropertyAnalysis,
     utility_manager: panels::UtilityManager,
+    reaction_editor: panels::ReactionEditor,
     component_editor: Option<ComponentEditor>,
     component_editor_origin: WorkspaceTab,
     model_editor: Option<ModelEditor>,
@@ -165,6 +166,7 @@ impl FlowsheetApp {
     fn perform(&mut self, action: Pending) {
         match action {
             Pending::CreateProject(package) => {
+                self.reaction_editor = panels::ReactionEditor::default();
                 self.editor.new_project(package);
                 self.editor.units = self.preferences.units.default_set;
                 self.editor.auto_solve = self.preferences.auto_solve;
@@ -180,6 +182,7 @@ impl FlowsheetApp {
                 {
                     match self.editor.open_path(&path) {
                         Ok(()) => {
+                            self.reaction_editor = panels::ReactionEditor::default();
                             self.project_setup = None;
                             self.component_editor = None;
                             self.model_editor = None;
@@ -222,6 +225,7 @@ impl FlowsheetApp {
     /// Whether a modal dialog is open.
     fn dialog_open(&self) -> bool {
         self.confirm.is_some()
+            || self.reaction_editor.confirming()
             || self
                 .preferences_window
                 .as_ref()
@@ -377,6 +381,8 @@ impl eframe::App for FlowsheetApp {
         }
 
         self.confirm_window(&ctx);
+        self.reaction_editor
+            .show_confirmation(&ctx, &mut self.editor);
         if let Some(window) = &mut self.preferences_window
             && window.show(&ctx, &mut self.preferences, self.editor.units)
         {
@@ -624,6 +630,7 @@ impl FlowsheetApp {
                             &mut self.editor,
                             &mut self.property_analysis,
                             &mut self.utility_manager,
+                            &mut self.reaction_editor,
                             selected,
                             (!wide && reveal).then_some(self.properties_section),
                         )
@@ -641,8 +648,21 @@ impl FlowsheetApp {
         self.reveal_properties_section = true;
     }
 
+    fn open_reactions(
+        &mut self,
+        set: Option<flowsheet_core::ReactionSetId>,
+        reaction: Option<flowsheet_core::ReactionId>,
+    ) {
+        self.component_editor = None;
+        self.reaction_editor.select(set, reaction);
+        self.open_properties_section(PropertiesSection::Reactions);
+    }
+
     fn handle_project_action(&mut self, action: Option<ProjectAction>) {
         match action {
+            Some(ProjectAction::OpenReaction(set, reaction)) => {
+                self.open_reactions(Some(set), Some(reaction))
+            }
             Some(ProjectAction::New) => self.begin_project_setup(),
             Some(ProjectAction::EditComponents(trigger)) => {
                 self.model_editor = None;

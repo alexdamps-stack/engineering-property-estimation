@@ -268,7 +268,7 @@ pub(crate) fn command(
     let shortcut = command.shortcut_label(ui.ctx());
     let (response, role) = match check {
         Check::None => {
-            let mut button = Button::new(label);
+            let mut button = Button::new(ui_style::button_text(ui, label));
             if let Some(shortcut) = &shortcut {
                 button = button.shortcut_text(shortcut);
             }

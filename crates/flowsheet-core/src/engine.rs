@@ -10,8 +10,9 @@ use crate::units::simple_logical::{
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
     CalculationStatus, Diagnostic, DiagnosticKind, EnergySourceDuty, ExchangerSpec, Flowsheet,
-    MixerPressure, PortDirection, PortMedium, PortRef, PressureSpec, SeparatorThermal, SpecIssue,
-    SpecProblem, Stream, StreamId, ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
+    MixerPressure, PortDirection, PortMedium, PortRef, PressureSpec, ResolvedReactions,
+    SeparatorThermal, SpecIssue, SpecProblem, Stream, StreamId, ThermalSpec, Unit, UnitId,
+    UnitKind, UnitSpec,
 };
 use property_packages::{EquilibriumState, FlowsheetPackage};
 use std::collections::{BTreeMap, BTreeSet};
@@ -578,7 +579,7 @@ impl Flowsheet {
                     .map_or_else(String::new, |n| format!(" (#{n})"));
                 return Err(fail(u.id, format!("{} {reason}{issue}", u.kind)));
             }
-            u.check_reactor_package(package)
+            self.check_reactor_package(u, package)
                 .map_err(|e| fail(u.id, e))?;
             if u.kind == UnitKind::Feed {
                 let c = feeds
@@ -739,8 +740,12 @@ impl Flowsheet {
             };
             let package = regions.for_unit(id);
             let ctx = CalcContext::new(package, feeds.get(&id));
+            let reactions = self
+                .reactions()
+                .resolve(spec)
+                .map_err(|issue| fail(id, format!("{} {}", issue.field, issue.problem)))?;
             let mut cancelled = false;
-            let output = calculate_unit(u.kind, spec, &inputs, &ctx, &mut || {
+            let output = calculate_unit(u.kind, spec, &inputs, &ctx, &reactions, &mut || {
                 cancelled = cancelled || progress(step).is_break();
                 cancelled
             });
@@ -776,7 +781,7 @@ impl Flowsheet {
                 failure
             })?;
             if tears.is_empty() {
-                validate_empty_thermal_spec(spec, &inlets, &outlets, package)
+                validate_empty_thermal_spec(spec, &inlets, &outlets, package, &reactions)
                     .map_err(|e| fail(id, e))?;
             }
             if !duty_w.is_finite()
@@ -1011,6 +1016,7 @@ pub(crate) fn validate_empty_thermal_spec(
     inputs: &[MaterialStream],
     outputs: &[MaterialStream],
     package: &dyn FlowsheetPackage,
+    reactions: &ResolvedReactions,
 ) -> Result<(), String> {
     let zero = |s: &MaterialStream| s.molar_flow_mol_s == 0.0;
     match *spec {
@@ -1054,11 +1060,11 @@ pub(crate) fn validate_empty_thermal_spec(
         } if q != 0.0 && zero(&inputs[0]) => {
             return Err("a nonzero specified duty requires positive inlet flow".into());
         }
-        UnitSpec::ConversionReactor { ref reactions, .. }
+        UnitSpec::ConversionReactor { .. }
             if zero(&inputs[0])
-                && reactions.iter().any(
+                && matches!(reactions, ResolvedReactions::Conversion(reactions) if reactions.iter().any(
                     |r| matches!(r.extent, crate::ReactionExtent::MolarExtent(Some(e)) if e > 0.0),
-                ) =>
+                )) =>
         {
             return Err("a positive molar extent requires positive inlet flow".into());
         }
@@ -1157,6 +1163,7 @@ fn calculate_unit(
     spec: &UnitSpec,
     unit_inputs: &UnitInputs,
     ctx: &CalcContext,
+    reactions: &ResolvedReactions,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<UnitOutput, UnitCalculationError> {
     match spec {
@@ -1575,10 +1582,13 @@ fn calculate_unit(
             Ok(pass_through(1))
         }
         UnitSpec::ConversionReactor {
-            ref reactions,
             thermal,
             pressure_drop_pa,
+            ..
         } => {
+            let ResolvedReactions::Conversion(reactions) = reactions else {
+                unreachable!("resolved conversion set")
+            };
             let chemistry = Chemistry::of(pkg).map_err(|e| e.to_string())?;
             let a = state(&inputs[0])?;
             let inlet = inputs[0].component_flows_mol_s(a.mole_fractions.len());
@@ -1615,16 +1625,21 @@ fn calculate_unit(
             )?)
         }
         UnitSpec::EquilibriumReactor {
-            ref reactions,
             equilibrium,
             thermal,
             pressure_drop_pa,
-        } => Ok(reactors::equilibrium_reactor(
-            &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
-            reactions,
-            equilibrium,
-            thermal,
-        )?),
+            ..
+        } => {
+            let ResolvedReactions::Equilibrium(reactions) = reactions else {
+                unreachable!("resolved equilibrium set")
+            };
+            Ok(reactors::equilibrium_reactor(
+                &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
+                reactions,
+                equilibrium,
+                thermal,
+            )?)
+        }
         UnitSpec::GibbsReactor {
             ref inerts,
             equilibrium,
@@ -1637,23 +1652,31 @@ fn calculate_unit(
             thermal,
         )?),
         UnitSpec::Cstr {
-            ref kinetics,
             volume_m3: Some(volume),
             thermal,
             pressure_drop_pa,
-        } => Ok(reactors::cstr(
-            &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
-            kinetics,
-            volume,
-            thermal,
-        )?),
+            ..
+        } => {
+            let ResolvedReactions::Kinetic(kinetics) = reactions else {
+                unreachable!("resolved kinetic set")
+            };
+            Ok(reactors::cstr(
+                &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
+                kinetics,
+                volume,
+                thermal,
+            )?)
+        }
         UnitSpec::PlugFlow {
-            ref kinetics,
             length_m: Some(length),
             diameter_m: Some(diameter),
             thermal,
             pressure_drop_pa,
+            ..
         } => {
+            let ResolvedReactions::Kinetic(kinetics) = reactions else {
+                unreachable!("resolved kinetic set")
+            };
             let feed = reactor_feed(&inputs[0], pkg, 0.0)?;
             pressure(feed.pressure, pressure_drop_pa)?;
             Ok(reactors::plug_flow(
@@ -1666,15 +1689,20 @@ fn calculate_unit(
             )?)
         }
         UnitSpec::Batch {
-            ref kinetics,
             reaction_time_s: Some(time),
             thermal,
-        } => Ok(reactors::batch(
-            &reactor_feed(&inputs[0], pkg, 0.0)?,
-            kinetics,
-            time,
-            thermal,
-        )?),
+            ..
+        } => {
+            let ResolvedReactions::Kinetic(kinetics) = reactions else {
+                unreachable!("resolved kinetic set")
+            };
+            Ok(reactors::batch(
+                &reactor_feed(&inputs[0], pkg, 0.0)?,
+                kinetics,
+                time,
+                thermal,
+            )?)
+        }
         _ => Err("unsupported or incomplete unit specification".into()),
     }
 }
@@ -1715,11 +1743,19 @@ fn reactor_feed<'a>(
     })
 }
 
-impl Unit {
-    /// Validate reactor chemistry and the package's formation basis without a solve.
-    pub fn check_reactor_package(&self, package: &dyn FlowsheetPackage) -> Result<(), String> {
-        if self.kind.group() == crate::UnitGroup::Reactors {
-            check_chemistry(&self.spec, package)?;
+impl Flowsheet {
+    /// Validate reactor chemistry and the package formation basis without a solve.
+    pub fn check_reactor_package(
+        &self,
+        unit: &Unit,
+        package: &dyn FlowsheetPackage,
+    ) -> Result<(), String> {
+        if unit.kind.group() != crate::UnitGroup::Reactors {
+            return Ok(());
+        }
+        // Missing and invalid references are reported by the specification checks.
+        if let Ok(reactions) = self.reactions().resolve(&unit.spec) {
+            check_chemistry(&unit.spec, &reactions, package)?;
         }
         Ok(())
     }
@@ -1727,7 +1763,11 @@ impl Unit {
 
 /// Preflight of reactor chemistry against the package: every named component
 /// must exist and every conversion-reactor reaction must conserve elements.
-fn check_chemistry(spec: &UnitSpec, package: &dyn FlowsheetPackage) -> Result<(), String> {
+fn check_chemistry(
+    spec: &UnitSpec,
+    reactions: &ResolvedReactions,
+    package: &dyn FlowsheetPackage,
+) -> Result<(), String> {
     // Pseudo-components (#229) have no formula and no formation properties.
     let components = package.formation_components().map_err(|e| e.to_string())?;
     if let Some(c) = components.iter().find(|c| c.is_pseudo()) {
@@ -1736,8 +1776,8 @@ fn check_chemistry(spec: &UnitSpec, package: &dyn FlowsheetPackage) -> Result<()
             c.id()
         ));
     }
-    match spec {
-        UnitSpec::ConversionReactor { reactions, .. } => {
+    match (reactions, spec) {
+        (ResolvedReactions::Conversion(reactions), _) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             for (k, r) in reactions.iter().enumerate() {
                 chemistry.stoichiometry(k + 1, &r.coefficients)?;
@@ -1748,17 +1788,20 @@ fn check_chemistry(spec: &UnitSpec, package: &dyn FlowsheetPackage) -> Result<()
                 }
             }
         }
-        UnitSpec::YieldReactor {
-            mass_yields,
-            inerts,
-            ..
-        } => {
+        (
+            _,
+            UnitSpec::YieldReactor {
+                mass_yields,
+                inerts,
+                ..
+            },
+        ) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             for id in mass_yields.iter().map(|(id, _)| id).chain(inerts) {
                 chemistry.index(id)?;
             }
         }
-        UnitSpec::EquilibriumReactor { reactions, .. } => {
+        (ResolvedReactions::Equilibrium(reactions), _) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             let nu = reactions
                 .iter()
@@ -1772,45 +1815,68 @@ fn check_chemistry(spec: &UnitSpec, package: &dyn FlowsheetPackage) -> Result<()
                 );
             }
         }
-        UnitSpec::GibbsReactor { inerts, .. } => {
+        (_, UnitSpec::GibbsReactor { inerts, .. }) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             for id in inerts {
                 chemistry.index(id)?;
             }
         }
-        UnitSpec::Cstr { kinetics, .. }
-        | UnitSpec::PlugFlow { kinetics, .. }
-        | UnitSpec::Batch { kinetics, .. } => {
+        (ResolvedReactions::Kinetic(kinetics), _) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             for (k, r) in kinetics.reactions.iter().enumerate() {
                 chemistry.stoichiometry(k + 1, &r.coefficients)?;
-                let orders: Vec<&(String, f64)> = match &r.rate {
-                    crate::RateLaw::PowerLaw { forward, reverse } => forward
-                        .orders
-                        .iter()
-                        .chain(reverse.iter().flat_map(|t| &t.orders))
-                        .collect(),
-                    crate::RateLaw::Lhhw {
-                        driving_forward,
-                        driving_reverse,
-                        adsorption,
-                        ..
-                    } => std::iter::once(driving_forward)
-                        .chain(driving_reverse)
-                        .chain(adsorption)
-                        .flat_map(|t| &t.orders)
-                        .collect(),
-                };
-                for (id, _) in orders {
-                    chemistry
-                        .index(id)
-                        .map_err(|e| format!("reaction {} rate: {e}", k + 1))?;
-                }
+                check_kinetic_components(&chemistry, k + 1, r)?;
             }
         }
         _ => {}
     }
     Ok(())
+}
+
+fn check_kinetic_components(
+    chemistry: &Chemistry,
+    number: usize,
+    r: &crate::KineticReaction,
+) -> Result<(), String> {
+    let orders: Vec<&(String, f64)> = match &r.rate {
+        crate::RateLaw::PowerLaw { forward, reverse } => forward
+            .orders
+            .iter()
+            .chain(reverse.iter().flat_map(|t| &t.orders))
+            .collect(),
+        crate::RateLaw::Lhhw {
+            driving_forward,
+            driving_reverse,
+            adsorption,
+            ..
+        } => std::iter::once(driving_forward)
+            .chain(driving_reverse)
+            .chain(adsorption)
+            .flat_map(|t| &t.orders)
+            .collect(),
+    };
+    for (id, _) in orders {
+        chemistry
+            .index(id)
+            .map_err(|e| format!("reaction {number} rate: {e}"))?;
+    }
+    Ok(())
+}
+
+impl crate::ReactionDefinition {
+    /// Check the shared equation and rate components against the property package.
+    pub fn check_package(
+        &self,
+        package: &dyn FlowsheetPackage,
+        number: usize,
+    ) -> Result<(), String> {
+        let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
+        chemistry.stoichiometry(number, self.coefficients())?;
+        if let Self::Kinetic(reaction) = self {
+            check_kinetic_components(&chemistry, number, reaction)?;
+        }
+        Ok(())
+    }
 }
 
 /// Outlet state of a reactor from its outlet component flows, on the

@@ -26,15 +26,17 @@ pub(crate) enum PropertiesSection {
     #[default]
     Components,
     PropertyModel,
+    Reactions,
     Utilities,
     ReferenceData,
     PropertyAnalysis,
 }
 
 impl PropertiesSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Components,
         Self::PropertyModel,
+        Self::Reactions,
         Self::Utilities,
         Self::ReferenceData,
         Self::PropertyAnalysis,
@@ -44,6 +46,7 @@ impl PropertiesSection {
         match self {
             Self::Components => "Components",
             Self::PropertyModel => "Property model",
+            Self::Reactions => "Reactions",
             Self::Utilities => "Utilities",
             Self::ReferenceData => "Reference data",
             Self::PropertyAnalysis => "Property analysis",
@@ -66,7 +69,7 @@ pub(crate) fn property_sections(ui: &mut Ui, current: &mut PropertiesSection, re
         }
         ui.add_sized(
             vec2(ui.available_width(), ui.spacing().interact_size.y),
-            Button::selectable(selected, label),
+            Button::selectable(selected, label).right_text(()),
         )
     });
     let target = if reveal {
@@ -139,6 +142,7 @@ pub(crate) fn project_properties(
     ed: &mut Editor,
     analysis: &mut PropertyAnalysis,
     utilities: &mut super::UtilityManager,
+    reactions: &mut super::ReactionEditor,
     selected: Option<PropertiesSection>,
     reveal: Option<PropertiesSection>,
 ) -> Option<ProjectAction> {
@@ -151,6 +155,7 @@ pub(crate) fn project_properties(
         ReferenceData,
         PropertyAnalysis,
         Utilities,
+        Reactions,
     ];
     let sections = selected
         .as_ref()
@@ -184,6 +189,12 @@ pub(crate) fn project_properties(
                     section_heading(ui, "Default property model");
                 }
                 action = property_model(ui, ed, reveal).or(action);
+            }
+            Reactions => {
+                if selected.is_none() {
+                    section_heading(ui, section.label());
+                }
+                reactions.show(ui, ed, reveal);
             }
             ReferenceData => {
                 if selected.is_none() {

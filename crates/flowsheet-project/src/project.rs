@@ -7,14 +7,15 @@ use std::path::Path;
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    FeedCompositions, Flowsheet, PortRef, SolveProgress, Stream, StreamId, Unit, UnitId, UnitKind,
-    UnitSpec, UtilityService,
+    FeedCompositions, Flowsheet, PortRef, ReactionLibrary, SolveProgress, Stream, StreamId, Unit,
+    UnitId, UnitKind, UnitSpec, UtilityService,
 };
 use serde::{Deserialize, Serialize};
 use thermo_types::{
     COMPOSITION_SUM_TOLERANCE, ComponentId, Composition, CompositionBasis, NormalizationPolicy,
 };
 
+use crate::reactor_records::{LegacyReactorSpec, ReactionLibraryRecord, check_reactor_identifiers};
 use crate::records::{KindRecord, SpecRecord};
 use crate::{
     Fingerprints, InventoryControlStudy, PackageSelection, PreparedPackage, ProjectError,
@@ -23,6 +24,7 @@ use crate::{
 
 /// Project file format version written by this program.
 ///
+/// Version 5 moves reactor chemistry into a project reaction library.
 /// Version 4 (A17 foundation, #170/#171) adds energy streams (energy ports,
 /// the `energy_source` / `energy_sink` specifications, the heater
 /// `energy_stream` thermal choice and `results.energy_streams`), every A17
@@ -34,9 +36,9 @@ use crate::{
 /// `results.recycle` closure evidence (A10). Versions 1 to 3 are still read
 /// through migration (stored exchanger results from versions 1 and 2 have
 /// no transferred duty until recalculated) and are written back as version
-/// 4. Files declaring any other version are rejected, so older programs
+/// 5. Files declaring any other version are rejected, so older programs
 /// report an unsupported version instead of an unknown field.
-pub const FORMAT_VERSION: u64 = 4;
+pub const FORMAT_VERSION: u64 = 5;
 
 /// Oldest project file format version this program reads.
 pub const OLDEST_READABLE_FORMAT_VERSION: u64 = 1;
@@ -174,6 +176,8 @@ struct ProjectFile {
     format_version: u64,
     generator: String,
     package: PackageSelection,
+    #[serde(default, skip_serializing_if = "ReactionLibraryRecord::is_empty")]
+    reaction_library: ReactionLibraryRecord,
     units: Vec<UnitRecord>,
     streams: Vec<StreamRecord>,
     feeds: Vec<FeedRecord>,
@@ -216,7 +220,8 @@ impl Project {
     pub fn to_json(&self) -> Result<String, ProjectError> {
         let fs = &self.flowsheet;
         check_topology_size(fs.units().count(), fs.streams().count())?;
-        self.check_serializable_inputs()?;
+        let reaction_library = ReactionLibraryRecord::from(fs.reactions());
+        self.check_serializable_inputs(&reaction_library)?;
         let mut utilities = self.utilities.clone();
         utilities.retain_existing_streams(fs);
         utilities.validate(fs)?;
@@ -236,6 +241,7 @@ impl Project {
             format_version: FORMAT_VERSION,
             generator: concat!("thermo-desktop ", env!("CARGO_PKG_VERSION")).into(),
             package: self.package.clone(),
+            reaction_library,
             units: fs
                 .units()
                 .map(|u| UnitRecord {
@@ -308,7 +314,10 @@ impl Project {
 
     /// Check that input numbers and reference IDs can be exchanged as JSON.
     /// Results are checked in [`Self::to_json`] after obsolete entries are dropped.
-    fn check_serializable_inputs(&self) -> Result<(), ProjectError> {
+    fn check_serializable_inputs(
+        &self,
+        reaction_library: &ReactionLibraryRecord,
+    ) -> Result<(), ProjectError> {
         if let Some(study) = self.inventory_control {
             study.resume().map_err(invalid_inventory_control)?;
         }
@@ -319,7 +328,15 @@ impl Project {
         if !p.ph_minimum_temperature_k.is_finite() || !p.ph_maximum_temperature_k.is_finite() {
             return Err(non_finite("package PH search interval"));
         }
+        reaction_library
+            .check_identifiers()
+            .map_err(ProjectError::Invalid)?;
+        if let Some(name) = reaction_library.first_non_finite() {
+            return Err(non_finite(&format!("reaction {name}")));
+        }
         for u in self.flowsheet.units() {
+            check_reactor_identifiers(&u.spec)
+                .map_err(|e| ProjectError::Invalid(format!("unit {}: {e}", u.name)))?;
             let spec = SpecRecord::from(&u.spec);
             if spec.numbers().iter().any(|v| !v.is_finite()) {
                 return Err(non_finite(&format!("specification of {}", u.name)));
@@ -409,6 +426,10 @@ impl Project {
             results.provenance.update_identifiers();
         }
 
+        file.reaction_library
+            .check_identifiers()
+            .map_err(ProjectError::Invalid)?;
+        let mut reactions: ReactionLibrary = file.reaction_library.into();
         let mut units = Vec::new();
         for u in file.units {
             if u.kind.since_format() > version {
@@ -418,8 +439,14 @@ impl Project {
                     u.kind.since_format()
                 )));
             }
-            let spec = flowsheet_core::UnitSpec::try_from(u.spec)
+            let legacy_placeholder = version == 4 && matches!(u.spec, SpecRecord::Reactors { .. });
+            let mut spec = flowsheet_core::UnitSpec::try_from(u.spec)
                 .map_err(|e| ProjectError::Invalid(format!("unit {}: {e}", u.tag)))?;
+            check_reactor_identifiers(&spec)
+                .map_err(|e| ProjectError::Invalid(format!("unit {}: {e}", u.tag)))?;
+            if legacy_placeholder && let Some((kind, _)) = spec.reaction_set() {
+                spec.set_reaction_set(reactions.add_set(u.tag.clone(), kind));
+            }
             units.push(Unit {
                 id: UnitId(u.id),
                 kind: u.kind.into(),
@@ -451,8 +478,9 @@ impl Project {
                 })
             })
             .collect::<Result<Vec<_>, ProjectError>>()?;
-        let flowsheet =
+        let mut flowsheet =
             Flowsheet::restore(units, streams).map_err(|e| ProjectError::Invalid(e.to_string()))?;
+        flowsheet.set_reactions(reactions);
         if version < 4 && !file.utilities.is_empty() {
             return Err(ProjectError::Invalid(
                 "utility profiles require project format version 4 or later".into(),
@@ -584,9 +612,8 @@ fn module_assembly(fs: &Flowsheet, unit: UnitId) -> Option<&ModuleAssemblySpec> 
 }
 
 /// Upgrades the JSON of a file of format `version` to the current format,
-/// one version step at a time. Each step is a pure JSON transformation, so
-/// later format changes add a step here instead of keeping old record
-/// types.
+/// one version step at a time. Version 5 extracts the chemistry of each
+/// inline reactor into its own ordered set.
 ///
 /// - 1 → 2 → 3: no change to stored inputs or results; the additions are
 ///   optional fields.
@@ -600,6 +627,7 @@ pub(crate) fn migrate(
     for from in version..FORMAT_VERSION {
         match from {
             1..=3 => {}
+            4 => migrate_reactions(&mut value)?,
             _ => return Err(ProjectError::UnsupportedVersion(Some(version))),
         }
     }
@@ -607,6 +635,39 @@ pub(crate) fn migrate(
         *v = FORMAT_VERSION.into();
     }
     Ok(value)
+}
+
+fn migrate_reactions(value: &mut serde_json::Value) -> Result<(), ProjectError> {
+    if value.get("reaction_library").is_some() {
+        return Err(ProjectError::Invalid(
+            "reaction library requires project format version 5 or later".into(),
+        ));
+    }
+    let mut reactions = ReactionLibrary::default();
+    if let Some(units) = value
+        .get_mut("units")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for unit in units {
+            if !matches!(
+                unit["spec"]["type"].as_str(),
+                Some("conversion_reactor" | "equilibrium_reactor" | "cstr" | "plug_flow" | "batch")
+            ) {
+                continue;
+            }
+            let tag = unit["tag"].as_str().unwrap_or_default().to_owned();
+            let old = serde_json::from_value::<LegacyReactorSpec>(unit["spec"].take())
+                .map_err(|e| ProjectError::Format(format!("unit {tag}: {e}")))?;
+            unit["spec"] = serde_json::to_value(old.migrate(&tag, &mut reactions))
+                .map_err(|e| ProjectError::Format(e.to_string()))?;
+        }
+    }
+    let library = ReactionLibraryRecord::from(&reactions);
+    if !library.is_empty() {
+        value["reaction_library"] =
+            serde_json::to_value(library).map_err(|e| ProjectError::Format(e.to_string()))?;
+    }
+    Ok(())
 }
 
 fn too_large() -> ProjectError {

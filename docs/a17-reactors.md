@@ -291,25 +291,28 @@ Further tests in `crates/flowsheet-core/tests/reactor_models.rs`:
   and the required inputs of each default.
 
 `crates/flowsheet-project/tests/reactors.rs` round-trips every option of every
-reactor through format 4 and stores the extents of a solved CSTR.
+reactor through format 5 and stores the extents of a solved CSTR. Its format 4
+migration test compares the calculated results exactly.
 
 ## Project format
 
-Format version 4 adds:
-- the seven reactor kinds and their specification records:
-  - reaction `coefficients`;
-  - conversion or molar extents;
-  - mass yields and inerts;
-  - equilibrium `constant` (`gibbs_energy` or a `correlation`), `fugacity` and
-    `temperature_approach_k`;
-  - kinetics `reactions`, with `phase`, `basis`, `rate_basis` and `rate` (a
-    power law with Arrhenius terms and orders, or LHHW), plus
-    `catalyst_bulk_density_kg_m3`;
-  - plug-flow and batch thermal choices;
-- the optional `results.units.<id>.reaction` record.
+Format 5 adds a project reaction library with named definitions, named sets,
+and stable identifiers for both. Conversion, equilibrium and kinetic sets hold
+an ordered list of reaction IDs. A reaction can be used in several sets of the
+same type. Conversion, equilibrium, CSTR, plug-flow and batch reactors store
+a set ID. Conversion reactors store their own extent and key reactant by
+reaction ID, so vessels using the same set can have different conversions.
+Equilibrium reactors keep the fugacity basis and temperature approach.
+Kinetic reactors keep the liquid-volume basis and the catalyst bulk density
+required by rates expressed per catalyst mass.
+Yield and Gibbs reactors retain their mass yields and inert-component inputs
+as applicable. Results may also store the names used at the time of the solve.
 
-Versions 1–3 are read unchanged. A reactor in a file that declares an older
-version is rejected.
+Readers migrate format 4 inline definitions to one set per reactor, named
+after the reactor tag. Reactions are named `<tag> reaction k` in their original
+order. Format 4 added all seven reactor kinds and the optional
+`results.units.<id>.reaction` record. Versions 1–3 are read unchanged and
+reject A17 unit kinds.
 
 ## Interface
 
@@ -329,17 +332,20 @@ attribution retained:
 
 The CSTR and batch nozzles sit on the vessel wall inside the jacket or coil.
 
-The properties panel edits:
-- each reaction as one coefficient per package component, with an equation
-  preview;
-- the conversion or extent;
-- the K source and its correlation;
-- inert components;
-- for kinetics: the phase, basis, rate basis and rate law; Arrhenius
-  parameters, with constants in scientific notation; orders; reverse and
-  adsorption terms; and the catalyst density.
+Every reactor has a **Reactions** section in its inspector. Use **Edit in
+Properties → Reactions** to open the editor with the current set selected.
+The same action is available in the reactor context menu and command search.
+Set-consuming reactors show a set picker and links with each reaction’s
+equation and status. Follow a link to edit that reaction. Conversion, extent
+and catalyst bulk density are entered on the vessel. Yield and Gibbs reactors
+explain how they define their products. Gibbs also links to **Edit components**.
 
-Results show duty and one row per listed reaction, with its extent and
+**Properties → Reactions** edits the named sets and the existing per-component
+chemistry fields, including equilibrium constants and the kinetic rate laws.
+When deleting a reaction or set used by a reactor, the confirmation names the
+affected vessels. Reaction and set edits are available through Undo.
+
+Results show duty and one row per named reaction, with its extent and
 standard heat at 298.15 K and 1 bar, both per mole of extent and as a heat
 flow. Conversion and kinetic rows show the key reactant and the fraction
 consumed by that reaction. The key is the specified component for a fractional

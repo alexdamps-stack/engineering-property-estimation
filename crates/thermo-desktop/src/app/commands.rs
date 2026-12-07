@@ -125,6 +125,7 @@ command_ids! {
     Equipment,
     Components,
     PropertyModel,
+    EditReactions,
     Workbench(Workbench) => [Workbench::Utilities, Workbench::PropertyAnalysis],
     InventoryStudy,
     Shortcuts,
@@ -215,6 +216,7 @@ impl CommandId {
             Self::Equipment => ("Equipment and streams…", None),
             Self::Components => ("Components…", None),
             Self::PropertyModel => ("Property model…", None),
+            Self::EditReactions => ("Edit in Properties → Reactions", None),
             Self::Workbench(Workbench::Utilities) => ("Utilities…", None),
             Self::Workbench(Workbench::PropertyAnalysis) => ("Property analysis…", None),
             Self::InventoryStudy => ("PI inventory study…", None),
@@ -336,7 +338,10 @@ impl Command {
             {
                 Some("Select an energy stream first.".into())
             }
-            Components | PropertyModel | Workbench(_) | InventoryStudy
+            EditReactions if selected_reactor(editor).is_none() => {
+                Some("Select a single reactor first.".into())
+            }
+            Components | PropertyModel | EditReactions | Workbench(_) | InventoryStudy
                 if editor.package.is_none() =>
             {
                 Some("Create or open a project first.".into())
@@ -565,6 +570,11 @@ impl Command {
             Equipment => app.canvas_dialog = Some(CanvasDialog::select(trigger())),
             Components => app.open_properties_section(PropertiesSection::Components),
             PropertyModel => app.open_properties_section(PropertiesSection::PropertyModel),
+            EditReactions => {
+                if let Some(unit) = selected_reactor(&app.editor) {
+                    app.open_reactions(unit.spec.reaction_set().and_then(|(_, id)| id), None);
+                }
+            }
             Workbench(workbench) => {
                 app.open_properties_section(match workbench {
                     self::Workbench::Utilities => PropertiesSection::Utilities,
@@ -602,6 +612,15 @@ pub(super) fn inspector_items(app: &mut FlowsheetApp) -> Vec<(Command, Option<St
         return Vec::new();
     }
     let items: &[_] = match app.editor.selection {
+        Some(Selection::Unit(_)) if selected_reactor(&app.editor).is_some() => &[
+            Rename,
+            EditReactions,
+            ShowInStreamTable,
+            Cut,
+            Copy,
+            Duplicate,
+            Delete,
+        ],
         Some(Selection::Unit(_)) => &[Rename, ShowInStreamTable, Cut, Copy, Duplicate, Delete],
         Some(Selection::Stream(id)) => &[Rename, stream_table_command(&app.editor, id), Delete],
         None => &[],
@@ -614,6 +633,19 @@ pub(super) fn inspector_items(app: &mut FlowsheetApp) -> Vec<(Command, Option<St
             (command, disabled)
         })
         .collect()
+}
+
+fn selected_reactor(editor: &Editor) -> Option<&flowsheet_core::Unit> {
+    if let Some(Selection::Unit(id)) = editor.selection
+        && editor.selection_count() == 1
+    {
+        editor
+            .fs
+            .unit(id)
+            .filter(|unit| unit.kind.group() == flowsheet_core::UnitGroup::Reactors)
+    } else {
+        None
+    }
 }
 
 fn stream_table_command(editor: &Editor, id: flowsheet_core::StreamId) -> CommandId {
@@ -887,20 +919,25 @@ pub(super) fn canvas_menu(
                 return;
             }
             match selection {
-                Some(Selection::Unit(_)) => rows(
-                    app,
-                    ui,
-                    &[
-                        OpenInspector,
-                        Rename,
-                        Connect,
-                        ShowInStreamTable,
-                        Cut,
-                        Copy,
-                        Duplicate,
-                        Delete,
-                    ],
-                ),
+                Some(Selection::Unit(_)) => {
+                    if selected_reactor(&app.editor).is_some() {
+                        rows(app, ui, &[EditReactions]);
+                    }
+                    rows(
+                        app,
+                        ui,
+                        &[
+                            OpenInspector,
+                            Rename,
+                            Connect,
+                            ShowInStreamTable,
+                            Cut,
+                            Copy,
+                            Duplicate,
+                            Delete,
+                        ],
+                    );
+                }
                 Some(Selection::Stream(id)) => {
                     let table = stream_table_command(&app.editor, id);
                     rows(app, ui, &[ShowValues, table, Disconnect])

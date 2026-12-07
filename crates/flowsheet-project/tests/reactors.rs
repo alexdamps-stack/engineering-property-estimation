@@ -1,16 +1,19 @@
-//! Format 4 reactors: specifications and reacting results survive a save and
-//! load, and a reactor in a file declaring an older format is rejected.
+//! Format 5 reactor records and migration of legacy inline chemistry.
 
 use std::ops::ControlFlow;
 
-use flowsheet_core::{PortRef, Reaction, ReactionExtent, SeparatorThermal, UnitKind, UnitSpec};
+use flowsheet_core::{
+    KineticOptions, MAX_IDENTIFIER, NamedReaction, PortRef, ReactionDefinition, ReactionExtent,
+    ReactionId, ReactionKind, ReactionLibrary, ReactionSetId, SeparatorThermal, UnitKind, UnitSpec,
+};
 use flowsheet_project::{
     CubicVariantChoice, Currency, PackageSelection, Project, ProjectError, solve_project,
 };
+use serde_json::{Value, json};
 
 const COMPONENTS: [&str; 5] = ["methane", "oxygen", "nitrogen", "carbon-dioxide", "water"];
 
-fn reactor_project(spec: UnitSpec, kind: UnitKind) -> Project {
+fn reactor_project(spec: UnitSpec, kind: UnitKind, library: ReactionLibrary) -> Project {
     let mut project = Project::new(PackageSelection::zero_interactions(
         CubicVariantChoice::PengRobinson,
         COMPONENTS.iter().map(|c| c.to_string()).collect(),
@@ -28,6 +31,7 @@ fn reactor_project(spec: UnitSpec, kind: UnitKind) -> Project {
     );
     let reactor = fs.add_unit(kind);
     fs.set_spec(reactor, spec);
+    fs.set_reactions(library);
     let product = fs.add_unit(UnitKind::Product);
     fs.connect(PortRef::new(feed, 0), PortRef::new(reactor, 0))
         .unwrap();
@@ -37,23 +41,53 @@ fn reactor_project(spec: UnitSpec, kind: UnitKind) -> Project {
     project
 }
 
-fn combustion() -> UnitSpec {
-    UnitSpec::ConversionReactor {
-        reactions: vec![Reaction {
-            coefficients: vec![
-                ("methane".into(), -1.0),
-                ("oxygen".into(), -2.0),
-                ("carbon-dioxide".into(), 1.0),
-                ("water".into(), 2.0),
-            ],
-            extent: ReactionExtent::Conversion {
-                key: Some("methane".into()),
-                fraction: Some(0.75),
-            },
-        }],
-        thermal: SeparatorThermal::OutletTemperature(Some(560.0)),
-        pressure_drop_pa: 2.0e4,
+fn set(
+    library: &mut ReactionLibrary,
+    kind: ReactionKind,
+    reactions: impl IntoIterator<Item = ReactionDefinition>,
+) -> ReactionSetId {
+    let id = library.add_set(kind.to_string(), kind).unwrap();
+    for (index, definition) in reactions.into_iter().enumerate() {
+        let reaction = library
+            .add_reaction(NamedReaction {
+                name: format!("Reaction {}", index + 1),
+                definition,
+            })
+            .unwrap();
+        assert!(library.include(id, reaction));
     }
+    id
+}
+
+fn combustion() -> (UnitSpec, ReactionLibrary) {
+    let mut library = ReactionLibrary::default();
+    let set = set(
+        &mut library,
+        ReactionKind::Conversion,
+        [ReactionDefinition::Conversion(vec![
+            ("methane".into(), -1.0),
+            ("oxygen".into(), -2.0),
+            ("carbon-dioxide".into(), 1.0),
+            ("water".into(), 2.0),
+        ])],
+    );
+    let reaction = library.sets()[&set].reactions[0];
+    (
+        UnitSpec::ConversionReactor {
+            reaction_set: Some(set),
+            extents: [(
+                reaction,
+                ReactionExtent::Conversion {
+                    key: Some("methane".into()),
+                    fraction: Some(0.75),
+                },
+            )]
+            .into(),
+            thermal: SeparatorThermal::OutletTemperature(Some(560.0)),
+            pressure_drop_pa: 2.0e4,
+        },
+        library,
+    )
 }
 
 fn yields() -> UnitSpec {
@@ -66,12 +100,330 @@ fn yields() -> UnitSpec {
 }
 
 #[test]
-fn reactor_specifications_and_results_round_trip() {
-    for (spec, kind) in [
-        (combustion(), UnitKind::ConversionReactor),
-        (yields(), UnitKind::YieldReactor),
+fn format_four_inline_conversion_migrates_without_changing_the_solve() {
+    let (spec, library) = combustion();
+    let native = reactor_project(spec, UnitKind::ConversionReactor, library);
+    let mut legacy: serde_json::Value = serde_json::from_str(&native.to_json().unwrap()).unwrap();
+    legacy["format_version"] = 4.into();
+    legacy.as_object_mut().unwrap().remove("reaction_library");
+    legacy["units"][1]["tag"] = "Combustor".into();
+    legacy["units"][1]["spec"] = serde_json::json!({
+        "type": "conversion_reactor",
+        "reactions": [{
+            "coefficients": [
+                {"component": "methane", "coefficient": -1.0},
+                {"component": "oxygen", "coefficient": -2.0},
+                {"component": "carbon-dioxide", "coefficient": 1.0},
+                {"component": "water", "coefficient": 2.0}
+            ],
+            "extent": {"conversion": {"key": "methane", "fraction": 0.75}}
+        }],
+        "thermal": {"outlet_temperature_k": 560.0},
+        "pressure_drop_pa": 2.0e4
+    });
+    // Keep the exact thermal record spelling from the writer. It is shared
+    // by both versions and independent of reaction storage.
+    let saved: serde_json::Value = serde_json::from_str(&native.to_json().unwrap()).unwrap();
+    legacy["units"][1]["spec"]["thermal"] = saved["units"][1]["spec"]["thermal"].clone();
+
+    let migrated = Project::from_json(&legacy.to_string()).unwrap();
+    let reactor = migrated.flowsheet.units().nth(1).unwrap();
+    let sets = migrated.flowsheet.reactions().sets();
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets.values().next().unwrap().name, "Combustor");
+    assert_eq!(
+        migrated.flowsheet.reactions().names_for(&reactor.spec),
+        ["Combustor reaction 1"]
+    );
+    assert_eq!(migrated.fingerprints(), native.fingerprints());
+
+    let solve = |project: &Project| {
+        let package = project.package.prepare().unwrap();
+        solve_project(project, &package, |_| ControlFlow::Continue(()), 0).unwrap()
+    };
+    let mut migrated_results = solve(&migrated);
+    let mut native_results = solve(&native);
+    for results in [&mut migrated_results, &mut native_results] {
+        results
+            .units
+            .get_mut(&reactor.id)
+            .unwrap()
+            .reaction
+            .as_mut()
+            .unwrap()
+            .reaction_names
+            .clear();
+    }
+    // Comparing the serialized results also distinguishes 0.0 from -0.0.
+    assert_eq!(
+        serde_json::to_string(&migrated_results).unwrap(),
+        serde_json::to_string(&native_results).unwrap()
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        // IEEE-754 values produced by the format 4 engine at 707f328 on Linux.
+        let outlet = migrated
+            .flowsheet
+            .stream_at(PortRef::new(reactor.id, 1))
+            .unwrap()
+            .id;
+        let stream = &migrated_results.streams[&outlet];
+        let state = stream.state.as_ref().unwrap();
+        let unit = &migrated_results.units[&reactor.id];
+        let reaction = unit.reaction.as_ref().unwrap();
+        let values = [
+            stream.molar_flow_mol_s,
+            state.temperature_k,
+            state.pressure_pa,
+            unit.duty_w,
+            reaction.extents_mol_s[0],
+            reaction.standard_reaction_enthalpy_w,
+        ];
+        let bits: Vec<_> = values
+            .into_iter()
+            .chain(state.mole_fractions.iter().copied())
+            .map(f64::to_bits)
+            .collect();
+        assert_eq!(
+            bits,
+            [
+                0x3fff_ffff_ffff_ffff,
+                0x4081_8000_0000_0000,
+                0x40ff_bd00_0000_0000,
+                0xc0f5_c51a_a6b0_7d77,
+                0x3fbe_b851_eb85_1eb8,
+                0xc0f7_832e_4244_1356,
+                0x3f94_7ae1_47ae_147d,
+                0x3fb4_7ae1_47ae_147d,
+                0x3fe7_0a3d_70a3_d70b,
+                0x3fae_b851_eb85_1eb9,
+                0x3fbe_b851_eb85_1eb9,
+            ]
+        );
+        assert_eq!(unit.fingerprint.to_string(), "eb635275fc17cd5b");
+    }
+}
+
+fn format_four_reactor_specs() -> [(UnitKind, Value); 4] {
+    let coefficients = json!([
+        {"component": "methane", "coefficient": -1.0},
+        {"component": "oxygen", "coefficient": -2.0},
+        {"component": "carbon-dioxide", "coefficient": 1.0},
+        {"component": "water", "coefficient": 2.0}
+    ]);
+    let power_law = |rate_basis, pre_exponential| {
+        json!({
+            "coefficients": coefficients,
+            "phase": "vapor",
+            "basis": "molar_concentration_mol_m3",
+            "rate_basis": rate_basis,
+            "rate": {
+                "type": "power_law",
+                "forward": {
+                    "constant": {
+                        "pre_exponential": pre_exponential,
+                        "activation_energy_j_mol": 0.0,
+                        "temperature_exponent": 0.0,
+                        "reference_temperature_k": null
+                    },
+                    "orders": [{"component": "methane", "order": 1.0}]
+                },
+                "reverse": null
+            }
+        })
+    };
+    let kinetics = json!({
+        "reactions": [
+            power_law("reactor_volume", 0.025),
+            power_law("catalyst_mass", 0.00006)
+        ],
+        "catalyst_bulk_density_kg_m3": 800.0,
+        "liquid_volume": "engineering_density"
+    });
+    [
+        (
+            UnitKind::EquilibriumReactor,
+            json!({
+                "type": "equilibrium_reactor",
+                "reactions": [{
+                    "coefficients": coefficients,
+                    "constant": {"correlation": {"a": -3.0, "b": 0.0, "c": 0.0, "d": 0.0}}
+                }],
+                "equilibrium": {"fugacity": "ideal_gas", "temperature_approach_k": 12.0},
+                "thermal": {"outlet_temperature_k": 510.0},
+                "pressure_drop_pa": 2000.0
+            }),
+        ),
+        (
+            UnitKind::Cstr,
+            json!({
+                "type": "cstr",
+                "kinetics": kinetics,
+                "volume_m3": 1.0,
+                "thermal": {"outlet_temperature_k": 510.0},
+                "pressure_drop_pa": 2000.0
+            }),
+        ),
+        (
+            UnitKind::PlugFlowReactor,
+            json!({
+                "type": "plug_flow",
+                "kinetics": kinetics,
+                "length_m": 1.8,
+                "diameter_m": 0.55,
+                "thermal": {"isothermal_k": 510.0},
+                "pressure_drop_pa": 2000.0
+            }),
+        ),
+        (
+            UnitKind::BatchReactor,
+            json!({
+                "type": "batch",
+                "kinetics": kinetics,
+                "reaction_time_s": 0.75,
+                "thermal": {"isothermal_k": 510.0}
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn format_four_equilibrium_and_kinetic_reactors_migrate_without_changing_the_solve() {
+    for (kind, inline_spec) in format_four_reactor_specs() {
+        let project = reactor_project(kind.default_spec(), kind, ReactionLibrary::default());
+        let mut legacy: Value = serde_json::from_str(&project.to_json().unwrap()).unwrap();
+        legacy["format_version"] = 4.into();
+        let tag = format!("Migrated {kind}");
+        legacy["units"][1]["tag"] = json!(tag);
+        legacy["units"][1]["spec"] = inline_spec;
+
+        let mut migrated = Project::from_json(&legacy.to_string()).unwrap();
+        let reactor = migrated.flowsheet.units().nth(1).unwrap();
+        let (reaction_kind, id) = reactor.spec.reaction_set().unwrap();
+        let library = migrated.flowsheet.reactions();
+        let set = &library.sets()[&id.unwrap()];
+        assert_eq!(library.sets().len(), 1);
+        assert_eq!(set.name, tag);
+        assert_eq!(set.kind, reaction_kind);
+        let names = match kind {
+            UnitKind::EquilibriumReactor => vec![format!("{tag} reaction 1")],
+            _ => vec![format!("{tag} reaction 1"), format!("{tag} reaction 2")],
+        };
+        assert_eq!(library.names_for(&reactor.spec), names);
+
+        let package = migrated.package.prepare().unwrap();
+        let results = solve_project(&migrated, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+        let unit = &results.units[&reactor.id];
+        let reaction = unit.reaction.as_ref().unwrap();
+        assert_eq!(reaction.reaction_names, names);
+        assert_eq!(reaction.extents_mol_s.len(), names.len());
+        assert!(reaction.extents_mol_s.iter().all(|&extent| extent > 0.0));
+
+        let reactor_id = reactor.id;
+        migrated.results = Some(results);
+        let reloaded = Project::from_json(&migrated.to_json().unwrap()).unwrap();
+        assert_eq!(reloaded.results, migrated.results);
+        assert_eq!(reloaded.fingerprints(), migrated.fingerprints());
+        assert_eq!(
+            reloaded
+                .results
+                .as_ref()
+                .unwrap()
+                .unit_currency(reactor_id, &reloaded.fingerprints()),
+            Currency::Current
+        );
+    }
+}
+
+#[test]
+fn reaction_identifiers_are_bounded_on_read_and_write() {
+    let (spec, library) = combustion();
+    let mut project = reactor_project(spec, UnitKind::ConversionReactor, library);
+    let valid: Value = serde_json::from_str(&project.to_json().unwrap()).unwrap();
+    for bad in [0, MAX_IDENTIFIER + 1] {
+        for field in [
+            "/reaction_library/reactions",
+            "/reaction_library/sets",
+            "/reaction_library/sets/1/reactions/0",
+            "/units/1/spec/reaction_set",
+            "/units/1/spec/extents",
+        ] {
+            let mut invalid = valid.clone();
+            let value = invalid.pointer_mut(field).unwrap();
+            if let Some(map) = value.as_object_mut() {
+                let record = map.remove("1").unwrap();
+                map.insert(bad.to_string(), record);
+            } else {
+                *value = json!(bad);
+            }
+            assert!(
+                matches!(Project::from_json(&invalid.to_string()), Err(ProjectError::Invalid(e))
+                    if e.contains(&format!("outside 1..={MAX_IDENTIFIER}"))),
+                "{field} accepted {bad}"
+            );
+        }
+    }
+
+    let reactor = project.flowsheet.units().nth(1).unwrap();
+    let mut spec = reactor.spec.clone();
+    spec.set_reaction_set(Some(ReactionSetId(MAX_IDENTIFIER + 1)));
+    project.flowsheet.set_spec(reactor.id, spec);
+    assert!(
+        matches!(project.to_json(), Err(ProjectError::Invalid(e)) if e.contains("reaction set reference"))
+    );
+}
+
+#[test]
+fn reopening_reserves_unresolved_reaction_and_set_ids() {
+    let (spec, library) = combustion();
+    let project = reactor_project(spec, UnitKind::ConversionReactor, library);
+    let valid: Value = serde_json::from_str(&project.to_json().unwrap()).unwrap();
+    for (path, collection) in [
+        ("/reaction_library/sets/1/reactions/0", "reactions"),
+        ("/units/1/spec/extents", "reactions"),
+        ("/units/1/spec/reaction_set", "sets"),
     ] {
-        let mut project = reactor_project(spec.clone(), kind);
+        let mut dangling = valid.clone();
+        let value = dangling.pointer_mut(path).unwrap();
+        if let Some(map) = value.as_object_mut() {
+            let extent = map.remove("1").unwrap();
+            map.insert((MAX_IDENTIFIER - 1).to_string(), extent);
+        } else {
+            *value = json!(MAX_IDENTIFIER - 1);
+        }
+        let restored = Project::from_json(&dangling.to_string()).unwrap();
+        let mut library = restored.flowsheet.reactions().clone();
+        if collection == "reactions" {
+            let reaction = library.reactions()[&ReactionId(1)].clone();
+            assert_eq!(
+                library.add_reaction(reaction.clone()),
+                Some(ReactionId(MAX_IDENTIFIER))
+            );
+            assert_eq!(library.add_reaction(reaction), None);
+        } else {
+            assert_eq!(
+                library.add_set("Last".into(), ReactionKind::Conversion),
+                Some(ReactionSetId(MAX_IDENTIFIER))
+            );
+            assert_eq!(
+                library.add_set("Overflow".into(), ReactionKind::Conversion),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn reactor_specifications_and_results_round_trip() {
+    for ((spec, library), kind) in [
+        (combustion(), UnitKind::ConversionReactor),
+        (
+            (yields(), ReactionLibrary::default()),
+            UnitKind::YieldReactor,
+        ),
+    ] {
+        let mut project = reactor_project(spec.clone(), kind, library.clone());
         let package = project.package.prepare().unwrap();
         let results = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
         let reactor = project
@@ -89,7 +441,7 @@ fn reactor_specifications_and_results_round_trip() {
         );
         project.results = Some(results);
         let text = project.to_json().unwrap();
-        assert!(text.contains("\"format_version\": 4"));
+        assert!(text.contains("\"format_version\": 5"));
         let loaded = Project::from_json(&text).unwrap();
         assert_eq!(loaded.flowsheet.unit(reactor).unwrap().spec, spec);
         assert_eq!(loaded.results, project.results);
@@ -107,8 +459,8 @@ fn reactor_specifications_and_results_round_trip() {
         let mut edited = loaded.clone();
         let mut spec = edited.flowsheet.unit(reactor).unwrap().spec.clone();
         match &mut spec {
-            UnitSpec::ConversionReactor { reactions, .. } => {
-                reactions[0].extent = ReactionExtent::MolarExtent(Some(0.01));
+            UnitSpec::ConversionReactor { extents, .. } => {
+                *extents.values_mut().next().unwrap() = ReactionExtent::MolarExtent(Some(0.01));
             }
             UnitSpec::YieldReactor { mass_yields, .. } => mass_yields[0].1 = 3.0,
             _ => unreachable!(),
@@ -125,12 +477,21 @@ fn reactor_specifications_and_results_round_trip() {
 
         // A reactor cannot appear in a file that declares an older format.
         for old in [1, 2, 3] {
-            let older = text.replacen(
-                "\"format_version\": 4",
-                &format!("\"format_version\": {old}"),
-                1,
-            );
-            let err = Project::from_json(&older).unwrap_err();
+            let mut older: serde_json::Value = serde_json::from_str(&text).unwrap();
+            older["format_version"] = old.into();
+            if kind == UnitKind::ConversionReactor {
+                let coefficients =
+                    older["reaction_library"]["reactions"]["1"]["definition"]["reaction"].clone();
+                let spec = older["units"][1]["spec"].as_object_mut().unwrap();
+                spec.remove("reaction_set");
+                let extents = spec.remove("extents").unwrap();
+                spec.insert(
+                    "reactions".into(),
+                    json!([{"coefficients": coefficients, "extent": extents["1"]}]),
+                );
+            }
+            older.as_object_mut().unwrap().remove("reaction_library");
+            let err = Project::from_json(&older.to_string()).unwrap_err();
             assert!(
                 matches!(&err, ProjectError::Invalid(m) if m.contains("requires format version 4")),
                 "{err}"
@@ -141,7 +502,8 @@ fn reactor_specifications_and_results_round_trip() {
 
 #[test]
 fn malformed_reactor_records_and_values_are_rejected() {
-    let project = reactor_project(combustion(), UnitKind::ConversionReactor);
+    let (spec, library) = combustion();
+    let project = reactor_project(spec, UnitKind::ConversionReactor, library);
     let text = project.to_json().unwrap();
     let edit = |from: &str, to: &str| {
         assert!(text.contains(from), "{from}");
@@ -157,17 +519,14 @@ fn malformed_reactor_records_and_values_are_rejected() {
     ));
     // Nonfinite chemistry cannot be written.
     let mut bad = project.clone();
-    let reactor = bad
-        .flowsheet
-        .units()
-        .find(|u| u.kind == UnitKind::ConversionReactor)
-        .unwrap()
-        .id;
-    let mut spec = combustion();
-    if let UnitSpec::ConversionReactor { reactions, .. } = &mut spec {
-        reactions[0].coefficients[0].1 = f64::NAN;
-    }
-    bad.flowsheet.set_spec(reactor, spec);
+    let mut library = bad.flowsheet.reactions().clone();
+    let ReactionDefinition::Conversion(coefficients) =
+        &mut library.reaction_mut(ReactionId(1)).unwrap().definition
+    else {
+        unreachable!()
+    };
+    coefficients[0].1 = f64::NAN;
+    bad.flowsheet.set_reactions(library);
     assert!(matches!(bad.to_json(), Err(ProjectError::Invalid(m)) if m.contains("not finite")));
 }
 
@@ -241,25 +600,45 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
         fugacity: FugacityBasis::IdealGas,
         temperature_approach_k: -15.0,
     };
+    let mut library = ReactionLibrary::default();
+    let equilibrium_set = set(
+        &mut library,
+        ReactionKind::Equilibrium,
+        [
+            EquilibriumReaction {
+                coefficients: shift.clone(),
+                constant: EquilibriumConstant::GibbsEnergy,
+            },
+            EquilibriumReaction {
+                coefficients: shift.clone(),
+                constant: EquilibriumConstant::Correlation(Correlation {
+                    a: 1.0,
+                    b: 2.0,
+                    c: 3.0,
+                    d: 4.0,
+                }),
+            },
+        ]
+        .into_iter()
+        .map(ReactionDefinition::Equilibrium),
+    );
+    let kinetic_set = set(
+        &mut library,
+        ReactionKind::Kinetic,
+        kinetics
+            .reactions
+            .into_iter()
+            .map(ReactionDefinition::Kinetic),
+    );
+    let kinetics = KineticOptions {
+        catalyst_bulk_density_kg_m3: kinetics.catalyst_bulk_density_kg_m3,
+        liquid_volume: kinetics.liquid_volume,
+    };
     let specs = [
         (
             UnitKind::EquilibriumReactor,
             UnitSpec::EquilibriumReactor {
-                reactions: vec![
-                    EquilibriumReaction {
-                        coefficients: shift.clone(),
-                        constant: EquilibriumConstant::GibbsEnergy,
-                    },
-                    EquilibriumReaction {
-                        coefficients: shift.clone(),
-                        constant: EquilibriumConstant::Correlation(Correlation {
-                            a: 1.0,
-                            b: 2.0,
-                            c: 3.0,
-                            d: 4.0,
-                        }),
-                    },
-                ],
+                reaction_set: Some(equilibrium_set),
                 equilibrium,
                 thermal: SeparatorThermal::Duty(Some(-1.0e3)),
                 pressure_drop_pa: 5.0e3,
@@ -277,7 +656,8 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
         (
             UnitKind::Cstr,
             UnitSpec::Cstr {
-                kinetics: kinetics.clone(),
+                reaction_set: Some(kinetic_set),
+                kinetics,
                 volume_m3: Some(2.0),
                 thermal: SeparatorThermal::OutletTemperature(Some(450.0)),
                 pressure_drop_pa: 1.0e3,
@@ -286,7 +666,8 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
         (
             UnitKind::PlugFlowReactor,
             UnitSpec::PlugFlow {
-                kinetics: kinetics.clone(),
+                reaction_set: Some(kinetic_set),
+                kinetics,
                 length_m: Some(3.0),
                 diameter_m: None,
                 thermal: PlugFlowThermal::Coolant {
@@ -299,6 +680,7 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
         (
             UnitKind::BatchReactor,
             UnitSpec::Batch {
+                reaction_set: Some(kinetic_set),
                 kinetics,
                 reaction_time_s: Some(3600.0),
                 thermal: BatchThermal::Adiabatic,
@@ -306,7 +688,7 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
         ),
     ];
     for (kind, spec) in specs {
-        let project = reactor_project(spec.clone(), kind);
+        let project = reactor_project(spec.clone(), kind, library.clone());
         let text = project.to_json().unwrap();
         let loaded = Project::from_json(&text).unwrap();
         let unit = loaded.flowsheet.units().find(|u| u.kind == kind).unwrap();
@@ -318,40 +700,42 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
 #[test]
 fn a_solved_cstr_stores_its_reaction_and_component_results() {
     use flowsheet_core::{
-        Arrhenius, ConcentrationBasis, KineticReaction, Kinetics, RateBasis, RateLaw, RateTerm,
-        ReactingPhase,
+        Arrhenius, ConcentrationBasis, KineticReaction, RateBasis, RateLaw, RateTerm, ReactingPhase,
     };
-    let spec = UnitSpec::Cstr {
-        kinetics: Kinetics {
-            reactions: vec![KineticReaction {
-                coefficients: vec![
-                    ("methane".into(), -1.0),
-                    ("oxygen".into(), -2.0),
-                    ("carbon-dioxide".into(), 1.0),
-                    ("water".into(), 2.0),
-                ],
-                phase: ReactingPhase::Vapor,
-                basis: ConcentrationBasis::MolarConcentration,
-                rate_basis: RateBasis::ReactorVolume,
-                rate: RateLaw::PowerLaw {
-                    forward: RateTerm {
-                        constant: Arrhenius {
-                            pre_exponential: Some(0.05),
-                            ..Default::default()
-                        },
-                        orders: vec![("methane".into(), 1.0)],
+    let mut library = ReactionLibrary::default();
+    let reaction_set = set(
+        &mut library,
+        ReactionKind::Kinetic,
+        [ReactionDefinition::Kinetic(KineticReaction {
+            coefficients: vec![
+                ("methane".into(), -1.0),
+                ("oxygen".into(), -2.0),
+                ("carbon-dioxide".into(), 1.0),
+                ("water".into(), 2.0),
+            ],
+            phase: ReactingPhase::Vapor,
+            basis: ConcentrationBasis::MolarConcentration,
+            rate_basis: RateBasis::ReactorVolume,
+            rate: RateLaw::PowerLaw {
+                forward: RateTerm {
+                    constant: Arrhenius {
+                        pre_exponential: Some(0.05),
+                        ..Default::default()
                     },
-                    reverse: None,
+                    orders: vec![("methane".into(), 1.0)],
                 },
-            }],
-            catalyst_bulk_density_kg_m3: None,
-            liquid_volume: Default::default(),
-        },
+                reverse: None,
+            },
+        })],
+    );
+    let spec = UnitSpec::Cstr {
+        reaction_set: Some(reaction_set),
+        kinetics: KineticOptions::default(),
         volume_m3: Some(1.0),
         thermal: SeparatorThermal::OutletTemperature(Some(500.0)),
         pressure_drop_pa: 0.0,
     };
-    let mut project = reactor_project(spec, UnitKind::Cstr);
+    let mut project = reactor_project(spec, UnitKind::Cstr, library);
     let package = project.package.prepare().unwrap();
     let results = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
     let reactor = project
