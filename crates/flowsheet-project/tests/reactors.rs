@@ -406,7 +406,10 @@ fn reopening_reserves_unresolved_reaction_and_set_ids() {
                 library.add_set("Last".into(), ReactionKind::Conversion),
                 Some(ReactionSetId(MAX_IDENTIFIER))
             );
-            assert_eq!(library.add_set("Overflow".into(), ReactionKind::Conversion), None);
+            assert_eq!(
+                library.add_set("Overflow".into(), ReactionKind::Conversion),
+                None
+            );
         }
     }
 }
