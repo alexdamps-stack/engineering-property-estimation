@@ -14379,13 +14379,13 @@ fn conversion_reactor_sizing_uses_explicit_inspector_inputs() {
     let mut h = harness(app, egui::Theme::Light);
     h.get_by_label("Actual inlet").click_accesskit();
     h.run();
-    h.get_by_label("Enter Nominal residence time")
+    h.get_by_label("Enter nominal residence time")
         .click_accesskit();
     h.run();
     h.get_by_role_and_label(Role::SpinButton, "Nominal residence time")
         .set_value_accesskit(90.0);
     h.run();
-    h.get_by_label("Enter Fill fraction (optional)")
+    h.get_by_label("Enter fill fraction (optional)")
         .click_accesskit();
     h.run();
     h.get_by_role_and_label(Role::SpinButton, "Fill fraction (optional)")
