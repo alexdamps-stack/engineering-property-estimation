@@ -152,9 +152,11 @@ manual rates workflow available for projects with limited state data.
 - Format 6 also stores optional material supply and return flow IDs on a
   boundary thermal duty. A valid pair crosses the duty's process block from a
   source and to a sink. The material energy alone enters closure and the Sankey.
-  The duty remains visible in the inspector and CSV, with a diagnostic when
-  its value differs from the material enthalpy change beyond the energy closure
-  tolerance. A broken association requires repair or explicit unlinking.
+  The duty remains visible in the inspector and CSV. CSV keeps its counted
+  `value` cell empty and records the declared duty and material enthalpy
+  change in dedicated detail columns. A difference beyond the energy closure
+  tolerance appears on the duty and block. A broken association requires
+  repair or explicit unlinking.
   Unlinking restores the duty's contribution. Older documents migrate with
   their duties standalone.
 - Store a copy of each placed block template and bind links to its named ports.

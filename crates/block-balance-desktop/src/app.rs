@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use block_balance::UtilityMaterialPair;
 use block_balance::{
     Balance, BuiltinTemplate, Chart, Direction, Document, Endpoint, EnergyKind, EnergySpec,
     Evaluation, FlowMedium, FlowSpec, Id, MassSpec, ProcessExample, Quantity, Rate, Role, Status,
@@ -392,6 +393,18 @@ impl App {
                     ));
                 }
             }
+            if self.document.energy_enabled && block.role == Role::Process {
+                for flow in self
+                    .document
+                    .flows
+                    .iter()
+                    .filter(|flow| flow.from == id || flow.to == id)
+                {
+                    if let Some(accounting) = evaluation.utility_accounting(flow) {
+                        ui.label(format!("{} · {accounting}", flow.name));
+                    }
+                }
+            }
             if let Some(template) = &block.template {
                 ui.separator();
                 ui.strong(&template.name);
@@ -414,9 +427,18 @@ impl App {
             .iter()
             .find(|flow| flow.id == id)
             .and_then(|flow| evaluation.infer_utility_rate(&self.document, flow));
+        let pair_options = self
+            .document
+            .flows
+            .iter()
+            .find(|flow| flow.id == id)
+            .and_then(|flow| utility_pair_options(&self.document, flow));
         if let Some(flow) = self.document.flows.iter_mut().find(|flow| flow.id == id) {
             let previous = flow.spec.clone();
             let previous_kind = flow.energy_kind;
+            let previous_pair = flow.utility_material_pair;
+            let accounting = evaluation.utility_accounting(flow);
+            let mut confirm_energy = false;
             let process_outlet = self
                 .document
                 .blocks
@@ -437,6 +459,7 @@ impl App {
                     show_rate(ui, Quantity::Mass, evaluation.rate(Quantity::Mass, id));
                     if self.document.energy_enabled {
                         energy_editor(ui, energy, FlowMedium::Material, process_outlet, false);
+                        confirm_energy = *energy != previous.energy();
                         if *energy == Some(EnergySpec::FromState) {
                             thermo::stream_editor(
                                 ui,
@@ -444,6 +467,21 @@ impl App {
                                 self.document.process_package.as_ref(),
                             );
                             show_property(ui, evaluation, id, &mut self.document.energy_reference);
+                        }
+                        let reference = self.document.energy_reference.trim();
+                        if matches!(
+                            energy,
+                            Some(EnergySpec::Fixed(_) | EnergySpec::SpecificEnthalpy(_))
+                        ) && !reference.is_empty()
+                            && flow.confirmed_energy_reference.as_deref() != Some(reference)
+                            && !confirm_energy
+                        {
+                            ui.label(format!("Current material energy reference: {reference}"));
+                            if let Some(previous) = &flow.confirmed_energy_reference {
+                                ui.weak(format!("Entered on {previous}"));
+                            }
+                            confirm_energy =
+                                ui.button("Confirm material energy reference").clicked();
                         }
                         show_rate(ui, Quantity::Energy, evaluation.rate(Quantity::Energy, id));
                     }
@@ -459,7 +497,33 @@ impl App {
                         process_outlet,
                         boundary_utility,
                     );
-                    show_rate(ui, Quantity::Energy, evaluation.rate(Quantity::Energy, id));
+                    if let Some(detail) = evaluation.linked_utility_duty(id) {
+                        ui.label("Declared duty");
+                        show_rate(ui, Quantity::Energy, detail.declared);
+                        if let Some(material_rate) = detail.material_rate {
+                            ui.label("Material enthalpy change in the duty direction");
+                            show_rate(ui, Quantity::Energy, Rate::Value(material_rate));
+                        } else {
+                            ui.label("Material energy rates are incomplete");
+                        }
+                    } else {
+                        show_rate(ui, Quantity::Energy, evaluation.rate(Quantity::Energy, id));
+                    }
+                    if let Some(accounting) = accounting {
+                        ui.label(accounting);
+                    }
+                    if self.document.energy_enabled
+                        && (boundary_utility || flow.utility_material_pair.is_some())
+                        && let Some(options) = &pair_options
+                    {
+                        utility_pair_editor(
+                            ui,
+                            id,
+                            &mut flow.utility_material_pair,
+                            options,
+                            boundary_utility,
+                        );
+                    }
                     if self.document.energy_enabled && boundary_utility {
                         let from_rate = *energy == Some(EnergySpec::FromUtility);
                         thermo::utility_editor(ui, &mut flow.utility, from_rate);
@@ -525,7 +589,14 @@ impl App {
                     }
                 }
             }
-            if flow.spec != previous || flow.energy_kind != previous_kind {
+            if confirm_energy {
+                flow.confirm_material_energy(&self.document.energy_reference);
+            }
+            if flow.spec != previous
+                || flow.energy_kind != previous_kind
+                || flow.utility_material_pair != previous_pair
+                || confirm_energy
+            {
                 ui.ctx().request_repaint();
             }
         }
@@ -591,6 +662,14 @@ impl App {
                         self.selected = Some(flow.id);
                     }
                     for quantity in [Quantity::Mass, Quantity::Energy] {
+                        if quantity == Quantity::Energy
+                            && evaluation.linked_utility_duty(flow.id).is_some()
+                        {
+                            ui.label("Linked duty").on_hover_text(
+                                evaluation.utility_accounting(flow).unwrap_or_default(),
+                            );
+                            continue;
+                        }
                         let rate = evaluation.rate(quantity, flow.id);
                         ui.label(rate.value().map_or_else(
                             || rate.status().into(),
@@ -631,6 +710,89 @@ impl App {
                 ui.label(message);
             }
         });
+    }
+}
+
+type MaterialFlowOptions = Vec<(Id, String)>;
+
+fn utility_pair_options(
+    document: &Document,
+    duty: &block_balance::Flow,
+) -> Option<[MaterialFlowOptions; 2]> {
+    duty.duty_kind()?;
+    let role = |id| {
+        document
+            .blocks
+            .iter()
+            .find(|block| block.id == id)
+            .map(|block| block.role)
+    };
+    let block = match (role(duty.from), role(duty.to)) {
+        (Some(Role::Source), Some(Role::Process)) => duty.to,
+        (Some(Role::Process), Some(Role::Sink)) => duty.from,
+        _ if duty.utility_material_pair.is_some() => return Some([Vec::new(), Vec::new()]),
+        _ => return None,
+    };
+    let mut supplies = Vec::new();
+    let mut returns = Vec::new();
+    for flow in document
+        .flows
+        .iter()
+        .filter(|flow| flow.spec.medium() == FlowMedium::Material)
+    {
+        if flow.to == block && role(flow.from) == Some(Role::Source) {
+            supplies.push((flow.id, format!("{} · #{}", flow.name, flow.id)));
+        }
+        if flow.from == block && role(flow.to) == Some(Role::Sink) {
+            returns.push((flow.id, format!("{} · #{}", flow.name, flow.id)));
+        }
+    }
+    Some([supplies, returns])
+}
+
+fn utility_pair_editor(
+    ui: &mut Ui,
+    duty: Id,
+    association: &mut Option<UtilityMaterialPair>,
+    options: &[MaterialFlowOptions; 2],
+    can_link: bool,
+) {
+    if let Some(pair) = association {
+        for ((label, value), options) in [
+            ("Material supply", &mut pair.supply),
+            ("Material return", &mut pair.return_flow),
+        ]
+        .into_iter()
+        .zip(options)
+        {
+            let selected = match *value {
+                Some(id) => options
+                    .iter()
+                    .find(|(candidate, _)| *candidate == id)
+                    .map_or_else(
+                        || format!("Unavailable flow #{id}"),
+                        |(_, name)| name.clone(),
+                    ),
+                None => "Choose a flow".into(),
+            };
+            ui.horizontal(|ui| {
+                let caption = ui.label(label);
+                ComboBox::from_id_salt((duty, label))
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        for (id, name) in options {
+                            ui.selectable_value(value, Some(*id), name);
+                        }
+                    })
+                    .response
+                    .labelled_by(caption.id);
+            });
+        }
+        if ui.button("Unlink material flows").clicked() {
+            *association = None;
+        }
+    } else if can_link && ui.button("Link material flows").clicked() {
+        *association = Some(UtilityMaterialPair::default());
     }
 }
 
@@ -972,7 +1134,7 @@ fn show_property(ui: &mut Ui, evaluation: &Evaluation, id: Id, reference: &mut S
                 && ui
                     .button("Use this energy reference")
                     .on_hover_text(
-                        "Confirm that manually entered material energy uses this reference.",
+                        "Changing the reference requires reviewing manual material energy inputs.",
                     )
                     .clicked()
             {
@@ -1035,6 +1197,98 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
+
+    #[test]
+    fn editing_manual_enthalpy_confirms_the_active_reference() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        let app = harness.state_mut();
+        app.document = Document::example();
+        app.document.energy_reference = "Updated reference".into();
+        app.selected = Some(app.document.flows[0].id);
+        harness.run();
+        harness.get_by_label("Confirm material energy reference");
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Specific enthalpy")
+            .set_value_accesskit(400.0);
+        harness.run();
+        let flow = &harness.state().document.flows[0];
+        assert_eq!(
+            flow.spec.energy(),
+            Some(EnergySpec::SpecificEnthalpy(400_000.0))
+        );
+        assert_eq!(
+            flow.confirmed_energy_reference.as_deref(),
+            Some("Updated reference")
+        );
+        assert!(
+            harness
+                .query_by_label("Confirm material energy reference")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn inspector_links_diagnoses_and_explicitly_unlinks_a_utility_duty() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 950.0))
+            .build_eframe(|_| App::new(None));
+        let app = harness.state_mut();
+        app.document = Document::example();
+        let process = app.document.flows[0].to;
+        let supply = app.document.flows[0].id;
+        let duty = app.document.flows[1].id;
+        let drain = app
+            .document
+            .add_block(Role::Sink, "Drain".into(), [200.0, 400.0])
+            .unwrap();
+        let returned = app
+            .document
+            .add_flow(
+                process,
+                drain,
+                "Condensate".into(),
+                FlowSpec::Material {
+                    mass: Some(MassSpec::Fixed(0.1)),
+                    energy: Some(EnergySpec::Fixed(40_000.0)),
+                },
+            )
+            .unwrap();
+        app.selected = Some(duty);
+        harness.run();
+        harness.get_by_label("Standalone duty");
+        harness.get_by_label("Link material flows").click();
+        harness.run();
+        for (caption, choice) in [
+            ("Material supply", format!("Feed · #{supply}")),
+            ("Material return", format!("Condensate · #{returned}")),
+        ] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, caption)
+                .click();
+            harness.run();
+            harness.get_by_label(&choice).click();
+            harness.run();
+        }
+        let mismatch = "Linked to material supply and return · Declared duty differs from material enthalpy change by -45 kW";
+        harness.get_by_label(mismatch);
+        harness.state_mut().selected = Some(process);
+        harness.run();
+        harness.get_by_label(&format!("Utility heat · {mismatch}"));
+        harness.get_by_label("Heat loss · Standalone duty");
+        harness.state_mut().selected = Some(duty);
+        harness.run();
+        harness.get_by_label("Unlink material flows").click();
+        harness.run();
+        harness.get_by_label("Standalone duty");
+        let app = harness.state();
+        assert!(app.document.flows[1].utility_material_pair.is_none());
+        assert_eq!(
+            app.document.evaluate().rate(Quantity::Energy, duty),
+            Rate::Value(15_000.0)
+        );
+    }
 
     #[test]
     fn plant_examples_open_live_sankeys_from_the_menu() {
@@ -1389,6 +1643,24 @@ mod tests {
         harness.get_by_label("Use this energy reference").click();
         harness.run();
         assert!(!harness.state().document.energy_reference.is_empty());
+        assert_eq!(
+            harness.state().document.evaluate().status(Quantity::Energy),
+            Status::Incomplete
+        );
+        let waste = harness
+            .state()
+            .document
+            .flows
+            .iter()
+            .find(|flow| flow.name == "Waste")
+            .unwrap()
+            .id;
+        harness.state_mut().selected = Some(waste);
+        harness.run();
+        harness
+            .get_by_label("Confirm material energy reference")
+            .click();
+        harness.run();
         harness.get_by_label("Energy Sankey").click();
         harness.run();
         harness.get_by_label("kW · Closed");

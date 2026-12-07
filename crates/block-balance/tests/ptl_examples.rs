@@ -64,11 +64,11 @@ fn ptl_routes_close_on_the_same_basis_with_internal_recycle_and_heat_recovery() 
         assert!(svg.contains("Cooling</text>"));
         assert!(svg.contains("Electrical power</title>"));
         let csv = evaluation.csv(&document);
-        assert!(csv.lines().next().unwrap().ends_with(",energy_type"));
+        assert!(csv.lines().next().unwrap().contains(",energy_type,"));
         assert!(
             csv.lines()
                 .any(|line| line.contains("\"Electrolysis power\"")
-                    && line.ends_with(",\"Electrical power\""))
+                    && line.contains(",\"Electrical power\",\"Standalone duty\","))
         );
 
         let boundary = evaluation.energy_boundary_rates();

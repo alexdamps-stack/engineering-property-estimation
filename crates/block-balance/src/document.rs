@@ -13,7 +13,7 @@ use crate::{
 pub type Id = u64;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ID: Id = (1 << 53) - 1;
-const FORMAT_VERSION: u32 = 5;
+const FORMAT_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -171,6 +171,16 @@ impl FlowSpec {
         }
     }
 
+    pub fn has_manual_material_energy(&self) -> bool {
+        matches!(
+            self,
+            Self::Material {
+                energy: Some(EnergySpec::Fixed(_) | EnergySpec::SpecificEnthalpy(_)),
+                ..
+            }
+        )
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
         validate_spec(self)
     }
@@ -186,6 +196,15 @@ impl Endpoint {
     pub fn block(block: Id) -> Self {
         Self { block, port: None }
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UtilityMaterialPair {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_flow: Option<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -206,9 +225,19 @@ pub struct Flow {
     pub state: Option<StreamState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utility: Option<UtilityEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_energy_reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utility_material_pair: Option<UtilityMaterialPair>,
 }
 
 impl Flow {
+    pub fn confirm_material_energy(&mut self, reference: &str) {
+        self.confirmed_energy_reference = (self.spec.has_manual_material_energy()
+            && !reference.trim().is_empty())
+        .then(|| reference.trim().to_owned());
+    }
+
     /// Energy carried by a material stream has no duty classification.
     pub fn duty_kind(&self) -> Option<EnergyKind> {
         (self.spec.medium() == FlowMedium::Energy).then_some(self.energy_kind)
@@ -425,7 +454,7 @@ impl Document {
         }
         spec.validate()?;
         let id = self.assign_id()?;
-        self.flows.push(Flow {
+        let mut flow = Flow {
             id,
             name,
             from: from.block,
@@ -436,7 +465,11 @@ impl Document {
             energy_kind,
             state: None,
             utility: None,
-        });
+            confirmed_energy_reference: None,
+            utility_material_pair: None,
+        };
+        flow.confirm_material_energy(&self.energy_reference);
+        self.flows.push(flow);
         Ok(id)
     }
 
@@ -480,7 +513,14 @@ impl Document {
                         Some(EnergySpec::InletShare(_) | EnergySpec::FollowMassSplit)
                     )
             });
-        if pre_template_format || matches!(document.format_version, 3 | 4) {
+        if pre_template_format || matches!(document.format_version, 3..=5) {
+            for flow in &mut document.flows {
+                if flow.utility_material_pair.is_some() || flow.confirmed_energy_reference.is_some()
+                {
+                    return Err("Manual reference confirmations and utility material pairs require format 6.".into());
+                }
+                flow.confirm_material_energy(&document.energy_reference);
+            }
             document.format_version = FORMAT_VERSION;
         }
         document.validate()?;

@@ -1,7 +1,164 @@
 use block_balance::{
-    Document, EnergyKind, EnergySpec, FlowSpec, Quantity, Rate, Status, UtilityEntry,
-    UtilityMassBasis, UtilityService, UtilitySpec, UtilityState,
+    Chart, Document, EnergyKind, EnergySpec, FlowSpec, MassSpec, Quantity, Rate, Role, Status,
+    UtilityEntry, UtilityMassBasis, UtilityMaterialPair, UtilityService, UtilitySpec, UtilityState,
 };
+
+fn paired_utility() -> Document {
+    let mut document = Document::default();
+    document.energy_reference = "Steam and condensate datum".into();
+    let steam = document
+        .add_block(Role::Source, "Steam".into(), [0.0; 2])
+        .unwrap();
+    let process = document
+        .add_block(Role::Process, "Process".into(), [0.0; 2])
+        .unwrap();
+    let drain = document
+        .add_block(Role::Sink, "Drain".into(), [0.0; 2])
+        .unwrap();
+    let material = |energy| FlowSpec::Material {
+        mass: Some(MassSpec::Fixed(1.0)),
+        energy: Some(energy),
+    };
+    let supply = document
+        .add_flow(
+            steam,
+            process,
+            "Supply".into(),
+            material(EnergySpec::Fixed(140_000.0)),
+        )
+        .unwrap();
+    let return_flow = document
+        .add_flow(
+            process,
+            drain,
+            "Return".into(),
+            material(EnergySpec::Remainder),
+        )
+        .unwrap();
+    document
+        .add_energy_flow(
+            steam,
+            process,
+            "Steam duty".into(),
+            EnergyKind::Heat,
+            EnergySpec::Fixed(100_000.0),
+        )
+        .unwrap();
+    document
+        .add_energy_flow(
+            process,
+            drain,
+            "Process heat loss".into(),
+            EnergyKind::Heat,
+            EnergySpec::Fixed(100_000.0),
+        )
+        .unwrap();
+    document.flows[2].utility_material_pair = Some(UtilityMaterialPair {
+        supply: Some(supply),
+        return_flow: Some(return_flow),
+    });
+    document
+}
+
+#[test]
+fn linked_utility_duty_is_detail_only_in_closure_chart_and_csv() {
+    let mut document = paired_utility();
+    let reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
+    assert_eq!(reopened, document);
+    let duty = document.flows[2].id;
+    let energy = Quantity::Energy;
+    let evaluation = document.evaluate();
+    assert_eq!(evaluation.status(energy), Status::Closed);
+    assert_eq!(evaluation.rate(energy, duty), Rate::NotApplicable);
+    assert_eq!(
+        evaluation.rate(energy, document.flows[1].id),
+        Rate::Value(40_000.0)
+    );
+    assert_eq!(evaluation.boundary(energy).inlet, Some(140_000.0));
+    assert_eq!(evaluation.boundary(Quantity::Mass).inlet, Some(1.0));
+    let detail = evaluation.linked_utility_duty(duty).unwrap();
+    assert_eq!(detail.declared, Rate::Value(100_000.0));
+    assert_eq!(detail.material_rate, Some(100_000.0));
+    assert_eq!(detail.mismatch, None);
+    let chart = Chart::new(&document, &evaluation, energy);
+    assert!(chart.ribbons.iter().all(|ribbon| ribbon.id != duty));
+    assert!(!chart.svg().unwrap().contains("Steam duty"));
+    let csv = evaluation.csv(&document);
+    let row = csv
+        .lines()
+        .find(|line| line.starts_with(&format!("flow,{duty},")))
+        .unwrap();
+    assert_eq!(row.split(',').nth(7), Some(""));
+    assert!(row.contains("Linked to material supply and return"));
+    assert!(row.ends_with(",100,100,"));
+    assert!(
+        csv.lines()
+            .all(|line| line.split(',').count() == csv.lines().next().unwrap().split(',').count())
+    );
+
+    document.flows[2].utility_material_pair = None;
+    let standalone = document.evaluate();
+    assert!(standalone.linked_utility_duty(duty).is_none());
+    assert_eq!(standalone.rate(energy, duty), Rate::Value(100_000.0));
+    assert_eq!(standalone.boundary(energy).inlet, Some(240_000.0));
+    assert_eq!(standalone.boundary(Quantity::Mass).inlet, Some(1.0));
+}
+
+#[test]
+fn linked_duty_mismatch_is_reported_on_the_flow_and_block_above_tolerance() {
+    let mut document = paired_utility();
+    let duty = document.flows[2].id;
+    let block = document.flows[2].to;
+    for (declared, mismatch) in [(100_000.05, None), (125_000.0, Some(25_000.0))] {
+        document.flows[2].spec = FlowSpec::Energy {
+            energy: Some(EnergySpec::Fixed(declared)),
+        };
+        let evaluation = document.evaluate();
+        assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
+        assert_eq!(
+            evaluation.linked_utility_duty(duty).unwrap().mismatch,
+            mismatch
+        );
+        let csv = evaluation.csv(&document);
+        for prefix in [format!("flow,{duty},"), format!("balance,{block},")] {
+            let row = csv
+                .lines()
+                .filter(|line| line.contains(",Energy,kW,"))
+                .find(|line| line.starts_with(&prefix))
+                .unwrap();
+            assert_eq!(
+                row.contains("Declared duty differs from material enthalpy change by 25 kW"),
+                mismatch.is_some()
+            );
+        }
+    }
+}
+
+#[test]
+fn removing_or_reusing_a_linked_stream_blocks_energy_until_repaired() {
+    let mut document = paired_utility();
+    let duty = document.flows[2].id;
+    document.flows[3].utility_material_pair = document.flows[2].utility_material_pair;
+    let duplicate = document.evaluate();
+    assert_eq!(
+        duplicate.rate(Quantity::Energy, duty),
+        Rate::Invalid("A material flow can only be linked to one duty")
+    );
+    document.flows[3].utility_material_pair = None;
+    document.remove(document.flows[1].id);
+    let reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
+    let evaluation = reopened.evaluate();
+    assert_eq!(evaluation.status(Quantity::Energy), Status::Incomplete);
+    assert!(matches!(
+        evaluation.rate(Quantity::Energy, duty),
+        Rate::Invalid(_)
+    ));
+    assert!(
+        evaluation
+            .csv(&reopened)
+            .contains("Invalid material association")
+    );
+}
 
 fn temperature_pressure(temperature_k: f64, pressure_pa: f64) -> UtilityState {
     UtilityState::TemperaturePressure {
