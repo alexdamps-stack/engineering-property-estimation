@@ -110,36 +110,9 @@ pub(super) fn browse(ui: &mut Ui, trayed: bool, open: bool) {
 
     if let Some(state) = &mut browser {
         let dialog = crate::dialog_focus::modal(ui.ctx(), id, "Local internals catalog", |ui| {
-            ui.set_min_width(440.0);
-            ui.heading("Local internals catalog");
-            let mut catalog = ui.data_mut(|data| data.get_temp::<Arc<Vec<Entry>>>(catalog_id));
-            let load_button = ui.button("Load catalog JSON");
-            crate::dialog_focus::initial(ui, &load_button, &mut state.entering);
-            if load_button.clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("JSON", &["json"])
-                    .pick_file()
-            {
-                match load(&path) {
-                    Ok(entries) => {
-                        let entries = Arc::new(entries);
-                        ui.data_mut(|data| data.insert_temp(catalog_id, entries.clone()));
-                        catalog = Some(entries);
-                        state.selected = None;
-                        state.error = None;
-                    }
-                    Err(error) => state.error = Some(error),
-                }
-            }
-            if let Some(error) = &state.error {
-                ui.label(error);
-            }
-            if let Some(catalog) = catalog {
-                entries_view(ui, state, &catalog);
-                ui.weak(
-                    "Local reference data. Loaded entries cannot change the active calculation.",
-                );
-            }
+            let load_button = crate::ui_style::catalog_dialog_body(ui, "Local internals catalog")
+                .show(ui, |ui| catalog_contents(ui, state, catalog_id))
+                .inner;
             let close = ui.button("Close");
             crate::dialog_focus::tab_edges(ui, &load_button, &close);
             close.clicked()
@@ -158,15 +131,59 @@ pub(super) fn browse(ui: &mut Ui, trayed: bool, open: bool) {
     });
 }
 
+fn catalog_contents(ui: &mut Ui, state: &mut Browser, catalog_id: egui::Id) -> egui::Response {
+    let mut catalog = ui.data_mut(|data| data.get_temp::<Arc<Vec<Entry>>>(catalog_id));
+    let load_button = ui.button("Load catalog JSON");
+    crate::dialog_focus::initial(ui, &load_button, &mut state.entering);
+    if load_button.gained_focus() {
+        load_button.scroll_to_me(None);
+    }
+    if load_button.clicked()
+        && let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .pick_file()
+    {
+        match load(&path) {
+            Ok(entries) => {
+                let entries = Arc::new(entries);
+                ui.data_mut(|data| data.insert_temp(catalog_id, entries.clone()));
+                catalog = Some(entries);
+                state.selected = None;
+                state.error = None;
+            }
+            Err(error) => state.error = Some(error),
+        }
+    }
+    if let Some(error) = &state.error {
+        ui.label(error);
+    }
+    if let Some(catalog) = catalog {
+        entries_view(ui, state, &catalog);
+        ui.weak("Local reference data. Loaded entries cannot change the active calculation.");
+    }
+    load_button
+}
+
 fn entries_view(ui: &mut Ui, state: &mut Browser, entries: &[Entry]) {
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut state.filter, Kind::Packing, "Packings");
-        ui.selectable_value(&mut state.filter, Kind::Tray, "Trays");
-        ui.selectable_value(&mut state.filter, Kind::Method, "Methods");
+    ui.horizontal_wrapped(|ui| {
+        for (kind, label) in [
+            (Kind::Packing, "Packings"),
+            (Kind::Tray, "Trays"),
+            (Kind::Method, "Methods"),
+        ] {
+            let filter = ui.selectable_value(&mut state.filter, kind, label);
+            if filter.gained_focus() {
+                filter.scroll_to_me(None);
+            }
+        }
     });
     let label = ui.label("Filter by name or ID");
-    ui.text_edit_singleline(&mut state.search)
+    let search = ui
+        .add(egui::TextEdit::singleline(&mut state.search).desired_width(f32::INFINITY))
         .labelled_by(label.id);
+    if search.gained_focus() {
+        search.scroll_to_me(None);
+    }
     let query = state.search.trim().to_lowercase();
     let matching = entries
         .iter()
@@ -186,42 +203,45 @@ fn entries_view(ui: &mut Ui, state: &mut Browser, entries: &[Entry]) {
     }
     ui.label(format!("{} matching entries", matching.len()));
     let row_height = ui.spacing().interact_size.y;
+    let list_height = (ui.ctx().content_rect().height() * 0.3).min(180.0);
     egui::ScrollArea::vertical()
         .id_salt("local catalog list")
-        .max_height(180.0)
+        .max_height(list_height)
         .show_rows(ui, row_height, matching.len(), |ui, rows| {
             for &(index, entry) in &matching[rows] {
-                if ui
-                    .selectable_label(state.selected == Some(index), &entry.name)
-                    .clicked()
-                {
+                let row = ui
+                    .add(
+                        egui::Button::selectable(state.selected == Some(index), &entry.name)
+                            .truncate(),
+                    )
+                    .on_hover_text(&entry.name);
+                if row.gained_focus() {
+                    row.scroll_to_me(None);
+                }
+                if row.clicked() {
                     state.selected = Some(index);
                 }
             }
         });
     if let Some(entry) = state.selected.map(|index| &entries[index]) {
         ui.separator();
+        ui.strong(&entry.name);
         ui.label(&entry.id);
-        egui::ScrollArea::vertical()
-            .id_salt("local catalog values")
-            .max_height(130.0)
-            .show(ui, |ui| {
-                if entry.data.is_empty() {
-                    ui.label("This reference has no numeric data.");
-                }
-                for (key, value) in &entry.data {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(key);
-                        ui.monospace(value.to_string());
-                    });
-                }
-            });
+        if entry.data.is_empty() {
+            ui.label("This reference has no numeric data.");
+        }
+        for (key, value) in &entry.data {
+            ui.strong(key);
+            ui.monospace(value.to_string());
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
     fn accepts_local_packing_tray_and_method_references() {
@@ -244,5 +264,56 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn loaded_catalog_fits_filters_and_long_entries_at_high_scale() {
+        let name = "Long catalog reference for a first-stage structured column packing";
+        let id = "unusually-long-packing-catalog-id-with-a-vendor-model-and-revision-number";
+        let catalog = Arc::new(vec![Entry {
+            id: id.into(),
+            kind: Kind::Packing,
+            name: name.into(),
+            data: BTreeMap::from([("Packing notes".into(), Value::String(name.repeat(4)))]),
+        }]);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(400.0, 250.0))
+            .with_pixels_per_point(2.0)
+            .build_ui(|ui| {
+                ui.ctx().all_styles_mut(|style| {
+                    style.spacing.interact_size.y = 28.0;
+                    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+                });
+                ui.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("machine local column reference data"),
+                        Arc::clone(&catalog),
+                    )
+                });
+                egui::Grid::new("reference test").show(ui, |ui| browse(ui, false, false));
+            });
+        h.get_by_label("Browse local catalog").click();
+        h.run();
+        let viewport = h.ctx.content_rect();
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Local internals catalog");
+        for label in [
+            "Packings",
+            "Trays",
+            "Methods",
+            "Filter by name or ID",
+            "Close",
+        ] {
+            assert!(
+                viewport.contains_rect(dialog.get_by_label(label).rect()),
+                "{label}"
+            );
+        }
+        let option = dialog.get_by_role_and_label(Role::Button, name);
+        assert!(option.rect().right() <= viewport.right());
+        option.click();
+        h.run();
+        let details = h.get_by_role_and_label(Role::Label, id).rect();
+        assert!(details.right() <= viewport.right());
+        assert!(viewport.contains_rect(h.get_by_label("Close").rect()));
     }
 }

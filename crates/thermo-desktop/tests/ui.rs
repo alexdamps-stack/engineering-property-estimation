@@ -9314,6 +9314,87 @@ fn column_catalog_dialogs_start_inside_and_restore_the_inspector_opener() {
 }
 
 #[test]
+fn column_catalog_dialogs_fit_comfortable_viewports() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    for (width, height, scale, theme) in [
+        (800.0, 500.0, 200_u16, "LightClassic"),
+        (1280.0, 800.0, 200, "DarkClassic"),
+        (800.0, 500.0, 150, "DraftingPaper"),
+        (800.0, 500.0, 200, "Blueprint"),
+        (800.0, 500.0, 200, "HighContrast"),
+    ] {
+        let storage = LayoutStorage(BTreeMap::from([
+            ("desktop_theme_v1".into(), theme.into()),
+            (
+                "desktop_appearance_v1".into(),
+                format!("(scale:{scale},density:Comfortable,smallest_text:12)"),
+            ),
+        ]));
+        let mut app =
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        let column = add_packed_column(&mut app);
+        app.editor_mut().select(Some(Selection::Unit(column)));
+        let mut h = harness_at_size(app, egui::Theme::Light, vec2(width, height));
+        assert_eq!(h.ctx.zoom_factor(), f32::from(scale) / 100.0);
+        h.get_by_label("Jump to Packing").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+
+        h.get_by_label("Browse packings").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        let viewport = h.ctx.content_rect();
+        let packing = h.get_by_role_and_label(Role::Dialog, "Packing catalog");
+        for label in [
+            "All packings",
+            "Random",
+            "Structured",
+            "Use packing",
+            "Cancel",
+        ] {
+            let rect = packing.get_by_label(label).rect();
+            assert!(
+                viewport.contains_rect(rect),
+                "{theme} {scale}: {label} {rect:?}"
+            );
+        }
+        packing.get_by_label("Super-Ring No. 0.3").focus();
+        h.run();
+        assert!(viewport.contains_rect(h.get_by_label("Super-Ring No. 0.3").rect()));
+        key(&mut h, Key::Enter);
+        let packing = h.get_by_role_and_label(Role::Dialog, "Packing catalog");
+        assert!(
+            packing
+                .get_by_label("Use packing")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let cancel = packing.get_by_label("Cancel").rect();
+        assert!(viewport.contains_rect(cancel));
+        click_at(&mut h, cancel.center());
+        assert!(
+            h.query_by_role_and_label(Role::Dialog, "Packing catalog")
+                .is_none()
+        );
+
+        h.get_by_label("Browse local catalog").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        let local = h.get_by_role_and_label(Role::Dialog, "Local internals catalog");
+        assert!(viewport.contains_rect(local.get_by_label("Load catalog JSON").rect()));
+        let close = local.get_by_label("Close").rect();
+        assert!(viewport.contains_rect(close));
+        click_at(&mut h, close.center());
+        assert!(
+            h.query_by_role_and_label(Role::Dialog, "Local internals catalog")
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn snapshot_column_inspector_scrolled_light() {
     let mut app = FlowsheetApp::with_demonstration();
     let column = add_packed_column(&mut app);
