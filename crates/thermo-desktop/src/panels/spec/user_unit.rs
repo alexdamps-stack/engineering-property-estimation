@@ -12,8 +12,14 @@ use flowsheet_core::units::simple_logical::{
 
 use super::spreadsheet;
 use crate::symbols::Theme;
+use crate::units::UnitDisplay;
 
-pub(in crate::panels) fn form(ui: &mut Ui, spec: &mut UserUnitSpec, fs: &Flowsheet) {
+pub(in crate::panels) fn form(
+    ui: &mut Ui,
+    spec: &mut UserUnitSpec,
+    fs: &Flowsheet,
+    units: UnitDisplay,
+) {
     let modes = [
         "Choose a mode",
         "Custom Unit",
@@ -56,7 +62,9 @@ pub(in crate::panels) fn form(ui: &mut Ui, spec: &mut UserUnitSpec, fs: &Flowshe
         UserUnitSpec::Custom(custom) => custom_form(ui, custom, fs),
         UserUnitSpec::EquationModel(model) => equation_form(ui, model),
         UserUnitSpec::Calculator(calculator) => calculator_form(ui, calculator, fs),
-        UserUnitSpec::ModuleAssembly(assembly) => crate::model_builder::exposed_form(ui, assembly),
+        UserUnitSpec::ModuleAssembly(assembly) => {
+            crate::model_builder::exposed_form(ui, assembly, units)
+        }
     }
 }
 
@@ -89,6 +97,7 @@ fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
     .response
     .on_hover_text("Replace the model text with an editable example.");
     let label = ui.label("Model equations");
+    ui.small("Use SI units and decimal points (1.5). p_out is absolute pressure in Pa.");
     ui.add(
         TextEdit::multiline(&mut model.source)
             .code_editor()

@@ -7,7 +7,8 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::UserUnitSpec;
 use flowsheet_core::units::simple_logical::module_assembly::{
     ModuleAssemblySpec, ModuleDefinition, ModuleDiagnostic, ModuleEndpoint, ModuleField,
-    ModuleInstance, ModuleKind, ModuleLink, ModuleParameterRef, ModuleParameterSpec, ModuleTarget,
+    ModuleInstance, ModuleKind, ModuleLink, ModuleParameterRef, ModuleParameterSpec,
+    ModuleQuantity, ModuleTarget,
 };
 use flowsheet_core::{PortDirection, UnitId, UnitSpec};
 
@@ -18,6 +19,7 @@ use crate::model_builder_visual;
 use crate::panels::{result_value, status_style};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
+use crate::units::{Quantity, UnitDisplay, decimal_drag};
 
 mod canvas;
 mod source;
@@ -592,7 +594,7 @@ impl ModelBuilder {
                     .response
                     .accessible_name("Select a module");
                 if let Some(module) = module {
-                    self.instance_form(ui, assembly, module, catalog, edit);
+                    self.instance_form(ui, assembly, module, catalog, ed.display(), edit);
                 }
                 if !assembly.modules.is_empty() {
                     ui.separator();
@@ -610,15 +612,13 @@ impl ModelBuilder {
                     })
                 {
                     ui.separator();
-                    section_heading(ui, "Solved values (SI)");
+                    section_heading(ui, "Solved values");
                     let stale = status == ItemStatus::Stale;
                     if stale {
                         ui.label("Inputs changed since the last solve");
                     }
                     for (name, value) in values {
-                        let number = crate::units::DecimalSeparator::for_context(ui.ctx())
-                            .format(format!("{value:.7e}"));
-                        result_value(ui, format!("{name} = {number}"), stale);
+                        result_value(ui, format_result(ed.display(), name, *value), stale);
                     }
                 }
             });
@@ -630,6 +630,7 @@ impl ModelBuilder {
         assembly: &ModuleAssemblySpec,
         module: &ModuleInstance,
         catalog: &[PaletteEntry],
+        units: UnitDisplay,
         edit: &mut Option<Edit>,
     ) {
         section_heading(ui, &module.name);
@@ -650,11 +651,12 @@ impl ModelBuilder {
             let mut value = module
                 .parameter(parameter.name)
                 .unwrap_or(parameter.default);
-            let input = parameter_input(ui, parameter.name, parameter, &mut value);
+            let (input, changed) =
+                parameter_input(ui, parameter.name, parameter, &mut value, units);
             if !ui.is_sizing_pass() {
                 self.focus_diagnostic(&input, module.id, ModuleField::Parameter(parameter.name));
             }
-            if input.changed() && value.is_finite() {
+            if changed {
                 *edit = Some(Edit::SetParameter(
                     module.id,
                     parameter.name.to_owned(),
@@ -1138,25 +1140,69 @@ fn parameter_input(
     label: &str,
     parameter: &ModuleParameterSpec,
     value: &mut f64,
-) -> egui::Response {
-    let units = parameter.quantity.unit();
-    ui.horizontal_wrapped(|ui| {
-        let label = ui.label(label);
-        let response = ui
-            .add(
-                egui::DragValue::new(value)
-                    .range(parameter.min..=parameter.max)
-                    .clamp_existing_to_range(false),
-            )
-            .labelled_by(label.id)
-            .on_hover_text(format!("{} to {} {units}", parameter.min, parameter.max));
-        ui.label(units);
-        response
-    })
-    .inner
+    units: UnitDisplay,
+) -> (egui::Response, bool) {
+    let quantity = parameter_quantity(parameter);
+    let original = units.si_to_display(quantity, *value);
+    let mut shown = original;
+    let min = units.si_to_display(quantity, parameter.min);
+    let max = units.si_to_display(quantity, parameter.max);
+    let symbol = units.symbol(quantity);
+    let range = format!("{} to {} {symbol}", units.value(min), units.value(max));
+    let response = ui
+        .horizontal_wrapped(|ui| {
+            let label = ui.label(label);
+            let drag = decimal_drag(ui, &mut shown)
+                .range(min..=max)
+                .speed(units.drag_speed(quantity))
+                .max_decimals(6)
+                .clamp_existing_to_range(false)
+                .custom_parser(move |text| units.parse_quantity(quantity, text));
+            let response = ui.add(drag).labelled_by(label.id).on_hover_text(range);
+            ui.label(symbol);
+            response
+        })
+        .inner;
+    let si = units.display_to_si(quantity, shown);
+    let changed = response.changed() && shown != original && si.is_finite();
+    if changed {
+        *value = si;
+    }
+    (response, changed)
 }
 
-pub(crate) fn exposed_form(ui: &mut Ui, assembly: &mut ModuleAssemblySpec) {
+fn parameter_quantity(parameter: &ModuleParameterSpec) -> Quantity {
+    match parameter.quantity {
+        ModuleQuantity::Temperature => Quantity::Temperature,
+        // The outlet properties parameter is the difference p_in - p_out.
+        ModuleQuantity::Pressure => Quantity::PressureDrop,
+        ModuleQuantity::ThermalConductance => Quantity::ThermalConductance,
+        ModuleQuantity::Power => Quantity::Duty,
+        ModuleQuantity::Material => unreachable!("material ports are not scalar parameters"),
+    }
+}
+
+fn format_result(units: UnitDisplay, name: &str, value: f64) -> String {
+    let quantity = match name {
+        "T_in" | "T_out" => Some(Quantity::Temperature),
+        "p_in" | "p_out" => Some(Quantity::Pressure),
+        "h_in" | "h_out" => Some(Quantity::MolarEnthalpy),
+        "n_in" | "n_out" => Some(Quantity::MolarFlow),
+        "Q" | "energy_residual_w" => Some(Quantity::Duty),
+        name if name.starts_with("component_residual_mol_s.") => Some(Quantity::MolarFlow),
+        _ => None,
+    };
+    if let Some(quantity) = quantity {
+        let value = units.si_to_display(quantity, value);
+        let number = units.table_scalar(value);
+        format!("{name} = {number} {}", units.symbol(quantity))
+    } else {
+        let number = units.decimal().format(format!("{value:.7e}"));
+        format!("{name} = {number} (SI)")
+    }
+}
+
+pub(crate) fn exposed_form(ui: &mut Ui, assembly: &mut ModuleAssemblySpec, units: UnitDisplay) {
     if !assembly.exposed_parameters.is_empty() {
         section_heading(ui, "Exposed parameters");
     }
@@ -1182,7 +1228,7 @@ pub(crate) fn exposed_form(ui: &mut Ui, assembly: &mut ModuleAssemblySpec) {
         let label = format!("{} · {}", module.name, parameter.name);
         if ui
             .push_id((exposed.module, parameter.name), |ui| {
-                parameter_input(ui, &label, parameter, &mut value).changed() && value.is_finite()
+                parameter_input(ui, &label, parameter, &mut value, units).1
             })
             .inner
         {
@@ -1190,11 +1236,5 @@ pub(crate) fn exposed_form(ui: &mut Ui, assembly: &mut ModuleAssemblySpec) {
                 .parameter_overrides
                 .insert(parameter.name.to_owned(), value);
         }
-        ui.weak(format!(
-            "Range {} to {} {}",
-            parameter.min,
-            parameter.max,
-            parameter.quantity.unit()
-        ));
     }
 }

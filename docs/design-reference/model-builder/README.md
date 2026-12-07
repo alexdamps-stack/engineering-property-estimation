@@ -71,7 +71,7 @@ cards represent model relations. [ISO 10628 library](../iso-10628/README.md)
    Expose `UA` and `T_utility` on **Heat-transfer law** and `dp` on **Outlet
    properties** to edit them from the placed User unit. The starter already
    exposes all three. Choose **Back to flowsheet** and **Solve**.
-4. Open the User unit's results or the builder's **Solved values (SI)**.
+4. Open the User unit's results or the builder's **Solved values**.
    Expect about **404.035943 K** at the outlet, **500,000 Pa** absolute,
    **9,798.202847 W** duty into the process and an `energy_residual_w` near zero.
    The acceptance case closes the energy balance within `0.0001 W` and both

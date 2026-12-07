@@ -211,7 +211,7 @@ fn edit_worksheet(
         }
     });
     if matches!(draft, SpreadsheetCell::Formula(_)) {
-        ui.small("Formulas accept decimal dots and commas. Process values use SI units.");
+        ui.small("Formulas use SI units and decimal points (1.5). Typed decimal commas convert to points.");
     }
     if let Some(result) = value(active) {
         match result {
@@ -466,7 +466,7 @@ pub(super) fn form(
     local_inlet: bool,
     reveal: Option<CellAddress>,
 ) {
-    ui.label("Use A1-style references and +, -, *, / in formulas. Decimal commas convert to dots in formulas. Process values use SI units.");
+    ui.label("Use A1-style references and +, -, *, / in formulas. Formulas use SI units and decimal points (1.5). Typed decimal commas convert to points. Outlet pressure is absolute in Pa.");
     let focus_id = ui.make_persistent_id("worksheet_cell_to_focus");
     let focus_cell = if ui.is_sizing_pass() {
         None

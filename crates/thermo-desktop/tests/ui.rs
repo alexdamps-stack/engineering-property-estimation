@@ -4689,6 +4689,91 @@ fn module_diagnostics_focus_the_missing_input_and_pressure_drop() {
 }
 
 #[test]
+fn module_builder_parameter_units_preserve_si_inputs() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::DisplayUnitSet;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    ed.units = DisplayUnitSet::Si;
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness(app, egui::Theme::Light);
+    for label in [
+        "Open model builder",
+        "Load starter heater",
+        "Back to flowsheet",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let project = h.state().editor().to_project().unwrap();
+    let original = project.flowsheet.unit(unit).unwrap().spec.clone();
+    let temperature = "Heat-transfer law · T_utility";
+    let pressure_drop = "Outlet properties · dp";
+    let displayed = |h: &Harness<FlowsheetApp>, label: &str| {
+        h.get_by_role_and_label(Role::SpinButton, label)
+            .accesskit_node()
+            .data()
+            .numeric_value()
+            .unwrap()
+    };
+    assert_eq!(displayed(&h, temperature), 450.0);
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    choose_preference(&mut h, "Quantity", "Temperature");
+    choose_preference(&mut h, "Display unit", "°C");
+    choose_preference(&mut h, "Quantity", "Pressure");
+    choose_preference(&mut h, "Display unit", "bar(g)");
+    choose_preference(&mut h, "Quantity", "Pressure drop");
+    choose_preference(&mut h, "Display unit", "kPa");
+    h.get_by_label("Close").click();
+    h.run();
+    assert!((displayed(&h, temperature) - 176.85).abs() < 1e-10);
+    assert_eq!(displayed(&h, pressure_drop), 0.0);
+    assert_eq!(h.state().editor().fs.unit(unit).unwrap().spec, original);
+
+    let enter = |h: &mut Harness<FlowsheetApp>, label: &str, text: &str| {
+        let field = h
+            .get_by_role_and_label(Role::SpinButton, label)
+            .rect()
+            .center();
+        click_at(h, field);
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(text.into()));
+        h.run();
+        key(h, Key::Enter);
+    };
+    enter(&mut h, temperature, "177,85 °C");
+    enter(&mut h, pressure_drop, "0,25 bar");
+    assert_eq!(displayed(&h, pressure_drop), 25.0);
+    let UnitSpec::SimpleLogical(flowsheet_core::units::SimpleLogicalSpec::UserUnit(
+        flowsheet_core::units::simple_logical::UserUnitSpec::ModuleAssembly(assembly),
+    )) = &h.state().editor().fs.unit(unit).unwrap().spec
+    else {
+        panic!("expected module assembly");
+    };
+    assert!((assembly.modules[1].parameter("T_utility").unwrap() - 451.0).abs() < 1e-10);
+    assert_eq!(
+        assembly
+            .modules
+            .iter()
+            .find_map(|module| module.parameter("dp")),
+        Some(25_000.0)
+    );
+
+    h.get_by_label("Open model builder").click();
+    h.run();
+    h.get_by_label("Select Heat-transfer law").click();
+    h.run();
+    assert!((displayed(&h, "T_utility") - 177.85).abs() < 1e-10);
+    h.get_by_label("Fork heat-transfer law").click();
+    h.run();
+    h.get_by_label("Use SI units and decimal points (1.5). p_out is absolute pressure in Pa.");
+}
+
+#[test]
 fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -4742,7 +4827,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     let input = h.get_by_label("Heat-transfer law · UA").rect().center();
     click_at(&mut h, input);
     key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
-    h.event(Event::Text("125".into()));
+    h.event(Event::Text("125 W/K".into()));
     h.run();
     key(&mut h, Key::Enter);
     h.get_by_label("Solve (F5)").click();
@@ -4919,7 +5004,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     finish_solve(&mut h);
     let failure = &h.state().editor().failure.as_ref().unwrap().message;
     assert!(failure.contains("Heater law outside calibrated range"));
-    assert!(h.query_by_label("Solved values (SI)").is_none());
+    assert!(h.query_by_label("Solved values").is_none());
     h.get_by_label(&format!("Locate module 2: {failure}"))
         .click();
     h.run();
@@ -5009,7 +5094,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
             .contains_key(&unit)
     );
     h.get_by_label("-- Stale (recalculate)");
-    assert!(h.query_by_label("Solved values (SI)").is_none());
+    assert!(h.query_by_label("Solved values").is_none());
     std::fs::remove_file(path).unwrap();
 }
 

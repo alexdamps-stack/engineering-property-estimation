@@ -109,7 +109,7 @@ pub(super) fn unit_properties(
         sections.show(ui, SPECIFICATIONS, true, |ui| {
             if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
                 ui.push_id(("user_unit", id), |ui| {
-                    user_unit::form(ui, spec, &ed.fs);
+                    user_unit::form(ui, spec, &ed.fs, u);
                     let command = CommandId::OpenModelBuilder.command();
                     let reason = crate::model_builder::ModelBuilder::mode_reason(spec);
                     let response =
