@@ -244,6 +244,7 @@ impl ModelBuilder {
                 ui.radio_value(&mut draft.content.implementation, Implementation::Routine, "Piecewise routine");
             });
             let source_label = ui.label("Module implementation source");
+            ui.small("Use SI units and decimal points (1.5). p_out is absolute pressure in Pa.");
             let mut source = TextEdit::multiline(draft.source())
                 .code_editor()
                 .desired_rows(7)
