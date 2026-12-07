@@ -485,6 +485,10 @@ pub struct DistillationColumnResult {
     /// Profile of each side stripper of a petroleum fractionator (#190);
     /// empty without side strippers.
     pub side_strippers: Vec<SideStripperProfile>,
+    /// Optional FEL screen of a petroleum fractionator's main shell and side-section demands.
+    pub petroleum_sizing: Option<Box<super::PetroleumSizingResult>>,
+    /// Accepted states for the petroleum postprocessor, removed before returning the result.
+    pub(super) sizing_stages: Option<Vec<Stage>>,
 }
 
 /// Bottom end of a column solved by [`calculate_with`].
@@ -511,6 +515,7 @@ pub(super) struct ColumnOptions {
     /// Trial reflux replacing the reboiler specification when a petroleum
     /// bottoms cut point is paired with a fixed top distillate rate.
     pub(super) fixed_reflux: Option<f64>,
+    pub(super) retain_sizing_stages: bool,
 }
 
 /// How the solve obtains the total distillate.
@@ -1581,6 +1586,8 @@ pub(super) fn calculate_sections(
             product_curves: Vec::new(),
             pump_around_duties_w: pump_around_duties,
             side_strippers: profiles,
+            petroleum_sizing: None,
+            sizing_stages: options.retain_sizing_stages.then_some(cascade.stages),
         },
     ))
 }

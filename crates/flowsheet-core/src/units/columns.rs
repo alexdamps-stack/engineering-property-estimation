@@ -17,6 +17,7 @@ mod distillation_sizing;
 mod mesh;
 mod petroleum;
 mod petroleum_curves;
+mod petroleum_sizing;
 mod shortcut;
 mod shortcut_sizing;
 mod side_sections;
@@ -36,6 +37,11 @@ pub use petroleum::{
 };
 pub use petroleum_curves::{
     CUT_POINT_TOLERANCE_K, CurveBasis, CutPoint, GapOverlap, GapProduct, ProductCurve,
+};
+pub use petroleum_sizing::{
+    PetroleumPumpAroundDemand, PetroleumSideStripperDemand, PetroleumSizingBasis,
+    PetroleumSizingDiagnostic, PetroleumSizingHeight, PetroleumSizingIssue, PetroleumSizingLoad,
+    PetroleumSizingPhase, PetroleumSizingResult,
 };
 pub use shortcut::{ShortcutColumnResult, ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
 pub use shortcut_sizing::{ShortcutTraySizing, ShortcutTraySizingEstimate, ShortcutTraySizingSpec};

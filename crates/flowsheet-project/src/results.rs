@@ -569,6 +569,9 @@ pub struct DistillationColumnEstimate {
     /// behind format version 4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub side_strippers: Vec<SideStripperResult>,
+    /// Optional post-solve petroleum fractionator equipment screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub petroleum_sizing: Option<Box<flowsheet_core::units::columns::PetroleumSizingResult>>,
 }
 
 /// Saved TBP and ASTM D86 points of one fractionator product (#190).
@@ -660,6 +663,7 @@ impl From<&flowsheet_core::units::columns::DistillationColumnResult>
             reflux_mol_s: Some(r.reflux_mol_s),
             bottoms_mol_s: Some(r.bottoms_mol_s),
             boilup_mol_s: Some(r.boilup_mol_s),
+            petroleum_sizing: r.petroleum_sizing.clone(),
         }
     }
 }
@@ -1586,6 +1590,9 @@ impl ResultSet {
                         || r.stage_pressures_pa.iter().copied().any(bad)
                         || r.pump_around_duties_w.iter().copied().any(bad)
                         || r.side_strippers.iter().flat_map(|s| s.numbers()).any(bad)
+                        || r.petroleum_sizing
+                            .as_ref()
+                            .is_some_and(|s| s.numbers().any(bad))
                         || [
                             r.distillate_mol_s,
                             r.reflux_mol_s,

@@ -15,9 +15,10 @@ use flowsheet_core::units::columns::{
     AbsorberSpec, BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget,
     CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DistillationSizingSpec,
     DrawRate, FractionatorBottom, FractionatorTop, GapOverlap, GapProduct, LiquidSideDraw,
-    MAX_COLUMN_PORTS, PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
-    ShortcutCondenser, ShortcutReflux, ShortcutTraySizingSpec, SideProduct, SideStripper,
-    SideStripperBottom, TopSpecification, VaporSideDraw,
+    MAX_COLUMN_PORTS, PetroleumFractionatorSpec, PetroleumSizingBasis, PumpAround,
+    PumpAroundCooling, ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux,
+    ShortcutTraySizingSpec, SideProduct, SideStripper, SideStripperBottom, TopSpecification,
+    VaporSideDraw,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1291,6 +1292,8 @@ pub(crate) enum ColumnRecord {
         /// Side strippers; added like `pump_arounds`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         side_strippers: Vec<SideStripperRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<Box<PetroleumSizingBasis>>,
     },
 }
 
@@ -1389,6 +1392,7 @@ impl ColumnRecord {
                 bottoms_cut_point,
                 pump_arounds,
                 side_strippers,
+                sizing,
                 ..
             } => {
                 let mut values: Vec<f64> = [
@@ -1414,6 +1418,13 @@ impl ColumnRecord {
                 values.extend(internals.iter().flat_map(|i| i.numbers()));
                 values.extend(pump_arounds.iter().flat_map(PumpAroundRecord::numbers));
                 values.extend(side_strippers.iter().filter_map(SideStripperRecord::number));
+                values.extend(
+                    sizing
+                        .as_deref()
+                        .copied()
+                        .into_iter()
+                        .flat_map(PetroleumSizingBasis::numbers),
+                );
                 values
             }
         }
@@ -1519,6 +1530,7 @@ impl From<&ColumnSpec> for ColumnRecord {
                     stripping_steam: x.steam(),
                     pump_arounds: x.pump_arounds.iter().map(|&p| p.into()).collect(),
                     side_strippers: x.side_strippers.iter().map(|&s| s.into()).collect(),
+                    sizing: x.sizing.clone(),
                 }
             }
         }
@@ -1651,6 +1663,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 stripping_steam,
                 pump_arounds,
                 side_strippers,
+                sizing,
             } => {
                 if feed_stages.len() > usize::from(feeds)
                     || products.len() > usize::from(side_draws)
@@ -1709,6 +1722,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                     bottom,
                     pump_arounds: pump_arounds.into_iter().map(Into::into).collect(),
                     side_strippers: side_strippers.into_iter().map(Into::into).collect(),
+                    sizing,
                 })
             }
         })

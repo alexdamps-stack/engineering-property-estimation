@@ -412,6 +412,83 @@ The saved results add `pump_around_duties_w` and `side_strippers` (stage
 temperatures, draw, vapor return, reboiler duty) to the column estimate, also
 omitted when empty.
 
+## FEL-1/FEL-2 shell screen
+
+Set `PetroleumFractionatorSpec::sizing` before calling `solve_project`. In a
+project JSON file, add the following object to the petroleum fractionator's
+`spec.unit` record. The figures illustrate the input format. Supply criteria
+qualified for the service and internals of the actual project.
+
+```json
+"sizing": {
+  "vapor_velocity_limit_m_s": 2.0,
+  "liquid_velocity_limit_m_s": 0.1,
+  "vapor_area_fraction": 0.8,
+  "liquid_area_fraction": 0.1,
+  "traffic_multiplier": 1.15,
+  "height": {
+    "kind": "trays",
+    "tray_spacing_m": 0.5,
+    "overall_tray_efficiency": 0.75
+  },
+  "axial_allowance_m": 2.0
+}
+```
+
+For packed internals, set `height` to `{"kind": "packed_bed"}`. The inputs and
+results are SI regardless of the project display units. The optional
+`distillation_column.petroleum_sizing` unit result is saved with the solved
+project. Projects without `sizing` retain the ordinary solve and omit this result.
+
+The screen uses one accepted operating point. For each main-column interstage
+stream it computes actual volumetric flow `Q = n × v_m` from its molar flow
+and the selected package's homogeneous phase molar volume at the originating
+stage temperature, absolute pressure and phase composition. Stage numbers start
+at the condenser. The reflux and bottom vapor return are included, including
+bottom vapor on a steam-stripped column. Terminal products and external feeds
+or draws have no separate shell area calculation. Their effects on the
+interstage flows are already included in the balances.
+
+Each phase requires shell area `A = traffic_multiplier × Q / (u_max × f_area)`.
+The phase limits `u_max` apply on the corresponding effective flow area.
+The area fractions `f_area` are ratios to the shell inside cross section and
+must be in (0, 1]. Each refers to the basis of its own velocity criterion.
+For example, a liquid criterion expressed on the full bed face uses an area
+fraction of 1. The fractions need not sum to 1. The traffic multiplier applies
+to both phases and must be at least 1. The largest required area across all
+interstage streams sets the uniform inside diameter `D = sqrt(4 A / pi)`.
+The accepted operating load, controlling phase and originating stage are
+retained for review. The calculation uses the flow identity `u = Q / A`.
+All equipment-specific criteria are case inputs. [NBS flow measurement
+report, pp. 108 and 111](https://nvlpubs.nist.gov/nistpubs/Legacy/TN/nbstechnicalnote1264.pdf#page=126)
+
+For trays, the screen divides the ideal contacting tray count by the supplied
+overall efficiency in (0, 1], rounds up to whole trays and budgets one
+positive tray pitch per actual tray. The condenser and bottom end are
+excluded from the ideal tray count. For packing, it uses the resolved HETP
+bed height of the accepted column. The nonnegative axial allowance is added
+to either contacting height. Include end clearances, vapor disengagement,
+bottom sump, distributors and any special spacing as applicable in the
+allowance for the intended shell layout.
+
+Pump-around figures identify the draw and return stages, molar circulation
+and cooling duty. Side-stripper figures identify the side product, draw and
+return stages, modeled stage count, molar draw and vapor return, and reboiler
+duty. These are separate accepted operating demands, with zero reboiler duty
+for a steam stripper.
+
+The screen applies to the existing single-liquid/single-vapor equilibrium
+stage model with finite positive phase volumes from the package's
+computational envelope. Cubic homogeneous phase volumes carry an unassessed
+validity diagnostic for the service. A user must qualify the loading criteria
+for the fluid, internals and operating range. The result screens one operating
+case. Flooding, entrainment, weeping, downcomer backup, pressure drop, feed-zone
+hydraulics, side-section vessel dimensions and mechanical design require
+separate verification. A finite invalid basis, unavailable required volume or
+out-of-domain load produces a sizing diagnostic without changing the solved
+balances. Any missing or invalid interstage load suppresses the controlling
+load and nominal diameter. Axial geometry is evaluated independently.
+
 ## Not yet modelled
 
 - **General multi-column coupling.** A monolithic MultiFrac/SCFrac section

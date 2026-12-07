@@ -7,8 +7,9 @@ use std::ops::ControlFlow;
 
 use flowsheet_core::units::columns::{
     BottomSpecification, ColumnInternals, ColumnPressureDrop, CurveBasis, CutPoint,
-    DistillationCondenser, DrawRate, FractionatorBottom, PetroleumFractionatorSpec, PumpAround,
-    PumpAroundCooling, SideProduct, SideStripper, SideStripperBottom, TopSpecification,
+    DistillationCondenser, DrawRate, FractionatorBottom, PetroleumFractionatorSpec,
+    PetroleumSizingBasis, PetroleumSizingHeight, PetroleumSizingIssue, PetroleumSizingPhase,
+    PumpAround, PumpAroundCooling, SideProduct, SideStripper, SideStripperBottom, TopSpecification,
     WATER_DENSITY_60F_KG_M3,
 };
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
@@ -16,7 +17,8 @@ use flowsheet_core::{
     EnergySourceDuty, PortDirection, PortMedium, PortRef, StreamId, UnitId, UnitKind, UnitSpec,
 };
 use flowsheet_project::{
-    PackageChoice, PackageSelection, Project, ResultSet, SolveFailure, solve_project,
+    DistillationColumnEstimate, PackageChoice, PackageSelection, Project, ResultSet, SolveFailure,
+    solve_project,
 };
 use serde_json::{Value, json};
 use thermo_data::PseudoComponentInput;
@@ -159,6 +161,7 @@ fn spec_for(case: &Value) -> PetroleumFractionatorSpec {
                 })
             })
             .collect(),
+        sizing: None,
     }
 }
 
@@ -346,12 +349,52 @@ fn pump_arounds_and_side_strippers_match_independent_references() {
     for case in fixture["cases"].as_array().unwrap() {
         let id = &case["id"];
         let mut rig = Rig::from_case(case);
+        let mut spec = spec_for(case);
+        let mut basis = PetroleumSizingBasis {
+            vapor_velocity_limit_m_s: 2.0,
+            liquid_velocity_limit_m_s: 0.1,
+            vapor_area_fraction: 0.8,
+            liquid_area_fraction: 0.1,
+            traffic_multiplier: 1.15,
+            height: PetroleumSizingHeight::Trays {
+                tray_spacing_m: 0.5,
+                overall_tray_efficiency: 0.75,
+            },
+            axial_allowance_m: 2.0,
+        };
+        spec.sizing = match id.as_str().unwrap() {
+            "crude-steam-side-stripper-pump-around-PR" => Some(Box::new(basis)),
+            "crude-pump-arounds-reboiled-PR" => {
+                basis.vapor_velocity_limit_m_s = 0.0;
+                Some(Box::new(basis))
+            }
+            _ => None,
+        };
+        rig.set(spec.clone());
+        rig.project = Project::from_json(&rig.project.to_json().unwrap()).unwrap();
+        assert_eq!(
+            rig.project.flowsheet.unit(rig.column).unwrap().spec,
+            UnitSpec::Columns(ColumnSpec::PetroleumFractionator(spec.clone()))
+        );
         let result = rig
             .solve()
             .unwrap_or_else(|e| panic!("{id}: {}", e.message));
         let unit = &result.units[&rig.column];
         assert!(unit.warnings.is_empty(), "{id}: {:?}", unit.warnings);
         let column = unit.distillation_column.as_ref().unwrap();
+        match id.as_str().unwrap() {
+            "crude-steam-side-stripper-pump-around-PR" => check_sizing(column),
+            "crude-pump-arounds-reboiled-PR" => {
+                let sizing = column.petroleum_sizing.as_ref().unwrap();
+                assert_eq!(sizing.main_shell_inside_diameter_m, None);
+                assert_eq!(
+                    sizing.diagnostics[0].issue,
+                    PetroleumSizingIssue::InvalidBasis
+                );
+                assert_eq!(sizing.pump_arounds.len(), spec.pump_arounds.len());
+            }
+            _ => assert!(column.petroleum_sizing.is_none()),
+        }
         let temperatures = numbers(&case["stage_temperatures_K"]);
         assert_eq!(column.stage_temperatures_k.len(), temperatures.len());
         for (actual, expected) in column.stage_temperatures_k.iter().zip(&temperatures) {
@@ -454,7 +497,6 @@ fn pump_arounds_and_side_strippers_match_independent_references() {
         assert!(unit.scaled_energy_residual.unwrap().abs() < 1e-9, "{id}");
         // Products in port order: overhead, bottoms, side draw 1..k.
         let volumes = standard_volumes(case);
-        let spec = spec_for(case);
         let outlets = case["outlets"].as_array().unwrap();
         let products: Vec<StreamId> = ["overhead".to_owned(), "bottoms".to_owned()]
             .into_iter()
@@ -759,6 +801,40 @@ fn side_section_records_round_trip_and_older_records_load() {
         UnitSpec::Columns(ColumnSpec::PetroleumFractionator(plain))
     );
     assert_eq!(loaded.to_json().unwrap(), text);
+}
+
+fn check_sizing(profile: &DistillationColumnEstimate) {
+    let sizing = profile.petroleum_sizing.as_ref().unwrap();
+    assert_eq!(sizing.diagnostics.len(), 1, "{:?}", sizing.diagnostics);
+    assert_eq!(
+        sizing.diagnostics[0].issue,
+        PetroleumSizingIssue::VolumeValidityUnassessed
+    );
+    assert_eq!(
+        sizing.interstage_loads.len(),
+        2 * (profile.stage_temperatures_k.len() - 1)
+    );
+    let reflux = sizing.interstage_loads.first().unwrap();
+    assert_eq!(
+        (reflux.stage, reflux.phase),
+        (1, PetroleumSizingPhase::Liquid)
+    );
+    assert_eq!(Some(reflux.molar_flow_mol_s), profile.reflux_mol_s);
+    let bottom = sizing.interstage_loads.last().unwrap();
+    assert_eq!(bottom.phase, PetroleumSizingPhase::Vapor);
+    assert_eq!(Some(bottom.molar_flow_mol_s), profile.boilup_mol_s);
+    assert!(sizing.main_shell_inside_diameter_m.unwrap() > 0.0);
+    assert!(sizing.main_shell_axial_length_m.unwrap() > 2.0);
+    assert_eq!(sizing.pump_arounds[0].circulation_mol_s, 25.0);
+    assert_eq!(
+        sizing.pump_arounds[0].cooling_duty_w,
+        profile.pump_around_duties_w[0]
+    );
+    assert_eq!(sizing.side_strippers[0].side_product, 1);
+    assert_eq!(
+        sizing.side_strippers[0].vapor_return_mol_s,
+        profile.side_strippers[0].vapor_return_mol_s
+    );
 }
 
 /// A cut-point specification on a stripped side product (#190): the cut
