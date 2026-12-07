@@ -227,6 +227,9 @@ impl App {
                     if label == "File" {
                         selected.or(self.examples_selection(ui).inner.flatten())
                     } else {
+                        if label == "View" {
+                            self.layout_menu(ui);
+                        }
                         selected
                     }
                 });
@@ -373,7 +376,10 @@ impl App {
                     }
                 }
             }
-            Diagram | Mass | Energy | Table => self.view = command.view().unwrap(),
+            Diagram | Mass | Energy | Table => {
+                self.diagram.cancel_tool();
+                self.view = command.view().unwrap();
+            }
             AddProcess | AddSource | AddSink => {
                 let role = match command {
                     AddProcess => Role::Process,
@@ -381,11 +387,8 @@ impl App {
                     _ => Role::Sink,
                 };
                 let count = self.document.blocks.len();
-                match self.document.add_block(
-                    role,
-                    format!("{} {}", role.label(), count + 1),
-                    block_position(count),
-                ) {
+                self.diagram.cancel_tool();
+                match self.insert_block(role, block_position(count)) {
                     Ok(id) => self.selected = Some(id),
                     Err(error) => self.feedback = Some(error),
                 }

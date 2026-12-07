@@ -25,6 +25,50 @@ enum View {
     Table,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    palette: bool,
+    inspector: bool,
+}
+
+impl Layout {
+    const KEY: &str = "block_flow_workspace_layout";
+    const DRAW: Self = Self {
+        palette: true,
+        inspector: true,
+    };
+    const REVIEW: Self = Self {
+        palette: false,
+        inspector: true,
+    };
+    const CANVAS_ONLY: Self = Self {
+        palette: false,
+        inspector: false,
+    };
+
+    fn load(storage: Option<&dyn eframe::Storage>) -> Self {
+        match storage
+            .and_then(|storage| storage.get_string(Self::KEY))
+            .as_deref()
+        {
+            Some("01") => Self::REVIEW,
+            Some("00") => Self::CANVAS_ONLY,
+            Some("10") => Self {
+                palette: true,
+                inspector: false,
+            },
+            _ => Self::DRAW,
+        }
+    }
+
+    fn save(self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(
+            Self::KEY,
+            format!("{}{}", u8::from(self.palette), u8::from(self.inspector)),
+        );
+    }
+}
+
 enum Action {
     New,
     Open,
@@ -46,6 +90,8 @@ pub struct App {
     start_port: Option<usize>,
     end_port: Option<usize>,
     view: View,
+    layout: Layout,
+    diagram: diagram::DiagramView,
     sankey: sankey::SankeyView,
     pending: Option<Action>,
     pending_focus: DialogFocus,
@@ -75,6 +121,8 @@ impl App {
             start_port: None,
             end_port: None,
             view: View::Diagram,
+            layout: Layout::DRAW,
+            diagram: diagram::DiagramView::default(),
             sankey: sankey::SankeyView::default(),
             pending: None,
             pending_focus: DialogFocus::default(),
@@ -93,6 +141,11 @@ impl App {
             app.open(path);
         }
         app
+    }
+
+    pub fn with_saved_workspace_layout(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
+        self.layout = Layout::load(storage);
+        self
     }
 
     fn open(&mut self, path: PathBuf) {
@@ -119,6 +172,7 @@ impl App {
         self.start_port = None;
         self.end_port = None;
         self.view = View::Diagram;
+        self.diagram = diagram::DiagramView::default();
         self.sankey = sankey::SankeyView::default();
         self.feedback = None;
         self.properties_open = false;
@@ -311,6 +365,19 @@ impl App {
         for command in [Command::AddProcess, Command::AddSource, Command::AddSink] {
             self.command_button(ui, command, false);
         }
+        ui.menu_button("Place on diagram", |ui| {
+            for (role, label) in [
+                (Role::Process, "Place process block"),
+                (Role::Source, "Place source"),
+                (Role::Sink, "Place sink"),
+            ] {
+                if ui.button(label).clicked() {
+                    self.diagram.place(diagram::Placement::Block(role));
+                    self.view = View::Diagram;
+                    ui.close();
+                }
+            }
+        });
         ui.separator();
         ui.strong("Connect");
         let previous = [self.start, self.end];
@@ -350,6 +417,55 @@ impl App {
                 .labelled_by(label.id)
                 .on_hover_text("Use this basis for every manual material energy value. Review those values whenever you change the reference.");
             self.command_button(ui, Command::Properties, false);
+        }
+    }
+
+    fn layout_menu(&mut self, ui: &mut Ui) {
+        ui.separator();
+        ui.menu_button("Workspace layout", |ui| {
+            for (preset, name) in [
+                (Layout::DRAW, "Draw"),
+                (Layout::REVIEW, "Review"),
+                (Layout::CANVAS_ONLY, "Canvas only"),
+            ] {
+                if ui.selectable_label(self.layout == preset, name).clicked() {
+                    self.layout = preset;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.checkbox(&mut self.layout.palette, "Show palette");
+            ui.checkbox(&mut self.layout.inspector, "Show inspector");
+        });
+    }
+
+    fn insert_block(&mut self, role: Role, position: [f32; 2]) -> Result<Id, String> {
+        let name = format!("{} {}", role.label(), self.document.blocks.len() + 1);
+        self.document.add_block(role, name, position)
+    }
+
+    fn diagram_action(&mut self, action: diagram::Action) {
+        let (result, label) = match action {
+            diagram::Action::Place(placement, position) => {
+                let result = match placement {
+                    diagram::Placement::Block(role) => self.insert_block(role, position),
+                    diagram::Placement::Template(template) => {
+                        self.document.place_template(template, position)
+                    }
+                };
+                (result, "Insert block")
+            }
+            diagram::Action::Connect(from, to, medium) => (
+                self.document.connect_ports(from, to, medium),
+                "Connect flow",
+            ),
+        };
+        match result {
+            Ok(id) => {
+                self.selected = Some(id);
+                self.record_edit(label, None);
+            }
+            Err(error) => self.feedback = Some(error),
         }
     }
 
@@ -908,6 +1024,10 @@ fn utility_pair_editor(
 }
 
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.layout.save(storage);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if ctx.input(|input| input.viewport().close_requested())
@@ -938,7 +1058,7 @@ impl eframe::App for App {
             }
         });
         let viewing_sankey = matches!(self.view, View::Mass | View::Energy);
-        if !viewing_sankey {
+        if !viewing_sankey && self.layout.palette {
             Panel::left("tools").default_size(178.0).show(ui, |ui| {
                 ScrollArea::vertical().show(ui, |ui| self.palette(ui));
             });
@@ -947,15 +1067,24 @@ impl eframe::App for App {
         let evaluation = self
             .document
             .evaluate_with_properties(self.property_worker.result());
-        if !viewing_sankey {
+        if !viewing_sankey && self.layout.inspector {
             Panel::right("details").default_size(258.0).show(ui, |ui| {
                 ScrollArea::vertical().show(ui, |ui| self.inspector(ui, &evaluation));
             });
         }
         egui::CentralPanel::default().show(ui, |ui| match self.view {
             View::Diagram => {
-                let response =
-                    diagram::draw_bfd(ui, &mut self.document, &evaluation, &mut self.selected);
+                let (response, action) = diagram::draw_bfd(
+                    ui,
+                    &mut self.document,
+                    &evaluation,
+                    &mut self.selected,
+                    &mut self.diagram,
+                );
+                if let Some(action) = action {
+                    self.diagram_action(action);
+                    ui.request_repaint();
+                }
                 self.diagram_menu(&response);
             }
             View::Mass | View::Energy => {
@@ -995,6 +1124,7 @@ impl eframe::App for App {
         );
         match self.library.show(&ctx, self.fallback_focus) {
             Some(templates::LibraryAction::Place(template)) => {
+                self.diagram.cancel_tool();
                 let position = block_position(self.document.blocks.len());
                 match self.document.place_template(template, position) {
                     Ok(id) => {
@@ -1004,6 +1134,11 @@ impl eframe::App for App {
                     }
                     Err(error) => self.feedback = Some(error),
                 }
+                ctx.request_repaint();
+            }
+            Some(templates::LibraryAction::PlaceOnDiagram(template)) => {
+                self.diagram.place(diagram::Placement::Template(template));
+                self.view = View::Diagram;
                 ctx.request_repaint();
             }
             Some(templates::LibraryAction::Example(template)) => {
@@ -1374,6 +1509,161 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn palette_placement_and_typed_port_connections_are_undoable() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        for (command, position) in [
+            ("Place source", egui::vec2(30.0, 140.0)),
+            ("Place process block", egui::vec2(300.0, 150.0)),
+        ] {
+            harness.get_by_label("Place on diagram").click();
+            harness.run();
+            harness.get_by_label(command).click();
+            harness.run();
+            let at = harness.get_by_label("Block Flow canvas").rect().min + position;
+            harness.hover_at(at);
+            harness.run();
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run();
+            }
+            assert_eq!(
+                harness.state().document.blocks.last().unwrap().position,
+                [position.x, position.y]
+            );
+        }
+        harness.get_by_label("Source 1 · material outlet").click();
+        harness.run();
+        assert!(
+            harness
+                .get_by_label("Process block 2 · energy inlet")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness
+            .get_by_label("Process block 2 · material inlet")
+            .click();
+        harness.run();
+        let flow = &harness.state().document.flows[0];
+        assert_eq!(flow.spec.medium(), FlowMedium::Material);
+        assert_eq!(flow.from, harness.state().document.blocks[0].id);
+        assert_eq!(flow.to, harness.state().document.blocks[1].id);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert!(harness.state().document.flows.is_empty());
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(harness.state().document.blocks.len(), 1);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        harness.run();
+        assert_eq!(harness.state().document.blocks.len(), 2);
+    }
+
+    #[test]
+    fn fit_shows_distant_blocks_and_layout_presets_survive_reload() {
+        let mut document = Document::default();
+        document
+            .add_block(Role::Source, "Local".into(), [20.0, 30.0])
+            .unwrap();
+        let far = document
+            .add_block(Role::Sink, "Distant".into(), [3800.0, 2200.0])
+            .unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(document.clone(), None, true);
+                app
+            });
+        harness.get_by_label("Fit diagram").click();
+        harness.run();
+        let distant = harness
+            .get_by_label(&format!("Distant · Sink block · #{far}"))
+            .rect();
+        assert!(
+            harness
+                .get_by_label("Block Flow canvas")
+                .rect()
+                .contains_rect(distant)
+        );
+        for (preset, palette, inspector) in [
+            ("Canvas only", false, false),
+            ("Review", false, true),
+            ("Draw", true, true),
+        ] {
+            harness.get_by_label("View").click();
+            harness.run();
+            harness.get_by_label("Workspace layout").click();
+            harness.run();
+            harness.get_by_label(preset).click();
+            harness.run();
+            assert_eq!(
+                harness.query_by_label("Place on diagram").is_some(),
+                palette
+            );
+            assert_eq!(harness.query_by_label("Details").is_some(), inspector);
+        }
+        let mut storage = LayoutStorage::default();
+        harness.state_mut().layout = Layout::REVIEW;
+        eframe::App::save(harness.state_mut(), &mut storage);
+        assert!(
+            App::new(None)
+                .with_saved_workspace_layout(Some(&storage))
+                .layout
+                == Layout::REVIEW
+        );
+    }
+
+    #[derive(Default)]
+    struct LayoutStorage(std::collections::BTreeMap<String, String>);
+
+    impl eframe::Storage for LayoutStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_owned(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn process_properties_sections_open_directly() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.document.energy_enabled = true;
+                app.document.process_package = Some(block_balance::ProcessPackage {
+                    components: vec!["methane".into(), "ethane".into()],
+                    ..Default::default()
+                });
+                app
+            });
+        harness.get_by_label("Process properties…").click();
+        harness.run();
+        harness.get_by_label("Model");
+        harness.get_by_label("Components").click();
+        harness.run();
+        harness.get_by_label("methane");
+        harness.get_by_label("Interactions").click();
+        harness.run();
+        harness.get_by_label("Use zero approximation");
+        harness.get_by_label("Package").click();
+        harness.run();
+        harness.get_by_label("Model");
+    }
 
     #[test]
     fn balances_surface_canceling_block_residuals_and_link_to_the_inspector() {

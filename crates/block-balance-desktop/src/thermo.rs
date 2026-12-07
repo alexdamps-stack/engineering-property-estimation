@@ -121,6 +121,14 @@ impl PropertyWorker {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PropertySection {
+    #[default]
+    Package,
+    Components,
+    Interactions,
+}
+
 pub fn package_window(
     ctx: &egui::Context,
     open: &mut bool,
@@ -139,88 +147,139 @@ pub fn package_window(
         return;
     }
     let before = document.process_package.clone();
+    let section_id = id.with("section");
+    let mut section = ctx
+        .data(|data| data.get_temp::<PropertySection>(section_id))
+        .unwrap_or_default();
     egui::Window::new(title)
         .id(id)
         .collapsible(false)
         .open(open)
         .default_width(430.0)
         .show(ctx, |ui| {
-            ScrollArea::vertical().max_height(490.0).show(ui, |ui| {
-                let Some(package) = &mut document.process_package else {
-                    let select = ui.button("Select a process package");
-                    focus.initial(ui, &select);
-                    if select.clicked() {
-                        document.process_package = Some(ProcessPackage::default());
+            if document.process_package.is_none() {
+                section = PropertySection::Package;
+            }
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    for (candidate, label) in [
+                        (PropertySection::Package, "Package"),
+                        (PropertySection::Components, "Components"),
+                        (PropertySection::Interactions, "Interactions"),
+                    ] {
+                        let enabled = candidate == PropertySection::Package
+                            || document.process_package.is_some();
+                        let item = ui.add_enabled(
+                            enabled,
+                            egui::Button::selectable(section == candidate, label),
+                        );
+                        if candidate == section && candidate != PropertySection::Package {
+                            focus.initial(ui, &item);
+                        }
+                        if item.clicked() {
+                            section = candidate;
+                        }
                     }
-                    return;
-                };
-                ui.label("Use one process package for the material energy balance.");
-                let previous = package.model;
-                let model = ComboBox::from_label("Model")
-                    .selected_text(package.model.label())
-                    .show_ui(ui, |ui| {
-                        for model in PROCESS_MODELS {
-                            ui.selectable_value(&mut package.model, model, model.label());
+                });
+                ui.separator();
+                ScrollArea::vertical()
+                    .id_salt(section as u8)
+                    .max_height(490.0)
+                    .show(ui, |ui| {
+                        let Some(package) = &mut document.process_package else {
+                            let select = ui.button("Select a process package");
+                            focus.initial(ui, &select);
+                            if select.clicked() {
+                                document.process_package = Some(ProcessPackage::default());
+                            }
+                            return;
+                        };
+                        match section {
+                            PropertySection::Package => {
+                                ui.label(
+                                    "Use one process package for the material energy balance.",
+                                );
+                                let previous = package.model;
+                                let model = ComboBox::from_label("Model")
+                                    .selected_text(package.model.label())
+                                    .show_ui(ui, |ui| {
+                                        for model in PROCESS_MODELS {
+                                            ui.selectable_value(
+                                                &mut package.model,
+                                                model,
+                                                model.label(),
+                                            );
+                                        }
+                                    });
+                                focus.initial(ui, &model.response);
+                                if previous != package.model {
+                                    package.clear_interactions();
+                                }
+                                if ui.button("Clear property package").clicked() {
+                                    document.process_package = None;
+                                }
+                            }
+                            PropertySection::Components => package_components(ui, package),
+                            PropertySection::Interactions => {
+                                if !package.model.uses_kij() {
+                                    ui.label("This package has no editable interactions.");
+                                } else if package.components.is_empty() {
+                                    ui.label("Select components to edit interactions.");
+                                } else {
+                                    cubic_interactions(ui, package);
+                                }
+                            }
                         }
                     });
-                focus.initial(ui, &model.response);
-                if previous != package.model {
-                    package.clear_interactions();
-                }
-                let available = match available_components_for(package.model) {
-                    Ok(available) => available,
-                    Err(error) => {
-                        ui.label(error.to_string());
-                        return;
-                    }
-                };
-                ui.separator();
-                ui.strong("Components");
-                let mut selected = package.components.clone();
-                for id in &available {
-                    let mut present = selected.contains(id);
-                    if ui.checkbox(&mut present, id).changed() {
-                        if present {
-                            selected.push(id.clone());
-                        } else {
-                            selected.retain(|component| component != id);
-                        }
-                    }
-                }
-                for id in package
-                    .components
-                    .iter()
-                    .filter(|id| !available.contains(id))
-                {
-                    if ui
-                        .button(format!("Remove unsupported component {id}"))
-                        .clicked()
-                    {
-                        selected.retain(|component| component != id);
-                    }
-                }
-                if selected != package.components {
-                    package.components = selected;
-                    package.clear_interactions();
-                }
-                if package.model.uses_kij() && !package.components.is_empty() {
-                    cubic_interactions(ui, package);
-                }
-                ui.separator();
-                if ui.button("Clear property package").clicked() {
-                    document.process_package = None;
-                }
             });
             if ui.button("Close").clicked() {
                 ui.close();
             }
         });
+    ctx.data_mut(|data| data.insert_temp(section_id, section));
     name_dialog(ctx, id, title, false);
     if !*open {
         focus.restore(ctx, fallback);
     }
     if document.process_package != before {
         ctx.request_repaint();
+    }
+}
+
+fn package_components(ui: &mut Ui, package: &mut ProcessPackage) {
+    let available = match available_components_for(package.model) {
+        Ok(available) => available,
+        Err(error) => {
+            ui.label(error.to_string());
+            return;
+        }
+    };
+    let mut selected = package.components.clone();
+    for id in &available {
+        let mut present = selected.contains(id);
+        if ui.checkbox(&mut present, id).changed() {
+            if present {
+                selected.push(id.clone());
+            } else {
+                selected.retain(|component| component != id);
+            }
+        }
+    }
+    for id in package
+        .components
+        .iter()
+        .filter(|id| !available.contains(id))
+    {
+        if ui
+            .button(format!("Remove unsupported component {id}"))
+            .clicked()
+        {
+            selected.retain(|component| component != id);
+        }
+    }
+    if selected != package.components {
+        package.components = selected;
+        package.clear_interactions();
     }
 }
 

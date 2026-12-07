@@ -9,6 +9,7 @@ use crate::app::{energy_editor, energy_kind_editor, mass_editor};
 
 pub enum LibraryAction {
     Place(BlockTemplate),
+    PlaceOnDiagram(BlockTemplate),
     Example(BuiltinTemplate),
 }
 
@@ -118,9 +119,12 @@ impl Library {
             ));
         }
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Insert block").clicked() {
                 return Some(LibraryAction::Place(template));
+            }
+            if ui.button("Place template on diagram").clicked() {
+                return Some(LibraryAction::PlaceOnDiagram(template));
             }
             if ui.button("Open unit example").clicked() {
                 return Some(LibraryAction::Example(self.preset));
@@ -195,12 +199,21 @@ impl Library {
         if let Some(notice) = &self.notice {
             ui.label(notice);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(validation.is_ok(), egui::Button::new("Insert custom block"))
                 .clicked()
             {
                 return Some(LibraryAction::Place(self.draft.clone()));
+            }
+            if ui
+                .add_enabled(
+                    validation.is_ok(),
+                    egui::Button::new("Place custom block on diagram"),
+                )
+                .clicked()
+            {
+                return Some(LibraryAction::PlaceOnDiagram(self.draft.clone()));
             }
             let save = ui.add_enabled(validation.is_ok(), egui::Button::new("Save template…"));
             if save.clicked() {
