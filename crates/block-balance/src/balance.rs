@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use engineering_units::{
+    DecimalSeparator, Quantity as Measure, STANDARD_ATMOSPHERE_PA, UnitOverride,
+};
 use property_packages::utility::UtilityRates;
 
 use crate::{
     Direction, Document, EnergyKind, EnergySpec, Flow, FlowMedium, FlowSpec, Id, MassSpec,
-    PropertyResults, Role,
+    ProjectUnits, PropertyResults, Role,
 };
 
 const RELATIVE_CLOSURE_TOLERANCE: f64 = 1e-6;
@@ -24,25 +27,23 @@ impl Quantity {
         }
     }
 
-    pub fn unit(self) -> &'static str {
+    pub fn measure(self) -> Measure {
         match self {
-            Self::Mass => "kg/h",
-            Self::Energy => "kW",
+            Self::Mass => Measure::MassFlow,
+            Self::Energy => Measure::Duty,
         }
+    }
+
+    pub fn unit(self) -> &'static str {
+        UnitOverride::ProcessMetric.symbol(self.measure())
     }
 
     pub fn to_display(self, value: f64) -> f64 {
-        match self {
-            Self::Mass => value * 3600.0,
-            Self::Energy => value / 1000.0,
-        }
+        UnitOverride::ProcessMetric.to_display(self.measure(), value, STANDARD_ATMOSPHERE_PA)
     }
 
     pub fn from_display(self, value: f64) -> f64 {
-        match self {
-            Self::Mass => value / 3600.0,
-            Self::Energy => value * 1000.0,
-        }
+        UnitOverride::ProcessMetric.to_si(self.measure(), value, STANDARD_ATMOSPHERE_PA)
     }
 }
 
@@ -268,15 +269,24 @@ impl Evaluation {
     }
 
     pub fn utility_accounting(&self, flow: &Flow) -> Option<String> {
+        self.utility_accounting_with(flow, &ProjectUnits::default(), DecimalSeparator::default())
+    }
+
+    pub fn utility_accounting_with(
+        &self,
+        flow: &Flow,
+        units: &ProjectUnits,
+        decimal: DecimalSeparator,
+    ) -> Option<String> {
         flow.duty_kind()?;
         let rate = self.rate(Quantity::Energy, flow.id);
         if let Some(detail) = self.linked_utility_duty(flow.id) {
             let mut description = "Linked to material supply and return".to_owned();
             if let Some(difference) = detail.mismatch {
-                let difference = Quantity::Energy.to_display(difference);
+                let difference = units.format_residual(Quantity::Energy, difference, decimal);
                 let _ = write!(
                     description,
-                    " · Declared duty differs from material enthalpy change by {difference} kW"
+                    " · Declared duty differs from material enthalpy change by {difference}"
                 );
             }
             Some(description)
@@ -435,17 +445,55 @@ impl Evaluation {
         status
     }
 
+    /// Machine-readable CSV with decimal dots and a comma delimiter.
     pub fn csv(&self, document: &Document) -> String {
+        self.csv_with_decimal(document, DecimalSeparator::default())
+    }
+
+    pub fn csv_with_decimal(&self, document: &Document, decimal: DecimalSeparator) -> String {
+        let units = &document.display_units;
+        let separator = decimal.csv_separator().to_string();
         let names: BTreeMap<_, _> = document
             .blocks
             .iter()
             .map(|block| (block.id, block.name.as_str()))
             .collect();
-        let mut csv = String::from(
-            "type,id,name,from,to,quantity,unit,value,inflow,outflow,residual,status,origin,energy_reference,model,model_version,data,data_version,energy_type,utility_accounting,utility_supply_flow_id,utility_return_flow_id,declared_duty_kw,material_duty_kw,duty_mismatch_kw\r\n",
+        let mut csv = String::new();
+        let duty_unit = units.rate_symbol(Quantity::Energy).to_ascii_lowercase();
+        csv_row(
+            &mut csv,
+            &separator,
+            [
+                "type",
+                "id",
+                "name",
+                "from",
+                "to",
+                "quantity",
+                "unit",
+                "value",
+                "inflow",
+                "outflow",
+                "residual",
+                "status",
+                "origin",
+                "energy_reference",
+                "model",
+                "model_version",
+                "data",
+                "data_version",
+                "energy_type",
+                "utility_accounting",
+                "utility_supply_flow_id",
+                "utility_return_flow_id",
+                &format!("declared_duty_{duty_unit}"),
+                &format!("material_duty_{duty_unit}"),
+                &format!("duty_mismatch_{duty_unit}"),
+            ],
         );
         for quantity in [Quantity::Mass, Quantity::Energy] {
-            let unit = quantity.unit();
+            let unit = units.rate_symbol(quantity);
+            let number = |value| units.csv_value(quantity, value, decimal);
             let label = quantity.label();
             let reference = if quantity == Quantity::Energy {
                 &document.energy_reference
@@ -463,10 +511,7 @@ impl Evaluation {
                 }
                 let from = names.get(&flow.from).copied().unwrap_or_default();
                 let to = names.get(&flow.to).copied().unwrap_or_default();
-                let value = rate
-                    .value()
-                    .map(|value| quantity.to_display(value).to_string())
-                    .unwrap_or_default();
+                let value = rate.value().map(number).unwrap_or_default();
                 let property_backed = quantity == Quantity::Energy
                     && matches!(
                         flow.spec,
@@ -528,7 +573,7 @@ impl Evaluation {
                     ""
                 };
                 let accounting = if quantity == Quantity::Energy {
-                    self.utility_accounting(flow)
+                    self.utility_accounting_with(flow, units, decimal)
                 } else {
                     None
                 };
@@ -554,26 +599,37 @@ impl Evaluation {
                             detail.mismatch,
                         ]
                     })
-                    .map(|rate| {
-                        rate.map(|rate| quantity.to_display(rate).to_string())
-                            .unwrap_or_default()
-                    });
-                let _ = write!(
-                    csv,
-                    "flow,{},{},{},{},{label},{unit},{value},,,,{},{},{},{},{},{},{},{},{},{supply},{return_flow},{declared},{material},{mismatch}\r\n",
-                    flow.id,
-                    csv_text(&flow.name),
-                    csv_text(from),
-                    csv_text(to),
-                    csv_text(details),
-                    origin(flow, quantity),
-                    csv_text(reference),
-                    csv_text(model),
-                    csv_text(model_version),
-                    csv_text(data),
-                    csv_text(data_version),
-                    csv_text(energy_type),
-                    csv_text(accounting.as_deref().unwrap_or_default())
+                    .map(|rate| rate.map(number).unwrap_or_default());
+                csv_row(
+                    &mut csv,
+                    &separator,
+                    [
+                        "flow",
+                        &flow.id.to_string(),
+                        &csv_text(&flow.name),
+                        &csv_text(from),
+                        &csv_text(to),
+                        label,
+                        unit,
+                        &value,
+                        "",
+                        "",
+                        "",
+                        &csv_text(details),
+                        origin(flow, quantity),
+                        &csv_text(reference),
+                        &csv_text(model),
+                        &csv_text(model_version),
+                        &csv_text(data),
+                        &csv_text(data_version),
+                        &csv_text(energy_type),
+                        &csv_text(accounting.as_deref().unwrap_or_default()),
+                        &supply,
+                        &return_flow,
+                        &declared,
+                        &material,
+                        &mismatch,
+                    ],
                 );
             }
             let boundary = std::iter::once((0, "Plant boundary", self.boundary(quantity)));
@@ -592,22 +648,47 @@ impl Evaluation {
                     }
                 }
                 let [inlet, outlet, residual] = [balance.inlet, balance.outlet, balance.residual]
-                    .map(|value| {
-                        value
-                            .map(|value| quantity.to_display(value).to_string())
-                            .unwrap_or_default()
-                    });
-                let _ = write!(
-                    csv,
-                    "balance,{id},{},,,{label},{unit},,{inlet},{outlet},{residual},{},,{},,,,,,,,,,,\r\n",
-                    csv_text(name),
-                    csv_text(&status),
-                    csv_text(reference)
+                    .map(|value| value.map(number).unwrap_or_default());
+                csv_row(
+                    &mut csv,
+                    &separator,
+                    [
+                        "balance",
+                        &id.to_string(),
+                        &csv_text(name),
+                        "",
+                        "",
+                        label,
+                        unit,
+                        "",
+                        &inlet,
+                        &outlet,
+                        &residual,
+                        &csv_text(&status),
+                        "",
+                        &csv_text(reference),
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                    ],
                 );
             }
         }
         csv
     }
+}
+
+fn csv_row(output: &mut String, separator: &str, cells: [&str; 25]) {
+    output.push_str(&cells.join(separator));
+    output.push_str("\r\n");
 }
 
 fn csv_text(value: &str) -> String {

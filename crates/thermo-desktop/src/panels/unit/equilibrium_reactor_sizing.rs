@@ -5,9 +5,7 @@ use flowsheet_project::{
 };
 
 use super::{numeric_readout, result_warning};
-use crate::{
-    dropdown::dropdown, editor::Editor, ui_style::inspector_grid, units::DecimalSeparator,
-};
+use crate::{dropdown::dropdown, editor::Editor, ui_style::inspector_grid};
 
 #[derive(Clone, Default)]
 struct Inputs {
@@ -27,7 +25,7 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, reactor: UnitId) {
     let id = ui.make_persistent_id(("equilibrium_reactor_sizing", ed.project_generation, reactor));
     CollapsingHeader::new("FEL working-volume estimate").id_salt(id).show(ui, |ui| {
         let mut inputs = ui.data(|data| data.get_temp::<Inputs>(id).unwrap_or_default());
-        let decimal = DecimalSeparator::for_context(ui.ctx());
+        let decimal = crate::units::decimal_for_context(ui.ctx());
         inspector_grid(ui, id).show(ui, |ui| {
             use EquilibriumReactorVolumeBasis::{OutletEngineeringLiquid, OutletVapor};
             if let Some(basis) = dropdown(

@@ -6,13 +6,17 @@ use block_balance::UtilityMaterialPair;
 use block_balance::{
     Balance, BuiltinTemplate, Chart, Direction, Document, Endpoint, EnergyKind, EnergySpec,
     Evaluation, FlowMedium, FlowSpec, Id, MassSpec, ProcessExample, Quantity, Rate, Role, Status,
-    UtilityMassBasis, format_engineering, write_atomically,
+    UtilityMassBasis, write_atomically,
 };
 use edit_history::EditHistory;
 use eframe::egui::{self, ComboBox, Panel, ScrollArea, Ui, ViewportCommand};
 use engineering_desktop_style::dialog::{DialogFocus, name_dialog};
+use engineering_units::{Quantity as Measure, UnitOverride};
 use rfd::FileDialog;
 
+use crate::numbers::{
+    decimal, field_with_unit, install_project_units, project_units, quantity_field,
+};
 use crate::{diagram, preferences::Preferences, sankey, templates, thermo};
 use commands::{Command, SearchDialog};
 use thermo::PropertyStatus;
@@ -298,7 +302,10 @@ impl App {
             .evaluate_with_properties(self.property_worker.result());
         let (contents, name, extension) = match quantity {
             Some(quantity) => {
-                match Chart::new(&self.document, &evaluation, quantity).svg_for_theme(system_dark) {
+                match Chart::new(&self.document, &evaluation, quantity)
+                    .with_decimal(self.preferences.decimal.resolve())
+                    .svg_for_theme(system_dark)
+                {
                     Ok(svg) => (
                         svg,
                         if quantity == Quantity::Mass {
@@ -314,7 +321,14 @@ impl App {
                     }
                 }
             }
-            None => (evaluation.csv(&self.document), "balances.csv", "csv"),
+            None => {
+                let contents = if self.preferences.localized_csv {
+                    evaluation.csv_with_decimal(&self.document, self.preferences.decimal.resolve())
+                } else {
+                    evaluation.csv(&self.document)
+                };
+                (contents, "balances.csv", "csv")
+            }
         };
         if let Some(path) = FileDialog::new()
             .set_title(if quantity.is_some() {
@@ -550,7 +564,9 @@ impl App {
                     .iter()
                     .filter(|flow| flow.from == id || flow.to == id)
                 {
-                    if let Some(accounting) = evaluation.utility_accounting(flow) {
+                    if let Some(accounting) =
+                        evaluation.utility_accounting_with(flow, &project_units(ui), decimal(ui))
+                    {
                         ui.label(format!("{} · {accounting}", flow.name));
                     }
                 }
@@ -589,7 +605,8 @@ impl App {
             let previous = flow.spec.clone();
             let previous_kind = flow.energy_kind;
             let previous_pair = flow.utility_material_pair;
-            let accounting = evaluation.utility_accounting(flow);
+            let accounting =
+                evaluation.utility_accounting_with(flow, &project_units(ui), decimal(ui));
             let mut confirm_energy = false;
             let process_outlet = self
                 .document
@@ -712,10 +729,19 @@ impl App {
                                     } else {
                                         "kg"
                                     };
+                                    let units = project_units(ui);
+                                    let decimal = decimal(ui);
                                     if let Some(heat) = result.heat_to_process_j_kg() {
+                                        let unit = units
+                                            .symbol(Measure::SpecificEnthalpy)
+                                            .replace("/kg", &format!("/{basis}"));
                                         ui.label(format!(
-                                            "Heat into process: {} kJ/{basis}",
-                                            format_engineering(heat / 1000.0)
+                                            "Heat into process: {} {unit}",
+                                            units.format_measure(
+                                                Measure::SpecificEnthalpy,
+                                                heat,
+                                                decimal
+                                            )
                                         ));
                                     }
                                     let condensate = if from_rate {
@@ -733,9 +759,17 @@ impl App {
                                         match inferred_utility {
                                             Some(Ok(rates)) => {
                                                 ui.label(format!(
-                                                    "Utility flow: {} {basis}/h",
-                                                    Quantity::Mass
-                                                        .format_value(rates.utility.value())
+                                                    "Utility flow: {}{}",
+                                                    units.format_rate(
+                                                        Quantity::Mass,
+                                                        rates.utility.value(),
+                                                        decimal
+                                                    ),
+                                                    if basis == "kg dry air" {
+                                                        " (dry air)"
+                                                    } else {
+                                                        ""
+                                                    }
                                                 ));
                                                 rates.condensate.map(|rate| rate.value())
                                             }
@@ -749,7 +783,7 @@ impl App {
                                     if let Some(rate) = condensate {
                                         ui.label(format!(
                                             "Condensate: {}",
-                                            Quantity::Mass.format_rate(rate)
+                                            units.format_rate(Quantity::Mass, rate, decimal)
                                         ));
                                     }
                                 }
@@ -777,6 +811,8 @@ impl App {
     }
 
     fn table(&mut self, ui: &mut Ui, evaluation: &Evaluation) {
+        let units = &self.document.display_units;
+        let decimal = decimal(ui);
         ui.horizontal_wrapped(|ui| {
             for quantity in [Quantity::Mass, Quantity::Energy] {
                 if quantity == Quantity::Mass || self.document.energy_enabled {
@@ -802,8 +838,9 @@ impl App {
                     .striped(true)
                     .show(ui, |ui| {
                         ui.strong("Energy type");
-                        ui.strong("In (kW)");
-                        ui.strong("Out (kW)");
+                        let unit = units.rate_symbol(Quantity::Energy);
+                        ui.strong(format!("In ({unit})"));
+                        ui.strong(format!("Out ({unit})"));
                         ui.end_row();
                         for row in evaluation.energy_boundary_rates() {
                             ui.label(
@@ -813,7 +850,7 @@ impl App {
                             for rate in [row.inlet, row.outlet] {
                                 ui.label(rate.map_or_else(
                                     || "Incomplete".into(),
-                                    |value| Quantity::Energy.format_value(value),
+                                    |value| units.format_value(Quantity::Energy, value, decimal),
                                 ));
                             }
                             ui.end_row();
@@ -840,7 +877,9 @@ impl App {
                                 if let Some(balance) = evaluation.block(quantity, block.id) {
                                     ui.strong(balance.status.label());
                                     if let Some(residual) = balance.residual {
-                                        ui.label(quantity.format_residual(residual));
+                                        ui.label(
+                                            units.format_residual(quantity, residual, decimal),
+                                        );
                                     }
                                     for (direction, port) in
                                         evaluation.missing_ports(quantity, block.id)
@@ -864,8 +903,8 @@ impl App {
             .striped(true)
             .show(ui, |ui| {
                 ui.strong("Flow");
-                ui.strong("Mass (kg/h)");
-                ui.strong("Energy (kW)");
+                ui.strong(format!("Mass ({})", units.rate_symbol(Quantity::Mass)));
+                ui.strong(format!("Energy ({})", units.rate_symbol(Quantity::Energy)));
                 if self.document.energy_enabled {
                     ui.strong("Energy type");
                 }
@@ -879,7 +918,11 @@ impl App {
                             && let Some(duty) = evaluation.linked_utility_duty(flow.id)
                         {
                             ui.vertical(|ui| {
-                                ui.label(evaluation.utility_accounting(flow).unwrap_or_default());
+                                ui.label(
+                                    evaluation
+                                        .utility_accounting_with(flow, units, decimal)
+                                        .unwrap_or_default(),
+                                );
                                 if duty.declared.value().is_none() {
                                     ui.label(evaluation.rate_diagnostic(quantity, flow.id));
                                 }
@@ -889,7 +932,7 @@ impl App {
                         let rate = evaluation.rate(quantity, flow.id);
                         ui.label(rate.value().map_or_else(
                             || evaluation.rate_diagnostic(quantity, flow.id),
-                            |value| quantity.format_value(value),
+                            |value| units.format_value(quantity, value, decimal),
                         ));
                     }
                     if self.document.energy_enabled {
@@ -1042,7 +1085,12 @@ impl eframe::App for App {
             self.preferences.appearance.apply_scale(&ctx);
             self.scale_applied = true;
         }
+        engineering_desktop_style::numbers::install_decimal(
+            &ctx,
+            self.preferences.decimal.resolve(),
+        );
         engineering_desktop_style::install(ui, self.preferences.theme, self.preferences.appearance);
+        install_project_units(ui, &self.document.display_units);
         if ctx.input(|input| input.viewport().close_requested())
             && !self.allow_close
             && self.saved != self.document
@@ -1114,7 +1162,8 @@ impl eframe::App for App {
                 } else {
                     Quantity::Energy
                 };
-                let chart = Chart::new(&self.document, &evaluation, quantity);
+                let chart = Chart::new(&self.document, &evaluation, quantity)
+                    .with_decimal(self.preferences.decimal.resolve());
                 match self.sankey.show(
                     ui,
                     &chart,
@@ -1177,7 +1226,15 @@ impl eframe::App for App {
         }
         self.confirm(&ctx);
         if let Some(mut focus) = self.preferences_focus.take() {
-            if self.preferences.show(&ctx, &mut focus) {
+            let before = self.document.display_units.clone();
+            let closed = self
+                .preferences
+                .show(&ctx, &mut focus, &mut self.document.display_units);
+            if before != self.document.display_units {
+                self.record_edit("Change display units", None);
+                ctx.request_repaint();
+            }
+            if closed {
                 self.restore_focus = Some(focus);
                 ctx.request_repaint();
             } else {
@@ -1318,9 +1375,24 @@ pub(crate) fn mass_editor(ui: &mut Ui, mass: &mut Option<MassSpec>, process_outl
         });
     match mass {
         Some(MassSpec::Fixed(value)) => {
-            number(ui, "Mass rate", value, 3600.0, " kg/h", 0.0..=1e300)
+            quantity_field(
+                ui,
+                "Mass rate",
+                value,
+                Measure::MassFlow,
+                0.0..=1e300 / 3600.0,
+            );
         }
-        Some(MassSpec::Share(value)) => number(ui, "Inlet share", value, 100.0, " %", 0.0..=100.0),
+        Some(MassSpec::Share(value)) => {
+            field_with_unit(
+                ui,
+                "Inlet share",
+                value,
+                Measure::Fraction,
+                UnitOverride::ProcessMetric,
+                0.0..=1.0,
+            );
+        }
         _ => {}
     }
 }
@@ -1395,24 +1467,33 @@ pub(crate) fn energy_editor(
             }
         });
     match energy {
-        Some(EnergySpec::Fixed(value)) => number(
-            ui,
-            "Energy rate",
-            value,
-            0.001,
-            " kW",
-            (if material { -1e300 } else { 0.0 })..=1e300,
-        ),
-        Some(EnergySpec::SpecificEnthalpy(value)) => number(
-            ui,
-            "Specific enthalpy",
-            value,
-            0.001,
-            " kJ/kg",
-            -1e300..=1e300,
-        ),
+        Some(EnergySpec::Fixed(value)) => {
+            quantity_field(
+                ui,
+                "Energy rate",
+                value,
+                Measure::Duty,
+                (if material { -1e303 } else { 0.0 })..=1e303,
+            );
+        }
+        Some(EnergySpec::SpecificEnthalpy(value)) => {
+            quantity_field(
+                ui,
+                "Specific enthalpy",
+                value,
+                Measure::SpecificEnthalpy,
+                -1e303..=1e303,
+            );
+        }
         Some(EnergySpec::InletShare(value)) => {
-            number(ui, "Inlet energy share", value, 100.0, " %", 0.0..=100.0)
+            field_with_unit(
+                ui,
+                "Inlet energy share",
+                value,
+                Measure::Fraction,
+                UnitOverride::ProcessMetric,
+                0.0..=1.0,
+            );
         }
         _ => {}
     }
@@ -1429,8 +1510,13 @@ fn show_property(ui: &mut Ui, evaluation: &Evaluation, id: Id, reference: &mut S
     match state {
         Ok(state) => {
             ui.label(format!(
-                "{} kJ/kg · {} phase(s)",
-                format_engineering(state.specific_enthalpy_j_kg / 1000.0),
+                "{} {} · {} phase(s)",
+                project_units(ui).format_measure(
+                    Measure::SpecificEnthalpy,
+                    state.specific_enthalpy_j_kg,
+                    decimal(ui)
+                ),
+                project_units(ui).symbol(Measure::SpecificEnthalpy),
                 state.phases
             ));
             if let Some(metadata) = &results.package {
@@ -1459,25 +1545,11 @@ fn show_property(ui: &mut Ui, evaluation: &Evaluation, id: Id, reference: &mut S
     }
 }
 
-fn number(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut f64,
-    scale: f64,
-    unit: &str,
-    range: std::ops::RangeInclusive<f64>,
-) {
-    let mut displayed = *value * scale;
-    if thermo::named_number(ui, label, &mut displayed, unit, range) {
-        *value = displayed / scale;
-    }
-}
-
 fn show_rate(ui: &mut Ui, quantity: Quantity, rate: Rate) {
-    ui.label(
-        rate.value()
-            .map_or_else(|| rate.status().into(), |value| quantity.format_rate(value)),
-    );
+    ui.label(rate.value().map_or_else(
+        || rate.status().into(),
+        |value| project_units(ui).format_rate(quantity, value, decimal(ui)),
+    ));
 }
 
 fn status_chip(ui: &mut Ui, label: &str) {
@@ -1516,17 +1588,25 @@ fn property_readout_status(
 }
 
 fn show_balance(ui: &mut Ui, quantity: Quantity, balance: Balance) {
+    let units = project_units(ui);
+    let decimal = decimal(ui);
     ui.strong(format!("{} · {}", quantity.label(), balance.status.label()));
     if balance.status == Status::Empty {
         return;
     }
     for (label, value) in [("In", balance.inlet), ("Out", balance.outlet)] {
         if let Some(value) = value {
-            ui.label(format!("{label}  {}", quantity.format_rate(value)));
+            ui.label(format!(
+                "{label}  {}",
+                units.format_rate(quantity, value, decimal)
+            ));
         }
     }
     if let Some(residual) = balance.residual {
-        ui.label(format!("Residual  {}", quantity.format_residual(residual)));
+        ui.label(format!(
+            "Residual  {}",
+            units.format_residual(quantity, residual, decimal)
+        ));
     }
 }
 
@@ -1704,6 +1784,93 @@ mod tests {
             reopened.preferences.appearance,
             harness.state().preferences.appearance
         );
+    }
+
+    #[test]
+    fn unit_preferences_and_localized_typed_rates_reach_the_inspector_table_and_sankey() {
+        use egui::accesskit::Role;
+        use engineering_units::{DecimalPreference, DisplayUnits, Quantity as Measure};
+
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                let document = Document::example();
+                let feed = document
+                    .flows
+                    .iter()
+                    .find(|flow| flow.name == "Feed")
+                    .unwrap()
+                    .id;
+                app.replace(document, None, true);
+                app.selected = Some(feed);
+                app
+            });
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        harness.run();
+        for (setting, choice) in [
+            ("Decimal separator", "Comma (,)"),
+            ("CSV format", "Match decimal preference"),
+            ("Project unit set", "SI"),
+            ("Mass flow", "t/h"),
+        ] {
+            let dialog = harness.get_by_role_and_label(Role::Dialog, "Preferences");
+            dialog
+                .get_by_role_and_label(Role::ComboBox, setting)
+                .focus();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            harness
+                .get_by_role_and_label(Role::ListBoxOption, choice)
+                .focus();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+        }
+        let dialog = harness.get_by_role_and_label(Role::Dialog, "Preferences");
+        dialog.get_by_label("Close").click();
+        harness.run();
+
+        let units = &harness.state().document.display_units;
+        assert_eq!(units.preset, DisplayUnits::Si);
+        assert_eq!(units.symbol(Measure::MassFlow), "t/h");
+        let field = harness.get_by_role_and_label(Role::SpinButton, "Mass rate");
+        field.click();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Text("0,5 kg/s".into()));
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        let feed = harness
+            .state()
+            .document
+            .flows
+            .iter()
+            .find(|flow| flow.name == "Feed")
+            .unwrap();
+        assert!(matches!(
+            feed.spec,
+            FlowSpec::Material {
+                mass: Some(MassSpec::Fixed(0.5)),
+                ..
+            }
+        ));
+        harness.get_by_label("1,8 t/h");
+
+        harness.get_by_label("Balance Table").click();
+        harness.run();
+        harness.get_by_label("Mass (t/h)");
+        assert!(harness.query_all_by_label("1,8").next().is_some());
+        harness.get_by_label("Mass Sankey").click();
+        harness.run();
+        harness.get_by_label("t/h · Closed");
+        let mut storage = LayoutStorage::default();
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let reopened = App::new(None).with_saved_workspace_layout(Some(&storage));
+        assert_eq!(reopened.preferences.decimal, DecimalPreference::Comma);
+        assert!(reopened.preferences.localized_csv);
     }
 
     #[test]
