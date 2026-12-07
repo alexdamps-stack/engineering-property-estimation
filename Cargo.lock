@@ -475,6 +475,7 @@ dependencies = [
 name = "block-balance"
 version = "0.0.0"
 dependencies = [
+ "engineering-units",
  "property-packages",
  "serde",
  "serde_json",
@@ -490,6 +491,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "engineering-desktop-style",
+ "engineering-units",
  "rfd",
  "roxmltree",
  "tempfile",
@@ -1119,6 +1121,14 @@ version = "0.0.0"
 dependencies = [
  "eframe",
  "egui",
+ "engineering-units",
+ "serde",
+]
+
+[[package]]
+name = "engineering-units"
+version = "0.0.0"
+dependencies = [
  "serde",
 ]
 
@@ -1312,6 +1322,7 @@ dependencies = [
 name = "flowsheet-project"
 version = "0.0.0"
 dependencies = [
+ "engineering-units",
  "flowsheet-core",
  "property-packages",
  "serde",
@@ -3649,6 +3660,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "engineering-desktop-style",
+ "engineering-units",
  "flowsheet-core",
  "flowsheet-project",
  "property-packages",

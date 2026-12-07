@@ -1201,7 +1201,7 @@ pub(super) fn yields_form(
 /// A drag value shown and typed in scientific notation, for constants that
 /// span many orders of magnitude.
 fn scientific<'a>(ui: &Ui, v: &'a mut f64) -> DragValue<'a> {
-    let decimal = crate::units::DecimalSeparator::for_context(ui.ctx());
+    let decimal = crate::units::decimal_for_context(ui.ctx());
     let speed = (v.abs() * 0.01).max(1e-12);
     crate::units::decimal_drag(ui, v)
         .speed(speed)

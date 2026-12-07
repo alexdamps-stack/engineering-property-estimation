@@ -361,18 +361,13 @@ fn show_units(
             }
             ui.end_row();
 
-            use DecimalPreference::{Comma, Dot, System};
             if let Some(separator) = dropdown(
                 ui,
                 "decimal_separator",
                 "Decimal separator",
                 settings.decimal,
-                |separator| match separator {
-                    System => "Follow system",
-                    Dot => "Dot (.)",
-                    Comma => "Comma (,)",
-                },
-                [System, Dot, Comma].map(|separator| (separator, None)),
+                DecimalPreference::label,
+                DecimalPreference::ALL.map(|separator| (separator, None)),
             ) {
                 settings.decimal = separator;
             }

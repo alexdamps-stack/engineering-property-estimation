@@ -10,6 +10,7 @@ description = "Versioned project files, package selection, result snapshots and 
 workspace = true
 
 [dependencies]
+engineering-units = { path = "../engineering-units" }
 flowsheet-core = { path = "../flowsheet-core" }
 property-packages = { path = "../property-packages" }
 thermo-data = { path = "../thermo-data" }

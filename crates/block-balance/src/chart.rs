@@ -1,3 +1,5 @@
+use engineering_units::DecimalSeparator;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -80,6 +82,8 @@ pub struct Chart {
     pub ribbons: Vec<Ribbon>,
     export_blocker: Option<&'static str>,
     appearance: SankeyAppearance,
+    units: crate::ProjectUnits,
+    decimal: DecimalSeparator,
     energy_reference: String,
     property_sources: BTreeSet<String>,
 }
@@ -94,6 +98,19 @@ struct Link<'a> {
 }
 
 impl Chart {
+    pub fn with_decimal(mut self, decimal: DecimalSeparator) -> Self {
+        self.decimal = decimal;
+        self
+    }
+
+    pub fn unit(&self) -> &'static str {
+        self.units.rate_symbol(self.quantity)
+    }
+
+    pub fn format_rate(&self, value: f64) -> String {
+        self.units.format_rate(self.quantity, value, self.decimal)
+    }
+
     pub fn new(document: &Document, evaluation: &Evaluation, quantity: Quantity) -> Self {
         let appearance = &document.sankey_appearance;
         let [mut column_spacing, row_spacing] = appearance.spacing.spacing();
@@ -256,6 +273,8 @@ impl Chart {
             ribbons,
             export_blocker: evaluation.sankey_blocker(document, quantity),
             appearance: appearance.clone(),
+            units: document.display_units.clone(),
+            decimal: DecimalSeparator::default(),
             energy_reference: document.energy_reference.clone(),
             property_sources: property_sources(document, evaluation, quantity),
         }
@@ -304,11 +323,7 @@ impl Chart {
         if let Some(reason) = self.export_blocker() {
             return Err(reason);
         }
-        let title = format!(
-            "{} Sankey ({})",
-            self.quantity.label(),
-            self.quantity.unit()
-        );
+        let title = format!("{} Sankey ({})", self.quantity.label(), self.unit());
         let appearance = &self.appearance;
         let color = |target| svg_color(appearance.color(target, system_dark));
         let background = color(SankeyColor::Background);
@@ -346,7 +361,7 @@ impl Chart {
                     "{} (#{}) · {}{category}",
                     ribbon.name,
                     ribbon.id,
-                    self.quantity.format_rate(ribbon.value)
+                    self.format_rate(ribbon.value)
                 )
             })
             .collect();
@@ -359,8 +374,8 @@ impl Chart {
                     "{} (#{}) · In {} · Out {}",
                     block.name,
                     block.id,
-                    self.quantity.format_rate(incoming),
-                    self.quantity.format_rate(outgoing)
+                    self.format_rate(incoming),
+                    self.format_rate(outgoing)
                 )
             })
             .collect();

@@ -32,6 +32,7 @@ fn apply_base(style: &mut Style) {
 pub mod commands;
 pub mod dialog;
 pub mod dropdown;
+pub mod numbers;
 pub mod preferences;
 pub mod theme;
 

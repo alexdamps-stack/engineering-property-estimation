@@ -1,4 +1,164 @@
+use std::collections::BTreeMap;
+
+use engineering_units::{
+    DecimalSeparator, DisplayUnits, Quantity as Measure, STANDARD_ATMOSPHERE_PA, UnitOverride,
+};
+use serde::{Deserialize, Serialize};
+
 use crate::Quantity;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectUnits {
+    pub preset: DisplayUnits,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    overrides: BTreeMap<Measure, UnitOverride>,
+}
+
+impl ProjectUnits {
+    pub const OVERRIDABLE: [(Measure, &'static str); 5] = [
+        (Measure::MassFlow, "Mass flow"),
+        (Measure::Duty, "Energy rate"),
+        (Measure::Temperature, "Temperature"),
+        (Measure::Pressure, "Absolute pressure"),
+        (Measure::SpecificEnthalpy, "Specific enthalpy"),
+    ];
+
+    pub fn choices(quantity: Measure) -> &'static [UnitOverride] {
+        use UnitOverride::*;
+        match quantity {
+            Measure::MassFlow => &[Si, ProcessMetric, TonnePerHour],
+            Measure::Duty => &[Si, ProcessMetric, Megawatt],
+            Measure::Pressure => &[Si, Kilopascal, ProcessMetric],
+            _ => UnitOverride::choices(quantity),
+        }
+    }
+
+    pub fn override_for(&self, quantity: Measure) -> Option<UnitOverride> {
+        self.overrides.get(&quantity).copied()
+    }
+
+    pub fn set_override(&mut self, quantity: Measure, choice: Option<UnitOverride>) {
+        if let Some(unit) = choice {
+            if Self::is_compatible(quantity, unit) {
+                self.overrides.insert(quantity, unit);
+            }
+        } else {
+            self.overrides.remove(&quantity);
+        }
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self
+            .overrides
+            .iter()
+            .all(|(&quantity, &unit)| Self::is_compatible(quantity, unit))
+        {
+            Ok(())
+        } else {
+            Err("The display units include an incompatible quantity or unit.".into())
+        }
+    }
+
+    fn is_compatible(quantity: Measure, unit: UnitOverride) -> bool {
+        Self::OVERRIDABLE.iter().any(|&(item, _)| item == quantity)
+            && Self::choices(quantity).contains(&unit)
+    }
+
+    pub fn unit(&self, quantity: Measure) -> UnitOverride {
+        self.override_for(quantity).unwrap_or(match self.preset {
+            DisplayUnits::Si => UnitOverride::Si,
+            DisplayUnits::ProcessMetric => UnitOverride::ProcessMetric,
+        })
+    }
+
+    pub fn symbol(&self, quantity: Measure) -> &'static str {
+        self.unit(quantity).symbol(quantity)
+    }
+
+    pub fn rate_symbol(&self, quantity: Quantity) -> &'static str {
+        self.symbol(quantity.measure())
+    }
+
+    pub fn display_value(&self, quantity: Measure, si: f64) -> f64 {
+        self.unit(quantity)
+            .to_display(quantity, si, STANDARD_ATMOSPHERE_PA)
+    }
+
+    pub fn format_measure(&self, quantity: Measure, si: f64, decimal: DecimalSeparator) -> String {
+        decimal.format(format_engineering(self.display_value(quantity, si)))
+    }
+
+    pub fn format_value(&self, quantity: Quantity, si: f64, decimal: DecimalSeparator) -> String {
+        self.format_rate_value(quantity, si, decimal, Some(DISPLAY_DECIMALS))
+    }
+
+    pub fn format_rate(&self, quantity: Quantity, si: f64, decimal: DecimalSeparator) -> String {
+        format!(
+            "{} {}",
+            self.format_value(quantity, si, decimal),
+            self.rate_symbol(quantity)
+        )
+    }
+
+    pub fn format_residual(
+        &self,
+        quantity: Quantity,
+        si: f64,
+        decimal: DecimalSeparator,
+    ) -> String {
+        format!(
+            "{} {}",
+            self.format_rate_value(quantity, si, decimal, None),
+            self.rate_symbol(quantity)
+        )
+    }
+
+    pub(crate) fn csv_value(
+        &self,
+        quantity: Quantity,
+        si: f64,
+        decimal: DecimalSeparator,
+    ) -> String {
+        decimal.format(self.rate_number(quantity, si, |shown| shown.to_string()))
+    }
+
+    fn format_rate_value(
+        &self,
+        quantity: Quantity,
+        si: f64,
+        decimal: DecimalSeparator,
+        decimals: Option<usize>,
+    ) -> String {
+        decimal.format(self.rate_number(quantity, si, |shown| format_value(shown, decimals)))
+    }
+
+    fn rate_number(
+        &self,
+        quantity: Quantity,
+        si: f64,
+        format: impl FnOnce(f64) -> String,
+    ) -> String {
+        let displayed = self.display_value(quantity.measure(), si);
+        if displayed != 0.0 || si == 0.0 {
+            return format(displayed);
+        }
+        let adjustment = match self.unit(quantity.measure()) {
+            UnitOverride::ProcessMetric if quantity == Quantity::Energy => 3,
+            UnitOverride::Megawatt => 6,
+            _ => return format(displayed),
+        };
+        // Represent subnormal power values that underflow in the display unit.
+        let scientific = format!("{si:e}");
+        let (mantissa, exponent) = scientific.split_once('e').expect("finite energy");
+        let exponent: i32 = exponent.parse().expect("scientific exponent");
+        format!("{mantissa}e{}", exponent - adjustment)
+    }
+}
 
 const DISPLAY_DECIMALS: usize = 5;
 
@@ -25,31 +185,14 @@ fn format_value(value: f64, decimal_places: Option<usize>) -> String {
 
 impl Quantity {
     pub fn format_value(self, value: f64) -> String {
-        self.format_with_precision(value, Some(DISPLAY_DECIMALS))
+        ProjectUnits::default().format_value(self, value, DecimalSeparator::default())
     }
 
     pub fn format_rate(self, value: f64) -> String {
-        format!("{} {}", self.format_value(value), self.unit())
+        ProjectUnits::default().format_rate(self, value, DecimalSeparator::default())
     }
 
     pub fn format_residual(self, value: f64) -> String {
-        // Rounding near the closure tolerance can hide which side the residual is on.
-        format!(
-            "{} {}",
-            self.format_with_precision(value, None),
-            self.unit()
-        )
-    }
-
-    fn format_with_precision(self, value: f64, decimal_places: Option<usize>) -> String {
-        let displayed = self.to_display(value);
-        if self == Self::Energy && displayed == 0.0 && value != 0.0 {
-            // Shift the decimal exponent even when kW is below the f64 range.
-            let scientific = format!("{value:e}");
-            let (mantissa, exponent) = scientific.split_once('e').expect("finite energy");
-            let exponent: i32 = exponent.parse().expect("scientific exponent");
-            return format!("{mantissa}e{}", exponent - 3);
-        }
-        format_value(displayed, decimal_places)
+        ProjectUnits::default().format_residual(self, value, DecimalSeparator::default())
     }
 }
