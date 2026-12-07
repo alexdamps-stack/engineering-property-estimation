@@ -4664,6 +4664,143 @@ fn module_builder_shared_entry_and_graph_controls() {
 }
 
 #[test]
+fn module_graph_pointer_gestures_preserve_group_and_wire_undo() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::UserUnitSpec;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(1600.0, 940.0));
+    for label in ["Open model builder", "Load starter heater"] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let position = |h: &Harness<FlowsheetApp>, label: &str| h.get_by_label(label).rect().center();
+    let layout = |h: &Harness<FlowsheetApp>| {
+        h.state().editor().to_project().unwrap().module_layout[&unit].clone()
+    };
+    let link_count = |h: &Harness<FlowsheetApp>| {
+        let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            graph,
+        ))) = &h.state().editor().fs.unit(unit).unwrap().spec
+        else {
+            panic!("expected module assembly");
+        };
+        graph.links.len()
+    };
+    let canvas = h.get_by_role_and_label(Role::Pane, "Module graph").rect();
+    let inlet = "Select Process inlet";
+    let law = "Select Heat-transfer law";
+    let before = position(&h, law);
+    let zoom = |h: &Harness<FlowsheetApp>| {
+        h.get_by_label("Module graph zoom percentage")
+            .accesskit_node()
+            .data()
+            .value()
+            .unwrap()
+            .to_owned()
+    };
+    let initial_zoom = zoom(&h);
+    h.event(Event::PointerMoved(canvas.center()));
+    h.step();
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Wheel,
+        delta: vec2(14.0, 20.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(12);
+    assert_eq!(zoom(&h), initial_zoom);
+    assert!(position(&h, law).y > before.y + 5.0);
+    h.event(Event::Zoom(1.15));
+    h.run();
+    assert_ne!(zoom(&h), initial_zoom);
+    let empty = canvas.left_top() + vec2(10.0, 10.0);
+    let before = position(&h, law);
+    drag(&mut h, empty, empty + vec2(20.0, 28.0));
+    assert!(position(&h, law).x > before.x + 10.0);
+    h.get_by_label("Fit module graph").click();
+    h.run();
+
+    let shift_button = |h: &mut Harness<FlowsheetApp>, pos, pressed| {
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::SHIFT,
+        });
+        h.step();
+    };
+    h.get_by_label(inlet).click();
+    h.run();
+    let law_pos = position(&h, law);
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::PointerMoved(law_pos));
+    h.step();
+    shift_button(&mut h, law_pos, true);
+    shift_button(&mut h, law_pos, false);
+    h.run();
+    h.get_by_label("2 modules selected");
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    let initial_layout = layout(&h);
+    drag(&mut h, law_pos, law_pos + vec2(28.0, 34.0));
+    let moved = layout(&h);
+    assert_ne!(moved[&1], initial_layout[&1]);
+    assert_ne!(moved[&2], initial_layout[&2]);
+    assert_eq!(moved[&3], initial_layout[&3]);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(layout(&h), initial_layout);
+
+    let inlet_header = h.get_by_label(inlet).rect();
+    let law_header = h.get_by_label(law).rect();
+    let start = egui::pos2(inlet_header.left() - 8.0, law_header.top() - 8.0);
+    let end = egui::pos2(
+        law_header.right() + 6.0,
+        inlet_header.bottom() + 62.0 * law_header.height() / 36.0,
+    );
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::PointerMoved(start));
+    h.step();
+    shift_button(&mut h, start, true);
+    for i in 1..=10 {
+        h.event(Event::PointerMoved(start.lerp(end, i as f32 / 10.0)));
+        h.step();
+    }
+    shift_button(&mut h, end, false);
+    h.run();
+    h.get_by_label("2 modules selected");
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+
+    let wire = "Select wire from Heat-transfer law · Q (W) to Material/energy balance · Q (W)";
+    let from = "Output Heat-transfer law · Q (W)";
+    let to = "Input Material/energy balance · Q (W)";
+    let initial_links = link_count(&h);
+    // At this stage the middle runs can overlap. Click the receiving stub,
+    // which is separated from the other wires by the card's port spacing.
+    let balance = h.get_by_label("Select Material/energy balance").rect();
+    let wire_pos = egui::pos2(balance.left() - 10.0, position(&h, to).y);
+    click_at(&mut h, wire_pos);
+    assert_eq!(
+        h.get_by_label(wire).accesskit_node().data().is_selected(),
+        Some(true)
+    );
+    key(&mut h, Key::Delete);
+    assert_eq!(link_count(&h), initial_links - 1);
+    let (a, b) = (position(&h, from), position(&h, to));
+    drag(&mut h, a, b);
+    assert_eq!(link_count(&h), initial_links);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(link_count(&h), initial_links - 1);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(link_count(&h), initial_links);
+}
+
+#[test]
 fn incomplete_module_graph_blocks_solve_and_explains_the_missing_role() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
