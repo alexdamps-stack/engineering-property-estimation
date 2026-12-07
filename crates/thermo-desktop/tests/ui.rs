@@ -7861,6 +7861,7 @@ fn every_reactor_opens_properties_reactions_from_the_inspector_and_commands() {
                 }
                 flowsheet_core::ReactionKind::Kinetic => {
                     ReactionDefinition::Kinetic(flowsheet_core::KineticReaction {
+                        orders_from_stoichiometry: false,
                         coefficients: Vec::new(),
                         phase: Default::default(),
                         basis: Default::default(),
@@ -8260,6 +8261,7 @@ fn reaction_catalog_picker() {
         kinetic_reaction.definition,
         ReactionDefinition::Kinetic(KineticReaction {
             coefficients,
+            orders_from_stoichiometry: false,
             phase: ReactingPhase::Vapor,
             basis: ConcentrationBasis::PartialPressure,
             rate_basis: RateBasis::CatalystMass,
@@ -8672,6 +8674,315 @@ fn reaction_editor_at_double_scale_keeps_chemistry_fields_reachable() {
         h.get_by_role_and_label(Role::MenuItem, "Rename")
             .is_focused()
     );
+}
+
+fn kinetic_editor(
+    theme: egui::Theme,
+    preset: Option<&str>,
+    from_stoichiometry: bool,
+) -> Harness<'static, FlowsheetApp> {
+    use egui::accesskit::Role;
+    use flowsheet_core::ReactionDefinition;
+
+    let (mut app, reactor) = shift_flowsheet(UnitKind::Cstr);
+    let ed = app.editor_mut();
+    ed.select(Some(Selection::Unit(reactor)));
+    if from_stoichiometry {
+        let mut library = ed.fs.reactions().clone();
+        let id = *library.reactions().keys().next().unwrap();
+        let ReactionDefinition::Kinetic(r) = &mut library.reaction_mut(id).unwrap().definition
+        else {
+            panic!("expected kinetic reaction")
+        };
+        r.orders_from_stoichiometry = true;
+        ed.fs.set_reactions(library);
+    }
+    if let Some(preset) = preset {
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), preset.into())]));
+        app = app.with_saved_workspace_layout(Some(&storage));
+    }
+    let mut h = harness_at_size(app, theme, vec2(1280.0, 960.0));
+    open_reaction_properties(&mut h);
+    h.get_by_role_and_label(Role::Button, "Reaction 1, CO + H₂O ⇌ CO₂ + H₂, ✔ Balanced")
+        .click_accesskit();
+    h.run();
+    h
+}
+
+#[test]
+fn kinetic_editor_new_orders_follow_the_equation_until_edited() {
+    use egui::accesskit::Role;
+    use flowsheet_core::{RateLaw, ReactionDefinition};
+
+    let mut h = kinetic_editor(egui::Theme::Light, None, false);
+    h.get_by_role_and_label(Role::Button, "Add reaction")
+        .click_accesskit();
+    h.run();
+    h.get_by_label("From stoichiometry");
+    h.get_by_role_and_label(Role::TextInput, "Equation").focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("2 CO + 2 H2O = 2 CO2 + 2 H2".into()));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Apply equation")
+        .click_accesskit();
+    h.run();
+    assert_eq!(h.get_all_by_label("m^9/(mol³·s)").count(), 2);
+    h.get_by_role_and_label(Role::Button, "Edit orders").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+
+    let reaction = &h
+        .state()
+        .editor()
+        .fs
+        .reactions()
+        .reactions()
+        .values()
+        .last()
+        .unwrap()
+        .definition;
+    let ReactionDefinition::Kinetic(r) = reaction else {
+        panic!("expected kinetic reaction")
+    };
+    assert!(!r.orders_from_stoichiometry);
+    let RateLaw::PowerLaw {
+        forward,
+        reverse: Some(reverse),
+    } = &r.rate
+    else {
+        panic!("expected reversible power law")
+    };
+    assert_eq!(
+        forward.orders,
+        [("carbon-monoxide".into(), 2.0), ("water".into(), 2.0)]
+    );
+    assert_eq!(
+        reverse.orders,
+        [("carbon-dioxide".into(), 2.0), ("hydrogen".into(), 2.0)]
+    );
+}
+
+#[test]
+fn kinetic_editor_displays_and_edits_arrhenius_in_selected_units() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::{RateLaw, ReactionDefinition};
+
+    for (theme, preset) in [
+        (egui::Theme::Light, None),
+        (egui::Theme::Dark, None),
+        (egui::Theme::Dark, Some("Blueprint")),
+        (egui::Theme::Light, Some("DraftingPaper")),
+        (egui::Theme::Dark, Some("HighContrast")),
+    ] {
+        let mut h = kinetic_editor(theme, preset, false);
+        assert_eq!(h.get_all_by_label("mol/(m³·s·Pa²)").count(), 2);
+        let field = |h: &Harness<FlowsheetApp>, label: &str, value: f64, symbol: &str| {
+            let node = h
+                .get_all_by_role_and_label(Role::SpinButton, label)
+                .next()
+                .unwrap();
+            let node = node.accesskit_node();
+            assert!((node.data().numeric_value().unwrap() - value).abs() < 1e-10);
+            assert!(node.data().description().unwrap().ends_with(symbol));
+        };
+        field(&h, "E", 50.0_f64, "kJ/mol");
+        field(&h, "T ref", 226.85, "°C");
+        if theme == egui::Theme::Light && preset.is_none() {
+            h.get_all_by_role_and_label(Role::SpinButton, "E")
+                .next()
+                .unwrap()
+                .set_value_accesskit(65.0);
+            h.get_all_by_role_and_label(Role::SpinButton, "T ref")
+                .next()
+                .unwrap()
+                .set_value_accesskit(200.0);
+            h.run();
+            let definition = &h
+                .state()
+                .editor()
+                .fs
+                .reactions()
+                .reactions()
+                .values()
+                .next()
+                .unwrap()
+                .definition;
+            let ReactionDefinition::Kinetic(r) = definition else {
+                panic!("expected kinetic reaction")
+            };
+            let RateLaw::PowerLaw { forward, .. } = &r.rate else {
+                panic!("expected power law")
+            };
+            assert_eq!(forward.constant.activation_energy_j_mol, 65_000.0);
+            assert_eq!(forward.constant.reference_temperature_k, Some(473.15));
+
+            open_units_preferences(&mut h);
+            choose_preference(&mut h, "Quantity", "Activation energy");
+            choose_preference(&mut h, "Display unit", "J/mol");
+            h.get_by_label("Close").click_accesskit();
+            h.run();
+            field(&h, "E", 65_000.0, "J/mol");
+            field(&h, "T ref", 200.0, "°C");
+            switch_to_si(&mut h);
+            field(&h, "T ref", 473.15, "K");
+        }
+    }
+}
+
+#[test]
+fn kinetic_editor_keeps_both_rate_law_variants() {
+    use egui::accesskit::Role;
+    use flowsheet_core::ReactionDefinition;
+
+    let mut h = kinetic_editor(egui::Theme::Dark, None, false);
+    let rate = |h: &Harness<FlowsheetApp>| {
+        let definition = &h
+            .state()
+            .editor()
+            .fs
+            .reactions()
+            .reactions()
+            .values()
+            .next()
+            .unwrap()
+            .definition;
+        let ReactionDefinition::Kinetic(r) = definition else {
+            panic!("expected kinetic reaction")
+        };
+        r.rate.clone()
+    };
+    let power = rate(&h);
+    h.get_by_role_and_label(Role::RadioButton, "Catalyst mass")
+        .click_accesskit();
+    h.run();
+    assert_eq!(h.get_all_by_label("mol/(kg·s·Pa²)").count(), 2);
+    h.get_by_role_and_label(Role::RadioButton, "LHHW")
+        .click_accesskit();
+    h.run();
+    h.get_by_label("mol/(kg·s)");
+    h.get_by_label("Forward K (1)");
+    h.get_by_role_and_label(Role::Button, "Enter k0")
+        .click_accesskit();
+    h.get_by_role_and_label(Role::Button, "Add adsorption term")
+        .click_accesskit();
+    h.run();
+    h.get_all_by_role_and_label(Role::SpinButton, "water")
+        .next_back()
+        .unwrap()
+        .set_value_accesskit(2.0);
+    h.run();
+    h.get_by_label("K (1/Pa²)");
+    let lhhw = rate(&h);
+    h.get_by_role_and_label(Role::RadioButton, "Power law")
+        .click_accesskit();
+    h.run();
+    assert_eq!(rate(&h), power);
+    h.get_by_role_and_label(Role::RadioButton, "LHHW")
+        .click_accesskit();
+    h.run();
+    assert_eq!(rate(&h), lhhw);
+}
+
+#[test]
+fn kinetic_inspector_requires_density_only_for_catalyst_mass_rates() {
+    use egui::accesskit::Role;
+    use flowsheet_core::{RateBasis, ReactionDefinition};
+
+    let (mut app, reactor) = shift_flowsheet(UnitKind::Cstr);
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_role_and_label(Role::Button, "Jump to Reactions")
+        .click_accesskit();
+    h.run();
+    assert!(h.query_by_label("Catalyst bulk density").is_none());
+    let ed = h.state_mut().editor_mut();
+    let mut library = ed.fs.reactions().clone();
+    let id = *library.reactions().keys().next().unwrap();
+    let ReactionDefinition::Kinetic(r) = &mut library.reaction_mut(id).unwrap().definition else {
+        panic!("expected kinetic reaction")
+    };
+    r.rate_basis = RateBasis::CatalystMass;
+    ed.fs.set_reactions(library);
+    h.run();
+    h.get_by_label("Catalyst bulk density");
+    h.get_by_label("required");
+    h.get_by_role_and_label(Role::Button, "Enter value")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Catalyst bulk density");
+}
+
+#[test]
+fn conversion_inspector_keeps_both_extent_variants() {
+    use egui::accesskit::Role;
+    use flowsheet_core::ReactionExtent;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_role_and_label(Role::Button, "Jump to Reactions")
+        .click_accesskit();
+    h.run();
+    let extent = |h: &Harness<FlowsheetApp>| {
+        let UnitSpec::ConversionReactor { extents, .. } =
+            &h.state().editor().fs.unit(reactor).unwrap().spec
+        else {
+            panic!("expected conversion reactor")
+        };
+        extents.values().next().unwrap().clone()
+    };
+    let conversion = extent(&h);
+    h.get_by_role_and_label(Role::RadioButton, "Molar extent")
+        .click_accesskit();
+    h.run();
+    assert_eq!(extent(&h), ReactionExtent::MolarExtent(None));
+    h.get_by_role_and_label(Role::Button, "Enter value")
+        .click_accesskit();
+    h.run();
+    assert_eq!(extent(&h), ReactionExtent::MolarExtent(Some(1.0)));
+    h.get_by_role_and_label(Role::RadioButton, "Conversion")
+        .click_accesskit();
+    h.run();
+    assert_eq!(extent(&h), conversion);
+    h.get_by_role_and_label(Role::RadioButton, "Molar extent")
+        .click_accesskit();
+    h.run();
+    assert_eq!(extent(&h), ReactionExtent::MolarExtent(Some(1.0)));
+}
+
+#[test]
+fn snapshot_kinetic_reaction_power_law_light() {
+    let mut h = kinetic_editor(egui::Theme::Light, None, true);
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "kinetic_reaction_power_law_light");
+}
+
+#[test]
+fn snapshot_kinetic_reaction_lhhw_dark() {
+    use egui::accesskit::Role;
+
+    let mut h = kinetic_editor(egui::Theme::Dark, None, true);
+    h.set_size(vec2(1280.0, 1160.0));
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, "LHHW")
+        .click_accesskit();
+    h.run();
+    for (role, label) in [
+        (Role::Button, "Enter k0"),
+        (Role::CheckBox, "Reverse term"),
+        (Role::Button, "Add adsorption term"),
+    ] {
+        h.get_by_role_and_label(role, label).click_accesskit();
+        h.run();
+    }
+    h.get_by_role_and_label(Role::SpinButton, "water")
+        .set_value_accesskit(2.0);
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "kinetic_reaction_lhhw_dark");
 }
 
 fn snapshot_properties_reactions(theme: egui::Theme, name: &str, balanced: bool) {
@@ -12811,6 +13122,7 @@ fn shift_flowsheet(kind: UnitKind) -> (FlowsheetApp, UnitId) {
     );
     ed.feeds.insert(feed, vec![0.2, 0.3, 0.05, 0.05, 0.4]);
     let shift = |k0: f64| KineticReaction {
+        orders_from_stoichiometry: false,
         coefficients: vec![
             ("carbon-monoxide".into(), -1.0),
             ("water".into(), -1.0),

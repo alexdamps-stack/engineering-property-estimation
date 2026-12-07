@@ -342,6 +342,7 @@ fn copy_reaction(
     let definition = match (kind, &entry.kinetics, &entry.equilibrium) {
         (ReactionKind::Kinetic, Some(data), _) => ReactionDefinition::Kinetic(KineticReaction {
             coefficients,
+            orders_from_stoichiometry: false,
             phase: match data.phase {
                 CatalogReactingPhase::Vapor => ReactingPhase::Vapor,
                 CatalogReactingPhase::Liquid => ReactingPhase::Liquid,

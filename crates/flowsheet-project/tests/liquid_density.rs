@@ -277,6 +277,7 @@ fn liquid_cstr(basis: LiquidVolumeBasis, t: f64, z: Vec<f64>) -> (Project, UnitI
             source: None,
             name: "Reaction 1".into(),
             definition: ReactionDefinition::Kinetic(KineticReaction {
+                orders_from_stoichiometry: false,
                 coefficients: vec![
                     ("ethane".into(), -2.0),
                     ("methane".into(), 1.0),

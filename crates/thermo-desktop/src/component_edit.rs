@@ -330,8 +330,9 @@ fn reactor_references(spec: &UnitSpec, library: &ReactionLibrary, id: &str) -> b
                 if let ReactionDefinition::Kinetic(r) = &reaction.definition {
                     let references_rate = match &r.rate {
                         RateLaw::PowerLaw { forward, reverse } => {
-                            names(&forward.orders)
-                                || reverse.as_ref().is_some_and(|r| names(&r.orders))
+                            !r.orders_from_stoichiometry
+                                && (names(&forward.orders)
+                                    || reverse.as_ref().is_some_and(|r| names(&r.orders)))
                         }
                         RateLaw::Lhhw {
                             driving_forward,
@@ -339,8 +340,9 @@ fn reactor_references(spec: &UnitSpec, library: &ReactionLibrary, id: &str) -> b
                             adsorption,
                             ..
                         } => {
-                            names(&driving_forward.orders)
-                                || driving_reverse.as_ref().is_some_and(|r| names(&r.orders))
+                            (!r.orders_from_stoichiometry
+                                && (names(&driving_forward.orders)
+                                    || driving_reverse.as_ref().is_some_and(|r| names(&r.orders))))
                                 || adsorption.iter().any(|a| names(&a.orders))
                         }
                     };
@@ -495,6 +497,7 @@ mod tests {
                 source: None,
                 name: "Reaction 1".into(),
                 definition: ReactionDefinition::Kinetic(KineticReaction {
+                    orders_from_stoichiometry: false,
                     coefficients: vec![("methane".into(), -1.0)],
                     phase: Default::default(),
                     basis: Default::default(),

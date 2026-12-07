@@ -42,6 +42,8 @@ pub enum Quantity {
     MassFlow,
     /// Molar enthalpy, stored in J/mol.
     MolarEnthalpy,
+    /// Activation energy, stored in J/mol.
+    ActivationEnergy,
     /// Molar entropy, stored in J/(mol K).
     MolarEntropy,
     /// Mass density, stored in kg/m³.
@@ -68,7 +70,7 @@ pub(crate) const STANDARD_ATMOSPHERE_PA: f64 = 101_325.0;
 pub(crate) const DEFAULT_TABLE_FIGURES: u8 = 5;
 
 // Only quantities with distinct display choices need an override control.
-pub(crate) const OVERRIDABLE: [(Quantity, &str); 12] = [
+pub(crate) const OVERRIDABLE: [(Quantity, &str); 13] = [
     (Quantity::Temperature, "Temperature"),
     (Quantity::Pressure, "Pressure"),
     (Quantity::PressureDrop, "Pressure drop"),
@@ -80,6 +82,7 @@ pub(crate) const OVERRIDABLE: [(Quantity, &str); 12] = [
     (Quantity::ThermalConductance, "Thermal conductance"),
     (Quantity::Fraction, "Fraction"),
     (Quantity::MolarEnthalpy, "Molar enthalpy"),
+    (Quantity::ActivationEnergy, "Activation energy"),
     (Quantity::MolarEntropy, "Molar entropy"),
 ];
 
@@ -270,9 +273,10 @@ impl UnitDisplay {
 
     pub(crate) fn display_min(self, quantity: Quantity) -> f64 {
         match quantity {
-            Quantity::Duty | Quantity::TemperatureDifference | Quantity::ElevationChange => {
-                f64::NEG_INFINITY
-            }
+            Quantity::Duty
+            | Quantity::TemperatureDifference
+            | Quantity::ElevationChange
+            | Quantity::ActivationEnergy => f64::NEG_INFINITY,
             _ => self.si_to_display(quantity, 0.0),
         }
     }
@@ -464,7 +468,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::Si, Quantity::Fraction) => "–",
             (_, Quantity::Factor) => "×",
             (DisplayUnits::Si, Quantity::MassFlow) => "kg/s",
-            (DisplayUnits::Si, Quantity::MolarEnthalpy) => "J/mol",
+            (DisplayUnits::Si, Quantity::MolarEnthalpy | Quantity::ActivationEnergy) => "J/mol",
             (DisplayUnits::Si, Quantity::MolarEntropy) => "J/(mol K)",
             (_, Quantity::Density) => "kg/m³",
             (_, Quantity::Volume) => "m³",
@@ -486,6 +490,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => "%",
             (DisplayUnits::ProcessMetric, Quantity::MassFlow) => "kg/h",
             (DisplayUnits::ProcessMetric, Quantity::MolarEnthalpy) => "kJ/kmol",
+            (DisplayUnits::ProcessMetric, Quantity::ActivationEnergy) => "kJ/mol",
             (DisplayUnits::ProcessMetric, Quantity::MolarEntropy) => "kJ/(kmol K)",
         }
     }
@@ -498,9 +503,10 @@ impl DisplayUnitsExt for DisplayUnits {
                 si / 1.0e5
             }
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => si * 3.6,
-            (DisplayUnits::ProcessMetric, Quantity::Duty | Quantity::ThermalConductance) => {
-                si / 1.0e3
-            }
+            (
+                DisplayUnits::ProcessMetric,
+                Quantity::Duty | Quantity::ThermalConductance | Quantity::ActivationEnergy,
+            ) => si / 1.0e3,
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => si * 100.0,
             (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => si / 100.0,
             (DisplayUnits::ProcessMetric, Quantity::MassFlow | Quantity::VolumeFlow) => si * 3600.0,
@@ -534,9 +540,10 @@ impl DisplayUnitsExt for DisplayUnits {
                 shown * 1.0e5
             }
             (DisplayUnits::ProcessMetric, Quantity::MolarFlow) => shown / 3.6,
-            (DisplayUnits::ProcessMetric, Quantity::Duty | Quantity::ThermalConductance) => {
-                shown * 1.0e3
-            }
+            (
+                DisplayUnits::ProcessMetric,
+                Quantity::Duty | Quantity::ThermalConductance | Quantity::ActivationEnergy,
+            ) => shown * 1.0e3,
             (DisplayUnits::ProcessMetric, Quantity::Fraction) => shown / 100.0,
             (DisplayUnits::ProcessMetric, Quantity::PressureGradient) => shown * 100.0,
             (DisplayUnits::ProcessMetric, Quantity::MassFlow | Quantity::VolumeFlow) => {
@@ -571,6 +578,7 @@ impl DisplayUnitsExt for DisplayUnits {
                 Quantity::Pressure
                 | Quantity::PressureDrop
                 | Quantity::Duty
+                | Quantity::ActivationEnergy
                 | Quantity::ThermalConductance,
             ) => 100.0,
             (_, Quantity::MolarFlow) | (DisplayUnits::ProcessMetric, Quantity::PressureDrop) => {
@@ -582,9 +590,10 @@ impl DisplayUnitsExt for DisplayUnits {
 
     fn display_min(self, q: Quantity) -> f64 {
         match q {
-            Quantity::Duty | Quantity::TemperatureDifference | Quantity::ElevationChange => {
-                f64::NEG_INFINITY
-            }
+            Quantity::Duty
+            | Quantity::TemperatureDifference
+            | Quantity::ElevationChange
+            | Quantity::ActivationEnergy => f64::NEG_INFINITY,
             _ => self.si_to_display(q, 0.0),
         }
     }
@@ -614,7 +623,10 @@ pub fn starting_value(q: Quantity) -> f64 {
         Quantity::Factor | Quantity::Velocity => 1.0,
         Quantity::MassFlow => 1.0,
         Quantity::VolumeFlow => 1e-3,
-        Quantity::MolarEnthalpy | Quantity::MolarEntropy | Quantity::Density => 0.0,
+        Quantity::MolarEnthalpy
+        | Quantity::ActivationEnergy
+        | Quantity::MolarEntropy
+        | Quantity::Density => 0.0,
         Quantity::Volume | Quantity::Area | Quantity::Length => 1.0,
         Quantity::Time => 60.0,
         Quantity::HeatTransferCoefficient => 100.0,
@@ -695,9 +707,10 @@ pub fn format_quantity(u: impl Into<UnitDisplay>, q: Quantity, si: f64) -> Strin
 mod tests {
     use super::*;
 
-    const ALL_Q: [Quantity; 12] = [
+    const ALL_Q: [Quantity; 13] = [
         Quantity::MassFlow,
         Quantity::MolarEnthalpy,
+        Quantity::ActivationEnergy,
         Quantity::MolarEntropy,
         Quantity::Density,
         Quantity::Fraction,
@@ -740,6 +753,18 @@ mod tests {
         assert!((m.display_min(Quantity::Temperature) + 273.15).abs() < 1e-12);
         assert_eq!(m.display_min(Quantity::Duty), f64::NEG_INFINITY);
         assert!((m.si_to_display(Quantity::MassFlow, 1.0) - 3600.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn activation_energy_parses_both_unit_suffixes() {
+        let q = Quantity::ActivationEnergy;
+        let metric = UnitDisplay::from(DisplayUnits::ProcessMetric);
+        let si = UnitDisplay::from(DisplayUnits::Si);
+        assert_eq!(metric.symbol(q), "kJ/mol");
+        assert_eq!(si.symbol(q), "J/mol");
+        assert_eq!(metric.parse_quantity(q, "-45000 J/mol"), Some(-45.0));
+        assert_eq!(si.parse_quantity(q, "-45 kJ/mol"), Some(-45_000.0));
+        assert_eq!(metric.display_min(q), f64::NEG_INFINITY);
     }
 
     #[test]

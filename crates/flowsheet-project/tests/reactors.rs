@@ -562,6 +562,7 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
     let kinetics = Kinetics {
         reactions: vec![
             KineticReaction {
+                orders_from_stoichiometry: false,
                 coefficients: shift.clone(),
                 phase: ReactingPhase::Liquid,
                 basis: ConcentrationBasis::Fugacity,
@@ -581,6 +582,7 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
                 },
             },
             KineticReaction {
+                orders_from_stoichiometry: true,
                 coefficients: shift.clone(),
                 phase: ReactingPhase::Vapor,
                 basis: ConcentrationBasis::MassFraction,
@@ -691,9 +693,14 @@ fn equilibrium_and_kinetic_specifications_round_trip() {
     for (kind, spec) in specs {
         let project = reactor_project(spec.clone(), kind, library.clone());
         let text = project.to_json().unwrap();
+        assert_eq!(
+            text.matches("\"orders_from_stoichiometry\": true").count(),
+            1
+        );
         let loaded = Project::from_json(&text).unwrap();
         let unit = loaded.flowsheet.units().find(|u| u.kind == kind).unwrap();
         assert_eq!(unit.spec, spec, "{kind}");
+        assert_eq!(loaded.flowsheet.reactions(), &library);
         assert_eq!(loaded.to_json().unwrap(), text, "{kind}");
     }
 }
@@ -708,6 +715,7 @@ fn a_solved_cstr_stores_its_reaction_and_component_results() {
         &mut library,
         ReactionKind::Kinetic,
         [ReactionDefinition::Kinetic(KineticReaction {
+            orders_from_stoichiometry: false,
             coefficients: vec![
                 ("methane".into(), -1.0),
                 ("oxygen".into(), -2.0),

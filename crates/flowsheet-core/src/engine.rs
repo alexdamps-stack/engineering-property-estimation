@@ -1839,21 +1839,30 @@ fn check_kinetic_components(
     r: &crate::KineticReaction,
 ) -> Result<(), String> {
     let orders: Vec<&(String, f64)> = match &r.rate {
-        crate::RateLaw::PowerLaw { forward, reverse } => forward
-            .orders
-            .iter()
-            .chain(reverse.iter().flat_map(|t| &t.orders))
-            .collect(),
+        crate::RateLaw::PowerLaw { forward, reverse } => {
+            if r.orders_from_stoichiometry {
+                Vec::new()
+            } else {
+                forward
+                    .orders
+                    .iter()
+                    .chain(reverse.iter().flat_map(|t| &t.orders))
+                    .collect()
+            }
+        }
         crate::RateLaw::Lhhw {
             driving_forward,
             driving_reverse,
             adsorption,
             ..
-        } => std::iter::once(driving_forward)
-            .chain(driving_reverse)
-            .chain(adsorption)
-            .flat_map(|t| &t.orders)
-            .collect(),
+        } => {
+            let driving = std::iter::once(driving_forward).chain(driving_reverse);
+            driving
+                .filter(|_| !r.orders_from_stoichiometry)
+                .chain(adsorption)
+                .flat_map(|t| &t.orders)
+                .collect()
+        }
     };
     for (id, _) in orders {
         chemistry

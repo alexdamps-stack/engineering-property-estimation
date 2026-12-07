@@ -170,6 +170,9 @@ pub(crate) struct KineticReactionRecord {
     pub phase: PhaseRecord,
     pub basis: BasisRecord,
     pub rate_basis: RateBasisRecord,
+    /// Existing records omit this field and use their explicit orders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orders_from_stoichiometry: Option<bool>,
     pub rate: RateLawRecord,
 }
 
@@ -508,6 +511,7 @@ pub(crate) enum LegacyReactorSpec {
 impl From<KineticReaction> for KineticReactionRecord {
     fn from(r: KineticReaction) -> Self {
         Self {
+            orders_from_stoichiometry: r.orders_from_stoichiometry.then_some(true),
             coefficients: coefficients_to(r.coefficients),
             phase: match r.phase {
                 ReactingPhase::Vapor => PhaseRecord::Vapor,
@@ -551,6 +555,7 @@ impl From<KineticReaction> for KineticReactionRecord {
 impl From<KineticReactionRecord> for KineticReaction {
     fn from(r: KineticReactionRecord) -> Self {
         Self {
+            orders_from_stoichiometry: r.orders_from_stoichiometry.unwrap_or_default(),
             coefficients: coefficients_from(r.coefficients),
             phase: match r.phase {
                 PhaseRecord::Vapor => ReactingPhase::Vapor,

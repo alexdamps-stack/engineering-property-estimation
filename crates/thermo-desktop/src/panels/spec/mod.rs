@@ -439,7 +439,13 @@ fn spec_input(ui: &mut Ui, input: DragValue<'_>, label: Id) -> (Response, bool) 
 
 /// Edit the same SI quantity in either display set. Keep its unit outside the
 /// text edit so that it stays visible while typing.
-fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: UnitDisplay) -> Response {
+pub(super) fn quantity_input(
+    ui: &mut Ui,
+    label: Id,
+    si: &mut f64,
+    q: Quantity,
+    u: UnitDisplay,
+) -> Response {
     let original = u.si_to_display(q, *si);
     let mut shown = original;
     let symbol = u.symbol(q);
@@ -535,7 +541,7 @@ pub(super) fn optional_field(
 }
 
 /// A value that always has a default (for example a pressure drop of zero).
-fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: UnitDisplay) {
+pub(super) fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: UnitDisplay) {
     let caption = ui.label(label);
     ui.horizontal(|ui| {
         let response = quantity_input(ui, caption.id, si, q, u);
