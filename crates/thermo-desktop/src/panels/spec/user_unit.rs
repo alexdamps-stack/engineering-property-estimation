@@ -103,10 +103,14 @@ fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
             .code_editor()
             .desired_rows(9)
             .desired_width(ui.available_width())
-            .char_limit(EquationModelSpec::MAX_SOURCE_BYTES)
             .hint_text("let T_out = T_in + 30"),
     )
     .labelled_by(label.id);
+    crate::model_builder::source_limits(
+        ui,
+        model.source.len(),
+        EquationModelSpec::MAX_SOURCE_BYTES,
+    );
     if !model.source.trim().is_empty()
         && let Err(error) = model.validate()
     {

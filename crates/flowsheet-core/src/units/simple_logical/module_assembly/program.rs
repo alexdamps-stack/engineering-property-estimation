@@ -9,7 +9,6 @@ use super::{
     SourceDiagnostic,
 };
 
-const MAX_STATEMENTS: usize = 48;
 const INPUT_NAMES: [&str; 5] = ["T_in", "T_out", "p_out", "UA", "T_utility"];
 type Expression = Vec<Op<usize>>;
 
@@ -105,6 +104,7 @@ impl<'a> CompiledLaw<'a> {
         if definition.interface_version != MODULE_INTERFACE_VERSION {
             return Err(SourceDiagnostic {
                 line: None,
+                expression: None,
                 message: format!(
                     "definition {} ({}) uses unsupported interface version {} (expected {MODULE_INTERFACE_VERSION})",
                     definition.id, definition.name, definition.interface_version,
@@ -117,12 +117,12 @@ impl<'a> CompiledLaw<'a> {
         );
         Program::compile(definition.implementation.source(), routine)
             .map(Self::Authored)
-            .map_err(|error| SourceDiagnostic {
-                line: error.line,
-                message: format!(
+            .map_err(|mut error| {
+                error.message = format!(
                     "definition {} ({}): {error}",
                     definition.id, definition.name
-                ),
+                );
+                error
             })
     }
 
@@ -142,6 +142,7 @@ impl<'a> CompiledLaw<'a> {
                 duty_w: finite(ua * (utility - (t_in + t_out) / 2.0)).map_err(|error| {
                     SourceDiagnostic {
                         line: None,
+                        expression: None,
                         message: error.to_string(),
                     }
                 })?,
@@ -157,6 +158,7 @@ impl<'a> Program<'a> {
         if source.len() > MAX_MODULE_SOURCE_BYTES {
             return Err(SourceDiagnostic {
                 line: None,
+                expression: None,
                 message: format!("source exceeds {MAX_MODULE_SOURCE_BYTES} bytes"),
             });
         }
@@ -172,13 +174,25 @@ impl<'a> Program<'a> {
         });
         for (count, (line, code)) in statements.enumerate() {
             let at = |message: &str| SourceDiagnostic::at(line, message);
-            if count == MAX_STATEMENTS {
-                return Err(at(&format!("source exceeds {MAX_STATEMENTS} statements")));
+            if count == EquationModelSpec::MAX_STATEMENTS {
+                return Err(at(&format!(
+                    "source exceeds {} statements",
+                    EquationModelSpec::MAX_STATEMENTS
+                )));
             }
             if has_fallback {
                 return Err(at("the duty output must be the final statement"));
             }
-            let expr = |text| expression(line, text, &names);
+            let expr = |text: &'a str| {
+                expression(line, text, &names).map_err(|mut error| {
+                    // The statement parser passes slices of the original source.
+                    // Use that offset to distinguish repeated expressions on one line.
+                    let text = text.trim_ascii();
+                    let start = text.as_ptr() as usize - source.as_ptr() as usize;
+                    error.expression = Some(start..start + text.len());
+                    error
+                })
+            };
             if routine && (code.starts_with("if ") || code.starts_with("else")) {
                 let (test, duty) = code.split_once("=>").ok_or_else(|| {
                     at("expected 'if comparison => expression' or 'else => expression'")

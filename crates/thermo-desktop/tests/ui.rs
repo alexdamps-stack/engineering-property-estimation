@@ -4961,6 +4961,112 @@ fn module_builder_parameter_units_preserve_si_inputs() {
 }
 
 #[test]
+fn module_source_keeps_multibyte_drafts_and_selects_invalid_expressions() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness(app, egui::Theme::Light);
+    for label in [
+        "Open model builder",
+        "Load starter heater",
+        "Select Heat-transfer law",
+        "Fork heat-transfer law",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+
+    let editor = "Module implementation source";
+    let paste_source = |h: &mut Harness<FlowsheetApp>, text: &str| {
+        h.get_by_role_and_label(Role::MultilineTextInput, editor)
+            .focus();
+        h.run();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Paste(text.into()));
+        h.run();
+    };
+    let text = format!("# {}\nQ = 0", "é".repeat(4_096));
+    paste_source(&mut h, &text);
+    h.get_by_label(&format!(
+        "Program size {} / 8192 UTF-8 bytes · up to 48 statements",
+        text.len()
+    ));
+    assert_eq!(
+        h.get_by_role_and_label(Role::MultilineTextInput, editor)
+            .accesskit_node()
+            .data()
+            .value(),
+        Some(text.as_str())
+    );
+    assert!(
+        h.get_by_label("Save to module library")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    let long = format!("{}1", "1 + ".repeat(128));
+    paste_source(&mut h, &format!("# é\nQ = {long}"));
+    let error = "Go to source line 2: definition 1 (Authored heater law): Line 2: Formula exceeds 512 bytes";
+    h.get_by_label(error);
+    key_with_modifiers(&mut h, Key::Enter, Modifiers::COMMAND);
+    assert!(h.get_by_label(error).is_focused());
+    key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::MultilineTextInput, editor)
+            .is_focused()
+    );
+    h.event(Event::Text("0".into()));
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::MultilineTextInput, editor)
+            .accesskit_node()
+            .data()
+            .value(),
+        Some("# é\nQ = 0")
+    );
+    key_with_modifiers(&mut h, Key::Enter, Modifiers::COMMAND);
+    assert!(h.get_by_label("Save to module library").is_focused());
+    let nested = format!("Q = {}0{}", "(".repeat(33), ")".repeat(33));
+    paste_source(&mut h, &nested);
+    h.get_by_label_contains("Formula nesting exceeds 32 levels");
+}
+
+#[test]
+fn user_unit_worksheet_validates_formula_limits_at_the_cell() {
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{CustomUnitSpec, SpreadsheetCell, UserUnitSpec};
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    let mut custom = CustomUnitSpec::default();
+    custom.sheet.cells = [
+        (
+            "A1".parse().unwrap(),
+            SpreadsheetCell::Formula(format!("={}1", "1+".repeat(256))),
+        ),
+        (
+            "B1".parse().unwrap(),
+            SpreadsheetCell::Formula(format!("={}1{}", "(".repeat(33), ")".repeat(33))),
+        ),
+    ]
+    .into();
+    ed.fs.set_spec(
+        unit,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::Custom(custom))),
+    );
+    ed.selection = Some(Selection::Unit(unit));
+    let h = harness(app, egui::Theme::Light);
+    h.get_by_label("Cell A1 · Formula exceeds 512 bytes");
+    h.get_by_label("Cell B1 · Formula nesting exceeds 32 levels");
+    assert!(!h.state().editor().is_solving());
+}
+
+#[test]
 fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

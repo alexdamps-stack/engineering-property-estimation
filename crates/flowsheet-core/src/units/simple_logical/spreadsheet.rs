@@ -239,6 +239,11 @@ impl fmt::Display for CellError {
 impl std::error::Error for CellError {}
 
 impl SpreadsheetSpec {
+    /// Check syntax and parser limits without evaluating referenced cells or streams.
+    pub fn validate_formula(formula: &str) -> Result<(), CellError> {
+        Parser::parse(formula, false, CellAddress::from_str).map(|_| ())
+    }
+
     pub fn of(spec: &UnitSpec) -> Option<&Self> {
         match spec {
             UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(spec)) => Some(spec),

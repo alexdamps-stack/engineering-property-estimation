@@ -24,6 +24,8 @@ use crate::units::{Quantity, UnitDisplay, decimal_drag};
 mod canvas;
 mod source;
 
+pub(crate) use source::source_limits;
+
 type Positions = BTreeMap<u32, [f32; 2]>;
 
 const BUILT_INS: [ModuleKind; 5] = [

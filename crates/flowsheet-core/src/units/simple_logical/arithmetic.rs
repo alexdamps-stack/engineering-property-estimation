@@ -2,7 +2,8 @@
 
 use super::{CellError, MAX_FORMULA_BYTES};
 
-pub(super) const MAX_NESTING: usize = 32;
+/// Maximum arithmetic parser nesting depth for formulas and authored source.
+pub const MAX_NESTING: usize = 32;
 
 pub(super) fn finite(value: f64) -> Result<f64, CellError> {
     if value.is_finite() {
