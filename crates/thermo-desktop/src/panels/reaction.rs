@@ -9,6 +9,7 @@ use flowsheet_core::{
 };
 
 mod catalog;
+mod checks;
 mod equation;
 mod kinetics;
 pub(super) use equation::Chemistry;
@@ -33,6 +34,7 @@ pub(crate) struct ReactionEditor {
     target: Option<ReactionTarget>,
     draft: Option<EquationDraft>,
     kinetic_drafts: BTreeMap<ReactionId, kinetics::Draft>,
+    checks: checks::CheckEditor,
     new_kind: Option<ReactionKind>,
     reveal: Option<Reveal>,
     pending: Option<PendingRemoval>,
@@ -107,8 +109,8 @@ impl ReactionEditor {
         reveal_section: bool,
     ) -> Option<ProjectAction> {
         let package = ed.package.as_ref()?;
-        let components = &package.components;
-        let chemistry = Chemistry::new(components);
+        let components = package.components.clone();
+        let chemistry = Chemistry::new(&components);
         let units = ed.display();
         let mut library = ed.fs.reactions().clone();
         self.kinetic_drafts
@@ -209,7 +211,7 @@ impl ReactionEditor {
                             self.open_row(Some(id), reaction);
                             edit = "add reaction";
                         }
-                        self.catalog.button(ui, id, components);
+                        self.catalog.button(ui, id, &components);
                         let existing: Vec<_> = library
                             .reactions()
                             .iter()
@@ -248,7 +250,8 @@ impl ReactionEditor {
                         &ids,
                         &mut library,
                         &chemistry,
-                        components,
+                        &components,
+                        ed,
                         units,
                         &mut navigation,
                         &mut action,
@@ -282,7 +285,8 @@ impl ReactionEditor {
                         &unassigned,
                         &mut library,
                         &chemistry,
-                        components,
+                        &components,
+                        ed,
                         units,
                         &mut navigation,
                         &mut action,
@@ -335,6 +339,7 @@ impl ReactionEditor {
         library: &mut ReactionLibrary,
         chemistry: &Chemistry,
         components: &[String],
+        ed: &mut Editor,
         units: UnitDisplay,
         navigation: &mut Vec<egui::Response>,
         action: &mut Option<ProjectAction>,
@@ -445,6 +450,7 @@ impl ReactionEditor {
                     ui.indent("definition", |ui| {
                         catalog::show_source(ui, reaction.source.as_deref());
                         equation_form(ui, &mut self.draft, definition, chemistry, units);
+                        self.checks.show(ui, ed, target, definition, chemistry);
                         structured_form(ui, definition, components, units);
                         definition_form(
                             ui,

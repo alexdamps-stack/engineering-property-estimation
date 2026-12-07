@@ -112,7 +112,7 @@ pub(in crate::panels) fn extent_form(
     }
 }
 
-fn unit_label(dimensions: KineticUnits, units: UnitDisplay) -> String {
+pub(super) fn unit_label(dimensions: KineticUnits, units: UnitDisplay) -> String {
     let mut numerator = Vec::new();
     let mut denominator = Vec::new();
     for (symbol, power) in [
