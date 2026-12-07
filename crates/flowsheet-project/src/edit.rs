@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::{Flowsheet, UnitClipboard, UnitId};
 
-use crate::{FeedFractions, PackageSelection, UtilityCatalog};
+use crate::{FeedFractions, InventoryControlStudy, PackageSelection, UtilityCatalog};
 
 /// The input portion of a project edited on the flowsheet. Each history
 /// snapshot is independent of the file, viewport, selection and solver.
@@ -16,6 +16,7 @@ pub struct EditInputs {
     pub layout: BTreeMap<UnitId, [f32; 2]>,
     pub module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     pub utilities: UtilityCatalog,
+    pub inventory_control: Option<InventoryControlStudy>,
 }
 
 #[derive(Clone)]
@@ -94,6 +95,7 @@ mod tests {
             layout: BTreeMap::new(),
             module_layout: BTreeMap::new(),
             utilities: UtilityCatalog::default(),
+            inventory_control: None,
         };
         let feed = inputs.flowsheet.add_unit(UnitKind::Feed);
         inputs.layout.insert(feed, [0.0, 0.0]);

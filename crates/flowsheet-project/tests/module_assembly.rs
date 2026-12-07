@@ -225,6 +225,7 @@ fn copying_an_assembled_unit_copies_its_internal_positions() {
         layout: [(heater.unit, [10.0, 20.0])].into(),
         module_layout: [(heater.unit, [(2, [80.0, 100.0])].into())].into(),
         utilities: UtilityCatalog::default(),
+        inventory_control: project.inventory_control,
     };
     let clipboard = inputs.copy(&[heater.unit]).unwrap();
     let copy = inputs.paste(&clipboard, [100.0, 150.0]).unwrap()[&heater.unit];

@@ -406,8 +406,13 @@ impl eframe::App for FlowsheetApp {
         if self.allow_close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-        self.editor
-            .keep_edit_group(canvas::nudge_group(&ctx).or_else(|| crate::editor::edit_field(&ctx)));
+        self.editor.keep_edit_group(
+            self.editor
+                .inventory_control_session
+                .run_edit_group()
+                .or_else(|| canvas::nudge_group(&ctx))
+                .or_else(|| crate::editor::edit_field(&ctx)),
+        );
         // Automatic recalculation waits until no pointer drag is in progress,
         // so dragging a value does not start a solve per frame.
         if !self.editing_project_properties()
