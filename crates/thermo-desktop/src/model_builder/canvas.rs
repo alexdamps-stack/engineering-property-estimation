@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    self, Button, Event, FocusDirection, FontId, Id, Key, Modifiers, Pos2, Rect, RichText, Sense,
-    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Button, Event, FocusDirection, Id, Key, Modifiers, Pos2, Rect, RichText, Sense,
+    TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use flowsheet_core::PortDirection;
 use flowsheet_core::units::simple_logical::module_assembly::{
@@ -20,6 +20,8 @@ use crate::symbols::Theme;
 const CARD_WIDTH: f32 = 234.0;
 const HEADER_HEIGHT: f32 = 36.0;
 const PORT_ROW: f32 = 26.0;
+const MIN_ZOOM: f32 = 0.75;
+const MAX_ZOOM: f32 = 1.65;
 const MAX_DRAWING_COORDINATE: f32 = 1e6;
 
 pub(super) struct View {
@@ -63,13 +65,13 @@ impl View {
 
     pub(super) fn set_zoom(&mut self, zoom: f32) {
         let old = self.zoom;
-        self.zoom = zoom.clamp(0.35, 1.65);
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         self.origin = self.center - (self.center - self.origin) * (self.zoom / old);
         self.fit = false;
     }
 
     pub(super) fn zoom_by(&mut self, factor: f32) {
-        self.zoom = (self.zoom * factor).clamp(0.35, 1.65);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
     }
 
     fn position(&self, module: &ModuleInstance, index: usize, positions: &Positions) -> Pos2 {
@@ -343,7 +345,7 @@ impl ModelBuilder {
             let available = (rect.size() - vec2(36.0, 36.0)).max(vec2(1.0, 1.0));
             self.view.zoom = (available.x / bounds.width())
                 .min(available.y / bounds.height())
-                .clamp(0.35, 1.0);
+                .clamp(MIN_ZOOM, 1.0);
             self.view.origin = (rect.size() - bounds.size() * self.view.zoom) / 2.0
                 - bounds.min.to_vec2() * self.view.zoom;
         }
@@ -361,8 +363,33 @@ impl ModelBuilder {
             let top_left = self.view.point(rect, position);
             let card = Rect::from_min_size(top_left, card_size(module) * self.view.zoom);
             if !rect.contains_rect(card) {
-                self.view.origin = rect.size() / 2.0
-                    - (position.to_vec2() + card_size(module) / 2.0) * self.view.zoom;
+                let mut anchor = card.center();
+                if card.height() > rect.height() {
+                    anchor.y = card.top() + HEADER_HEIGHT * self.view.zoom / 2.0;
+                }
+                if let Some(ModuleField::Port(port)) = self
+                    .diagnostic_focus
+                    .filter(|target| target.module == id)
+                    .map(|target| target.field)
+                    && let Some(spec) = module.kind.ports().iter().find(|spec| spec.port == port)
+                {
+                    let row = module
+                        .kind
+                        .ports()
+                        .iter()
+                        .filter(|other| other.direction == spec.direction)
+                        .position(|other| other.port == port)
+                        .unwrap_or_default();
+                    anchor.y = port_point(card, spec.direction, row, self.view.zoom).y;
+                    if card.width() > rect.width() {
+                        anchor.x = if spec.direction == PortDirection::Inlet {
+                            card.left() + card.width() / 4.0
+                        } else {
+                            card.right() - card.width() / 4.0
+                        };
+                    }
+                }
+                self.view.origin += rect.center() - anchor;
             }
         }
         let spacing = 32.0 * self.view.zoom;
@@ -393,12 +420,11 @@ impl ModelBuilder {
             ));
         }
         if assembly.modules.is_empty() {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Place a module or load the starter heater",
-                FontId::proportional(14.0),
-                theme.line,
+            graph.with_layout(
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| {
+                    ui.label("Place a module or load the starter heater");
+                },
             );
         }
 
@@ -544,6 +570,7 @@ impl ModelBuilder {
     ) -> Option<egui::Id> {
         let theme = Theme::for_ui(ui);
         let zoom = self.view.zoom;
+        let min_text_size = TextStyle::Small.resolve(ui.style()).size;
         let header = Rect::from_min_size(card.min, vec2(card.width(), HEADER_HEIGHT * zoom));
         let focus_id = ui.next_auto_id();
         let focused = ui.memory(|mem| mem.has_focus(focus_id));
@@ -560,7 +587,7 @@ impl ModelBuilder {
                 header,
                 Button::new(
                     RichText::new(format!("{} {}", kind.glyph(), module.name))
-                        .size((14.0 * zoom).max(9.0)),
+                        .size((14.0 * zoom).max(min_text_size)),
                 )
                 .truncate()
                 .frame(false)
@@ -641,7 +668,7 @@ impl ModelBuilder {
                 let response = ui
                     .put(
                         rect,
-                        Button::new(RichText::new(label).size((12.0 * zoom).max(8.0)))
+                        Button::new(RichText::new(label).size((12.0 * zoom).max(min_text_size)))
                             .truncate()
                             .frame(false),
                     )
