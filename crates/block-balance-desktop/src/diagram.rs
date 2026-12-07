@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use block_balance::{
-    Block, Direction, Document, EnergyKind, Evaluation, Flow, FlowMedium, FlowSpec, Id, Quantity,
-    curve,
+    Block, BlockTemplate, Direction, Document, Endpoint, EnergyKind, Evaluation, Flow, FlowMedium,
+    FlowSpec, Id, Quantity, Role, curve,
 };
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui,
@@ -14,6 +14,60 @@ use crate::canvas::{self, Item};
 const BLOCK_SIZE: Vec2 = vec2(140.0, 52.0);
 const LANE_SPACING: f32 = 24.0;
 const HIT_RADIUS: f32 = 7.0;
+
+pub struct DiagramView {
+    zoom: f32,
+    fit: bool,
+    placement: Option<Placement>,
+    outlet: Option<(Endpoint, FlowMedium)>,
+}
+
+impl Default for DiagramView {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            fit: false,
+            placement: None,
+            outlet: None,
+        }
+    }
+}
+
+impl DiagramView {
+    pub fn place(&mut self, placement: Placement) {
+        self.outlet = None;
+        self.placement = Some(placement);
+    }
+
+    pub fn cancel_tool(&mut self) {
+        self.placement = None;
+        self.outlet = None;
+    }
+
+    fn zoom_by(&mut self, factor: f32) {
+        self.fit = false;
+        self.zoom = (self.zoom * factor).clamp(0.01, 4.0);
+    }
+}
+
+pub enum Placement {
+    Block(Role),
+    Template(BlockTemplate),
+}
+
+impl Placement {
+    fn label(&self) -> &str {
+        match self {
+            Self::Block(role) => role.label(),
+            Self::Template(template) => &template.name,
+        }
+    }
+}
+
+pub enum Action {
+    Place(Placement, [f32; 2]),
+    Connect(Endpoint, Endpoint, FlowMedium),
+}
 
 struct BlockLayout {
     rect: Rect,
@@ -112,8 +166,9 @@ fn routes<'a>(flows: &'a [Flow], blocks: &BTreeMap<Id, BlockLayout>) -> Vec<(&'a
             let offset = |block: &BlockLayout| {
                 centered * 10.0_f32.min((block.rect.height() - 12.0) / other_lanes.max(1) as f32)
             };
-            let start = from.position(flow.from_port, Direction::Outlet, offset(from));
-            let end = to.position(flow.to_port, Direction::Inlet, offset(to));
+            let base = generic_port_offset(flow.spec.medium());
+            let start = from.position(flow.from_port, Direction::Outlet, base + offset(from));
+            let end = to.position(flow.to_port, Direction::Inlet, base + offset(to));
             let mut midpoint = start.lerp(end, 0.5);
             let points = if end.x <= start.x {
                 let clearance = 22.0 + index as f32 * 8.0;
@@ -161,15 +216,22 @@ pub fn draw_bfd(
     document: &mut Document,
     evaluation: &Evaluation,
     selected: &mut Option<Id>,
-) -> egui::Response {
-    if document.blocks.is_empty() {
-        ui.heading("Block Flow");
-        ui.label("Add process blocks, sources and sinks, or open an example.");
-        let response = ui.allocate_response(ui.available_size(), Sense::click());
-        canvas::describe(ui, &response, "Block Flow canvas", &[], *selected);
-        return response;
-    }
-    ui.horizontal(|ui| {
+    view: &mut DiagramView,
+) -> (egui::Response, Option<Action>) {
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Fit diagram").clicked() {
+            view.fit = true;
+        }
+        for (label, factor) in [("Zoom out", 0.8), ("Zoom in", 1.25)] {
+            if ui.button(label).clicked() {
+                view.zoom_by(factor);
+            }
+        }
+        if (view.placement.is_some() || view.outlet.is_some()) && ui.button("Cancel").clicked() {
+            view.cancel_tool();
+        }
+        ui.separator();
         for medium in [FlowMedium::Material, FlowMedium::Energy] {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
             port_marker(
@@ -181,6 +243,32 @@ pub fn draw_bfd(
             ui.weak(format!("{} port", medium.label()));
         }
     });
+    if let Some(placement) = &view.placement {
+        ui.label(format!("Click the diagram to place {}.", placement.label()));
+    } else if view.outlet.is_some() {
+        ui.label("Select a compatible inlet to connect the flow.");
+    } else if document.blocks.is_empty() {
+        ui.label("Add process blocks, sources and sinks, or open an example.");
+    }
+    if (view.placement.is_some() || view.outlet.is_some())
+        && canvas::keyboard_available(ui)
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        view.cancel_tool();
+    }
+    if view
+        .outlet
+        .is_some_and(|(endpoint, _)| !document.port_is_free(endpoint, Direction::Outlet))
+    {
+        view.outlet = None;
+    }
+    let viewport = ui.available_rect_before_wrap();
+    if ui.rect_contains_pointer(viewport) {
+        let zoom = ui.input(|input| input.zoom_delta());
+        if zoom != 1.0 {
+            view.zoom_by(zoom);
+        }
+    }
     let scroll_area = ScrollArea::both().id_salt("bfd_scroll");
     let content = scroll_area.show(ui, |ui| {
         let blocks: BTreeMap<_, _> = document
@@ -210,8 +298,34 @@ pub fn draw_bfd(
             })
             .collect();
         let canvas_id = ui.make_persistent_id("diagram_canvas");
-        let (_, canvas_rect) = ui.allocate_space(bounds.size().max(ui.available_size()));
-        let origin = canvas_rect.min - bounds.min.to_vec2();
+        if canvas::keyboard_available(ui) && ui.memory(|mem| mem.has_focus(canvas_id)) {
+            ui.input_mut(|input| {
+                let modifiers = egui::Modifiers::NONE;
+                if input.consume_key(modifiers, egui::Key::Home) {
+                    view.fit = true;
+                }
+                if input.consume_key(modifiers, egui::Key::Plus)
+                    || input.consume_key(modifiers, egui::Key::Equals)
+                {
+                    view.zoom_by(1.25);
+                }
+                if input.consume_key(modifiers, egui::Key::Minus) {
+                    view.zoom_by(0.8);
+                }
+            });
+        }
+        if view.fit {
+            let available = (viewport.size() - vec2(16.0, 16.0)).max(Vec2::splat(1.0));
+            view.zoom = (available.x / bounds.width())
+                .min(available.y / bounds.height())
+                .min(1.0);
+        }
+        let zoom = view.zoom;
+        let size = (bounds.size() * zoom).max(viewport.size());
+        let (_, canvas_rect) = ui.allocate_space(size);
+        let origin = canvas_rect.min - bounds.min.to_vec2() * zoom;
+        let screen = |point: Pos2| origin + point.to_vec2() * zoom;
+        let to_world = |point: Pos2| ((point - origin) / zoom).to_pos2();
         let items: Vec<_> = document
             .blocks
             .iter()
@@ -223,7 +337,7 @@ pub fn draw_bfd(
                     block.role.label(),
                     block.id
                 ),
-                point: origin + blocks[&block.id].rect.center().to_vec2(),
+                point: screen(blocks[&block.id].rect.center()),
             })
             .chain(flows.iter().map(|(flow, route, _, _)| Item {
                 id: flow.id,
@@ -233,7 +347,7 @@ pub fn draw_bfd(
                     flow.duty_kind().map_or("Material", EnergyKind::label),
                     flow.id
                 ),
-                point: origin + route.label_at.to_vec2(),
+                point: screen(route.label_at),
             }))
             .collect();
         let traveled = canvas::navigate(ui, canvas_id, &items, selected);
@@ -246,6 +360,9 @@ pub fn draw_bfd(
         let mut delta = Vec2::ZERO;
         if response.has_focus() && canvas::keyboard_available(ui) {
             delta = canvas::arrow_delta(ui, 8.0, 40.0);
+            if selected.is_none_or(|id| !blocks.contains_key(&id)) {
+                ui.scroll_with_delta(-delta * 5.0);
+            }
         }
         for (flow, route, label_rect, galley) in &flows {
             let quantity = if matches!(flow.spec, FlowSpec::Material { .. }) {
@@ -253,11 +370,7 @@ pub fn draw_bfd(
             } else {
                 Quantity::Energy
             };
-            let points: Vec<_> = route
-                .points
-                .iter()
-                .map(|point| origin + point.to_vec2())
-                .collect();
+            let points: Vec<_> = route.points.iter().copied().map(screen).collect();
             let color = flow_color(ui, quantity, flow.duty_kind());
             painter.add(Shape::line(
                 points.clone(),
@@ -276,29 +389,44 @@ pub fn draw_bfd(
                     Stroke::NONE,
                 ));
             }
-            painter.galley(
-                origin + label_rect.min.to_vec2(),
-                galley.clone(),
-                text_color,
-            );
+            if zoom * 11.0 >= 7.0 {
+                let galley = if zoom == 1.0 {
+                    galley.clone()
+                } else {
+                    painter.layout_no_wrap(
+                        flow_label(flow, evaluation),
+                        FontId::proportional(11.0 * zoom),
+                        text_color,
+                    )
+                };
+                painter.galley(screen(label_rect.min), galley, text_color);
+            }
         }
         if (response.clicked() || response.secondary_clicked())
             && response.interact_pointer_pos().is_some()
         {
             response.request_focus();
-            *selected = response.interact_pointer_pos().and_then(|point| {
-                nearest(
+            let point = to_world(response.interact_pointer_pos().unwrap());
+            if response.clicked()
+                && let Some(placement) = view.placement.take()
+            {
+                action = Some(Action::Place(
+                    placement,
+                    [point.x.clamp(0.0, 50_000.0), point.y.clamp(0.0, 50_000.0)],
+                ));
+            } else {
+                *selected = nearest(
                     flows
                         .iter()
                         .map(|(flow, route, label, _)| (flow.id, route, *label)),
-                    (point - origin).to_pos2(),
-                )
-            });
+                    point,
+                );
+            }
         }
         let mut menu_anchor = response.clone();
         for block in &mut document.blocks {
             let layout = &blocks[&block.id];
-            let rect = layout.rect.translate(origin.to_vec2());
+            let rect = Rect::from_min_max(screen(layout.rect.min), screen(layout.rect.max));
             let control = ui.interact(
                 rect,
                 ui.scope_id().with(("block", block.id)),
@@ -313,7 +441,7 @@ pub fn draw_bfd(
             }
             let movement = if control.dragged() {
                 reveal = false;
-                ui.input(|input| input.pointer.delta())
+                ui.input(|input| input.pointer.delta()) / zoom
             } else if *selected == Some(block.id) {
                 reveal |= delta != Vec2::ZERO;
                 delta
@@ -344,43 +472,40 @@ pub fn draw_bfd(
                 None => Some(block.role.label().to_owned()),
             };
             let center = rect.center();
-            painter.text(
-                center - vec2(0.0, if caption.is_some() { 8.0 } else { 0.0 }),
-                Align2::CENTER_CENTER,
-                short_label(&block.name),
-                FontId::proportional(14.0),
-                visuals.text_color(),
-            );
-            if let Some(caption) = caption {
+            if 14.0 * zoom >= 7.0 {
                 painter.text(
-                    center + vec2(0.0, 12.0),
+                    center - vec2(0.0, if caption.is_some() { 8.0 } else { 0.0 }) * zoom,
+                    Align2::CENTER_CENTER,
+                    short_label(&block.name),
+                    FontId::proportional(14.0 * zoom),
+                    visuals.text_color(),
+                );
+            }
+            if let Some(caption) = caption
+                && 11.0 * zoom >= 7.0
+            {
+                painter.text(
+                    center + vec2(0.0, 12.0) * zoom,
                     Align2::CENTER_CENTER,
                     caption,
-                    FontId::proportional(11.0),
+                    FontId::proportional(11.0 * zoom),
                     visuals.weak_text_color(),
                 );
             }
-            for &(position, medium, kind) in &layout.ports {
-                let quantity = if medium == FlowMedium::Material {
-                    Quantity::Mass
-                } else {
-                    Quantity::Energy
-                };
-                let center = origin + position.to_vec2();
-                let color = flow_color(ui, quantity, Some(kind));
-                port_marker(&painter, center, medium, color);
-            }
             control.on_hover_text(&block.name);
         }
+        if let Some(connection) = draw_ports(ui, document, &blocks, &painter, screen, view) {
+            action = Some(connection);
+        }
         if reveal && let Some(item) = items.iter().find(|item| Some(item.id) == *selected) {
-            let target = Rect::from_center_size(item.point + delta, BLOCK_SIZE);
+            let target = Rect::from_center_size(item.point + delta * zoom, BLOCK_SIZE * zoom);
             ui.scroll_to_rect(target, None);
         }
         ui.data_mut(|data| data.insert_temp(response.id.with("selection"), *selected));
         canvas::describe(ui, &response, "Block Flow canvas", &items, *selected);
         menu_anchor
     });
-    content.inner
+    (content.inner, action)
 }
 
 fn port_marker(painter: &egui::Painter, center: Pos2, medium: FlowMedium, color: Color32) {
@@ -400,6 +525,146 @@ fn port_marker(painter: &egui::Painter, center: Pos2, medium: FlowMedium, color:
             Stroke::NONE,
         ));
     }
+}
+
+struct PortControl {
+    endpoint: Endpoint,
+    medium: FlowMedium,
+    direction: Direction,
+    kind: EnergyKind,
+    position: Pos2,
+    name: String,
+}
+
+fn port_controls(block: &Block, layout: &BlockLayout) -> Vec<PortControl> {
+    if let Some(template) = &block.template {
+        return template
+            .ports
+            .iter()
+            .zip(&layout.ports)
+            .enumerate()
+            .map(|(index, (port, &(position, medium, kind)))| PortControl {
+                endpoint: Endpoint {
+                    block: block.id,
+                    port: Some(index),
+                },
+                medium,
+                direction: port.direction,
+                kind,
+                position,
+                name: format!(
+                    "{} · {} · {} {}",
+                    block.name,
+                    port.name,
+                    medium.label().to_lowercase(),
+                    port.direction.label().to_lowercase()
+                ),
+            })
+            .collect();
+    }
+    let mut ports = Vec::new();
+    for direction in [Direction::Inlet, Direction::Outlet] {
+        if matches!(
+            (block.role, direction),
+            (Role::Source, Direction::Inlet) | (Role::Sink, Direction::Outlet)
+        ) {
+            continue;
+        }
+        for medium in [FlowMedium::Material, FlowMedium::Energy] {
+            ports.push(PortControl {
+                endpoint: Endpoint::block(block.id),
+                medium,
+                direction,
+                kind: EnergyKind::Unspecified,
+                position: layout.position(None, direction, generic_port_offset(medium)),
+                name: format!(
+                    "{} · {} {}",
+                    block.name,
+                    medium.label().to_lowercase(),
+                    direction.label().to_lowercase()
+                ),
+            });
+        }
+    }
+    ports
+}
+
+fn generic_port_offset(medium: FlowMedium) -> f32 {
+    match medium {
+        FlowMedium::Material => -8.0,
+        FlowMedium::Energy => 8.0,
+    }
+}
+
+fn draw_ports(
+    ui: &Ui,
+    document: &Document,
+    blocks: &BTreeMap<Id, BlockLayout>,
+    painter: &egui::Painter,
+    screen: impl Fn(Pos2) -> Pos2,
+    view: &mut DiagramView,
+) -> Option<Action> {
+    let mut action = None;
+    for block in &document.blocks {
+        for port in port_controls(block, &blocks[&block.id]) {
+            let center = screen(port.position);
+            let armed = view.outlet == Some((port.endpoint, port.medium))
+                && port.direction == Direction::Outlet;
+            let available = view.placement.is_none()
+                && match (port.direction, view.outlet) {
+                    (Direction::Outlet, _) => {
+                        document.port_is_free(port.endpoint, Direction::Outlet)
+                    }
+                    (Direction::Inlet, Some((outlet, medium))) => {
+                        medium == port.medium
+                            && document.can_connect_ports(outlet, port.endpoint, medium)
+                    }
+                    (Direction::Inlet, None) => false,
+                };
+            let quantity = if port.medium == FlowMedium::Material {
+                Quantity::Mass
+            } else {
+                Quantity::Energy
+            };
+            port_marker(
+                painter,
+                center,
+                port.medium,
+                flow_color(ui, quantity, Some(port.kind)),
+            );
+            let control = ui.interact(
+                Rect::from_center_size(center, Vec2::splat(12.0)),
+                ui.make_persistent_id((
+                    "port",
+                    port.endpoint.block,
+                    port.endpoint.port,
+                    port.direction.label(),
+                    port.medium.label(),
+                )),
+                if available {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            control.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, available, armed, &port.name)
+            });
+            if armed || control.has_focus() || (available && control.hovered()) {
+                painter.circle_stroke(center, 6.5, Stroke::new(1.0, ui.visuals().text_color()));
+            }
+            if control.clicked() {
+                if port.direction == Direction::Outlet {
+                    view.outlet = (!armed).then_some((port.endpoint, port.medium));
+                    ui.request_repaint();
+                } else if let Some((outlet, medium)) = view.outlet.take() {
+                    action = Some(Action::Connect(outlet, port.endpoint, medium));
+                }
+            }
+            control.on_hover_text(&port.name);
+        }
+    }
+    action
 }
 
 fn flow_label(flow: &Flow, evaluation: &Evaluation) -> String {

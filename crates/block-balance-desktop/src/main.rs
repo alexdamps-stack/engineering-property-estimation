@@ -47,7 +47,10 @@ fn main() -> ExitCode {
             context
                 .egui_ctx
                 .all_styles_mut(engineering_desktop_style::apply);
-            Ok(Box::new(app::App::new(first.map(PathBuf::from))))
+            Ok(Box::new(
+                app::App::new(first.map(PathBuf::from))
+                    .with_saved_workspace_layout(context.storage),
+            ))
         }),
     ) {
         Ok(()) => ExitCode::SUCCESS,
