@@ -10,6 +10,7 @@
 
 mod adjust;
 mod arithmetic;
+pub use arithmetic::MAX_NESTING as MAX_EXPRESSION_NESTING;
 mod balance;
 mod balance_solve;
 mod component_splitter;

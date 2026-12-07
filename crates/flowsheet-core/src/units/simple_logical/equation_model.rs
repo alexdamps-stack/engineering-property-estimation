@@ -30,7 +30,8 @@ pub struct EquationModelSpec {
 
 impl EquationModelSpec {
     pub const MAX_SOURCE_BYTES: usize = 8 * 1024;
-    const MAX_STATEMENTS: usize = 48;
+    /// Maximum number of nonempty statements, excluding comments.
+    pub const MAX_STATEMENTS: usize = 48;
 
     pub(super) fn valid_identifier(name: &str) -> bool {
         name.len() <= 32

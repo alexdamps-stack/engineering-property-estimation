@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -158,6 +159,8 @@ pub enum ModuleField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceDiagnostic {
     pub line: Option<usize>,
+    /// UTF-8 byte range of the failing expression in the whole source.
+    pub expression: Option<Range<usize>>,
     pub message: String,
 }
 
@@ -171,6 +174,7 @@ impl From<&str> for SourceDiagnostic {
     fn from(message: &str) -> Self {
         Self {
             line: None,
+            expression: None,
             message: message.into(),
         }
     }
@@ -180,6 +184,7 @@ impl SourceDiagnostic {
     fn at(line: usize, message: impl fmt::Display) -> Self {
         Self {
             line: Some(line),
+            expression: None,
             message: format!("Line {line}: {message}"),
         }
     }

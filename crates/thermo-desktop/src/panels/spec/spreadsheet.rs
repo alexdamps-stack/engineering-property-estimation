@@ -3,8 +3,9 @@
 use eframe::egui::{self, Button, ComboBox, Response, RichText, TextEdit, Ui, vec2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    CellAddress, MaterialCellProperty, SPREADSHEET_COLUMNS, SPREADSHEET_ROWS, SetQuantity,
-    SetSource, SetSpec, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
+    CellAddress, MAX_EXPRESSION_NESTING, MAX_FORMULA_BYTES, MaterialCellProperty,
+    SPREADSHEET_COLUMNS, SPREADSHEET_ROWS, SetQuantity, SetSource, SetSpec, SetTarget,
+    SetTargetField, SpreadsheetCell, SpreadsheetSpec,
 };
 use flowsheet_core::{Flowsheet, PortMedium, Stream, StreamId, UnitId, UnitKind, UnitSpec};
 
@@ -576,6 +577,7 @@ pub(super) fn form(
     reveal: Option<CellAddress>,
 ) {
     ui.label("Use A1-style references and +, -, *, / in formulas. Formulas use SI units and decimal points (1.5). Typed decimal commas convert to points. Outlet pressure is absolute in Pa.");
+    ui.small(format!("Each formula allows up to {MAX_FORMULA_BYTES} bytes and {MAX_EXPRESSION_NESTING} nesting levels."));
     let focus_id = ui.make_persistent_id("worksheet_cell_to_focus");
     let focus_cell = if ui.is_sizing_pass() {
         None
@@ -609,6 +611,12 @@ pub(super) fn form(
                 })
                 .inner;
             let field = cell_input(ui, address, cell, fs, local_inlet, label.id);
+            if let SpreadsheetCell::Formula(expression) = cell
+                && !expression.trim().is_empty()
+                && let Err(error) = SpreadsheetSpec::validate_formula(expression)
+            {
+                ui.colored_label(Theme::for_ui(ui).error, format!("Cell {address} · {error}"));
+            }
             if focus_cell == Some(address) {
                 let focus = field.unwrap_or(kind);
                 focus.scroll_to_me(Some(egui::Align::Center));
