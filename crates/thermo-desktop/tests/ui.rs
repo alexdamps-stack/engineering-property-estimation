@@ -7415,7 +7415,6 @@ fn reactor_reaction_link_opens_the_corresponding_definition() {
 #[test]
 fn reaction_and_set_edits_are_undoable_including_confirmed_removals() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::NodeT;
 
     let (mut app, reactor) = reactor_flowsheet();
     app.editor_mut().select(Some(Selection::Unit(reactor)));
