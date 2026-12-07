@@ -1766,6 +1766,7 @@ mod tests {
             });
         harness.get_by_label("Process properties…").click();
         harness.run();
+        harness.get_by_role_and_label(egui::Role::Link, "Process model qualification");
         harness.get_by_label("Model");
         harness.get_by_label("Components").click();
         harness.run();

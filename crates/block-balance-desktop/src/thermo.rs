@@ -7,6 +7,8 @@ use block_balance::{
 };
 use eframe::egui::{self, ComboBox, DragValue, ScrollArea, Ui};
 
+const QUALIFICATION_URL: &str = "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/block-flow-property-qualification.md";
+
 #[derive(Default)]
 pub struct PropertyWorker {
     request: Option<PropertyRequest>,
@@ -196,6 +198,7 @@ pub fn package_window(
                         };
                         match section {
                             PropertySection::Package => {
+                                ui.hyperlink_to("Process model qualification", QUALIFICATION_URL);
                                 ui.label(
                                     "Use one process package for the material energy balance.",
                                 );
@@ -411,6 +414,10 @@ pub fn utility_editor(ui: &mut Ui, entry: &mut Option<UtilityEntry>, from_rate: 
         *utility = UtilityEntry::new(service);
     }
     ui.label(required_utility_package(service));
+    ui.hyperlink_to(
+        "Utility operating limits",
+        concat!("https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/block-flow-property-qualification.md", "#utility-services"),
+    );
     if matches!(
         service,
         UtilityService::EthyleneGlycol | UtilityService::PropyleneGlycol
