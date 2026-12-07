@@ -565,17 +565,18 @@ fn units_preferences_apply_to_stream_results_clipboard_and_si_specs() {
     open_units_preferences(&mut h);
     choose_preference(&mut h, "Decimal separator", "Dot (.)");
     choose_preference(&mut h, "Display unit", "kPa(a)");
+    choose_preference(&mut h, "Result table significant figures", "3");
     h.get_by_label("Close").click();
     h.run();
     h.get_by_label("Stream table").click();
     h.run();
     h.get_by_role_and_label(
         Role::GridCell,
-        "Stream A, Pressure, 5000.0 kPa(a). Current result",
+        "Stream A, Pressure, 5000 kPa(a). Current result",
     );
     h.get_by_role_and_label(
         Role::GridCell,
-        "Stream A, Temperature, 56.850 °C. Current result",
+        "Stream A, Temperature, 56.9 °C. Current result",
     );
 
     open_units_preferences(&mut h);
@@ -583,7 +584,7 @@ fn units_preferences_apply_to_stream_results_clipboard_and_si_specs() {
     choose_preference(&mut h, "Display unit", "K");
     choose_preference(&mut h, "Quantity", "Pressure");
     choose_preference(&mut h, "Display unit", "bar(g)");
-    choose_preference(&mut h, "Stream table significant figures", "8");
+    choose_preference(&mut h, "Result table significant figures", "8");
     choose_preference(&mut h, "Decimal separator", "Comma (,)");
     let field = h
         .get_by_role_and_label(Role::SpinButton, "Atmospheric pressure")
@@ -640,7 +641,7 @@ fn units_preferences_apply_to_stream_results_clipboard_and_si_specs() {
     for (label, selected) in [
         ("Display unit", "bar(g)"),
         ("Decimal separator", "Comma (,)"),
-        ("Stream table significant figures", "8"),
+        ("Result table significant figures", "8"),
     ] {
         assert_eq!(
             dropdown_trigger(&reopened, label)
@@ -664,7 +665,7 @@ fn units_preferences_apply_to_stream_results_clipboard_and_si_specs() {
     for (label, selected) in [
         ("Display unit", "Use unit set (bar(a))"),
         ("Decimal separator", "Follow system"),
-        ("Stream table significant figures", "5"),
+        ("Result table significant figures", "5"),
     ] {
         assert_eq!(
             dropdown_trigger(&reopened, label)
@@ -893,8 +894,18 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     h.run();
     let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
     results.get_by_label("LP steam");
-    results.get_by_label("5.00000 kW");
+    results.get_by_role_and_label(Role::ColumnHeader, "Duty (kW)");
+    results.get_by_label("5.0000");
     results.get_by_label_contains("Solved");
+    for (figures, expected) in [("3", "5,00"), ("8", "5,0000000")] {
+        open_units_preferences(&mut h);
+        choose_preference(&mut h, "Decimal separator", "Comma (,)");
+        choose_preference(&mut h, "Result table significant figures", figures);
+        h.get_by_label("Close").click();
+        h.run();
+        h.get_by_role_and_label(Role::Table, "Energy stream results")
+            .get_by_label(expected);
+    }
     h.get_by_label("Copy").focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -948,8 +959,8 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     h.get_by_label("Supply absolute pressure is required.");
     assert!(h.state().editor().utilities.profiles().next().is_none());
     for (field, value) in [
-        ("Supply absolute pressure (Pa)", "300000"),
-        ("Return absolute pressure (Pa)", "150000"),
+        ("Supply absolute pressure (bar(a))", "300000 Pa"),
+        ("Return absolute pressure (bar(a))", "150000 Pa"),
     ] {
         click(&mut h, Role::TextInput, field);
         h.event(Event::Text(value.into()));
@@ -970,7 +981,7 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     click(&mut h, Role::Tab, "Flowsheet");
     let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
     results.get_by_label("Site steam");
-    results.get_by_label("5.00000 kW");
+    results.get_by_label("5,0000000");
     results.get_by_label_contains("Solved");
     h.get_by_label("Utility results");
     h.get_by_label("Quality (kg/kg)");
@@ -1032,7 +1043,7 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     assert!(h.query_by_label("Utility results").is_none());
     let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
     results.get_by_label(&format!("Failed. {reason}"));
-    assert!(results.query_by_label("5.00000 kW").is_none());
+    assert!(results.query_by_label("5,0000000").is_none());
     h.get_by_label("Fit view").click();
     h.run();
     h.hover_at(diamond(&h, &energy_tag).center());
@@ -1620,28 +1631,102 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     h.run();
     select_property_section(&mut h, "Property analysis");
     h.get_by_label("Experimental CO₂ partial-pressure screening");
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    choose_preference(&mut h, "Display unit", "kPa(a)");
+    h.get_by_label("Close").click();
+    h.run();
     assert!(h.query_by_label("Experimental result").is_none());
     for (field, value) in [
         ("Temperature (°C)", "80"),
-        ("water mole fraction", "0.854234703366011"),
-        ("monoethanolamine mole fraction", "0.107974293802955"),
-        ("carbon-dioxide mole fraction", "0.037791002831034"),
+        ("water mole fraction", "0,854234703366011"),
+        ("monoethanolamine mole fraction", "0,107974293802955"),
+        ("carbon-dioxide mole fraction", "0,037791002831034"),
     ] {
         fill(&mut h, field, value);
     }
     h.get_by_label("Estimate CO₂ partial pressure").click();
     h.run();
     h.get_by_label("Experimental result");
-    h.get_by_label("Equilibrium CO₂ partial pressure: 2.750 kPa");
-    h.get_by_label("1.5× engineering screening bounds: 1.833–4.124 kPa");
+    h.get_by_label_contains("Equilibrium CO₂ partial pressure · 2,7");
+    h.get_by_label_contains("1,5× engineering screening bounds · 1,833");
 
     fill(&mut h, "Temperature (°C)", "20");
-    assert!(h.query_by_label("Experimental result").is_none());
+    h.get_by_label("Previous analysis results");
     h.get_by_label("Estimate CO₂ partial pressure").click();
     h.run();
     h.get_by_label_contains("Temperature must be 313.15–393.15 K.");
-    assert!(h.query_by_label("Experimental result").is_none());
+    h.get_by_label("Previous analysis results");
     assert_eq!(h.state().editor().to_project().unwrap(), project);
+}
+
+#[test]
+fn utility_profile_draft_preserves_si_inputs_and_invalid_text_across_unit_changes() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_project::UtilityState;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    choose_preference(&mut h, "Display unit", "kPa(a)");
+    h.get_by_label("Close").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    select_property_section(&mut h, "Utilities");
+    h.get_by_label("New profile").click();
+    h.run();
+    let fill = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.step();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(value.into()));
+        h.run();
+    };
+    for (field, input) in [
+        ("Profile name", "Cooling water"),
+        ("Supply absolute pressure (kPa(a))", "3,125 bara"),
+        ("Supply temperature (°C)", "293,15 K"),
+        ("Return absolute pressure (kPa(a))", "300,5"),
+        ("Return temperature (°C)", "invalid"),
+    ] {
+        fill(&mut h, field, input);
+    }
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Display unit", "bar(g)");
+    choose_preference(&mut h, "Quantity", "Temperature");
+    choose_preference(&mut h, "Display unit", "K");
+    h.get_by_label("Close").click();
+    h.run();
+    for (field, expected) in [
+        ("Supply absolute pressure (bar(a))", "3,125"),
+        ("Supply temperature (K)", "293,15"),
+        ("Return temperature (K)", "invalid"),
+    ] {
+        let field = h.get_by_role_and_label(Role::TextInput, field);
+        assert_eq!(field.accesskit_node().data().value(), Some(expected));
+    }
+    fill(&mut h, "Return temperature (K)", "26,5 °C");
+    h.get_by_label("Save profile").scroll_to_me();
+    h.run();
+    h.get_by_label("Save profile").click();
+    h.run();
+    let (_, profile) = h.state().editor().utilities.profiles().next().unwrap();
+    assert_eq!(
+        profile.supply,
+        UtilityState::TemperaturePressure {
+            temperature_k: 293.15,
+            pressure_pa: 312_500.0
+        }
+    );
+    assert_eq!(
+        profile.return_state,
+        UtilityState::TemperaturePressure {
+            temperature_k: 299.65,
+            pressure_pa: 300_500.0
+        }
+    );
 }
 
 #[test]
@@ -1672,10 +1757,17 @@ fn desktop_pi_inventory_edits_share_the_topology_history() {
     redo(&mut h);
     assert_eq!(study(&h), Some(initial));
 
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    h.get_by_label("Close").click();
+    h.run();
     h.get_by_label("Step once").click();
     h.run();
     let advanced = study(&h);
     h.get_by_label("Committed steps: 1 / 20");
+    let run = advanced.unwrap().resume().unwrap();
+    let sample = run.history().last().unwrap();
+    h.get_by_label_contains(&format!("{:.6}", sample.time_s).replace('.', ","));
     undo(&mut h);
     assert_eq!(study(&h), Some(initial));
     redo(&mut h);
@@ -4070,6 +4162,10 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
     let sheet = unit_of_kind(&h, UnitKind::Spreadsheet);
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(sheet)));
 
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    h.get_by_label("Close").click();
+    h.run();
     h.get_by_label("Open worksheet").focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -4086,7 +4182,11 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
     for key in ["Aa Text", "123 Number", "fx Formula", "link Bound value"] {
         h.get_by_label(key);
     }
-    for (cell, expression) in [("A1", "=2 * (3 + 4)"), ("B1", "=A1 / 0")] {
+    for (cell, expression) in [
+        ("A1", "=2,5 * (3 + 4)"),
+        ("B1", "=A1 / 0"),
+        ("C1", "=A1 + 1.25"),
+    ] {
         h.get_by_label(&format!("Cell {cell}")).click();
         h.run();
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, cell)
@@ -4101,10 +4201,22 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
     h.step();
     finish_solve(&mut h);
     assert_eq!(statuses(&mut h)[0].1, ItemStatus::Warning);
+    h.get_by_label("Open worksheet").click();
+    h.run();
+    h.get_by_label("Cell B1").click_accesskit();
+    h.run();
     h.get_by_label("Division by zero");
     h.get_by_label("Cell A1").click();
     h.run();
-    h.get_by_label("A1 = 14.0000");
+    h.get_by_label("A1 = 17,500");
+    h.get_by_label("Cell C1").click_accesskit();
+    h.run();
+    h.get_by_label("C1 = 18,750");
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Result table significant figures", "8");
+    h.get_by_label("Close").click();
+    h.run();
+    h.get_by_label("C1 = 18,750000");
 }
 
 #[test]
@@ -4159,8 +4271,13 @@ fn user_unit_mode_editor_configures_and_solves_a_portless_calculator() {
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "A1")
         .click();
     h.run();
-    h.event(Event::Text("=2 * 3".into()));
+    h.event(Event::Text("=2,5 * 7".into()));
     h.run();
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    h.get_by_label("Close").click();
+    h.run();
+    h.get_by_label("17,500");
     h.get_by_label("Write A1 to process spec").click();
     h.run();
     h.get_by_label(&format!("{tag} · molar flow · Molar flow (mol/s)"))
@@ -4171,7 +4288,7 @@ fn user_unit_mode_editor_configures_and_solves_a_portless_calculator() {
     key(&mut h, Key::F5);
     finish_solve(&mut h);
     let results = h.state().editor().results.as_ref().unwrap();
-    assert_eq!(results.streams[&stream].molar_flow_mol_s, 6.0);
+    assert_eq!(results.streams[&stream].molar_flow_mol_s, 17.5);
 }
 
 #[test]
@@ -5182,7 +5299,7 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     h.run();
     h.event(Event::Text("=A1 * B1".into()));
     h.run();
-    h.get_by_label("C1 = 3.00000");
+    h.get_by_label("C1 = 3.0000");
 
     h.get_by_label("Export cell via Set").click();
     h.run();
@@ -11856,27 +11973,27 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     h.step();
     key(&mut h, Key::Enter);
     h.get_by_label_contains("Caloric reference ·");
-    h.get_by_label("methane · 0.5");
+    h.get_by_label("methane · 50.0000");
     key(&mut h, Key::Enter);
     let table = h.get_by_role_and_label(Role::Table, "Property analysis results");
     table.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (kJ/kmol)");
     table.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (%)");
-    table.get_by_role_and_label(Role::Cell, "38.9974 %");
-    let first = table.get_by_role_and_label(Role::RowHeader, "Temperature -23.1500 °C");
+    table.get_by_role_and_label(Role::Cell, "38.997 %");
+    let first = table.get_by_role_and_label(Role::RowHeader, "Temperature -23.150 °C");
     first.focus();
     h.step();
-    let first = h.get_by_role_and_label(Role::RowHeader, "Temperature -23.1500 °C");
+    let first = h.get_by_role_and_label(Role::RowHeader, "Temperature -23.150 °C");
     assert!(first.is_focused());
     assert!(
         first
             .accesskit_node()
             .description()
             .unwrap()
-            .contains("Molar enthalpy -11913.6 kJ/kmol")
+            .contains("Molar enthalpy -11914 kJ/kmol")
     );
     key(&mut h, Key::Tab);
     assert!(
-        h.get_by_role_and_label(Role::RowHeader, "Temperature -13.1500 °C")
+        h.get_by_role_and_label(Role::RowHeader, "Temperature -13.150 °C")
             .is_focused()
     );
 
@@ -11884,20 +12001,43 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     h.step();
     h.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (J/mol)");
     h.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (mol/mol)");
-    h.get_by_role_and_label(Role::Cell, "0.389974 mol/mol");
-    h.get_by_role_and_label(Role::RowHeader, "Temperature 250.000 K");
+    h.get_by_role_and_label(Role::Cell, "0.38997 mol/mol");
+    h.get_by_role_and_label(Role::RowHeader, "Temperature 250.00 K");
     h.get_by_label("Analysis results");
     assert!(h.query_by_label("Previous analysis results").is_none());
     fill(&mut h, "Absolute pressure (Pa(a))", "4000000");
     h.get_by_label("Previous analysis results");
+    h.get_by_label("Previous-run chart");
+    h.get_by_label("Previous-run table");
+    let previous = h.get_by_role_and_label(Role::RowHeader, "Temperature 250.00 K");
+    previous.focus();
+    h.step();
+    let previous = h.get_by_role_and_label(Role::RowHeader, "Temperature 250.00 K");
+    assert!(previous.is_focused());
+    assert!(
+        previous
+            .accesskit_node()
+            .description()
+            .unwrap()
+            .starts_with("Previous run.")
+    );
     h.get_by_label_contains("TP flash · PR · 3.0000e6 Pa(a)");
-    h.get_by_role_and_label(Role::Cell, "0.389974 mol/mol");
+    h.get_by_role_and_label(Role::Cell, "0.38997 mol/mol");
     assert!(!h.state().editor().is_solving());
+
+    for (figures, temperature) in [("3", "Temperature 250 K"), ("8", "Temperature 250,00000 K")] {
+        open_units_preferences(&mut h);
+        choose_preference(&mut h, "Decimal separator", "Comma (,)");
+        choose_preference(&mut h, "Result table significant figures", figures);
+        h.get_by_label("Close").click();
+        h.run();
+        h.get_by_role_and_label(Role::RowHeader, temperature);
+    }
 
     h.state_mut().editor_mut().load_project(baseline.clone());
     h.step();
     assert!(
-        h.query_by_role_and_label(Role::Table, "Property analysis results")
+        h.query_by_role_and_label(Role::Table, "Previous property analysis results")
             .is_none()
     );
     assert_eq!(h.state().editor().to_project().unwrap(), baseline);
@@ -11983,7 +12123,7 @@ fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
                 row.accesskit_node()
                     .description()
                     .unwrap()
-                    .contains("Temperature -73.1500 °C.")
+                    .contains("Temperature -73.150 °C.")
             );
             key(&mut h, Key::Tab);
             assert!(
@@ -11996,6 +12136,27 @@ fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
             h.get_by_role_and_label(Role::ColumnHeader, "Temperature (K)");
             h.get_by_role_and_label(Role::ColumnHeader, "Absolute pressure (Pa(a))");
             h.get_by_label("Operating point · 300.000 K · 2.0000e6 Pa(a)");
+            if theme == egui::Theme::Light && window.x > 1000.0 {
+                for (figures, expected) in [
+                    ("3", "Temperature 200 K."),
+                    ("8", "Temperature 200,00000 K."),
+                ] {
+                    open_units_preferences(&mut h);
+                    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+                    choose_preference(&mut h, "Display unit", "kPa(a)");
+                    choose_preference(&mut h, "Result table significant figures", figures);
+                    h.get_by_label("Close").click();
+                    h.run();
+                    h.get_by_role_and_label(Role::ColumnHeader, "Absolute pressure (kPa(a))");
+                    let row = h.get_by_role_and_label(Role::RowHeader, "Bubble 1");
+                    assert!(
+                        row.accesskit_node()
+                            .description()
+                            .unwrap()
+                            .starts_with(expected)
+                    );
+                }
+            }
 
             h.state_mut().editor_mut().selection = Some(Selection::Stream(other));
             h.run();
@@ -12401,7 +12562,7 @@ fn stream_table_copies_values_with_units_and_status() {
     assert!(lines[2].starts_with("To\t\t"));
     assert!(lines[3].starts_with("Status\t\tSolved"));
     assert!(lines[4].starts_with("Temperature\t°C\t56.85"));
-    assert!(tsv.contains("\nx methane\tmol/mol\t0.87999"), "{tsv}");
+    assert!(tsv.contains("\nx methane\t%\t87.999"), "{tsv}");
     assert!(!tsv.contains("NaN"));
 }
 
@@ -12623,7 +12784,7 @@ fn stream_table_announces_missing_stale_and_failed_results() {
         "Pressure",
         "Molar flow",
         "Mass flow",
-        "Vapor fraction",
+        "Vapor mole fraction",
         "Molar enthalpy",
         "Molar entropy",
         "x methane",
@@ -13811,9 +13972,9 @@ fn reactor_tables_align_at_default_and_large_interface_sizes() {
             .expect("heat per extent header")
             .rect();
         let total = h.query_by_label("Total").expect("total heat header").rect();
-        let conversion = h.query_by_label("75.00").expect("conversion value").rect();
+        let conversion = h.query_by_label("75.000").expect("conversion value").rect();
         let heat = h
-            .query_by_label("-802557")
+            .query_by_label("-802560")
             .expect("heat per extent value")
             .rect();
         assert!(
@@ -13918,18 +14079,21 @@ fn assert_reactor_tables(
     assert!(solved.contains("Component\tIn kmol/h\tOut kmol/h\tGenerated kmol/h"));
     assert!(solved.contains("Element balance residual\t< 1e-12"));
     if key_reactant == Some("methane") {
-        assert!(
-            solved.contains("Reaction 1\t0.4320\tmethane\t75.00"),
-            "{solved}"
-        );
-        assert!(
-            solved.contains("methane\t0.5760\t0.1440\t-0.43200"),
-            "{solved}"
-        );
-        assert!(
-            solved.contains("nitrogen\t5.1840\t5.1840\t0.00000"),
-            "{solved}"
-        );
+        let numbers = |row: &str| {
+            solved
+                .lines()
+                .find_map(|line| line.strip_prefix(row)?.strip_prefix('\t'))
+                .unwrap()
+                .split('\t')
+                .filter_map(|cell| cell.parse::<f64>().ok())
+                .collect::<Vec<_>>()
+        };
+        let reaction = numbers("Reaction 1");
+        assert!((reaction[0] - 0.432).abs() < 1e-12 && (reaction[1] - 75.0).abs() < 1e-12);
+        let methane = numbers("methane");
+        assert!((methane[0] - 0.576).abs() < 1e-12 && (methane[2] + 0.432).abs() < 1e-12);
+        let nitrogen = numbers("nitrogen");
+        assert!((nitrogen[0] - 5.184).abs() < 1e-12 && nitrogen[2] == 0.0);
     }
 
     let ed = h.state_mut().editor_mut();
@@ -14175,8 +14339,16 @@ fn distillation_form_selects_packing_and_displays_solved_stages() {
         .fs
         .set_spec(column, UnitSpec::Columns(ColumnSpec::Distillation(spec)));
     h.run();
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    choose_preference(&mut h, "Quantity", "Fraction");
+    choose_preference(&mut h, "Display unit", "–");
+    h.get_by_label("Close").click();
+    h.run();
     h.get_by_label("Browse packings").click();
     h.run();
+    h.get_by_label("Void fraction (m³/m³)");
+    h.get_by_label("0,959000");
     h.get_by_label("Mellapak 250Y").click();
     h.run();
     h.get_by_label("Use packing").click();

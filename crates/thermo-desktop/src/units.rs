@@ -177,6 +177,43 @@ impl From<DisplayUnits> for UnitDisplay {
     }
 }
 
+/// Keep the SI value from the last edit so formatting on a display-unit
+/// switch cannot change the physical input. Invalid text remains invalid.
+#[derive(Default)]
+pub(crate) struct Measurement {
+    pub(crate) text: String,
+    pub(crate) si: Option<f64>,
+}
+
+impl Measurement {
+    pub(crate) fn from_si(si: Option<f64>, units: UnitDisplay, quantity: Quantity) -> Self {
+        let mut measurement = Self {
+            si,
+            ..Self::default()
+        };
+        measurement.redisplay(units, quantity);
+        measurement
+    }
+
+    pub(crate) fn parse(&mut self, units: UnitDisplay, quantity: Quantity) {
+        self.si = units.parse_quantity_si(quantity, &self.text);
+    }
+
+    pub(crate) fn redisplay(&mut self, units: UnitDisplay, quantity: Quantity) {
+        if let Some(value) = self.si {
+            self.text = units
+                .decimal()
+                .format(units.si_to_display(quantity, value).to_string());
+        }
+    }
+
+    pub(crate) fn positive(&self, field: &str, unit: &str) -> Result<f64, String> {
+        self.si
+            .filter(|&value| value > 0.0)
+            .ok_or_else(|| format!("{field} must be finite and above 0 {unit}."))
+    }
+}
+
 impl UnitDisplay {
     pub(crate) fn decimal(self) -> DecimalSeparator {
         self.options.decimal
@@ -184,6 +221,22 @@ impl UnitDisplay {
 
     pub(crate) fn value(self, value: f64) -> String {
         self.decimal().format(format_value(value))
+    }
+
+    pub(crate) fn table_decimals(self, values: impl Iterator<Item = f64>) -> i32 {
+        table_decimals(values, self.options.table_figures)
+    }
+
+    pub(crate) fn table_value(self, value: f64, decimals: i32) -> String {
+        self.decimal().format(format_table_value(
+            value,
+            decimals,
+            self.options.table_figures,
+        ))
+    }
+
+    pub(crate) fn table_scalar(self, value: f64) -> String {
+        self.table_value(value, self.table_decimals(std::iter::once(value)))
     }
 
     fn unit(self, quantity: Quantity) -> UnitOverride {
@@ -199,6 +252,24 @@ impl UnitDisplay {
 
     pub(crate) fn symbol(self, quantity: Quantity) -> &'static str {
         self.unit(quantity).symbol(quantity)
+    }
+
+    pub(crate) fn absolute_pressure(mut self) -> Self {
+        if self.unit(Quantity::Pressure) == UnitOverride::BarGauge {
+            self.options.overrides[OVERRIDABLE
+                .iter()
+                .position(|&(q, _)| q == Quantity::Pressure)
+                .expect("pressure override")] = Some(UnitOverride::ProcessMetric);
+        }
+        self
+    }
+
+    pub(crate) fn fraction_symbol(self, basis: &'static str) -> &'static str {
+        if self.symbol(Quantity::Fraction) == "%" {
+            "%"
+        } else {
+            basis
+        }
     }
 
     pub(crate) fn pressure_label(self) -> &'static str {
@@ -241,13 +312,28 @@ impl UnitDisplay {
         if let Some(value) = decimal.parse(text) {
             return Some(value);
         }
+        let si = self.parse_typed_quantity_si(quantity, text)?;
+        let shown = self.si_to_display(quantity, si);
+        shown.is_finite().then_some(shown)
+    }
+
+    fn parse_quantity_si(self, quantity: Quantity, text: &str) -> Option<f64> {
+        self.decimal()
+            .parse(text)
+            .map(|shown| self.display_to_si(quantity, shown))
+            .or_else(|| self.parse_typed_quantity_si(quantity, text.trim()))
+            .filter(|value| value.is_finite())
+    }
+
+    fn parse_typed_quantity_si(self, quantity: Quantity, text: &str) -> Option<f64> {
         let convert = |unit, number| {
-            let si = self.input_to_si(unit, quantity, decimal.parse(number)?);
-            let shown = self.si_to_display(quantity, si);
-            shown.is_finite().then_some(shown)
+            let si = self.input_to_si(unit, quantity, self.decimal().parse(number)?);
+            si.is_finite().then_some(si)
         };
         let aliases: &[(&str, UnitOverride)] = match quantity {
             Quantity::Pressure => &[
+                ("Pa", UnitOverride::Si),
+                ("kPa", UnitOverride::Kilopascal),
                 ("barg", UnitOverride::BarGauge),
                 ("bara", UnitOverride::ProcessMetric),
             ],
@@ -655,29 +741,41 @@ fn uses_exponent(magnitude: i32) -> bool {
     !(-3..6).contains(&magnitude)
 }
 
-/// Use one decimal count per stream-table row. The largest absolute finite
-/// value sets the requested significant figures, with 0–6 decimal places.
+/// Use one decimal count per group of comparable fixed-notation readings.
+/// The largest magnitude in that group sets the requested significant figures.
 /// A row with only zeros or missing values uses zero decimals.
-pub(crate) fn table_decimals(values: impl Iterator<Item = f64>, significant_figures: u8) -> usize {
+pub(crate) fn table_decimals(values: impl Iterator<Item = f64>, significant_figures: u8) -> i32 {
     let largest = values
         .filter(|value| value.is_finite())
         .map(f64::abs)
+        .filter(|value| *value != 0.0 && !uses_exponent(value.log10().floor() as i32))
         .fold(0.0, f64::max);
     if largest == 0.0 {
         return 0;
     }
     let magnitude = largest.log10().floor() as i32;
-    (i32::from(significant_figures) - 1 - magnitude).clamp(0, 6) as usize
+    i32::from(significant_figures) - 1 - magnitude
 }
 
 /// Apply the row precision in fixed notation and retain the inspector's
 /// scientific notation for very small and very large nonzero values.
-pub(crate) fn format_table_value(value: f64, decimals: usize) -> String {
-    if !value.is_finite() || (value != 0.0 && uses_exponent(value.abs().log10().floor() as i32)) {
+pub(crate) fn format_table_value(value: f64, decimals: i32, significant_figures: u8) -> String {
+    if !value.is_finite() {
         return format_value(value);
     }
+    if value != 0.0 && uses_exponent(value.abs().log10().floor() as i32) {
+        let places = usize::from(significant_figures.saturating_sub(1));
+        return format!("{value:.places$e}");
+    }
+    let value = if decimals < 0 {
+        let scale = 10_f64.powi(-decimals);
+        (value / scale).round() * scale
+    } else {
+        value
+    };
     let value = if value == 0.0 { 0.0 } else { value };
-    format!("{value:.decimals$}")
+    let places = decimals.max(0) as usize;
+    format!("{value:.places$}")
 }
 
 /// Scaled residuals at or below this size are round-off and shown as a bound.
@@ -825,6 +923,26 @@ mod tests {
         assert_eq!(comma.format("1.25e-4".to_owned()), "1,25e-4");
         assert_eq!(comma.csv_separator(), ';');
         assert_eq!(dot.csv_separator(), ',');
+    }
+
+    #[test]
+    fn result_precision_respects_decimal_comma_and_display_overrides() {
+        for (figures, expected) in [(3, ["123", "1,23e-7"]), (8, ["123,45679", "1,2345679e-7"])] {
+            let options = DisplayOptions::new(
+                &BTreeMap::from([(Quantity::Pressure, UnitOverride::Kilopascal)]),
+                101_325.0,
+                DecimalPreference::Comma.resolve(),
+                figures,
+            );
+            let units = UnitDisplay {
+                options,
+                ..UnitDisplay::default()
+            };
+            let shown = units.si_to_display(Quantity::Pressure, 123_456.789);
+            let decimals = units.table_decimals([shown].into_iter());
+            assert_eq!(units.table_value(shown, decimals), expected[0]);
+            assert_eq!(units.table_value(1.23456789e-7, decimals), expected[1]);
+        }
     }
 
     #[test]

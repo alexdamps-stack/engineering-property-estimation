@@ -194,11 +194,14 @@ impl InventoryControlSession {
             "Committed steps: {} / {}",
             progress.completed_steps, progress.total_steps
         ));
+        let units = editor.display();
+        let inlet_heading = format!("Held inlet ({})", units.fraction_symbol("fraction"));
         ui.monospace(format!(
             "{:>14} {:>14} {:>14}",
-            "Time (s)", "Inventory (mol)", "Held inlet (%)"
+            "Time (s)", "Inventory (mol)", inlet_heading
         ));
         let text_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let decimal = units.decimal();
         let history = run.history();
         ScrollArea::vertical().max_height(220.0).show_rows(
             ui,
@@ -209,12 +212,20 @@ impl InventoryControlSession {
                     let sample = history[history.len() - 1 - index];
                     let inlet = sample.inlet_command.map_or_else(
                         || "—".into(),
-                        |command| format!("{:.3}", command.fraction() * 100.0),
+                        |command| {
+                            decimal.format(format!(
+                                "{:.3}",
+                                units.si_to_display(
+                                    crate::units::Quantity::Fraction,
+                                    command.fraction()
+                                )
+                            ))
+                        },
                     );
                     ui.monospace(format!(
-                        "{:>14.6} {:>15.6} {:>14}",
-                        sample.time_s,
-                        sample.inventory.mol(),
+                        "{:>14} {:>15} {:>14}",
+                        decimal.format(format!("{:.6}", sample.time_s)),
+                        decimal.format(format!("{:.6}", sample.inventory.mol())),
                         inlet
                     ));
                 }

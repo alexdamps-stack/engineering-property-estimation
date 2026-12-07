@@ -1033,7 +1033,7 @@ fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: UnitDispl
 }
 
 fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, units: UnitDisplay) {
-    packing_chooser(ui, &mut spec.packing, true);
+    packing_chooser(ui, &mut spec.packing, true, units);
     opt_field(ui, "HETP", &mut spec.hetp_m, Quantity::Length, units);
     let stages = matches!(spec.basis, PackedSectionBasis::TheoreticalStages(_)) as usize;
     match choice(
@@ -1209,7 +1209,7 @@ fn rate_based_form(
         units,
     );
     let mut selected = Some(rate.packing);
-    packing_chooser(ui, &mut selected, false);
+    packing_chooser(ui, &mut selected, false, units);
     if let Some(packing) = selected.filter(|packing| *packing != rate.packing) {
         select_rate_packing(rate, packing);
     }
@@ -1555,7 +1555,13 @@ fn contact_angle_field(ui: &mut Ui, angle_deg: &mut Option<f64>) {
     ui.end_row();
 }
 
-fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool) {
+fn packing_chooser(
+    ui: &mut Ui,
+    packing: &mut Option<Packing>,
+    equilibrium: bool,
+    units: UnitDisplay,
+) {
+    let decimal = units.decimal();
     let id = ui.make_persistent_id(("packing catalog", equilibrium));
     let mut browser = ui.data_mut(|data| data.get_temp::<PackingBrowser>(id));
 
@@ -1608,7 +1614,9 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool
             egui::Grid::new("packing catalog entries")
                 .striped(true)
                 .show(ui, |ui| {
-                    for heading in ["Packing", "Area (m2/m3)", "Void (%)", "Use"] {
+                    let void_heading =
+                        format!("Void fraction ({})", units.fraction_symbol("m³/m³"));
+                    for heading in ["Packing", "Area (m²/m³)", &void_heading, "Use"] {
                         ui.strong(heading);
                     }
                     ui.end_row();
@@ -1619,8 +1627,12 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool
                         {
                             state.selected = entry.name;
                         }
-                        ui.label(format!("{}", entry.specific_area_m2_m3));
-                        ui.label(format!("{:.1}", 100.0 * entry.void_fraction));
+                        ui.label(decimal.format(entry.specific_area_m2_m3.to_string()));
+                        ui.label(
+                            units.value(
+                                units.si_to_display(Quantity::Fraction, entry.void_fraction),
+                            ),
+                        );
                         ui.label(match entry.packing {
                             None => "Reference",
                             Some(_) if equilibrium => "HETP",
@@ -1640,7 +1652,10 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool
                     entry.material
                 ));
                 if let Some(size) = entry.nominal_size_m {
-                    ui.label(format!("Nominal size: {:.0} mm", size * 1000.0));
+                    ui.label(format!(
+                        "Nominal size: {} mm",
+                        decimal.format((size * 1000.0).to_string())
+                    ));
                 }
                 if let Some(url) = entry.reference_url {
                     ui.hyperlink_to(entry.source, url);

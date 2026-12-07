@@ -416,7 +416,7 @@ fn show_units(
             if let Some(figures) = dropdown(
                 ui,
                 "table_figures",
-                "Stream table significant figures",
+                "Result table significant figures",
                 settings.table_figures,
                 |figures| figures.to_string(),
                 (3..=8).map(|figures| (figures, None)),
