@@ -70,6 +70,9 @@ Each unit has material and optional energy ports, with variable ports where the 
 
 Pumps, compressors, expanders and the multistage compressor calculate with an isentropic-efficiency model on the cubic package (A14). See the rotating section of the [A17 status](a17-status.md#rotating) for the formulation, inlet-phase rules and validation.
 
+The [FEL compressor sizing screen](compressor-sizing.md) uses a solved single-stage
+compressor for suction capacity, driver shaft rating and optional thermal checks.
+
 *Original proposal, not implemented.* The first version of this table also proposed feed flows as mass or standard volume, feed compositions as mass fractions, n-inlet mixers and n-outlet splitters (n−1 split fractions), energy ports on heaters, coolers and separators, and outlet vapor-fraction specifications. These are scheduled in the development plan: extended specifications and n-port units as A15, vapor-fraction specifications after A13.
 
 ### 2.4 Specification check

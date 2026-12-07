@@ -26,6 +26,7 @@
 mod acceptance;
 mod cooler_sizing;
 mod control_valve;
+mod compressor_sizing;
 mod demonstration;
 mod edit;
 mod error;
@@ -52,6 +53,10 @@ pub use cooler_sizing::{
 pub use control_valve::{
     ControlValveEstimate, ControlValveSizingBasis, ControlValveSizingIssue,
     ControlValveSizingIssueKind, ControlValveSizingResult,
+};
+pub use compressor_sizing::{
+    AftercoolerScreen, CompressorSizing, CompressorSizingBasis, CompressorSizingError,
+    CompressorSizingReports, solve_project_with_compressor_sizing,
 };
 pub use demonstration::{
     DEMONSTRATION_COMPONENTS, DEMONSTRATION_INTERACTIONS, demonstration, recycle_demonstration,
