@@ -27,7 +27,7 @@ pub mod enrtl;
 pub mod if97;
 mod local_catalog;
 pub mod mea_pressure_screen;
-pub use local_catalog::{CatalogReaction, LocalCatalog};
+pub use local_catalog::{CatalogReaction, LocalCatalog, LocalCatalogHealth};
 
 use serde::Deserialize;
 use thermo_types::{
@@ -355,19 +355,10 @@ impl ComponentDatabase {
             .clone()
     }
 
-    /// Built-in components plus the locally imported neutral compounds.
+    /// Built-in components plus any valid locally imported neutral compounds.
+    /// See `LocalCatalog::health` for the status of the optional import.
     pub fn simulation() -> Result<Self, CalculationError> {
-        static DATABASE: std::sync::OnceLock<Result<ComponentDatabase, CalculationError>> =
-            std::sync::OnceLock::new();
-        DATABASE
-            .get_or_init(|| {
-                let mut database = Self::embedded()?;
-                if let Some(catalog) = LocalCatalog::load()? {
-                    catalog.extend(&mut database)?;
-                }
-                Ok(database)
-            })
-            .clone()
+        LocalCatalog::database().map_or_else(Self::embedded, |database| Ok(database.clone()))
     }
 
     /// The header must match the expected version (`DATA_VERSION` or
