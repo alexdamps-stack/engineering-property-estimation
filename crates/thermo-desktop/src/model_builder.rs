@@ -368,7 +368,7 @@ impl ModelBuilder {
                 });
             cancel.clicked()
         });
-        if edit.is_some() || dialog.inner || dialog.should_close() {
+        if edit.is_some() || self.view.reveal_wire || dialog.inner || dialog.should_close() {
             self.command_dialog = None;
             dialog_focus::restore(ctx, (opener != Id::NULL).then_some(opener));
         } else {
@@ -874,7 +874,7 @@ impl ModelBuilder {
     }
 
     fn disconnect_form(
-        &self,
+        &mut self,
         ui: &mut Ui,
         assembly: &ModuleAssemblySpec,
         edit: &mut Option<Edit>,
@@ -889,6 +889,17 @@ impl ModelBuilder {
                         endpoint_label(assembly, link.to)
                     );
                     ui.label(&label);
+                    let trace = ui.button("Trace").accessible_name(format!("Trace {label}"));
+                    if trace.gained_focus() {
+                        trace.scroll_to_me(None);
+                    }
+                    if trace.clicked() {
+                        self.select_module(None);
+                        self.selected_wire = Some(*link);
+                        self.view.reveal_wire = true;
+                        ui.close();
+                        ui.ctx().request_repaint();
+                    }
                     let disconnect = ui
                         .button("Disconnect")
                         .accessible_name(format!("Disconnect {label}"));

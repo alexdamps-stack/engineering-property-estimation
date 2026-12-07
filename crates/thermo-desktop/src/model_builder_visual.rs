@@ -135,6 +135,9 @@ pub(crate) fn draw_wire(
     invalid: bool,
     theme: &Theme,
 ) {
+    if !painter.clip_rect().is_positive() {
+        return;
+    }
     let Some(end) = points.last().copied() else {
         return;
     };
@@ -148,20 +151,37 @@ pub(crate) fn draw_wire(
     };
     let stroke = Stroke::new(WIRE_WIDTH, ink);
     match kind {
-        PortKind::Scalar => painter.extend(Shape::dotted_line(points, ink, 5.0, 1.15)),
         PortKind::Material => {
             painter.line(points.to_vec(), stroke);
         }
-        PortKind::Energy => painter.extend(Shape::dashed_line(points, stroke, 7.0, 4.0)),
+        PortKind::Scalar | PortKind::Energy => {
+            // Project positions can be far off screen. Generate marks only for
+            // visible runs so a long wire never allocates millions of shapes.
+            let clip = painter.clip_rect().expand(12.0);
+            let paint_run = |run: &[Pos2]| match kind {
+                PortKind::Scalar => painter.extend(Shape::dotted_line(run, ink, 5.0, 1.15)),
+                _ => painter.extend(Shape::dashed_line(run, stroke, 7.0, 4.0)),
+            };
+            if points.iter().all(|&point| clip.contains(point)) {
+                paint_run(points);
+            } else {
+                for segment in points.windows(2) {
+                    if clip.intersects(Rect::from_two_pos(segment[0], segment[1])) {
+                        paint_run(&[clip.clamp(segment[0]), clip.clamp(segment[1])]);
+                    }
+                }
+            }
+        }
     }
 
     // Keep the open arrow just clear of the receiving port at the anchor.
     let segment = end - previous;
-    if segment.length() >= 16.0 {
+    let wing = (segment.length() - 7.0).clamp(0.0, 5.0);
+    if wing >= 2.0 {
         let direction = segment.normalized();
         let tip = end - direction * 7.0;
-        let back = tip - direction * 5.0;
-        let side = vec2(-direction.y, direction.x) * 2.5;
+        let back = tip - direction * wing;
+        let side = vec2(-direction.y, direction.x) * (wing / 2.0);
         painter.line(vec![back + side, tip, back - side], stroke);
     }
 

@@ -18,6 +18,8 @@ use crate::model_builder_visual::{PortKind, PortState, draw_card, draw_port, dra
 use crate::symbols::Theme;
 use crate::view::distance_to_polyline;
 
+mod routing;
+
 const CARD_WIDTH: f32 = 234.0;
 const HEADER_HEIGHT: f32 = 36.0;
 const PORT_ROW: f32 = 26.0;
@@ -44,6 +46,7 @@ pub(super) struct View {
     nudge: Option<(Id, Key, Id)>,
     nudge_generation: u64,
     pub(super) fit: bool,
+    pub(super) reveal_wire: bool,
 }
 
 impl Default for View {
@@ -60,6 +63,7 @@ impl Default for View {
             nudge: None,
             nudge_generation: 0,
             fit: true,
+            reveal_wire: false,
         }
     }
 }
@@ -511,18 +515,39 @@ impl ModelBuilder {
             }
         }
         let route_bounds = rect.expand(32.0);
+        let obstacles: Vec<_> = cards.values().copied().collect();
         let wires: Vec<_> = assembly
             .links
             .iter()
             .filter_map(|&link| {
                 let from = centers.get(&(link.from.module, link.from.port, true))?;
                 let to = centers.get(&(link.to.module, link.to.port, false))?;
-                Some((
-                    link,
-                    wire_path(route_bounds.clamp(*from), route_bounds.clamp(*to)),
-                ))
+                let path = routing::around_cards(
+                    *from,
+                    *to,
+                    cards[&link.from.module],
+                    cards[&link.to.module],
+                    &obstacles,
+                )
+                // A card can be dragged directly over a port.
+                .unwrap_or_else(|| {
+                    wire_path(route_bounds.clamp(*from), route_bounds.clamp(*to)).to_vec()
+                });
+                Some((link, path))
             })
             .collect();
+        if std::mem::take(&mut self.view.reveal_wire)
+            && let Some((_, path)) = wires
+                .iter()
+                .find(|(link, _)| Some(*link) == self.selected_wire)
+        {
+            let bounds = Rect::from_points(path);
+            if !rect.shrink(12.0).contains_rect(bounds) {
+                self.view.origin += rect.center() - bounds.center();
+            }
+            background.request_focus();
+            ui.ctx().request_repaint();
+        }
         let wire_at = |point| {
             if cards.values().any(|card| card.contains(point)) {
                 return None;
@@ -977,6 +1002,16 @@ impl ModelBuilder {
                     Some(Err(_)) => PortState::Invalid,
                     None if self.output == Some(end)
                         || self.view.connecting == Some((end, direction)) =>
+                    {
+                        PortState::Focused
+                    }
+                    None if self.selected_wire.is_some_and(|link| {
+                        if direction == PortDirection::Outlet {
+                            link.from == end
+                        } else {
+                            link.to == end
+                        }
+                    }) =>
                     {
                         PortState::Focused
                     }
