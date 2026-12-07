@@ -927,7 +927,8 @@ impl LegacyReactorSpec {
                         (
                             add(ReactionDefinition::Conversion(coefficients_from(
                                 r.coefficients,
-                            ))),
+                            )))
+                            .to_string(),
                             r.extent,
                         )
                     })

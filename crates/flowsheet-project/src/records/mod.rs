@@ -254,7 +254,8 @@ pub(crate) enum SpecRecord {
     },
     ConversionReactor {
         reaction_set: Option<u64>,
-        extents: BTreeMap<u64, ExtentRecord>,
+        // JSON object keys stay strings when serde buffers this tagged record.
+        extents: BTreeMap<String, ExtentRecord>,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
     },
@@ -602,7 +603,7 @@ impl From<&UnitSpec> for SpecRecord {
                 reaction_set: reaction_set.map(|id| id.0),
                 extents: extents
                     .iter()
-                    .map(|(id, e)| (id.0, e.clone().into()))
+                    .map(|(id, e)| (id.0.to_string(), e.clone().into()))
                     .collect(),
                 thermal: thermal_record(thermal),
                 pressure_drop_pa,
@@ -808,8 +809,15 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 reaction_set: reaction_set.map(ReactionSetId),
                 extents: extents
                     .into_iter()
-                    .map(|(id, e)| (ReactionId(id), e.into()))
-                    .collect(),
+                    .map(|(key, extent)| {
+                        let id: u64 = key
+                            .parse()
+                            .ok()
+                            .filter(|id: &u64| id.to_string() == key)
+                            .ok_or_else(|| format!("invalid extent reaction ID {key:?}"))?;
+                        Ok::<_, String>((ReactionId(id), extent.into()))
+                    })
+                    .collect::<Result<_, _>>()?,
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
             },

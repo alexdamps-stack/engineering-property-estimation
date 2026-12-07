@@ -479,6 +479,17 @@ fn reactor_specifications_and_results_round_trip() {
         for old in [1, 2, 3] {
             let mut older: serde_json::Value = serde_json::from_str(&text).unwrap();
             older["format_version"] = old.into();
+            if kind == UnitKind::ConversionReactor {
+                let coefficients =
+                    older["reaction_library"]["reactions"]["1"]["definition"]["reaction"].clone();
+                let spec = older["units"][1]["spec"].as_object_mut().unwrap();
+                spec.remove("reaction_set");
+                let extents = spec.remove("extents").unwrap();
+                spec.insert(
+                    "reactions".into(),
+                    json!([{"coefficients": coefficients, "extent": extents["1"]}]),
+                );
+            }
             older.as_object_mut().unwrap().remove("reaction_library");
             let err = Project::from_json(&older.to_string()).unwrap_err();
             assert!(
