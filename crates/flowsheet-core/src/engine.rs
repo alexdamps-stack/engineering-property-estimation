@@ -1462,6 +1462,7 @@ fn calculate_unit(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            ..
         } if zero(&inputs[0]) || zero(&inputs[1]) => {
             if matches!(
                 thermal,
@@ -1520,6 +1521,7 @@ fn calculate_unit(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            ..
         } => {
             let hot = state(&inputs[0])?;
             let cold = state(&inputs[1])?;

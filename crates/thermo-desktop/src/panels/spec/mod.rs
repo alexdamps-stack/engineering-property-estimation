@@ -22,6 +22,7 @@ use crate::units::{Quantity, UnitDisplay, starting_value};
 
 mod column_reference_catalog;
 pub(super) mod columns;
+mod heat_exchanger_sizing;
 mod heat_transport;
 mod multiphase;
 mod reactors;
@@ -232,6 +233,7 @@ pub(super) fn spec_form(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            sizing,
         } => {
             let current = match thermal {
                 ExchangerSpec::HotOutletTemperature(_) => 0,
@@ -302,6 +304,7 @@ pub(super) fn spec_form(
                 Quantity::PressureDrop,
                 u,
             );
+            heat_exchanger_sizing::form(ui, sizing, u);
         }
         UnitSpec::Pressurize { .. } | UnitSpec::Expand { .. } => rotating::core_form(ui, spec, u),
     }

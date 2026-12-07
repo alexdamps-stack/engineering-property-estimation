@@ -264,6 +264,7 @@ fn exchanger(
             thermal,
             hot_pressure_drop_pa: drops[0],
             cold_pressure_drop_pa: drops[1],
+            sizing: None,
         },
     );
     let mut feeds = FeedCompositions::new();
@@ -1161,6 +1162,7 @@ fn zero_flow_streams_pass_through_downstream_units() {
             thermal,
             hot_pressure_drop_pa: 1e5,
             cold_pressure_drop_pa: 2e5,
+            sizing: None,
         };
         fs.set_spec(ex, spec(ExchangerSpec::Duty(Some(0.0))));
         for i in 0..2 {

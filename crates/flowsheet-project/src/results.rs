@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use flowsheet_core::units::heat_transport::ExchangerZonePinch;
-use flowsheet_core::units::multiphase::ThreePhaseSeparatorSizing;
-use flowsheet_core::units::multiphase::DecanterSizingResult;
+use flowsheet_core::units::heat_transport::{
+    ExchangerZonePinch, HeatExchangerSizingEstimate, HeatExchangerSizingIssue,
+};
+use flowsheet_core::units::multiphase::{DecanterSizingResult, ThreePhaseSeparatorSizing};
 use flowsheet_core::units::simple_logical::TankSizing;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
 use property_packages::FlowsheetPackage;
@@ -259,6 +260,10 @@ pub struct UnitResult {
     /// Full-span zone pinch of a multi-stream exchanger, when calculated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exchanger_zone_pinch: Option<ExchangerZonePinchResult>,
+    /// Optional post-solve FEL estimate, or the reason sizing is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat_exchanger_sizing:
+        Option<Result<HeatExchangerSizingEstimate, HeatExchangerSizingIssue>>,
     /// Material and enthalpy crossing the modeled flowsheet boundary at this unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_exchange: Option<MaterialExchangeResult>,
@@ -1115,6 +1120,7 @@ impl ResultSet {
                         duty_w: u.duty_w,
                         transferred_duty_w: u.transferred_duty_w,
                         exchanger_zone_pinch: u.exchanger_zone_pinch.map(Into::into),
+                        heat_exchanger_sizing: None,
                         material_exchange: u.material_exchange.as_ref().map(|x| {
                             MaterialExchangeResult {
                                 molar_flow_mol_s: x.molar_flow_mol_s,
@@ -1417,6 +1423,9 @@ impl ResultSet {
                     .is_some_and(|r| bad(r.input_mol_s) || bad(r.residual_mol_s))
                 || u.exchanger_zone_pinch
                     .is_some_and(|p| bad(p.temperature_difference_k) || bad(p.duty_fraction))
+                || u.heat_exchanger_sizing
+                    .as_ref()
+                    .is_some_and(|r| r.as_ref().is_ok_and(|r| r.numbers().into_iter().any(bad)))
                 || u.spreadsheet.as_ref().is_some_and(|cells| {
                     cells
                         .values()

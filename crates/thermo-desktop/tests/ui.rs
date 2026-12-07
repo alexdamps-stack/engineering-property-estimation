@@ -11277,6 +11277,7 @@ fn exchanger_app() -> (FlowsheetApp, UnitId) {
             thermal: flowsheet_core::ExchangerSpec::Duty(Some(1000.0)),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     fs.connect(PortRef::new(hot, 0), PortRef::new(ex, 0))
@@ -11339,6 +11340,23 @@ fn exchanger_shows_transferred_duty_in_display_units() {
         .transferred_duty_w = None;
     h.run();
     h.get_by_label("not stored — recalculate");
+}
+
+#[test]
+fn exchanger_sizing_is_opt_in_and_displays_missing_basis_after_solve() {
+    use egui::accesskit::Role;
+
+    let (mut app, ex) = exchanger_app();
+    app.editor_mut().selection = Some(Selection::Unit(ex));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("FEL sizing").click();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Design U");
+    h.get_by_role_and_label(Role::SpinButton, "LMTD correction factor");
+    solve_now(h.state_mut());
+    h.run();
+    h.get_by_label("FEL sizing unavailable");
+    h.get_by_label("Transferred duty (hot to cold)");
 }
 
 #[test]

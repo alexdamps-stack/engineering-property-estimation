@@ -412,6 +412,7 @@ fn legacy_exchanger_fixed_approaches_round_trip_and_close_both_passes() {
                 thermal,
                 hot_pressure_drop_pa: 20_000.0,
                 cold_pressure_drop_pa: 15_000.0,
+                sizing: None,
             },
         );
         let json = project.to_json().unwrap();

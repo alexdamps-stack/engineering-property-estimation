@@ -12,6 +12,7 @@ use crate::unit::{
 mod air_cooler;
 mod air_cooler_fan;
 mod fired_heater;
+mod heat_exchanger_sizing;
 mod multi_stream_exchanger;
 mod pipe_segment;
 mod relief_valve;
@@ -19,6 +20,10 @@ mod relief_valve;
 pub use air_cooler::{AirCoolerAirSide, AirCoolerOperatingPoint, AirCoolerSpec, AirCoolerThermal};
 pub use air_cooler_fan::AirCoolerFanRating;
 pub use fired_heater::FiredHeaterSpec;
+pub use heat_exchanger_sizing::{
+    HeatExchangerSizingBasis, HeatExchangerSizingEstimate, HeatExchangerSizingIssue,
+    size_heat_exchanger,
+};
 pub use multi_stream_exchanger::{
     ExchangerPassDirection, ExchangerPassSpec, ExchangerPassThermal, ExchangerZonePinch,
     MAX_PASSES, MultiStreamExchangerSpec,

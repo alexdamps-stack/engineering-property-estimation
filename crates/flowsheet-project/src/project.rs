@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::heat_transport::size_heat_exchanger;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
     FeedCompositions, Flowsheet, PortRef, ReactionLibrary, SolveProgress, Stream, StreamId, Unit,
@@ -852,7 +853,7 @@ pub(crate) fn feed_compositions(
 pub fn solve_project(
     project: &Project,
     package: &PreparedPackage,
-    progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     solved_at_unix_s: u64,
 ) -> Result<ResultSet, SolveFailure> {
     if package.selection() != &project.package {
@@ -909,11 +910,13 @@ pub fn solve_project(
             package.package(),
             alternate.package(),
             &feeds,
-            progress,
+            &mut progress,
         ),
-        None => project
-            .flowsheet
-            .solve_network_with_progress(package.package(), &feeds, progress),
+        None => {
+            project
+                .flowsheet
+                .solve_network_with_progress(package.package(), &feeds, &mut progress)
+        }
     }
     .map_err(|e| SolveFailure {
         unit: e.unit,
@@ -970,6 +973,43 @@ pub fn solve_project(
         };
         result.separator_sizing =
             Some(basis.evaluate(outlet(1), outlet(2), outlet_package.package()));
+    }
+    for unit in project.flowsheet.units() {
+        if let UnitSpec::HeatExchanger {
+            sizing: Some(basis),
+            ..
+        } = unit.spec
+        {
+            if progress(SolveProgress {
+                iteration: calc.recycle.as_ref().map_or(0, |r| r.iterations),
+                completed: calc.order.len(),
+                total: calc.order.len(),
+                unit: unit.id,
+            })
+            .is_break()
+            {
+                return Err(SolveFailure {
+                    unit: None,
+                    field: None,
+                    message: "Calculation cancelled; no results were produced.".into(),
+                    cancelled: true,
+                });
+            }
+            let unit_package = if calc.unit_uses_alternate_package(unit.id) {
+                alternate.expect("solved alternate package region")
+            } else {
+                package
+            };
+            if let Some(result) = results.units.get_mut(&unit.id) {
+                result.heat_exchanger_sizing = Some(size_heat_exchanger(
+                    &project.flowsheet,
+                    &calc,
+                    unit.id,
+                    unit_package.package(),
+                    basis,
+                ));
+            }
+        }
     }
     Ok(results)
 }

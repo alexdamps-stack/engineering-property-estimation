@@ -5,7 +5,8 @@ mod heater_sizing;
 
 use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::heat_transport::{
-    AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
+    AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal, HeatExchangerSizingEstimate,
+    HeatExchangerSizingIssue,
 };
 use flowsheet_core::units::multiphase::DecanterSizingResult;
 use flowsheet_core::units::separator_sizing::SeparatorSizingResult;
@@ -496,6 +497,77 @@ fn quantity_readout(ui: &mut Ui, units: UnitDisplay, q: Quantity, si: f64, stale
     }
 }
 
+fn exchanger_sizing_results(
+    ui: &mut Ui,
+    sizing: &Result<HeatExchangerSizingEstimate, HeatExchangerSizingIssue>,
+    units: UnitDisplay,
+    stale: bool,
+) {
+    let estimate = match sizing {
+        Ok(estimate) => estimate,
+        Err(issue) => {
+            ui.label("FEL sizing unavailable");
+            result_warning(ui, issue.message(), stale);
+            ui.end_row();
+            return;
+        }
+    };
+    use Quantity::{Area, Fraction, TemperatureDifference, ThermalConductance};
+    for (label, quantity, value) in [
+        (
+            "Hot-end approach",
+            TemperatureDifference,
+            estimate.hot_end_approach_k,
+        ),
+        (
+            "Cold-end approach",
+            TemperatureDifference,
+            estimate.cold_end_approach_k,
+        ),
+        (
+            "Minimum sampled approach",
+            TemperatureDifference,
+            estimate.minimum_sampled_approach_k,
+        ),
+        (
+            "Pinch location (duty from cold end)",
+            Fraction,
+            estimate.minimum_approach_duty_fraction,
+        ),
+        (
+            "Maximum sampled profile deviation",
+            TemperatureDifference,
+            estimate.maximum_sampled_profile_deviation_k,
+        ),
+        (
+            "Counterflow LMTD",
+            TemperatureDifference,
+            estimate.counterflow_lmtd_k,
+        ),
+        (
+            "Corrected LMTD",
+            TemperatureDifference,
+            estimate.corrected_lmtd_k,
+        ),
+        (
+            "Effective UA (F × U × A)",
+            ThermalConductance,
+            estimate.effective_ua_w_k,
+        ),
+        (
+            "Required UA (U × A)",
+            ThermalConductance,
+            estimate.required_ua_w_k,
+        ),
+        ("Calculated FEL area", Area, estimate.calculated_area_m2),
+        ("FEL area with margin", Area, estimate.area_with_margin_m2),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+}
+
 fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fps: &Fingerprints) {
     let theme = Theme::for_ui(ui);
     let u = ed.display();
@@ -730,6 +802,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ui.label(RichText::new("not stored — recalculate").weak());
                     }
                     ui.end_row();
+                }
+                if let Some(sizing) = &r.heat_exchanger_sizing {
+                    exchanger_sizing_results(ui, sizing, u, stale);
                 }
                 if !stale {
                     let approach = match unit.map(|x| &x.spec) {

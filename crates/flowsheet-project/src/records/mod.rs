@@ -8,6 +8,7 @@
 //! `#[serde(default)]` behind version 4; only the integrator bumps
 //! [`crate::FORMAT_VERSION`] (`docs/a17-architecture.md`).
 
+use flowsheet_core::units::heat_transport::HeatExchangerSizingBasis;
 use flowsheet_core::{
     EnergySourceDuty, ExchangerSpec, MAX_IDENTIFIER, MixerPressure, PressureRise, PressureSpec,
     ReactionExtent, ReactionId, ReactionSetId, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -245,6 +246,8 @@ pub(crate) enum SpecRecord {
         thermal: ExchangerRecord,
         hot_pressure_drop_pa: f64,
         cold_pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<HeatExchangerSizingBasis>,
     },
     Pressurize {
         pressure: PressureRecord,
@@ -374,7 +377,8 @@ impl SpecRecord {
                 thermal: t,
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
-            } => vec![
+                sizing,
+            } => [
                 match *t {
                     ExchangerRecord::HotOutletTemperatureK(v)
                     | ExchangerRecord::ColdOutletTemperatureK(v)
@@ -384,7 +388,10 @@ impl SpecRecord {
                 },
                 Some(*hot_pressure_drop_pa),
                 Some(*cold_pressure_drop_pa),
-            ],
+            ]
+            .into_iter()
+            .chain(sizing.iter().flat_map(|basis| basis.numbers()))
+            .collect(),
             SpecRecord::Pressurize {
                 pressure: p,
                 efficiency,
@@ -571,6 +578,7 @@ impl From<&UnitSpec> for SpecRecord {
                 thermal,
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
+                sizing,
             } => SpecRecord::HeatExchanger {
                 thermal: match thermal {
                     ExchangerSpec::HotOutletTemperature(t) => {
@@ -585,6 +593,7 @@ impl From<&UnitSpec> for SpecRecord {
                 },
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
+                sizing,
             },
             UnitSpec::Pressurize {
                 pressure,
@@ -778,6 +787,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 thermal,
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
+                sizing,
             } => UnitSpec::HeatExchanger {
                 thermal: match thermal {
                     ExchangerRecord::HotOutletTemperatureK(t) => {
@@ -792,6 +802,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 },
                 hot_pressure_drop_pa,
                 cold_pressure_drop_pa,
+                sizing,
             },
             SpecRecord::Pressurize {
                 pressure,

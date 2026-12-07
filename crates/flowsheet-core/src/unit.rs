@@ -14,6 +14,7 @@ use std::fmt;
 
 use crate::{KineticOptions, ReactionId, ReactionKind, ReactionSetId, ResolvedReactions};
 
+use crate::units::heat_transport::HeatExchangerSizingBasis;
 use crate::units::{
     self, ColumnSpec, GroupSpec, HeatTransportSpec, MultiphaseSpec, RotatingSpec,
     SimpleLogicalSpec, SolidsSpec,
@@ -791,6 +792,7 @@ fn core_default_spec(kind: UnitKind) -> UnitSpec {
             thermal: ExchangerSpec::HotOutletTemperature(None),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: 0.0,
+            sizing: None,
         },
         _ => unreachable!("{kind:?} is not a core kind"),
     }
@@ -960,6 +962,8 @@ pub enum UnitSpec {
         hot_pressure_drop_pa: f64,
         /// Cold-side pressure drop in Pa.
         cold_pressure_drop_pa: f64,
+        /// Optional FEL sizing basis evaluated after the project solve.
+        sizing: Option<HeatExchangerSizingBasis>,
     },
     /// Pump or compressor (calculation owned by the rotating group).
     Pressurize {
@@ -2379,6 +2383,7 @@ mod tests {
             thermal: ExchangerSpec::Duty(Some(-1.0)),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: -5.0,
+            sizing: None,
         };
         assert_eq!(
             fields(hx),

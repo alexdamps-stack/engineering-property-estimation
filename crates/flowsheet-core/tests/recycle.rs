@@ -542,6 +542,7 @@ fn feed_effluent_exchanger(
             thermal: ExchangerSpec::HotOutletTemperature(Some(345.0)),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     fs.set_spec(
@@ -662,6 +663,7 @@ fn exchanger_sides_do_not_create_a_material_feed_for_a_closed_loop() {
                         thermal: ExchangerSpec::Duty(Some(0.0)),
                         hot_pressure_drop_pa: 0.0,
                         cold_pressure_drop_pa: 0.0,
+                        sizing: None,
                     },
                 );
                 fs.set_spec(
@@ -711,6 +713,7 @@ fn exchanger_sides_do_not_create_a_material_feed_for_a_closed_loop() {
                         thermal: ExchangerSpec::Duty(Some(1000.0)),
                         hot_pressure_drop_pa: 0.0,
                         cold_pressure_drop_pa: 0.0,
+                        sizing: None,
                     },
                 );
                 let empty = [(tear, start(&pkg, 0.0, 350.0))].into();
