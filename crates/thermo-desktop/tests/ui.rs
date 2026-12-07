@@ -4569,7 +4569,10 @@ fn module_graph_pointer_gestures_preserve_group_and_wire_undo() {
     let from = "Output Heat-transfer law · Q (W)";
     let to = "Input Material/energy balance · Q (W)";
     let initial_links = link_count(&h);
-    let wire_pos = position(&h, wire);
+    // At this stage the middle runs can overlap. Click the receiving stub,
+    // which is separated from the other wires by the card's port spacing.
+    let balance = h.get_by_label("Select Material/energy balance").rect();
+    let wire_pos = egui::pos2(balance.left() - 10.0, position(&h, to).y);
     click_at(&mut h, wire_pos);
     assert_eq!(
         h.get_by_label(wire).accesskit_node().data().is_selected(),
