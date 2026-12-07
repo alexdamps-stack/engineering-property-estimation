@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use flowsheet_core::units::heat_transport::ExchangerZonePinch;
 use flowsheet_core::units::multiphase::ThreePhaseSeparatorSizing;
+use flowsheet_core::units::multiphase::DecanterSizingResult;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
 use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
@@ -278,6 +279,9 @@ pub struct UnitResult {
     /// Optional FEL sizing result or its diagnostic for a three-phase separator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub three_phase_separator_sizing: Option<ThreePhaseSeparatorSizing>,
+    /// Standalone decanter FEL estimate or a sizing-specific diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decanter_sizing: Option<DecanterSizingResult>,
     /// Pump, compressor, expander or multistage compressor stages and power
     /// (A14, #182; added behind format version 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1120,6 +1124,7 @@ impl ResultSet {
                         liquid_extractor: u.liquid_extractor.as_ref().map(Into::into),
                         three_phase_column: u.three_phase_column.as_ref().map(Into::into),
                         three_phase_separator_sizing: u.three_phase_separator_sizing.clone(),
+                        decanter_sizing: u.decanter_sizing.clone(),
                         rotating: u.rotating.as_ref().map(Into::into),
                         relief_valve: u.relief_valve.map(|r| ReliefNozzleEstimate {
                             ideal_throat_area_m2: r.ideal_throat_area_m2,
@@ -1453,6 +1458,9 @@ impl ResultSet {
                 || u.three_phase_separator_sizing
                     .as_ref()
                     .is_some_and(|r| r.numbers().any(bad))
+                || u.decanter_sizing
+                    .as_ref()
+                    .is_some_and(|r| r.as_ref().is_ok_and(|estimate| estimate.numbers().any(bad)))
                 || u.rotating.as_ref().is_some_and(|r| r.numbers().any(bad))
                 || u.relief_valve.is_some_and(|r| {
                     bad(r.ideal_throat_area_m2) || bad(r.critical_back_pressure_pa)

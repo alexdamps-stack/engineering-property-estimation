@@ -1,0 +1,17 @@
+# Decanter gravity sizing for FEL-1 and FEL-2
+
+On a standalone **Decanter**, choose **Specifications → FEL sizing → Horizontal gravity settling**. Select the continuous liquid by outlet identity. The other liquid is dispersed in that phase. Enter a positive design settling or rising speed in m/s, a positive holdup time in seconds for each liquid, and the design load and interface area factors. Both factors must be at least one. Enter one when no margin is intended.
+
+The design speed is the magnitude of the droplet velocity relative to the selected continuous liquid. Supply a value from a qualified basis for the fluid pair, temperature, pressure, droplet population and design throughput. Dispersed light liquid rises through continuous heavy liquid, while dispersed heavy liquid settles through continuous light liquid. Apply the screen separately to each credible operating case when the continuous phase can change.
+
+The estimate uses the light and heavy liquid mass rates from the solved outlets. Supply each liquid's density in kg/m³ at the flash outlet conditions, or leave the override blank to use the property package's engineering liquid density. The result identifies the density source and reports the package's validity when applicable. Missing engineering densities require an override. Extrapolated densities, inconsistent density order, and cases with an absent liquid produce a sizing diagnostic.
+
+## Calculation
+
+- For each liquid, divide the solved mass rate by its density to get the volumetric rate in m³/s. Multiply by the design load factor to get the design volumetric rate.
+- The required interface area in m² is the design volumetric rate of the continuous liquid divided by the design droplet speed, multiplied by the area factor. For ideal horizontal plug flow with uniform width and continuous layer depth, the hydraulic residence time is interface area times layer depth divided by continuous flow. The droplet crossing time is layer depth divided by droplet speed. Equating the two times yields the area before the area factor.
+- Multiply each design volumetric rate by its holdup time to get the working holdup in m³. The total is the sum of the two liquid inventories. Check both area and holdup when choosing vessel geometry.
+
+This area criterion assumes a steady two-liquid load, fixed continuous phase, uniform horizontal through-flow and a settling-controlled dispersion. It excludes coalescence-limited capacity, dispersion-band volume, phase inversion, internals, weirs, headspace, surge allowances and mechanical design. A design speed qualified for the case is essential because the LLE flash predicts equilibrium splits and the screen assumes the supplied velocity. Experiments on a continuous gravity settler measured how inlet droplet size distribution and settler geometry affect the dispersion band and phase disengagement. [Thaker et al., *Experimental investigations of liquid–liquid disengagement in a continuous gravity settler*](https://pure.ul.ie/en/publications/experimental-investigations-of-liquidliquid-disengagement-in-a-co/)
+
+The normal project solve reports density sources, design flows, area and holdups under **Results**. A sizing issue is reported there while the decanter continues to return its flash duty, outlets and balances. The SI basis is stored as the optional `sizing` object in the decanter unit specification, and the snapshot stores `decanter_sizing` in the unit result.

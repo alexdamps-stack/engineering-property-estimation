@@ -16,8 +16,9 @@ use flowsheet_core::units::columns::packing::{
     PackedSectionBasis, PackedSectionSpec, StageRounding,
 };
 use flowsheet_core::units::multiphase::{
-    DecanterReflux, ExtractorInternals, ExtractorThermal, FeedPhase, LiquidExtractorSpec,
-    MultiphaseSeparatorSpec, PhaseReflux, ThreePhaseColumnSpec, ThreePhaseSeparatorSizingSpec,
+    DecanterReflux, DecanterSizingBasis, DecanterSpec, ExtractorInternals, ExtractorThermal,
+    FeedPhase, LiquidExtractorSpec, MultiphaseSeparatorSpec, PhaseReflux, ThreePhaseColumnSpec,
+    ThreePhaseSeparatorSizingSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +42,8 @@ pub(crate) enum MultiphaseRecord {
         thermal: ThermalRecord,
         #[serde(default)]
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<DecanterSizingBasis>,
     },
     ThreePhaseColumn {
         /// `None` (a drawn-only record) opens with five ideal trays.
@@ -319,24 +322,26 @@ impl MultiphaseRecord {
                 thermal,
                 pressure_drop_pa,
                 sizing,
-            } => vessel_numbers(*thermal, *pressure_drop_pa)
-                .into_iter()
+            } => vessel_numbers(thermal, *pressure_drop_pa)
                 .chain(sizing.iter().flat_map(|basis| basis.numbers()))
                 .collect(),
             Self::Decanter {
                 thermal,
                 pressure_drop_pa,
-            } => vessel_numbers(*thermal, *pressure_drop_pa),
+                sizing,
+            } => vessel_numbers(thermal, *pressure_drop_pa)
+                .chain(sizing.iter().flat_map(DecanterSizingBasis::numbers))
+                .collect(),
         }
     }
 }
 
-fn vessel_numbers(thermal: ThermalRecord, pressure_drop_pa: f64) -> Vec<f64> {
-    let mut out = vec![pressure_drop_pa];
-    if let ThermalRecord::OutletTemperatureK(Some(t)) | ThermalRecord::DutyW(Some(t)) = thermal {
-        out.push(t);
-    }
-    out
+fn vessel_numbers(thermal: &ThermalRecord, pressure_drop_pa: f64) -> impl Iterator<Item = f64> {
+    let thermal_number = match *thermal {
+        ThermalRecord::OutletTemperatureK(t) | ThermalRecord::DutyW(t) => t,
+        _ => None,
+    };
+    std::iter::once(pressure_drop_pa).chain(thermal_number)
 }
 
 impl From<&MultiphaseSpec> for MultiphaseRecord {
@@ -348,8 +353,9 @@ impl From<&MultiphaseSpec> for MultiphaseRecord {
                 sizing: s.sizing,
             },
             MultiphaseSpec::Decanter(s) => Self::Decanter {
-                thermal: thermal_record(s.thermal),
-                pressure_drop_pa: s.pressure_drop_pa,
+                thermal: thermal_record(s.vessel.thermal),
+                pressure_drop_pa: s.vessel.pressure_drop_pa,
+                sizing: s.sizing,
             },
             MultiphaseSpec::ThreePhaseColumn(c) => Self::ThreePhaseColumn {
                 internals: Some(c.internals.into()),
@@ -395,10 +401,14 @@ impl TryFrom<MultiphaseRecord> for MultiphaseSpec {
             MultiphaseRecord::Decanter {
                 thermal,
                 pressure_drop_pa,
-            } => Self::Decanter(MultiphaseSeparatorSpec {
-                thermal: separator_thermal(thermal)?,
-                pressure_drop_pa,
-                sizing: None,
+                sizing,
+            } => Self::Decanter(DecanterSpec {
+                vessel: MultiphaseSeparatorSpec {
+                    thermal: separator_thermal(thermal)?,
+                    pressure_drop_pa,
+                    sizing: None,
+                },
+                sizing,
             }),
             MultiphaseRecord::ThreePhaseColumn {
                 internals,

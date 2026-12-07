@@ -2,7 +2,9 @@
 use crate::reaction::{self, Chemistry, ReactionBalance, ReactionComponentFlow, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
-use crate::units::multiphase::MultiphaseSeparatorSpec;
+use crate::units::multiphase::{
+    DecanterSizingResult, DecanterSpec, MultiphaseSeparatorSpec, decanter,
+};
 use crate::units::simple_logical::{
     AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec,
     SpreadsheetResults, SpreadsheetSpec, audit,
@@ -139,6 +141,8 @@ pub struct UnitCalculation {
     pub three_phase_column: Option<units::multiphase::ThreePhaseColumnResult>,
     /// Optional FEL sizing screen for a three-phase separator.
     pub three_phase_separator_sizing: Option<units::multiphase::ThreePhaseSeparatorSizing>,
+    /// Optional FEL sizing report for the solved standalone decanter.
+    pub decanter_sizing: Option<DecanterSizingResult>,
     /// Stages, isentropic states and shaft power of a rotating machine.
     pub rotating: Option<units::rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
@@ -839,6 +843,13 @@ impl Flowsheet {
                     .map_err(|e| fail(id, e))?,
                 )
             };
+            let decanter_sizing = match spec {
+                UnitSpec::Multiphase(MultiphaseSpec::Decanter(s)) => s
+                    .sizing
+                    .as_ref()
+                    .map(|basis| decanter::size(basis, &outlets, package)),
+                _ => None,
+            };
             transfer_energy(&ports.energy, duty_w, &energy, &mut report.energy_streams)
                 .map_err(|e| fail(id, e))?;
             if let Some(cache) = reusable
@@ -863,6 +874,7 @@ impl Flowsheet {
                     liquid_extractor,
                     three_phase_column,
                     three_phase_separator_sizing,
+                    decanter_sizing,
                     rotating,
                     relief_valve,
                     equation_values,
@@ -1043,8 +1055,12 @@ pub(crate) fn validate_empty_thermal_spec(
                 thermal: SeparatorThermal::Duty(Some(q)),
                 ..
             })
-            | MultiphaseSpec::Decanter(MultiphaseSeparatorSpec {
-                thermal: SeparatorThermal::Duty(Some(q)),
+            | MultiphaseSpec::Decanter(DecanterSpec {
+                vessel:
+                    MultiphaseSeparatorSpec {
+                        thermal: SeparatorThermal::Duty(Some(q)),
+                        ..
+                    },
                 ..
             }),
         )

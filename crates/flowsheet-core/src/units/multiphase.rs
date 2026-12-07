@@ -10,6 +10,11 @@ use property_packages::MultiphaseEquilibrium;
 use super::{CalcContext, GroupSpec, UnitInputs, UnitOutput, kind_info};
 use crate::unit::{CalculationStatus, KindInfo, PaletteCategory, PortSpec, SpecIssue, UnitKind};
 
+pub(crate) mod decanter;
+pub use decanter::{
+    DecanterEstimate, DecanterLiquid, DecanterLiquidLoad, DecanterSizingBasis, DecanterSizingIssue,
+    DecanterSizingResult, DecanterSpec,
+};
 mod separator;
 pub use separator::MultiphaseSeparatorSpec;
 mod separator_sizing;
@@ -109,9 +114,6 @@ pub enum MultiphaseSpec {
 /// Three-phase separator specification (#176).
 pub type ThreePhaseSeparatorSpec = MultiphaseSeparatorSpec;
 
-/// Decanter specification (#177).
-pub type DecanterSpec = MultiphaseSeparatorSpec;
-
 /// Default specification of a multiphase kind.
 pub(crate) fn default_spec(kind: UnitKind) -> MultiphaseSpec {
     match kind {
@@ -135,7 +137,8 @@ impl GroupSpec for MultiphaseSpec {
 
     fn issues(&self) -> Vec<SpecIssue> {
         match self {
-            MultiphaseSpec::ThreePhaseSeparator(s) | MultiphaseSpec::Decanter(s) => s.issues(),
+            MultiphaseSpec::ThreePhaseSeparator(s) => s.issues(),
+            MultiphaseSpec::Decanter(s) => s.vessel.issues(),
             MultiphaseSpec::LiquidExtractor(s) => s.issues(),
             MultiphaseSpec::ThreePhaseColumn(s) => s.issues(),
         }
@@ -180,7 +183,7 @@ pub(crate) fn calculate(
                 .map(|basis| separator_sizing::screen(basis, &output.outlets, ctx.package()));
             Ok(output)
         }
-        MultiphaseSpec::Decanter(s) => separator::calculate(s, inputs.material, ctx, false),
+        MultiphaseSpec::Decanter(s) => separator::calculate(&s.vessel, inputs.material, ctx, false),
         MultiphaseSpec::LiquidExtractor(s) => {
             let (mut output, result) = extractor::calculate(s, inputs.material, ctx)?;
             output.liquid_extractor = Some(result);

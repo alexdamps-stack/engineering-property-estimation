@@ -5,6 +5,7 @@ use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
 };
+use flowsheet_core::units::multiphase::DecanterSizingResult;
 use flowsheet_core::units::separator_sizing::SeparatorSizingResult;
 use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec};
 use flowsheet_core::units::{HeatTransportSpec, SimpleLogicalSpec};
@@ -639,6 +640,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 }
                 if let Some(m) = &r.rotating {
                     rotating_rows(ui, u, stale, m);
+                }
+                if let Some(sizing) = &r.decanter_sizing {
+                    decanter_sizing_rows(ui, u, stale, sizing);
                 }
                 if let Some(relief) = &r.relief_valve {
                     ui.label(if relief.subcritical {
@@ -1595,6 +1599,78 @@ fn separator_sizing_rows(ui: &mut Ui, u: UnitDisplay, stale: bool, sizing: &Sepa
             ui.label(issue.message());
             ui.end_row();
         }
+    }
+}
+
+fn decanter_sizing_rows(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    stale: bool,
+    result: &DecanterSizingResult,
+) {
+    ui.label("Decanter FEL sizing");
+    let estimate = match result {
+        Ok(estimate) => {
+            ui.label(&estimate.method);
+            ui.end_row();
+            estimate
+        }
+        Err(issue) => {
+            ui.label(issue.to_string());
+            ui.end_row();
+            return;
+        }
+    };
+    ui.label("Continuous / dispersed");
+    ui.label(format!(
+        "{} / {}",
+        estimate.continuous_phase.label(),
+        estimate.dispersed_phase.label()
+    ));
+    ui.end_row();
+    for (label, quantity, value) in [
+        (
+            "Design settling or rising speed",
+            Quantity::Velocity,
+            estimate.settling_velocity_m_s,
+        ),
+        (
+            "Required interface area",
+            Quantity::Area,
+            estimate.required_interface_area_m2,
+        ),
+        (
+            "Total working holdup",
+            Quantity::Volume,
+            estimate.total_working_holdup_m3,
+        ),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+    for (name, load) in [
+        ("Light liquid", &estimate.light),
+        ("Heavy liquid", &estimate.heavy),
+    ] {
+        ui.label(format!("{name} design flow"));
+        quantity_readout(
+            ui,
+            units,
+            Quantity::VolumeFlow,
+            load.design_volumetric_flow_m3_s,
+            stale,
+        );
+        ui.end_row();
+        ui.label(format!("{name} working holdup"));
+        quantity_readout(ui, units, Quantity::Volume, load.working_holdup_m3, stale);
+        ui.end_row();
+        ui.label(format!("{name} sizing density"));
+        ui.horizontal(|ui| {
+            quantity_readout(ui, units, Quantity::Density, load.density_kg_m3, stale);
+            ui.label(&load.density_basis);
+        });
+        ui.end_row();
     }
 }
 

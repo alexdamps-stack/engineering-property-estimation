@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 
 use flowsheet_core::units::MultiphaseSpec;
 use flowsheet_core::units::multiphase::{
+    DecanterLiquid, DecanterSizingBasis, DecanterSizingIssue, DecanterSpec,
     MultiphaseSeparatorSpec, SeparatorLiquidDensitySource, SizingIssue, ThreePhaseSeparatorSizing,
     ThreePhaseSeparatorSizingSpec,
 };
@@ -89,7 +90,10 @@ impl VesselLine {
         };
         let spec = match fs.unit(self.vessel).unwrap().kind {
             UnitKind::ThreePhaseSeparator => MultiphaseSpec::ThreePhaseSeparator(spec),
-            UnitKind::Decanter => MultiphaseSpec::Decanter(spec),
+            UnitKind::Decanter => MultiphaseSpec::Decanter(DecanterSpec {
+                vessel: spec,
+                sizing: None,
+            }),
             _ => unreachable!(),
         };
         assert!(fs.set_spec(self.vessel, UnitSpec::Multiphase(spec)));
@@ -560,6 +564,115 @@ fn physical_nrtl_decanter_and_separator_match_tp_and_invariant_ph() {
 }
 
 #[test]
+fn decanter_sizing_uses_solved_outlet_loads_and_round_trips_as_a_report() {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    let tp = &fixture["physical_nrtl_tp"][0];
+    let pressure = tp["p"].as_f64().unwrap();
+    let mut line = VesselLine::new(
+        UnitKind::Decanter,
+        nrtl(),
+        numbers(&tp["z"]),
+        395.0,
+        pressure,
+        FLOW,
+    );
+    line.set(SeparatorThermal::OutletTemperature(tp["T"].as_f64()), 0.0);
+    let baseline = line.solve().unwrap();
+    assert!(baseline.units[&line.vessel].decanter_sizing.is_none());
+    let set_basis = |project: &mut Project, sizing| {
+        assert!(project.flowsheet.set_spec(
+            line.vessel,
+            UnitSpec::Multiphase(MultiphaseSpec::Decanter(DecanterSpec {
+                vessel: MultiphaseSeparatorSpec {
+                    thermal: SeparatorThermal::OutletTemperature(tp["T"].as_f64()),
+                    pressure_drop_pa: 0.0,
+                },
+                sizing: Some(sizing),
+            })),
+        ));
+    };
+    let mut basis = DecanterSizingBasis {
+        continuous_phase: Some(DecanterLiquid::Heavy),
+        settling_velocity_m_s: Some(0.005),
+        light_holdup_s: Some(60.0),
+        heavy_holdup_s: Some(120.0),
+        load_factor: Some(1.25),
+        area_factor: Some(1.5),
+        light_density_kg_m3: None,
+        heavy_density_kg_m3: None,
+    };
+    set_basis(&mut line.project, basis);
+    assert!(matches!(
+        line.solve().unwrap().units[&line.vessel].decanter_sizing.as_ref(),
+        Some(Err(DecanterSizingIssue::MissingData(message))) if message.contains("engineering density")
+    ));
+
+    basis.light_density_kg_m3 = Some(800.0);
+    basis.heavy_density_kg_m3 = Some(1000.0);
+    set_basis(&mut line.project, basis);
+    let solved = line.solve().unwrap();
+    line.check_balance(&solved);
+    let flash = &solved.units[&line.vessel];
+    assert_eq!(flash.duty_w, baseline.units[&line.vessel].duty_w);
+    assert_eq!(
+        flash.scaled_energy_residual,
+        baseline.units[&line.vessel].scaled_energy_residual
+    );
+    assert_ne!(flash.fingerprint, baseline.units[&line.vessel].fingerprint);
+    let estimate = flash.decanter_sizing.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(
+        estimate.method,
+        "Ideal horizontal gravity settling (FEL-1/FEL-2)"
+    );
+    assert_eq!(estimate.dispersed_phase, DecanterLiquid::Light);
+    for (id, sizing_load) in line.outlets.iter().zip([&estimate.light, &estimate.heavy]) {
+        let outlet = &solved.streams[id];
+        assert_eq!(outlet.state, baseline.streams[id].state);
+        assert_eq!(
+            outlet.molar_flow_mol_s,
+            baseline.streams[id].molar_flow_mol_s
+        );
+        assert_eq!(
+            sizing_load.design_volumetric_flow_m3_s,
+            outlet.mass_flow_kg_s / sizing_load.density_kg_m3 * 1.25,
+        );
+    }
+    assert_eq!(
+        estimate.required_interface_area_m2,
+        estimate.heavy.design_volumetric_flow_m3_s / 0.005 * 1.5,
+    );
+    line.project.results = Some(solved);
+    let saved = line.project.to_json().unwrap();
+    let reopened = Project::from_json(&saved).unwrap();
+    assert_eq!(reopened.to_json().unwrap(), saved);
+    line.project = reopened;
+    basis.heavy_density_kg_m3 = basis.light_density_kg_m3;
+    set_basis(&mut line.project, basis);
+    assert!(matches!(
+        line.solve().unwrap().units[&line.vessel].decanter_sizing.as_ref(),
+        Some(Err(DecanterSizingIssue::OutsideDomain(message))) if message.contains("density")
+    ));
+
+    basis.heavy_density_kg_m3 = Some(1000.0);
+    basis.settling_velocity_m_s = Some(0.0);
+    set_basis(&mut line.project, basis);
+    assert!(matches!(
+        line.solve().unwrap().units[&line.vessel].decanter_sizing.as_ref(),
+        Some(Err(DecanterSizingIssue::InvalidBasis(message))) if message.contains("settling velocity")
+    ));
+
+    basis.settling_velocity_m_s = Some(0.005);
+    set_basis(&mut line.project, basis);
+    line.project.feeds.insert(line.feed, vec![1.0, 0.0]);
+    let single_liquid = line.solve().unwrap();
+    line.check_balance(&single_liquid);
+    assert!(matches!(
+        single_liquid.units[&line.vessel].decanter_sizing.as_ref(),
+        Some(Err(DecanterSizingIssue::OutsideDomain(message))) if message.contains("heavy liquid outlet")
+    ));
+}
+
+#[test]
 fn legacy_project_records_keep_ports_and_send_one_liquid_to_light_outlet() {
     for (kind, record) in [
         (UnitKind::ThreePhaseSeparator, "three_phase_separator"),
@@ -594,6 +707,7 @@ fn legacy_project_records_keep_ports_and_send_one_liquid_to_light_outlet() {
                 result.units[&line.vessel].three_phase_separator_sizing,
                 None
             );
+            assert!(result.units[&line.vessel].decanter_sizing.is_none());
             let light = usize::from(kind == UnitKind::ThreePhaseSeparator);
             for (index, id) in line.outlets.iter().enumerate() {
                 let stream = &result.streams[id];

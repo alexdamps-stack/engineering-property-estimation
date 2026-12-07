@@ -10199,7 +10199,10 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     use flowsheet_core::SeparatorThermal;
-    use flowsheet_core::units::{MultiphaseSpec, multiphase::MultiphaseSeparatorSpec};
+    use flowsheet_core::units::MultiphaseSpec;
+    use flowsheet_core::units::multiphase::{
+        DecanterLiquid, DecanterSizingIssue, MultiphaseSeparatorSpec,
+    };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
     use thermo_desktop::{
         editor::ItemStatus,
@@ -10258,11 +10261,10 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
         h.run();
         h.get_by_label("Enter outlet temperature").click();
         h.run();
-        let UnitSpec::Multiphase(
-            MultiphaseSpec::ThreePhaseSeparator(spec) | MultiphaseSpec::Decanter(spec),
-        ) = &h.state().editor().fs.unit(vessel).unwrap().spec
-        else {
-            panic!("expected a flash vessel specification");
+        let spec = match &h.state().editor().fs.unit(vessel).unwrap().spec {
+            UnitSpec::Multiphase(MultiphaseSpec::ThreePhaseSeparator(spec)) => spec,
+            UnitSpec::Multiphase(MultiphaseSpec::Decanter(spec)) => &spec.vessel,
+            _ => panic!("expected a flash vessel specification"),
         };
         assert_eq!(
             *spec,
@@ -10272,9 +10274,30 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
                 sizing: None,
             }
         );
+        if kind == UnitKind::Decanter {
+            h.get_by_label("Horizontal gravity settling").click();
+            h.run();
+            h.get_by_label("Light liquid").click();
+            h.run();
+            let UnitSpec::Multiphase(MultiphaseSpec::Decanter(spec)) =
+                &h.state().editor().fs.unit(vessel).unwrap().spec
+            else {
+                panic!("expected a decanter");
+            };
+            assert_eq!(
+                spec.sizing.unwrap().continuous_phase,
+                Some(DecanterLiquid::Light)
+            );
+        }
         key(&mut h, Key::F5);
         finish_solve(&mut h);
         let result = h.state().editor().results.as_ref().unwrap();
+        if kind == UnitKind::Decanter {
+            assert!(matches!(
+                result.units[&vessel].decanter_sizing.as_ref(),
+                Some(Err(DecanterSizingIssue::MissingData(message))) if message.contains("settling velocity")
+            ));
+        }
         for (index, outlet) in outlets.iter().enumerate() {
             let stream = &result.streams[outlet];
             if index + 1 == light_port {

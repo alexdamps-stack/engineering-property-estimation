@@ -8,11 +8,11 @@ use flowsheet_core::units::columns::packing::{
 };
 use flowsheet_core::units::columns::{ColumnInternals, MAX_COLUMN_STAGES};
 use flowsheet_core::units::multiphase::{
-    DecanterReflux, ExtractorInternals, ExtractorThermal, FeedPhase, LiquidExtractorSpec,
-    MAX_EXTRACTOR_STAGES, PhaseReflux, ThreePhaseColumnSpec,
+    DecanterLiquid, DecanterReflux, DecanterSizingBasis, ExtractorInternals, ExtractorThermal,
+    FeedPhase, LiquidExtractorSpec, MAX_EXTRACTOR_STAGES, PhaseReflux, ThreePhaseColumnSpec,
 };
 
-use super::{choice, count_field, note_row, opt_field, vessel_thermal_fields};
+use super::{choice, count_field, note_row, opt_field, optional_field, vessel_thermal_fields};
 use crate::units::{Quantity, UnitDisplay};
 
 /// Form of a [`MultiphaseSpec`].
@@ -26,15 +26,98 @@ pub(super) fn form(ui: &mut Ui, spec: &mut MultiphaseSpec, u: UnitDisplay) {
             );
         }
         MultiphaseSpec::Decanter(s) => {
-            vessel_thermal_fields(ui, &mut s.thermal, &mut s.pressure_drop_pa, u);
+            vessel_thermal_fields(ui, &mut s.vessel.thermal, &mut s.vessel.pressure_drop_pa, u);
             note_row(
                 ui,
                 "A single liquid leaves through the light liquid outlet. Select conditions that keep the feed liquid.",
             );
+            decanter_sizing_form(ui, &mut s.sizing, u);
         }
         MultiphaseSpec::LiquidExtractor(s) => extractor_form(ui, s, u),
         MultiphaseSpec::ThreePhaseColumn(s) => three_phase_column_form(ui, s, u),
     }
+}
+
+fn decanter_sizing_form(ui: &mut Ui, sizing: &mut Option<DecanterSizingBasis>, u: UnitDisplay) {
+    let enabled = usize::from(sizing.is_some());
+    match choice(
+        ui,
+        "FEL sizing",
+        enabled,
+        &["Off", "Horizontal gravity settling"],
+    ) {
+        Some(0) => *sizing = None,
+        Some(_) if sizing.is_none() => *sizing = Some(DecanterSizingBasis::default()),
+        _ => {}
+    }
+    let Some(s) = sizing else { return };
+    let selected = match s.continuous_phase {
+        None => 0,
+        Some(DecanterLiquid::Light) => 1,
+        Some(DecanterLiquid::Heavy) => 2,
+    };
+    if let Some(selected) = choice(
+        ui,
+        "Continuous liquid",
+        selected,
+        &["Select phase", "Light liquid", "Heavy liquid"],
+    ) {
+        s.continuous_phase = [
+            None,
+            Some(DecanterLiquid::Light),
+            Some(DecanterLiquid::Heavy),
+        ][selected];
+    }
+    if let Some(continuous) = s.continuous_phase {
+        ui.label("Dispersed liquid");
+        ui.label(continuous.other().label());
+        ui.end_row();
+    }
+    for (label, value, quantity) in [
+        (
+            "Design settling or rising speed",
+            &mut s.settling_velocity_m_s,
+            Quantity::Velocity,
+        ),
+        (
+            "Light liquid holdup time",
+            &mut s.light_holdup_s,
+            Quantity::Time,
+        ),
+        (
+            "Heavy liquid holdup time",
+            &mut s.heavy_holdup_s,
+            Quantity::Time,
+        ),
+        ("Design load factor", &mut s.load_factor, Quantity::Factor),
+        (
+            "Interface area factor",
+            &mut s.area_factor,
+            Quantity::Factor,
+        ),
+    ] {
+        opt_field(ui, label, value, quantity, u);
+    }
+    optional_field(
+        ui,
+        "Light liquid density override",
+        &mut s.light_density_kg_m3,
+        Quantity::Density,
+        u,
+        false,
+    );
+    optional_field(
+        ui,
+        "Heavy liquid density override",
+        &mut s.heavy_density_kg_m3,
+        Quantity::Density,
+        u,
+        false,
+    );
+    note_row(
+        ui,
+        "Use a design speed qualified at the expected conditions and liquid loads. Blank density overrides use package engineering density.",
+    );
 }
 
 fn three_phase_column_form(ui: &mut Ui, s: &mut ThreePhaseColumnSpec, u: UnitDisplay) {
