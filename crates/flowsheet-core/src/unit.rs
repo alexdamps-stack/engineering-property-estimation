@@ -1325,6 +1325,13 @@ pub struct LhhwTerm {
     pub orders: Vec<(String, f64)>,
 }
 
+impl LhhwTerm {
+    /// Temperature-dependent coefficient at `t` K.
+    pub(crate) fn factor(&self, t: f64) -> f64 {
+        self.constant.ln_value(t).exp()
+    }
+}
+
 /// Rate expression of one kinetic reaction.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RateLaw {
@@ -1886,7 +1893,7 @@ fn order_issues(out: &mut Vec<SpecIssue>, orders: &[(String, f64)]) {
     }
 }
 
-fn arrhenius_issues(out: &mut Vec<SpecIssue>, k: &Arrhenius) {
+pub(crate) fn arrhenius_issues(out: &mut Vec<SpecIssue>, k: &Arrhenius) {
     match k.pre_exponential {
         None => out.push(SpecIssue {
             field: "pre-exponential factor",
@@ -1936,7 +1943,7 @@ impl ResolvedReactions {
     }
 }
 
-fn equilibrium_reaction_issues(out: &mut Vec<SpecIssue>, r: &EquilibriumReaction) {
+pub(crate) fn equilibrium_reaction_issues(out: &mut Vec<SpecIssue>, r: &EquilibriumReaction) {
     coefficient_issues(out, &r.coefficients);
     if let EquilibriumConstant::Correlation(c) = r.constant {
         for v in [c.a, c.b, c.c, c.d] {

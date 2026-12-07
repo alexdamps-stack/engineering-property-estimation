@@ -364,6 +364,84 @@ fn standard_gibbs_energies_match_cantera() {
 }
 
 #[test]
+fn equilibrium_checks_match_cantera_and_the_correlation_fixture() {
+    let fx = fixture();
+    let pkg = package(CubicVariant::PengRobinson);
+    let shift = EquilibriumReaction {
+        coefficients: pairs(&fx["equilibrium_cases"][1]["reactions"][0]["coefficients"]),
+        constant: EquilibriumConstant::GibbsEnergy,
+    };
+    for (t, key) in [(300.0, "300.0"), (450.0, "450.0"), (600.0, "600.0")] {
+        let expected_g: f64 = shift
+            .coefficients
+            .iter()
+            .map(|(id, nu)| {
+                nu * fx["standard_gibbs_energy_J_per_mol"][id][key]
+                    .as_f64()
+                    .unwrap()
+            })
+            .sum();
+        let expected_k = (-expected_g / (thermo_types::MOLAR_GAS_CONSTANT * t)).exp();
+        let check = shift.check_at(&pkg, t).unwrap();
+        assert!((check.delta_g_j_mol.unwrap() - expected_g).abs() < 4e-6);
+        assert!((check.k.unwrap() / expected_k - 1.0).abs() < 2e-9);
+    }
+    assert!(shift.check_at(&pkg, 100.0).is_err());
+    let case = &fx["equilibrium_cases"][2]["reactions"][0];
+    let correlation = EquilibriumReaction {
+        coefficients: pairs(&case["coefficients"]),
+        constant: EquilibriumConstant::Correlation(Correlation {
+            a: case["constant"]["a"].as_f64().unwrap(),
+            b: case["constant"]["b"].as_f64().unwrap(),
+            ..Default::default()
+        }),
+    };
+    let check = correlation.check_at(&pkg, 500.0).unwrap();
+    assert!((check.ln_k + 2.4).abs() < 1e-14);
+    assert!((check.k.unwrap() - 0.090_717_953_289_412_5).abs() < 1e-15);
+    assert!((check.delta_g_j_mol.unwrap() - 9_977.355_141_783_887).abs() < 1e-8);
+}
+
+#[test]
+fn kinetic_checks_use_the_fixture_rate_laws_and_report_unavailable_values() {
+    let fx = fixture();
+    let cstr = kinetics(&fx["kinetic_cases"][0]);
+    let mut law = cstr.reactions[0].rate.clone();
+    let check = law.check_at(500.0).unwrap();
+    assert_eq!(check.forward.unwrap(), 2e-11);
+    assert_eq!(check.reverse.unwrap().unwrap(), 2e-12);
+    assert!((check.ratio.unwrap().unwrap() - 10.0).abs() < 1e-14);
+    let check = law.check_at(550.0).unwrap();
+    assert!((check.forward.unwrap() - 5.968_718_372_608_707e-11).abs() < 1e-25);
+    assert!((check.reverse.unwrap().unwrap() - 1.150_248_678_203_856_6e-11).abs() < 1e-25);
+
+    let pfr = kinetics(&fx["kinetic_cases"][1]);
+    let check = pfr.reactions[1].rate.check_at(560.0).unwrap();
+    assert_eq!(check.kinetic_factor.unwrap().unwrap(), 0.001);
+    assert!((check.forward.unwrap() - 1.026_187_963_170_189e-13).abs() < 1e-27);
+    assert!(check.reverse.is_none());
+
+    let RateLaw::PowerLaw { forward, reverse } = &mut law else {
+        unreachable!();
+    };
+    forward.constant.pre_exponential = None;
+    reverse.as_mut().unwrap().constant.pre_exponential = Some(0.0);
+    let check = law.check_at(500.0).unwrap();
+    assert!(check.forward.unwrap_err().contains("k0"));
+    assert_eq!(check.reverse.unwrap().unwrap(), 0.0);
+    assert!(check.ratio.unwrap().is_err());
+    let RateLaw::PowerLaw { forward, .. } = &mut law else {
+        unreachable!();
+    };
+    forward.constant.pre_exponential = Some(2e-11);
+    assert_eq!(
+        law.check_at(500.0).unwrap().ratio.unwrap().unwrap_err(),
+        "reverse rate constant is zero"
+    );
+    assert!(law.check_at(0.0).is_err());
+}
+
+#[test]
 fn equilibrium_and_gibbs_reactors_match_the_independent_reference() {
     for variant in [
         CubicVariant::PengRobinson,

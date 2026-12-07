@@ -36,6 +36,13 @@ impl Chemistry {
         }
     }
 
+    pub(super) fn formula(&self, id: &str) -> String {
+        self.components
+            .get(id)
+            .and_then(Option::as_deref)
+            .map_or_else(|| component_name(id), display_formula)
+    }
+
     fn resolve(&self, token: &str) -> Result<&str, String> {
         if let Some((id, _)) = self.components.get_key_value(token) {
             return Ok(id);
@@ -137,11 +144,7 @@ impl Chemistry {
                 .filter(|(_, v)| v.is_finite() && *v * sign > 0.0)
                 .map(|(id, value)| {
                     let term = match notation {
-                        Notation::Formula => self
-                            .components
-                            .get(id)
-                            .and_then(Option::as_deref)
-                            .map_or_else(|| component_name(id), display_formula),
+                        Notation::Formula => self.formula(id),
                         Notation::Name => component_name(id),
                         Notation::Input => self
                             .components

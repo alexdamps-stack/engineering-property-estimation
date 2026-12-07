@@ -38,6 +38,7 @@ pub use engine::*;
 pub use kinetic_units::KineticUnits;
 pub use reaction::{ReactionBalance, ReactionComponentFlow, ReactionDetail, ReactionTerms};
 pub use reaction_library::*;
+pub use reactors::{EquilibriumCheck, KineticCheck};
 pub use recycle::*;
 pub use utility::UtilityService;
 

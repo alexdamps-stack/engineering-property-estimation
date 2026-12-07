@@ -20,6 +20,7 @@
 use crate::engine::{MaterialStream, react};
 use crate::numerics::{bracketed_root, integrate, minimize_gibbs, null_space, rank, solve_dense};
 use crate::reaction::{Chemistry, ReactionTerms};
+use crate::unit::{arrhenius_issues, equilibrium_reaction_issues};
 use crate::units::UnitOutput;
 use crate::{
     BatchThermal, ConcentrationBasis, EquilibriumConstant, EquilibriumOptions, EquilibriumReaction,
@@ -70,6 +71,123 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+fn equilibrium_ln_k(constant: &EquilibriumConstant, nu: &[f64], g: &[f64], t: f64) -> f64 {
+    match constant {
+        EquilibriumConstant::GibbsEnergy => -dot(nu, g),
+        EquilibriumConstant::Correlation(c) => c.ln_value(t),
+    }
+}
+
+/// Equilibrium checks at an absolute temperature, on the reactor's 1 bar
+/// standard state. Energies are in J/mol of reaction extent.
+#[derive(Debug)]
+pub struct EquilibriumCheck {
+    pub ln_k: f64,
+    pub k: Result<f64, String>,
+    pub delta_g_j_mol: Result<f64, String>,
+}
+
+impl EquilibriumReaction {
+    /// Evaluate the equilibrium constant on the same component data and
+    /// temperature used by the reactor's equilibrium calculation.
+    pub fn check_at(&self, pkg: &dyn FlowsheetPackage, t: f64) -> Result<EquilibriumCheck, String> {
+        let mut issues = Vec::new();
+        equilibrium_reaction_issues(&mut issues, self);
+        if let Some(issue) = issues.first() {
+            return Err(format!("{} {}", issue.field, issue.problem));
+        }
+        let chemistry = Chemistry::of(pkg).map_err(|e| e.to_string())?;
+        let nu = chemistry.stoichiometry(1, &self.coefficients)?;
+        let g = gibbs_over_rt(pkg, t)?;
+        let ln_k = finite_result(equilibrium_ln_k(&self.constant, &nu, &g, t))?;
+        Ok(EquilibriumCheck {
+            ln_k,
+            k: finite_result(ln_k.exp()).and_then(|k| {
+                if k > 0.0 {
+                    Ok(k)
+                } else {
+                    Err("value is too small to represent".into())
+                }
+            }),
+            delta_g_j_mol: finite_result(-ln_k * (R * t)),
+        })
+    }
+}
+
+/// Rate constants at a temperature. For LHHW, the forward and reverse
+/// constants are the kinetic factor times their respective driving-force
+/// coefficients, before applying the adsorption denominator.
+#[derive(Debug)]
+pub struct KineticCheck {
+    pub forward: Result<f64, String>,
+    pub reverse: Option<Result<f64, String>>,
+    pub ratio: Option<Result<f64, String>>,
+    pub kinetic_factor: Option<Result<f64, String>>,
+}
+
+fn finite_result(value: f64) -> Result<f64, String> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err("value is outside the numerical range".into())
+    }
+}
+
+impl RateLaw {
+    /// Evaluate temperature-dependent rate coefficients using the same
+    /// Arrhenius and LHHW correlations as the reactor. The ratio retains the
+    /// units implied by the difference in forward and reverse order.
+    pub fn check_at(&self, t: f64) -> Result<KineticCheck, String> {
+        Temperature::new(t).map_err(|e| e.to_string())?;
+        let arrhenius = |k: &crate::Arrhenius| {
+            let value = k.value(t).ok_or("pre-exponential factor (k0) is missing")?;
+            let mut issues = Vec::new();
+            arrhenius_issues(&mut issues, k);
+            if let Some(issue) = issues.first() {
+                return Err(format!("{} {}", issue.field, issue.problem));
+            }
+            finite_result(value)
+        };
+        let (forward, reverse, kinetic_factor) = match self {
+            Self::PowerLaw { forward, reverse } => (
+                arrhenius(&forward.constant),
+                reverse.as_ref().map(|r| arrhenius(&r.constant)),
+                None,
+            ),
+            Self::Lhhw {
+                kinetic,
+                driving_forward,
+                driving_reverse,
+                ..
+            } => {
+                let factor = arrhenius(kinetic);
+                let coefficient = |term: &crate::LhhwTerm| {
+                    finite_result(*factor.as_ref().map_err(Clone::clone)? * term.factor(t))
+                };
+                (
+                    coefficient(driving_forward),
+                    driving_reverse.as_ref().map(coefficient),
+                    Some(factor),
+                )
+            }
+        };
+        let ratio = reverse.as_ref().map(|reverse| {
+            let f = *forward.as_ref().map_err(Clone::clone)?;
+            let r = *reverse.as_ref().map_err(Clone::clone)?;
+            if r == 0.0 {
+                return Err("reverse rate constant is zero".into());
+            }
+            finite_result(f / r)
+        });
+        Ok(KineticCheck {
+            forward,
+            reverse,
+            ratio,
+            kinetic_factor,
+        })
+    }
+}
+
 /// Equilibrium outlet flows at `t` K and `p` Pa.
 fn equilibrium_flows(
     constraint: &Constraint,
@@ -110,10 +228,7 @@ fn equilibrium_flows(
             let ln_k: Vec<f64> = nu
                 .iter()
                 .zip(constants.iter())
-                .map(|(col, k)| match k {
-                    EquilibriumConstant::GibbsEnergy => -dot(col, &g),
-                    EquilibriumConstant::Correlation(c) => c.ln_value(t),
-                })
+                .map(|(col, k)| equilibrium_ln_k(k, col, &g, t))
                 .collect();
             let r = nu.len();
             let normal: Vec<Vec<f64>> = (0..r)
@@ -503,8 +618,7 @@ fn rate_value(
             exponent,
         } => {
             let driving_term = |l: &crate::LhhwTerm, reverse| -> Result<f64, String> {
-                Ok(l.constant.ln_value(t).exp()
-                    * product(chemistry, q, r.effective_orders(&l.orders, reverse))?)
+                Ok(l.factor(t) * product(chemistry, q, r.effective_orders(&l.orders, reverse))?)
             };
             let mut driving = driving_term(driving_forward, false)?;
             if let Some(rev) = driving_reverse {
@@ -516,7 +630,7 @@ fn rate_value(
                 adsorption
                     .iter()
                     .map(|l| {
-                        Ok(l.constant.ln_value(t).exp()
+                        Ok(l.factor(t)
                             * product(
                                 chemistry,
                                 q,

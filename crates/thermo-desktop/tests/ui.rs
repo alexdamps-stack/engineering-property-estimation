@@ -9048,6 +9048,268 @@ fn snapshot_properties_reactions_unbalanced_light() {
     );
 }
 
+fn shift_checks(
+    kind: UnitKind,
+    theme: egui::Theme,
+    preset: Option<&str>,
+) -> Harness<'static, FlowsheetApp> {
+    let (mut app, reactor) = shift_flowsheet(kind);
+    if let Some(preset) = preset {
+        app = app.with_saved_workspace_layout(Some(&LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            preset.into(),
+        )]))));
+    }
+    open_shift_checks(app, reactor, theme)
+}
+
+fn open_shift_checks(
+    mut app: FlowsheetApp,
+    reactor: UnitId,
+    theme: egui::Theme,
+) -> Harness<'static, FlowsheetApp> {
+    use egui::accesskit::Role;
+
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let set = app
+        .editor()
+        .fs
+        .unit(reactor)
+        .unwrap()
+        .spec
+        .reaction_set()
+        .unwrap()
+        .1
+        .unwrap();
+    let library = app.editor().fs.reactions();
+    let name = &library.reactions()[&library.sets()[&set].reactions[0]].name;
+    let label = format!("{name}, CO + H₂O ⇌ CO₂ + H₂, ✔ Balanced");
+    let mut h = harness(app, theme);
+    open_reaction_properties(&mut h);
+    h.get_by_role_and_label(Role::Button, &label)
+        .click_accesskit();
+    h.event(Event::PointerGone);
+    h.run();
+    h
+}
+
+fn change_check_temperature(h: &mut Harness<FlowsheetApp>, input: &str) {
+    use egui::accesskit::Role;
+    h.get_by_role_and_label(Role::SpinButton, "Check temperature")
+        .focus();
+    h.run();
+    key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text(input.into()));
+    key(h, Key::Enter);
+    h.run();
+}
+
+#[test]
+fn kinetic_check_uses_reactor_outlet_and_accepts_a_temporary_temperature() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::PlugFlowThermal;
+
+    let (mut app, cstr) = shift_flowsheet(UnitKind::Cstr);
+    let ed = app.editor_mut();
+    let pfr = ed
+        .fs
+        .units()
+        .find(|u| u.kind == UnitKind::PlugFlowReactor)
+        .unwrap();
+    let (id, mut spec) = (pfr.id, pfr.spec.clone());
+    let UnitSpec::PlugFlow { thermal, .. } = &mut spec else {
+        unreachable!()
+    };
+    *thermal = PlugFlowThermal::Isothermal(Some(525.0));
+    ed.fs.set_spec(id, spec);
+    let mut h = open_shift_checks(app, cstr, egui::Theme::Light);
+    h.get_by_label("r = k·p(CO)·p(H₂O) − k′·p(CO₂)·p(H₂)");
+    let ed = h.state().editor();
+    let reactor = ed.fs.unit(cstr).unwrap();
+    h.get_by_label(&format!("Outlet of {}", reactor.name));
+    let field = h.get_by_role_and_label(Role::SpinButton, "Check temperature");
+    let shown = field.accesskit_node().data().numeric_value().unwrap();
+    assert!((shown - 276.85).abs() < 1e-8);
+    let revision = ed.fs.revision();
+
+    change_check_temperature(&mut h, "226.85");
+    h.get_by_label("k = 2.0000e-11 mol/(m³·s·Pa²)");
+    h.get_by_label("k′ = 2.0000e-12 mol/(m³·s·Pa²)");
+    h.get_by_label("K = 10.0000");
+    assert_eq!(h.state().editor().fs.revision(), revision);
+    h.get_by_role_and_label(Role::Button, "Reset check temperature")
+        .click_accesskit();
+    h.run();
+    assert!(h.query_by_label("K = 10.0000").is_none());
+}
+
+#[test]
+fn equilibrium_check_reports_out_of_range_data_and_evaluates_a_correlation() {
+    use egui::accesskit::Role;
+    let mut h = shift_checks(UnitKind::EquilibriumReactor, egui::Theme::Dark, None);
+    h.get_by_label_contains("ΔG° =");
+    change_check_temperature(&mut h, "-200");
+    h.get_by_label_contains("outside validity domain");
+    assert!(h.query_by_label_contains("ΔG° =").is_none());
+    h.get_by_role_and_label(Role::Button, "Reset check temperature")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, "Correlation")
+        .click_accesskit();
+    h.run();
+    h.get_by_label("ln K = 0");
+    h.get_by_label("K = 1.00000");
+}
+
+#[test]
+fn check_temperature_follows_a_current_calculated_outlet() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::SeparatorThermal;
+
+    let (mut app, cstr) = shift_flowsheet(UnitKind::Cstr);
+    let ed = app.editor_mut();
+    let mut spec = ed.fs.unit(cstr).unwrap().spec.clone();
+    let UnitSpec::Cstr {
+        thermal, volume_m3, ..
+    } = &mut spec
+    else {
+        unreachable!()
+    };
+    *thermal = SeparatorThermal::Adiabatic;
+    *volume_m3 = Some(0.01);
+    ed.fs.set_spec(cstr, spec);
+    solve_now(&mut app);
+    let ed = app.editor();
+    let stream = ed.fs.stream_at(PortRef::new(cstr, 1)).unwrap().id;
+    let t = ed.results.as_ref().unwrap().streams[&stream]
+        .state
+        .as_ref()
+        .unwrap()
+        .temperature_k;
+    let reactor = ed.fs.unit(cstr).unwrap().name.clone();
+    let h = open_shift_checks(app, cstr, egui::Theme::Light);
+    h.get_by_label(&format!("Outlet of {reactor}"));
+    let field = h.get_by_role_and_label(Role::SpinButton, "Check temperature");
+    let shown = field.accesskit_node().data().numeric_value().unwrap();
+    assert!((shown - (t - 273.15)).abs() < 1e-8);
+}
+
+#[test]
+fn lhhw_check_renders_adsorption_and_uses_room_temperature_if_no_outlet_is_available() {
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::{
+        ConcentrationBasis, LhhwTerm, RateLaw, ReactionDefinition, SeparatorThermal,
+    };
+
+    let (mut app, reactor) = shift_flowsheet(UnitKind::Cstr);
+    let ed = app.editor_mut();
+    let mut spec = ed.fs.unit(reactor).unwrap().spec.clone();
+    let UnitSpec::Cstr { thermal, .. } = &mut spec else {
+        unreachable!()
+    };
+    *thermal = SeparatorThermal::Adiabatic;
+    let set = spec.reaction_set().unwrap().1.unwrap();
+    ed.fs.set_spec(reactor, spec);
+    let mut library = ed.fs.reactions().clone();
+    let id = library.sets()[&set].reactions[0];
+    let ReactionDefinition::Kinetic(r) = &mut library.reaction_mut(id).unwrap().definition else {
+        unreachable!()
+    };
+    r.basis = ConcentrationBasis::Fugacity;
+    r.rate = RateLaw::Lhhw {
+        kinetic: Default::default(),
+        driving_forward: LhhwTerm {
+            orders: vec![("carbon-monoxide".into(), 1.0), ("water".into(), 0.5)],
+            ..Default::default()
+        },
+        driving_reverse: Some(LhhwTerm {
+            orders: vec![("carbon-dioxide".into(), 1.0)],
+            ..Default::default()
+        }),
+        adsorption: vec![
+            LhhwTerm::default(),
+            LhhwTerm {
+                orders: vec![("hydrogen".into(), -0.5)],
+                ..Default::default()
+            },
+        ],
+        exponent: 2.0,
+    };
+    ed.fs.set_reactions(library);
+    let h = open_shift_checks(app, reactor, egui::Theme::Light);
+    h.get_by_label("r = k_L·(K₁·f(CO)·f(H₂O)^(0.5) − K₂·f(CO₂)) / (A1 + A2·f(H₂)^(-0.5))^(2)");
+    h.get_by_label("Default");
+    let temperature =
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Check temperature");
+    assert_eq!(
+        temperature.accesskit_node().data().numeric_value(),
+        Some(25.0)
+    );
+    h.get_by_label("k unavailable (pre-exponential factor (k0) is missing)");
+}
+
+#[test]
+fn snapshot_reaction_kinetic_check_light() {
+    use flowsheet_core::{ConcentrationBasis, RateLaw, ReactionDefinition};
+
+    let (mut app, cstr) = shift_flowsheet(UnitKind::Cstr);
+    let ed = app.editor_mut();
+    let set = ed
+        .fs
+        .unit(cstr)
+        .unwrap()
+        .spec
+        .reaction_set()
+        .unwrap()
+        .1
+        .unwrap();
+    let mut library = ed.fs.reactions().clone();
+    let id = library.sets()[&set].reactions[0];
+    let ReactionDefinition::Kinetic(r) = &mut library.reaction_mut(id).unwrap().definition else {
+        unreachable!()
+    };
+    r.basis = ConcentrationBasis::MolarConcentration;
+    r.orders_from_stoichiometry = true;
+    let RateLaw::PowerLaw { forward, reverse } = &mut r.rate else {
+        unreachable!()
+    };
+    forward.constant.pre_exponential = Some(0.02);
+    forward.orders.clear();
+    let reverse = reverse.as_mut().unwrap();
+    reverse.constant.pre_exponential = Some(0.002);
+    reverse.orders.clear();
+    ed.fs.set_reactions(library);
+
+    let mut h = open_shift_checks(app, cstr, egui::Theme::Light);
+    h.get_by_label("r = k·c(CO)·c(H₂O) − k′·c(CO₂)·c(H₂)");
+    h.get_by_label("k = 0.059687 m³/(mol·s)");
+    check_snapshot(&mut h, "reaction_kinetic_check_light");
+}
+
+#[test]
+fn snapshot_reaction_equilibrium_check_dark() {
+    check_snapshot(
+        &mut shift_checks(UnitKind::EquilibriumReactor, egui::Theme::Dark, None),
+        "reaction_equilibrium_check_dark",
+    );
+}
+
+#[test]
+fn reaction_checks_are_accessible_in_custom_themes() {
+    use egui::accesskit::Role;
+    for (preset, theme) in [
+        ("Blueprint", egui::Theme::Dark),
+        ("DraftingPaper", egui::Theme::Light),
+        ("HighContrast", egui::Theme::Dark),
+    ] {
+        let h = shift_checks(UnitKind::Cstr, theme, Some(preset));
+        h.get_by_role_and_label(Role::SpinButton, "Check temperature");
+        h.get_by_label("r = k·p(CO)·p(H₂O) − k′·p(CO₂)·p(H₂)");
+    }
+}
+
 #[test]
 fn snapshot_cstr_reactions_dark() {
     use egui::accesskit::Role;
