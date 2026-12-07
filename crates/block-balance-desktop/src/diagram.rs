@@ -285,9 +285,11 @@ pub fn draw_bfd(
             .into_iter()
             .map(|(flow, route)| {
                 let label = flow_label(flow, evaluation);
-                let galley =
-                    ui.painter()
-                        .layout_no_wrap(label, FontId::proportional(11.0), text_color);
+                let galley = ui.painter().layout_no_wrap(
+                    label,
+                    FontId::proportional(f32::from(engineering_desktop_style::MIN_TEXT_SIZE)),
+                    text_color,
+                );
                 let rect = Align2::CENTER_BOTTOM.anchor_size(route.label_at, galley.size());
                 bounds = bounds.union(rect.expand(HIT_RADIUS));
                 for &point in &route.points {
@@ -395,7 +397,9 @@ pub fn draw_bfd(
                 } else {
                     painter.layout_no_wrap(
                         flow_label(flow, evaluation),
-                        FontId::proportional(11.0 * zoom),
+                        FontId::proportional(
+                            (11.0 * zoom).max(f32::from(engineering_desktop_style::MIN_TEXT_SIZE)),
+                        ),
                         text_color,
                     )
                 };
@@ -488,7 +492,9 @@ pub fn draw_bfd(
                     center + vec2(0.0, 12.0) * zoom,
                     Align2::CENTER_CENTER,
                     caption,
-                    FontId::proportional(11.0 * zoom),
+                    FontId::proportional(
+                        (11.0 * zoom).max(f32::from(engineering_desktop_style::MIN_TEXT_SIZE)),
+                    ),
                     visuals.weak_text_color(),
                 );
             }

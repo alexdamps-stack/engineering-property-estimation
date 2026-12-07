@@ -28,13 +28,17 @@ pub(crate) enum Command {
     EnergyFlow,
     Library,
     Properties,
+    Preferences,
     Search,
     Example,
     Plant(ProcessExample),
 }
 
 const MENUS: &[(&str, &[Command])] = &[
-    ("File", &[New, Open, Save, SaveAs, ExportCsv, ExportSvg]),
+    (
+        "File",
+        &[New, Open, Save, SaveAs, ExportCsv, ExportSvg, Preferences],
+    ),
     ("Edit", &[Undo, Redo, Delete]),
     ("View", &[Diagram, Mass, Energy, Table]),
     (
@@ -75,6 +79,7 @@ impl Command {
             EnergyFlow => "Add energy flow",
             Library => "Block library…",
             Properties => "Process properties…",
+            Preferences => "Preferences…",
             Search => "Command search…",
             Example => "Basic balance",
             Plant(example) => example.label(),
@@ -88,6 +93,7 @@ impl Command {
             Save => (Modifiers::COMMAND, Key::S),
             SaveAs => (Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
             Search => (Modifiers::COMMAND, Key::K),
+            Preferences => (Modifiers::COMMAND, Key::Comma),
             Undo => (Modifiers::COMMAND, Key::Z),
             Redo => (Modifiers::COMMAND, Key::Y),
             Delete => (Modifiers::NONE, Key::Delete),
@@ -308,10 +314,17 @@ impl App {
         if self.pending.is_some()
             || self.search.is_some()
             || self.properties_open
+            || self.preferences_focus.is_some()
             || self.library.open
             || (self.sankey_quantity().is_some() && self.sankey.dialog_open())
-            || !shortcuts_available(ctx)
         {
+            return;
+        }
+        if !egui::Popup::is_any_open(ctx) && Preferences.take_shortcut(ctx) {
+            self.execute(Preferences, ctx, None, ctx.theme() == egui::Theme::Dark);
+            return;
+        }
+        if !shortcuts_available(ctx) {
             return;
         }
         // Check more specific bindings before Save and Undo.
@@ -409,6 +422,11 @@ impl App {
             Properties => {
                 self.properties_open = true;
                 self.properties_focus = DialogFocus::new(opener);
+            }
+            Preferences => {
+                self.preferences_focus = Some(DialogFocus::new(
+                    opener.or_else(|| ctx.memory(|mem| mem.focused())),
+                ));
             }
             Search => {
                 self.search = Some(SearchDialog::new(

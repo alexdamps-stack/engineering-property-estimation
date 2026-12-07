@@ -10,4 +10,6 @@ description = "Shared desktop typography and control sizing for Engineering Tool
 workspace = true
 
 [dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["persistence"] }
 egui = "0.37.0"
+serde = { version = "1", features = ["derive"] }

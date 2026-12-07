@@ -1,6 +1,7 @@
 use block_balance::{SankeyAppearance, SankeyColor, SankeySpacing, SankeyTheme};
 use eframe::egui::{self, Color32, ComboBox, Slider, Ui};
 use engineering_desktop_style::dialog::{DialogFocus, escape_window, name_dialog};
+use engineering_desktop_style::theme::{MARK_CONTRAST, TEXT_CONTRAST, composite, contrast_ratio};
 
 #[derive(Default)]
 pub struct Editor {
@@ -43,11 +44,18 @@ impl Editor {
                         .initial(ui, if self.colors_tab { &colors } else { &layout });
                 });
                 ui.separator();
-                if self.colors_tab {
-                    colors(ui, appearance, system_dark);
-                } else {
-                    settings(ui, appearance);
-                }
+                egui::ScrollArea::vertical()
+                    .max_height((ui.ctx().content_rect().height() - 112.0).max(64.0))
+                    .show(ui, |ui| {
+                        if self.colors_tab {
+                            colors(ui, appearance, system_dark);
+                        } else {
+                            settings(ui, appearance);
+                        }
+                        if let Some(message) = contrast_warning(appearance, system_dark) {
+                            ui.colored_label(ui.visuals().warn_fg_color, message);
+                        }
+                    });
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button("Reset appearance").clicked() {
@@ -81,13 +89,16 @@ fn settings(ui: &mut Ui, appearance: &mut SankeyAppearance) {
                 ui.selectable_value(&mut appearance.spacing, spacing, spacing.label());
             }
         });
-    ui.add(
-        Slider::new(
-            &mut appearance.label_size,
-            SankeyAppearance::LABEL_SIZE_RANGE,
+    let mut label_size = appearance.effective_label_size();
+    if ui
+        .add(
+            Slider::new(&mut label_size, SankeyAppearance::LABEL_SIZE_RANGE)
+                .text("Block label size"),
         )
-        .text("Block label size"),
-    );
+        .changed()
+    {
+        appearance.label_size = label_size;
+    }
     ui.add(
         Slider::new(
             &mut appearance.ribbon_opacity_percent,
@@ -117,7 +128,7 @@ fn colors(ui: &mut Ui, appearance: &mut SankeyAppearance, system_dark: bool) {
                         appearance.colors.insert(target, rgb);
                     }
                     if appearance.colors.contains_key(&target)
-                        && ui.small_button("Use theme").clicked()
+                        && ui.small_button("Use theme").labelled_by(label.id).clicked()
                     {
                         appearance.colors.remove(&target);
                     }
@@ -127,7 +138,74 @@ fn colors(ui: &mut Ui, appearance: &mut SankeyAppearance, system_dark: bool) {
         });
 }
 
+fn contrast_warning(appearance: &SankeyAppearance, system_dark: bool) -> Option<String> {
+    let background = color(appearance, SankeyColor::Background, system_dark);
+    let clashes: Vec<_> = SankeyColor::ALL
+        .into_iter()
+        .filter(|&target| {
+            let ink = color(appearance, target, system_dark);
+            match target {
+                SankeyColor::Background => false,
+                SankeyColor::Text => contrast_ratio(ink, background) < TEXT_CONTRAST,
+                SankeyColor::Blocks => contrast_ratio(ink, background) < MARK_CONTRAST,
+                _ => {
+                    contrast_ratio(
+                        composite(ink, background, appearance.ribbon_opacity()),
+                        background,
+                    ) < MARK_CONTRAST
+                }
+            }
+        })
+        .map(SankeyColor::label)
+        .collect();
+    (!clashes.is_empty()).then(|| {
+        format!(
+            "Low contrast: {}. Adjust the colors or opacity, or reset appearance.",
+            clashes.join(", ")
+        )
+    })
+}
+
 pub fn color(appearance: &SankeyAppearance, target: SankeyColor, system_dark: bool) -> Color32 {
     let [red, green, blue] = appearance.color(target, system_dark);
     Color32::from_rgb(red, green, blue)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_chart_colors_have_text_and_composited_mark_contrast() {
+        for theme in SankeyTheme::ALL {
+            let appearance = SankeyAppearance {
+                theme,
+                ..SankeyAppearance::default()
+            };
+            for dark in [false, true] {
+                assert_eq!(
+                    contrast_warning(&appearance, dark),
+                    None,
+                    "{theme:?}, dark={dark}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn blended_ribbons_and_custom_text_can_trigger_warnings() {
+        let mut appearance = SankeyAppearance::default();
+        appearance.colors.insert(SankeyColor::Text, [255; 3]);
+        appearance.colors.insert(SankeyColor::Mass, [140; 3]);
+        let warning = contrast_warning(&appearance, false).unwrap();
+        assert!(warning.contains("Text"));
+        assert!(warning.contains("Mass ribbons"));
+        appearance.ribbon_opacity_percent = 100;
+        assert!(
+            !contrast_warning(&appearance, false)
+                .unwrap()
+                .contains("Mass ribbons")
+        );
+        assert!(contrast_warning(&SankeyAppearance::default(), false).is_none());
+    }
 }

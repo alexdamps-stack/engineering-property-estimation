@@ -643,7 +643,7 @@ fn status_badge(
     if status == ItemStatus::Ready {
         return;
     }
-    let color = theme.status_color(status);
+    let color = crate::symbols::status_color(theme, status);
     let filled = matches!(
         status,
         ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Failed

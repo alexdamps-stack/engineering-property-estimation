@@ -70,7 +70,7 @@ pub(crate) enum BottomPanelAction {
 /// Glyph, label and colour of a status.
 pub fn status_style(status: ItemStatus, theme: &Theme) -> (&'static str, &'static str, Color32) {
     let (glyph, label) = status_mark(status);
-    (glyph, label, theme.status_color(status))
+    (glyph, label, crate::symbols::status_color(theme, status))
 }
 
 fn status_mark(status: ItemStatus) -> (&'static str, &'static str) {
