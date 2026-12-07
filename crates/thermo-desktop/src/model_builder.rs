@@ -84,7 +84,7 @@ enum Edit {
     Place(PaletteEntry, Option<Pos2>),
     Connect(ModuleLink),
     Disconnect(ModuleLink),
-    Move(u32, Pos2),
+    Move(u32, Pos2, Option<Id>),
     Delete(u32),
     SetParameter(u32, String, f64, Option<Id>),
     Expose(ModuleParameterRef, bool),
@@ -169,6 +169,10 @@ impl ModelBuilder {
 
     pub(crate) fn set_zoom(&mut self, zoom: f32) {
         self.view.set_zoom(zoom);
+    }
+
+    pub(crate) fn nudge_group(&self, ctx: &egui::Context) -> Option<Id> {
+        self.view.nudge_group(ctx)
     }
 
     pub(crate) fn command_reason(&self, id: CommandId, ed: &Editor) -> Option<&'static str> {
@@ -486,9 +490,13 @@ impl ModelBuilder {
 
     fn focus_diagnostic(&mut self, response: &egui::Response, module: u32, field: ModuleField) {
         if response.enabled() && self.diagnostic_focus == Some(ModuleTarget { module, field }) {
-            response.scroll_to_me(Some(egui::Align::Center));
-            response.request_focus();
-            self.diagnostic_focus = None;
+            if response.has_focus() {
+                self.diagnostic_focus = None;
+            } else {
+                response.scroll_to_me(Some(egui::Align::Center));
+                response.request_focus();
+                response.ctx.request_repaint();
+            }
         }
     }
 
@@ -826,8 +834,9 @@ impl ModelBuilder {
                 assembly.links.retain(|candidate| *candidate != link);
                 "disconnect modules"
             }
-            Edit::Move(id, p) => {
+            Edit::Move(id, p, gesture) => {
                 positions.insert(id, [p.x, p.y]);
+                group = gesture;
                 "move module"
             }
             Edit::Delete(id) => {

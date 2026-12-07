@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
+
 use eframe::egui::{
-    self, Button, FontId, Key, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Button, Event, FocusDirection, FontId, Id, Key, Modifiers, Pos2, Rect, RichText, Sense,
+    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use flowsheet_core::PortDirection;
 use flowsheet_core::units::simple_logical::module_assembly::{
@@ -24,6 +27,10 @@ pub(super) struct View {
     origin: Vec2,
     center: Vec2,
     drag: Option<(u32, Pos2)>,
+    focused_card: Option<(u32, Id)>,
+    reveal_focus: Option<u32>,
+    nudge: Option<(Id, Key, Id)>,
+    nudge_generation: u64,
     pub(super) fit: bool,
 }
 
@@ -34,12 +41,22 @@ impl Default for View {
             origin: vec2(20.0, 20.0),
             center: Vec2::ZERO,
             drag: None,
+            focused_card: None,
+            reveal_focus: None,
+            nudge: None,
+            nudge_generation: 0,
             fit: true,
         }
     }
 }
 
 impl View {
+    pub(super) fn nudge_group(&self, ctx: &egui::Context) -> Option<Id> {
+        let (focus, key, group) = self.nudge?;
+        (ctx.memory(|memory| memory.has_focus(focus)) && ctx.input(|input| input.key_down(key)))
+            .then_some(group)
+    }
+
     pub(super) fn zoom(&self) -> f32 {
         self.zoom
     }
@@ -127,7 +144,131 @@ fn port_kind(port: ModulePort) -> PortKind {
     }
 }
 
+fn module_flow_order(assembly: &ModuleAssemblySpec) -> Vec<u32> {
+    let mut remaining: BTreeSet<_> = assembly.modules.iter().map(|module| module.id).collect();
+    let mut order = Vec::with_capacity(remaining.len());
+    while let Some(&first) = remaining.first() {
+        let next = remaining
+            .iter()
+            .copied()
+            .find(|module| {
+                !assembly
+                    .links
+                    .iter()
+                    .any(|link| link.to.module == *module && remaining.contains(&link.from.module))
+            })
+            .unwrap_or(first); // Keep cyclic drafts traversable in ID order.
+        remaining.remove(&next);
+        order.push(next);
+    }
+    order
+}
+
 impl ModelBuilder {
+    fn graph_keyboard(
+        &mut self,
+        ui: &Ui,
+        surface: Id,
+        assembly: &ModuleAssemblySpec,
+        positions: &Positions,
+        edit: &mut Option<Edit>,
+    ) {
+        if !ui.is_enabled() || self.view.drag.is_some() || egui::Popup::is_any_open(ui.ctx()) {
+            self.view.nudge = None;
+            return;
+        }
+        let card = self
+            .view
+            .focused_card
+            .filter(|&(_, id)| ui.memory(|mem| mem.has_focus(id)));
+        if card.is_none() && !ui.memory(|mem| mem.has_focus(surface)) {
+            self.view.nudge = None;
+            return;
+        }
+        let selected = card.map(|(id, _)| id).or(self.selected);
+        let tab = ui.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                Event::Key {
+                    key: Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.any() || modifiers.shift_only() => Some(*modifiers),
+                _ => None,
+            })
+        });
+        if let Some(modifiers) = tab {
+            let mut order = module_flow_order(assembly);
+            if modifiers.shift {
+                order.reverse();
+            }
+            let mut order = order.into_iter();
+            if let Some(id) = selected {
+                order.find(|candidate| *candidate == id);
+            }
+            if let Some(next) = order.next() {
+                ui.input_mut(|input| input.consume_key(modifiers, Key::Tab));
+                ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
+                self.selected = Some(next);
+                self.module_to_reveal = Some(next);
+                self.view.reveal_focus = Some(next);
+                self.view.nudge = None;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        let Some(id) = selected else {
+            return;
+        };
+        let Some(index) = assembly.modules.iter().position(|module| module.id == id) else {
+            return;
+        };
+        let widget = card.map_or(surface, |(_, id)| id);
+        let mut position = saved_position(id, index, positions);
+        let mut moved = None;
+        for event in ui.input(|input| input.events.clone()) {
+            let Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if modifiers.any() && !modifiers.shift_only() {
+                continue;
+            }
+            let direction = match key {
+                Key::ArrowUp => vec2(0.0, -1.0),
+                Key::ArrowDown => vec2(0.0, 1.0),
+                Key::ArrowLeft => vec2(-1.0, 0.0),
+                Key::ArrowRight => vec2(1.0, 0.0),
+                _ => continue,
+            };
+            if !repeat
+                || self
+                    .view
+                    .nudge
+                    .is_none_or(|(focus, previous, _)| focus != widget || previous != key)
+            {
+                self.view.nudge_generation += 1;
+            }
+            let group = widget.with((id, key, self.view.nudge_generation));
+            position += direction * if modifiers.shift { 40.0 } else { 8.0 };
+            moved = Some(group);
+            self.view.nudge = Some((widget, key, group));
+            ui.input_mut(|input| input.consume_key(modifiers, key));
+            ui.memory_mut(|mem| mem.move_focus(FocusDirection::None));
+        }
+        if let Some(group) = moved {
+            *edit = Some(Edit::Move(id, position, Some(group)));
+            self.module_to_reveal = Some(id);
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub(super) fn canvas(
         &mut self,
         ui: &mut Ui,
@@ -136,11 +277,19 @@ impl ModelBuilder {
         edit: &mut Option<Edit>,
     ) {
         let theme = Theme::for_ui(ui);
-        let (rect, background) =
-            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let surface = ui.make_persistent_id("module_graph_surface");
+        // Consume graph travel before egui registers the surface for ordinary Tab navigation.
+        self.graph_keyboard(ui, surface, assembly, positions, edit);
+        let (_, rect) = ui.allocate_space(ui.available_size());
+        let background = ui.interact(rect, surface, Sense::click_and_drag());
+        background.widget_info(|| {
+            WidgetInfo::labeled(egui::accesskit::Role::Pane, ui.is_enabled(), "Module graph")
+        });
         self.view.center = rect.size() / 2.0;
         ui.ctx().accesskit_node_builder(background.id, |node| {
+            node.set_role(egui::accesskit::Role::Pane);
             node.set_label("Module graph");
+            node.set_description("Use Tab and Shift+Tab to select modules");
             node.set_has_popup(egui::accesskit::HasPopup::Menu);
             node.add_action(egui::accesskit::Action::ShowContextMenu);
         });
@@ -148,6 +297,7 @@ impl ModelBuilder {
         painter.rect_filled(rect, 0.0, theme.background);
         let mut graph = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("module_graph"));
         graph.set_clip_rect(graph.clip_rect().intersect(rect));
+        self.view.focused_card = None;
 
         if background.dragged() {
             self.view.origin += background.drag_delta();
@@ -204,7 +354,10 @@ impl ModelBuilder {
                 .enumerate()
                 .find(|(_, module)| module.id == id)
         {
-            let position = self.view.position(module, index, positions);
+            let position = match edit {
+                Some(Edit::Move(moved, position, Some(_))) if *moved == id => *position,
+                _ => self.view.position(module, index, positions),
+            };
             let top_left = self.view.point(rect, position);
             let card = Rect::from_min_size(top_left, card_size(module) * self.view.zoom);
             if !rect.contains_rect(card) {
@@ -316,6 +469,13 @@ impl ModelBuilder {
                     })
                     .inner;
                 if let Some(focus) = focus
+                    && let Some(response) = ui.ctx().read_response(focus)
+                    && crate::canvas::context_menu_requested(ui, &response)
+                {
+                    self.selected = Some(module.id);
+                    menu_anchor = Some((rect.clamp(card.center()), true));
+                }
+                if let Some(focus) = focus
                     && ui.is_enabled()
                     && self.view.drag.is_none()
                     && !egui::Popup::is_any_open(ui.ctx())
@@ -324,6 +484,14 @@ impl ModelBuilder {
                     self.request_delete(assembly, module.id, focus, edit);
                 }
             }
+        }
+        if let Some(module) = self.selected.and_then(|id| super::instance(assembly, id)) {
+            let status = background.id.with("selection");
+            ui.ctx().accesskit_node_builder(status, |node| {
+                node.set_role(egui::accesskit::Role::Status);
+                node.set_label(format!("Selected {}", module.name));
+                node.set_live(egui::accesskit::Live::Polite);
+            });
         }
         let popup = egui::Popup::default_response_id(&background);
         if let Some(anchor) = menu_anchor {
@@ -400,11 +568,28 @@ impl ModelBuilder {
             )
             .accessible_name(format!("Select {}", module.name));
         self.focus_diagnostic(&response, module.id, ModuleField::Module);
+        if self.view.reveal_focus == Some(module.id) {
+            response.request_focus();
+            self.view.reveal_focus = None;
+        }
+        if response.has_focus() {
+            self.view.focused_card = Some((module.id, response.id));
+        }
+        if (response.has_focus() || response.clicked() || response.drag_started())
+            && self.selected != Some(module.id)
+        {
+            self.selected = Some(module.id);
+            ui.ctx().request_repaint();
+        }
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_selected(self.selected == Some(module.id));
+            node.set_description("Press Enter to focus the first port");
+        });
+        let mut enter_port = response.has_focus()
+            && ui.is_enabled()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
         let mut focus = response.has_focus().then_some(response.id);
         theme.focus_outline(ui, &response, -1.0);
-        if response.clicked() || response.drag_started() {
-            self.selected = Some(module.id);
-        }
         if response.dragged() {
             let delta = response.drag_delta() / zoom;
             let p = self
@@ -417,7 +602,7 @@ impl ModelBuilder {
         if response.drag_stopped()
             && let Some((_, p)) = self.view.drag.take()
         {
-            *edit = Some(Edit::Move(module.id, p));
+            *edit = Some(Edit::Move(module.id, p, None));
         }
         if self.view.drag.is_some_and(|(id, _)| id == module.id)
             && !ui.input(|input| input.pointer.any_down())
@@ -467,22 +652,36 @@ impl ModelBuilder {
                     ))
                     .on_hover_text(endpoint_label(assembly, end));
                 self.focus_diagnostic(&response, module.id, ModuleField::Port(port.port));
+                if std::mem::take(&mut enter_port) {
+                    response.request_focus();
+                }
                 if response.has_focus() {
                     focus = Some(response.id);
                 }
-                let state = match (direction, self.output) {
-                    (_, _) if response.has_focus() || self.output == Some(end) => {
-                        PortState::Focused
-                    }
-                    (PortDirection::Inlet, Some(from)) => {
-                        if assembly.check_link(ModuleLink { from, to: end }).is_ok() {
-                            PortState::Compatible
-                        } else {
-                            PortState::Invalid
-                        }
-                    }
-                    _ => PortState::Normal,
+                let link = match direction {
+                    PortDirection::Inlet => self.output.map(|from| ModuleLink { from, to: end }),
+                    PortDirection::Outlet => self.input.map(|to| ModuleLink { from: end, to }),
                 };
+                let compatibility = link.map(|link| assembly.check_link(link));
+                let state = match &compatibility {
+                    Some(Ok(())) => PortState::Compatible,
+                    Some(Err(_)) => PortState::Invalid,
+                    None if self.output == Some(end) => PortState::Focused,
+                    None => PortState::Normal,
+                };
+                ui.ctx()
+                    .accesskit_node_builder(response.id, |node| match compatibility {
+                        Some(Ok(())) => node.set_description(match direction {
+                            PortDirection::Inlet => "Compatible with the selected output",
+                            PortDirection::Outlet => "Compatible with the selected input",
+                        }),
+                        Some(Err(error)) => {
+                            node.set_description(format!("Incompatible: {}", error.message))
+                        }
+                        None if self.output == Some(end) => node.set_description("Selected output"),
+                        None => {}
+                    });
+                theme.focus_outline(ui, &response, -1.0);
                 draw_port(ui.painter(), p, port_kind, state, &theme);
                 if response.clicked() {
                     self.selected = Some(module.id);

@@ -4491,7 +4491,9 @@ fn module_diagnostics_focus_the_missing_input_and_pressure_drop() {
         h.run();
         assert!(
             h.get_by_label("Input Material/energy balance · Q (W)")
-                .is_focused()
+                .is_focused(),
+            "width {width}, focus {:?}",
+            h.ctx.memory(|memory| memory.focused())
         );
 
         set_graph(h.state_mut().editor_mut(), graph.clone());
@@ -4988,8 +4990,97 @@ fn module_delete_uses_graph_focus_and_undo_restores_the_whole_module() {
 }
 
 #[test]
+fn module_graph_tab_reveals_offscreen_modules_and_held_nudges_undo_together() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Graph keyboard travel",
+    ));
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let graph = ModuleAssemblySpec::heater_starter();
+    ed.fs.set_spec(
+        unit,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            graph,
+        ))),
+    );
+    let mut project = ed.to_project().unwrap();
+    let original = [4200.0, 300.0];
+    project
+        .module_layout
+        .insert(unit, [(1, [12.0, 30.0]), (4, original)].into());
+    ed.load_project(project);
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(850.0, 650.0));
+    open_menu_path(&mut h, &["View", "Theme"]);
+    h.get_by_role_and_label(Role::MenuItemRadio, "High Contrast")
+        .click();
+    h.run();
+    h.get_by_label("Open model builder").click();
+    h.run();
+    h.get_by_role_and_label(Role::Pane, "Module graph").focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    let outlet = h.get_by_label("Select Process inlet");
+    assert!(outlet.is_focused());
+    assert_eq!(outlet.accesskit_node().is_selected(), Some(true));
+    assert!(h.query_by_label("Select Outlet properties").is_none());
+    key(&mut h, Key::Tab);
+    let properties = h.get_by_label("Select Outlet properties");
+    assert!(properties.is_focused());
+    assert_eq!(properties.accesskit_node().is_selected(), Some(true));
+    h.get_by_role_and_label(Role::Status, "Selected Outlet properties");
+
+    for (pressed, repeat) in [(true, false), (true, true), (true, true), (false, false)] {
+        h.event(Event::Key {
+            key: Key::ArrowRight,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    let position = |h: &Harness<FlowsheetApp>| {
+        h.state().editor().to_project().unwrap().module_layout[&unit][&4]
+    };
+    assert_eq!(position(&h), [original[0] + 24.0, original[1]]);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(position(&h), original);
+
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(h.get_by_label("Select Process inlet").is_focused());
+    h.get_by_label("Output Process inlet · T_in (K)").click();
+    h.run();
+    h.get_by_role_and_label(Role::Pane, "Module graph").focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Enter);
+    let inlet = h.get_by_label("Input Heat-transfer law · T_in (K)");
+    assert!(inlet.is_focused());
+    assert!(
+        inlet
+            .accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .starts_with("Incompatible")
+    );
+}
+
+#[test]
 fn desktop_module_builder_connects_by_keyboard_in_a_compact_window() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::UserUnitSpec;
     use flowsheet_core::units::simple_logical::module_assembly::ModulePort;
@@ -5042,6 +5133,13 @@ fn desktop_module_builder_connects_by_keyboard_in_a_compact_window() {
             .is_focused()
     );
     activate(&mut h, "Output Process inlet · feed (material)");
+    assert_eq!(
+        h.get_by_label("Input Outlet properties · feed (material)")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Compatible with the selected output")
+    );
     activate(&mut h, "Input Outlet properties · feed (material)");
 
     let links = |project: Project| {

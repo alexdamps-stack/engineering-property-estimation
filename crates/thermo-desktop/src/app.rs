@@ -510,6 +510,12 @@ impl eframe::App for FlowsheetApp {
                 .inventory_control_session
                 .run_edit_group()
                 .or_else(|| canvas::nudge_group(&ctx))
+                .or_else(|| {
+                    if self.workspace_tab != WorkspaceTab::ModelBuilder {
+                        return None;
+                    }
+                    self.model_builder.as_ref()?.nudge_group(&ctx)
+                })
                 .or_else(|| crate::editor::edit_field(&ctx)),
         );
         // Automatic recalculation waits until no pointer drag is in progress,
