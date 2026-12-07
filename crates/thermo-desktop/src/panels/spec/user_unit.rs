@@ -11,6 +11,7 @@ use flowsheet_core::units::simple_logical::{
 };
 
 use super::spreadsheet;
+use crate::symbols::Theme;
 
 pub(in crate::panels) fn form(ui: &mut Ui, spec: &mut UserUnitSpec, fs: &Flowsheet) {
     let modes = [
@@ -117,7 +118,7 @@ fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
 fn custom_form(ui: &mut Ui, spec: &mut CustomUnitSpec, fs: &Flowsheet) {
     ui.label("One material inlet and outlet. Flow and composition carry through. Duty is positive into the unit.");
     ui.strong("Output mappings");
-    cell_choice(
+    let pressure_cell = cell_choice(
         ui,
         "Outlet pressure (Pa absolute)",
         "Use inlet pressure",
@@ -148,7 +149,7 @@ fn custom_form(ui: &mut Ui, spec: &mut CustomUnitSpec, fs: &Flowsheet) {
             _ => CustomThermal::Adiabatic,
         };
     }
-    match &mut spec.thermal {
+    let thermal_cell = match &mut spec.thermal {
         CustomThermal::OutletTemperature(cell) => cell_choice(
             ui,
             "Outlet temperature (K)",
@@ -165,11 +166,17 @@ fn custom_form(ui: &mut Ui, spec: &mut CustomUnitSpec, fs: &Flowsheet) {
             &spec.sheet,
             SetQuantity::Power,
         ),
-        CustomThermal::Adiabatic => {}
-    }
+        CustomThermal::Adiabatic => None,
+    };
     ui.separator();
     ui.strong("Inlet values and formulas");
-    spreadsheet::form(ui, &mut spec.sheet, fs, true);
+    spreadsheet::form(
+        ui,
+        &mut spec.sheet,
+        fs,
+        true,
+        pressure_cell.or(thermal_cell),
+    );
 }
 
 fn cell_choice(
@@ -179,27 +186,58 @@ fn cell_choice(
     selected: &mut Option<CellAddress>,
     sheet: &SpreadsheetSpec,
     quantity: SetQuantity,
-) {
-    ui.horizontal(|ui| {
+) -> Option<CellAddress> {
+    let invalid = selected.and_then(|address| {
+        CustomUnitSpec::validate_output_cell(sheet, address, quantity)
+            .err()
+            .map(|detail| (address, detail))
+    });
+    ui.horizontal_wrapped(|ui| {
         let label = ui.label(label);
-        ComboBox::from_id_salt(label.id)
-            .selected_text(selected.map_or_else(|| unset.to_owned(), |cell| cell.to_string()))
+        let value = match (&invalid, *selected) {
+            (Some((address, _)), _) => format!("{address} (invalid)"),
+            (_, Some(address)) => address.to_string(),
+            _ => unset.to_owned(),
+        };
+        let choice = ComboBox::from_id_salt(label.id)
+            .selected_text(value)
             .show_ui(ui, |ui| {
                 ui.selectable_value(selected, None, unset);
-                for (&cell, input) in &sheet.cells {
-                    if input.quantity().is_none_or(|actual| actual == quantity) {
-                        ui.selectable_value(selected, Some(cell), cell.to_string());
+                for &address in sheet.cells.keys() {
+                    if CustomUnitSpec::validate_output_cell(sheet, address, quantity).is_ok() {
+                        ui.selectable_value(selected, Some(address), address.to_string());
                     }
                 }
             })
             .response
             .labelled_by(label.id);
+        if let Some((_, detail)) = &invalid {
+            ui.ctx()
+                .accesskit_node_builder(choice.id, |node| node.set_description(detail));
+        }
     });
+    let (address, detail) = invalid?;
+    if *selected != Some(address) {
+        ui.request_repaint();
+        return None;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(Theme::for_ui(ui).warning, detail);
+        let label = if sheet.cells.contains_key(&address) {
+            "Go to"
+        } else {
+            "Add"
+        };
+        let response = ui.link(format!("{label} {address}"));
+        Theme::for_ui(ui).focus_outline(ui, &response, -1.0);
+        response.clicked().then_some(address)
+    })
+    .inner
 }
 
 fn calculator_form(ui: &mut Ui, spec: &mut CalculatorSpec, fs: &Flowsheet) {
     ui.label("Calculator runs before the units it writes to. Clear each fixed target value before mapping a cell to it.");
-    spreadsheet::form(ui, &mut spec.sheet, fs, false);
+    spreadsheet::form(ui, &mut spec.sheet, fs, false, None);
     ui.separator();
     ui.strong("Process specification writes");
     let cells: BTreeSet<_> = spec
