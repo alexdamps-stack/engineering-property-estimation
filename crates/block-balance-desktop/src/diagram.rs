@@ -231,7 +231,7 @@ fn label_rate(evaluation: &Evaluation, quantity: Quantity, id: Id) -> Option<Str
     evaluation
         .rate(quantity, id)
         .value()
-        .map(|value| format!("{:.3} {}", quantity.to_display(value), quantity.unit()))
+        .map(|value| quantity.format_rate(value))
 }
 
 fn short_label(text: &str) -> String {

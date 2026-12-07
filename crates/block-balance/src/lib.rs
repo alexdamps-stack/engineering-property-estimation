@@ -3,6 +3,7 @@
 mod appearance;
 mod balance;
 mod chart;
+mod display;
 mod document;
 mod examples;
 mod properties;
@@ -11,6 +12,7 @@ mod template;
 pub use appearance::{SankeyAppearance, SankeyColor, SankeySpacing, SankeyTheme};
 pub use balance::{Balance, EnergyBoundaryRates, Evaluation, Quantity, Rate, Status};
 pub use chart::{Chart, ChartBlock, Ribbon, curve, flow_color};
+pub use display::format_engineering;
 pub use document::{
     Block, Document, Endpoint, EnergyKind, EnergySpec, Flow, FlowMedium, FlowSpec, Id, MassSpec,
     Role, write_atomically,

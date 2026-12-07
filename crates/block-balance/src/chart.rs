@@ -38,6 +38,14 @@ impl Ribbon {
         self.energy_kind
             .map_or(EnergyKind::MATERIAL_LABEL, EnergyKind::label)
     }
+
+    pub fn flow_endpoints(&self) -> [Id; 2] {
+        if self.value < 0.0 {
+            [self.to, self.from]
+        } else {
+            [self.from, self.to]
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -212,6 +220,10 @@ impl Chart {
         &self.appearance
     }
 
+    pub fn energy_reference(&self) -> &str {
+        &self.energy_reference
+    }
+
     pub fn svg(&self) -> Result<String, &'static str> {
         self.svg_for_theme(false)
     }
@@ -253,27 +265,62 @@ impl Chart {
             .iter()
             .map(|(_, label)| legend_item_width(label))
             .sum();
+        let reference = (self.quantity == Quantity::Energy
+            && !self.energy_reference.trim().is_empty())
+        .then(|| format!("Material energy reference: {}", self.energy_reference));
+        let flow_rows: Vec<_> = self
+            .ribbons
+            .iter()
+            .map(|ribbon| {
+                format!(
+                    "{} (#{}) · {}",
+                    ribbon.name,
+                    ribbon.id,
+                    self.quantity.format_rate(ribbon.value)
+                )
+            })
+            .collect();
+        let block_labels: Vec<_> = self
+            .blocks
+            .iter()
+            .map(|block| truncate_label(&block.name, self.label_width, label_size))
+            .collect();
         let flow_table_y = self.height + if legend.is_empty() { 0.0 } else { 23.0 };
         let height =
             flow_table_y + ((self.ribbons.len() + self.property_sources.len()) as f32 + 2.0) * 18.0;
-        let width = self
-            .property_sources
+        let text_width = [(title.as_str(), 16.0)]
+            .into_iter()
+            .chain(reference.iter().map(|row| (row.as_str(), 11.0)))
+            .chain(flow_rows.iter().map(|row| (row.as_str(), 12.0)))
+            .chain(self.property_sources.iter().map(|row| (row.as_str(), 11.0)))
+            .map(|(row, size)| 36.0 + svg_text_width(row, size))
+            .fold(0.0, f32::max);
+        let node_label_width = self
+            .blocks
             .iter()
-            .fold(self.width.max(legend_width + 36.0), |width, source| {
-                width.max(source.chars().count() as f32 * 7.0 + 40.0)
-            });
+            .zip(&block_labels)
+            .filter(|_| appearance.show_labels)
+            .map(|(block, label)| {
+                block.x + block.width + 23.0 + svg_text_width(label, f32::from(label_size))
+            })
+            .fold(0.0, f32::max);
+        let width = self
+            .width
+            .max(legend_width + 36.0)
+            .max(text_width)
+            .max(node_label_width);
         let mut svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">\n<title>{title}</title>\n<rect width=\"100%\" height=\"100%\" fill=\"{background}\"/>\n<g fill=\"{text}\" font-family=\"sans-serif\">\n<text x=\"18\" y=\"23\" font-size=\"16\">{title}</text>\n",
             width, height, width, height,
         );
-        if self.quantity == Quantity::Energy && !self.energy_reference.trim().is_empty() {
+        if let Some(reference) = reference {
             let _ = writeln!(
                 svg,
-                "<text x=\"18\" y=\"41\" font-family=\"sans-serif\" font-size=\"11\">Material energy reference: {}</text>",
-                xml(&self.energy_reference)
+                "<text x=\"18\" y=\"41\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+                xml(&reference)
             );
         }
-        for ribbon in &self.ribbons {
+        for (ribbon, row) in self.ribbons.iter().zip(&flow_rows) {
             let stroke = color(SankeyColor::for_ribbon(self.quantity, ribbon.energy_kind));
             let category = if self.quantity == Quantity::Energy {
                 format!(" · {}", ribbon.energy_label())
@@ -288,16 +335,9 @@ impl Chart {
             for [x, y] in &ribbon.points {
                 let _ = write!(svg, "{x},{y} ");
             }
-            let _ = writeln!(
-                svg,
-                "\"><title>{} (#{}) · {:.6} {}{category}</title></polyline>",
-                xml(&ribbon.name),
-                ribbon.id,
-                self.quantity.to_display(ribbon.value),
-                self.quantity.unit()
-            );
+            let _ = writeln!(svg, "\"><title>{}{category}</title></polyline>", xml(row));
         }
-        for block in &self.blocks {
+        for (block, label) in self.blocks.iter().zip(&block_labels) {
             let _ = writeln!(
                 svg,
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{block_radius}\" fill=\"{nodes}\"><title>{}</title></rect>",
@@ -313,7 +353,7 @@ impl Chart {
                     "<text x=\"{}\" y=\"{}\" font-size=\"{label_size}\">{}</text>",
                     block.x + block.width + 5.0,
                     block.y - 5.0,
-                    xml(&truncate_label(&block.name, self.label_width, label_size))
+                    xml(label)
                 );
             }
         }
@@ -334,15 +374,12 @@ impl Chart {
             "<text x=\"18\" y=\"{}\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\">Flow rates</text>",
             flow_table_y + 13.0
         );
-        for (index, ribbon) in self.ribbons.iter().enumerate() {
+        for (index, row) in flow_rows.iter().enumerate() {
             let _ = writeln!(
                 svg,
-                "<text x=\"18\" y=\"{}\" font-family=\"sans-serif\" font-size=\"12\">{} (#{}) · {:.6} {}</text>",
+                "<text x=\"18\" y=\"{}\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
                 flow_table_y + (index as f32 + 2.0) * 18.0 - 4.0,
-                xml(&ribbon.name),
-                ribbon.id,
-                self.quantity.to_display(ribbon.value),
-                self.quantity.unit()
+                xml(row)
             );
         }
         for (index, source) in self.property_sources.iter().enumerate() {
@@ -387,7 +424,15 @@ fn truncate_label(name: &str, width: f32, font_size: u8) -> String {
 }
 
 fn legend_item_width(label: &str) -> f32 {
-    label.len() as f32 * 7.0 + 34.0
+    svg_text_width(label, 12.0) + 32.0
+}
+
+fn svg_text_width(text: &str, font_size: f32) -> f32 {
+    // SVG viewers select their own fallback fonts. Allow room for wide glyphs.
+    text.chars()
+        .map(|character| if character.is_ascii() { 1.0 } else { 1.5 })
+        .sum::<f32>()
+        * font_size
 }
 
 fn property_sources(
@@ -490,7 +535,10 @@ pub fn curve(start: [f32; 2], end: [f32; 2]) -> Vec<[f32; 2]> {
 fn xml(value: &str) -> String {
     value
         .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n'))
+        .filter(|c| {
+            (!c.is_control() || matches!(c, '\t' | '\r' | '\n'))
+                && !matches!(c, '\u{fffe}' | '\u{ffff}')
+        })
         .collect::<String>()
         .replace('&', "&amp;")
         .replace('<', "&lt;")

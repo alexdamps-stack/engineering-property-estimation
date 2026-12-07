@@ -110,7 +110,11 @@ impl SankeyView {
         }
         self.canvas(ui, chart, selected, zoom);
         ui.separator();
-        if self.details(ui, chart, selected) {
+        let open_block_flow = egui::ScrollArea::vertical()
+            .id_salt("sankey_details")
+            .show(ui, |ui| self.details(ui, chart, selected))
+            .inner;
+        if open_block_flow {
             Some(Action::OpenBlockFlow)
         } else {
             export.then_some(Action::Export)
@@ -159,9 +163,13 @@ impl SankeyView {
     }
 
     fn canvas(&mut self, ui: &mut Ui, chart: &Chart, selected: &mut Option<Id>, zoom: f32) {
+        let detail_height = match chart.quantity {
+            Quantity::Mass => 69.0,
+            Quantity::Energy => 114.0,
+        };
         let size = vec2(
             ui.available_width(),
-            (ui.available_height() - 69.0).max(64.0),
+            (ui.available_height() - detail_height).max(64.0),
         );
         let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         response.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, "Sankey canvas"));
@@ -218,17 +226,24 @@ impl SankeyView {
             detail_title(
                 ui,
                 &ribbon.name,
-                &rate(chart.quantity, ribbon.value),
+                &chart.quantity.format_rate(ribbon.value),
                 (chart.quantity == Quantity::Energy).then(|| ribbon.energy_label()),
             );
+            let is_energy = chart.quantity == Quantity::Energy;
+            let [from, to] = ribbon.flow_endpoints();
             ui.horizontal_wrapped(|ui| {
-                for (index, id) in [ribbon.from, ribbon.to].into_iter().enumerate() {
-                    if index > 0 {
-                        ui.weak("to");
+                if is_energy {
+                    ui.weak(if ribbon.energy_kind.is_none() {
+                        "Material direction"
+                    } else {
+                        "Duty direction"
+                    });
+                }
+                for (id, lead) in [(from, None), (to, Some("to"))] {
+                    if let Some(lead) = lead {
+                        ui.weak(lead);
                     }
-                    if let Some(block) = chart.blocks.iter().find(|block| block.id == id)
-                        && ui.link(&block.name).clicked()
-                    {
+                    if ui.link(block_name(chart, id)).clicked() {
                         *selected = Some(id);
                         self.reveal = true;
                     }
@@ -236,6 +251,16 @@ impl SankeyView {
                 ui.separator();
                 open_block_flow = ui.link("Open in Block Flow").clicked();
             });
+            if is_energy {
+                ui.label(format!(
+                    "Plotted direction: {} to {}",
+                    block_name(chart, ribbon.from),
+                    block_name(chart, ribbon.to)
+                ));
+                if let Some(reference) = material_reference(chart, ribbon) {
+                    ui.label(format!("Material energy reference: {reference}"));
+                }
+            }
         } else if let Some(block) = chart.blocks.iter().find(|block| block.id == id) {
             let connected = || chart.ribbons.iter().filter(|r| r.from == id || r.to == id);
             let [incoming, outgoing] = connected().fold([0.0, 0.0], |mut total, ribbon| {
@@ -247,8 +272,8 @@ impl SankeyView {
                 &block.name,
                 &format!(
                     "In {} · Out {}",
-                    rate(chart.quantity, incoming),
-                    rate(chart.quantity, outgoing)
+                    chart.quantity.format_rate(incoming),
+                    chart.quantity.format_rate(outgoing)
                 ),
                 None,
             );
@@ -263,7 +288,7 @@ impl SankeyView {
                                     "{} · {} · {}",
                                     direction,
                                     ribbon.name,
-                                    rate(chart.quantity, ribbon.value)
+                                    chart.quantity.format_rate(ribbon.value)
                                 );
                                 if ui.button(label).clicked() {
                                     *selected = Some(ribbon.id);
@@ -454,13 +479,7 @@ fn draw(
     if let Some(id) = hover {
         let response = response.clone().on_hover_cursor(CursorIcon::PointingHand);
         if let Some(ribbon) = chart.ribbons.iter().find(|ribbon| ribbon.id == id) {
-            let mut description =
-                format!("{} · {}", ribbon.name, rate(chart.quantity, ribbon.value));
-            if chart.quantity == Quantity::Energy {
-                description.push_str(" · ");
-                description.push_str(ribbon.energy_label());
-            }
-            response.on_hover_text_at_pointer(description);
+            response.on_hover_text_at_pointer(ribbon_tooltip(chart, ribbon));
         } else if let Some(block) = chart.blocks.iter().find(|block| block.id == id) {
             response.on_hover_text_at_pointer(&block.name);
         }
@@ -499,25 +518,186 @@ fn detail_title(ui: &mut Ui, name: &str, value: &str, category: Option<&str>) {
     });
 }
 
-fn rate(quantity: Quantity, value: f64) -> String {
-    let value = quantity.to_display(value.abs());
-    let number = if value > 0.0 && !(0.00001..1e9).contains(&value) {
-        format!("{value:.4e}")
-    } else {
-        format!("{value:.5}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    };
-    format!("{number} {}", quantity.unit())
+fn block_name(chart: &Chart, id: Id) -> &str {
+    chart
+        .blocks
+        .iter()
+        .find(|block| block.id == id)
+        .map_or("Unknown block", |block| block.name.as_str())
+}
+
+fn material_reference<'a>(chart: &'a Chart, ribbon: &Ribbon) -> Option<&'a str> {
+    let reference = chart.energy_reference();
+    (chart.quantity == Quantity::Energy
+        && ribbon.energy_kind.is_none()
+        && !reference.trim().is_empty())
+    .then_some(reference)
+}
+
+fn ribbon_tooltip(chart: &Chart, ribbon: &Ribbon) -> String {
+    use std::fmt::Write as _;
+
+    let mut description = format!(
+        "{} · {}",
+        ribbon.name,
+        chart.quantity.format_rate(ribbon.value)
+    );
+    if chart.quantity == Quantity::Energy {
+        let [from, to] = ribbon.flow_endpoints().map(|id| block_name(chart, id));
+        let category = ribbon.energy_label();
+        let _ = write!(
+            description,
+            "\n{category}: {from} to {to}\nPlotted: {} to {}",
+            block_name(chart, ribbon.from),
+            block_name(chart, ribbon.to)
+        );
+        if let Some(reference) = material_reference(chart, ribbon) {
+            let _ = write!(description, "\nMaterial energy reference: {reference}");
+        }
+    }
+    description
 }
 
 #[cfg(test)]
 mod tests {
-    use block_balance::PtlExample;
+    use block_balance::{
+        Document, EnergySpec, FlowSpec, MassSpec, PtlExample, Role as BlockRole, SankeySpacing,
+    };
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
+
+    #[test]
+    fn signed_energy_details_preserve_the_material_direction_and_basis() {
+        let mut document = Document::default();
+        document.energy_enabled = true;
+        document.energy_reference = "Caloric basis A".into();
+        let a = document
+            .add_block(BlockRole::Source, "A".into(), [0.0; 2])
+            .unwrap();
+        let b = document
+            .add_block(BlockRole::Process, "B".into(), [0.0; 2])
+            .unwrap();
+        let flow = document
+            .add_flow(
+                a,
+                b,
+                "Material".into(),
+                FlowSpec::Material {
+                    mass: Some(MassSpec::Fixed(1.0)),
+                    energy: Some(EnergySpec::Fixed(-5000.0)),
+                },
+            )
+            .unwrap();
+        let chart = Chart::new(&document, &document.evaluate(), Quantity::Energy);
+        let ribbon = &chart.ribbons[0];
+        assert_eq!([ribbon.from, ribbon.to], [b, a]);
+        let tooltip = ribbon_tooltip(&chart, ribbon);
+        for expected in ["-5 kW", "A to B", "B to A", "Caloric basis A"] {
+            assert!(tooltip.contains(expected), "{tooltip}");
+        }
+        let harness = Harness::builder().build_ui_state(
+            |ui, (view, selection): &mut (SankeyView, Option<Id>)| {
+                view.details(ui, &chart, selection);
+            },
+            (SankeyView::default(), Some(flow)),
+        );
+        for label in [
+            "-5 kW",
+            "Material direction",
+            "Plotted direction: B to A",
+            "Material energy reference: Caloric basis A",
+        ] {
+            harness.get_by_label(label);
+        }
+    }
+
+    #[test]
+    fn svg_contains_complete_unicode_rows_inside_the_view_box() {
+        let mut document = Document::default();
+        document.energy_enabled = true;
+        document.sankey_appearance.spacing = SankeySpacing::Compact;
+        let name = "工業🧪é<&>".repeat(80);
+        let reference = "蒸気♨️ <温度 & 圧力>".repeat(90);
+        document.energy_reference.clone_from(&reference);
+        let a = document
+            .add_block(BlockRole::Source, "A".into(), [0.0; 2])
+            .unwrap();
+        let b = document
+            .add_block(BlockRole::Process, "B".into(), [0.0; 2])
+            .unwrap();
+        let c = document
+            .add_block(BlockRole::Sink, "C".into(), [0.0; 2])
+            .unwrap();
+        for (from, to, name) in [(a, b, name.clone()), (b, c, "Product".into())] {
+            document
+                .add_flow(
+                    from,
+                    to,
+                    name,
+                    FlowSpec::Material {
+                        mass: Some(MassSpec::Fixed(1.0)),
+                        energy: Some(EnergySpec::Fixed(-0.000_1)),
+                    },
+                )
+                .unwrap();
+            document
+                .add_energy_flow(
+                    from,
+                    to,
+                    "Heat".into(),
+                    EnergyKind::Heat,
+                    EnergySpec::Fixed(5000.0),
+                )
+                .unwrap();
+        }
+        let evaluation = document.evaluate();
+        let chart = Chart::new(&document, &evaluation, Quantity::Energy);
+        let svg = chart.svg().unwrap();
+        let parsed = roxmltree::Document::parse(&svg).unwrap();
+        let root = parsed.root_element();
+        let width = root.attribute("width").unwrap().parse::<f32>().unwrap();
+        let height = root.attribute("height").unwrap().parse::<f32>().unwrap();
+        assert_eq!(
+            root.attribute("viewBox").unwrap(),
+            format!("0 0 {width} {height}")
+        );
+        let texts: Vec<_> = root
+            .descendants()
+            .filter(|node| node.has_tag_name("text"))
+            .collect();
+        let ribbon = chart
+            .ribbons
+            .iter()
+            .find(|ribbon| ribbon.name == name)
+            .unwrap();
+        let row = format!(
+            "{name} (#{}) · {}",
+            ribbon.id,
+            Quantity::Energy.format_rate(ribbon.value)
+        );
+        assert!(row.contains(" · -1") && row.ends_with("e-7 kW"), "{row}");
+        assert!(texts.iter().any(|node| node.text() == Some(row.as_str())));
+        assert!(
+            texts
+                .iter()
+                .any(|node| node.text().unwrap().ends_with(&reference))
+        );
+        let mut previous_row = chart.height;
+        for text in texts {
+            let number = |attr| text.attribute(attr).unwrap().parse::<f32>().unwrap();
+            let x = number("x");
+            let y = number("y");
+            let size = number("font-size");
+            let content = text.text().unwrap();
+            assert!(x + content.chars().count() as f32 * size <= width);
+            assert!(y > size && y + size <= height);
+            if content == "Flow rates" || content.contains(" (#") {
+                assert!(y - previous_row > size);
+                previous_row = y;
+            }
+        }
+    }
 
     #[test]
     fn recycle_ribbon_can_be_inspected_after_fitting_and_the_canvas_can_be_moved() {
