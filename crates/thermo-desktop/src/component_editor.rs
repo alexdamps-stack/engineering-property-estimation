@@ -2,7 +2,7 @@ use eframe::egui::{self, Id, Key, Modifiers, ScrollArea, Ui};
 use flowsheet_project::PackageSelection;
 
 use crate::component_edit::ComponentEdit;
-use crate::component_picker::{ComponentPicker, component_database};
+use crate::component_picker::ComponentPicker;
 use crate::editor::Editor;
 use crate::symbols::Theme;
 
@@ -19,22 +19,13 @@ pub(crate) struct ComponentEditor {
 impl ComponentEditor {
     pub(crate) fn new(package: &PackageSelection, return_focus: Id) -> Self {
         let database_and_support = (|| {
-            let mut ids = component_database()?;
+            let picker = ComponentPicker::new(package.components.clone())?;
             let mut supported = PackageSelection::available_components_for(package.variant)?;
-            for id in &package.components {
-                if !ids.contains(id) {
-                    ids.push(id.clone());
-                }
-            }
             supported.extend(package.pseudo_components.iter().map(|p| p.id.clone()));
-            Ok::<_, flowsheet_project::ProjectError>((ids, supported))
+            Ok::<_, flowsheet_project::ProjectError>((picker, supported))
         })();
         let (picker, supported, error) = match database_and_support {
-            Ok((ids, supported)) => (
-                ComponentPicker::new(ids, package.components.clone()),
-                supported,
-                None,
-            ),
+            Ok((picker, supported)) => (picker, supported, None),
             Err(error) => (
                 ComponentPicker::default(),
                 Vec::new(),
@@ -133,7 +124,10 @@ impl ComponentEditor {
 
     fn picker(&mut self, ui: &mut Ui, ed: &Editor, entering: bool) -> bool {
         ui.label(format!("Property model {}", self.package.variant.label()));
-        if self.picker.show(ui, Some(&self.supported), entering) {
+        if self
+            .picker
+            .show(ui, Some((self.package.variant, &self.supported)), entering)
+        {
             self.error = None;
         }
         let selected = self.selected();
@@ -176,8 +170,7 @@ impl ComponentEditor {
             .cloned()
             .chain(
                 self.picker
-                    .database
-                    .iter()
+                    .database_ids()
                     .filter(|id| {
                         self.picker.selected.contains(id) && !self.package.components.contains(id)
                     })

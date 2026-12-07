@@ -3,7 +3,7 @@ use flowsheet_project::{PackageChoice, PackageSelection};
 use property_packages::AminePackage;
 
 use crate::app::DIALOG_INTERACTIONS;
-use crate::component_picker::{ComponentPicker, component_database};
+use crate::component_picker::{ComponentPicker, unsupported_reason};
 use crate::symbols::Theme;
 
 /// Draft settings for a new flowsheet.
@@ -20,8 +20,8 @@ pub(crate) struct ProjectSetup {
 
 impl ProjectSetup {
     pub(crate) fn open() -> Self {
-        let (picker, error) = match component_database() {
-            Ok(database) => (ComponentPicker::new(database, Vec::new()), None),
+        let (picker, error) = match ComponentPicker::new(Vec::new()) {
+            Ok(picker) => (picker, None),
             Err(error) => (ComponentPicker::default(), Some(error.to_string())),
         };
         Self {
@@ -126,6 +126,9 @@ impl ProjectSetup {
                 }
             });
         if has_unsupported {
+            if let Some(model) = self.model {
+                ui.label(unsupported_reason(model));
+            }
             ui.label("Choose a different model or edit the mixture.");
         }
         let is_amine = self.model == Some(PackageChoice::Amine);

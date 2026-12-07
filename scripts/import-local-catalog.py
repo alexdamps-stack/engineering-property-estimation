@@ -89,14 +89,14 @@ def components_from(db, nasa_path, builtins):
         if cas in builtins or species not in nasa:
             continue
         rows = list(db.execute("""
-            SELECT c.id, c.formula, c.source_key
+            SELECT c.id, c.formula, c.source_key, c.full_name
             FROM component c JOIN source s ON s.id=c.source_id
             WHERE s.name='purecmp1.dat' AND c.cas=? AND c.full_name NOT LIKE 'Refrig-%'
         """, (cas,)))
         # Duplicate CAS records and ambiguous source values need review.
         if len(rows) != 1:
             continue
-        key, formula, source_key = rows[0]
+        key, formula, source_key, source_name = rows[0]
         thermo = nasa[species]["thermo"]
         if thermo["model"] != "NASA7" or formula_atoms(formula) != nasa[species]["composition"]:
             continue
@@ -119,7 +119,7 @@ def components_from(db, nasa_path, builtins):
         if min(tc, pc, mw) <= 0 or not all(math.isfinite(v) for v in (tc, pc, omega, mw)):
             continue
         records.append({
-            "id": f"aspen:{slug}", "cas": cas, "formula": formula,
+            "id": f"aspen:{slug}", "cas": cas, "formula": formula, "source_name": source_name,
             "source": f"purecmp1.dat record {source_key}; Cantera NASA7 {species}",
             "constants": {"critical_temperature_K": tc, "critical_pressure_Pa": pc * 1000,
                           "acentric_factor": omega, "molar_mass_kg_per_mol": mw / 1000},

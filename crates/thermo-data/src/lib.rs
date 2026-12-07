@@ -74,6 +74,8 @@ struct Record {
     id: String,
     cas: String,
     formula: String,
+    #[serde(default)]
+    source_name: Option<String>,
     constants: Constants,
     ideal_gas: Nasa7,
     /// Extract the record comes from.
@@ -124,6 +126,13 @@ impl Component {
     /// Molecular formula as recorded in the source extract, for example `CH3OH`.
     pub fn formula(&self) -> &str {
         &self.0.formula
+    }
+    /// Name supplied by the source catalog, when present.
+    pub fn source_name(&self) -> Option<&str> {
+        self.0
+            .source_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
     }
     /// Atoms per molecule by element symbol, in first-appearance order of the
     /// formula. The embedded formulas are checked to parse when loading.
