@@ -155,7 +155,7 @@ pub(super) fn unit_properties(
     }
     if !reactor_sections(&spec).is_empty() {
         sections.show(ui, REACTIONS, true, |ui| {
-            action = reactor_reactions(ui, ed, &mut spec, u);
+            action = reactor_reactions(ui, ed, id, &mut spec, u);
         });
     }
     let components = ed
@@ -292,6 +292,7 @@ pub(super) fn unit_properties(
 fn reactor_reactions(
     ui: &mut Ui,
     ed: &mut Editor,
+    reactor: UnitId,
     spec: &mut UnitSpec,
     u: UnitDisplay,
 ) -> Option<ProjectAction> {
@@ -359,8 +360,15 @@ fn reactor_reactions(
         if let UnitSpec::ConversionReactor { extents, .. } = spec {
             let mut extent = extents.get(&id).cloned().unwrap_or_default();
             let before = extent.clone();
+            let draft = ui.make_persistent_id((
+                "reaction_extent_draft",
+                ed.project_generation,
+                reactor,
+                set_id,
+                id,
+            ));
             inspector_grid(ui, ("reaction_extent", id)).show(ui, |ui| {
-                extent_form(ui, &mut extent, definition.coefficients(), u);
+                extent_form(ui, &mut extent, draft, definition.coefficients(), u);
             });
             if extent != before {
                 extents.insert(id, extent);

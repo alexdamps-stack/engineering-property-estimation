@@ -1,22 +1,23 @@
 //! Project reaction library and the chemistry fields of reactor inspectors.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, ComboBox, DragValue, RichText, Ui};
 use flowsheet_core::{
-    Arrhenius, ConcentrationBasis, Correlation, EquilibriumConstant, EquilibriumReaction,
-    KineticReaction, LhhwTerm, NamedReaction, RateBasis, RateLaw, RateTerm, ReactingPhase,
-    ReactionDefinition, ReactionExtent, ReactionId, ReactionKind, ReactionLibrary, ReactionSetId,
+    Correlation, EquilibriumConstant, EquilibriumReaction, NamedReaction, ReactionDefinition,
+    ReactionId, ReactionKind, ReactionLibrary, ReactionSetId,
 };
 
 mod catalog;
 mod equation;
+mod kinetics;
 pub(super) use equation::Chemistry;
 use equation::Notation;
 use equation::{Balance, component_name};
+pub(super) use kinetics::extent_form;
 
 use super::ProjectAction;
-use super::spec::{choice, opt_field};
+use super::spec::choice;
 use crate::app::commands::{Check, ReactionAction};
 use crate::editor::{Editor, edit_field};
 use crate::symbols::Theme;
@@ -31,6 +32,7 @@ pub(crate) struct ReactionEditor {
     reaction: Option<ReactionTarget>,
     target: Option<ReactionTarget>,
     draft: Option<EquationDraft>,
+    kinetic_drafts: BTreeMap<ReactionId, kinetics::Draft>,
     new_kind: Option<ReactionKind>,
     reveal: Option<Reveal>,
     pending: Option<PendingRemoval>,
@@ -109,6 +111,8 @@ impl ReactionEditor {
         let chemistry = Chemistry::new(components);
         let units = ed.display();
         let mut library = ed.fs.reactions().clone();
+        self.kinetic_drafts
+            .retain(|id, _| library.reactions().contains_key(id));
         let mut edit = "edit reaction";
         let mut remove = None;
         let mut action = None;
@@ -442,7 +446,13 @@ impl ReactionEditor {
                         catalog::show_source(ui, reaction.source.as_deref());
                         equation_form(ui, &mut self.draft, definition, chemistry, units);
                         structured_form(ui, definition, components, units);
-                        definition_form(ui, definition, components);
+                        definition_form(
+                            ui,
+                            definition,
+                            components,
+                            units,
+                            self.kinetic_drafts.entry(id).or_default(),
+                        );
                     });
                 }
             });
@@ -1039,16 +1049,7 @@ fn new_definition(kind: ReactionKind, coefficients: Vec<(String, f64)>) -> React
             coefficients,
             constant: EquilibriumConstant::GibbsEnergy,
         }),
-        ReactionKind::Kinetic => ReactionDefinition::Kinetic(KineticReaction {
-            coefficients,
-            phase: ReactingPhase::Vapor,
-            basis: ConcentrationBasis::MolarConcentration,
-            rate_basis: RateBasis::ReactorVolume,
-            rate: RateLaw::PowerLaw {
-                forward: RateTerm::default(),
-                reverse: None,
-            },
-        }),
+        ReactionKind::Kinetic => ReactionDefinition::Kinetic(kinetics::new_reaction(coefficients)),
     }
 }
 
@@ -1111,48 +1112,6 @@ fn entry_rows(
             set_entry(entries, id, v);
         }
         ui.end_row();
-    }
-}
-
-pub(super) fn extent_form(
-    ui: &mut Ui,
-    extent: &mut ReactionExtent,
-    coefficients: &[(String, f64)],
-    u: UnitDisplay,
-) {
-    let current = matches!(extent, ReactionExtent::MolarExtent(_)) as usize;
-    match choice(ui, "Extent", current, &["Conversion", "Molar extent"]) {
-        Some(0) => {
-            *extent = ReactionExtent::Conversion {
-                key: None,
-                fraction: None,
-            }
-        }
-        Some(_) => *extent = ReactionExtent::MolarExtent(None),
-        None => {}
-    }
-    match extent {
-        ReactionExtent::Conversion { key, fraction } => {
-            let label = ui.label("Key reactant");
-            let reactants: Vec<&String> = coefficients
-                .iter()
-                .filter(|(_, v)| *v < 0.0)
-                .map(|(c, _)| c)
-                .collect();
-            // The id is scoped by the enclosing per-reaction grid.
-            ComboBox::from_id_salt("key")
-                .selected_text(key.as_deref().unwrap_or("choose"))
-                .show_ui(ui, |ui| {
-                    for id in reactants {
-                        ui.selectable_value(key, Some(id.clone()), id.as_str());
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-            ui.end_row();
-            opt_field(ui, "Conversion", fraction, Quantity::Fraction, u);
-        }
-        ReactionExtent::MolarExtent(e) => opt_field(ui, "Extent", e, Quantity::MolarFlow, u),
     }
 }
 
@@ -1285,226 +1244,16 @@ pub(super) fn inerts_form(ui: &mut Ui, inerts: &mut Vec<String>, components: &[S
     }
 }
 
-/// Arrhenius parameters as grid rows.
-fn arrhenius_rows(ui: &mut Ui, k: &mut Arrhenius) {
-    let k0 = ui.label("k0").on_hover_text(
-        "Pre-exponential factor in the units implied by the basis, the orders and the rate basis",
-    );
-    ui.horizontal(|ui| match &mut k.pre_exponential {
-        Some(v) => {
-            ui.add(scientific(ui, v)).labelled_by(k0.id);
-            if ui.small_button("×").on_hover_text("Clear").clicked() {
-                k.pre_exponential = None;
-            }
-        }
-        None => {
-            let warning = Theme::for_ui(ui).warning;
-            ui.label(RichText::new("required").italics().color(warning));
-            if ui.small_button("Enter value").clicked() {
-                k.pre_exponential = Some(1.0);
-            }
-        }
-    });
-    ui.end_row();
-    let e = ui.label("E");
-    ui.add(
-        crate::units::decimal_drag(ui, &mut k.activation_energy_j_mol)
-            .speed(100.0)
-            .suffix(" J/mol"),
-    )
-    .labelled_by(e.id);
-    ui.end_row();
-    let n = ui.label("n").on_hover_text("Temperature exponent");
-    ui.add(crate::units::decimal_drag(ui, &mut k.temperature_exponent).speed(0.01))
-        .labelled_by(n.id);
-    ui.end_row();
-    let mut referenced = k.reference_temperature_k.is_some();
-    let t_ref = ui.label("T ref");
-    ui.horizontal(|ui| {
-        if ui
-            .checkbox(&mut referenced, "")
-            .labelled_by(t_ref.id)
-            .on_hover_text(
-                "k0 at a reference temperature: k = k0 (T/Tref)^n exp(-E/R (1/T - 1/Tref))",
-            )
-            .changed()
-        {
-            k.reference_temperature_k = referenced.then_some(298.15);
-        }
-        if let Some(t) = &mut k.reference_temperature_k {
-            ui.add(crate::units::decimal_drag(ui, t).speed(1.0).suffix(" K"))
-                .labelled_by(t_ref.id);
-        } else {
-            ui.label(RichText::new("k = k0 T^n exp(-E/RT)").small().weak());
-        }
-    });
-    ui.end_row();
-}
-
-fn lhhw_term(ui: &mut Ui, label: &str, term: &mut LhhwTerm, components: &[String], theme: &Theme) {
-    correlation_row(ui, label, &mut term.constant);
-    entry_rows(
-        ui,
-        &mut term.orders,
-        components,
-        theme,
-        "Order; 0 = not in this term",
-    );
-}
-
-const BASES: [(ConcentrationBasis, &str); 6] = [
-    (
-        ConcentrationBasis::MolarConcentration,
-        "Molar concentration (mol/m³)",
-    ),
-    (
-        ConcentrationBasis::MassConcentration,
-        "Mass concentration (kg/m³)",
-    ),
-    (ConcentrationBasis::MoleFraction, "Mole fraction"),
-    (ConcentrationBasis::MassFraction, "Mass fraction"),
-    (ConcentrationBasis::PartialPressure, "Partial pressure (Pa)"),
-    (ConcentrationBasis::Fugacity, "Fugacity (Pa)"),
-];
-
-fn kinetic_rows(ui: &mut Ui, r: &mut KineticReaction, components: &[String], theme: &Theme) {
-    let phase = matches!(r.phase, ReactingPhase::Liquid) as usize;
-    match choice(ui, "Phase", phase, &["Vapor", "Liquid"]) {
-        Some(0) => r.phase = ReactingPhase::Vapor,
-        Some(_) => r.phase = ReactingPhase::Liquid,
-        None => {}
-    }
-    let label = ui.label("Basis");
-    ComboBox::from_id_salt("basis")
-        .selected_text(
-            BASES
-                .iter()
-                .find(|(b, _)| *b == r.basis)
-                .map_or("", |(_, l)| l),
-        )
-        .show_ui(ui, |ui| {
-            for (b, l) in BASES {
-                ui.selectable_value(&mut r.basis, b, l);
-            }
-        })
-        .response
-        .labelled_by(label.id);
-    ui.end_row();
-    let per = matches!(r.rate_basis, RateBasis::CatalystMass) as usize;
-    match choice(ui, "Rate per", per, &["Reactor volume", "Catalyst mass"]) {
-        Some(0) => r.rate_basis = RateBasis::ReactorVolume,
-        Some(_) => r.rate_basis = RateBasis::CatalystMass,
-        None => {}
-    }
-    let law = matches!(r.rate, RateLaw::Lhhw { .. }) as usize;
-    match choice(ui, "Rate law", law, &["Power law", "LHHW"]) {
-        Some(0) => {
-            r.rate = RateLaw::PowerLaw {
-                forward: RateTerm::default(),
-                reverse: None,
-            }
-        }
-        Some(_) => {
-            r.rate = RateLaw::Lhhw {
-                kinetic: Arrhenius::default(),
-                driving_forward: LhhwTerm::default(),
-                driving_reverse: None,
-                adsorption: Vec::new(),
-                exponent: 1.0,
-            }
-        }
-        None => {}
-    }
-    match &mut r.rate {
-        RateLaw::PowerLaw { forward, reverse } => {
-            ui.label(RichText::new("Forward").strong());
-            ui.end_row();
-            arrhenius_rows(ui, &mut forward.constant);
-            entry_rows(
-                ui,
-                &mut forward.orders,
-                components,
-                theme,
-                "Order; 0 = not in the rate",
-            );
-            let mut reversible = reverse.is_some();
-            ui.label("");
-            if ui.checkbox(&mut reversible, "Reversible").changed() {
-                *reverse = reversible.then(RateTerm::default);
-            }
-            ui.end_row();
-            if let Some(rev) = reverse {
-                ui.label(RichText::new("Reverse").strong());
-                ui.end_row();
-                arrhenius_rows(ui, &mut rev.constant);
-                entry_rows(
-                    ui,
-                    &mut rev.orders,
-                    components,
-                    theme,
-                    "Order; 0 = not in the rate",
-                );
-            }
-        }
-        RateLaw::Lhhw {
-            kinetic,
-            driving_forward,
-            driving_reverse,
-            adsorption,
-            exponent,
-        } => {
-            ui.label(RichText::new("Kinetic factor").strong());
-            ui.end_row();
-            arrhenius_rows(ui, kinetic);
-            ui.label(RichText::new("Driving force").strong());
-            ui.end_row();
-            lhhw_term(ui, "Forward K", driving_forward, components, theme);
-            let mut reversible = driving_reverse.is_some();
-            ui.label("");
-            if ui.checkbox(&mut reversible, "Reverse term").changed() {
-                *driving_reverse = reversible.then(LhhwTerm::default);
-            }
-            ui.end_row();
-            if let Some(rev) = driving_reverse {
-                lhhw_term(ui, "Reverse K", rev, components, theme);
-            }
-            ui.label(RichText::new("Adsorption").strong());
-            ui.end_row();
-            let mut remove = None;
-            for (i, term) in adsorption.iter_mut().enumerate() {
-                ui.label(format!("Term {}", i + 1));
-                if ui.small_button("Remove term").clicked() {
-                    remove = Some(i);
-                }
-                ui.end_row();
-                lhhw_term(ui, "K", term, components, theme);
-            }
-            if let Some(i) = remove {
-                adsorption.remove(i);
-            }
-            ui.label("");
-            if ui.small_button("Add adsorption term").clicked() {
-                adsorption.push(LhhwTerm::default());
-            }
-            ui.end_row();
-            let label = ui.label("Exponent m");
-            ui.add(
-                crate::units::decimal_drag(ui, exponent)
-                    .speed(0.1)
-                    .range(0.0..=f64::MAX)
-                    .clamp_existing_to_range(false),
-            )
-            .labelled_by(label.id);
-            ui.end_row();
-        }
-    }
-}
-
-fn definition_form(ui: &mut Ui, definition: &mut ReactionDefinition, components: &[String]) {
+fn definition_form(
+    ui: &mut Ui,
+    definition: &mut ReactionDefinition,
+    components: &[String],
+    units: UnitDisplay,
+    draft: &mut kinetics::Draft,
+) {
     if matches!(definition, ReactionDefinition::Conversion(_)) {
         return;
     }
-    let theme = Theme::for_ui(ui);
     egui::Grid::new("reaction_definition")
         .num_columns(2)
         .spacing([8.0, 4.0])
@@ -1523,7 +1272,7 @@ fn definition_form(ui: &mut Ui, definition: &mut ReactionDefinition, components:
                     correlation_row(ui, "ln K", c);
                 }
             }
-            ReactionDefinition::Kinetic(r) => kinetic_rows(ui, r, components, &theme),
+            ReactionDefinition::Kinetic(r) => kinetics::show(ui, r, components, units, draft),
         });
 }
 

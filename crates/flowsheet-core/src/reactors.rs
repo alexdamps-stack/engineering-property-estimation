@@ -372,20 +372,24 @@ fn basis_values(
 }
 
 /// `prod_i q_i^a_i` over the listed orders.
-fn product(chemistry: &Chemistry, q: &[f64], orders: &[(String, f64)]) -> Result<f64, String> {
+fn product<'a>(
+    chemistry: &Chemistry,
+    q: &[f64],
+    orders: impl IntoIterator<Item = (&'a str, f64)>,
+) -> Result<f64, String> {
     let mut value = 1.0;
     for (id, a) in orders {
         let qi = q[chemistry.index(id)?];
-        if *a == 0.0 {
+        if a == 0.0 {
             continue;
         }
         if qi <= 0.0 {
-            if *a > 0.0 {
+            if a > 0.0 {
                 return Ok(0.0);
             }
             return Err(format!("negative order of {id} with zero {id} present"));
         }
-        value *= qi.powf(*a);
+        value *= qi.powf(a);
     }
     Ok(value)
 }
@@ -483,9 +487,11 @@ fn rate_value(
     };
     match &r.rate {
         RateLaw::PowerLaw { forward, reverse } => {
-            let mut v = k(&forward.constant)? * product(chemistry, q, &forward.orders)?;
+            let mut v = k(&forward.constant)?
+                * product(chemistry, q, r.effective_orders(&forward.orders, false))?;
             if let Some(rev) = reverse {
-                v -= k(&rev.constant)? * product(chemistry, q, &rev.orders)?;
+                v -= k(&rev.constant)?
+                    * product(chemistry, q, r.effective_orders(&rev.orders, true))?;
             }
             Ok(v)
         }
@@ -496,17 +502,28 @@ fn rate_value(
             adsorption,
             exponent,
         } => {
-            let term = |l: &crate::LhhwTerm| -> Result<f64, String> {
-                Ok(l.constant.ln_value(t).exp() * product(chemistry, q, &l.orders)?)
+            let driving_term = |l: &crate::LhhwTerm, reverse| -> Result<f64, String> {
+                Ok(l.constant.ln_value(t).exp()
+                    * product(chemistry, q, r.effective_orders(&l.orders, reverse))?)
             };
-            let mut driving = term(driving_forward)?;
+            let mut driving = driving_term(driving_forward, false)?;
             if let Some(rev) = driving_reverse {
-                driving -= term(rev)?;
+                driving -= driving_term(rev, true)?;
             }
             let denominator = if adsorption.is_empty() {
                 1.0
             } else {
-                adsorption.iter().map(term).sum::<Result<f64, String>>()?
+                adsorption
+                    .iter()
+                    .map(|l| {
+                        Ok(l.constant.ln_value(t).exp()
+                            * product(
+                                chemistry,
+                                q,
+                                l.orders.iter().map(|(id, order)| (id.as_str(), *order)),
+                            )?)
+                    })
+                    .sum::<Result<f64, String>>()?
             };
             if denominator.is_nan() || denominator <= 0.0 {
                 return Err("LHHW adsorption term is not positive".into());

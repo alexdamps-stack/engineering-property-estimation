@@ -1174,8 +1174,69 @@ pub struct KineticReaction {
     pub basis: ConcentrationBasis,
     /// Whether the rate is per reactor volume or per catalyst mass.
     pub rate_basis: RateBasis,
+    /// Use the absolute reactant coefficients as forward orders and the
+    /// product coefficients as reverse orders. LHHW adsorption orders are
+    /// always explicit.
+    pub orders_from_stoichiometry: bool,
     /// The rate expression.
     pub rate: RateLaw,
+}
+
+impl KineticReaction {
+    /// Orders used by a forward or reverse rate term. The supplied explicit
+    /// orders apply when stoichiometric orders are disabled.
+    pub fn effective_orders<'a>(
+        &'a self,
+        explicit: &'a [(String, f64)],
+        reverse: bool,
+    ) -> impl Iterator<Item = (&'a str, f64)> {
+        let entries = if self.orders_from_stoichiometry {
+            &self.coefficients
+        } else {
+            explicit
+        };
+        entries.iter().filter_map(move |(id, value)| {
+            let order = if self.orders_from_stoichiometry && !reverse {
+                -*value
+            } else {
+                *value
+            };
+            (!self.orders_from_stoichiometry || order > 0.0).then_some((id.as_str(), order))
+        })
+    }
+
+    /// Start explicit editing from the currently effective forward and reverse orders.
+    pub fn make_orders_explicit(&mut self) {
+        if !self.orders_from_stoichiometry {
+            return;
+        }
+        let orders = |reverse| {
+            self.effective_orders(&[], reverse)
+                .map(|(id, value)| (id.to_owned(), value))
+                .collect()
+        };
+        let forward_orders = orders(false);
+        let reverse_orders = orders(true);
+        match &mut self.rate {
+            RateLaw::PowerLaw { forward, reverse } => {
+                forward.orders = forward_orders;
+                if let Some(term) = reverse {
+                    term.orders = reverse_orders;
+                }
+            }
+            RateLaw::Lhhw {
+                driving_forward,
+                driving_reverse,
+                ..
+            } => {
+                driving_forward.orders = forward_orders;
+                if let Some(term) = driving_reverse {
+                    term.orders = reverse_orders;
+                }
+            }
+        }
+        self.orders_from_stoichiometry = false;
+    }
 }
 
 /// Reacting phase of a kinetic reaction. A single supercritical phase
@@ -1252,7 +1313,7 @@ impl Arrhenius {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RateTerm {
     pub constant: Arrhenius,
-    /// Exponents of the basis quantities; unlisted components have order 0.
+    /// Explicit exponents of the basis quantities. Unlisted components have order 0.
     pub orders: Vec<(String, f64)>,
 }
 
@@ -1260,6 +1321,7 @@ pub struct RateTerm {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LhhwTerm {
     pub constant: Correlation,
+    /// Explicit exponents of the basis quantities.
     pub orders: Vec<(String, f64)>,
 }
 
@@ -1849,12 +1911,14 @@ fn arrhenius_issues(out: &mut Vec<SpecIssue>, k: &Arrhenius) {
     }
 }
 
-fn lhhw_issues(out: &mut Vec<SpecIssue>, term: &LhhwTerm) {
+fn lhhw_issues(out: &mut Vec<SpecIssue>, term: &LhhwTerm, explicit_orders: bool) {
     let c = term.constant;
     for v in [c.a, c.b, c.c, c.d] {
         check_value(out, "LHHW constant", v, Sign::Any);
     }
-    order_issues(out, &term.orders);
+    if explicit_orders {
+        order_issues(out, &term.orders);
+    }
 }
 
 impl ResolvedReactions {
@@ -1887,7 +1951,9 @@ fn kinetic_reaction_issues(out: &mut Vec<SpecIssue>, r: &KineticReaction) {
         RateLaw::PowerLaw { forward, reverse } => {
             for term in std::iter::once(forward).chain(reverse) {
                 arrhenius_issues(out, &term.constant);
-                order_issues(out, &term.orders);
+                if !r.orders_from_stoichiometry {
+                    order_issues(out, &term.orders);
+                }
             }
         }
         RateLaw::Lhhw {
@@ -1898,11 +1964,11 @@ fn kinetic_reaction_issues(out: &mut Vec<SpecIssue>, r: &KineticReaction) {
             exponent,
         } => {
             arrhenius_issues(out, kinetic);
-            for term in std::iter::once(driving_forward)
-                .chain(driving_reverse)
-                .chain(adsorption)
-            {
-                lhhw_issues(out, term);
+            for term in std::iter::once(driving_forward).chain(driving_reverse) {
+                lhhw_issues(out, term, !r.orders_from_stoichiometry);
+            }
+            for term in adsorption {
+                lhhw_issues(out, term, true);
             }
             check_value(out, "adsorption exponent", *exponent, Sign::NonNegative);
         }
@@ -1940,8 +2006,8 @@ fn kinetics_issues(out: &mut Vec<SpecIssue>, kinetics: &Kinetics) {
             field: "catalyst bulk density",
             problem: SpecProblem::Missing,
         }),
-        Some(rho) => check_value(out, "catalyst bulk density", rho, Sign::Positive),
-        None => {}
+        Some(rho) if catalytic => check_value(out, "catalyst bulk density", rho, Sign::Positive),
+        _ => {}
     }
 }
 

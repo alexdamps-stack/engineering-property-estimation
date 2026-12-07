@@ -185,6 +185,7 @@ fn kinetics(case: &Value) -> Kinetics {
             .unwrap()
             .iter()
             .map(|r| KineticReaction {
+                orders_from_stoichiometry: false,
                 coefficients: pairs(&r["coefficients"]),
                 phase: ReactingPhase::Vapor,
                 basis: match r["basis"].as_str().unwrap() {
@@ -391,6 +392,50 @@ fn kinetic_reactors_match_the_independent_reference() {
     }
 }
 
+#[test]
+fn stoichiometric_and_explicit_orders_solve_bit_identically() {
+    let cases = fixture();
+    let case = &cases["kinetic_cases"][0];
+    let (kind, spec) = kinetic_spec(case);
+    let (mut fs, feeds, unit) = line(spec, kind, &case["feed"]);
+    let pkg = package(CubicVariant::PengRobinson);
+    let explicit = fs.solve(&pkg, &feeds).unwrap();
+
+    let mut library = fs.reactions().clone();
+    let id = *library.reactions().keys().next().unwrap();
+    let ReactionDefinition::Kinetic(r) = &mut library.reaction_mut(id).unwrap().definition else {
+        unreachable!()
+    };
+    let RateLaw::PowerLaw {
+        forward,
+        reverse: Some(reverse),
+    } = &mut r.rate
+    else {
+        unreachable!()
+    };
+    // Omit both explicit lists so a solver that ignores the flag gives a different result.
+    forward.orders.clear();
+    reverse.orders.clear();
+    r.orders_from_stoichiometry = true;
+    fs.set_reactions(library);
+    let derived = fs.solve(&pkg, &feeds).unwrap();
+
+    let bits = |calculation: &Calculation| {
+        let out = outlet(&fs, calculation, unit);
+        let reactor = &calculation.units[&unit];
+        let reaction = reactor.balance.as_ref().unwrap().reaction.as_ref().unwrap();
+        (
+            out.component_flows_mol_s(components().len())
+                .into_iter()
+                .map(f64::to_bits)
+                .collect::<Vec<_>>(),
+            reactor.duty_w.to_bits(),
+            reaction.terms.extents_mol_s[0].to_bits(),
+        )
+    };
+    assert_eq!(bits(&explicit), bits(&derived));
+}
+
 /// Package fugacities satisfy the equilibrium condition at the outlet, and
 /// approach the ideal-gas result at low pressure.
 #[test]
@@ -595,6 +640,11 @@ fn reactor_model_failures_are_reported() {
             .iter()
             .any(|i| i.field == "catalyst bulk density" && i.problem == SpecProblem::Missing)
     );
+    let (kind, mut spec) = kinetic_spec(&fixture()["kinetic_cases"][0]);
+    if let UnitSpec::Cstr { kinetics, .. } = &mut spec.spec {
+        kinetics.catalyst_bulk_density_kg_m3 = Some(0.0);
+    }
+    assert!(spec.issues(kind).is_empty());
     // An order on a component that is not in the package.
     let (kind, mut spec) = kinetic_spec(&fixture()["kinetic_cases"][0]);
     let first = *spec.library.reactions().keys().next().unwrap();
