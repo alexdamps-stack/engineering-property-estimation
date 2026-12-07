@@ -1264,10 +1264,17 @@ fn format_result(units: UnitDisplay, name: &str, value: f64) -> String {
     }
 }
 
-pub(crate) fn exposed_form(ui: &mut Ui, assembly: &mut ModuleAssemblySpec, units: UnitDisplay) {
-    if !assembly.exposed_parameters.is_empty() {
-        section_heading(ui, "Exposed parameters");
+pub(crate) fn exposed_form(
+    ui: &mut Ui,
+    assembly: &mut ModuleAssemblySpec,
+    units: UnitDisplay,
+) -> Option<(ModuleTarget, Id)> {
+    section_heading(ui, "Exposed parameters");
+    if assembly.exposed_parameters.is_empty() {
+        ui.label("Open the model builder, select a module and enable Expose beside the parameter.");
+        return None;
     }
+    let mut locate = None;
     for exposed in &assembly.exposed_parameters {
         let Some(module) = assembly
             .modules
@@ -1288,15 +1295,50 @@ pub(crate) fn exposed_form(ui: &mut Ui, assembly: &mut ModuleAssemblySpec, units
             .parameter(parameter.name)
             .unwrap_or(parameter.default);
         let label = format!("{} · {}", module.name, parameter.name);
-        if ui
-            .push_id((exposed.module, parameter.name), |ui| {
-                parameter_input(ui, &label, parameter, &mut value, units).1
-            })
-            .inner
-        {
-            module
-                .parameter_overrides
-                .insert(parameter.name.to_owned(), value);
-        }
+        ui.push_id((exposed.module, parameter.name), |ui| {
+            if parameter_input(ui, &label, parameter, &mut value, units).1 {
+                module
+                    .parameter_overrides
+                    .insert(parameter.name.to_owned(), value);
+            }
+            if let Some(meaning) = match parameter.name {
+                "UA" => Some("Overall heat-transfer conductance."),
+                "T_utility" => Some("Utility temperature used by the heat-transfer law."),
+                "dp" => Some("Pressure drop from the process inlet to the outlet."),
+                _ => None,
+            } {
+                ui.small(meaning);
+            }
+            let quantity = parameter_quantity(parameter);
+            let default = units.value(units.si_to_display(quantity, parameter.default));
+            let overridden = module.parameter_overrides.contains_key(parameter.name);
+            let state = if overridden { "Overridden" } else { "In use" };
+            ui.small(format!(
+                "Default {default} {} · {state}",
+                units.symbol(quantity)
+            ));
+            ui.horizontal_wrapped(|ui| {
+                let source = ui
+                    .button("Go to module")
+                    .accessible_name(format!("Go to {label}"));
+                if source.clicked() {
+                    locate = Some((
+                        ModuleTarget {
+                            module: module.id,
+                            field: ModuleField::Parameter(parameter.name),
+                        },
+                        source.id,
+                    ));
+                }
+                if ui
+                    .add_enabled(overridden, egui::Button::new("Reset to default"))
+                    .accessible_name(format!("Reset {label} to default"))
+                    .clicked()
+                {
+                    module.parameter_overrides.remove(parameter.name);
+                }
+            });
+        });
     }
+    locate
 }

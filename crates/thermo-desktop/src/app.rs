@@ -822,8 +822,8 @@ impl FlowsheetApp {
                     .command()
                     .execute(self, &response.ctx, Some(response.id));
             }
-            Some(ProjectAction::OpenModelBuilder(unit, trigger)) => {
-                self.open_model_builder(unit, trigger, None)
+            Some(ProjectAction::OpenModelBuilder(unit, trigger, target)) => {
+                self.open_model_builder(unit, trigger, target)
             }
             None => {}
         }
