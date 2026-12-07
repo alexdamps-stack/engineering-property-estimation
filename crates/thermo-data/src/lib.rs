@@ -27,7 +27,10 @@ pub mod enrtl;
 pub mod if97;
 mod local_catalog;
 pub mod mea_pressure_screen;
-pub use local_catalog::{CatalogReaction, LocalCatalog, LocalCatalogHealth};
+pub use local_catalog::{
+    CatalogConcentrationBasis, CatalogEquilibrium, CatalogKinetics, CatalogRateBasis,
+    CatalogRateTerm, CatalogReactingPhase, CatalogReaction, LocalCatalog, LocalCatalogHealth,
+};
 
 use serde::Deserialize;
 use thermo_types::{

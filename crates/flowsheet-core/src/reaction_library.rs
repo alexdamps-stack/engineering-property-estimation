@@ -101,6 +101,8 @@ impl ReactionDefinition {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NamedReaction {
     pub name: String,
+    /// Source of the copied catalog entry, when present.
+    pub source: Option<String>,
     pub definition: ReactionDefinition,
 }
 
@@ -383,6 +385,7 @@ mod tests {
             .unwrap();
         let reaction = library
             .add_reaction(NamedReaction {
+                source: None,
                 name: "Hydrogen oxidation".into(),
                 definition: ReactionDefinition::Conversion(vec![
                     ("hydrogen".into(), -2.0),

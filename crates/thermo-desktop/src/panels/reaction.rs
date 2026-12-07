@@ -8,8 +8,8 @@ use flowsheet_core::{
     KineticReaction, LhhwTerm, NamedReaction, RateBasis, RateLaw, RateTerm, ReactingPhase,
     ReactionDefinition, ReactionExtent, ReactionId, ReactionKind, ReactionLibrary, ReactionSetId,
 };
-use thermo_data::{CatalogReaction, LocalCatalog};
 
+mod catalog;
 mod equation;
 pub(super) use equation::Chemistry;
 use equation::Notation;
@@ -35,6 +35,7 @@ pub(crate) struct ReactionEditor {
     reveal: Option<Reveal>,
     pending: Option<PendingRemoval>,
     dialog: Option<ActionDialog>,
+    catalog: catalog::Picker,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,10 +91,11 @@ impl ReactionEditor {
             .map(Reveal::Reaction)
             .or_else(|| set.map(Reveal::Set));
         self.new_kind = None;
+        self.catalog = catalog::Picker::default();
     }
 
     pub(crate) fn confirming(&self) -> bool {
-        self.pending.is_some() || self.dialog.is_some()
+        self.pending.is_some() || self.dialog.is_some() || self.catalog.is_open()
     }
 
     pub(super) fn show(
@@ -105,8 +107,6 @@ impl ReactionEditor {
         let package = ed.package.as_ref()?;
         let components = &package.components;
         let chemistry = Chemistry::new(components);
-        let catalog_supported = package.variant.uses_kij()
-            || package.variant == flowsheet_project::PackageChoice::NrtlIdealGas;
         let units = ed.display();
         let mut library = ed.fs.reactions().clone();
         let mut edit = "edit reaction";
@@ -154,6 +154,7 @@ impl ReactionEditor {
                 self.new_kind = None;
             }
         }
+        catalog::show_availability(ui);
 
         for (id, set) in library.sets().clone() {
             ui.push_id(id, |ui| {
@@ -192,25 +193,19 @@ impl ReactionEditor {
 
                     let mut ids = set.reactions.clone();
                     ui.horizontal_wrapped(|ui| {
-                        let add = ui.button("Add reaction").clicked();
-                        let catalog = catalog_choice(ui, components, catalog_supported, &chemistry);
-                        if add || catalog.is_some() {
-                            let name = catalog.map_or_else(
-                                || format!("Reaction {}", library.reactions().len() + 1),
-                                |reaction| reaction.name.clone(),
-                            );
-                            let coefficients = catalog
-                                .map_or_else(Vec::new, |reaction| reaction.coefficients.clone());
-                            if let Some(reaction) = library.add_reaction(NamedReaction {
-                                name,
-                                definition: new_definition(set.kind, coefficients),
-                            }) {
-                                library.include(id, reaction);
-                                ids.push(reaction);
-                                self.open_row(Some(id), reaction);
-                                edit = "add reaction";
-                            }
+                        if ui.button("Add reaction").clicked()
+                            && let Some(reaction) = library.add_reaction(NamedReaction {
+                                name: format!("Reaction {}", library.reactions().len() + 1),
+                                source: None,
+                                definition: new_definition(set.kind, Vec::new()),
+                            })
+                        {
+                            library.include(id, reaction);
+                            ids.push(reaction);
+                            self.open_row(Some(id), reaction);
+                            edit = "add reaction";
                         }
+                        self.catalog.button(ui, id, components);
                         let existing: Vec<_> = library
                             .reactions()
                             .iter()
@@ -441,11 +436,10 @@ impl ReactionEditor {
                     self.target = Some(target);
                 }
                 if self.reaction == Some(target) {
-                    let definition = &mut library
-                        .reaction_mut(id)
-                        .expect("listed reaction")
-                        .definition;
+                    let reaction = library.reaction_mut(id).expect("listed reaction");
+                    let definition = &mut reaction.definition;
                     ui.indent("definition", |ui| {
+                        catalog::show_source(ui, reaction.source.as_deref());
                         equation_form(ui, &mut self.draft, definition, chemistry, units);
                         structured_form(ui, definition, components, units);
                         definition_form(ui, definition, components);
@@ -602,6 +596,9 @@ impl ReactionEditor {
     }
 
     pub(crate) fn show_confirmation(&mut self, ctx: &egui::Context, ed: &mut Editor) {
+        if let Some((set, reaction)) = self.catalog.show(ctx, ed) {
+            self.open_row(Some(set), reaction);
+        }
         self.show_action_dialog(ctx, ed);
         let Some(pending) = &mut self.pending else {
             return;
@@ -1053,57 +1050,6 @@ fn new_definition(kind: ReactionKind, coefficients: Vec<(String, f64)>) -> React
             },
         }),
     }
-}
-
-fn catalog_choice(
-    ui: &mut Ui,
-    components: &[String],
-    supported: bool,
-    chemistry: &Chemistry,
-) -> Option<&'static CatalogReaction> {
-    if !supported {
-        return None;
-    }
-    let mut choice = None;
-    ComboBox::from_id_salt("catalog_reaction")
-        .selected_text("Add from reaction database")
-        .show_ui(ui, |ui| {
-            let catalog = match LocalCatalog::load() {
-                Ok(Some(catalog)) => catalog,
-                Ok(None) => {
-                    ui.label("No local reaction database is configured.");
-                    return;
-                }
-                Err(error) => {
-                    ui.label("Reaction database unavailable")
-                        .on_hover_text(error.to_string());
-                    return;
-                }
-            };
-            let mut matching = catalog
-                .reactions
-                .iter()
-                .filter(|reaction| reaction.matches(components))
-                .peekable();
-            if matching.peek().is_none() {
-                ui.label("No database reactions match the selected components.");
-            }
-            for reaction in matching {
-                let preview = chemistry.format(&reaction.coefficients, false, Notation::Formula);
-                let caption = format!("{} · {preview}", reaction.name);
-                if ui
-                    .selectable_label(false, RichText::new(caption).monospace())
-                    .on_hover_text(&reaction.source)
-                    .clicked()
-                {
-                    choice = Some(reaction);
-                }
-            }
-        })
-        .response
-        .accessible_name("Add from reaction database")
-        .on_hover_text("Copies the balanced equation into the selected set.");
-    choice
 }
 
 /// Package components followed by any other identifiers the entries name.

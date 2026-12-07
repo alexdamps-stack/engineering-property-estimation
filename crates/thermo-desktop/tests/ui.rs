@@ -7948,6 +7948,7 @@ fn reactor_reaction_link_opens_the_corresponding_definition() {
     let definition = library.reactions()[&original].definition.clone();
     let second = library
         .add_reaction(NamedReaction {
+            source: None,
             name: "Second combustion reaction".into(),
             definition,
         })
@@ -7985,6 +7986,307 @@ fn open_reaction_properties(h: &mut Harness<FlowsheetApp>) {
     h.run();
 }
 
+#[test]
+fn reaction_catalog_picker() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::{
+        Arrhenius, ConcentrationBasis, Correlation, EquilibriumConstant, EquilibriumReaction,
+        KineticReaction, RateBasis, RateLaw, RateTerm, ReactingPhase, ReactionDefinition,
+        ReactionKind,
+    };
+
+    const SCENARIO: &str = "THERMO_UI_TEST_REACTION_CATALOG";
+    const PICKER: &str = "Reaction catalog";
+    const OPEN: &str = "Add from reaction catalog";
+    const KINETIC: &str = "Methane oxidation";
+    const EQUILIBRIUM: &str = "Reverse methane oxidation";
+    const MISSING: &str = "Water-gas shift";
+
+    // The catalog is sampled once per process, so each health state gets its own process.
+    let Ok(scenario) = std::env::var(SCENARIO) else {
+        let dir =
+            std::env::temp_dir().join(format!("thermo-ui-reaction-catalog-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("catalog.json");
+        let run = |scenario: &str, configured: bool| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "reaction_catalog_picker"])
+                .env(SCENARIO, scenario)
+                .env("XDG_DATA_HOME", &dir)
+                .env("LOCALAPPDATA", &dir);
+            if configured {
+                child.env("FLOWSHEET_LOCAL_CATALOG", &path);
+            } else {
+                child.env_remove("FLOWSHEET_LOCAL_CATALOG");
+            }
+            let result = child.output().unwrap();
+            assert!(
+                result.status.success(),
+                "{scenario}: {}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        run("absent", false);
+        run("missing", true);
+        std::fs::write(&path, "broken json").unwrap();
+        run("broken", true);
+        std::fs::write(&path, include_bytes!("fixtures/reaction-catalog.json")).unwrap();
+        run("loaded", true);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        return;
+    };
+
+    let (mut app, reactor) = reactor_flowsheet();
+    let ed = app.editor_mut();
+    ed.select(Some(Selection::Unit(reactor)));
+    let (_, conversion) = ed.fs.unit(reactor).unwrap().spec.reaction_set().unwrap();
+    let conversion = conversion.unwrap();
+    let mut library = ed.fs.reactions().clone();
+    let kinetic = library
+        .add_set("Rate test".into(), ReactionKind::Kinetic)
+        .unwrap();
+    let equilibrium = library
+        .add_set("Equilibrium test".into(), ReactionKind::Equilibrium)
+        .unwrap();
+    let coefficients = library.reactions()[&library.sets()[&conversion].reactions[0]]
+        .definition
+        .coefficients()
+        .to_vec();
+    ed.fs.set_reactions(library);
+    let mut h = harness(app, egui::Theme::Light);
+    open_reaction_properties(&mut h);
+    match scenario.as_str() {
+        "absent" => {
+            h.get_by_label(
+                "No local reaction catalog configured. Import one from an Aspen export.",
+            );
+            h.get_by_role_and_label(Role::Link, "Catalog setup");
+            assert!(
+                h.get_by_role_and_label(Role::Button, OPEN)
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            return;
+        }
+        "missing" => {
+            h.get_by_label_contains("Local reaction catalog could not be loaded.");
+            h.get_by_label_contains("configured file is missing");
+            return;
+        }
+        "broken" => {
+            h.get_by_label_contains("Local reaction catalog could not be loaded.");
+            h.get_by_label_contains("line 1 column");
+            return;
+        }
+        "loaded" => {}
+        _ => panic!("unknown reaction catalog scenario"),
+    }
+
+    let open = |h: &mut Harness<FlowsheetApp>| {
+        h.get_by_role_and_label(Role::Button, OPEN)
+            .click_accesskit();
+        h.run();
+        assert!(
+            h.get_by_role_and_label(Role::Dialog, PICKER)
+                .get_by_role_and_label(Role::TextInput, "Search reactions")
+                .is_focused()
+        );
+    };
+    let select = |h: &mut Harness<FlowsheetApp>, entry| {
+        h.get_by_role_and_label(Role::Dialog, PICKER)
+            .get_by_role_and_label(Role::RadioButton, entry)
+            .click_accesskit();
+        h.run();
+    };
+    let add = |h: &mut Harness<FlowsheetApp>| {
+        h.get_by_role_and_label(Role::Dialog, PICKER)
+            .get_by_role_and_label(Role::Button, "Add")
+            .click_accesskit();
+        h.run();
+        assert!(h.query_by_role(Role::Dialog).is_none());
+    };
+    let click_set = |h: &mut Harness<FlowsheetApp>, name| {
+        h.get_by_role_and_label(Role::Button, name)
+            .click_accesskit();
+        h.run();
+    };
+
+    for theme in [
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+        "Light Classic",
+    ] {
+        open_menu_path(&mut h, &["View", "Theme"]);
+        h.get_by_role_and_label(Role::MenuItemRadio, theme).click();
+        h.run();
+        open(&mut h);
+        let dialog = h.get_by_role_and_label(Role::Dialog, PICKER);
+        dialog.get_by_label("Synthetic rate study");
+        dialog.get_by_label("Synthetic equilibrium study");
+        assert!(dialog.query_by_label(MISSING).is_none());
+        key(&mut h, Key::Escape);
+        h.run();
+        assert!(h.query_by_role(Role::Dialog).is_none());
+        assert!(h.get_by_role_and_label(Role::Button, OPEN).is_focused());
+    }
+
+    open(&mut h);
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "reaction_catalog_light");
+    h.get_by_role_and_label(Role::CheckBox, "Show 1 entry with missing components")
+        .click_accesskit();
+    h.run();
+    let dialog = h.get_by_role_and_label(Role::Dialog, PICKER);
+    assert!(
+        dialog
+            .get_by_role_and_label(Role::RadioButton, MISSING)
+            .accesskit_node()
+            .is_disabled()
+    );
+    dialog.get_by_label("Missing project components · carbon monoxide, hydrogen");
+
+    for (query, expected) in [
+        ("synthetic RATE study", KINETIC),
+        ("reverse methane oxidation", EQUILIBRIUM),
+        ("CH4 + 2 O₂ -> CO2", KINETIC),
+        ("carbon monoxide + water", MISSING),
+    ] {
+        h.get_by_role_and_label(Role::TextInput, "Search reactions")
+            .focus();
+        h.run();
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(query.into()));
+        h.run();
+        let dialog = h.get_by_role_and_label(Role::Dialog, PICKER);
+        dialog.get_by_role_and_label(Role::RadioButton, expected);
+        if matches!(expected, KINETIC | EQUILIBRIUM) {
+            assert!(dialog.query_by_label(MISSING).is_none());
+        }
+        if query == "synthetic RATE study" {
+            assert!(dialog.query_by_label(EQUILIBRIUM).is_none());
+        }
+    }
+    key(&mut h, Key::Escape);
+    open(&mut h);
+    h.event(Event::Text("synthetic rate study".into()));
+    h.run();
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::RadioButton, KINETIC)
+            .is_focused()
+    );
+    key(&mut h, Key::Space);
+    h.get_by_label("Only stoichiometry will be copied into this conversion set.");
+    add(&mut h);
+    h.get_by_label("Source · Synthetic rate study");
+
+    click_set(&mut h, "Combustion · Conversion");
+    click_set(&mut h, "Equilibrium test · Equilibrium");
+    open(&mut h);
+    select(&mut h, KINETIC);
+    h.get_by_label("This entry carries kinetics. Choose a kinetic or conversion set.");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Add")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        h.state().editor().fs.reactions().sets()[&equilibrium]
+            .reactions
+            .is_empty()
+    );
+    select(&mut h, EQUILIBRIUM);
+    add(&mut h);
+
+    click_set(&mut h, "Equilibrium test · Equilibrium");
+    click_set(&mut h, "Rate test · Kinetic");
+    open(&mut h);
+    select(&mut h, KINETIC);
+    add(&mut h);
+
+    let project = h.state().editor().to_project().unwrap();
+    let json = project.to_json().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["format_version"],
+        5
+    );
+    let restored = flowsheet_project::Project::from_json(&json).unwrap();
+    let library = restored.flowsheet.reactions();
+    let added_to = |set| &library.reactions()[library.sets()[&set].reactions.last().unwrap()];
+    let conversion_reaction = added_to(conversion);
+    assert_eq!(
+        conversion_reaction.source.as_deref(),
+        Some("Synthetic rate study")
+    );
+    assert_eq!(
+        conversion_reaction.definition,
+        ReactionDefinition::Conversion(coefficients.clone())
+    );
+    let equilibrium_reaction = added_to(equilibrium);
+    assert_eq!(
+        equilibrium_reaction.source.as_deref(),
+        Some("Synthetic equilibrium study")
+    );
+    assert_eq!(
+        equilibrium_reaction.definition,
+        ReactionDefinition::Equilibrium(EquilibriumReaction {
+            coefficients: vec![
+                ("carbon-dioxide".into(), -1.0),
+                ("water".into(), -2.0),
+                ("methane".into(), 1.0),
+                ("oxygen".into(), 2.0)
+            ],
+            constant: EquilibriumConstant::Correlation(Correlation {
+                a: 3.0,
+                b: -2000.0,
+                c: 0.5,
+                d: -0.001
+            }),
+        })
+    );
+    let kinetic_reaction = added_to(kinetic);
+    assert_eq!(
+        kinetic_reaction.source.as_deref(),
+        Some("Synthetic rate study")
+    );
+    assert_eq!(
+        kinetic_reaction.definition,
+        ReactionDefinition::Kinetic(KineticReaction {
+            coefficients,
+            phase: ReactingPhase::Vapor,
+            basis: ConcentrationBasis::PartialPressure,
+            rate_basis: RateBasis::CatalystMass,
+            rate: RateLaw::PowerLaw {
+                forward: RateTerm {
+                    constant: Arrhenius {
+                        pre_exponential: Some(0.000024),
+                        activation_energy_j_mol: 36000.0,
+                        temperature_exponent: 0.5,
+                        reference_temperature_k: Some(700.0),
+                    },
+                    orders: vec![("methane".into(), 0.75), ("oxygen".into(), 1.5)],
+                },
+                reverse: Some(RateTerm {
+                    constant: Arrhenius {
+                        pre_exponential: Some(0.000003),
+                        activation_energy_j_mol: 52000.0,
+                        temperature_exponent: 1.25,
+                        reference_temperature_k: None,
+                    },
+                    orders: vec![("carbon-dioxide".into(), 1.0), ("water".into(), 0.5)],
+                }),
+            },
+        })
+    );
+}
+
 fn click_reaction_action(h: &mut Harness<FlowsheetApp>, reaction: &str, action: &str) {
     use egui::accesskit::Role;
     h.get_by_role_and_label(Role::Button, &format!("Actions for {reaction}"))
@@ -8012,6 +8314,7 @@ fn reaction_actions_are_undoable_including_confirmed_removals() {
         .unwrap();
     let second = library
         .add_reaction(NamedReaction {
+            source: None,
             name: "Second reaction".into(),
             definition: library.reactions()[&first].definition.clone(),
         })
@@ -12360,6 +12663,7 @@ fn add_test_reaction(
     let set = library.add_set(name.into(), definition.kind()).unwrap();
     let reaction = library
         .add_reaction(flowsheet_core::NamedReaction {
+            source: None,
             name: "Reaction 1".into(),
             definition,
         })

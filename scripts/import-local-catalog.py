@@ -219,8 +219,11 @@ def main():
     with closing(read_only(args.components)) as component_db, closing(read_only(args.reactions)) as reaction_db:
         components = components_from(component_db, args.nasa7, {c["cas"] for c in builtins})
         reactions = reactions_from(reaction_db, component_db, builtins + components)
+    # The normalized STOIC and case term rows used above supply stoichiometry.
+    # Other Aspen parameters need a verified equation, basis and units before
+    # they can populate the optional v2 kinetics and equilibrium records.
     result = {
-        "schema": "local-aspen-catalog-v1", "components": components, "reactions": reactions,
+        "schema": "local-aspen-catalog-v2", "components": components, "reactions": reactions,
         "sources": {"components_sha256": digest(args.components), "reactions_sha256": digest(args.reactions),
                     "cantera_nasa7_sha256": NASA_SHA256},
     }

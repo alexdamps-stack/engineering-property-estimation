@@ -50,6 +50,7 @@ fn set(
     for (index, definition) in reactions.into_iter().enumerate() {
         let reaction = library
             .add_reaction(NamedReaction {
+                source: None,
                 name: format!("Reaction {}", index + 1),
                 definition,
             })
