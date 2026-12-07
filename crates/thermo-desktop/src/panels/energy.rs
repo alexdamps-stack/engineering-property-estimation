@@ -7,7 +7,6 @@ use flowsheet_project::{
     UtilityStateResult, evaluate_utility, required_utility_package,
 };
 
-use super::presentation::duty_text;
 use super::stream::endpoint;
 use super::{finish_row, set_cell_role, status_style};
 use crate::dropdown::dropdown;
@@ -132,7 +131,7 @@ pub(super) fn utility_results(
             return;
         }
     };
-    let units = ed.display();
+    let units = ed.display().absolute_pressure();
     let mass = match result.mass_basis {
         UtilityMassBasis::TotalFluid => "kg",
         UtilityMassBasis::DryAir => "kg dry air",
@@ -172,14 +171,10 @@ pub(super) fn utility_results(
                 row(label, [&supply, &return_state]);
             };
             state_row("Temperature", &|state| {
-                format_quantity(
-                    ed.display(),
-                    Quantity::Temperature,
-                    state.temperature.value(),
-                )
+                format_quantity(units, Quantity::Temperature, state.temperature.value())
             });
             state_row(units.pressure_label(), &|state| {
-                format_quantity(ed.display(), Quantity::Pressure, state.pressure.value())
+                format_quantity(units, Quantity::Pressure, state.pressure.value())
             });
             state_row(&format!("Enthalpy (J/{mass})"), &|state| {
                 units.value(state.enthalpy.value())
@@ -359,6 +354,13 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: boo
         return;
     }
     let data = energy_rows(ed);
+    let units = ed.display();
+    let duty_decimals = units.table_decimals(
+        data.iter()
+            .filter_map(|row| row.duty)
+            .map(|duty| units.si_to_display(Quantity::Duty, duty)),
+    );
+    let duty_heading = format!("Duty ({})", units.symbol(Quantity::Duty));
     let theme = Theme::for_ui(ui);
     let mut activated = None;
     ScrollArea::both()
@@ -369,7 +371,8 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: boo
                 .striped(true)
                 .min_col_width(65.0)
                 .show(ui, |ui| {
-                    let headers = RESULT_HEADINGS;
+                    let mut headers = RESULT_HEADINGS;
+                    headers[5] = &duty_heading;
                     let headings =
                         headers.map(|heading| ui.strong(heading).accessible_name(heading));
                     for (column, cell) in headings.iter().enumerate() {
@@ -392,7 +395,8 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: boo
                         let value = stream.duty.map_or_else(
                             || RichText::new("—"),
                             |duty| {
-                                let text = duty_text(duty, ed.display());
+                                let shown = units.si_to_display(Quantity::Duty, duty);
+                                let text = units.table_value(shown, duty_decimals);
                                 if status == ItemStatus::Stale {
                                     RichText::new(format!("{text} (stale)")).italics()
                                 } else {

@@ -12,7 +12,9 @@ use super::status_style;
 use super::stream_rows::StreamRowKey;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
-use crate::units::{UnitDisplay, format_table_value, table_decimals};
+use crate::units::UnitDisplay;
+#[cfg(test)]
+use crate::units::{format_table_value, table_decimals};
 
 const HEADINGS: [&str; 2] = ["Quantity", "Units"];
 
@@ -235,10 +237,7 @@ impl TableRow {
             .iter()
             .map(|(_, col)| key.number(col, units, components))
             .collect::<Vec<_>>();
-        let decimals = table_decimals(
-            numbers.iter().flatten().copied(),
-            units.options.table_figures,
-        );
+        let decimals = units.table_decimals(numbers.iter().flatten().copied());
         let values = cols
             .iter()
             .zip(numbers)
@@ -265,7 +264,7 @@ impl TableRow {
                 ),
                 _ => match number {
                     Some(number) => {
-                        let text = units.decimal().format(format_table_value(number, decimals));
+                        let text = units.table_value(number, decimals);
                         let mut text = RichText::new(text).monospace();
                         if c.result.status == Some(ItemStatus::Stale) {
                             text = text.italics().color(theme.stale);
@@ -599,7 +598,7 @@ impl StreamRowKey {
         match self {
             Self::From | Self::To | Self::Status => "",
             Self::Property(p) => p.unit_symbol(units),
-            Self::Fraction(_) => "mol/mol",
+            Self::Fraction(_) => units.fraction_symbol("mol/mol"),
         }
     }
 
@@ -629,7 +628,7 @@ impl StreamRowKey {
             Self::Fraction(name) => {
                 let index = components.iter().position(|component| component == name)?;
                 let state = result.state.as_ref()?;
-                fraction_value(&state.mole_fractions, index)
+                fraction_value(&state.mole_fractions, index, units)
             }
             _ => None,
         }
@@ -847,17 +846,79 @@ mod tests {
     }
 
     #[test]
+    fn fraction_export_values_follow_the_unit_override() {
+        use crate::units::{
+            DecimalPreference, DisplayOptions, DisplayUnits, Quantity, UnitOverride,
+        };
+        use std::collections::BTreeMap;
+
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        ed.units = DisplayUnits::Si;
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        let id = ed.fs.streams().next().unwrap().id;
+        let name = ed.fs.stream(id).unwrap().name.clone();
+        let state = ed
+            .results
+            .as_mut()
+            .unwrap()
+            .streams
+            .get_mut(&id)
+            .unwrap()
+            .state
+            .as_mut()
+            .unwrap();
+        state.vapor_fraction = Some(0.425);
+        state.mole_fractions[0] = 0.425;
+        for (choice, symbol, value) in [
+            (UnitOverride::ProcessMetric, "%", "42,5"),
+            (UnitOverride::Si, "mol/mol", "0,425"),
+        ] {
+            ed.display_options = DisplayOptions::new(
+                &BTreeMap::from([(Quantity::Fraction, choice)]),
+                101_325.0,
+                DecimalPreference::Comma.resolve(),
+                3,
+            );
+            for separator in [';', '\t'] {
+                let export = stream_table_export(&mut ed, separator);
+                let column = export
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split(separator)
+                    .position(|field| field == name)
+                    .unwrap();
+                for label in ["Vapor mole fraction", "x methane"] {
+                    let row = export
+                        .lines()
+                        .find(|line| line.split(separator).next() == Some(label))
+                        .unwrap();
+                    let fields = row.split(separator).collect::<Vec<_>>();
+                    assert_eq!(fields[1], symbol);
+                    assert_eq!(fields[column], value);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stream_table_rows_share_precision_with_exponent_exceptions() {
         let row = [9.376_291, -123.456_789, 0.000_123_456_789, 0.0, f64::NAN];
         let decimals = table_decimals(row.into_iter(), crate::units::DEFAULT_TABLE_FIGURES);
         assert_eq!(decimals, 2);
         assert_eq!(
-            row.map(|value| format_table_value(value, decimals)),
+            row.map(|value| format_table_value(
+                value,
+                decimals,
+                crate::units::DEFAULT_TABLE_FIGURES
+            )),
             ["9.38", "-123.46", "1.2346e-4", "0.00", "—",]
         );
         assert_eq!(
             table_decimals([1e-10].into_iter(), crate::units::DEFAULT_TABLE_FIGURES),
-            6
+            0
         );
         assert_eq!(
             table_decimals([1e10].into_iter(), crate::units::DEFAULT_TABLE_FIGURES),
@@ -882,6 +943,10 @@ mod tests {
         // hand-edited file whose results were left in place.
         ed.package.as_mut().unwrap().components.push("extra".into());
         let tsv = stream_table_tsv(&mut ed);
-        assert!(tsv.contains("\nx extra\tmol/mol"), "{tsv}");
+        let extra = tsv
+            .lines()
+            .find_map(|line| line.strip_prefix("x extra\t%\t"))
+            .unwrap();
+        assert!(extra.split('\t').all(str::is_empty), "{tsv}");
     }
 }

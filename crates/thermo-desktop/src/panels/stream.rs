@@ -99,10 +99,18 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                     ui.strong(&p.label);
                 }
                 ui.end_row();
-                ui.label("Fraction");
+                ui.label(format!(
+                    "Phase mole fraction ({})",
+                    u.fraction_symbol("mol/mol")
+                ));
                 ui.label("");
                 for p in &s.phases {
-                    result_value(ui, u.value(p.fraction), stale);
+                    let text = if p.label.eq_ignore_ascii_case("supercritical") {
+                        "Unavailable".into()
+                    } else {
+                        u.value(u.si_to_display(Quantity::Fraction, p.fraction))
+                    };
+                    result_value(ui, text, stale);
                 }
                 ui.end_row();
                 ui.label(format!("Density, {}", u.symbol(Quantity::Density)));
@@ -139,7 +147,10 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                     ui.end_row();
                 }
                 for (i, c) in components.iter().enumerate() {
-                    ui.label(format!("x {c}"));
+                    ui.label(format!(
+                        "{c} mole fraction ({})",
+                        u.fraction_symbol("mol/mol")
+                    ));
                     result_value(ui, fraction_text(&s.mole_fractions, i, u), stale);
                     for p in &s.phases {
                         result_value(ui, fraction_text(&p.mole_fractions, i, u), stale);
@@ -155,11 +166,15 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                 let p = r.provenance.as_ref().unwrap_or(&results.provenance);
                 if let Some(r) = &results.recycle {
                     ui.label(format!(
-                        "Recycle: {} iterations, max scaled residual {:.2e}",
-                        r.iterations, r.max_scaled_residual
+                        "Recycle: {} iterations, max scaled residual {}",
+                        r.iterations,
+                        u.decimal().format(format!("{:.2e}", r.max_scaled_residual))
                     ));
                     for (id, residual) in &r.tears {
-                        ui.label(format!("Tear S{id}: {residual:.2e}"));
+                        ui.label(format!(
+                            "Tear S{id}: {}",
+                            u.decimal().format(format!("{residual:.2e}"))
+                        ));
                     }
                 }
                 ui.label(format!("Model {} ({})", p.model, p.model_version));

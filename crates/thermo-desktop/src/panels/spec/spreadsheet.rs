@@ -13,7 +13,7 @@ use crate::editor::{Editor, Selection, edit_field};
 use crate::panels::numeric_readout;
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
-use crate::units::{DecimalSeparator, format_value};
+use crate::units::UnitDisplay;
 
 pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let window_id = egui::Id::unique(("worksheet_window", id));
@@ -78,7 +78,10 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
     let mut spec = input(ed);
     let mut export = None;
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Replace cells from CSV…").clicked()
+        if ui
+            .button("Replace cells from CSV…")
+            .on_hover_text("CSV uses comma-separated fields and decimal dots.")
+            .clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("CSV", &["csv"])
                 .pick_file()
@@ -92,6 +95,7 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
         let can_export = !spec.uses_streams() || ed.current_spreadsheet_values(id, &fps).is_some();
         if ui
             .add_enabled(can_export, egui::Button::new("Export values to CSV…"))
+            .on_hover_text("CSV exports full-precision values with decimal dots.")
             .on_disabled_hover_text("Solve to update stream values before exporting.")
             .clicked()
             && let Some(path) = rfd::FileDialog::new()
@@ -206,10 +210,13 @@ fn edit_worksheet(
             cell_input(ui, active, &mut draft, &ed.fs, false, label.id);
         }
     });
+    if matches!(draft, SpreadsheetCell::Formula(_)) {
+        ui.small("Formulas accept decimal dots and commas. Process values use SI units.");
+    }
     if let Some(result) = value(active) {
         match result {
             Ok(value) => {
-                ui.small(format!("{} = {}", active, ed.display().value(value)));
+                ui.small(format!("{} = {}", active, ed.display().table_scalar(value)));
             }
             Err(error) => {
                 ui.colored_label(Theme::for_ui(ui).error, error);
@@ -219,7 +226,7 @@ fn edit_worksheet(
         ui.small("Select a cell to edit its formula or binding.");
     }
 
-    let next = worksheet_grid(ui, spec, active, value, expanded);
+    let next = worksheet_grid(ui, spec, active, value, expanded, ed.display());
     if next != active {
         ui.data_mut(|data| data.insert_temp(selection_id, next));
         ui.ctx().request_repaint();
@@ -291,13 +298,13 @@ fn worksheet_grid(
     active: CellAddress,
     value: impl Fn(CellAddress) -> Option<Result<f64, String>>,
     expanded: bool,
+    units: UnitDisplay,
 ) -> CellAddress {
     const ROW_HEADER: f32 = 30.0;
     const CELL_HEIGHT: f32 = 25.0;
     let width = ((ui.available_width() - ROW_HEADER - 16.0) / SPREADSHEET_COLUMNS as f32)
         .clamp(120.0, 180.0);
     let mut next = active;
-    let decimal = DecimalSeparator::for_context(ui.ctx());
     let theme = Theme::for_ui(ui);
     let border = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
     let header = ui.visuals().faint_bg_color;
@@ -342,9 +349,8 @@ fn worksheet_grid(
                                     let style = CellStyle::of(cell);
                                     match value(address) {
                                         Some(Ok(value)) => (
-                                            style
-                                                .text(&decimal.format(format_value(value)), &theme),
-                                            decimal.format(value.to_string()),
+                                            style.text(&units.table_scalar(value), &theme),
+                                            units.decimal().format(value.to_string()),
                                         ),
                                         Some(Err(error)) => {
                                             (style.text("#ERR", &theme).color(theme.error), error)
@@ -440,7 +446,9 @@ pub(in crate::panels) fn show_values(
                     })
                 {
                     match result {
-                        Ok(value) => numeric_readout(ui, format!("{value:.8e}"), "", false),
+                        Ok(value) => {
+                            numeric_readout(ui, ed.display().table_scalar(value), "", false)
+                        }
                         Err(error) => ui.colored_label(error_color, error),
                     };
                 } else {
@@ -458,7 +466,7 @@ pub(super) fn form(
     local_inlet: bool,
     reveal: Option<CellAddress>,
 ) {
-    ui.label("Use A1-style references and +, -, *, / in formulas. Process values use SI units.");
+    ui.label("Use A1-style references and +, -, *, / in formulas. Decimal commas convert to dots in formulas. Process values use SI units.");
     let focus_id = ui.make_persistent_id("worksheet_cell_to_focus");
     let focus_cell = if ui.is_sizing_pass() {
         None
@@ -592,10 +600,15 @@ fn cell_input(
     label: egui::Id,
 ) -> Option<Response> {
     match cell {
-        SpreadsheetCell::Formula(expression) => Some(
-            ui.add(TextEdit::singleline(expression).hint_text("=2 * (A1 + 3)"))
-                .labelled_by(label),
-        ),
+        SpreadsheetCell::Formula(expression) => {
+            let response = ui
+                .add(TextEdit::singleline(expression).hint_text("=2.5 * (A1 + 3)"))
+                .labelled_by(label);
+            if response.changed() && expression.contains(',') {
+                *expression = expression.replace(',', ".");
+            }
+            Some(response)
+        }
         SpreadsheetCell::Number(value) => Some(
             ui.add(crate::units::decimal_drag(ui, value))
                 .labelled_by(label),

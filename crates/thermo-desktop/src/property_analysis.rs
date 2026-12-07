@@ -15,7 +15,7 @@ use flowsheet_project::{PackageSelection, PreparedPackage};
 use property_packages::{EquilibriumCo2PartialPressure, EquilibriumState};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
-use crate::units::{Quantity, UnitDisplay};
+use crate::units::{Measurement, Quantity, UnitDisplay};
 
 const MAX_SAMPLES: usize = 41;
 
@@ -28,7 +28,7 @@ pub(crate) struct PropertyAnalysis {
     plot_quantity: view::PlotQuantity,
     job: Option<Job>,
     result: Option<Report>,
-    amine_result: Option<Result<EquilibriumCo2PartialPressure, String>>,
+    amine_result: Option<(u64, EquilibriumCo2PartialPressure)>,
     error: Option<String>,
 }
 
@@ -54,7 +54,6 @@ impl PropertyAnalysis {
     fn inputs_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.error = None;
-        self.amine_result = None;
     }
 
     fn start(&mut self, package: &PreparedPackage, ctx: &Context) {
@@ -88,37 +87,6 @@ impl PropertyAnalysis {
 
     fn is_current(&self, report: &Report) -> bool {
         report.revision == self.revision && self.job.is_none()
-    }
-}
-
-/// Keep the SI value from the last edit so formatting on a display-unit
-/// switch cannot change the physical input. Invalid text remains invalid.
-#[derive(Default)]
-struct Measurement {
-    text: String,
-    si: Option<f64>,
-}
-
-impl Measurement {
-    fn parse(&mut self, units: UnitDisplay, quantity: Quantity) {
-        self.si = units
-            .parse_quantity(quantity, &self.text)
-            .map(|value| units.display_to_si(quantity, value))
-            .filter(|value| value.is_finite());
-    }
-
-    fn redisplay(&mut self, units: UnitDisplay, quantity: Quantity) {
-        if let Some(value) = self.si {
-            self.text = units
-                .decimal()
-                .format(units.si_to_display(quantity, value).to_string());
-        }
-    }
-
-    fn positive(&self, field: &str, unit: &str) -> Result<f64, String> {
-        self.si
-            .filter(|&value| value > 0.0)
-            .ok_or_else(|| format!("{field} must be finite and above 0 {unit}."))
     }
 }
 

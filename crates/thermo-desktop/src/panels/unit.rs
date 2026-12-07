@@ -1004,10 +1004,8 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                                     StreamProperty::Pressure,
                                     StreamProperty::MolarFlow,
                                 ] {
-                                    if let (Some(q), Some(value)) =
-                                        (property.quantity(), property.si_value(sr))
-                                    {
-                                        quantity_readout(ui, u, q, value, st);
+                                    if let Some(value) = property.si_value(sr) {
+                                        quantity_readout(ui, u, property.quantity(), value, st);
                                     }
                                 }
                             });
@@ -1144,11 +1142,15 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
         .iter()
         .map(|column| {
             let width = text_width(heading(column.heading)).max(text_width(unit_text(column.unit)));
-            let width = if column.keys.is_some() {
-                width.max(56.0)
-            } else {
-                width
-            };
+            let key_width = column
+                .keys
+                .iter()
+                .flatten()
+                .flat_map(|key| key.split(['-', ' ']))
+                .map(|word| text_width(RichText::new(word).small()) + 2.0)
+                .fold(0.0, f32::max)
+                .min(56.0);
+            let width = width.max(key_width);
             column
                 .values
                 .iter()
@@ -1164,7 +1166,7 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
             egui::Grid::new("table")
                 .num_columns(widths.len() + 1)
                 .min_col_width(0.0)
-                .spacing([5.0, 3.0])
+                .spacing([3.5, 3.0])
                 .striped(true)
                 .show(ui, |ui| {
                     ui.allocate_ui_with_layout(
