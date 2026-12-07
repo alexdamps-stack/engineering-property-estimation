@@ -1245,6 +1245,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keyboard_can_create_position_connect_and_inspect_blocks() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        fn activate(harness: &mut Harness<'_, App>, label: &str) {
+            harness.get_by_label(label).focus();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+        }
+        activate(&mut harness, "Add source");
+        activate(&mut harness, "Add process block");
+        let [source, sink] = harness.state().document.blocks.as_slice() else {
+            panic!("Expected two blocks");
+        };
+        let (source_position, sink_position) = (source.position, sink.position);
+        let (source_id, sink_id) = (source.id, sink.id);
+        let (source_label, sink_label) = (
+            format!("{} · #{}", source.name, source.id),
+            format!("{} · #{}", sink.name, sink.id),
+        );
+        harness.get_by_label("Block Flow canvas").focus();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        harness.run();
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run();
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+        harness.run();
+        let blocks = &harness.state().document.blocks;
+        assert_eq!(
+            blocks[0].position,
+            [source_position[0] + 8.0, source_position[1]]
+        );
+        assert_eq!(
+            blocks[1].position,
+            [sink_position[0], sink_position[1] + 40.0]
+        );
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(harness.state().document.blocks[1].position, sink_position);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        harness.run();
+        assert_eq!(
+            harness.state().document.blocks[1].position[1],
+            sink_position[1] + 40.0
+        );
+        for (endpoint, label, id) in [
+            ("From", source_label, source_id),
+            ("To", sink_label, sink_id),
+        ] {
+            harness
+                .get_by_role_and_label(egui::Role::ComboBox, endpoint)
+                .focus();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            activate(&mut harness, &label);
+            assert_eq!(
+                if endpoint == "From" {
+                    harness.state().start
+                } else {
+                    harness.state().end
+                },
+                Some(id),
+                "{endpoint} picker"
+            );
+        }
+        activate(&mut harness, "Add material flow");
+        let flow = &harness.state().document.flows[0];
+        let flow_label = format!("{} · Material flow · #{}", flow.name, flow.id);
+        harness.get_by_role_and_label(egui::Role::Button, &flow_label);
+        harness.get_by_label("Flow name");
+    }
+
+    #[test]
     fn editing_manual_enthalpy_confirms_the_active_reference() {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1240.0, 770.0))

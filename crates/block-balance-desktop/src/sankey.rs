@@ -1,9 +1,12 @@
-use block_balance::{Chart, EnergyKind, Id, Quantity, Ribbon, SankeyAppearance, SankeyColor};
+use block_balance::{
+    Chart, ChartBlock, EnergyKind, Id, Quantity, Ribbon, SankeyAppearance, SankeyColor,
+};
 use eframe::egui::{
-    self, Color32, CursorIcon, FontId, Label, Painter, Pos2, Rect, Response, RichText, Role, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    self, Color32, CursorIcon, FontId, Key, Label, Modifiers, Painter, Pos2, Rect, Response,
+    RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
+use crate::canvas::{self, Item};
 use crate::diagram::distance_to_segment;
 use crate::sankey_appearance::{Editor, color};
 
@@ -188,18 +191,74 @@ impl SankeyView {
             ui.available_width(),
             (ui.available_height() - detail_height).max(64.0),
         );
-        let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
-        response.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, "Sankey canvas"));
-        let canvas = response.rect;
+        let canvas_id = ui.make_persistent_id("sankey_canvas");
+        let (_, canvas) = ui.allocate_space(size);
+        let mut items: Vec<_> = chart
+            .blocks
+            .iter()
+            .map(|block| Item {
+                id: block.id,
+                name: format!(
+                    "{} · {} block · #{}",
+                    block.name,
+                    block.role.label(),
+                    block.id
+                ),
+                point: block_center(block),
+            })
+            .chain(chart.ribbons.iter().map(|ribbon| {
+                let kind = if chart.quantity == Quantity::Energy {
+                    ribbon.energy_label()
+                } else {
+                    "Material"
+                };
+                Item {
+                    id: ribbon.id,
+                    name: format!(
+                        "{} · {kind} flow · #{} · {}",
+                        ribbon.name,
+                        ribbon.id,
+                        chart.quantity.format_rate(ribbon.value)
+                    ),
+                    point: ribbon_center(ribbon),
+                }
+            }))
+            .collect();
+        if !self.dialog_open() {
+            self.reveal |= canvas::navigate(ui, canvas_id, &items, selected);
+        }
+        let response = ui.interact(canvas, canvas_id, Sense::click_and_drag());
+        let painter = ui.painter().with_clip_rect(canvas);
         let bounds = Rect::from_min_size(Pos2::ZERO, vec2(chart.width, chart.height));
         let fit = Camera::fit(canvas, bounds);
+        let mut zoom = zoom;
+        let mut keyboard_pan = Vec2::ZERO;
+        let keyboard =
+            response.has_focus() && !self.dialog_open() && canvas::keyboard_available(ui);
+        if keyboard {
+            keyboard_pan = -canvas::arrow_delta(ui, 36.0, 144.0);
+            ui.input_mut(|input| {
+                if input.consume_key(Modifiers::NONE, Key::Home) {
+                    self.camera = None;
+                }
+                if input.consume_key(Modifiers::NONE, Key::Plus)
+                    || input.consume_key(Modifiers::NONE, Key::Equals)
+                {
+                    zoom *= 1.25;
+                }
+                if input.consume_key(Modifiers::NONE, Key::Minus) {
+                    zoom *= 0.8;
+                }
+            });
+        }
         let mut camera = self.camera.unwrap_or(fit);
         let (wheel_zoom, scroll) = if response.hovered() {
             ui.input(|input| (input.zoom_delta(), input.smooth_scroll_delta))
         } else {
             (1.0, Vec2::ZERO)
         };
-        let pan = response.drag_delta()
+        let pan = keyboard_pan
+            + response.drag_delta()
             + if wheel_zoom == 1.0 {
                 scroll
             } else {
@@ -207,18 +266,22 @@ impl SankeyView {
             };
         let scale = zoom * wheel_zoom;
         if pan != Vec2::ZERO || scale != 1.0 {
-            let anchor = response.hover_pos().unwrap_or(canvas.center());
+            let anchor = if wheel_zoom != 1.0 {
+                response.hover_pos().unwrap_or(canvas.center())
+            } else {
+                canvas.center()
+            };
             camera.zoom_at(canvas, anchor, scale, fit.zoom * 0.35);
             camera.center = bounds.clamp(camera.center - pan / camera.zoom);
             self.camera = Some(camera);
         }
         if std::mem::take(&mut self.reveal)
-            && let Some(point) = selected.and_then(|id| item_position(chart, id))
+            && let Some(item) = items.iter().find(|item| Some(item.id) == *selected)
             && !canvas
                 .shrink(16.0)
-                .contains(camera.to_screen(canvas, point))
+                .contains(camera.to_screen(canvas, item.point))
         {
-            camera.center = point;
+            camera.center = item.point;
             self.camera = Some(camera);
         }
 
@@ -231,11 +294,15 @@ impl SankeyView {
             selected,
             self.show_returns,
         );
+        for item in &mut items {
+            item.point = camera.to_screen(canvas, item.point);
+        }
+        canvas::describe(ui, &response, "Sankey canvas", &items, *selected);
     }
 
     fn details(&mut self, ui: &mut Ui, chart: &Chart, selected: &mut Option<Id>) -> bool {
         let Some(id) = *selected else {
-            ui.weak("Select a block or ribbon. Drag to pan, Ctrl+scroll to zoom.");
+            ui.weak("Select a block or flow. Tab moves between items. Arrow keys pan, + and − zoom, and Home fits the chart.");
             return false;
         };
         let mut open_block_flow = false;
@@ -439,7 +506,8 @@ fn draw(
                     .map(|(id, _)| id)
             })
     });
-    if response.clicked() {
+    if response.clicked() && response.interact_pointer_pos().is_some() {
+        response.request_focus();
         *selected = hover;
     }
     let focus = [*selected, hover];
@@ -511,16 +579,12 @@ fn matches_ribbon(ribbon: &Ribbon, id: Id) -> bool {
     ribbon.id == id || ribbon.from == id || ribbon.to == id
 }
 
-fn item_position(chart: &Chart, id: Id) -> Option<Pos2> {
-    if let Some(block) = chart.blocks.iter().find(|block| block.id == id) {
-        return Some(pos2(
-            block.x + block.width * 0.5,
-            block.y + block.height * 0.5,
-        ));
-    }
-    let ribbon = chart.ribbons.iter().find(|ribbon| ribbon.id == id)?;
-    let [x, y] = ribbon.points[ribbon.points.len() / 2];
-    Some(pos2(x, y))
+fn block_center(block: &ChartBlock) -> Pos2 {
+    pos2(block.x + block.width * 0.5, block.y + block.height * 0.5)
+}
+
+fn ribbon_center(ribbon: &Ribbon) -> Pos2 {
+    Pos2::from(ribbon.points[ribbon.points.len() / 2])
 }
 
 fn detail_title(ui: &mut Ui, name: &str, value: &str, category: Option<&str>) {
@@ -583,6 +647,52 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
+
+    #[test]
+    fn keyboard_reveals_offscreen_items_and_pans_the_zoomed_chart() {
+        let document = PtlExample::FischerTropsch.document();
+        let chart = Chart::new(&document, &document.evaluate(), Quantity::Energy);
+        let first = &chart.blocks[0];
+        let second = &chart.blocks[1];
+        let mut appearance = document.sankey_appearance.clone();
+        let mut harness = Harness::builder()
+            .with_size(vec2(800.0, 530.0))
+            .build_ui_state(
+                |ui, (view, selection)| {
+                    view.show(ui, &chart, selection, &mut appearance);
+                },
+                (SankeyView::default(), Some(first.id)),
+            );
+        harness.state_mut().0.camera = Some(Camera {
+            center: pos2(chart.width, chart.height),
+            zoom: 2.0,
+        });
+        harness.run();
+        let name = format!(
+            "{} · {} block · #{}",
+            second.name,
+            second.role.label(),
+            second.id
+        );
+        harness.get_by_role_and_label(egui::Role::Button, &name);
+        harness.get_by_label("Sankey canvas").focus();
+        harness.run();
+        harness.key_press(Key::Tab);
+        harness.run();
+        let target = block_center(second);
+        assert_eq!(harness.state().1, Some(second.id));
+        assert_eq!(harness.state().0.camera.unwrap().center, target);
+        harness.key_press(Key::ArrowRight);
+        harness.run();
+        assert!(harness.state().0.camera.unwrap().center.x > target.x);
+        assert_eq!(harness.state().1, Some(second.id));
+        harness.key_press(Key::Plus);
+        harness.run();
+        assert!(harness.state().0.camera.unwrap().zoom > 2.0);
+        harness.key_press(Key::Home);
+        harness.run();
+        assert!(harness.state().0.camera.is_none());
+    }
 
     #[test]
     fn signed_energy_details_preserve_the_material_direction_and_basis() {
