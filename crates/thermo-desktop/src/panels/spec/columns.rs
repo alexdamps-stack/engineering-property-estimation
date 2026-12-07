@@ -1747,7 +1747,6 @@ fn packing_chooser(
     units: UnitDisplay,
     request: Option<ColumnCatalogAction>,
 ) {
-    let decimal = units.decimal();
     let id = ui.make_persistent_id(("packing catalog", equilibrium));
     let mut browser = ui.data_mut(|data| data.get_temp::<PackingBrowser>(id));
 
@@ -1780,94 +1779,12 @@ fn packing_chooser(
 
     if let Some(state) = &mut browser {
         let dialog = crate::dialog_focus::modal(ui.ctx(), id, "Packing catalog", |ui| {
-            ui.set_min_width(440.0);
-            ui.heading("Packing catalog");
-            let first = ui
-                .horizontal(|ui| {
-                    let all = ui.selectable_value(&mut state.filter, None, "All packings");
-                    crate::dialog_focus::initial(ui, &all, &mut state.entering);
-                    ui.selectable_value(&mut state.filter, Some(PackingFamily::Random), "Random");
-                    ui.selectable_value(
-                        &mut state.filter,
-                        Some(PackingFamily::Structured),
-                        "Structured",
-                    );
-                    all
+            let (first, selection) = crate::ui_style::catalog_dialog_body(ui, "Packing catalog")
+                .show(ui, |ui| {
+                    packing_catalog_contents(ui, state, equilibrium, units)
                 })
                 .inner;
-
-            let filter = state.filter;
-            let visible =
-                || packing_catalog().filter(move |entry| filter.is_none_or(|f| f == entry.family));
-            if !visible().any(|entry| entry.name == state.selected)
-                && let Some(entry) = visible().next()
-            {
-                state.selected = entry.name;
-            }
-            egui::Grid::new("packing catalog entries")
-                .striped(true)
-                .show(ui, |ui| {
-                    let void_heading =
-                        format!("Void fraction ({})", units.fraction_symbol("m³/m³"));
-                    for heading in ["Packing", "Area (m²/m³)", &void_heading, "Use"] {
-                        ui.strong(heading);
-                    }
-                    ui.end_row();
-                    for entry in visible() {
-                        if ui
-                            .selectable_label(state.selected == entry.name, entry.name)
-                            .clicked()
-                        {
-                            state.selected = entry.name;
-                        }
-                        ui.label(decimal.format(entry.specific_area_m2_m3.to_string()));
-                        ui.label(
-                            units.value(
-                                units.si_to_display(Quantity::Fraction, entry.void_fraction),
-                            ),
-                        );
-                        ui.label(match entry.packing {
-                            None => "Reference",
-                            Some(_) if equilibrium => "HETP",
-                            Some(Packing::Mellapak250Y) => "Experimental",
-                            Some(_) => "Rate-based",
-                        });
-                        ui.end_row();
-                    }
-                });
-
-            let entry = visible().find(|entry| entry.name == state.selected);
-            ui.separator();
-            if let Some(entry) = entry {
-                ui.label(format!(
-                    "{} packing, {}",
-                    entry.family.label(),
-                    entry.material
-                ));
-                if let Some(size) = entry.nominal_size_m {
-                    ui.label(format!(
-                        "Nominal size: {} mm",
-                        decimal.format((size * 1000.0).to_string())
-                    ));
-                }
-                if let Some(url) = entry.reference_url {
-                    ui.hyperlink_to(entry.source, url);
-                } else {
-                    ui.label(entry.source);
-                }
-                ui.label(if entry.packing.is_some() && equilibrium {
-                    "Enter the HETP for this case in the section settings."
-                } else if entry.packing == Some(Packing::Mellapak250Y) {
-                    "Experimental methods require a liquid contact angle on the sheet metal."
-                } else if entry.packing.is_some() {
-                    "Choose mass transfer, pressure drop and flooding in the section settings."
-                } else {
-                    "Reference geometry only. Rate-based methods for this packing are not qualified."
-                });
-            }
-
-            ui.horizontal(|ui| {
-                let selection = entry.and_then(|entry| entry.packing);
+            ui.horizontal_wrapped(|ui| {
                 let use_packing =
                     ui.add_enabled(selection.is_some(), egui::Button::new("Use packing"));
                 let cancel = ui.button("Cancel");
@@ -1896,6 +1813,107 @@ fn packing_chooser(
             data.remove::<PackingBrowser>(id);
         }
     });
+}
+
+fn packing_catalog_contents(
+    ui: &mut Ui,
+    state: &mut PackingBrowser,
+    equilibrium: bool,
+    units: UnitDisplay,
+) -> (egui::Response, Option<Packing>) {
+    let decimal = units.decimal();
+    let first = ui
+        .horizontal_wrapped(|ui| {
+            let all = ui.selectable_value(&mut state.filter, None, "All packings");
+            crate::dialog_focus::initial(ui, &all, &mut state.entering);
+            let random =
+                ui.selectable_value(&mut state.filter, Some(PackingFamily::Random), "Random");
+            let structured = ui.selectable_value(
+                &mut state.filter,
+                Some(PackingFamily::Structured),
+                "Structured",
+            );
+            for response in [&all, &random, &structured] {
+                if response.gained_focus() {
+                    response.scroll_to_me(None);
+                }
+            }
+            all
+        })
+        .inner;
+
+    let filter = state.filter;
+    let visible =
+        || packing_catalog().filter(move |entry| filter.is_none_or(|f| f == entry.family));
+    if !visible().any(|entry| entry.name == state.selected)
+        && let Some(entry) = visible().next()
+    {
+        state.selected = entry.name;
+    }
+    egui::Grid::new("packing catalog entries")
+        .striped(true)
+        .max_col_width((ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0)
+        .show(ui, |ui| {
+            let void_heading = format!("Void fraction ({})", units.fraction_symbol("m³/m³"));
+            for heading in ["Packing", "Area (m²/m³)", &void_heading, "Use"] {
+                ui.strong(heading);
+            }
+            ui.end_row();
+            for entry in visible() {
+                let option = ui
+                    .add(egui::Button::selectable(state.selected == entry.name, entry.name).wrap());
+                if option.gained_focus() {
+                    option.scroll_to_me(None);
+                }
+                if option.clicked() {
+                    state.selected = entry.name;
+                }
+                ui.label(decimal.format(entry.specific_area_m2_m3.to_string()));
+                ui.label(units.value(units.si_to_display(Quantity::Fraction, entry.void_fraction)));
+                ui.label(match entry.packing {
+                    None => "Reference",
+                    Some(_) if equilibrium => "HETP",
+                    Some(Packing::Mellapak250Y) => "Experimental",
+                    Some(_) => "Rate-based",
+                });
+                ui.end_row();
+            }
+        });
+
+    let entry = visible().find(|entry| entry.name == state.selected);
+    ui.separator();
+    if let Some(entry) = entry {
+        ui.label(format!(
+            "{} packing, {}",
+            entry.family.label(),
+            entry.material
+        ));
+        if let Some(size) = entry.nominal_size_m {
+            ui.label(format!(
+                "Nominal size: {} mm",
+                decimal.format((size * 1000.0).to_string())
+            ));
+        }
+        if let Some(url) = entry.reference_url {
+            let link = ui.hyperlink_to(entry.source, url);
+            if link.gained_focus() {
+                link.scroll_to_me(None);
+            }
+        } else {
+            ui.label(entry.source);
+        }
+        ui.label(if entry.packing.is_some() && equilibrium {
+            "Enter the HETP for this case in the section settings."
+        } else if entry.packing == Some(Packing::Mellapak250Y) {
+            "Experimental methods require a liquid contact angle on the sheet metal."
+        } else if entry.packing.is_some() {
+            "Choose mass transfer, pressure drop and flooding in the section settings."
+        } else {
+            "Reference geometry only. Rate-based methods for this packing are not qualified."
+        });
+    }
+
+    (first, entry.and_then(|entry| entry.packing))
 }
 
 fn key_field(ui: &mut Ui, label: &str, key: &mut Option<String>, components: &[String]) {

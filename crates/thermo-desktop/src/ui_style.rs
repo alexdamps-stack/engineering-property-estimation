@@ -29,6 +29,21 @@ pub(crate) fn short_workspace(ui: &Ui) -> bool {
     ui.ctx().content_rect().height() <= 410.0 && density(ui) == Density::Comfortable
 }
 
+/// Give a catalog a scrollable body while reserving space for its footer.
+pub(crate) fn catalog_dialog_body(ui: &mut Ui, title: &str) -> eframe::egui::ScrollArea {
+    let viewport = ui.ctx().content_rect().size();
+    let frame = eframe::egui::Frame::popup(ui.style()).total_margin().sum();
+    let width = (viewport.x - frame.x - 16.0).clamp(1.0, 460.0);
+    ui.set_width(width);
+    ui.heading(title);
+    let spacing = ui.spacing();
+    let footer = spacing.interact_size.y + 2.0 * spacing.item_spacing.y;
+    let body_height = viewport.y - frame.y - 16.0 - ui.min_rect().height() - footer;
+    eframe::egui::ScrollArea::vertical()
+        .max_height(body_height.max(1.0))
+        .auto_shrink([false, true])
+}
+
 pub(crate) fn install(ui: &mut Ui, preset: Option<ThemePreset>, appearance: Appearance) {
     let ctx = ui.ctx();
     let dimensions = dimensions_id();
