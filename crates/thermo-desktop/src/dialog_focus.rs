@@ -2,8 +2,9 @@
 
 use eframe::egui::{
     Context, Event, FocusDirection, Id, Key, LayerId, Modal, ModalResponse, Modifiers, Popup,
-    Response, Ui, accesskit::Role,
+    Response, Ui,
 };
+use engineering_desktop_style::dialog::{DialogFocus, name_dialog};
 
 pub(crate) fn modal<T>(
     ctx: &Context,
@@ -11,16 +12,13 @@ pub(crate) fn modal<T>(
     name: &str,
     content: impl FnOnce(&mut Ui) -> T,
 ) -> ModalResponse<T> {
-    let area = Modal::default_area(id)
-        .role(Role::Dialog)
-        .accessible_name(name);
-    let dialog = Modal::new(id).area(area).show(ctx, |ui| {
+    let dialog = Modal::new(id).show(ctx, |ui| {
         if !Popup::is_any_open(ctx) {
             wrap_tab(ui);
         }
         content(ui)
     });
-    ctx.accesskit_node_builder(id, |node| node.set_modal());
+    name_dialog(ctx, id, name, true);
     dialog
 }
 
@@ -71,10 +69,7 @@ fn wrap_tab(ui: &Ui) {
 }
 
 pub(crate) fn name_window(ctx: &Context, id: Id, name: &str) {
-    ctx.accesskit_node_builder(id, |node| {
-        node.set_role(Role::Dialog);
-        node.set_label(name);
-    });
+    name_dialog(ctx, id, name, false);
 }
 
 pub(crate) fn initial(ui: &Ui, response: &Response, entering: &mut bool) {
@@ -101,18 +96,11 @@ pub(crate) fn finish_frame(ctx: &Context, fallback: Option<Id>, blocked: bool) {
         && closed_pass < ctx.cumulative_pass_nr()
     {
         ctx.data_mut(|data| data.remove::<(u64, Option<Id>)>(restore_id));
-        let target = opener
-            .filter(|&id| {
-                ctx.read_response(id)
-                    .is_some_and(|response| response.enabled())
-                    && (ctx.has_accesskit_node(id)
-                        || fallback.is_none_or(|fallback| !ctx.has_accesskit_node(fallback)))
-            })
-            .or(fallback);
-        if let Some(target) = target {
-            ctx.memory_mut(|mem| mem.request_focus(target));
-            ctx.request_repaint();
-        }
+        let opener = opener.filter(|&id| {
+            ctx.has_accesskit_node(id)
+                || fallback.is_none_or(|fallback| !ctx.has_accesskit_node(fallback))
+        });
+        DialogFocus::new(opener).restore(ctx, fallback);
     }
     let focused = ctx.memory(|mem| mem.focused());
     ctx.data_mut(|data| data.insert_temp(Id::unique(LAST_FOCUS), focused));
