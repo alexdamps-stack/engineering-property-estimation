@@ -50,10 +50,17 @@ impl PaletteEntry {
     }
 }
 
+struct PendingDelete {
+    module: u32,
+    opener: Id,
+    entering: bool,
+}
+
 pub(crate) struct ModelBuilder {
     unit: UnitId,
     generation: u64,
     pub(crate) trigger: Id,
+    pending_delete: Option<PendingDelete>,
     filter: String,
     selected: Option<u32>,
     output: Option<ModuleEndpoint>,
@@ -63,13 +70,6 @@ pub(crate) struct ModelBuilder {
     module_to_reveal: Option<u32>,
     source: Option<source::Draft>,
     source_return_focus: Option<Id>,
-    pending_delete: Option<PendingDelete>,
-}
-
-struct PendingDelete {
-    module: u32,
-    opener: Id,
-    entering: bool,
 }
 
 enum Edit {
@@ -95,6 +95,7 @@ impl ModelBuilder {
             unit,
             generation: ed.project_generation,
             trigger,
+            pending_delete: None,
             filter: String::new(),
             selected,
             output: None,
@@ -104,7 +105,6 @@ impl ModelBuilder {
             module_to_reveal: selected,
             source,
             source_return_focus: None,
-            pending_delete: None,
         }
     }
 
