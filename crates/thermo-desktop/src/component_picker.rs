@@ -1,6 +1,8 @@
 use eframe::egui::{self, PointerButton, ScrollArea, TextEdit, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection, ProjectError};
-use thermo_data::LocalCatalog;
+use thermo_data::{ComponentDatabase, LocalCatalog};
+
+const CATALOG_GUIDE: &str = "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/data/README.md#local-aspen-catalog";
 
 /// Include entries from each model's component data in the shared catalog.
 pub(crate) fn component_database() -> Result<Vec<String>, ProjectError> {
@@ -20,38 +22,147 @@ pub(crate) fn component_database() -> Result<Vec<String>, ProjectError> {
 
 #[derive(Debug, Default)]
 pub(crate) struct ComponentPicker {
-    pub(crate) database: Vec<String>,
+    database: Vec<CatalogEntry>,
     pub(crate) selected: Vec<String>,
     filter: String,
 }
 
-impl ComponentPicker {
-    pub(crate) fn new(database: Vec<String>, selected: Vec<String>) -> Self {
+#[derive(Debug)]
+struct CatalogEntry {
+    id: String,
+    name: String,
+    formula: String,
+    source: &'static str,
+    search: String,
+}
+
+impl CatalogEntry {
+    fn new(id: String, database: &ComponentDatabase) -> Self {
+        let component = database.get(&id).ok();
+        let (source, slug) = if let Some(slug) = id.strip_prefix("aspen:") {
+            ("Local Aspen catalog", slug)
+        } else if let Some(slug) = id.strip_prefix("pseudo:") {
+            ("Project pseudo-component", slug)
+        } else {
+            ("Built-in", id.as_str())
+        };
+        let source_name = component.and_then(|component| component.source_name());
+        let name = match (id.starts_with("aspen:"), source_name, slug) {
+            (true, Some(name), _) => name.into(),
+            (_, _, "1-3-butadiene") => "1,3-butadiene".into(),
+            (_, _, "r114") => "R-114".into(),
+            (_, _, slug)
+                if slug.starts_with(|c: char| c.is_ascii_digit())
+                    || ["n-", "cis-", "trans-"]
+                        .iter()
+                        .any(|prefix| slug.starts_with(prefix)) =>
+            {
+                slug.into()
+            }
+            _ => slug.replace('-', " "),
+        };
+        let formula = component
+            .map_or_else(
+                // These are in the built-in model rosters without a shared cubic record.
+                || match id.as_str() {
+                    "ammonia" => "NH3",
+                    "chlorine" => "Cl2",
+                    "hydrogen-sulfide" => "H2S",
+                    "monoethanolamine" => "C2H7NO",
+                    "diethanolamine" => "C4H11NO2",
+                    "methyldiethanolamine" => "C5H13NO2",
+                    _ => "",
+                },
+                |component| component.formula(),
+            )
+            .to_owned();
+        let alias = source_name.unwrap_or_default();
+        let search = format!("{name} {formula} {id} {source} {alias}").to_lowercase();
         Self {
-            database,
+            id,
+            name,
+            formula,
+            source,
+            search,
+        }
+    }
+
+    fn metadata(&self) -> String {
+        if self.formula.is_empty() {
+            format!("{} · {}", self.id, self.source)
+        } else {
+            format!("{} · {} · {}", self.formula, self.id, self.source)
+        }
+    }
+}
+
+pub(crate) fn unsupported_reason(model: PackageChoice) -> String {
+    match model {
+        PackageChoice::Amine => property_packages::AminePackage::ROSTER_REQUIREMENT.into(),
+        PackageChoice::NrtlIdealGas => "NRTL-IG has mixture data for methanol and water.".into(),
+        PackageChoice::AqueousHenryIdealGas => {
+            "Aqueous-Henry-IG has no qualified solubility data for this component.".into()
+        }
+        model if model.uses_kij() => format!(
+            "{} has no cubic and ideal-gas data for this component.",
+            model.label(),
+        ),
+        model => format!(
+            "{} has no qualified flowsheet data for this component.",
+            model.label(),
+        ),
+    }
+}
+
+impl ComponentPicker {
+    pub(crate) fn new(selected: Vec<String>) -> Result<Self, ProjectError> {
+        let mut ids = component_database()?;
+        for id in &selected {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        let components = ComponentDatabase::simulation()
+            .map_err(|error| ProjectError::Package(error.to_string()))?;
+        Ok(Self {
+            database: ids
+                .into_iter()
+                .map(|id| CatalogEntry::new(id, &components))
+                .collect(),
             selected,
             filter: String::new(),
-        }
+        })
+    }
+
+    pub(crate) fn database_ids(&self) -> impl Iterator<Item = &String> {
+        self.database.iter().map(|entry| &entry.id)
     }
 
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
-        supported: Option<&[String]>,
+        model_support: Option<(PackageChoice, &[String])>,
         focus_filter: bool,
     ) -> bool {
-        ui.label(LocalCatalog::health().to_string());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(LocalCatalog::health().to_string());
+            ui.hyperlink_to("Configure local catalog", CATALOG_GUIDE);
+        });
         let filter = ui
             .horizontal_wrapped(|ui| {
                 let label = ui.label("Filter components");
-                ui.add(TextEdit::singleline(&mut self.filter).desired_width(200.0))
-                    .labelled_by(label.id)
+                ui.add(
+                    TextEdit::singleline(&mut self.filter)
+                        .desired_width(200.0)
+                        .hint_text("Name, formula, ID or source"),
+                )
+                .labelled_by(label.id)
             })
             .inner;
         if focus_filter {
             filter.request_focus();
         }
-        let query = self.filter.trim().to_ascii_lowercase();
+        let query = self.filter.to_lowercase();
         let height = (ui.ctx().content_rect().height() * 0.43).min(300.0);
         let mut add = None;
         let mut remove = None;
@@ -64,25 +175,35 @@ impl ComponentPicker {
                     let mut matches = self
                         .database
                         .iter()
-                        .filter(|id| {
-                            id.to_ascii_lowercase().contains(&query) && !self.selected.contains(id)
+                        .filter(|entry| {
+                            !self.selected.contains(&entry.id)
+                                && query
+                                    .split_whitespace()
+                                    .all(|word| entry.search.contains(word))
                         })
                         .peekable();
                     if matches.peek().is_none() {
                         ui.label("No matching components.");
                     }
-                    for id in matches {
-                        let available = supported.is_none_or(|ids| ids.contains(id));
+                    for entry in matches {
+                        let reason = model_support
+                            .filter(|(_, ids)| !ids.contains(&entry.id))
+                            .map(|(model, _)| unsupported_reason(model));
+                        let mut text = format!("{}\n{}", entry.name, entry.metadata());
+                        if let Some(reason) = &reason {
+                            text.push('\n');
+                            text.push_str(reason);
+                        }
                         let row = ui
-                            .add_enabled(available, egui::Button::new(id.as_str()).wrap())
-                            .on_disabled_hover_text(
-                                "The current model has no data for this component.",
-                            );
+                            .add_enabled(reason.is_none(), egui::Button::new(&text).wrap())
+                            .accessible_name(&entry.id);
+                        ui.ctx()
+                            .accesskit_node_builder(row.id, |node| node.set_description(text));
                         if row.gained_focus() {
                             row.scroll_to_me(None);
                         }
                         if row.clicked() {
-                            add = Some((id.clone(), row.clicked_by(PointerButton::Primary)));
+                            add = Some((entry.id.clone(), row.clicked_by(PointerButton::Primary)));
                         }
                     }
                 });
@@ -95,7 +216,19 @@ impl ComponentPicker {
                         ui.label("Choose from the database.");
                     }
                     for id in &self.selected {
-                        let row = ui.add(egui::Button::new(format!("Remove {id}")).wrap());
+                        let text = self
+                            .database
+                            .iter()
+                            .find(|entry| &entry.id == id)
+                            .map_or_else(
+                                || format!("Remove {id}"),
+                                |entry| format!("Remove {}\n{}", entry.name, entry.metadata()),
+                            );
+                        let row = ui
+                            .add(egui::Button::new(&text).wrap())
+                            .accessible_name(format!("Remove {id}"));
+                        ui.ctx()
+                            .accesskit_node_builder(row.id, |node| node.set_description(text));
                         if row.gained_focus() {
                             row.scroll_to_me(None);
                         }

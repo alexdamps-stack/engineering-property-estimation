@@ -1495,6 +1495,8 @@ fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
 fn local_catalog_failures_keep_builtin_components_available() {
     use std::{fs, process::Command};
 
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_project::{PackageChoice, PackageSelection, Project};
 
     const SCENARIO: &str = "THERMO_UI_TEST_CATALOG_SCENARIO";
@@ -1513,6 +1515,7 @@ fn local_catalog_failures_keep_builtin_components_available() {
         let mut h = harness(FlowsheetApp::default(), egui::Theme::Light);
         h.get_by_label("New").click();
         h.run();
+        h.get_by_role_and_label(Role::Link, "Configure local catalog");
         match case.as_str() {
             "absent" => {
                 h.get_by_label_contains("No local catalog configured. Built-in data is active.");
@@ -1520,11 +1523,42 @@ fn local_catalog_failures_keep_builtin_components_available() {
             "repaired" => {
                 h.get_by_label_contains("Local catalog test loaded from");
                 h.get_by_label_contains("Restart to pick up changes");
-                h.event(Event::Text(LOCAL_ID.into()));
-                h.run();
+                let check_local_row = |h: &mut Harness<FlowsheetApp>| {
+                    for query in ["calibration tracer", "CH4", LOCAL_ID, "Local Aspen catalog"] {
+                        h.get_by_role_and_label(Role::TextInput, "Filter components")
+                            .focus();
+                        h.run();
+                        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+                        h.event(Event::Text(query.into()));
+                        h.run();
+                        let row = h.get_by_role_and_label(Role::Button, LOCAL_ID);
+                        let node = row.accesskit_node();
+                        let description = node.data().description().unwrap();
+                        for label in [
+                            "Imported calibration tracer",
+                            "CH4",
+                            LOCAL_ID,
+                            "Local Aspen catalog",
+                        ] {
+                            assert!(description.contains(label), "{query}: {description}");
+                        }
+                    }
+                };
+                check_local_row(&mut h);
                 h.get_by_label(LOCAL_ID).click();
                 h.run();
                 h.get_by_label(&format!("Remove {LOCAL_ID}"));
+
+                let mut editor = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+                editor
+                    .get_by_role_and_label(Role::Tab, "Properties")
+                    .click();
+                editor.run();
+                editor.get_by_label("Edit components").click();
+                editor.run();
+                editor.get_by_label_contains("Local catalog test loaded from");
+                editor.get_by_role_and_label(Role::Link, "Configure local catalog");
+                check_local_row(&mut editor);
                 PackageSelection::zero_interactions(
                     PackageChoice::PengRobinson,
                     vec![LOCAL_ID.into()],
@@ -1615,6 +1649,7 @@ fn local_catalog_failures_keep_builtin_components_available() {
         .unwrap()
         .clone();
     record["id"] = LOCAL_ID.into();
+    record["source_name"] = "Imported calibration tracer".into();
     let catalog = serde_json::json!({
         "schema": "local-aspen-catalog-v1", "version": "test",
         "components": [record], "reactions": []
@@ -12625,6 +12660,7 @@ fn properties_tab_creates_a_package_and_feeds_take_a_composition() {
     h.run();
     h.get_by_label("methane (unsupported by NRTL-IG)");
     h.get_by_label("propane (unsupported by NRTL-IG)");
+    h.get_by_label("NRTL-IG has mixture data for methanol and water.");
     assert!(h.get_by_label("Create").accesskit_node().is_disabled());
     h.get_by_label("Back to components").click();
     h.run();
@@ -13036,10 +13072,16 @@ fn edit_project_components_disables_unsupported_and_empty_selections() {
     let mut h = harness_at_size(app, egui::Theme::Dark, vec2(800.0, 500.0));
     h.get_by_label("Edit components").click();
     h.run();
-    h.event(Event::Text("propane".into()));
+    h.event(Event::Text("C3H8".into()));
     h.run();
     let choice = h.get_by_role_and_label(Role::Button, "propane");
     assert!(choice.accesskit_node().data().is_disabled());
+    assert_eq!(
+        choice.accesskit_node().data().description(),
+        Some(
+            "propane\nC3H8 · propane · Built-in\nEOS-CG-2021 has no qualified flowsheet data for this component."
+        )
+    );
     choice.click();
     h.run();
     assert!(

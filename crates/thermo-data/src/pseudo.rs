@@ -338,6 +338,7 @@ impl PseudoComponentInput {
             id: c.input.id.clone(),
             cas: String::new(),
             formula: String::new(),
+            source_name: None,
             constants: Constants {
                 tc: c.critical_temperature_k,
                 pc: c.critical_pressure_pa,
