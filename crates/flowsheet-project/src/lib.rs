@@ -28,6 +28,7 @@ mod demonstration;
 mod edit;
 mod error;
 mod fingerprint;
+mod heater_sizing;
 mod inventory_control;
 mod package;
 mod project;
@@ -46,6 +47,7 @@ pub use demonstration::{
 pub use edit::{EditInputs, ProjectClipboard};
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
+pub use heater_sizing::{HeaterSizingBasis, HeaterSizingEstimate, HeaterUtilityMode};
 pub use inventory_control::{
     InletCommand, InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
     InventorySample, MAX_INVENTORY_CONTROL_STEPS,

@@ -1,6 +1,8 @@
 //! Unit properties view: tag, specification, feed composition, connections
 //! and results.
 
+mod heater_sizing;
+
 use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal,
@@ -1074,6 +1076,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         }
         for w in &r.warnings {
             result_warning(ui, w, stale);
+        }
+        if kind == Some(UnitKind::Heater) && matches!(status, ItemStatus::Solved | ItemStatus::Warning) {
+            heater_sizing::show(ui, ed, id, fps);
         }
     });
 }
