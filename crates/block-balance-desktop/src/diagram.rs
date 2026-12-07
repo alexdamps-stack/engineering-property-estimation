@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use block_balance::{
-    Block, Direction, Document, EnergyKind, Evaluation, FlowMedium, FlowSpec, Id, Quantity, curve,
+    Block, Direction, Document, EnergyKind, Evaluation, Flow, FlowMedium, FlowSpec, Id, Quantity,
+    curve,
 };
 use eframe::egui::{
     Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
@@ -9,6 +10,8 @@ use eframe::egui::{
 };
 
 const BLOCK_SIZE: Vec2 = vec2(140.0, 52.0);
+const LANE_SPACING: f32 = 24.0;
+const HIT_RADIUS: f32 = 7.0;
 
 struct BlockLayout {
     rect: Rect,
@@ -31,8 +34,8 @@ fn block_size(block: &Block) -> Vec2 {
 }
 
 impl BlockLayout {
-    fn new(block: &Block, origin: Pos2) -> Self {
-        let rect = Rect::from_min_size(origin + Vec2::from(block.position), block_size(block));
+    fn new(block: &Block) -> Self {
+        let rect = Rect::from_min_size(Pos2::from(block.position), block_size(block));
         let ports = if let Some(template) = &block.template {
             let inlets = template
                 .ports
@@ -63,17 +66,92 @@ impl BlockLayout {
         Self { rect, ports }
     }
 
-    fn position(&self, port: Option<usize>, direction: Direction) -> [f32; 2] {
+    fn position(&self, port: Option<usize>, direction: Direction, offset: f32) -> Pos2 {
         if let Some((point, _, _)) = port.and_then(|index| self.ports.get(index)) {
-            return [point.x, point.y];
+            return *point;
         }
         let x = if direction == Direction::Inlet {
             self.rect.left()
         } else {
             self.rect.right()
         };
-        [x, self.rect.center().y]
+        Pos2::new(x, self.rect.center().y + offset)
     }
+}
+
+#[derive(Debug, PartialEq)]
+struct Route {
+    points: Vec<Pos2>,
+    label_at: Pos2,
+}
+
+fn routes<'a>(flows: &'a [Flow], blocks: &BTreeMap<Id, BlockLayout>) -> Vec<(&'a Flow, Route)> {
+    let mut groups = BTreeMap::<_, Vec<Id>>::new();
+    for flow in flows {
+        groups
+            .entry((flow.from, flow.to))
+            .or_default()
+            .push(flow.id);
+    }
+    let mut lanes = BTreeMap::new();
+    for ids in groups.values_mut() {
+        ids.sort_unstable();
+        for (index, &id) in ids.iter().enumerate() {
+            lanes.insert(id, (index, ids.len() - 1));
+        }
+    }
+    flows
+        .iter()
+        .filter_map(|flow| {
+            let from = blocks.get(&flow.from)?;
+            let to = blocks.get(&flow.to)?;
+            let (index, other_lanes) = lanes[&flow.id];
+            let centered = index as f32 - other_lanes as f32 * 0.5;
+            let offset = |block: &BlockLayout| {
+                centered * 10.0_f32.min((block.rect.height() - 12.0) / other_lanes.max(1) as f32)
+            };
+            let start = from.position(flow.from_port, Direction::Outlet, offset(from));
+            let end = to.position(flow.to_port, Direction::Inlet, offset(to));
+            let mut midpoint = start.lerp(end, 0.5);
+            let points = if end.x <= start.x {
+                let clearance = 22.0 + index as f32 * 8.0;
+                midpoint.y =
+                    from.rect.bottom().max(to.rect.bottom()) + 32.0 + index as f32 * LANE_SPACING;
+                let right = start.x + clearance;
+                let left = end.x - clearance;
+                vec![
+                    start,
+                    Pos2::new(right, start.y),
+                    Pos2::new(right, midpoint.y),
+                    Pos2::new(left, midpoint.y),
+                    Pos2::new(left, end.y),
+                    end,
+                ]
+            } else if other_lanes == 0 {
+                curve_points(start, end).collect()
+            } else {
+                // Share a baseline so even links attached to different named ports have separate labels.
+                midpoint.y =
+                    (from.rect.center().y + to.rect.center().y) * 0.5 + centered * LANE_SPACING;
+                curve_points(start, midpoint)
+                    .chain(curve_points(midpoint, end).skip(1))
+                    .collect()
+            };
+            Some((
+                flow,
+                Route {
+                    points,
+                    label_at: midpoint - vec2(0.0, 6.0),
+                },
+            ))
+        })
+        .collect()
+}
+
+fn curve_points(start: Pos2, end: Pos2) -> impl Iterator<Item = Pos2> {
+    curve([start.x, start.y], [end.x, end.y])
+        .into_iter()
+        .map(Pos2::from)
 }
 
 pub fn draw_bfd(
@@ -88,36 +166,46 @@ pub fn draw_bfd(
         return;
     }
     ScrollArea::both().id_salt("bfd_scroll").show(ui, |ui| {
-        let size = document
-            .blocks
-            .iter()
-            .fold(ui.available_size(), |size, block| {
-                size.max(Vec2::from(block.position) + block_size(block) + vec2(45.0, 33.0))
-            })
-            .max(vec2(300.0, 260.0));
-        let (response, painter) = ui.allocate_painter(size, Sense::click());
-        let origin = response.rect.min;
         let blocks: BTreeMap<_, _> = document
             .blocks
             .iter()
-            .map(|block| (block.id, BlockLayout::new(block, origin)))
+            .map(|block| (block.id, BlockLayout::new(block)))
             .collect();
-        let mut flows = Vec::new();
-        for flow in &document.flows {
-            let Some(from) = blocks.get(&flow.from) else {
-                continue;
-            };
-            let Some(to) = blocks.get(&flow.to) else {
-                continue;
-            };
+        let mut bounds = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 260.0));
+        for layout in blocks.values() {
+            bounds.extend_with(layout.rect.max + vec2(45.0, 33.0));
+        }
+        let text_color = ui.visuals().text_color();
+        let flows: Vec<_> = routes(&document.flows, &blocks)
+            .into_iter()
+            .map(|(flow, route)| {
+                let label = flow_label(flow, evaluation);
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(label, FontId::proportional(11.0), text_color);
+                let rect = Align2::CENTER_BOTTOM.anchor_size(route.label_at, galley.size());
+                bounds = bounds.union(rect.expand(HIT_RADIUS));
+                for &point in &route.points {
+                    bounds =
+                        bounds.union(Rect::from_center_size(point, Vec2::splat(HIT_RADIUS * 2.0)));
+                }
+                (flow, route, rect, galley)
+            })
+            .collect();
+        let (response, painter) =
+            ui.allocate_painter(bounds.size().max(ui.available_size()), Sense::click());
+        let origin = response.rect.min - bounds.min.to_vec2();
+        for (flow, route, label_rect, galley) in &flows {
             let quantity = if matches!(flow.spec, FlowSpec::Material { .. }) {
                 Quantity::Mass
             } else {
                 Quantity::Energy
             };
-            let start = from.position(flow.from_port, Direction::Outlet);
-            let end = to.position(flow.to_port, Direction::Inlet);
-            let points = polyline(&curve(start, end), Pos2::ZERO);
+            let points: Vec<_> = route
+                .points
+                .iter()
+                .map(|point| origin + point.to_vec2())
+                .collect();
             let color = flow_color(ui, quantity, flow.duty_kind());
             painter.add(Shape::line(
                 points.clone(),
@@ -136,35 +224,25 @@ pub fn draw_bfd(
                     Stroke::NONE,
                 ));
             }
-            let mass_rate = label_rate(evaluation, Quantity::Mass, flow.id);
-            let energy_rate = label_rate(evaluation, Quantity::Energy, flow.id);
-            let values = [mass_rate, energy_rate]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let label = if values.is_empty() {
-                flow.name.clone()
-            } else {
-                format!("{} · {values}", flow.name)
-            };
-            painter.text(
-                points[points.len() / 2] - vec2(0.0, 6.0),
-                Align2::CENTER_BOTTOM,
-                label,
-                FontId::proportional(11.0),
-                ui.visuals().text_color(),
+            painter.galley(
+                origin + label_rect.min.to_vec2(),
+                galley.clone(),
+                text_color,
             );
-            flows.push((flow.id, points, 7.0));
         }
         if response.clicked() {
-            *selected = response
-                .interact_pointer_pos()
-                .and_then(|point| nearest(&flows, point));
+            *selected = response.interact_pointer_pos().and_then(|point| {
+                nearest(
+                    flows
+                        .iter()
+                        .map(|(flow, route, label, _)| (flow.id, route, *label)),
+                    (point - origin).to_pos2(),
+                )
+            });
         }
         for block in &mut document.blocks {
             let layout = &blocks[&block.id];
-            let rect = layout.rect;
+            let rect = layout.rect.translate(origin.to_vec2());
             let control = ui.interact(
                 rect,
                 ui.scope_id().with(("block", block.id)),
@@ -220,11 +298,28 @@ pub fn draw_bfd(
                 } else {
                     Quantity::Energy
                 };
-                painter.circle_filled(position, 3.2, flow_color(ui, quantity, Some(kind)));
+                painter.circle_filled(
+                    origin + position.to_vec2(),
+                    3.2,
+                    flow_color(ui, quantity, Some(kind)),
+                );
             }
             control.on_hover_text(&block.name);
         }
     });
+}
+
+fn flow_label(flow: &Flow, evaluation: &Evaluation) -> String {
+    let values = [Quantity::Mass, Quantity::Energy]
+        .into_iter()
+        .filter_map(|quantity| label_rate(evaluation, quantity, flow.id))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if values.is_empty() {
+        flow.name.clone()
+    } else {
+        format!("{} · {values}", flow.name)
+    }
 }
 
 fn label_rate(evaluation: &Evaluation, quantity: Quantity, id: Id) -> Option<String> {
@@ -242,19 +337,18 @@ fn short_label(text: &str) -> String {
     label
 }
 
-fn polyline(points: &[[f32; 2]], origin: Pos2) -> Vec<Pos2> {
-    points.iter().map(|&[x, y]| origin + vec2(x, y)).collect()
-}
-
-fn nearest(paths: &[(Id, Vec<Pos2>, f32)], pointer: Pos2) -> Option<Id> {
+fn nearest<'a>(paths: impl Iterator<Item = (Id, &'a Route, Rect)>, pointer: Pos2) -> Option<Id> {
     paths
-        .iter()
-        .filter_map(|(id, points, radius)| {
-            let distance = points
+        .filter_map(|(id, route, label)| {
+            if label.contains(pointer) {
+                return Some((id, -1.0));
+            }
+            let distance = route
+                .points
                 .windows(2)
                 .map(|ends| distance_to_segment(pointer, ends[0], ends[1]))
                 .fold(f32::INFINITY, f32::min);
-            (distance <= *radius).then_some((*id, distance))
+            (distance <= HIT_RADIUS).then_some((id, distance))
         })
         .min_by(|(_, first), (_, second)| first.total_cmp(second))
         .map(|(id, _)| id)
@@ -273,4 +367,137 @@ pub(crate) fn distance_to_segment(point: Pos2, start: Pos2, end: Pos2) -> f32 {
 pub(crate) fn flow_color(ui: &Ui, quantity: Quantity, kind: Option<EnergyKind>) -> Color32 {
     let [red, green, blue] = block_balance::flow_color(quantity, kind, ui.visuals().dark_mode);
     Color32::from_rgb(red, green, blue)
+}
+
+#[cfg(test)]
+mod tests {
+    use block_balance::{BlockTemplate, Endpoint, Role, TemplatePort};
+
+    use super::*;
+
+    fn layouts(document: &Document) -> BTreeMap<Id, BlockLayout> {
+        document
+            .blocks
+            .iter()
+            .map(|block| (block.id, BlockLayout::new(block)))
+            .collect()
+    }
+
+    #[test]
+    fn parallel_material_and_duty_routes_have_individual_paths_labels_and_hit_targets() {
+        let mut document = Document::default();
+        let a = document
+            .add_block(Role::Process, "A".into(), [25.0, 100.0])
+            .unwrap();
+        let b = document
+            .add_block(Role::Process, "B".into(), [425.0, 100.0])
+            .unwrap();
+        for (name, medium) in [
+            ("First material", FlowMedium::Material),
+            ("Second material", FlowMedium::Material),
+            ("Duty", FlowMedium::Energy),
+        ] {
+            document
+                .add_flow(a, b, name.into(), medium.empty_spec())
+                .unwrap();
+        }
+        let paths = routes(&document.flows, &layouts(&document));
+        let labels = Align2::CENTER_BOTTOM;
+        let hit_paths = || {
+            paths.iter().map(|(flow, route)| {
+                (
+                    flow.id,
+                    route,
+                    labels.anchor_size(route.label_at, vec2(80.0, 12.0)),
+                )
+            })
+        };
+        for (flow, route, label) in hit_paths() {
+            assert_eq!(
+                nearest(hit_paths(), route.points[route.points.len() / 2]),
+                Some(flow)
+            );
+            assert_eq!(nearest(hit_paths(), label.center()), Some(flow));
+        }
+        for adjacent in paths.windows(2) {
+            assert_eq!(
+                (adjacent[1].1.label_at.y - adjacent[0].1.label_at.y).abs(),
+                LANE_SPACING
+            );
+        }
+
+        let mut reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
+        let loaded = routes(&reopened.flows, &layouts(&reopened));
+        assert_eq!(paths, loaded);
+        drop(loaded);
+        reopened
+            .blocks
+            .iter_mut()
+            .find(|block| block.id == b)
+            .unwrap()
+            .position[1] += 60.0;
+        for ((_, original), (_, moved)) in paths
+            .iter()
+            .zip(routes(&reopened.flows, &layouts(&reopened)))
+        {
+            assert_eq!(original.points[0], moved.points[0]);
+            assert_eq!(
+                original.points.last().unwrap().y + 60.0,
+                moved.points.last().unwrap().y
+            );
+            assert_eq!(original.label_at.y + 30.0, moved.label_at.y);
+        }
+    }
+
+    #[test]
+    fn named_return_routes_leave_the_source_and_enter_the_target_in_the_right_direction() {
+        let mut document = Document::default();
+        let mut template = BlockTemplate::blank();
+        template.ports.push(TemplatePort::new(
+            "In 2",
+            Direction::Inlet,
+            FlowMedium::Material,
+        ));
+        let left = document
+            .place_template(template.clone(), [4.0, 35.0])
+            .unwrap();
+        template.ports.push(TemplatePort::new(
+            "Out 2",
+            Direction::Outlet,
+            FlowMedium::Material,
+        ));
+        let right = document.place_template(template, [400.0, 100.0]).unwrap();
+        for (outlet, inlet) in [(1, 0), (3, 2)] {
+            document
+                .connect_ports(
+                    Endpoint {
+                        block: right,
+                        port: Some(outlet),
+                    },
+                    Endpoint {
+                        block: left,
+                        port: Some(inlet),
+                    },
+                    FlowMedium::Material,
+                )
+                .unwrap();
+        }
+        let blocks = layouts(&document);
+        let paths = routes(&document.flows, &blocks);
+        for (flow, route) in &paths {
+            assert_eq!(
+                route.points[0],
+                blocks[&right].ports[flow.from_port.unwrap()].0
+            );
+            assert_eq!(
+                *route.points.last().unwrap(),
+                blocks[&left].ports[flow.to_port.unwrap()].0
+            );
+            assert!(route.points[0].x < route.points[1].x);
+            let [prior, end] = route.points.last_chunk::<2>().unwrap();
+            assert!(prior.x < end.x && prior.y == end.y);
+            assert!(route.label_at.y > blocks[&right].rect.bottom());
+        }
+        assert!(paths[0].1.label_at.y < paths[1].1.label_at.y);
+    }
 }
