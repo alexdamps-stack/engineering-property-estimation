@@ -29,6 +29,7 @@ mod control_valve;
 mod compressor_sizing;
 mod demonstration;
 mod edit;
+mod equilibrium_reactor_sizing;
 mod error;
 mod fingerprint;
 mod heater_sizing;
@@ -62,6 +63,10 @@ pub use demonstration::{
     DEMONSTRATION_COMPONENTS, DEMONSTRATION_INTERACTIONS, demonstration, recycle_demonstration,
 };
 pub use edit::{EditInputs, ProjectClipboard};
+pub use equilibrium_reactor_sizing::{
+    EquilibriumReactorSizing, EquilibriumReactorSizingError, EquilibriumReactorSizingInputs,
+    EquilibriumReactorVolumeBasis, size_equilibrium_reactor,
+};
 pub use error::ProjectError;
 pub use fingerprint::{Fingerprint, Fingerprints};
 pub use heater_sizing::{HeaterSizingBasis, HeaterSizingEstimate, HeaterUtilityMode};

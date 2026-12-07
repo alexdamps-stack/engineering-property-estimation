@@ -10,7 +10,9 @@ use flowsheet_core::{
     ReactionId, ReactionKind, ReactionLibrary, ReactionSetId, SeparatorThermal, UnitKind, UnitSpec,
 };
 use flowsheet_project::{
-    CubicVariantChoice, Currency, PackageSelection, Project, ProjectError, solve_project,
+    CubicVariantChoice, Currency, EquilibriumReactorSizingError, EquilibriumReactorSizingInputs,
+    EquilibriumReactorVolumeBasis, PackageSelection, Project, ProjectError, ResultSet,
+    size_equilibrium_reactor, solve_project,
 };
 use serde_json::{Value, json};
 use thermo_types::ValidityStatus;
@@ -562,7 +564,219 @@ fn format_four_equilibrium_and_kinetic_reactors_migrate_without_changing_the_sol
                 .unit_currency(reactor_id, &reloaded.fingerprints()),
             Currency::Current
         );
+        if kind == UnitKind::EquilibriumReactor {
+            check_equilibrium_vapor_sizing(reloaded, reactor_id);
+        }
     }
+}
+
+fn check_equilibrium_vapor_sizing(mut project: Project, reactor: flowsheet_core::UnitId) {
+    use EquilibriumReactorSizingError as Error;
+    use EquilibriumReactorVolumeBasis::{OutletEngineeringLiquid, OutletVapor};
+
+    let inputs = EquilibriumReactorSizingInputs {
+        basis: OutletVapor,
+        residence_time_s: 30.0,
+        volume_margin_fraction: 0.25,
+    };
+    let current = project.fingerprints();
+    let size = |results: Option<&ResultSet>, inputs| {
+        size_equilibrium_reactor(&project.flowsheet, results, &current, reactor, inputs)
+    };
+    let saved = project.to_json().unwrap();
+    let results = project.results.as_ref();
+    let estimate = size(results, inputs).unwrap();
+    let outlet = &results.unwrap().streams[&estimate.outlet_stream];
+    let state = outlet.state.as_ref().unwrap();
+    let expected_flow = outlet.molar_flow_mol_s
+        * state.phases[0].compressibility
+        * thermo_types::MOLAR_GAS_CONSTANT
+        * 510.0
+        / 148_000.0;
+    assert_eq!(estimate.outlet_temperature_k, 510.0);
+    assert_eq!(estimate.outlet_pressure_pa, 148_000.0);
+    assert!((estimate.outlet_volume_flow_m3_s / expected_flow - 1.0).abs() < 1e-12);
+    assert!((estimate.nominal_working_volume_m3 / (expected_flow * 30.0) - 1.0).abs() < 1e-12);
+    assert!((estimate.working_volume_with_margin_m3 / (expected_flow * 37.5) - 1.0).abs() < 1e-12);
+    assert_eq!(project.to_json().unwrap(), saved);
+    assert!(matches!(size(None, inputs), Err(Error::MissingData(_))));
+    for bad_time in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let invalid = EquilibriumReactorSizingInputs {
+            residence_time_s: bad_time,
+            ..inputs
+        };
+        assert!(matches!(
+            size(results, invalid),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    for bad_margin in [-0.01, f64::NAN, f64::INFINITY] {
+        let invalid = EquilibriumReactorSizingInputs {
+            volume_margin_fraction: bad_margin,
+            ..inputs
+        };
+        assert!(matches!(
+            size(results, invalid),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    let overflow = EquilibriumReactorSizingInputs {
+        volume_margin_fraction: f64::MAX,
+        residence_time_s: f64::MAX,
+        ..inputs
+    };
+    assert!(matches!(
+        size(results, overflow),
+        Err(Error::OutsideDomain(_))
+    ));
+    let wrong_basis = EquilibriumReactorSizingInputs {
+        basis: OutletEngineeringLiquid,
+        ..inputs
+    };
+    assert!(matches!(
+        size(results, wrong_basis),
+        Err(Error::OutsideDomain(_))
+    ));
+
+    let mut invalid_state = results.unwrap().clone();
+    let phases = &mut invalid_state
+        .streams
+        .get_mut(&estimate.outlet_stream)
+        .unwrap()
+        .state
+        .as_mut()
+        .unwrap()
+        .phases;
+    let mut second = phases[0].clone();
+    second.label = "liquid".into();
+    phases.push(second);
+    assert!(matches!(
+        size(Some(&invalid_state), inputs),
+        Err(Error::OutsideDomain(_))
+    ));
+    let phases = &mut invalid_state
+        .streams
+        .get_mut(&estimate.outlet_stream)
+        .unwrap()
+        .state
+        .as_mut()
+        .unwrap()
+        .phases;
+    phases.pop();
+    phases[0].validity = "extrapolated".into();
+    assert!(matches!(
+        size(Some(&invalid_state), inputs),
+        Err(Error::OutsideDomain(_))
+    ));
+
+    project.feeds.values_mut().next().unwrap()[0] += 0.01;
+    assert_eq!(
+        size_equilibrium_reactor(
+            &project.flowsheet,
+            project.results.as_ref(),
+            &project.fingerprints(),
+            reactor,
+            inputs
+        ),
+        Err(Error::StaleResults)
+    );
+}
+
+#[test]
+fn equilibrium_liquid_sizing_uses_the_package_engineering_volume() {
+    use flowsheet_core::{
+        Correlation, EquilibriumConstant, EquilibriumOptions, EquilibriumReaction, FugacityBasis,
+    };
+    use flowsheet_project::EquilibriumReactorVolumeBasis::OutletEngineeringLiquid;
+
+    let mut library = ReactionLibrary::default();
+    let reaction_set = set(
+        &mut library,
+        ReactionKind::Equilibrium,
+        [ReactionDefinition::Equilibrium(EquilibriumReaction {
+            coefficients: vec![
+                ("methane".into(), -1.0),
+                ("propane".into(), -1.0),
+                ("ethane".into(), 2.0),
+            ],
+            // Synthetic equilibrium constant used only to exercise the sizing basis.
+            constant: EquilibriumConstant::Correlation(Correlation {
+                a: 8.0,
+                b: 0.0,
+                c: 0.0,
+                d: 0.0,
+            }),
+        })],
+    );
+    let mut project = reactor_project(
+        UnitSpec::EquilibriumReactor {
+            reaction_set: Some(reaction_set),
+            equilibrium: EquilibriumOptions {
+                fugacity: FugacityBasis::IdealGas,
+                temperature_approach_k: 0.0,
+            },
+            thermal: SeparatorThermal::OutletTemperature(Some(230.0)),
+            pressure_drop_pa: 0.0,
+        },
+        UnitKind::EquilibriumReactor,
+        library,
+    );
+    project.package = PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        ["methane", "ethane", "propane"].map(str::to_owned).to_vec(),
+        "explicit synthetic zero-kij approximation for a liquid sizing test",
+    );
+    let feed = project.flowsheet.units().next().unwrap().id;
+    let reactor = project.flowsheet.units().nth(1).unwrap().id;
+    project.feeds.insert(feed, vec![0.05, 0.90, 0.05]);
+    project.flowsheet.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(230.0),
+            pressure_pa: Some(6.0e6),
+            molar_flow_mol_s: Some(2.0),
+        },
+    );
+    let package = project.package.prepare().unwrap();
+    let mut results = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    let current = project.fingerprints();
+    let size = |results: &ResultSet| {
+        size_equilibrium_reactor(
+            &project.flowsheet,
+            Some(results),
+            &current,
+            reactor,
+            EquilibriumReactorSizingInputs {
+                basis: OutletEngineeringLiquid,
+                residence_time_s: 80.0,
+                volume_margin_fraction: 0.0,
+            },
+        )
+    };
+    let estimate = size(&results).unwrap();
+    let stream = &results.streams[&estimate.outlet_stream];
+    let phase = &stream.state.as_ref().unwrap().phases[0];
+    let expected = 80.0 * stream.mass_flow_kg_s
+        / phase
+            .engineering_liquid_density
+            .as_ref()
+            .unwrap()
+            .density_kg_m3
+            .unwrap();
+    assert!(estimate.density_basis.starts_with("COSTALD"));
+    assert!((estimate.density_kg_m3 / phase.density_kg_m3 - 1.0).abs() > 1e-3);
+    assert!((estimate.nominal_working_volume_m3 / expected - 1.0).abs() < 1e-12);
+    assert_eq!(
+        estimate.nominal_working_volume_m3,
+        estimate.working_volume_with_margin_m3
+    );
+
+    let stream = results.streams.get_mut(&estimate.outlet_stream).unwrap();
+    stream.state.as_mut().unwrap().phases[0].engineering_liquid_density = None;
+    assert!(matches!(
+        size(&results),
+        Err(EquilibriumReactorSizingError::MissingData(_))
+    ));
 }
 
 #[test]

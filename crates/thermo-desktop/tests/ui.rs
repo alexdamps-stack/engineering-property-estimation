@@ -14410,6 +14410,41 @@ fn conversion_reactor_sizing_uses_explicit_inspector_inputs() {
 }
 
 #[test]
+fn equilibrium_reactor_working_volume_requires_explicit_sizing_inputs() {
+    use egui::accesskit::Role;
+
+    let (mut app, reactor) = shift_flowsheet(UnitKind::EquilibriumReactor);
+    solve_now(&mut app);
+    let solved = app.editor().results.clone().expect("project solved");
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(1280.0, 1200.0));
+    let heading = "FEL working-volume estimate";
+    h.get_by_label(heading).scroll_to_me();
+    h.run();
+    h.get_by_role_and_label(Role::DisclosureTriangle, heading)
+        .click_accesskit();
+    h.run();
+    dropdown_trigger(&h, "Volumetric basis").click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "Outlet vapor")
+        .click_accesskit();
+    h.run();
+
+    for (field, value) in [
+        ("Residence time (s)", "20"),
+        ("Working-volume margin (fraction)", "0"),
+    ] {
+        assert!(h.query_by_label("Working volume with margin").is_none());
+        h.get_by_role_and_label(Role::TextInput, field).focus();
+        h.run();
+        h.event(Event::Text(value.into()));
+        h.run();
+    }
+    h.get_by_label("Working volume with margin");
+    assert_eq!(h.state().editor().results.as_ref(), Some(&solved));
+}
+
+#[test]
 fn conversion_reactor_tables_follow_solve_status() {
     for (theme, preset) in [
         (egui::Theme::Light, "LightClassic"),

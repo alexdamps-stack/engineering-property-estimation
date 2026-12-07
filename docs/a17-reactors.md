@@ -182,6 +182,43 @@ Limits:
 - Equilibrium reactions must be independent; redundant ones are rejected with a
   message.
 
+### Equilibrium reactor FEL working volume
+
+After solving the project, select the equilibrium reactor and open **Results →
+FEL working-volume estimate**. Choose **Outlet vapor** or **Outlet engineering
+liquid**, enter a nominal residence time in seconds, and enter a nonnegative
+working-volume margin as a fraction (0 for no margin). The entries stay in the
+editor session. For programmatic use, call
+`flowsheet_project::size_equilibrium_reactor` with the current project
+fingerprints and the result of `solve_project` or a current saved result.
+
+The estimate takes the steady outlet as representative of a well-mixed fluid
+inventory. It multiplies actual outlet volumetric flow `Q` in m³/s by the
+user-supplied residence time `τ` to obtain nominal working volume `Qτ` in m³,
+then multiplies that by `1 + margin`. The residence-time relation follows
+Danckwerts' constant-throughput, completely mixed vessel framework. Here
+`τ = V/Q` is a nominal design basis at the outlet state, so it remains a
+screening assumption if flow or density varies inside the vessel.
+[P. V. Danckwerts, *Continuous flow systems. Distribution of residence times*,
+Chemical Engineering Science 2 (1953), 1–13.](https://doi.org/10.1016/0009-2509(53)80001-1)
+
+The vapor basis uses total outlet mass flow divided by the solved package
+vapor density. The liquid basis uses the package's existing engineering liquid
+volumetric flow and its engineering density provenance. Both are evaluated at
+actual outlet temperature and absolute pressure, including when the reactor
+uses a separate temperature approach or ideal-gas fugacity for the chemistry.
+The screen requires a connected, current outlet with positive flow and a
+single phase matching the chosen basis. Multiphase and supercritical results,
+extrapolated states, and missing densities are outside its scope. The estimate
+reports unassessed model validity and any outlet warnings.
+
+The equilibrium solve supplies composition and duty. The user must establish
+residence time separately from kinetics, experiments, or design experience.
+The screen estimates fluid working volume only. Internals, headspace,
+disengagement, geometry, mixing, heat transfer, mechanical design and
+verification of conversion at the selected residence time require separate
+design work.
+
 ## Kinetic reactors
 
 ### Rate expressions

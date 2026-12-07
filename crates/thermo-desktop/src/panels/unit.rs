@@ -43,6 +43,8 @@ use crate::symbols::Theme;
 use crate::ui_style::{self, inspector_grid, section_heading};
 use crate::units::{Quantity, UnitDisplay, format_quantity, format_residual};
 
+mod equilibrium_reactor_sizing;
+
 const SPECIFICATIONS: Section = Section::new("specifications", "Specifications");
 const CONNECTIONS: Section = Section::new("connections", "Connections");
 const RESULTS: Section = Section::new("results", "Results");
@@ -286,7 +288,10 @@ pub(super) fn unit_properties(
         spreadsheet::show_values(ui, ed, id, &calculator.sheet);
     } else {
         sections.show(ui, RESULTS, false, |ui| {
-            unit_results(ui, ed, id, *status, fingerprints)
+            unit_results(ui, ed, id, *status, fingerprints);
+            if unit.kind == UnitKind::EquilibriumReactor {
+                equilibrium_reactor_sizing::show(ui, ed, id);
+            }
         });
     }
     ui.add_space(12.0);
