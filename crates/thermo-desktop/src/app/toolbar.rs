@@ -168,8 +168,9 @@ impl FlowsheetApp {
         } else {
             response
         };
-        if availability(ui, response, reason.as_deref()).clicked() {
-            command.execute(self, ui.ctx(), None);
+        let response = availability(ui, response, reason.as_deref());
+        if response.clicked() {
+            command.execute(self, ui.ctx(), Some(response.id));
             ui.ctx().request_repaint();
         }
     }

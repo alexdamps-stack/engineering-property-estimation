@@ -8,6 +8,7 @@ use flowsheet_core::units::simple_logical::{
 };
 use flowsheet_core::{Flowsheet, PortMedium, Stream, StreamId, UnitId, UnitKind, UnitSpec};
 
+use crate::dialog_focus;
 use crate::editor::{Editor, Selection, edit_field};
 use crate::panels::numeric_readout;
 use crate::symbols::Theme;
@@ -17,22 +18,25 @@ use crate::units::{DecimalSeparator, format_value};
 pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let window_id = egui::Id::unique(("worksheet_window", id));
     let mut expanded = ui.data_mut(|data| data.get_temp::<bool>(window_id).unwrap_or(false));
+    let entering_id = window_id.with("entering");
+    let mut entering = ui.data(|data| data.get_temp::<bool>(entering_id).unwrap_or(false));
+    let was_expanded = expanded;
     let tag = ed.fs.unit(id).expect("sheet").name.clone();
-    if ui
-        .button(if expanded {
-            "Close worksheet window"
-        } else {
-            "Open worksheet"
-        })
-        .clicked()
-    {
+    let opener = ui.button(if expanded {
+        "Close worksheet window"
+    } else {
+        "Open worksheet"
+    });
+    if opener.clicked() {
         expanded = !expanded;
+        entering = expanded;
     }
     if expanded {
         let view = ui.ctx().content_rect();
         let size = vec2(1300.0, 625.0).min(view.size() - vec2(32.0, 32.0));
         let mut back = false;
-        egui::Window::new(tag)
+        let popup_was_open = egui::Popup::is_any_open(ui.ctx());
+        let window = egui::Window::new(&tag)
             .id(window_id)
             .open(&mut expanded)
             .default_size(size)
@@ -40,16 +44,29 @@ pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
             .collapsible(false)
             .vscroll(true)
             .show(ui.ctx(), |ui| {
-                back = ui.button("Back to flowsheet").clicked();
+                let back_button = ui.button("Back to flowsheet");
+                dialog_focus::initial(ui, &back_button, &mut entering);
+                back = back_button.clicked();
                 worksheet_panel(ui, ed, id, true);
             });
-        if back {
-            expanded = false;
+        if let Some(window) = window {
+            dialog_focus::name_window(ui.ctx(), window.response.id, &format!("Worksheet {tag}"));
+            if back
+                || dialog_focus::window_escape(ui.ctx(), window.response.layer_id, popup_was_open)
+            {
+                expanded = false;
+            }
         }
     } else {
         worksheet_panel(ui, ed, id, false);
     }
-    ui.data_mut(|data| data.insert_temp(window_id, expanded));
+    if was_expanded && !expanded {
+        dialog_focus::restore(ui.ctx(), Some(opener.id));
+    }
+    ui.data_mut(|data| {
+        data.insert_temp(window_id, expanded);
+        data.insert_temp(entering_id, entering);
+    });
 }
 
 fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {

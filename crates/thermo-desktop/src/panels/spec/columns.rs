@@ -672,7 +672,8 @@ fn cut_point_form(
         Quantity::Temperature,
         units,
     );
-    ui.label(format!("{product} {estimate}"));
+    let label = format!("{product} {estimate}");
+    let caption = ui.label(&label);
     ui.horizontal(|ui| match &mut cut.estimate_mol_s {
         Some(v) => {
             let mut shown = units.si_to_display(Quantity::MolarFlow, *v);
@@ -684,12 +685,14 @@ fn cut_point_form(
                         .speed(units.drag_speed(Quantity::MolarFlow))
                         .suffix(format!(" {}", units.symbol(Quantity::MolarFlow))),
                 )
+                .labelled_by(caption.id)
                 .changed()
             {
                 *v = units.display_to_si(Quantity::MolarFlow, shown);
             }
             if ui
                 .small_button("×")
+                .accessible_name(super::field_action_name("Clear", &label))
                 .on_hover_text("Use the default")
                 .clicked()
             {
@@ -698,7 +701,11 @@ fn cut_point_form(
         }
         None => {
             ui.label("automatic");
-            if ui.small_button("Set").clicked() {
+            if ui
+                .small_button("Set")
+                .accessible_name(super::field_action_name("Enter", &label))
+                .clicked()
+            {
                 cut.estimate_mol_s = Some(1.0);
             }
         }
@@ -1472,6 +1479,7 @@ fn rate_transport_fields(
 struct PackingBrowser {
     filter: Option<PackingFamily>,
     selected: &'static str,
+    entering: bool,
 }
 
 fn select_rate_packing(rate: &mut RateBasedSpec, packing: Packing) {
@@ -1552,38 +1560,46 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool
     let mut browser = ui.data_mut(|data| data.get_temp::<PackingBrowser>(id));
 
     ui.label("Packing");
-    ui.horizontal_wrapped(|ui| {
-        ui.label(packing.map_or("Unspecified", Packing::name));
-        if equilibrium && packing.is_some() && ui.small_button("Clear packing").clicked() {
-            *packing = None;
-        }
-        if ui.button("Browse packings").clicked() {
-            browser = Some(PackingBrowser {
-                filter: None,
-                selected: packing.map_or("", Packing::name),
-            });
-        }
-    });
+    let opener = ui
+        .horizontal_wrapped(|ui| {
+            ui.label(packing.map_or("Unspecified", Packing::name));
+            if equilibrium && packing.is_some() && ui.small_button("Clear packing").clicked() {
+                *packing = None;
+            }
+            let opener = ui.button("Browse packings");
+            if opener.clicked() {
+                browser = Some(PackingBrowser {
+                    filter: None,
+                    selected: packing.map_or("", Packing::name),
+                    entering: true,
+                });
+            }
+            opener.id
+        })
+        .inner;
     ui.end_row();
 
     if let Some(state) = &mut browser {
-        let dialog = egui::Modal::new(id).show(ui.ctx(), |ui| {
+        let dialog = crate::dialog_focus::modal(ui.ctx(), id, "Packing catalog", |ui| {
             ui.set_min_width(440.0);
             ui.heading("Packing catalog");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.filter, None, "All packings");
-                ui.selectable_value(&mut state.filter, Some(PackingFamily::Random), "Random");
-                ui.selectable_value(
-                    &mut state.filter,
-                    Some(PackingFamily::Structured),
-                    "Structured",
-                );
-            });
+            let first = ui
+                .horizontal(|ui| {
+                    let all = ui.selectable_value(&mut state.filter, None, "All packings");
+                    crate::dialog_focus::initial(ui, &all, &mut state.entering);
+                    ui.selectable_value(&mut state.filter, Some(PackingFamily::Random), "Random");
+                    ui.selectable_value(
+                        &mut state.filter,
+                        Some(PackingFamily::Structured),
+                        "Structured",
+                    );
+                    all
+                })
+                .inner;
 
             let filter = state.filter;
-            let visible = || {
-                packing_catalog().filter(move |entry| filter.is_none_or(|f| f == entry.family))
-            };
+            let visible =
+                || packing_catalog().filter(move |entry| filter.is_none_or(|f| f == entry.family));
             if !visible().any(|entry| entry.name == state.selected)
                 && let Some(entry) = visible().next()
             {
@@ -1597,7 +1613,10 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool
                     }
                     ui.end_row();
                     for entry in visible() {
-                        if ui.selectable_label(state.selected == entry.name, entry.name).clicked() {
+                        if ui
+                            .selectable_label(state.selected == entry.name, entry.name)
+                            .clicked()
+                        {
                             state.selected = entry.name;
                         }
                         ui.label(format!("{}", entry.specific_area_m2_m3));
@@ -1615,7 +1634,11 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool
             let entry = visible().find(|entry| entry.name == state.selected);
             ui.separator();
             if let Some(entry) = entry {
-                ui.label(format!("{} packing, {}", entry.family.label(), entry.material));
+                ui.label(format!(
+                    "{} packing, {}",
+                    entry.family.label(),
+                    entry.material
+                ));
                 if let Some(size) = entry.nominal_size_m {
                     ui.label(format!("Nominal size: {:.0} mm", size * 1000.0));
                 }
@@ -1637,18 +1660,24 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool
 
             ui.horizontal(|ui| {
                 let selection = entry.and_then(|entry| entry.packing);
-                if ui.add_enabled(selection.is_some(), egui::Button::new("Use packing")).clicked()
+                let use_packing =
+                    ui.add_enabled(selection.is_some(), egui::Button::new("Use packing"));
+                let cancel = ui.button("Cancel");
+                crate::dialog_focus::tab_edges(ui, &first, &cancel);
+                if use_packing.clicked()
                     && let Some(selection) = selection
                 {
                     *packing = Some(selection);
                     true
                 } else {
-                    ui.button("Cancel").clicked()
+                    cancel.clicked()
                 }
-            }).inner
+            })
+            .inner
         });
         if dialog.inner || dialog.should_close() {
             browser = None;
+            crate::dialog_focus::restore(ui.ctx(), Some(opener));
         }
     }
 

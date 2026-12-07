@@ -152,7 +152,7 @@ fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
 
 pub(crate) enum ProjectAction {
     SelectionCommand(crate::app::commands::CommandId, Response),
-    New,
+    New(egui::Id),
     EditComponents(egui::Id),
     OpenReaction(flowsheet_core::ReactionSetId, flowsheet_core::ReactionId),
     ChangeModel(egui::Id),

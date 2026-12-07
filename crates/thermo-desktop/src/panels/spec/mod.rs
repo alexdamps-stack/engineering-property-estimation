@@ -499,7 +499,12 @@ pub(super) fn optional_field(
         Some(si) => {
             let response = quantity_input(ui, caption.id, si, q, u);
             FieldLookup::record(ui, label, &response);
-            if ui.small_button("×").on_hover_text("Clear").clicked() {
+            if ui
+                .small_button("×")
+                .accessible_name(field_action_name("Clear", label))
+                .on_hover_text("Clear")
+                .clicked()
+            {
                 *value = None;
             }
         }
@@ -514,6 +519,7 @@ pub(super) fn optional_field(
             let button = |ui: &mut Ui| {
                 let enter = ui
                     .button("Enter value")
+                    .accessible_name(field_action_name("Enter", label))
                     .on_hover_text("Enter a value (starts from standard conditions)");
                 FieldLookup::record(ui, label, &enter);
                 if enter.gained_focus() {
@@ -538,6 +544,19 @@ pub(super) fn optional_field(
         }
     });
     ui.end_row();
+}
+
+fn field_action_name(action: &str, label: &str) -> String {
+    let first_word = label.split_whitespace().next().unwrap_or("");
+    if first_word.chars().all(|ch| !ch.is_lowercase()) {
+        format!("{action} {label}")
+    } else {
+        format!(
+            "{action} {}{}",
+            first_word.to_lowercase(),
+            &label[first_word.len()..]
+        )
+    }
 }
 
 /// A value that always has a default (for example a pressure drop of zero).
