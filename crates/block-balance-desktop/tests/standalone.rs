@@ -15,8 +15,8 @@ fn executable_saves_reopens_and_exports_the_example_without_a_desktop_session() 
         String::from_utf8_lossy(&process.stderr)
     );
     for (file, title, product) in [
-        ("mass.svg", "Mass Sankey (kg/h)", "950.000000 kg/h"),
-        ("energy.svg", "Energy Sankey (kW)", "107.500000 kW"),
+        ("mass.svg", "Mass Sankey (kg/h)", "950 kg/h"),
+        ("energy.svg", "Energy Sankey (kW)", "107.5 kW"),
     ] {
         let text = std::fs::read_to_string(output.path().join(file)).unwrap();
         let svg = roxmltree::Document::parse(&text).unwrap();

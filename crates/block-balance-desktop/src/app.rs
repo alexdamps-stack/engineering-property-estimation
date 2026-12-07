@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use block_balance::{
     Balance, BuiltinTemplate, Chart, Direction, Document, Endpoint, EnergyKind, EnergySpec,
     Evaluation, FlowMedium, FlowSpec, Id, MassSpec, ProcessExample, Quantity, Rate, Role, Status,
-    UtilityMassBasis, write_atomically,
+    UtilityMassBasis, format_engineering, write_atomically,
 };
 use eframe::egui::{self, ComboBox, Panel, ScrollArea, Ui, ViewportCommand};
 use rfd::FileDialog;
@@ -482,8 +482,8 @@ impl App {
                                     };
                                     if let Some(heat) = result.heat_to_process_j_kg() {
                                         ui.label(format!(
-                                            "Heat into process: {:.5} kJ/{basis}",
-                                            heat / 1000.0
+                                            "Heat into process: {} kJ/{basis}",
+                                            format_engineering(heat / 1000.0)
                                         ));
                                     }
                                     let condensate = if from_rate {
@@ -501,8 +501,9 @@ impl App {
                                         match inferred_utility {
                                             Some(Ok(rates)) => {
                                                 ui.label(format!(
-                                                    "Utility flow: {:.5} {basis}/h",
-                                                    rates.utility.value() * 3600.0
+                                                    "Utility flow: {} {basis}/h",
+                                                    Quantity::Mass
+                                                        .format_value(rates.utility.value())
                                                 ));
                                                 rates.condensate.map(|rate| rate.value())
                                             }
@@ -514,7 +515,10 @@ impl App {
                                         }
                                     };
                                     if let Some(rate) = condensate {
-                                        ui.label(format!("Condensate: {:.5} kg/h", rate * 3600.0));
+                                        ui.label(format!(
+                                            "Condensate: {}",
+                                            Quantity::Mass.format_rate(rate)
+                                        ));
                                     }
                                 }
                                 Err(error) => {
@@ -565,7 +569,7 @@ impl App {
                             for rate in [row.inlet, row.outlet] {
                                 ui.label(rate.map_or_else(
                                     || "Incomplete".into(),
-                                    |value| format!("{:.5}", Quantity::Energy.to_display(value)),
+                                    |value| Quantity::Energy.format_value(value),
                                 ));
                             }
                             ui.end_row();
@@ -594,7 +598,7 @@ impl App {
                         let rate = evaluation.rate(quantity, flow.id);
                         ui.label(rate.value().map_or_else(
                             || rate.status().into(),
-                            |value| format!("{:.5}", quantity.to_display(value)),
+                            |value| quantity.format_value(value),
                         ));
                     }
                     if self.document.energy_enabled {
@@ -959,8 +963,8 @@ fn show_property(ui: &mut Ui, evaluation: &Evaluation, id: Id, reference: &mut S
     match state {
         Ok(state) => {
             ui.label(format!(
-                "{:.6} kJ/kg · {} phase(s)",
-                state.specific_enthalpy_j_kg / 1000.0,
+                "{} kJ/kg · {} phase(s)",
+                format_engineering(state.specific_enthalpy_j_kg / 1000.0),
                 state.phases
             ));
             if let Some(metadata) = &results.package {
@@ -1004,10 +1008,10 @@ fn number(
 }
 
 fn show_rate(ui: &mut Ui, quantity: Quantity, rate: Rate) {
-    ui.label(rate.value().map_or_else(
-        || rate.status().into(),
-        |value| format!("{:.5} {}", quantity.to_display(value), quantity.unit()),
-    ));
+    ui.label(
+        rate.value()
+            .map_or_else(|| rate.status().into(), |value| quantity.format_rate(value)),
+    );
 }
 
 fn show_balance(ui: &mut Ui, quantity: Quantity, balance: Balance) {
@@ -1015,18 +1019,13 @@ fn show_balance(ui: &mut Ui, quantity: Quantity, balance: Balance) {
     if balance.status == Status::Empty {
         return;
     }
-    for (label, value) in [
-        ("In", balance.inlet),
-        ("Out", balance.outlet),
-        ("Residual", balance.residual),
-    ] {
+    for (label, value) in [("In", balance.inlet), ("Out", balance.outlet)] {
         if let Some(value) = value {
-            ui.label(format!(
-                "{label}  {:.5} {}",
-                quantity.to_display(value),
-                quantity.unit()
-            ));
+            ui.label(format!("{label}  {}", quantity.format_rate(value)));
         }
+    }
+    if let Some(residual) = balance.residual {
+        ui.label(format!("Residual  {}", quantity.format_residual(residual)));
     }
 }
 
@@ -1313,7 +1312,7 @@ mod tests {
 
         harness.get_by_label("Balance Table").click();
         harness.run();
-        harness.get_by_label("107.50000");
+        harness.get_by_label("107.5");
     }
 
     #[test]

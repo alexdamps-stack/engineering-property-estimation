@@ -36,7 +36,7 @@ fn example_balances_exports_and_updates_from_one_document() {
                 chart
                     .svg()
                     .unwrap()
-                    .contains(&format!("{expected:.6} {}", quantity.unit()))
+                    .contains(&quantity.format_rate(quantity.from_display(expected)))
             );
             if quantity == Quantity::Mass {
                 let width = |id| {
@@ -224,4 +224,75 @@ fn negative_material_enthalpy_reverses_only_the_energy_ribbon() {
         assert_eq!((ribbon.from, ribbon.to), (from, to));
         assert_eq!(ribbon.points[0][0], source.x + source.width);
     }
+}
+
+#[test]
+fn display_distinguishes_tiny_rates_and_csv_round_trips() {
+    let mut document = Document::example();
+    let feed = &mut document.flows[0];
+    let id = feed.id;
+    let tiny = 1.234_567_89e-7;
+    let quantity = Quantity::Mass;
+    feed.spec = FlowSpec::Material {
+        mass: Some(MassSpec::Fixed(quantity.from_display(tiny))),
+        energy: None,
+    };
+    let evaluation = document.evaluate();
+    let actual = evaluation.rate(quantity, id).value().unwrap();
+    assert_eq!(quantity.format_value(0.0), "0");
+    assert_eq!(
+        quantity.format_value(actual).parse::<f64>().unwrap(),
+        quantity.to_display(actual)
+    );
+    let csv = evaluation.csv(&document);
+    let row = csv
+        .lines()
+        .find(|line| line.starts_with(&format!("flow,{id},")))
+        .unwrap();
+    assert_eq!(
+        row.split(',').nth(7).unwrap().parse::<f64>().unwrap(),
+        quantity.to_display(actual)
+    );
+    assert_ne!(Quantity::Energy.format_value(f64::from_bits(1)), "0");
+}
+
+#[test]
+fn energy_residual_readout_distinguishes_both_sides_of_closure_tolerance() {
+    let mut document = Document::example();
+    let loss = document
+        .flows
+        .iter()
+        .find(|flow| flow.name == "Heat loss")
+        .unwrap()
+        .id;
+    let product = document.flows.last_mut().unwrap();
+    let FlowSpec::Material { energy, .. } = &mut product.spec else {
+        unreachable!();
+    };
+    let quantity = Quantity::Energy;
+    // The plant boundary closes at 1 ppm of its 115 kW inlet.
+    *energy = Some(EnergySpec::Fixed(107_500.0 - 0.114_99));
+    let closed = document.evaluate();
+    document
+        .flows
+        .iter_mut()
+        .find(|flow| flow.id == loss)
+        .unwrap()
+        .spec = FlowSpec::Energy {
+        energy: Some(EnergySpec::Fixed(2500.0 - 0.000_02)),
+    };
+    let open = document.evaluate();
+    for (evaluation, expected) in [(closed, Status::Closed), (open, Status::Unbalanced)] {
+        let boundary = evaluation.boundary(quantity);
+        assert_eq!(boundary.status, expected);
+        let shown_rate = quantity.format_residual(boundary.residual.unwrap());
+        let shown: f64 = shown_rate
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(shown <= 0.000_115, expected == Status::Closed);
+    }
+    assert_eq!(quantity.format_residual(1.150_01), "0.00115001 kW");
 }
