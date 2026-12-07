@@ -1,6 +1,6 @@
 //! Cell editor for the Spreadsheet specification.
 
-use eframe::egui::{self, Button, ComboBox, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Button, ComboBox, Response, RichText, TextEdit, Ui, vec2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     CellAddress, MaterialCellProperty, SPREADSHEET_COLUMNS, SPREADSHEET_ROWS, SetQuantity,
@@ -434,26 +434,58 @@ pub(in crate::panels) fn show_values(
         });
 }
 
-pub(super) fn form(ui: &mut Ui, spec: &mut SpreadsheetSpec, fs: &Flowsheet, local_inlet: bool) {
+pub(super) fn form(
+    ui: &mut Ui,
+    spec: &mut SpreadsheetSpec,
+    fs: &Flowsheet,
+    local_inlet: bool,
+    reveal: Option<CellAddress>,
+) {
     ui.label("Use A1-style references and +, -, *, / in formulas. Process values use SI units.");
+    let focus_id = ui.make_persistent_id("worksheet_cell_to_focus");
+    let focus_cell = if ui.is_sizing_pass() {
+        None
+    } else {
+        ui.data_mut(|data| data.remove_temp::<Option<CellAddress>>(focus_id).flatten())
+    };
+    if let Some(address) = reveal {
+        spec.cells
+            .entry(address)
+            .or_insert_with(|| SpreadsheetCell::Formula(String::new()));
+        // Adding a cell removes the mapping warning above the worksheet.
+        // Focus the cell after that layout change.
+        ui.data_mut(|data| data.insert_temp(focus_id, Some(address)));
+        ui.request_repaint();
+    }
     let mut remove = None;
     for (&address, cell) in &mut spec.cells {
         ui.push_id(address.to_string(), |ui| {
-            let label = ui
+            let (label, kind) = ui
                 .horizontal(|ui| {
                     let label = ui.strong(address.to_string());
-                    cell_type(ui, address, cell, local_inlet);
-                    if ui.small_button("Remove").clicked() {
+                    let kind = cell_type(ui, address, cell, local_inlet);
+                    if ui
+                        .small_button("Remove")
+                        .accessible_name(format!("Remove {address}"))
+                        .clicked()
+                    {
                         remove = Some(address);
                     }
-                    label
+                    (label, kind)
                 })
                 .inner;
-            cell_input(ui, address, cell, fs, local_inlet, label.id);
+            let field = cell_input(ui, address, cell, fs, local_inlet, label.id);
+            if focus_cell == Some(address) {
+                let focus = field.unwrap_or(kind);
+                focus.scroll_to_me(Some(egui::Align::Center));
+                focus.request_focus();
+                ui.request_repaint();
+            }
         });
     }
     if let Some(address) = remove {
         spec.cells.remove(&address);
+        ui.request_repaint();
     }
     ui.add_space(4.0);
     let mut available = CellAddress::all()
@@ -481,7 +513,12 @@ pub(super) fn form(ui: &mut Ui, spec: &mut SpreadsheetSpec, fs: &Flowsheet, loca
     }
 }
 
-fn cell_type(ui: &mut Ui, address: CellAddress, cell: &mut SpreadsheetCell, local_inlet: bool) {
+fn cell_type(
+    ui: &mut Ui,
+    address: CellAddress,
+    cell: &mut SpreadsheetCell,
+    local_inlet: bool,
+) -> Response {
     let mode = match cell {
         SpreadsheetCell::Formula(_) => 0,
         SpreadsheetCell::Number(_) => 1,
@@ -521,11 +558,12 @@ fn cell_type(ui: &mut Ui, address: CellAddress, cell: &mut SpreadsheetCell, loca
                         },
                         _ => SpreadsheetCell::Energy { stream: None },
                     };
+                    ui.request_repaint();
                 }
             }
         })
         .response
-        .accessible_name(format!("{address} input type"));
+        .accessible_name(format!("{address} input type"))
 }
 
 fn cell_input(
@@ -535,21 +573,24 @@ fn cell_input(
     fs: &Flowsheet,
     local_inlet: bool,
     label: egui::Id,
-) {
+) -> Option<Response> {
     match cell {
-        SpreadsheetCell::Formula(expression) => {
+        SpreadsheetCell::Formula(expression) => Some(
             ui.add(TextEdit::singleline(expression).hint_text("=2 * (A1 + 3)"))
-                .labelled_by(label);
-        }
-        SpreadsheetCell::Number(value) => {
+                .labelled_by(label),
+        ),
+        SpreadsheetCell::Number(value) => Some(
             ui.add(crate::units::decimal_drag(ui, value))
-                .labelled_by(label);
-        }
-        SpreadsheetCell::Text(text) => {
+                .labelled_by(label),
+        ),
+        SpreadsheetCell::Text(text) => Some(
             ui.add(TextEdit::multiline(text).desired_rows(1))
-                .labelled_by(label);
+                .labelled_by(label),
+        ),
+        SpreadsheetCell::Specification(input) => {
+            input_choice(ui, address, input, fs);
+            None
         }
-        SpreadsheetCell::Specification(input) => input_choice(ui, address, input, fs),
         SpreadsheetCell::Material { stream, property } => {
             if !local_inlet {
                 let material = fs
@@ -558,7 +599,8 @@ fn cell_input(
                     .collect::<Vec<_>>();
                 stream_choice(ui, address, stream, &material);
             }
-            ComboBox::from_id_salt("property")
+            let previous = *property;
+            let response = ComboBox::from_id_salt("property")
                 .selected_text(property.label())
                 .show_ui(ui, |ui| {
                     for field in MaterialCellProperty::ALL {
@@ -567,6 +609,10 @@ fn cell_input(
                 })
                 .response
                 .accessible_name(format!("{address} material property"));
+            if *property != previous {
+                ui.request_repaint();
+            }
+            Some(response)
         }
         SpreadsheetCell::Energy { stream } => {
             let energy = fs
@@ -575,6 +621,7 @@ fn cell_input(
                 .collect::<Vec<_>>();
             stream_choice(ui, address, stream, &energy);
             ui.label("Duty (W, positive into the destination)");
+            None
         }
     }
 }

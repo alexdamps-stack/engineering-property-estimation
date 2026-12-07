@@ -69,6 +69,34 @@ pub struct CustomUnitSpec {
 }
 
 impl CustomUnitSpec {
+    /// Validate the stored address and known quantity of a mapped output.
+    /// Numbers and formulas use the mapping's units. Their values are evaluated at solve time.
+    pub fn validate_output_cell(
+        sheet: &SpreadsheetSpec,
+        address: CellAddress,
+        quantity: SetQuantity,
+    ) -> Result<(), String> {
+        match sheet.cells.get(&address) {
+            None => Err(format!("{address} is missing.")),
+            Some(SpreadsheetCell::Formula(_) | SpreadsheetCell::Number(_)) => Ok(()),
+            Some(cell @ SpreadsheetCell::Material { stream: None, .. }) => {
+                let actual = cell.quantity().expect("inlet value has a quantity");
+                if actual == quantity {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{address} contains {}. This output needs {}.",
+                        actual.label(),
+                        quantity.label()
+                    ))
+                }
+            }
+            Some(_) => Err(format!(
+                "{address} needs a number, formula or compatible inlet value."
+            )),
+        }
+    }
+
     pub(super) fn calculate(
         &self,
         inlet: &MaterialStream,
@@ -89,19 +117,7 @@ impl CustomUnitSpec {
         }
         let values = self.sheet.evaluate_inlet(inlet);
         let output = |address: CellAddress, quantity: SetQuantity| {
-            if let Some(actual) = self
-                .sheet
-                .cells
-                .get(&address)
-                .and_then(SpreadsheetCell::quantity)
-                && actual != quantity
-            {
-                return Err(format!(
-                    "{address}: expected {}, found {}",
-                    quantity.label(),
-                    actual.label()
-                ));
-            }
+            Self::validate_output_cell(&self.sheet, address, quantity)?;
             values
                 .get(&address)
                 .copied()

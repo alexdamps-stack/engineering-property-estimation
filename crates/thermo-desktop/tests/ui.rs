@@ -4313,6 +4313,116 @@ fn desktop_module_builder_connects_by_keyboard_in_a_compact_window() {
 }
 
 #[test]
+fn custom_unit_output_mappings_follow_cell_changes_and_undo() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{
+        CustomThermal, CustomUnitSpec, MaterialCellProperty, SpreadsheetCell, SpreadsheetSpec,
+        UserUnitSpec,
+    };
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let a1 = "A1".parse().unwrap();
+    let b1 = "B1".parse().unwrap();
+    let c1 = "C1".parse().unwrap();
+    let spec =
+        |custom| UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::Custom(custom)));
+    let original = CustomUnitSpec {
+        sheet: SpreadsheetSpec {
+            cells: [
+                (a1, SpreadsheetCell::Number(500_000.0)),
+                (
+                    b1,
+                    SpreadsheetCell::Material {
+                        stream: None,
+                        property: MaterialCellProperty::Temperature,
+                    },
+                ),
+                (c1, SpreadsheetCell::Number(300.0)),
+            ]
+            .into(),
+        },
+        outlet_pressure: Some(a1),
+        thermal: CustomThermal::OutletTemperature(Some(b1)),
+    };
+    ed.fs.set_spec(unit, spec(original.clone()));
+    let mut h = harness(app, egui::Theme::Light);
+    let activate = |h: &mut Harness<FlowsheetApp>, role, label: &str| {
+        h.get_by_role_and_label(role, label).scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(role, label).click();
+        h.run();
+    };
+    let warning = |h: &Harness<FlowsheetApp>, field| {
+        h.get_by_role_and_label(Role::ComboBox, field)
+            .accesskit_node()
+            .data()
+            .description()
+            .map(str::to_owned)
+    };
+    let pressure = "Outlet pressure (Pa absolute)";
+    let temperature = "Outlet temperature (K)";
+    let duty = "Duty (W)";
+
+    activate(&mut h, Role::Button, "Remove A1");
+    assert_eq!(warning(&h, pressure).as_deref(), Some("A1 is missing."));
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(
+        h.state().editor().fs.unit(unit).unwrap().spec,
+        spec(original.clone())
+    );
+    assert!(warning(&h, pressure).is_none());
+    activate(&mut h, Role::Button, "Remove A1");
+    activate(&mut h, Role::Link, "Add A1");
+    assert!(h.get_by_role_and_label(Role::TextInput, "A1").is_focused());
+
+    activate(&mut h, Role::ComboBox, "B1 material property");
+    activate(&mut h, Role::Button, "Absolute pressure (Pa)");
+    assert!(
+        warning(&h, temperature)
+            .unwrap()
+            .contains("B1 contains Absolute pressure (Pa)")
+    );
+    activate(&mut h, Role::Link, "Go to B1");
+    assert!(
+        h.get_by_role_and_label(Role::ComboBox, "B1 material property")
+            .is_focused()
+    );
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert!(warning(&h, temperature).is_none());
+
+    activate(&mut h, Role::ComboBox, "Thermal specification");
+    activate(&mut h, Role::Button, "Specified duty");
+    activate(&mut h, Role::ComboBox, duty);
+    activate(&mut h, Role::Button, "C1");
+    activate(&mut h, Role::ComboBox, "C1 input type");
+    activate(&mut h, Role::Button, "Inlet value");
+    assert!(
+        warning(&h, duty)
+            .unwrap()
+            .contains("C1 contains Molar flow")
+    );
+    activate(&mut h, Role::ComboBox, duty);
+    assert!(h.query_by_role_and_label(Role::Button, "C1").is_none());
+    activate(&mut h, Role::Button, "A1");
+    assert!(warning(&h, duty).is_none());
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert!(warning(&h, duty).is_some());
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert!(warning(&h, duty).is_none());
+    let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::Custom(restored))) =
+        &h.state().editor().fs.unit(unit).unwrap().spec
+    else {
+        panic!("expected Custom Unit");
+    };
+    assert_eq!(restored.thermal, CustomThermal::Duty(Some(c1)));
+    assert_eq!(restored.sheet.cells[&c1], original.sheet.cells[&c1]);
+}
+
+#[test]
 fn desktop_custom_unit_configures_connects_solves_and_reloads() {
     use egui::accesskit::Role;
     use flowsheet_core::units::SimpleLogicalSpec;
