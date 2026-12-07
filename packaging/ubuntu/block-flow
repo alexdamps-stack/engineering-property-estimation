@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+launcher=$(readlink -f -- "$0")
+exec "$(dirname -- "$launcher")/bin/block-balance-desktop" "$@"

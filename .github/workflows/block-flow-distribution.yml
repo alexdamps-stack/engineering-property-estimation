@@ -1,0 +1,97 @@
+name: Block Flow distribution
+
+on:
+  pull_request:
+    paths: &inputs
+      - '.github/workflows/block-flow-distribution.yml'
+      - 'packaging/block-flow/**'
+      - 'packaging/ubuntu/**'
+      - 'packaging/windows/*block-flow*'
+      - 'crates/block-balance*/**'
+      - 'crates/edit-history/**'
+      - 'crates/engineering-desktop-style/**'
+      - 'crates/property-packages/**'
+      - 'crates/thermo-data/**'
+      - 'crates/thermo-models/**'
+      - 'crates/thermo-solvers/**'
+      - 'crates/thermo-types/**'
+      - 'data/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: block-flow-distribution-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Block Flow Windows installer and desktop smoke
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: block-flow-windows
+      - name: Prepare installer and UI automation
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version 6.7.1 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python -m pip install uiautomation==2.0.29
+      - name: Build Block Flow installer
+        shell: pwsh
+        run: ./packaging/windows/build-block-flow.ps1
+      - name: Install, exercise the offline desktop and uninstall
+        shell: pwsh
+        run: ./packaging/windows/smoke-block-flow.ps1 -Setup target\block-flow-windows\BlockFlow-0.0.0-x64-setup.exe
+      - name: Upload installer and smoke evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: block-flow-windows
+          path: |
+            target/block-flow-windows/*.exe
+            target/block-flow-windows/smoke/
+
+  ubuntu:
+    name: Block Flow Ubuntu archive and desktop smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: block-flow-ubuntu
+      - name: Build Block Flow archive
+        run: bash packaging/ubuntu/build-block-flow.sh
+      - name: Build clean Ubuntu desktop test environment
+        run: docker build -f packaging/ubuntu/block-flow-smoke.Dockerfile -t block-flow-smoke packaging
+      - name: Exercise extracted archive without network access
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/target/block-flow-ubuntu:/artifacts" block-flow-smoke \
+            /artifacts/BlockFlow-0.0.0-ubuntu-x64.tar.gz /artifacts/smoke
+      - name: Upload archive and smoke evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: block-flow-ubuntu
+          path: |
+            target/block-flow-ubuntu/*.tar.gz
+            target/block-flow-ubuntu/smoke/
