@@ -19,7 +19,7 @@ use thermo_types::COMPOSITION_SUM_TOLERANCE;
 use super::inspector::{Section, Sections};
 use super::messages::Message;
 use super::presentation::{ReactorTable, ReactorTables, StreamProperty};
-use super::reaction::{equation, extent_form, inerts_form, set_picker, yields_form};
+use super::reaction::{Chemistry, extent_form, inerts_form, set_picker, yields_form};
 use super::spec::{
     FieldLookup, adjustable_quantity, columns, difference_quantity, measurement_quantity,
     opt_field, spec_form, spreadsheet, user_unit,
@@ -331,6 +331,7 @@ fn reactor_reactions(
         }
     };
     let set_id = selected.expect("resolved set");
+    let chemistry = Chemistry::new(ed.package.as_ref().map_or(&[], |p| p.components.as_slice()));
     let prepared = ed
         .package
         .as_ref()
@@ -342,7 +343,9 @@ fn reactor_reactions(
         if link.clicked() {
             return Some(ProjectAction::OpenReaction(set_id, id));
         }
-        ui.monospace(equation(definition.coefficients()));
+        let (formula, names) = chemistry.summary(definition);
+        ui.monospace(formula)
+            .on_hover_text(RichText::new(names).monospace());
         if let Some(issue) = definition.issues().first() {
             ui.label(format!("{} {}.", issue.field, issue.problem));
         } else if let Some(prepared) = prepared {
@@ -1045,12 +1048,23 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 }
             });
         if let Some(reaction) = &r.reaction {
-            let names = if stale {
-                Vec::new()
-            } else {
-                ed.fs.unit(id).map_or_else(Vec::new, |unit| ed.fs.reactions().names_for(&unit.spec))
-            };
-            reactor_tables(ui, reaction, u, status, &names);
+            let library = ed.fs.reactions();
+            let set = ed.fs.unit(id)
+                .filter(|_| !stale)
+                .and_then(|unit| unit.spec.reaction_set())
+                .and_then(|(kind, set)| library.resolve_set(kind, set).ok());
+            let mut names = Vec::new();
+            let mut equations = Vec::new();
+            if let Some(set) = set {
+                let chemistry = Chemistry::new(ed.package.as_ref().map_or(&[], |p| p.components.as_slice()));
+                for id in &set.reactions {
+                    let reaction = &library.reactions()[id];
+                    names.push(reaction.name.clone());
+                    let (formula, names) = chemistry.summary(&reaction.definition);
+                    equations.push(format!("{formula}\n{names}"));
+                }
+            }
+            reactor_tables(ui, reaction, u, status, &names, &equations);
         }
         for w in &r.warnings {
             result_warning(ui, w, stale);
@@ -1064,6 +1078,7 @@ fn reactor_tables(
     u: UnitDisplay,
     status: ItemStatus,
     names: &[String],
+    equations: &[String],
 ) {
     let tables = ReactorTables::new(reaction, u, names);
     let stale = status == ItemStatus::Stale;
@@ -1078,10 +1093,10 @@ fn reactor_tables(
             }
         });
     }
-    for table in [&tables.reactions, &tables.components] {
+    for (table, equations) in [(&tables.reactions, equations), (&tables.components, &[])] {
         if !table.names.is_empty() {
             section_heading(ui, table.title);
-            reactor_table(ui, table, stale);
+            reactor_table(ui, table, stale, equations);
         }
     }
     if let Some(residual) = &tables.element_residual {
@@ -1095,7 +1110,7 @@ fn reactor_tables(
     }
 }
 
-fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool) {
+fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[String]) {
     let text_width = |text| {
         let job = egui::WidgetText::from(text).into_layout_job(
             ui.style(),
@@ -1184,7 +1199,11 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool) {
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
                                 ui.set_min_width(name_width);
-                                ui.add(egui::Label::new(name).wrap());
+                                let label = ui.add(egui::Label::new(name).wrap());
+                                if let Some(equation) = equations.get(i) {
+                                    ui.ctx().accesskit_node_builder(label.id, |node| node.set_description(equation));
+                                    label.on_hover_text(RichText::new(equation).monospace());
+                                }
                             },
                         );
                         for (column, &width) in table.columns.iter().zip(&widths) {

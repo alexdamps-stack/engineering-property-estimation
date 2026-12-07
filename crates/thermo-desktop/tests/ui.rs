@@ -7682,7 +7682,7 @@ fn reactor_section_chip_reopens_its_reaction_pointer() {
 fn every_reactor_opens_properties_reactions_from_the_inspector_and_commands() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
-    use flowsheet_core::{ReactionDefinition, ReactionLibrary};
+    use flowsheet_core::{ReactionDefinition, ReactionKind, ReactionLibrary};
 
     const COMMAND: &str = "Edit in Properties → Reactions";
     let themes = [
@@ -7703,6 +7703,9 @@ fn every_reactor_opens_properties_reactions_from_the_inspector_and_commands() {
         let mut spec = ed.fs.unit(unit).unwrap().spec.clone();
         if let Some((kind, _)) = spec.reaction_set() {
             let mut library = ReactionLibrary::default();
+            library
+                .add_set("Unrelated set".into(), ReactionKind::Conversion)
+                .unwrap();
             let definition = match kind {
                 flowsheet_core::ReactionKind::Conversion => {
                     ReactionDefinition::Conversion(Vec::new())
@@ -7749,13 +7752,23 @@ fn every_reactor_opens_properties_reactions_from_the_inspector_and_commands() {
         h.run();
         let check_section = |h: &Harness<FlowsheetApp>| {
             let panel = h.get_by_role_and_label(Role::TabPanel, "Reactions");
-            let picker = panel.get_by_role_and_label(Role::ComboBox, "Reaction set");
-            let selected = if matches!(kind, UnitKind::YieldReactor | UnitKind::GibbsReactor) {
-                "Browse project reactions"
+            if let Some((kind, _)) = h
+                .state()
+                .editor()
+                .fs
+                .unit(unit)
+                .unwrap()
+                .spec
+                .reaction_set()
+            {
+                let label = format!("Shared set · {kind}");
+                let set = panel.get_by_role_and_label(Role::Button, &label);
+                assert_eq!(set.accesskit_node().data().is_expanded(), Some(true));
+                let decoy = panel.get_by_role_and_label(Role::Button, "Unrelated set · Conversion");
+                assert_eq!(decoy.accesskit_node().data().is_expanded(), Some(false));
             } else {
-                "Shared set"
-            };
-            assert_eq!(picker.accesskit_node().data().value(), Some(selected));
+                panel.get_by_label("Create a reaction set to add reactions.");
+            }
         };
         check_section(&h);
         h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
@@ -7808,105 +7821,474 @@ fn reactor_reaction_link_opens_the_corresponding_definition() {
         .click_accesskit();
     h.run();
     let panel = h.get_by_role_and_label(Role::TabPanel, "Reactions");
-    for (picker, value) in [
-        ("Reaction set", "Combustion"),
-        ("Reaction", "Second combustion reaction"),
+    for label in [
+        "Combustion · Conversion",
+        "Second combustion reaction, CH₄ + 2 O₂ → CO₂ + 2 H₂O, ✔ Balanced",
     ] {
-        assert_eq!(
-            panel
-                .get_by_role_and_label(Role::ComboBox, picker)
-                .accesskit_node()
-                .data()
-                .value(),
-            Some(value)
-        );
+        let button = panel.get_by_role_and_label(Role::Button, label);
+        assert_eq!(button.accesskit_node().data().is_expanded(), Some(true));
     }
+    panel.get_by_role_and_label(Role::TextInput, "Equation");
+}
+
+const METHANE_ROW: &str = "Reaction 1, CH₄ + 2 O₂ → CO₂ + 2 H₂O, ✔ Balanced";
+
+fn open_reaction_properties(h: &mut Harness<FlowsheetApp>) {
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Button,
+        "Edit in Properties → Reactions",
+    )
+    .click_accesskit();
+    h.run();
+}
+
+fn click_reaction_action(h: &mut Harness<FlowsheetApp>, reaction: &str, action: &str) {
+    use egui::accesskit::Role;
+    h.get_by_role_and_label(Role::Button, &format!("Actions for {reaction}"))
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::MenuItem, action)
+        .click_accesskit();
+    h.run();
 }
 
 #[test]
-fn reaction_and_set_edits_are_undoable_including_confirmed_removals() {
+fn reaction_actions_are_undoable_including_confirmed_removals() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::{NamedReaction, ReactionKind};
 
     let (mut app, reactor) = reactor_flowsheet();
-    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let ed = app.editor_mut();
+    let (_, set) = ed.fs.unit(reactor).unwrap().spec.reaction_set().unwrap();
+    let set = set.unwrap();
+    let mut library = ed.fs.reactions().clone();
+    let first = library.sets()[&set].reactions[0];
+    let backup = library
+        .add_set("Backup".into(), ReactionKind::Conversion)
+        .unwrap();
+    let second = library
+        .add_reaction(NamedReaction {
+            name: "Second reaction".into(),
+            definition: library.reactions()[&first].definition.clone(),
+        })
+        .unwrap();
+    assert!(library.include(set, second));
+    ed.fs.set_reactions(library.clone());
+    ed.select(Some(Selection::Unit(reactor)));
+
     let mut h = harness(app, egui::Theme::Light);
-    h.get_by_role_and_label(Role::Button, "Edit in Properties → Reactions")
-        .click_accesskit();
-    h.run();
-    let library = h.state().editor().fs.reactions().clone();
+    open_reaction_properties(&mut h);
+    let unchanged = |h: &Harness<FlowsheetApp>| {
+        let current = h.state().editor().fs.reactions();
+        assert_eq!(current.sets(), library.sets());
+        assert_eq!(current.reactions(), library.reactions());
+    };
     let undo = |h: &mut Harness<FlowsheetApp>, title: &str| {
         open_menu_path(h, &["Edit"]);
         h.get_by_role_and_label(Role::MenuItem, title).click();
         h.run();
-        assert_eq!(h.state().editor().fs.reactions(), &library);
+        unchanged(h);
     };
-    for (field, name, action) in [
-        ("Set name", "Combustion tests", "Undo rename reaction set"),
-        ("Reaction name", "New reaction name", "Undo edit reaction"),
-    ] {
-        h.get_by_role_and_label(Role::TextInput, field).focus();
-        h.run();
-        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
-        h.event(Event::Text(name.into()));
-        h.run();
-        assert_ne!(h.state().editor().fs.reactions(), &library);
-        undo(&mut h, action);
-    }
+
+    h.get_by_role_and_label(Role::TextInput, "Set name").focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("Combustion tests".into()));
+    h.run();
+    assert_eq!(
+        h.state().editor().fs.reactions().sets()[&set].name,
+        "Combustion tests"
+    );
+    undo(&mut h, "Undo rename reaction set");
+
+    click_reaction_action(&mut h, "Reaction 1", "Rename");
+    h.get_by_role_and_label(Role::Dialog, "Rename reaction")
+        .get_by_role_and_label(Role::TextInput, "Reaction name");
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("Methane combustion".into()));
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.state().editor().fs.reactions().reactions()[&first].name,
+        "Methane combustion"
+    );
+    undo(&mut h, "Undo rename reaction");
+
+    click_reaction_action(&mut h, "Reaction 1", "Duplicate");
+    let current = h.state().editor().fs.reactions();
+    let copy = current.sets()[&set].reactions[2];
+    assert_eq!(current.reactions()[&copy].name, "Reaction 1 copy");
+    assert_eq!(
+        current.reactions()[&copy].definition,
+        library.reactions()[&first].definition
+    );
+    undo(&mut h, "Undo duplicate reaction");
+
+    let position = h
+        .get_by_role_and_label(Role::Button, METHANE_ROW)
+        .rect()
+        .center();
+    right_click_at(&mut h, position);
+    assert!(
+        h.get_by_role_and_label(Role::Menu, "Reaction context menu")
+            .get_by_role_and_label(Role::MenuItem, "Move up")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_role_and_label(Role::MenuItem, "Move down")
+        .click_accesskit();
+    h.run();
+    assert_eq!(
+        h.state().editor().fs.reactions().sets()[&set].reactions,
+        [second, first]
+    );
+    undo(&mut h, "Undo move reaction");
+
+    click_reaction_action(&mut h, "Second reaction", "Move up");
+    assert_eq!(
+        h.state().editor().fs.reactions().sets()[&set].reactions,
+        [second, first]
+    );
+    undo(&mut h, "Undo move reaction");
+
+    click_reaction_action(&mut h, "Reaction 1", "Add to set");
+    h.get_by_role_and_label(Role::Dialog, "Add reaction to set")
+        .get_by_role_and_label(Role::Button, "Backup")
+        .click_accesskit();
+    h.run();
+    assert_eq!(
+        h.state().editor().fs.reactions().sets()[&backup].reactions,
+        [first]
+    );
+    undo(&mut h, "Undo add reaction to set");
+
     let tag = h.state().editor().fs.unit(reactor).unwrap().name.clone();
-    for (button, title, action) in [
-        (
-            "Delete reaction",
-            "Delete reaction?",
-            "Undo delete reaction",
-        ),
-        (
-            "Delete set",
-            "Delete reaction set?",
-            "Undo delete reaction set",
-        ),
-        (
-            "Remove from set",
-            "Remove reaction from set?",
-            "Undo remove reaction from set",
-        ),
-    ] {
-        h.get_by_role_and_label(Role::Button, button)
-            .click_accesskit();
+    click_reaction_action(&mut h, "Reaction 1", "Remove");
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Remove reaction from set?");
+    dialog.get_by_label(&format!("Used by {tag}."));
+    assert!(
+        dialog
+            .get_by_role_and_label(Role::Button, "Cancel")
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    unchanged(&h);
+    click_reaction_action(&mut h, "Reaction 1", "Remove");
+    h.get_by_role_and_label(Role::Dialog, "Remove reaction from set?")
+        .get_by_role_and_label(Role::Button, "Remove from set")
+        .click_accesskit();
+    h.run();
+    assert_eq!(
+        h.state().editor().fs.reactions().sets()[&set].reactions,
+        [second]
+    );
+    undo(&mut h, "Undo remove reaction from set");
+
+    click_reaction_action(&mut h, "Reaction 1", "Remove");
+    h.get_by_role_and_label(Role::Dialog, "Remove reaction from set?")
+        .get_by_role_and_label(Role::Button, "Delete reaction")
+        .click_accesskit();
+    h.run();
+    assert!(
+        !h.state()
+            .editor()
+            .fs
+            .reactions()
+            .reactions()
+            .contains_key(&first)
+    );
+    undo(&mut h, "Undo delete reaction");
+
+    h.get_by_role_and_label(Role::Button, "Delete set")
+        .click_accesskit();
+    h.run();
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Delete reaction set?");
+    dialog.get_by_label_contains(&tag);
+    dialog
+        .get_by_role_and_label(Role::Button, "Delete set")
+        .click_accesskit();
+    h.run();
+    assert!(!h.state().editor().fs.reactions().sets().contains_key(&set));
+    undo(&mut h, "Undo delete reaction set");
+}
+
+#[test]
+fn reaction_rows_support_keyboard_navigation_and_command_search() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    let ed = app.editor_mut();
+    ed.select(Some(Selection::Unit(reactor)));
+    let mut library = ed.fs.reactions().clone();
+    let (&set, reactions) = library.sets().first_key_value().unwrap();
+    let first = reactions.reactions[0];
+    let mut copy = library.reactions()[&first].clone();
+    copy.name = "Second reaction".into();
+    let second = library.add_reaction(copy).unwrap();
+    assert!(library.include(set, second));
+    ed.fs.set_reactions(library);
+
+    let mut h = harness(app, egui::Theme::Light);
+    open_reaction_properties(&mut h);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Combustion · Conversion")
+            .is_focused()
+    );
+    key(&mut h, Key::ArrowDown);
+    assert!(
+        h.get_by_role_and_label(Role::Button, METHANE_ROW)
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.get_by_role_and_label(Role::Button, METHANE_ROW)
+            .accesskit_node()
+            .data()
+            .is_expanded(),
+        Some(true)
+    );
+    h.get_by_role_and_label(Role::TextInput, "Equation");
+    key(&mut h, Key::ArrowDown);
+    let second_row = "Second reaction, CH₄ + 2 O₂ → CO₂ + 2 H₂O, ✔ Balanced";
+    assert!(
+        h.get_by_role_and_label(Role::Button, second_row)
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.get_by_role_and_label(Role::Button, METHANE_ROW)
+            .accesskit_node()
+            .data()
+            .is_expanded(),
+        Some(false)
+    );
+    assert_eq!(
+        h.get_by_role_and_label(Role::Button, second_row)
+            .accesskit_node()
+            .data()
+            .is_expanded(),
+        Some(true)
+    );
+    h.get_by_role_and_label(Role::TextInput, "Equation");
+    open_command_search(&mut h);
+    search_for(&mut h, "move reaction up");
+    h.get_by_role_and_label(Role::ListItem, "Move reaction up");
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.state().editor().fs.reactions().sets()[&set].reactions,
+        [second, first]
+    );
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(
+        h.state().editor().fs.reactions().sets()[&set].reactions,
+        [first, second]
+    );
+}
+
+#[test]
+fn typed_reaction_equation_previews_balance_and_changes_kinetic_direction_on_apply() {
+    use egui::accesskit::Role;
+
+    let (mut app, reactor) = shift_flowsheet(UnitKind::Cstr);
+    let ed = app.editor_mut();
+    ed.select(Some(Selection::Unit(reactor)));
+    let mut library = ed.fs.reactions().clone();
+    let id = *library.reactions().keys().next().unwrap();
+    library
+        .reaction_mut(id)
+        .unwrap()
+        .definition
+        .set_kinetic_reversible(false);
+    ed.fs.set_reactions(library);
+    let mut h = harness(app, egui::Theme::Light);
+    open_reaction_properties(&mut h);
+    h.get_by_role_and_label(Role::Button, "Reaction 1, CO + H₂O → CO₂ + H₂, ✔ Balanced")
+        .click_accesskit();
+    h.run();
+    let input = |h: &mut Harness<FlowsheetApp>, equation: &str| {
+        h.get_by_role_and_label(Role::TextInput, "Equation").focus();
         h.run();
-        let dialog = h.get_by_role_and_label(Role::Dialog, title);
-        dialog.get_by_label_contains(&tag);
-        assert!(
-            dialog
-                .get_by_role_and_label(Role::Button, "Cancel")
-                .is_focused()
-        );
-        assert_eq!(h.state().editor().fs.reactions(), &library);
-        key(&mut h, Key::Escape);
-        assert_eq!(h.state().editor().fs.reactions(), &library);
-        h.get_by_role_and_label(Role::Button, button)
-            .click_accesskit();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(equation.into()));
         h.run();
-        h.get_by_role_and_label(Role::Dialog, title)
-            .get_by_role_and_label(Role::Button, button)
-            .click_accesskit();
-        h.run();
-        assert_ne!(h.state().editor().fs.reactions(), &library);
-        undo(&mut h, action);
+    };
+    let definition = |h: &Harness<FlowsheetApp>| {
+        h.state()
+            .editor()
+            .fs
+            .reactions()
+            .reactions()
+            .values()
+            .next()
+            .unwrap()
+            .definition
+            .clone()
+    };
+    let original = definition(&h);
+    h.get_by_role_and_label(Role::TextInput, "carbon monoxide");
+    h.get_by_role_and_label(Role::TextInput, "water");
+    h.get_by_role_and_label(Role::Button, "Remove water");
+    h.get_by_role_and_label(Role::ComboBox, "Add component to reactants");
+    input(&mut h, "CO + imaginary = CO2 + H2");
+    h.get_by_label("Unknown component ‘imaginary’.");
+    assert_eq!(definition(&h), original);
+    input(&mut h, "CO + H2O = CO2 + 2H2");
+    h.get_by_label("Element balance · C 1 = 1 · H 2 ≠ 4 · O 2 = 2");
+    assert_eq!(definition(&h), original);
+    input(&mut h, "CO + H2O = CO2 + H2");
+    h.get_by_label("Element balance · C 1 = 1 · H 2 = 2 · O 2 = 2");
+    h.get_by_role_and_label(Role::Button, "Apply equation")
+        .click_accesskit();
+    h.run();
+    assert!(definition(&h).is_reversible());
+    input(&mut h, "CO + H2O -> CO2 + H2");
+    key(&mut h, Key::Enter);
+    assert!(!definition(&h).is_reversible());
+    open_menu_path(&mut h, &["Edit"]);
+    h.get_by_role_and_label(Role::MenuItem, "Undo edit reaction")
+        .click();
+    h.run();
+    assert!(definition(&h).is_reversible());
+
+    h.get_by_role_and_label(Role::TextInput, "carbon monoxide")
+        .focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("2".into()));
+    h.run();
+    assert_eq!(
+        definition(&h).coefficients()[0],
+        ("carbon-monoxide".into(), -2.0)
+    );
+    h.get_by_label("Element balance · C 2 ≠ 1 · H 2 = 2 · O 3 ≠ 2");
+    h.get_by_role_and_label(Role::ComboBox, "Add component to products")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "nitrogen")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "nitrogen");
+    assert_eq!(
+        definition(&h).coefficients().last(),
+        Some(&("nitrogen".into(), 1.0))
+    );
+    h.get_by_role_and_label(Role::Button, "Remove nitrogen")
+        .click_accesskit();
+    h.run();
+    assert!(
+        !definition(&h)
+            .coefficients()
+            .iter()
+            .any(|(id, _)| id == "nitrogen")
+    );
+}
+
+#[test]
+fn reaction_editor_at_double_scale_keeps_chemistry_fields_reachable() {
+    use egui::accesskit::Role;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    app.editor_mut().select(Some(Selection::Unit(reactor)));
+    let storage = LayoutStorage(BTreeMap::from([
+        ("desktop_theme_v1".into(), "Blueprint".into()),
+        (
+            "desktop_appearance_v1".into(),
+            "(scale:200,density:Comfortable,smallest_text:12)".into(),
+        ),
+    ]));
+    let mut h = harness(
+        app.with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Dark,
+    );
+    assert_eq!(h.ctx.zoom_factor(), 2.0);
+    open_command_search(&mut h);
+    search_for(&mut h, "edit in properties reactions");
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::ArrowDown);
+    assert!(
+        h.get_by_role_and_label(Role::Button, METHANE_ROW)
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::TextInput, "Equation");
+    h.get_by_role_and_label(Role::TextInput, "methane");
+    h.get_by_role_and_label(Role::TextInput, "water");
+    h.get_by_role_and_label(Role::Button, "Actions for Reaction 1")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::Menu, "Actions for Reaction 1")
+        .get_by_role_and_label(Role::MenuItem, "Rename");
+    key(&mut h, Key::ArrowDown);
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Rename")
+            .is_focused()
+    );
+}
+
+fn snapshot_properties_reactions(theme: egui::Theme, name: &str, balanced: bool) {
+    use egui::accesskit::Role;
+
+    let (mut app, id) = shift_flowsheet(UnitKind::EquilibriumReactor);
+    let ed = app.editor_mut();
+    ed.select(Some(Selection::Unit(id)));
+    let mut library = ed.fs.reactions().clone();
+    let set = ed
+        .fs
+        .unit(id)
+        .unwrap()
+        .spec
+        .reaction_set()
+        .unwrap()
+        .1
+        .unwrap();
+    let first = library.sets()[&set].reactions[0];
+    let mut alternate = library.reactions()[&first].clone();
+    alternate.name = "Reverse water-gas shift".into();
+    for (_, coefficient) in alternate.definition.coefficients_mut() {
+        *coefficient = -*coefficient;
     }
+    let alternate = library.add_reaction(alternate).unwrap();
+    library.include(set, alternate);
+    let reaction = library.reaction_mut(first).unwrap();
+    reaction.name = "Water-gas shift".into();
+    if !balanced {
+        reaction.definition.coefficients_mut()[3].1 = 2.0;
+    }
+    ed.fs.set_reactions(library);
+    let mut h = harness(app, theme);
+    open_reaction_properties(&mut h);
+    let label = if balanced {
+        "Water-gas shift, CO + H₂O ⇌ CO₂ + H₂, ✔ Balanced"
+    } else {
+        "Water-gas shift, CO + H₂O ⇌ CO₂ + 2 H₂, H unbalanced"
+    };
+    h.get_by_role_and_label(Role::Button, label)
+        .click_accesskit();
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, name);
 }
 
 #[test]
 fn snapshot_properties_reactions_light() {
-    use egui::accesskit::Role;
+    snapshot_properties_reactions(egui::Theme::Light, "properties_reactions_light", true);
+}
 
-    let (mut app, id) = reactor_flowsheet();
-    app.editor_mut().select(Some(Selection::Unit(id)));
-    let mut h = harness(app, egui::Theme::Light);
-    h.get_by_role_and_label(Role::Button, "Edit in Properties → Reactions")
-        .click_accesskit();
-    h.event(Event::PointerGone);
-    h.run();
-    check_snapshot(&mut h, "properties_reactions_light");
+#[test]
+fn snapshot_properties_reactions_dark() {
+    snapshot_properties_reactions(egui::Theme::Dark, "properties_reactions_dark", true);
+}
+
+#[test]
+fn snapshot_properties_reactions_unbalanced_light() {
+    snapshot_properties_reactions(
+        egui::Theme::Light,
+        "properties_reactions_unbalanced_light",
+        false,
+    );
 }
 
 #[test]
@@ -12214,6 +12596,14 @@ fn assert_reactor_tables(
     h.get_by_label("Component balance");
     h.query_by_label("ΔH°").expect("heat per extent header");
     h.get_by_label("< 1e-12");
+    let equation = h.get_by_role_and_label(Role::Label, "Reaction 1");
+    let detail = equation.accesskit_node();
+    let detail = detail.data().description().unwrap();
+    assert!(detail.starts_with(if key_reactant == Some("methane") {
+        "CH₄ + 2 O₂ → CO₂ + 2 H₂O"
+    } else {
+        "CO + H₂O ⇌ CO₂ + H₂"
+    }));
     let copy = |h: &mut Harness<FlowsheetApp>| {
         h.get_by_role_and_label(Role::Button, "Copy reactor results")
             .focus();
@@ -12295,6 +12685,13 @@ fn assert_reactor_tables(
             .data()
             .description(),
         Some("Stale")
+    );
+    assert_eq!(
+        h.get_by_role_and_label(Role::Label, "Reaction 1")
+            .accesskit_node()
+            .data()
+            .description(),
+        None
     );
     assert_eq!(
         copy(&mut h),

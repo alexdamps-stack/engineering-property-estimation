@@ -52,6 +52,42 @@ impl CsvSeparator {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReactionAction {
+    Rename,
+    Duplicate,
+    MoveUp,
+    MoveDown,
+    AddToSet,
+    Remove,
+}
+
+impl ReactionAction {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Rename,
+        Self::Duplicate,
+        Self::MoveUp,
+        Self::MoveDown,
+        Self::AddToSet,
+        Self::Remove,
+    ];
+
+    pub(crate) fn command(self) -> Command {
+        CommandId::Reaction(self).command()
+    }
+
+    pub(crate) fn menu_label(self) -> &'static str {
+        match self {
+            Self::Rename => "Rename",
+            Self::Duplicate => "Duplicate",
+            Self::MoveUp => "Move up",
+            Self::MoveDown => "Move down",
+            Self::AddToSet => "Add to set",
+            Self::Remove => "Remove",
+        }
+    }
+}
+
 // Keep enumeration alongside the variants so new commands automatically appear in search.
 macro_rules! command_ids {
     ($($id:ident $(($ty:ty) => $values:expr)?),+ $(,)?) => {
@@ -126,6 +162,7 @@ command_ids! {
     Components,
     PropertyModel,
     EditReactions,
+    Reaction(ReactionAction) => ReactionAction::ALL,
     Workbench(Workbench) => [Workbench::Utilities, Workbench::PropertyAnalysis],
     InventoryStudy,
     Shortcuts,
@@ -217,6 +254,17 @@ impl CommandId {
             Self::Components => ("Components…", None),
             Self::PropertyModel => ("Property model…", None),
             Self::EditReactions => ("Edit in Properties → Reactions", None),
+            Self::Reaction(action) => (
+                match action {
+                    ReactionAction::Rename => "Rename reaction",
+                    ReactionAction::Duplicate => "Duplicate reaction",
+                    ReactionAction::MoveUp => "Move reaction up",
+                    ReactionAction::MoveDown => "Move reaction down",
+                    ReactionAction::AddToSet => "Add reaction to set",
+                    ReactionAction::Remove => "Remove reaction",
+                },
+                None,
+            ),
             Self::Workbench(Workbench::Utilities) => ("Utilities…", None),
             Self::Workbench(Workbench::PropertyAnalysis) => ("Property analysis…", None),
             Self::InventoryStudy => ("PI inventory study…", None),
@@ -349,6 +397,17 @@ impl Command {
             }
             EditReactions if selected_reactor(editor).is_none() => {
                 Some("Select a single reactor first.".into())
+            }
+            Reaction(action) => {
+                if app.workspace_tab != WorkspaceTab::Properties
+                    || app.properties_section != PropertiesSection::Reactions
+                {
+                    Some("Open Properties → Reactions first.".into())
+                } else {
+                    app.reaction_editor
+                        .command_reason(action, editor)
+                        .map(str::to_owned)
+                }
             }
             Components | PropertyModel | EditReactions | Workbench(_) | InventoryStudy
                 if editor.package.is_none() =>
@@ -594,6 +653,9 @@ impl Command {
                     app.open_reactions(unit.spec.reaction_set().and_then(|(_, id)| id), None);
                 }
             }
+            Reaction(action) => app
+                .reaction_editor
+                .execute(action, &mut app.editor, trigger()),
             Workbench(workbench) => {
                 app.open_properties_section(match workbench {
                     self::Workbench::Utilities => PropertiesSection::Utilities,
