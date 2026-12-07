@@ -99,29 +99,33 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
                 .map(|(index, _)| index)
                 .collect::<Vec<_>>();
             let mut swap = None;
-            ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                egui::Grid::new("stream_rows").show(ui, |ui| {
-                    for (position, &index) in positions.iter().enumerate() {
-                        let row = &mut preferences.0[index];
-                        let label = row.key.label();
-                        ui.checkbox(&mut row.visible, &label);
-                        for (button, direction, neighbor) in [
-                            ("Up", "up", position.checked_sub(1)),
-                            ("Down", "down", Some(position + 1)),
-                        ] {
-                            let neighbor = neighbor.and_then(|position| positions.get(position));
-                            if ui
-                                .add_enabled(neighbor.is_some(), egui::Button::new(button))
-                                .accessible_name(format!("Move {label} {direction}"))
-                                .clicked()
-                            {
-                                swap = neighbor.map(|other| (index, *other));
+            let popup_height = (ui.ctx().content_rect().height() * 0.6).min(280.0);
+            ScrollArea::vertical()
+                .max_height(popup_height)
+                .show(ui, |ui| {
+                    egui::Grid::new("stream_rows").show(ui, |ui| {
+                        for (position, &index) in positions.iter().enumerate() {
+                            let row = &mut preferences.0[index];
+                            let label = row.key.label();
+                            ui.checkbox(&mut row.visible, &label);
+                            for (button, direction, neighbor) in [
+                                ("Up", "up", position.checked_sub(1)),
+                                ("Down", "down", Some(position + 1)),
+                            ] {
+                                let neighbor =
+                                    neighbor.and_then(|position| positions.get(position));
+                                if ui
+                                    .add_enabled(neighbor.is_some(), egui::Button::new(button))
+                                    .accessible_name(format!("Move {label} {direction}"))
+                                    .clicked()
+                                {
+                                    swap = neighbor.map(|other| (index, *other));
+                                }
                             }
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
-            });
             if let Some((index, neighbor)) = swap {
                 preferences.0.swap(index, neighbor);
             }

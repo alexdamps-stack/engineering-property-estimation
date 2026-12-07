@@ -41,6 +41,9 @@ pub(super) fn header(
                 if tag.changed() {
                     ed.rename(selection, name.clone(), Some(tag.id));
                 }
+                if ui_style::short_workspace(ui) && tag.gained_focus() {
+                    tag.scroll_to_me(None);
+                }
                 tag.on_hover_text(&name);
                 actions_menu(ui, items, &theme)
             })
@@ -69,6 +72,9 @@ fn actions_menu(
     theme: &Theme,
 ) -> Option<ProjectAction> {
     let trigger = ui.button("···").accessible_name("Inspector actions");
+    if ui_style::short_workspace(ui) && trigger.gained_focus() {
+        trigger.scroll_to_me(None);
+    }
     theme.focus_outline(ui, &trigger, -1.0);
     let popup = Popup::menu(&trigger)
         .accessible_name("Inspector actions menu")
@@ -131,6 +137,9 @@ impl Sections {
                         .button(RichText::new(section.title).small())
                         .accessible_name(format!("Jump to {}", section.title));
                     theme.focus_outline(ui, &chip, -1.0);
+                    if ui_style::short_workspace(ui) && chip.gained_focus() {
+                        chip.scroll_to_me(None);
+                    }
                     if chip.clicked() {
                         jump = Some(section);
                     }

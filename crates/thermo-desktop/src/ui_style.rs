@@ -23,6 +23,10 @@ pub(crate) fn density(ui: &Ui) -> Density {
         .map_or(Density::default(), |(density, _)| density)
 }
 
+pub(crate) fn short_workspace(ui: &Ui) -> bool {
+    ui.ctx().content_rect().height() <= 410.0 && density(ui) == Density::Comfortable
+}
+
 pub(crate) fn install(ui: &mut Ui, preset: Option<ThemePreset>, appearance: Appearance) {
     let ctx = ui.ctx();
     let dimensions = dimensions_id();
@@ -87,9 +91,12 @@ pub(crate) fn section_heading(ui: &mut Ui, title: impl Into<RichText>) {
 /// Keep long labels from taking the space needed by values and controls.
 pub(crate) fn inspector_grid(ui: &Ui, id: impl AsIdSalt) -> Grid {
     let width = ui.clip_rect().right() - ui.min_rect().left();
-    Grid::new(id)
-        .num_columns(2)
-        .max_col_width((width - 140.0).clamp(84.0, 200.0))
+    let columns = if short_workspace(ui) && width < 200.0 {
+        (width - 92.0).clamp(38.0, 84.0)
+    } else {
+        (width - 140.0).clamp(84.0, 200.0)
+    };
+    Grid::new(id).num_columns(2).max_col_width(columns)
 }
 
 pub(crate) fn right_aligned<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {

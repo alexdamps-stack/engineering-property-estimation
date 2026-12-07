@@ -1007,45 +1007,73 @@ fn status_bar(
         RichText::new("Unsolved")
     };
     let model = ed.package.as_ref().map_or("None", |p| p.variant.label());
+    let timestamp = if let Some(when) = failure.and_then(|f| f.completed_at_unix_s) {
+        let label = if failed {
+            "Last attempt (this session)"
+        } else {
+            "Earlier failed solve (this session)"
+        };
+        Some(format!("{label} · {}", format_utc(when)))
+    } else if let Some(r) = &ed.results
+        && r.solved_at_unix_s != 0
+    {
+        Some(format!(
+            "Last successful solve · {}",
+            format_utc(r.solved_at_unix_s)
+        ))
+    } else {
+        None
+    };
+    let count_link = |ui: &mut Ui, severity: panels::MessageSeverity, label: &str, name: &str| {
+        let (glyph, color) = severity.style(&theme);
+        let link = ui
+            .add_enabled(
+                messages_enabled,
+                egui::Link::new(
+                    RichText::new(format!("{glyph} {label}"))
+                        .small()
+                        .color(color),
+                ),
+            )
+            .accessible_name(format!("Show {name}"));
+        theme.focus_outline(ui, &link, -2.0);
+        link.on_hover_text(name).clicked().then_some(severity)
+    };
+    if ui_style::short_workspace(ui) {
+        ui.spacing_mut().interact_size.y = 22.0;
+        return ui
+            .horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut selected = None;
+                    for (severity, label, name) in counts.groups().into_iter().rev() {
+                        let count = label.split_whitespace().next().unwrap_or(&label);
+                        selected = count_link(ui, severity, count, &name).or(selected);
+                    }
+                    ui.separator();
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(model).small())
+                            .on_hover_text(format!("Default package · {model}"));
+                        let label = ui.add(egui::Label::new(status).truncate());
+                        if let Some(timestamp) = timestamp {
+                            label.on_hover_text(timestamp);
+                        }
+                    });
+                    selected
+                })
+                .inner
+            })
+            .inner;
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("Default package · {model}")).small());
         ui.separator();
         ui.label(status);
-        if let Some(when) = failure.and_then(|f| f.completed_at_unix_s) {
-            let label = if failed {
-                "Last attempt (this session)"
-            } else {
-                "Earlier failed solve (this session)"
-            };
-            ui.label(RichText::new(format!("{label} · {}", format_utc(when))).small());
-        } else if let Some(r) = &ed.results
-            && r.solved_at_unix_s != 0
-        {
-            ui.label(
-                RichText::new(format!(
-                    "Last successful solve · {}",
-                    format_utc(r.solved_at_unix_s)
-                ))
-                .small(),
-            );
+        if let Some(timestamp) = timestamp {
+            ui.label(RichText::new(timestamp).small());
         }
         let mut selected = None;
         for (severity, label, name) in counts.groups() {
-            let (glyph, color) = severity.style(&theme);
-            let link = ui
-                .add_enabled(
-                    messages_enabled,
-                    egui::Link::new(
-                        RichText::new(format!("{glyph} {label}"))
-                            .small()
-                            .color(color),
-                    ),
-                )
-                .accessible_name(format!("Show {name}"));
-            theme.focus_outline(ui, &link, -2.0);
-            if link.clicked() {
-                selected = Some(severity);
-            }
+            selected = count_link(ui, severity, &label, &name).or(selected);
         }
         selected
     })

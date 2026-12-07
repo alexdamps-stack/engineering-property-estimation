@@ -176,62 +176,76 @@ pub(crate) fn properties(
 
     let mut action = None;
     let mut selected_unit = None;
-    if ed.selection_count() == 1
-        && let Some(selection) = ed.selection
-    {
-        ui.add_space(ui_style::PANEL_TOP_SPACE);
-        match selection {
-            Selection::Unit(id) => {
-                if let Some(unit) = ed.fs.unit(id).cloned() {
-                    let fps = ed.fingerprints();
-                    let status = ed.unit_status(id, &fps, &ed.input_issues());
-                    action = inspector::header(
-                        ui,
-                        ed,
-                        selection,
-                        unit.name.clone(),
-                        unit.kind.label(),
-                        status,
-                        items,
-                    );
-                    let list = unit::section_list(&unit.spec);
-                    let sections = inspector::Sections::navigation(ui, unit.kind, &list);
-                    selected_unit = Some(unit::UnitInspector {
-                        unit,
-                        status,
-                        fingerprints: fps,
-                        sections,
-                    });
-                    ui.separator();
+    let header_in_scroll = ui_style::short_workspace(ui);
+    let selected_header = |ui: &mut Ui, ed: &mut Editor| {
+        let mut action = None;
+        let mut selected_unit = None;
+        if ed.selection_count() == 1
+            && let Some(selection) = ed.selection
+        {
+            ui.add_space(ui_style::PANEL_TOP_SPACE);
+            match selection {
+                Selection::Unit(id) => {
+                    if let Some(unit) = ed.fs.unit(id).cloned() {
+                        let fps = ed.fingerprints();
+                        let status = ed.unit_status(id, &fps, &ed.input_issues());
+                        action = inspector::header(
+                            ui,
+                            ed,
+                            selection,
+                            unit.name.clone(),
+                            unit.kind.label(),
+                            status,
+                            items,
+                        );
+                        let list = unit::section_list(&unit.spec);
+                        let sections = inspector::Sections::navigation(ui, unit.kind, &list);
+                        selected_unit = Some(unit::UnitInspector {
+                            unit,
+                            status,
+                            fingerprints: fps,
+                            sections,
+                        });
+                        ui.separator();
+                    }
                 }
-            }
-            Selection::Stream(id) => {
-                if let Some(stream) = ed.fs.stream(id).cloned() {
-                    let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
-                    let kind = if energy {
-                        "Energy stream"
-                    } else {
-                        "Material stream"
-                    };
-                    let fps = ed.fingerprints();
-                    let status = if ed.unit_failed(stream.from.unit, &fps)
-                        || (energy && ed.unit_failed(stream.to.unit, &fps))
-                    {
-                        ItemStatus::Failed
-                    } else {
-                        ed.stream_status(id, &fps).unwrap_or(ItemStatus::Ready)
-                    };
-                    action = inspector::header(ui, ed, selection, stream.name, kind, status, items);
-                    ui.separator();
+                Selection::Stream(id) => {
+                    if let Some(stream) = ed.fs.stream(id).cloned() {
+                        let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
+                        let kind = if energy {
+                            "Energy stream"
+                        } else {
+                            "Material stream"
+                        };
+                        let fps = ed.fingerprints();
+                        let status = if ed.unit_failed(stream.from.unit, &fps)
+                            || (energy && ed.unit_failed(stream.to.unit, &fps))
+                        {
+                            ItemStatus::Failed
+                        } else {
+                            ed.stream_status(id, &fps).unwrap_or(ItemStatus::Ready)
+                        };
+                        action =
+                            inspector::header(ui, ed, selection, stream.name, kind, status, items);
+                        ui.separator();
+                    }
                 }
             }
         }
+        (action, selected_unit)
+    };
+    if !header_in_scroll {
+        (action, selected_unit) = selected_header(ui, ed);
     }
     // Let the inspector grow to fit a wide form up to the panel's limit.
     // Forms that exceed the limit can still scroll horizontally.
     ScrollArea::new([width_limited, true])
+        .min_scrolled_height(0.0)
         .auto_shrink([!width_limited, true])
         .show(ui, |ui| {
+            if header_in_scroll {
+                (action, selected_unit) = selected_header(ui, ed);
+            }
             if ed.selection_count() != 1 {
                 ui.add_space(ui_style::PANEL_TOP_SPACE);
             }
@@ -284,8 +298,13 @@ pub(crate) fn bottom_panel(
     let counts = MessageCounts::of(items);
     let (messages_tab, command) = ui
         .horizontal(|ui| {
+            let caption = if ui_style::short_workspace(ui) {
+                egui::WidgetText::from("Messages")
+            } else {
+                counts.tab_text(ui).into()
+            };
             let messages_tab = ui
-                .selectable_value(tab, BottomTab::Messages, counts.tab_text(ui))
+                .selectable_value(tab, BottomTab::Messages, caption)
                 .accessible_name(counts.tab_name());
             ui.ctx().accesskit_node_builder(messages_tab.id, |node| {
                 node.set_role(Role::Tab);
@@ -324,17 +343,30 @@ pub(crate) fn bottom_panel(
     if *tab != BottomTab::Messages
         && let Some(SolveBlocker::Prerequisite(reason)) = ed.solve_blocker()
     {
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                Theme::for_ui(ui).warning,
-                format!("Solve unavailable. {reason}"),
-            );
-            if ui.link("Show Messages").clicked() {
-                *tab = BottomTab::Messages;
-                *filter = MessageFilter::default();
-                messages_tab.request_focus();
-            }
-        });
+        let warning =
+            RichText::new(format!("Solve unavailable. {reason}")).color(Theme::for_ui(ui).warning);
+        let show_messages = if ui_style::short_workspace(ui) {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let clicked = ui.link("Show Messages").clicked();
+                    ui.add(Label::new(warning).truncate());
+                    clicked
+                })
+                .inner
+            })
+            .inner
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(warning);
+                ui.link("Show Messages").clicked()
+            })
+            .inner
+        };
+        if show_messages {
+            *tab = BottomTab::Messages;
+            *filter = MessageFilter::default();
+            messages_tab.request_focus();
+        }
     }
     ui.separator();
     let message = match tab {
