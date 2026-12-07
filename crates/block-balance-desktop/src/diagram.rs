@@ -195,6 +195,9 @@ pub fn draw_bfd(
             .collect();
         let (response, painter) =
             ui.allocate_painter(bounds.size().max(ui.available_size()), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Block Flow canvas")
+        });
         let origin = response.rect.min - bounds.min.to_vec2();
         for (flow, route, label_rect, galley) in &flows {
             let quantity = if matches!(flow.spec, FlowSpec::Material { .. }) {

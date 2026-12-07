@@ -8,6 +8,7 @@ use block_balance::{
     Evaluation, FlowMedium, FlowSpec, Id, MassSpec, ProcessExample, Quantity, Rate, Role, Status,
     UtilityMassBasis, format_engineering, write_atomically,
 };
+use edit_history::EditHistory;
 use eframe::egui::{self, ComboBox, Panel, ScrollArea, Ui, ViewportCommand};
 use rfd::FileDialog;
 
@@ -34,6 +35,8 @@ enum Action {
 pub struct App {
     document: Document,
     saved: Document,
+    tracked: Document,
+    history: EditHistory<Document, egui::Id>,
     path: Option<PathBuf>,
     selected: Option<Id>,
     start: Option<Id>,
@@ -56,6 +59,8 @@ impl App {
         let mut app = Self {
             document: Document::default(),
             saved: Document::default(),
+            tracked: Document::default(),
+            history: EditHistory::default(),
             path: None,
             selected: None,
             start: None,
@@ -91,7 +96,9 @@ impl App {
         } else {
             Document::default()
         };
+        self.tracked = document.clone();
         self.document = document;
+        self.history = EditHistory::default();
         self.path = path;
         self.selected = None;
         self.start = None;
@@ -103,6 +110,47 @@ impl App {
         self.feedback = None;
         self.properties_open = false;
         self.library.open = false;
+    }
+
+    fn active_edit(ctx: &egui::Context) -> Option<egui::Id> {
+        ctx.dragged_id().or_else(|| {
+            ctx.text_edit_focused()
+                .then(|| ctx.memory(|memory| memory.focused()))
+                .flatten()
+        })
+    }
+
+    fn record_edit(&mut self, label: &str, group: Option<egui::Id>) {
+        self.history.keep_group(group);
+        if self.document != self.tracked {
+            let before = std::mem::replace(&mut self.tracked, self.document.clone());
+            self.history.record(label.to_owned(), before, group);
+        }
+    }
+
+    fn traverse_history(&mut self, redo: bool) {
+        let before = self.document.clone();
+        let recovered = if redo {
+            self.history.redo(before)
+        } else {
+            self.history.undo(before)
+        };
+        let Some(document) = recovered else { return };
+        self.tracked = document.clone();
+        self.document = document;
+        let has_block = |id| self.document.blocks.iter().any(|block| block.id == id);
+        self.selected = self
+            .selected
+            .filter(|&id| has_block(id) || self.document.flows.iter().any(|flow| flow.id == id));
+        self.start = self.start.filter(|&id| has_block(id));
+        self.end = self.end.filter(|&id| has_block(id));
+        if self.start.is_none() {
+            self.start_port = None;
+        }
+        if self.end.is_none() {
+            self.end_port = None;
+        }
+        self.sankey.document_changed();
     }
 
     fn request(&mut self, action: Action, ctx: &egui::Context) {
@@ -149,7 +197,9 @@ impl App {
         let Some(path) = path else { return false };
         match self.document.save(&path) {
             Ok(()) => {
+                // Keep history across saves, with dirty state based on the saved contents.
                 self.saved = self.document.clone();
+                self.history.keep_group(None);
                 self.feedback = Some(format!("Saved {}", path.display()));
                 self.path = Some(path);
                 true
@@ -200,7 +250,13 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         self.command_menus(ui);
         ui.horizontal_wrapped(|ui| {
-            for command in [Command::New, Command::Open, Command::Save] {
+            for command in [
+                Command::New,
+                Command::Open,
+                Command::Save,
+                Command::Undo,
+                Command::Redo,
+            ] {
                 self.command_button(ui, command, false);
             }
             self.examples_menu(ui);
@@ -803,6 +859,7 @@ impl eframe::App for App {
                     Ok(id) => {
                         self.selected = Some(id);
                         self.view = View::Diagram;
+                        self.record_edit("Insert block", None);
                     }
                     Err(error) => self.feedback = Some(error),
                 }
@@ -814,6 +871,7 @@ impl eframe::App for App {
             }
             None => {}
         }
+        self.record_edit("Edit document", Self::active_edit(&ctx));
         self.confirm(&ctx);
     }
 }
@@ -1380,6 +1438,112 @@ mod tests {
             harness.key_press(egui::Key::Escape);
             harness.run();
         }
+    }
+
+    #[test]
+    fn undo_restores_deleted_links_and_keeps_the_saved_baseline() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.balance.json");
+        let before = Document::example();
+        before.save(&path).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(Some(path.clone())));
+        let id = before
+            .blocks
+            .iter()
+            .find(|block| block.name == "Product split")
+            .unwrap()
+            .id;
+        harness.state_mut().selected = Some(id);
+        harness.key_press(egui::Key::Delete);
+        harness.run();
+        let deleted = harness.state().document.clone();
+        assert!(deleted.blocks.iter().all(|block| block.id != id));
+        assert!(
+            deleted
+                .flows
+                .iter()
+                .all(|flow| flow.from != id && flow.to != id)
+        );
+
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        harness.run();
+        assert_eq!(Document::open(&path).unwrap(), deleted);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(harness.state().document, before);
+        harness.get_by_label("Unsaved");
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::Z,
+        );
+        harness.run();
+        assert_eq!(harness.state().document, deleted);
+        assert!(harness.query_by_label("Unsaved").is_none());
+
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(harness.state().document, before);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        harness.run();
+        assert_eq!(harness.state().document, deleted);
+        assert!(harness.query_by_label("Unsaved").is_none());
+
+        harness.get_by_label("Undo").click();
+        harness.run();
+        harness.get_by_label("Add sink").click();
+        harness.run();
+        assert!(harness.state().history.redo_label().is_none());
+        harness.get_by_label("New").click();
+        harness.run();
+        harness.get_by_label("Discard").click();
+        harness.run();
+        assert_eq!(harness.state().document, Document::default());
+        assert!(harness.state().history.undo_label().is_none());
+    }
+
+    #[test]
+    fn a_drag_and_a_continuous_text_edit_each_make_one_history_step() {
+        let mut document = Document::default();
+        let id = document
+            .add_block(Role::Process, "Mixer".into(), [30.0, 40.0])
+            .unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(document.clone(), None, true);
+                app
+            });
+        let canvas = harness.get_by_label("Block Flow canvas").rect();
+        let start = canvas.min + egui::vec2(100.0, 64.0);
+        harness.drag_at(start);
+        harness.step();
+        for offset in [egui::vec2(16.0, 8.0), egui::vec2(40.0, 20.0)] {
+            harness.hover_at(start + offset);
+            harness.step();
+        }
+        harness.drop_at(start + egui::vec2(40.0, 20.0));
+        harness.run();
+        let moved = harness.state().document.clone();
+        assert_ne!(moved, document);
+        assert_eq!(harness.state().selected, Some(id));
+
+        harness.get_by_label("Block name").click();
+        harness.run();
+        for text in [" A", " B"] {
+            harness.event(egui::Event::Text(text.into()));
+            harness.run();
+        }
+        assert_ne!(harness.state().document, moved);
+        harness.get_by_label("Undo").click();
+        harness.run();
+        assert_eq!(harness.state().document, moved);
+        harness.get_by_label("Undo").click();
+        harness.run();
+        assert_eq!(harness.state().document, document);
+        assert!(harness.state().history.undo_label().is_none());
     }
 
     #[test]

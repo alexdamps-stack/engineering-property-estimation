@@ -486,6 +486,7 @@ name = "block-balance-desktop"
 version = "0.0.0"
 dependencies = [
  "block-balance",
+ "edit-history",
  "eframe",
  "egui_kittest",
  "engineering-desktop-style",
@@ -930,6 +931,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "edit-history"
+version = "0.0.0"
+
+[[package]]
 name = "eframe"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1291,6 +1296,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 name = "flowsheet-core"
 version = "0.0.0"
 dependencies = [
+ "edit-history",
  "property-packages",
  "serde",
  "serde_json",

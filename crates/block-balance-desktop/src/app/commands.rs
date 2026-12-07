@@ -15,6 +15,8 @@ pub(crate) enum Command {
     SaveAs,
     ExportCsv,
     ExportSvg,
+    Undo,
+    Redo,
     Delete,
     Diagram,
     Mass,
@@ -34,7 +36,7 @@ pub(crate) enum Command {
 
 const MENUS: &[(&str, &[Command])] = &[
     ("File", &[New, Open, Save, SaveAs, ExportCsv, ExportSvg]),
-    ("Edit", &[Delete]),
+    ("Edit", &[Undo, Redo, Delete]),
     ("View", &[Diagram, Mass, Energy, Table]),
     (
         "Insert",
@@ -60,6 +62,8 @@ impl Command {
             SaveAs => "Save as…",
             ExportCsv => "Export CSV…",
             ExportSvg => "Export SVG…",
+            Undo => "Undo",
+            Redo => "Redo",
             Delete => "Delete selected",
             Diagram => "Block Flow",
             Mass => "Mass Sankey",
@@ -85,10 +89,21 @@ impl Command {
             Save => (Modifiers::COMMAND, Key::S),
             SaveAs => (Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
             Search => (Modifiers::COMMAND, Key::K),
+            Undo => (Modifiers::COMMAND, Key::Z),
+            Redo => (Modifiers::COMMAND, Key::Y),
             Delete => (Modifiers::NONE, Key::Delete),
             _ => return None,
         };
         Some(KeyboardShortcut::new(modifiers, key))
+    }
+
+    fn take_shortcut(self, ctx: &Context) -> bool {
+        let alternate = matches!(self, Redo)
+            .then(|| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
+        alternate
+            .into_iter()
+            .chain(self.shortcut())
+            .any(|shortcut| ctx.input_mut(|input| input.consume_shortcut(&shortcut)))
     }
 
     fn view(self) -> Option<View> {
@@ -103,6 +118,8 @@ impl Command {
 
     fn disabled(self, app: &App) -> Option<&'static str> {
         match self {
+            Undo if app.history.undo_label().is_none() => Some("Nothing to undo."),
+            Redo if app.history.redo_label().is_none() => Some("Nothing to redo."),
             Delete if app.selected.is_none() => Some("Select a block or flow to delete."),
             MaterialFlow | EnergyFlow => {
                 let medium = self.medium();
@@ -263,12 +280,12 @@ impl App {
         {
             return;
         }
-        // Check the more specific binding before Save.
-        for command in [SaveAs, Save, New, Open, Search, Delete] {
-            if command
-                .shortcut()
-                .is_some_and(|key| ctx.input_mut(|input| input.consume_shortcut(&key)))
-            {
+        // Check more specific bindings before Save and Undo.
+        for command in [SaveAs, Save, New, Open, Search, Redo, Undo, Delete] {
+            if matches!(command, Undo | Redo) && ctx.dragged_id().is_some() {
+                continue;
+            }
+            if command.take_shortcut(ctx) {
                 self.execute(command, ctx, None, ctx.theme() == egui::Theme::Dark);
                 break;
             }
@@ -282,6 +299,7 @@ impl App {
         opener: Option<egui::Id>,
         dark: bool,
     ) {
+        self.record_edit("Edit document", Self::active_edit(ctx));
         if let Some(reason) = command.disabled(self) {
             self.feedback = Some(reason.into());
             return;
@@ -296,6 +314,7 @@ impl App {
             }
             ExportCsv => self.export(None, dark),
             ExportSvg => self.export(self.sankey_quantity(), dark),
+            Undo | Redo => self.traverse_history(matches!(command, Redo)),
             Delete => {
                 if let Some(id) = self.selected.take() {
                     self.document.remove(id);
@@ -346,6 +365,8 @@ impl App {
                 ))
             }
         }
+        self.record_edit(command.label(), None);
+        ctx.request_repaint();
     }
 
     pub(super) fn show_search(&mut self, ctx: &Context) {
