@@ -26,8 +26,8 @@ pub use separator_sizing::{
 // Liquid–liquid extractor (#189).
 pub mod extractor;
 pub use extractor::{
-    ExtractorInternals, ExtractorThermal, FeedPhase, LiquidExtractorResult, LiquidExtractorSpec,
-    MAX_EXTRACTOR_STAGES,
+    ExtractorInternals, ExtractorSizingEstimate, ExtractorSizingSpec, ExtractorStageLoad,
+    ExtractorThermal, FeedPhase, LiquidExtractorResult, LiquidExtractorSpec, MAX_EXTRACTOR_STAGES,
 };
 
 // Three-phase distillation column (#188).

@@ -1028,6 +1028,51 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     );
                     ui.end_row();
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
+                    if let Some(sizing) = &c.sizing {
+                        for (label, quantity, value) in [
+                            (
+                                "Preliminary cross-section",
+                                Quantity::Area,
+                                Some(sizing.required_cross_section_m2),
+                            ),
+                            (
+                                "Equivalent inside diameter",
+                                Quantity::Length,
+                                Some(sizing.equivalent_inside_diameter_m),
+                            ),
+                            (
+                                "Gross packed section volume",
+                                Quantity::Volume,
+                                sizing.packed_section_volume_m3,
+                            ),
+                        ] {
+                            if let Some(value) = value {
+                                ui.label(label);
+                                quantity_readout(ui, u, quantity, value, stale);
+                                ui.end_row();
+                            }
+                        }
+                        ui.label("Controlling stage (from feed)");
+                        result_value(ui, sizing.controlling_stage.to_string(), stale);
+                        ui.end_row();
+                        if let Some(load) = sizing
+                            .controlling_stage
+                            .checked_sub(1)
+                            .and_then(|stage| sizing.stage_loads.get(stage))
+                        {
+                            ui.label("Stage outlet load (extract / raffinate)");
+                            result_value(
+                                ui,
+                                format!(
+                                    "{} / {}",
+                                    format_quantity(u, Quantity::VolumeFlow, load.extract_m3_s),
+                                    format_quantity(u, Quantity::VolumeFlow, load.raffinate_m3_s),
+                                ),
+                                stale,
+                            );
+                            ui.end_row();
+                        }
+                    }
                     for (j, (e, f)) in c
                         .extract_flows_mol_s
                         .iter()

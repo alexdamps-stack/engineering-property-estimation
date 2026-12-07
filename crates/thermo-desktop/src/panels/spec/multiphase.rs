@@ -316,6 +316,34 @@ fn extractor_form(ui: &mut Ui, s: &mut LiquidExtractorSpec, u: UnitDisplay) {
     if let Some(index) = choice(ui, "Feed phase", current, &["Detect", "Heavy", "Light"]) {
         s.feed_phase = phases[index];
     }
+    if let Some(index) = choice(
+        ui,
+        "Preliminary sizing",
+        usize::from(s.sizing.is_some()),
+        &["Off", "Combined liquid loading"],
+    ) {
+        s.sizing = (index == 1).then(Default::default);
+    }
+    if let Some(basis) = &mut s.sizing {
+        opt_field(
+            ui,
+            "Permissible combined velocity",
+            &mut basis.permissible_combined_velocity_m_s,
+            Quantity::Velocity,
+            u,
+        );
+        opt_field(
+            ui,
+            "Liquid load factor",
+            &mut basis.liquid_load_factor,
+            Quantity::Factor,
+            u,
+        );
+        note_row(
+            ui,
+            "Enter a limit for the sum of extract and raffinate superficial velocities on the full internal area. Use a liquid load factor of 1 or greater.",
+        );
+    }
     note_row(
         ui,
         "Countercurrent LLE stages from the feed end: the feed enters stage 1, the solvent the last stage. Needs a VLLE/LLE package (PR, PR-BM, NRTL-IG).",

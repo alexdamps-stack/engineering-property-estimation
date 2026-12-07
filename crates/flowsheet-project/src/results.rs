@@ -898,6 +898,9 @@ pub struct LiquidExtractorProfile {
     pub duty_w: f64,
     pub packed_height_m: Option<f64>,
     pub iterations: usize,
+    /// Preliminary contact-section sizing, if requested and available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<flowsheet_core::units::multiphase::ExtractorSizingEstimate>,
 }
 
 impl LiquidExtractorProfile {
@@ -911,6 +914,7 @@ impl LiquidExtractorProfile {
             .copied()
             .chain([self.duty_w])
             .chain(self.packed_height_m)
+            .chain(self.sizing.iter().flat_map(|estimate| estimate.numbers()))
     }
 }
 
@@ -926,6 +930,7 @@ impl From<&flowsheet_core::units::multiphase::LiquidExtractorResult> for LiquidE
             duty_w: r.duty_w,
             packed_height_m: r.packed_height_m,
             iterations: r.iterations,
+            sizing: r.sizing.clone(),
         }
     }
 }

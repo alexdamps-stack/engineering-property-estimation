@@ -17,9 +17,9 @@ use flowsheet_core::units::columns::packing::{
 };
 use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizingBasis;
 use flowsheet_core::units::multiphase::{
-    DecanterReflux, DecanterSizingBasis, DecanterSpec, ExtractorInternals, ExtractorThermal,
-    FeedPhase, LiquidExtractorSpec, MultiphaseSeparatorSpec, PhaseReflux, ThreePhaseColumnSpec,
-    ThreePhaseSeparatorSizingSpec,
+    DecanterReflux, DecanterSizingBasis, DecanterSpec, ExtractorInternals, ExtractorSizingSpec,
+    ExtractorThermal, FeedPhase, LiquidExtractorSpec, MultiphaseSeparatorSpec, PhaseReflux,
+    ThreePhaseColumnSpec, ThreePhaseSeparatorSizingSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,8 @@ pub(crate) enum MultiphaseRecord {
         thermal: ExtractorThermalRecord,
         #[serde(default)]
         feed_phase: FeedPhaseRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ExtractorSizingSpec>,
     },
 }
 
@@ -287,6 +289,7 @@ impl MultiphaseRecord {
                 internals,
                 pressure_pa,
                 thermal,
+                sizing,
                 ..
             } => {
                 let mut out: Vec<f64> = pressure_pa.iter().copied().collect();
@@ -304,6 +307,10 @@ impl MultiphaseRecord {
                     {
                         out.push(*h);
                     }
+                }
+                if let Some(sizing) = sizing {
+                    out.extend(sizing.permissible_combined_velocity_m_s);
+                    out.extend(sizing.liquid_load_factor);
                 }
                 out
             }
@@ -393,6 +400,7 @@ impl From<&MultiphaseSpec> for MultiphaseRecord {
                     FeedPhase::Heavy => FeedPhaseRecord::Heavy,
                     FeedPhase::Light => FeedPhaseRecord::Light,
                 },
+                sizing: e.sizing,
             },
         }
     }
@@ -448,6 +456,7 @@ impl TryFrom<MultiphaseRecord> for MultiphaseSpec {
                 pressure_pa,
                 thermal,
                 feed_phase,
+                sizing,
             } => Self::LiquidExtractor(LiquidExtractorSpec {
                 internals: internals.into(),
                 pressure_pa,
@@ -462,6 +471,7 @@ impl TryFrom<MultiphaseRecord> for MultiphaseSpec {
                     FeedPhaseRecord::Heavy => FeedPhase::Heavy,
                     FeedPhaseRecord::Light => FeedPhase::Light,
                 },
+                sizing,
             }),
         })
     }
@@ -489,6 +499,7 @@ mod tests {
                 temperature_k: Some(310.0),
             },
             feed_phase: FeedPhase::Heavy,
+            sizing: None,
         });
         round_trip(LiquidExtractorSpec {
             internals: ExtractorInternals::Packed(PackedSectionSpec {
@@ -502,6 +513,10 @@ mod tests {
             pressure_pa: Some(1e5),
             thermal: ExtractorThermal::Adiabatic,
             feed_phase: FeedPhase::Light,
+            sizing: Some(ExtractorSizingSpec {
+                permissible_combined_velocity_m_s: Some(0.01),
+                liquid_load_factor: Some(1.2),
+            }),
         });
     }
 
