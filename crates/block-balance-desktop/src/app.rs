@@ -1989,13 +1989,14 @@ mod tests {
         let id = feed.id;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            harness.run();
-            if let Some(result) = harness
-                .state()
-                .property_worker
-                .result()
-                .and_then(|result| result.state(id))
-            {
+            // The worker can request a repaint during any frame. Step until the
+            // result arrives without requiring the UI to settle between polls.
+            harness.step();
+            let worker = &harness.state().property_worker;
+            assert!(worker.error().is_none(), "{:?}", worker.error());
+            if let Some(results) = worker.result() {
+                assert!(results.setup_error.is_none(), "{:?}", results.setup_error);
+                let result = results.state(id).expect("Missing feed property result");
                 assert!(result.is_ok(), "{result:?}");
                 break;
             }
