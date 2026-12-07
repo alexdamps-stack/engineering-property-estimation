@@ -2,12 +2,16 @@
 
 use std::{ops::ControlFlow, time::Duration};
 
-use eframe::egui::{self, Button, ScrollArea, Ui};
+use eframe::egui::{self, Button, Id, ScrollArea, Ui};
 use flowsheet_project::{
     InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
 };
 
 use crate::editor::Editor;
+
+fn run_group() -> Id {
+    Id::unique("PI inventory run")
+}
 
 #[derive(Default)]
 pub(crate) struct InventoryControlSession {
@@ -21,23 +25,35 @@ pub(crate) fn show(ctx: &egui::Context, open: &mut bool, editor: &mut Editor) {
         *open = false;
         return;
     }
-    let session = &mut editor.inventory_control_session;
-    let study = &mut editor.inventory_control;
+    let mut session = std::mem::take(&mut editor.inventory_control_session);
     egui::Window::new("PI inventory study")
         .open(open)
         .collapsible(false)
         .default_width(440.0)
-        .show(ctx, |ui| session.contents(ui, study));
+        .show(ctx, |ui| session.contents(ui, editor));
     if !*open {
-        session.running = false;
+        session.pause();
     }
+    editor.inventory_control_session = session;
 }
 
 impl InventoryControlSession {
-    fn contents(&mut self, ui: &mut Ui, saved: &mut Option<InventoryControlStudy>) {
-        let Some(study) = *saved else {
+    pub(crate) fn pause(&mut self) {
+        self.running = false;
+    }
+
+    pub(crate) fn run_edit_group(&self) -> Option<Id> {
+        self.running.then(run_group)
+    }
+
+    fn contents(&mut self, ui: &mut Ui, editor: &mut Editor) {
+        let Some(study) = editor.inventory_control else {
             if ui.button("Add PI inventory example").clicked() {
-                *saved = Some(InventoryControlStudy::example());
+                editor.set_inventory_control(
+                    "add PI inventory study",
+                    None,
+                    InventoryControlStudy::example(),
+                );
             }
             return;
         };
@@ -61,13 +77,14 @@ impl InventoryControlSession {
         let mut setpoint = spec.setpoint_mol.mol();
         let scale = spec.full_scale_inventory_mol.mol();
         ui.horizontal(|ui| {
-            ui.label("Setpoint (mol)");
+            let label = ui.label("Setpoint (mol)");
             ui.add_enabled(
                 !self.running,
                 crate::units::decimal_drag(ui, &mut setpoint)
                     .range(0.0..=scale)
                     .speed(scale / 200.0),
             )
+            .labelled_by(label.id)
             .on_hover_text("Changing the setpoint resets the trajectory to time zero.");
         });
         if setpoint != spec.setpoint_mol.mol() {
@@ -80,7 +97,11 @@ impl InventoryControlSession {
                     })
                 }) {
                 Ok(study) => {
-                    *saved = Some(study);
+                    editor.set_inventory_control(
+                        "change PI inventory setpoint",
+                        crate::editor::edit_field(ui.ctx()),
+                        study,
+                    );
                     self.error = None;
                     ui.ctx().request_repaint();
                     return;
@@ -115,17 +136,21 @@ impl InventoryControlSession {
         if reset {
             self.running = false;
             self.error = None;
-            *saved = Some(study.reset());
+            editor.set_inventory_control("reset PI inventory study", None, study.reset());
             ui.ctx().request_repaint();
             return;
         }
         if single_step || self.running {
-            let budget = if self.running { 4 } else { 1 };
+            let (label, group, budget) = if self.running {
+                ("run PI inventory study", Some(run_group()), 4)
+            } else {
+                ("step PI inventory study", None, 1)
+            };
             self.error = run
                 .advance(budget, |_| ControlFlow::Continue(()))
                 .err()
                 .map(|e| e.to_string());
-            *saved = Some(run.checkpoint());
+            editor.set_inventory_control(label, group, run.checkpoint());
             if self.error.is_some() || run.progress().is_complete() {
                 self.running = false;
             }

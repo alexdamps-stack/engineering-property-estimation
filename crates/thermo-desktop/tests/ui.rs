@@ -1504,6 +1504,95 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
 }
 
 #[test]
+fn desktop_pi_inventory_edits_share_the_topology_history() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let before = h
+        .state_mut()
+        .editor_mut()
+        .add_unit_at(UnitKind::Product, Pos2::ZERO);
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_label("PI inventory study…").click();
+    h.run();
+    h.get_by_label("Add PI inventory example").click();
+    h.run();
+    let study = |h: &Harness<FlowsheetApp>| h.state().editor().inventory_control;
+    let initial = study(&h).unwrap();
+    let undo = |h: &mut Harness<FlowsheetApp>| {
+        key_with_modifiers(h, Key::Z, Modifiers::COMMAND);
+    };
+    let redo = |h: &mut Harness<FlowsheetApp>| {
+        key_with_modifiers(h, Key::Y, Modifiers::COMMAND);
+    };
+    undo(&mut h);
+    h.get_by_label("Add PI inventory example");
+    assert!(h.state().editor().fs.unit(before).is_some());
+    redo(&mut h);
+    assert_eq!(study(&h), Some(initial));
+
+    h.get_by_label("Step once").click();
+    h.run();
+    let advanced = study(&h);
+    h.get_by_label("Committed steps: 1 / 20");
+    undo(&mut h);
+    assert_eq!(study(&h), Some(initial));
+    redo(&mut h);
+    assert_eq!(study(&h), advanced);
+
+    let setpoint = h
+        .get_by_role_and_label(Role::SpinButton, "Setpoint (mol)")
+        .rect()
+        .center();
+    drag(&mut h, setpoint, setpoint + vec2(20.0, 0.0));
+    let changed = study(&h).unwrap();
+    assert_ne!(changed.spec().setpoint_mol, initial.spec().setpoint_mol);
+    h.get_by_label("Committed steps: 0 / 20");
+    let after = h
+        .state_mut()
+        .editor_mut()
+        .add_unit_at(UnitKind::Product, egui::pos2(230.0, 0.0));
+    h.run();
+    undo(&mut h);
+    assert!(h.state().editor().fs.unit(after).is_none());
+    assert_eq!(study(&h), Some(changed));
+    undo(&mut h);
+    assert_eq!(study(&h), advanced);
+    redo(&mut h);
+    assert_eq!(study(&h), Some(changed));
+    redo(&mut h);
+    assert!(h.state().editor().fs.unit(after).is_some());
+
+    h.get_by_label("Run study").click();
+    h.step();
+    h.get_by_label("Pause study").click();
+    h.run();
+    let paused = study(&h);
+    assert_ne!(paused, Some(changed));
+    assert!(!paused.unwrap().resume().unwrap().progress().is_complete());
+    undo(&mut h);
+    assert_eq!(study(&h), Some(changed));
+    redo(&mut h);
+    assert_eq!(study(&h), paused);
+
+    h.get_by_label("Run study").click();
+    h.run();
+    let complete = study(&h);
+    h.get_by_label("Committed steps: 20 / 20");
+    undo(&mut h);
+    assert_eq!(study(&h), paused);
+    redo(&mut h);
+    assert_eq!(study(&h), complete);
+    h.get_by_label("Reset study").click();
+    h.run();
+    assert_eq!(study(&h), Some(changed));
+    undo(&mut h);
+    assert_eq!(study(&h), complete);
+    redo(&mut h);
+    assert_eq!(study(&h), Some(changed));
+}
+
+#[test]
 fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Tools")
