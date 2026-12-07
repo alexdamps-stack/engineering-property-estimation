@@ -100,9 +100,10 @@ impl Command {
     fn take_shortcut(self, ctx: &Context) -> bool {
         let alternate = matches!(self, Redo)
             .then(|| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
-        alternate.into_iter().chain(self.shortcut()).any(|shortcut| {
-            ctx.input_mut(|input| input.consume_shortcut(&shortcut))
-        })
+        alternate
+            .into_iter()
+            .chain(self.shortcut())
+            .any(|shortcut| ctx.input_mut(|input| input.consume_shortcut(&shortcut)))
     }
 
     fn view(self) -> Option<View> {
