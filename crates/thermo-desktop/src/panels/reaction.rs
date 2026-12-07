@@ -169,7 +169,9 @@ impl ReactionEditor {
                                     edit = "add reaction to set";
                                 }
                             }
-                        });
+                        })
+                        .response
+                        .accessible_name("Add existing reaction");
                 }
             });
             ids.clone_from(&library.sets()[&id].reactions);
@@ -434,6 +436,7 @@ fn catalog_choice(
             }
         })
         .response
+    .accessible_name("Add from reaction database")
         .on_hover_text(
             "Copies the balanced equation. Enter any conversion or rate inputs required by this reactor.",
         );
@@ -620,6 +623,7 @@ pub(super) fn yields_form(
                             .clamp_existing_to_range(false)
                             .max_decimals(6),
                     )
+                    .accessible_name(format!("{id} yield weight"))
                     .changed();
                 if edited {
                     set_entry(yields, id, y);
@@ -629,7 +633,11 @@ pub(super) fn yields_form(
                 } else {
                     String::new()
                 });
-                if ui.checkbox(&mut inert, "").changed() {
+                if ui
+                    .checkbox(&mut inert, "")
+                    .accessible_name(format!("{id} inert"))
+                    .changed()
+                {
                     inerts.retain(|c| c != id);
                     if inert {
                         inerts.push(id.clone());
@@ -662,7 +670,8 @@ fn correlation_row(ui: &mut Ui, label: &str, c: &mut Correlation) {
             ("c", &mut c.c),
             ("d", &mut c.d),
         ] {
-            ui.add(scientific(ui, v).prefix(format!("{name} ")));
+            ui.add(scientific(ui, v).prefix(format!("{name} ")))
+                .accessible_name(format!("{label} coefficient {name}"));
         }
     });
     ui.end_row();
@@ -901,13 +910,14 @@ fn kinetic_rows(ui: &mut Ui, r: &mut KineticReaction, components: &[String], the
                 adsorption.push(LhhwTerm::default());
             }
             ui.end_row();
-            ui.label("Exponent m");
+            let label = ui.label("Exponent m");
             ui.add(
                 crate::units::decimal_drag(ui, exponent)
                     .speed(0.1)
                     .range(0.0..=f64::MAX)
                     .clamp_existing_to_range(false),
-            );
+            )
+            .labelled_by(label.id);
             ui.end_row();
         }
     }
