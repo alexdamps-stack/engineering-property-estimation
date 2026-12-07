@@ -449,6 +449,9 @@ impl ModelBuilder {
         if self.source.is_some() {
             self.source_editor(ui, Some(&assembly), &mut edit);
         } else {
+            if diagnostic.is_some() {
+                starter_checklist(ui, &assembly);
+            }
             let wide = ui.available_width() >= 1030.0;
             let mut inspector_menu = None;
             if !wide {
@@ -573,21 +576,36 @@ impl ModelBuilder {
     fn palette(&mut self, ui: &mut Ui, items: &[PaletteEntry], edit: &mut Option<Edit>) {
         ui.set_min_width(155.0);
         section_heading(ui, "Modules");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.filter)
-                .hint_text("Search modules")
-                .desired_width(155.0),
-        )
-        .accessible_name("Search modules");
+        let search = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("Search modules")
+                    .desired_width(155.0),
+            )
+            .accessible_name("Search modules");
         let filter = self.filter.trim().to_lowercase();
+        let mut matches = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.name().to_lowercase().contains(&filter)
+                    || item.visual_kind().label().to_lowercase().contains(&filter)
+            })
+            .peekable();
+        if matches.peek().is_none() {
+            ui.label("No modules match. Clear the filter to see all modules.");
+            if ui.button("Clear filter").clicked() {
+                self.filter.clear();
+                search.request_focus();
+                ui.request_repaint();
+            }
+            return;
+        }
         ScrollArea::vertical()
             .id_salt("module_catalog")
             .max_height(ui.available_height().clamp(150.0, 620.0))
             .show(ui, |ui| {
-                for (index, item) in items.iter().enumerate().filter(|(_, item)| {
-                    item.name().to_lowercase().contains(&filter)
-                        || item.visual_kind().label().to_lowercase().contains(&filter)
-                }) {
+                for (index, item) in matches {
                     let id = ui.scope_id().with(index);
                     let name = item.name();
                     let visual = item.visual_kind();
@@ -638,6 +656,15 @@ impl ModelBuilder {
                 if let Some(module) = module {
                     self.instance_form(ui, assembly, module, catalog, ed.display(), edit);
                 }
+                if !assembly.exposed_parameters.is_empty() {
+                    ui.separator();
+                    section_heading(ui, "Exposed on User unit");
+                    for parameter in &assembly.exposed_parameters {
+                        if let Some(module) = instance(assembly, parameter.module) {
+                            ui.label(format!("{} · {}", module.name, parameter.name));
+                        }
+                    }
+                }
                 if !assembly.modules.is_empty() {
                     ui.separator();
                     self.connection_form(ui, assembly, edit);
@@ -676,6 +703,7 @@ impl ModelBuilder {
         edit: &mut Option<Edit>,
     ) {
         section_heading(ui, &module.name);
+        law_relation(ui, assembly, module);
         if matches!(
             module.kind,
             ModuleKind::ProcessInlet | ModuleKind::ProcessOutlet
@@ -1117,6 +1145,90 @@ fn endpoint_label(assembly: &ModuleAssemblySpec, end: ModuleEndpoint) -> String 
     let name =
         instance(assembly, end.module).map_or("Missing module", |module| module.name.as_str());
     format!("{name} · {}", port_label(end.port))
+}
+
+fn starter_checklist(ui: &mut Ui, assembly: &ModuleAssemblySpec) {
+    egui::CollapsingHeader::new("Starter heater checklist")
+        .default_open(assembly.modules.is_empty() && ui.available_height() > 350.0)
+        .show(ui, |ui| {
+            ui.label("The assembly models a heater with one process inlet and outlet and a calculated heat duty.");
+            ui.small("Connect a Feed and Product on the flowsheet. When the assembly is ready, choose Back to flowsheet and Solve (F5).");
+            let starter = ModuleAssemblySpec::heater_starter();
+            let placed = |role| assembly.modules.iter().find(|module| match role {
+                ModuleKind::HeatTransferLaw => matches!(module.kind, ModuleKind::HeatTransferLaw | ModuleKind::Authored { .. }),
+                _ => module.kind == role,
+            });
+            ScrollArea::vertical()
+                .id_salt("starter_heater_checklist")
+                .max_height((ui.available_height() * 0.3).clamp(54.0, 170.0))
+                .show(ui, |ui| {
+                    for kind in BUILT_INS {
+                        let task = if placed(kind).is_some() { "Placed" } else { "Add" };
+                        ui.label(format!("{task} {}", kind.label()));
+                    }
+                    for link in &starter.links {
+                        let from = instance(&starter, link.from.module).expect("starter source");
+                        let to = instance(&starter, link.to.module).expect("starter destination");
+                        let linked = placed(from.kind).zip(placed(to.kind)).is_some_and(|(source, target)| {
+                            assembly.links.contains(&ModuleLink {
+                                from: ModuleEndpoint { module: source.id, port: link.from.port },
+                                to: ModuleEndpoint { module: target.id, port: link.to.port },
+                            })
+                        });
+                        let task = if linked { "Connected" } else { "Connect" };
+                        ui.label(format!(
+                            "{task} {} · {} to {} · {}",
+                            from.name, link.from.port.label(), to.name, link.to.port.label()
+                        ));
+                    }
+                });
+        });
+}
+
+pub(crate) fn assembly_law_summary(ui: &mut Ui, assembly: &ModuleAssemblySpec) {
+    if let Some(module) = assembly.modules.iter().find(|module| {
+        matches!(
+            module.kind,
+            ModuleKind::HeatTransferLaw | ModuleKind::Authored { .. }
+        )
+    }) {
+        section_heading(ui, "Heat-transfer law");
+        law_relation(ui, assembly, module);
+    }
+}
+
+fn law_relation(ui: &mut Ui, assembly: &ModuleAssemblySpec, module: &ModuleInstance) {
+    match module.kind {
+        ModuleKind::HeatTransferLaw => {
+            ui.strong("Relation");
+            ui.monospace(source::HEATER_EQUATION);
+        }
+        ModuleKind::Authored { definition } => {
+            if let Some(definition) = assembly
+                .definitions
+                .iter()
+                .find(|item| item.id == definition)
+            {
+                ui.label(format!("Definition · {}", definition.name));
+                egui::CollapsingHeader::new("Relation")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ScrollArea::vertical()
+                            .id_salt(("law_relation", module.id))
+                            .max_height(105.0)
+                            .show(ui, |ui| {
+                                for line in definition.implementation.source().lines() {
+                                    let code = line.split('#').next().unwrap_or("").trim();
+                                    if !code.is_empty() {
+                                        ui.monospace(code);
+                                    }
+                                }
+                            });
+                    });
+            }
+        }
+        _ => {}
+    }
 }
 
 fn direction_label(direction: PortDirection) -> &'static str {
