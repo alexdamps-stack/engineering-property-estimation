@@ -4016,6 +4016,7 @@ fn desktop_equation_model_loads_a_starter_and_solves_it() {
 #[test]
 fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::UserUnitSpec;
     use flowsheet_core::units::simple_logical::module_assembly::ModuleKind;
@@ -4193,6 +4194,45 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
 
     h.get_by_label("Edit module source").click();
     h.run();
+    let invalid_source = "else => unknown_value";
+    replace_source(&mut h, invalid_source);
+    for (role, label) in [
+        (Role::Tab, "Properties"),
+        (Role::Button, "Back to flowsheet"),
+    ] {
+        h.get_by_role_and_label(role, label).click();
+        h.run();
+        h.get_by_role_and_label(Role::Tab, "Model builder").click();
+        h.run();
+        assert_eq!(
+            h.get_by_role_and_label(Role::MultilineTextInput, "Module implementation source")
+                .accesskit_node()
+                .data()
+                .value(),
+            Some(invalid_source)
+        );
+    }
+    key(&mut h, Key::F11);
+    h.get_by_role_and_label(Role::Tab, "Flowsheet");
+    h.get_by_role_and_label(Role::Tab, "Model builder").click();
+    h.run();
+    key_with_modifiers(&mut h, Key::O, Modifiers::COMMAND);
+    h.get_by_label("Unsaved module source");
+    h.get_by_label("Keep editing").click();
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::MultilineTextInput, "Module implementation source")
+            .accesskit_node()
+            .data()
+            .value(),
+        Some(invalid_source)
+    );
+    h.get_by_label("Cancel source edit").click();
+    h.run();
+    assert!(h.get_by_label("Edit module source").is_focused());
+
+    h.get_by_label("Edit module source").click();
+    h.run();
     replace_source(&mut h, "else => error Heater law outside calibrated range");
     h.get_by_label("Save to module library").click();
     h.run();
@@ -4205,6 +4245,24 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
         .click();
     h.run();
     h.get_by_role_and_label(Role::MultilineTextInput, "Module implementation source");
+
+    replace_source(&mut h, invalid_source);
+    key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
+    for label in ["methane", "Choose property model", "PR-BM", "Create"] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    h.get_by_label("Unsaved module source");
+    h.get_by_label("Discard source draft and continue").click();
+    h.run();
+    assert!(h.state().editor().fs.unit(unit).is_some());
+    h.get_by_role(Role::Dialog).get_by_label("Discard").click();
+    h.run();
+    assert!(
+        h.query_by_role_and_label(Role::Tab, "Model builder")
+            .is_none()
+    );
+    assert!(h.state().editor().fs.unit(unit).is_none());
 
     let mut app = FlowsheetApp::with_file(path.clone());
     let other = app
