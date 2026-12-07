@@ -5,8 +5,8 @@ use block_balance::{
     curve,
 };
 use eframe::egui::{
-    Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
-    vec2,
+    self, Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui,
+    Vec2, vec2,
 };
 
 const BLOCK_SIZE: Vec2 = vec2(140.0, 52.0);
@@ -159,13 +159,14 @@ pub fn draw_bfd(
     document: &mut Document,
     evaluation: &Evaluation,
     selected: &mut Option<Id>,
-) {
+) -> egui::Response {
     if document.blocks.is_empty() {
         ui.heading("Block Flow");
         ui.label("Add process blocks, sources and sinks, or open an example.");
-        return;
+        return ui.allocate_response(ui.available_size(), Sense::click());
     }
-    ScrollArea::both().id_salt("bfd_scroll").show(ui, |ui| {
+    let scroll_area = ScrollArea::both().id_salt("bfd_scroll");
+    let content = scroll_area.show(ui, |ui| {
         let blocks: BTreeMap<_, _> = document
             .blocks
             .iter()
@@ -230,7 +231,7 @@ pub fn draw_bfd(
                 text_color,
             );
         }
-        if response.clicked() {
+        if response.clicked() || response.secondary_clicked() {
             *selected = response.interact_pointer_pos().and_then(|point| {
                 nearest(
                     flows
@@ -240,6 +241,7 @@ pub fn draw_bfd(
                 )
             });
         }
+        let mut menu_anchor = response;
         for block in &mut document.blocks {
             let layout = &blocks[&block.id];
             let rect = layout.rect.translate(origin.to_vec2());
@@ -248,7 +250,10 @@ pub fn draw_bfd(
                 ui.scope_id().with(("block", block.id)),
                 Sense::click_and_drag(),
             );
-            if control.clicked() || control.dragged() {
+            if control.secondary_clicked() || control.context_menu_opened() {
+                menu_anchor = control.clone();
+            }
+            if control.clicked() || control.secondary_clicked() || control.dragged() {
                 *selected = Some(block.id);
             }
             if control.dragged() {
@@ -306,7 +311,9 @@ pub fn draw_bfd(
             }
             control.on_hover_text(&block.name);
         }
+        menu_anchor
     });
+    content.inner
 }
 
 fn flow_label(flow: &Flow, evaluation: &Evaluation) -> String {

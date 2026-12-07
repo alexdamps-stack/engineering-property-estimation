@@ -1,0 +1,437 @@
+use block_balance::{
+    Chart, Direction, Endpoint, FlowMedium, Id, ProcessExample, Quantity, Role, Status,
+};
+use eframe::egui::{self, Context, Key, KeyboardShortcut, Modifiers, Response, Ui};
+use engineering_desktop_style::commands::{command_button, shortcuts_available};
+
+use super::{Action, App, View, block_position};
+use Command::*;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Command {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    ExportCsv,
+    ExportSvg,
+    Delete,
+    Diagram,
+    Mass,
+    Energy,
+    Table,
+    AddProcess,
+    AddSource,
+    AddSink,
+    MaterialFlow,
+    EnergyFlow,
+    Library,
+    Properties,
+    Search,
+    Example,
+    Plant(ProcessExample),
+}
+
+const MENUS: &[(&str, &[Command])] = &[
+    ("File", &[New, Open, Save, SaveAs, ExportCsv, ExportSvg]),
+    ("Edit", &[Delete]),
+    ("View", &[Diagram, Mass, Energy, Table]),
+    (
+        "Insert",
+        &[
+            AddProcess,
+            AddSource,
+            AddSink,
+            MaterialFlow,
+            EnergyFlow,
+            Library,
+        ],
+    ),
+    ("Tools", &[Properties]),
+    ("Help", &[Search]),
+];
+
+impl Command {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            New => "New",
+            Open => "Open…",
+            Save => "Save",
+            SaveAs => "Save as…",
+            ExportCsv => "Export CSV…",
+            ExportSvg => "Export SVG…",
+            Delete => "Delete selected",
+            Diagram => "Block Flow",
+            Mass => "Mass Sankey",
+            Energy => "Energy Sankey",
+            Table => "Balance Table",
+            AddProcess => "Add process block",
+            AddSource => "Add source",
+            AddSink => "Add sink",
+            MaterialFlow => "Add material flow",
+            EnergyFlow => "Add energy flow",
+            Library => "Block library…",
+            Properties => "Process properties…",
+            Search => "Command search…",
+            Example => "Basic balance",
+            Plant(example) => example.label(),
+        }
+    }
+
+    fn shortcut(self) -> Option<KeyboardShortcut> {
+        let (modifiers, key) = match self {
+            New => (Modifiers::COMMAND, Key::N),
+            Open => (Modifiers::COMMAND, Key::O),
+            Save => (Modifiers::COMMAND, Key::S),
+            SaveAs => (Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
+            Search => (Modifiers::COMMAND, Key::K),
+            Delete => (Modifiers::NONE, Key::Delete),
+            _ => return None,
+        };
+        Some(KeyboardShortcut::new(modifiers, key))
+    }
+
+    fn view(self) -> Option<View> {
+        match self {
+            Diagram => Some(View::Diagram),
+            Mass => Some(View::Mass),
+            Energy => Some(View::Energy),
+            Table => Some(View::Table),
+            _ => None,
+        }
+    }
+
+    fn disabled(self, app: &App) -> Option<&'static str> {
+        match self {
+            Delete if app.selected.is_none() => Some("Select a block or flow to delete."),
+            MaterialFlow | EnergyFlow => {
+                let medium = self.medium();
+                match app.connection() {
+                    None => Some("Choose an outlet and inlet to connect."),
+                    Some((from, to)) if !app.document.can_connect_ports(from, to, medium) => {
+                        Some("Choose different blocks and compatible, unconnected ports.")
+                    }
+                    _ => None,
+                }
+            }
+            ExportSvg => {
+                let Some(quantity) = app.sankey_quantity() else {
+                    return Some("Open a Mass or Energy Sankey to export SVG.");
+                };
+                let evaluation = app
+                    .document
+                    .evaluate_with_properties(app.property_worker.result());
+                svg_disabled(&Chart::new(&app.document, &evaluation, quantity))
+            }
+            _ => None,
+        }
+    }
+
+    fn medium(self) -> FlowMedium {
+        if matches!(self, MaterialFlow) {
+            FlowMedium::Material
+        } else {
+            FlowMedium::Energy
+        }
+    }
+}
+
+pub(crate) fn svg_disabled(chart: &Chart) -> Option<&'static str> {
+    (chart.status != Status::Closed || chart.ribbons.is_empty())
+        .then_some("The selected Sankey needs a closed balance and at least one nonzero rate.")
+}
+
+fn all() -> impl Iterator<Item = Command> {
+    MENUS
+        .iter()
+        .flat_map(|(_, commands)| commands.iter().copied())
+        .chain(examples())
+}
+
+fn examples() -> impl Iterator<Item = Command> {
+    std::iter::once(Example).chain(
+        ProcessExample::PLANTS
+            .into_iter()
+            .chain(ProcessExample::power_to_liquid())
+            .map(Plant),
+    )
+}
+
+impl App {
+    fn sankey_quantity(&self) -> Option<Quantity> {
+        match self.view {
+            View::Mass => Some(Quantity::Mass),
+            View::Energy => Some(Quantity::Energy),
+            _ => None,
+        }
+    }
+
+    fn connection(&self) -> Option<(Endpoint, Endpoint)> {
+        let endpoint = |id, port: Option<usize>, direction| {
+            let block = self
+                .document
+                .blocks
+                .iter()
+                .find(|block| Some(block.id) == id)?;
+            if block.template.is_none() {
+                return Some(Endpoint::block(block.id));
+            }
+            let candidate = |index| Endpoint {
+                block: block.id,
+                port: Some(index),
+            };
+            if let Some(port) =
+                port.filter(|&index| self.document.port_is_free(candidate(index), direction))
+            {
+                return Some(candidate(port));
+            }
+            let mut available = block
+                .template
+                .as_ref()?
+                .ports
+                .iter()
+                .enumerate()
+                .filter(|(_, port)| port.direction == direction)
+                .map(|(index, _)| index)
+                .map(candidate)
+                .filter(|&port| self.document.port_is_free(port, direction));
+            let first = available.next()?;
+            available.next().is_none().then_some(first)
+        };
+        Some((
+            endpoint(self.start, self.start_port, Direction::Outlet)?,
+            endpoint(self.end, self.end_port, Direction::Inlet)?,
+        ))
+    }
+
+    pub(super) fn command_menus(&mut self, ui: &mut Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            for &(label, commands) in MENUS {
+                ui.menu_button(label, |ui| {
+                    for &command in commands {
+                        self.command_button(ui, command, true);
+                    }
+                    if label == "File" {
+                        self.examples_menu(ui);
+                    }
+                });
+            }
+        });
+    }
+
+    pub(super) fn examples_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("Examples", |ui| {
+            for command in examples() {
+                self.command_button(ui, command, true);
+            }
+        });
+    }
+
+    pub(super) fn command_button(&mut self, ui: &mut Ui, command: Command, menu: bool) {
+        let response = command_button(
+            ui,
+            command.label(),
+            command.shortcut(),
+            command.disabled(self),
+            menu,
+            command.view() == Some(self.view),
+        );
+        if response.clicked() {
+            self.execute(command, ui.ctx(), Some(response.id), ui.visuals().dark_mode);
+        }
+    }
+
+    pub(super) fn diagram_menu(&mut self, response: &Response) {
+        response.context_menu(|ui| {
+            let commands: &[Command] = if self.selected.is_some() {
+                &[Delete, Search]
+            } else {
+                &[AddProcess, AddSource, AddSink, Search]
+            };
+            for &command in commands {
+                self.command_button(ui, command, true);
+            }
+        });
+    }
+
+    pub(super) fn shortcuts(&mut self, ctx: &Context) {
+        if self.pending.is_some()
+            || self.search.is_some()
+            || self.properties_open
+            || self.library.open
+            || !shortcuts_available(ctx)
+        {
+            return;
+        }
+        // Check the more specific binding before Save.
+        for command in [SaveAs, Save, New, Open, Search, Delete] {
+            if command
+                .shortcut()
+                .is_some_and(|key| ctx.input_mut(|input| input.consume_shortcut(&key)))
+            {
+                self.execute(command, ctx, None, ctx.theme() == egui::Theme::Dark);
+                break;
+            }
+        }
+    }
+
+    pub(super) fn execute(
+        &mut self,
+        command: Command,
+        ctx: &Context,
+        opener: Option<egui::Id>,
+        dark: bool,
+    ) {
+        if let Some(reason) = command.disabled(self) {
+            self.feedback = Some(reason.into());
+            return;
+        }
+        match command {
+            New => self.request(Action::New, ctx),
+            Open => self.request(Action::Open, ctx),
+            Example => self.request(Action::Example, ctx),
+            Plant(example) => self.request(Action::ProcessExample(example), ctx),
+            Save | SaveAs => {
+                self.save(matches!(command, SaveAs));
+            }
+            ExportCsv => self.export(None, dark),
+            ExportSvg => self.export(self.sankey_quantity(), dark),
+            Delete => {
+                if let Some(id) = self.selected.take() {
+                    self.document.remove(id);
+                    if self.start == Some(id) {
+                        self.start = None;
+                        self.start_port = None;
+                    }
+                    if self.end == Some(id) {
+                        self.end = None;
+                        self.end_port = None;
+                    }
+                }
+            }
+            Diagram | Mass | Energy | Table => self.view = command.view().unwrap(),
+            AddProcess | AddSource | AddSink => {
+                let role = match command {
+                    AddProcess => Role::Process,
+                    AddSource => Role::Source,
+                    _ => Role::Sink,
+                };
+                let count = self.document.blocks.len();
+                match self.document.add_block(
+                    role,
+                    format!("{} {}", role.label(), count + 1),
+                    block_position(count),
+                ) {
+                    Ok(id) => self.selected = Some(id),
+                    Err(error) => self.feedback = Some(error),
+                }
+                self.view = View::Diagram;
+            }
+            MaterialFlow | EnergyFlow => {
+                if let Some((from, to)) = self.connection() {
+                    match self.document.connect_ports(from, to, command.medium()) {
+                        Ok(id) => {
+                            self.selected = Some(id);
+                            self.view = View::Diagram;
+                        }
+                        Err(error) => self.feedback = Some(error),
+                    }
+                }
+            }
+            Library => self.library.open = true,
+            Properties => self.properties_open = true,
+            Search => {
+                self.search = Some(SearchDialog::new(
+                    opener.or_else(|| ctx.memory(|mem| mem.focused())),
+                ))
+            }
+        }
+    }
+
+    pub(super) fn show_search(&mut self, ctx: &Context) {
+        let Some(mut search) = self.search.take() else {
+            return;
+        };
+        if let Some(target) = search.closing {
+            if let Some(opener) = search.opener {
+                ctx.memory_mut(|mem| mem.request_focus(opener));
+            }
+            match target {
+                SearchOutcome::Dismiss => {}
+                SearchOutcome::Run(Target::Command(command)) => self.execute(
+                    command,
+                    ctx,
+                    search.opener,
+                    ctx.theme() == egui::Theme::Dark,
+                ),
+                SearchOutcome::Run(Target::Item(id)) => {
+                    self.selected = Some(id);
+                    self.view = View::Diagram;
+                }
+            }
+            return;
+        }
+        let dialog =
+            search
+                .ui
+                .show(ctx, "Search commands, blocks and flows", |query| {
+                    let query = query.to_lowercase();
+                    all()
+                        .filter(|&command| !matches!(command, Search))
+                        .map(|command| SearchResult {
+                            target: Target::Command(command),
+                            label: command.label().into(),
+                            detail: if matches!(command, Example | Plant(_)) {
+                                "Examples"
+                            } else {
+                                "Commands"
+                            },
+                            disabled: command.disabled(self),
+                            shortcut: command.shortcut(),
+                        })
+                        .chain(self.document.blocks.iter().map(|block| {
+                            SearchResult::item(Target::Item(block.id), &block.name, "Blocks")
+                        }))
+                        .chain(self.document.flows.iter().map(|flow| {
+                            SearchResult::item(Target::Item(flow.id), &flow.name, "Flows")
+                        }))
+                        .filter(|result| result.label.to_lowercase().contains(&query))
+                        .collect()
+                });
+        if let Some(outcome) = dialog {
+            search.closing = Some(outcome.map_or(SearchOutcome::Dismiss, SearchOutcome::Run));
+            ctx.request_repaint();
+        }
+        self.search = Some(search);
+    }
+}
+
+use engineering_desktop_style::commands::{SearchResult, SearchUi};
+
+#[derive(Clone, Copy)]
+enum Target {
+    Command(Command),
+    Item(Id),
+}
+
+#[derive(Clone, Copy)]
+enum SearchOutcome {
+    Dismiss,
+    Run(Target),
+}
+
+pub(super) struct SearchDialog {
+    ui: SearchUi,
+    opener: Option<egui::Id>,
+    closing: Option<SearchOutcome>,
+}
+
+impl SearchDialog {
+    fn new(opener: Option<egui::Id>) -> Self {
+        Self {
+            ui: SearchUi::default(),
+            opener,
+            closing: None,
+        }
+    }
+}

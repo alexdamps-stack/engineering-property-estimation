@@ -1,6 +1,4 @@
-use block_balance::{
-    Chart, EnergyKind, Id, Quantity, Ribbon, SankeyAppearance, SankeyColor, Status,
-};
+use block_balance::{Chart, EnergyKind, Id, Quantity, Ribbon, SankeyAppearance, SankeyColor};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Label, Painter, Pos2, Rect, Response, RichText, Role, Sense,
     Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
@@ -69,12 +67,15 @@ impl SankeyView {
             if ui.button("Appearance…").clicked() {
                 self.appearance_editor.open = true;
             }
-            export = ui
-                .add_enabled(
-                    chart.status == Status::Closed && !chart.ribbons.is_empty(),
-                    egui::Button::new("Export SVG…"),
-                )
-                .clicked();
+            export = engineering_desktop_style::commands::command_button(
+                ui,
+                crate::app::commands::Command::ExportSvg.label(),
+                None,
+                crate::app::commands::svg_disabled(chart),
+                false,
+                false,
+            )
+            .clicked();
         });
         let previous_spacing = appearance.spacing;
         if self.appearance_editor.show(ui, appearance) {

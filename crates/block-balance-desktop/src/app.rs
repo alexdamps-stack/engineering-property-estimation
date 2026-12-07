@@ -1,3 +1,5 @@
+pub(crate) mod commands;
+
 use std::path::PathBuf;
 
 use block_balance::UtilityMaterialPair;
@@ -10,6 +12,7 @@ use eframe::egui::{self, ComboBox, Panel, ScrollArea, Ui, ViewportCommand};
 use rfd::FileDialog;
 
 use crate::{diagram, sankey, templates, thermo};
+use commands::{Command, SearchDialog};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -40,6 +43,7 @@ pub struct App {
     view: View,
     sankey: sankey::SankeyView,
     pending: Option<Action>,
+    search: Option<SearchDialog>,
     feedback: Option<String>,
     allow_close: bool,
     properties_open: bool,
@@ -61,6 +65,7 @@ impl App {
             view: View::Diagram,
             sankey: sankey::SankeyView::default(),
             pending: None,
+            search: None,
             feedback: None,
             allow_close: false,
             properties_open: false,
@@ -193,39 +198,13 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
+        self.command_menus(ui);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("New").clicked() {
-                self.request(Action::New, &ctx);
+            for command in [Command::New, Command::Open, Command::Save] {
+                self.command_button(ui, command, false);
             }
-            if ui.button("Open…").clicked() {
-                self.request(Action::Open, &ctx);
-            }
-            if ui.button("Save").clicked() {
-                self.save(false);
-            }
-            if ui.button("Save as…").clicked() {
-                self.save(true);
-            }
-            ui.menu_button("Examples", |ui| {
-                if ui.button("Basic balance").clicked() {
-                    ui.close();
-                    self.request(Action::Example, &ctx);
-                }
-                ui.separator();
-                for example in ProcessExample::PLANTS
-                    .into_iter()
-                    .chain(ProcessExample::power_to_liquid())
-                {
-                    if ui.button(example.label()).clicked() {
-                        ui.close();
-                        self.request(Action::ProcessExample(example), &ctx);
-                    }
-                }
-            });
-            if ui.button("Block library…").clicked() {
-                self.library.open = true;
-            }
+            self.examples_menu(ui);
+            self.command_button(ui, Command::Library, false);
             ui.separator();
             let name = self
                 .path
@@ -238,40 +217,23 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            for (view, label) in [
-                (View::Diagram, "Block Flow"),
-                (View::Mass, "Mass Sankey"),
-                (View::Energy, "Energy Sankey"),
-                (View::Table, "Balance Table"),
+            for command in [
+                Command::Diagram,
+                Command::Mass,
+                Command::Energy,
+                Command::Table,
             ] {
-                ui.selectable_value(&mut self.view, view, label);
+                self.command_button(ui, command, false);
             }
             ui.separator();
-            if ui.button("Export CSV…").clicked() {
-                self.export(None, ui.visuals().dark_mode);
-            }
+            self.command_button(ui, Command::ExportCsv, false);
         });
     }
 
     fn palette(&mut self, ui: &mut Ui) {
         ui.heading("Diagram");
-        for role in [Role::Process, Role::Source, Role::Sink] {
-            if ui
-                .button(format!("Add {}", role.label().to_lowercase()))
-                .clicked()
-            {
-                let count = self.document.blocks.len();
-                let position = block_position(count);
-                match self.document.add_block(
-                    role,
-                    format!("{} {}", role.label(), count + 1),
-                    position,
-                ) {
-                    Ok(id) => self.selected = Some(id),
-                    Err(error) => self.feedback = Some(error),
-                }
-                self.view = View::Diagram;
-            }
+        for command in [Command::AddProcess, Command::AddSource, Command::AddSink] {
+            self.command_button(ui, command, false);
         }
         ui.separator();
         ui.strong("Connect");
@@ -288,41 +250,22 @@ impl App {
         if self.end != previous[1] {
             self.end_port = None;
         }
-        let from = port_endpoint(
+        port_endpoint(
             ui,
             &self.document,
             self.start,
             &mut self.start_port,
             Direction::Outlet,
         );
-        let to = port_endpoint(
+        port_endpoint(
             ui,
             &self.document,
             self.end,
             &mut self.end_port,
             Direction::Inlet,
         );
-        for (label, medium) in [
-            ("Add material flow", FlowMedium::Material),
-            ("Add energy flow", FlowMedium::Energy),
-        ] {
-            let endpoints = from
-                .zip(to)
-                .filter(|&(from, to)| self.document.can_connect_ports(from, to, medium));
-            if ui
-                .add_enabled(endpoints.is_some(), egui::Button::new(label))
-                .clicked()
-                && let Some((from, to)) = endpoints
-            {
-                match self.document.connect_ports(from, to, medium) {
-                    Ok(id) => {
-                        self.selected = Some(id);
-                        self.view = View::Diagram;
-                    }
-                    Err(error) => self.feedback = Some(error),
-                }
-            }
-        }
+        self.command_button(ui, Command::MaterialFlow, false);
+        self.command_button(ui, Command::EnergyFlow, false);
         ui.separator();
         ui.checkbox(&mut self.document.energy_enabled, "Track energy");
         if self.document.energy_enabled {
@@ -330,9 +273,7 @@ impl App {
             ui.text_edit_singleline(&mut self.document.energy_reference)
                 .labelled_by(label.id)
                 .on_hover_text("Use this basis for every manual material energy value. Review those values whenever you change the reference.");
-            if ui.button("Process properties…").clicked() {
-                self.properties_open = true;
-            }
+            self.command_button(ui, Command::Properties, false);
         }
     }
 
@@ -605,16 +546,7 @@ impl App {
             }
         }
         ui.separator();
-        if ui.button("Delete selected").clicked() {
-            self.document.remove(id);
-            self.selected = None;
-            if self.start == Some(id) {
-                self.start = None;
-            }
-            if self.end == Some(id) {
-                self.end = None;
-            }
-        }
+        self.command_button(ui, Command::Delete, false);
     }
 
     fn table(&mut self, ui: &mut Ui, evaluation: &Evaluation) {
@@ -810,6 +742,8 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.pending = Some(Action::Close);
         }
+        self.show_search(&ctx);
+        self.shortcuts(&ctx);
         Panel::top("commands").show(ui, |ui| self.toolbar(ui));
         Panel::bottom("status").show(ui, |ui| {
             if let Some(message) = self.feedback.as_deref().or(self.property_worker.error()) {
@@ -833,7 +767,9 @@ impl eframe::App for App {
         }
         egui::CentralPanel::default().show(ui, |ui| match self.view {
             View::Diagram => {
-                diagram::draw_bfd(ui, &mut self.document, &evaluation, &mut self.selected)
+                let response =
+                    diagram::draw_bfd(ui, &mut self.document, &evaluation, &mut self.selected);
+                self.diagram_menu(&response);
             }
             View::Mass | View::Energy => {
                 let quantity = if self.view == View::Mass {
@@ -849,7 +785,7 @@ impl eframe::App for App {
                     &mut self.document.sankey_appearance,
                 ) {
                     Some(sankey::Action::Export) => {
-                        self.export(Some(quantity), ui.visuals().dark_mode)
+                        self.execute(Command::ExportSvg, &ctx, None, ui.visuals().dark_mode)
                     }
                     Some(sankey::Action::OpenBlockFlow) => self.view = View::Diagram,
                     None => {}
@@ -895,13 +831,16 @@ fn port_endpoint(
     block: Option<Id>,
     chosen: &mut Option<usize>,
     direction: Direction,
-) -> Option<Endpoint> {
-    let block = document
+) {
+    let Some(block) = document
         .blocks
         .iter()
-        .find(|candidate| Some(candidate.id) == block)?;
+        .find(|candidate| Some(candidate.id) == block)
+    else {
+        return;
+    };
     let Some(template) = &block.template else {
-        return Some(Endpoint::block(block.id));
+        return;
     };
     let available: Vec<_> = template
         .ports
@@ -952,10 +891,6 @@ fn port_endpoint(
                 );
             }
         });
-    Some(Endpoint {
-        block: block.id,
-        port: Some((*chosen)?),
-    })
 }
 
 fn endpoint(
@@ -1193,7 +1128,10 @@ fn show_balance(ui: &mut Ui, quantity: Quantity, balance: Balance) {
 
 #[cfg(test)]
 mod tests {
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
 
     use super::*;
 
@@ -1442,6 +1380,92 @@ mod tests {
             harness.key_press(egui::Key::Escape);
             harness.run();
         }
+    }
+
+    #[test]
+    fn command_search_finds_blocks_and_flows_and_leaves_text_editing_intact() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.state_mut().document = Document::example();
+        let document = harness.state().document.clone();
+
+        for (name, id) in [
+            (
+                "Product split",
+                document
+                    .blocks
+                    .iter()
+                    .find(|block| block.name == "Product split")
+                    .unwrap()
+                    .id,
+            ),
+            (
+                "Utility heat",
+                document
+                    .flows
+                    .iter()
+                    .find(|flow| flow.name == "Utility heat")
+                    .unwrap()
+                    .id,
+            ),
+        ] {
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+            harness.run();
+            assert!(
+                harness
+                    .get_by_label("Search commands, blocks and flows")
+                    .is_focused()
+            );
+            harness.event(egui::Event::Text(name.to_lowercase()));
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            assert_eq!(harness.state().selected, Some(id));
+        }
+
+        harness.get_by_label("Flow name").click();
+        harness.run();
+        assert!(harness.get_by_label("Flow name").is_focused());
+        for key in [egui::Key::K, egui::Key::N, egui::Key::O, egui::Key::S] {
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, key);
+            harness.run();
+        }
+        assert!(harness.state().search.is_none());
+        assert!(harness.state().pending.is_none());
+        assert_eq!(harness.state().document, document);
+
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        harness.run();
+        harness.get_by_label("Save changes?");
+    }
+
+    #[test]
+    fn unavailable_commands_explain_how_to_enable_them() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Insert").click();
+        harness.run();
+        let insert =
+            harness.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Add material flow");
+        assert!(insert.accesskit_node().is_disabled());
+        assert_eq!(
+            insert.accesskit_node().description().as_deref(),
+            Some("Choose an outlet and inlet to connect.")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        harness.get_by_label("Mass Sankey").click();
+        harness.run();
+        let export = harness.get_by_label("Export SVG…");
+        assert!(export.accesskit_node().is_disabled());
+        assert_eq!(
+            export.accesskit_node().description().as_deref(),
+            Some("The selected Sankey needs a closed balance and at least one nonzero rate.")
+        );
     }
 
     #[test]
