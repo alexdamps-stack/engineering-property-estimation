@@ -22,6 +22,7 @@ pub struct SankeyView {
 pub enum Action {
     Export(egui::Id),
     OpenBlockFlow,
+    OpenBalances,
 }
 
 fn zoom_button(ui: &mut Ui, symbol: &str, name: &str) -> Response {
@@ -104,9 +105,22 @@ impl SankeyView {
             ui.ctx().request_repaint();
         }
         if chart.ribbons.is_empty() {
-            ui.label("Set stream rates in Block Flow to generate this Sankey.");
-            return None;
+            ui.label(chart.export_blocker().unwrap_or("No flows to plot."));
+            return if ui.link("Open Block Flow").clicked() {
+                Some(Action::OpenBlockFlow)
+            } else if ui.link("Open Balances").clicked() {
+                Some(Action::OpenBalances)
+            } else {
+                None
+            };
         }
+        let open_balances = chart.export_blocker().is_some_and(|reason| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(reason);
+                ui.link("Open Balances").clicked()
+            })
+            .inner
+        });
         let appearance = chart.appearance();
         if chart.quantity == Quantity::Energy && appearance.show_legend {
             ui.horizontal_wrapped(|ui| {
@@ -134,7 +148,9 @@ impl SankeyView {
             .id_salt("sankey_details")
             .show(ui, |ui| self.details(ui, chart, selected))
             .inner;
-        if open_block_flow {
+        if open_balances {
+            Some(Action::OpenBalances)
+        } else if open_block_flow {
             Some(Action::OpenBlockFlow)
         } else {
             export.map(Action::Export)

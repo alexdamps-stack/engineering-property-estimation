@@ -10,29 +10,52 @@ use eframe::egui::{self, ComboBox, DragValue, ScrollArea, Ui};
 #[derive(Default)]
 pub struct PropertyWorker {
     request: Option<PropertyRequest>,
-    active: Option<Receiver<(PropertyRequest, PropertyResults)>>,
+    active: Option<PropertyJob>,
     result: Option<PropertyResults>,
     error: Option<String>,
+    stale: bool,
+}
+
+struct PropertyJob {
+    results: Receiver<PropertyResults>,
+    superseded: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PropertyStatus {
+    Idle,
+    Calculating,
+    Stale,
+    Current,
+    Failed,
 }
 
 impl PropertyWorker {
     pub fn update(&mut self, document: &Document, ctx: &egui::Context) {
         let request = document.property_request();
         if self.request.as_ref() != Some(&request) {
+            self.stale = !request.is_empty()
+                && (self.stale || self.result.is_some() || self.active.is_some());
+            if let Some(job) = &mut self.active {
+                job.superseded = true;
+            }
             self.request = Some(request.clone());
             self.result = None;
             self.error = None;
         }
         if let Some(job) = &self.active {
-            match job.try_recv() {
-                Ok((completed, result)) => {
-                    if completed == request {
+            match job.results.try_recv() {
+                Ok(result) => {
+                    if !job.superseded {
                         self.result = Some(result);
+                        self.stale = false;
                     }
                     self.active = None;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.error = Some("The property worker stopped unexpectedly.".into());
+                    if !job.superseded {
+                        self.error = Some("The property worker stopped unexpectedly.".into());
+                    }
                     self.active = None;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -50,11 +73,16 @@ impl PropertyWorker {
         match std::thread::Builder::new()
             .name("block-properties".into())
             .spawn(move || {
-                let result = request.clone().calculate();
-                let _ = sender.send((request, result));
+                let result = request.calculate();
+                let _ = sender.send(result);
                 ctx.request_repaint();
             }) {
-            Ok(_) => self.active = Some(receiver),
+            Ok(_) => {
+                self.active = Some(PropertyJob {
+                    results: receiver,
+                    superseded: false,
+                });
+            }
             Err(error) => {
                 self.error = Some(format!("Could not start the property worker: {error}"))
             }
@@ -67,6 +95,29 @@ impl PropertyWorker {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub fn status(&self) -> PropertyStatus {
+        if self.error.is_some() {
+            PropertyStatus::Failed
+        } else if self.result.is_some() {
+            PropertyStatus::Current
+        } else if self.stale {
+            PropertyStatus::Stale
+        } else if self
+            .request
+            .as_ref()
+            .is_some_and(|request| !request.is_empty())
+        {
+            PropertyStatus::Calculating
+        } else {
+            PropertyStatus::Idle
+        }
+    }
+
+    pub fn retry(&mut self, ctx: &egui::Context) {
+        self.error = None;
+        ctx.request_repaint();
     }
 }
 
@@ -509,4 +560,40 @@ pub(crate) fn named_number(
         .changed()
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_superseded_job_cannot_become_current_even_if_the_inputs_return() {
+        use block_balance::{EnergySpec, FlowSpec};
+
+        let mut first = Document::example();
+        first.flows[0].spec = FlowSpec::Material {
+            mass: None,
+            energy: Some(EnergySpec::FromState),
+        };
+        let request = first.property_request();
+        assert!(!request.is_empty());
+        let (sender, results) = mpsc::channel();
+        let mut worker = PropertyWorker {
+            request: Some(request.clone()),
+            active: Some(PropertyJob {
+                results,
+                superseded: false,
+            }),
+            ..PropertyWorker::default()
+        };
+        let ctx = egui::Context::default();
+        let mut second = first.clone();
+        second.process_package = Some(ProcessPackage::default());
+        worker.update(&second, &ctx);
+        assert!(worker.status() == PropertyStatus::Stale);
+        sender.send(request.calculate()).unwrap();
+        worker.update(&first, &ctx);
+        assert!(worker.result().is_none());
+        assert!(worker.status() == PropertyStatus::Stale);
+    }
 }

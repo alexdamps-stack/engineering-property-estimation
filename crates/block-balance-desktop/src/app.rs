@@ -15,6 +15,7 @@ use rfd::FileDialog;
 
 use crate::{diagram, sankey, templates, thermo};
 use commands::{Command, SearchDialog};
+use thermo::PropertyStatus;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -393,7 +394,17 @@ impl App {
         let Some(id) = self.selected else { return };
         ui.separator();
         if let Some(block) = self.document.blocks.iter_mut().find(|block| block.id == id) {
-            ui.label(block.role.label());
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(block.role.label());
+                for quantity in [Quantity::Mass, Quantity::Energy] {
+                    if let Some(balance) = evaluation.block(quantity, id) {
+                        status_chip(
+                            ui,
+                            &format!("{} · {}", quantity.label(), balance.status.label()),
+                        );
+                    }
+                }
+            });
             let label = ui.label("Block name");
             ui.text_edit_singleline(&mut block.name)
                 .labelled_by(label.id);
@@ -468,6 +479,22 @@ impl App {
                     .blocks
                     .iter()
                     .any(|block| block.id == flow.to && block.role == Role::Sink);
+            let property_status = if self.document.energy_enabled
+                && (previous.energy() == Some(EnergySpec::FromState) || flow.utility.is_some())
+            {
+                property_readout_status(self.property_worker.status(), evaluation, id)
+            } else {
+                None
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("{} flow", flow.spec.medium().label()));
+                if let Some((status, _)) = property_status {
+                    status_chip(ui, status);
+                }
+            });
+            if let Some((_, Some(notice))) = property_status {
+                ui.weak(notice);
+            }
             let label = ui.label("Flow name");
             ui.text_edit_singleline(&mut flow.name)
                 .labelled_by(label.id);
@@ -627,6 +654,20 @@ impl App {
     }
 
     fn table(&mut self, ui: &mut Ui, evaluation: &Evaluation) {
+        ui.horizontal_wrapped(|ui| {
+            for quantity in [Quantity::Mass, Quantity::Energy] {
+                if quantity == Quantity::Mass || self.document.energy_enabled {
+                    status_chip(
+                        ui,
+                        &format!(
+                            "Overall {} · {}",
+                            quantity.label().to_lowercase(),
+                            evaluation.status(quantity).label()
+                        ),
+                    );
+                }
+            }
+        });
         ui.heading("Plant boundary");
         for quantity in [Quantity::Mass, Quantity::Energy] {
             show_balance(ui, quantity, evaluation.boundary(quantity));
@@ -657,6 +698,45 @@ impl App {
                     });
             });
         }
+        let mut inspect = None;
+        if !self.document.blocks.is_empty() {
+            ui.heading("Block balances");
+            egui::Grid::new("block_balances")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("Block");
+                    ui.strong("Mass");
+                    ui.strong("Energy");
+                    ui.end_row();
+                    for block in &self.document.blocks {
+                        if ui.link(format!("{} · #{}", block.name, block.id)).clicked() {
+                            inspect = Some(block.id);
+                        }
+                        for quantity in [Quantity::Mass, Quantity::Energy] {
+                            ui.vertical(|ui| {
+                                if let Some(balance) = evaluation.block(quantity, block.id) {
+                                    ui.strong(balance.status.label());
+                                    if let Some(residual) = balance.residual {
+                                        ui.label(quantity.format_residual(residual));
+                                    }
+                                    for (direction, port) in
+                                        evaluation.missing_ports(quantity, block.id)
+                                    {
+                                        ui.label(format!(
+                                            "Connect {} {port}",
+                                            direction.label().to_lowercase()
+                                        ));
+                                    }
+                                } else {
+                                    ui.weak("—");
+                                }
+                            });
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+        ui.heading("Flows");
         egui::Grid::new("balance_flows")
             .striped(true)
             .show(ui, |ui| {
@@ -668,24 +748,24 @@ impl App {
                 }
                 ui.end_row();
                 for flow in &self.document.flows {
-                    if ui
-                        .selectable_label(self.selected == Some(flow.id), &flow.name)
-                        .clicked()
-                    {
-                        self.selected = Some(flow.id);
+                    if ui.link(format!("{} · #{}", flow.name, flow.id)).clicked() {
+                        inspect = Some(flow.id);
                     }
                     for quantity in [Quantity::Mass, Quantity::Energy] {
                         if quantity == Quantity::Energy
-                            && evaluation.linked_utility_duty(flow.id).is_some()
+                            && let Some(duty) = evaluation.linked_utility_duty(flow.id)
                         {
-                            ui.label("Linked duty").on_hover_text(
-                                evaluation.utility_accounting(flow).unwrap_or_default(),
-                            );
+                            ui.vertical(|ui| {
+                                ui.label(evaluation.utility_accounting(flow).unwrap_or_default());
+                                if duty.declared.value().is_none() {
+                                    ui.label(evaluation.rate_diagnostic(quantity, flow.id));
+                                }
+                            });
                             continue;
                         }
                         let rate = evaluation.rate(quantity, flow.id);
                         ui.label(rate.value().map_or_else(
-                            || rate.status().into(),
+                            || evaluation.rate_diagnostic(quantity, flow.id),
                             |value| quantity.format_value(value),
                         ));
                     }
@@ -695,6 +775,10 @@ impl App {
                     ui.end_row();
                 }
             });
+        if let Some(id) = inspect {
+            self.selected = Some(id);
+            self.view = View::Diagram;
+        }
     }
 
     fn confirm(&mut self, ctx: &egui::Context) {
@@ -838,8 +922,19 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         Panel::top("commands").show(ui, |ui| self.toolbar(ui));
         Panel::bottom("status").show(ui, |ui| {
-            if let Some(message) = self.feedback.as_deref().or(self.property_worker.error()) {
+            if let Some(message) = &self.feedback {
                 ui.label(message);
+            }
+            if let Some(error) = self.property_worker.error() {
+                let retry = ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label(error);
+                        ui.button("Retry properties").clicked()
+                    })
+                    .inner;
+                if retry {
+                    self.property_worker.retry(&ctx);
+                }
             }
         });
         let viewing_sankey = matches!(self.view, View::Mass | View::Energy);
@@ -883,6 +978,7 @@ impl eframe::App for App {
                         ui.visuals().dark_mode,
                     ),
                     Some(sankey::Action::OpenBlockFlow) => self.view = View::Diagram,
+                    Some(sankey::Action::OpenBalances) => self.view = View::Table,
                     None => {}
                 }
             }
@@ -1220,6 +1316,41 @@ fn show_rate(ui: &mut Ui, quantity: Quantity, rate: Rate) {
     );
 }
 
+fn status_chip(ui: &mut Ui, label: &str) {
+    let style = ui.visuals().widgets.inactive;
+    egui::Frame::NONE
+        .fill(style.weak_bg_fill)
+        .stroke(style.bg_stroke)
+        .corner_radius(5)
+        .inner_margin(4)
+        .show(ui, |ui| ui.strong(label));
+}
+
+fn property_readout_status(
+    status: PropertyStatus,
+    evaluation: &Evaluation,
+    id: Id,
+) -> Option<(&'static str, Option<&'static str>)> {
+    let properties = evaluation.properties();
+    match status {
+        PropertyStatus::Idle => None,
+        PropertyStatus::Calculating => Some(("Calculating", None)),
+        PropertyStatus::Stale => Some((
+            "Stale",
+            Some("Inputs changed. Waiting for new property results."),
+        )),
+        PropertyStatus::Failed => {
+            Some(("Failed", Some("Retry properties to update these results.")))
+        }
+        PropertyStatus::Current => {
+            let failed = properties.setup_error.is_some()
+                || properties.state(id).is_some_and(Result::is_err)
+                || properties.utility(id).is_some_and(Result::is_err);
+            Some((if failed { "Failed" } else { "Current" }, None))
+        }
+    }
+}
+
 fn show_balance(ui: &mut Ui, quantity: Quantity, balance: Balance) {
     ui.strong(format!("{} · {}", quantity.label(), balance.status.label()));
     if balance.status == Status::Empty {
@@ -1243,6 +1374,53 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn balances_surface_canceling_block_residuals_and_link_to_the_inspector() {
+        let mut document = Document::default();
+        let mut blocks = Vec::new();
+        for (role, name) in [
+            (Role::Source, "Feed"),
+            (Role::Process, "First"),
+            (Role::Process, "Second"),
+            (Role::Sink, "Product"),
+        ] {
+            blocks.push(document.add_block(role, name.into(), [0.0; 2]).unwrap());
+        }
+        for (index, rate) in [10.0, 6.0, 10.0].into_iter().enumerate() {
+            document
+                .add_flow(
+                    blocks[index],
+                    blocks[index + 1],
+                    format!("Flow {index}"),
+                    FlowSpec::Material {
+                        mass: Some(MassSpec::Fixed(rate)),
+                        energy: None,
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            document.evaluate().boundary(Quantity::Mass).residual,
+            Some(0.0)
+        );
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(document.clone(), None, true);
+                app.view = View::Table;
+                app
+            });
+        harness.get_by_label("Overall mass · Unbalanced");
+        harness.get_by_label("Mass · Closed");
+        harness
+            .get_by_role_and_label(egui::Role::Link, &format!("First · #{}", blocks[1]))
+            .click();
+        harness.run();
+        assert_eq!(harness.state().selected, Some(blocks[1]));
+        harness.get_by_label("Block name");
+    }
 
     #[test]
     fn keyboard_can_create_position_connect_and_inspect_blocks() {
@@ -1886,7 +2064,7 @@ mod tests {
         assert!(export.accesskit_node().is_disabled());
         assert_eq!(
             export.accesskit_node().description().as_deref(),
-            Some("The selected Sankey needs a closed balance and at least one nonzero rate.")
+            Some("Add flows and set their rates in Block Flow.")
         );
     }
 
