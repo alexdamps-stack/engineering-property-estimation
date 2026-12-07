@@ -13,7 +13,7 @@ use eframe::egui::{self, ComboBox, Panel, ScrollArea, Ui, ViewportCommand};
 use engineering_desktop_style::dialog::{DialogFocus, name_dialog};
 use rfd::FileDialog;
 
-use crate::{diagram, sankey, templates, thermo};
+use crate::{diagram, preferences::Preferences, sankey, templates, thermo};
 use commands::{Command, SearchDialog};
 use thermo::PropertyStatus;
 
@@ -91,6 +91,9 @@ pub struct App {
     end_port: Option<usize>,
     view: View,
     layout: Layout,
+    preferences: Preferences,
+    preferences_focus: Option<DialogFocus>,
+    scale_applied: bool,
     diagram: diagram::DiagramView,
     sankey: sankey::SankeyView,
     pending: Option<Action>,
@@ -122,6 +125,9 @@ impl App {
             end_port: None,
             view: View::Diagram,
             layout: Layout::DRAW,
+            preferences: Preferences::default(),
+            preferences_focus: None,
+            scale_applied: false,
             diagram: diagram::DiagramView::default(),
             sankey: sankey::SankeyView::default(),
             pending: None,
@@ -145,6 +151,7 @@ impl App {
 
     pub fn with_saved_workspace_layout(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
         self.layout = Layout::load(storage);
+        self.preferences = Preferences::load(storage);
         self
     }
 
@@ -1026,10 +1033,16 @@ fn utility_pair_editor(
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.layout.save(storage);
+        self.preferences.save(storage);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.scale_applied {
+            self.preferences.appearance.apply_scale(&ctx);
+            self.scale_applied = true;
+        }
+        engineering_desktop_style::install(ui, self.preferences.theme, self.preferences.appearance);
         if ctx.input(|input| input.viewport().close_requested())
             && !self.allow_close
             && self.saved != self.document
@@ -1058,19 +1071,27 @@ impl eframe::App for App {
             }
         });
         let viewing_sankey = matches!(self.view, View::Mass | View::Energy);
+        let panel_width = ctx.content_rect().width();
         if !viewing_sankey && self.layout.palette {
-            Panel::left("tools").default_size(178.0).show(ui, |ui| {
-                ScrollArea::vertical().show(ui, |ui| self.palette(ui));
-            });
+            Panel::left("tools")
+                .default_size(178.0)
+                .max_size((panel_width * 0.30).max(100.0))
+                .show(ui, |ui| {
+                    ScrollArea::new([panel_width < 590.0, true]).show(ui, |ui| self.palette(ui));
+                });
         }
         self.property_worker.update(&self.document, &ctx);
         let evaluation = self
             .document
             .evaluate_with_properties(self.property_worker.result());
         if !viewing_sankey && self.layout.inspector {
-            Panel::right("details").default_size(258.0).show(ui, |ui| {
-                ScrollArea::vertical().show(ui, |ui| self.inspector(ui, &evaluation));
-            });
+            Panel::right("details")
+                .default_size(258.0)
+                .max_size((panel_width * 0.44).max(150.0))
+                .show(ui, |ui| {
+                    ScrollArea::new([panel_width < 590.0, true])
+                        .show(ui, |ui| self.inspector(ui, &evaluation));
+                });
         }
         egui::CentralPanel::default().show(ui, |ui| match self.view {
             View::Diagram => {
@@ -1155,6 +1176,14 @@ impl eframe::App for App {
             focus.restore(&ctx, self.fallback_focus);
         }
         self.confirm(&ctx);
+        if let Some(mut focus) = self.preferences_focus.take() {
+            if self.preferences.show(&ctx, &mut focus) {
+                self.restore_focus = Some(focus);
+                ctx.request_repaint();
+            } else {
+                self.preferences_focus = Some(focus);
+            }
+        }
     }
 }
 
@@ -1619,6 +1648,90 @@ mod tests {
                 .with_saved_workspace_layout(Some(&storage))
                 .layout
                 == Layout::REVIEW
+        );
+    }
+
+    #[test]
+    fn appearance_preferences_are_reachable_at_200_percent_and_persist() {
+        use egui::accesskit::Role;
+        use engineering_desktop_style::{preferences::Density, theme::ThemePreset};
+
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(800.0, 530.0))
+            .build_eframe(|_| App::new(None));
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        harness.run();
+        for (setting, choice) in [
+            ("Theme", "High Contrast"),
+            ("Interface scale", "200 %"),
+            ("Density", "Comfortable"),
+        ] {
+            let dialog = harness.get_by_role_and_label(Role::Dialog, "Preferences");
+            dialog
+                .get_by_role_and_label(Role::ComboBox, setting)
+                .focus();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            harness
+                .get_by_role_and_label(Role::ListBoxOption, choice)
+                .focus();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+        }
+        let preferences = &harness.state().preferences;
+        assert_eq!(preferences.theme, Some(ThemePreset::HighContrast));
+        assert_eq!(preferences.appearance.density, Density::Comfortable);
+        assert_eq!(preferences.appearance.scale, 200);
+        assert_eq!(harness.ctx.zoom_factor(), 2.0);
+        harness
+            .get_by_role_and_label(Role::Dialog, "Preferences")
+            .get_by_label("Close")
+            .click();
+        harness.run();
+        assert!(
+            harness
+                .query_by_role_and_label(Role::Dialog, "Preferences")
+                .is_none()
+        );
+
+        let mut storage = LayoutStorage::default();
+        eframe::App::save(harness.state_mut(), &mut storage);
+        let reopened = App::new(None).with_saved_workspace_layout(Some(&storage));
+        assert_eq!(reopened.preferences.theme, Some(ThemePreset::HighContrast));
+        assert_eq!(
+            reopened.preferences.appearance,
+            harness.state().preferences.appearance
+        );
+    }
+
+    #[test]
+    fn sankey_appearance_discloses_a_color_clash_and_resets_it() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1000.0, 650.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                let mut example = Document::example();
+                example.sankey_appearance.theme = block_balance::SankeyTheme::Light;
+                example
+                    .sankey_appearance
+                    .colors
+                    .insert(block_balance::SankeyColor::Text, [255; 3]);
+                app.replace(example, None, true);
+                app.view = View::Mass;
+                app
+            });
+        harness.get_by_label("Appearance…").click();
+        harness.run();
+        let warning = "Low contrast: Text. Adjust the colors or opacity, or reset appearance.";
+        harness.get_by_label(warning);
+        harness.get_by_label("Reset appearance").click();
+        harness.run();
+        assert!(harness.query_by_label(warning).is_none());
+        assert_eq!(
+            harness.state().document.sankey_appearance,
+            block_balance::SankeyAppearance::default()
         );
     }
 

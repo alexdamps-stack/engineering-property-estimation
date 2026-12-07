@@ -3,6 +3,7 @@
 mod app;
 mod canvas;
 mod diagram;
+mod preferences;
 mod sankey;
 mod sankey_appearance;
 mod templates;
@@ -44,9 +45,6 @@ fn main() -> ExitCode {
         "block-balance-desktop",
         options,
         Box::new(move |context| {
-            context
-                .egui_ctx
-                .all_styles_mut(engineering_desktop_style::apply);
             Ok(Box::new(
                 app::App::new(first.map(PathBuf::from))
                     .with_saved_workspace_layout(context.storage),

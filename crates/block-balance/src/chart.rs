@@ -152,7 +152,8 @@ impl Chart {
             column_spacing = column_spacing.max(NODE_WIDTH + left + right + 36.0);
         }
         let left_margin = 56.0 + return_bands.get(&0).map_or(0.0, |[left, _]| *left);
-        let top_margin = 62.0_f32.max(return_bottom + f32::from(appearance.label_size) + 10.0);
+        let top_margin =
+            62.0_f32.max(return_bottom + f32::from(appearance.effective_label_size()) + 10.0);
         let label_width = column_spacing - NODE_WIDTH - 18.0;
         let mut rows = BTreeMap::<usize, usize>::new();
         let mut anchors = BTreeMap::new();
@@ -188,7 +189,8 @@ impl Chart {
                 label: None,
             });
             max_x = max_x.max(x + label_width + 32.0);
-            max_y = max_y.max(y + height + 3.0 * f32::from(appearance.label_size) + 25.0);
+            max_y =
+                max_y.max(y + height + 3.0 * f32::from(appearance.effective_label_size()) + 25.0);
         }
         let mut next_top = RETURN_TOP;
         let mut next_sides = BTreeMap::<_, [f32; 2]>::new();
@@ -241,7 +243,7 @@ impl Chart {
                 &mut blocks,
                 &ribbons,
                 label_width,
-                appearance.label_size,
+                appearance.effective_label_size(),
                 [max_x, max_y],
             );
         }
@@ -314,7 +316,7 @@ impl Chart {
         let nodes = color(SankeyColor::Blocks);
         let opacity = appearance.ribbon_opacity();
         let block_radius = appearance.block_radius();
-        let label_size = appearance.label_size;
+        let label_size = appearance.effective_label_size();
         let energy_kinds = if appearance.show_legend {
             self.energy_kinds()
         } else {
@@ -368,10 +370,10 @@ impl Chart {
         let height = source_y + (self.property_sources.len() as f32 + 1.0) * 18.0;
         let text_width = [(title.as_str(), 16.0)]
             .into_iter()
-            .chain(reference.iter().map(|row| (row.as_str(), 11.0)))
+            .chain(reference.iter().map(|row| (row.as_str(), 12.0)))
             .chain(flow_rows.iter().map(|row| (row.as_str(), 12.0)))
             .chain(block_rows.iter().map(|row| (row.as_str(), 12.0)))
-            .chain(self.property_sources.iter().map(|row| (row.as_str(), 11.0)))
+            .chain(self.property_sources.iter().map(|row| (row.as_str(), 12.0)))
             .map(|(row, size)| 36.0 + svg_text_width(row, size))
             .fold(0.0, f32::max);
         let width = self.width.max(legend_width + 36.0).max(text_width);
@@ -382,7 +384,7 @@ impl Chart {
         if let Some(reference) = reference {
             let _ = writeln!(
                 svg,
-                "<text x=\"18\" y=\"41\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+                "<text x=\"18\" y=\"41\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
                 xml(&reference)
             );
         }
@@ -475,7 +477,7 @@ impl Chart {
         for (index, source) in self.property_sources.iter().enumerate() {
             let _ = writeln!(
                 svg,
-                "<text x=\"18\" y=\"{}\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+                "<text x=\"18\" y=\"{}\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
                 source_y + (index as f32 + 1.0) * 18.0 - 4.0,
                 xml(source)
             );

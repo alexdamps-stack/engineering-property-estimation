@@ -132,7 +132,7 @@ impl Default for SankeyAppearance {
             theme: SankeyTheme::System,
             spacing: SankeySpacing::Standard,
             label_size: 13,
-            ribbon_opacity_percent: 62,
+            ribbon_opacity_percent: 85,
             show_labels: true,
             show_legend: true,
             rounded_blocks: true,
@@ -142,7 +142,12 @@ impl Default for SankeyAppearance {
 }
 
 impl SankeyAppearance {
-    pub const LABEL_SIZE_RANGE: std::ops::RangeInclusive<u8> = 10..=20;
+    pub const LABEL_SIZE_RANGE: std::ops::RangeInclusive<u8> = 12..=20;
+
+    // Versions that predate the accessible minimum could save 10 or 11.
+    pub fn effective_label_size(&self) -> u8 {
+        self.label_size.max(*Self::LABEL_SIZE_RANGE.start())
+    }
     pub const OPACITY_RANGE: std::ops::RangeInclusive<u8> = 20..=100;
 
     pub(crate) fn is_default(&self) -> bool {
@@ -150,7 +155,7 @@ impl SankeyAppearance {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if Self::LABEL_SIZE_RANGE.contains(&self.label_size)
+        if (10..=*Self::LABEL_SIZE_RANGE.end()).contains(&self.label_size)
             && Self::OPACITY_RANGE.contains(&self.ribbon_opacity_percent)
         {
             Ok(())
@@ -178,9 +183,9 @@ impl SankeyAppearance {
                 SankeyColor::Mass | SankeyColor::MaterialEnergy => 95,
                 SankeyColor::ElectricalPower => 42,
                 SankeyColor::ShaftWork => 62,
-                SankeyColor::Heat => 122,
-                SankeyColor::Cooling => 147,
-                SankeyColor::Unspecified => 172,
+                SankeyColor::Heat => 104,
+                SankeyColor::Cooling => 115,
+                SankeyColor::Unspecified => 125,
             };
             return [if dark { 255 - ink } else { ink }; 3];
         }

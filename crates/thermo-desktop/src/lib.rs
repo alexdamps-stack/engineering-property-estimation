@@ -18,7 +18,7 @@ mod canvas_dialog;
 mod component_edit;
 mod component_editor;
 mod component_picker;
-mod dialog_focus;
+use engineering_desktop_style::dialog as dialog_focus;
 mod dropdown;
 pub mod editor;
 mod inventory_control;

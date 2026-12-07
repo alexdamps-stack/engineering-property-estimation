@@ -480,8 +480,10 @@ fn draw(
         StrokeKind::Inside,
     );
     let screen = |point: [f32; 2]| camera.to_screen(canvas, pos2(point[0], point[1]));
-    let label_size = f32::from(appearance.label_size) * camera.zoom;
-    let font = FontId::proportional(label_size.min(26.0));
+    let label_size = f32::from(appearance.effective_label_size()) * camera.zoom;
+    let font = FontId::proportional(
+        label_size.clamp(f32::from(engineering_desktop_style::MIN_TEXT_SIZE), 26.0),
+    );
     let nodes: Vec<_> = chart
         .blocks
         .iter()
@@ -592,7 +594,7 @@ fn draw(
             let at = screen(ribbon.marker_position());
             let galley = painter.layout_no_wrap(
                 ribbon.category_tag().to_owned(),
-                FontId::proportional(11.0),
+                FontId::proportional(f32::from(engineering_desktop_style::MIN_TEXT_SIZE)),
                 text_color,
             );
             let rect = Rect::from_center_size(at, galley.size());
