@@ -889,7 +889,7 @@ pub(crate) fn feed_compositions(
 pub fn solve_project(
     project: &Project,
     package: &PreparedPackage,
-    mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     solved_at_unix_s: u64,
 ) -> Result<ResultSet, SolveFailure> {
     solve_with_postprocessing(project, package, progress, solved_at_unix_s, |_, _| ())
@@ -899,7 +899,7 @@ pub fn solve_project(
 pub(crate) fn solve_with_postprocessing<T>(
     project: &Project,
     package: &PreparedPackage,
-    progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     solved_at_unix_s: u64,
     postprocess: impl FnOnce(&Calculation, Option<&PreparedPackage>) -> T,
 ) -> Result<(ResultSet, T), SolveFailure> {
@@ -1038,6 +1038,7 @@ pub(crate) fn solve_with_postprocessing<T>(
                 return Err(SolveFailure {
                     unit: None,
                     field: None,
+                    module_target: None,
                     message: "Calculation cancelled; no results were produced.".into(),
                     cancelled: true,
                 });

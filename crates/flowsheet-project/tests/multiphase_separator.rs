@@ -586,6 +586,7 @@ fn decanter_sizing_uses_solved_outlet_loads_and_round_trips_as_a_report() {
                 vessel: MultiphaseSeparatorSpec {
                     thermal: SeparatorThermal::OutletTemperature(tp["T"].as_f64()),
                     pressure_drop_pa: 0.0,
+                    sizing: None,
                 },
                 sizing: Some(sizing),
             })),

@@ -202,7 +202,10 @@ mod tests {
         assert_eq!(estimate.stage_loads, stage_loads);
         assert_eq!(estimate.controlling_stage, 2);
         assert!((estimate.required_cross_section_m2 - 1.0).abs() < 1e-12);
-        assert!((estimate.equivalent_inside_diameter_m - 1.128_379_167_095_513).abs() < 1e-12);
+        assert!(
+            (estimate.equivalent_inside_diameter_m - std::f64::consts::FRAC_2_SQRT_PI).abs()
+                < 1e-12
+        );
         assert!((estimate.packed_section_volume_m3.unwrap() - 4.0).abs() < 1e-12);
     }
 
