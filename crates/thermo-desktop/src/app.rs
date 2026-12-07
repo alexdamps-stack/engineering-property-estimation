@@ -256,6 +256,11 @@ impl FlowsheetApp {
     fn dialog_open(&self) -> bool {
         self.confirm.is_some()
             || self.reaction_editor.confirming()
+            || (self.workspace_tab == WorkspaceTab::ModelBuilder
+                && self
+                    .model_builder
+                    .as_ref()
+                    .is_some_and(ModelBuilder::confirming_delete))
             || self
                 .preferences_window
                 .as_ref()

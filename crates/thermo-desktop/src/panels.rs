@@ -75,7 +75,7 @@ fn status_mark(status: ItemStatus) -> (&'static str, &'static str) {
 }
 
 /// A result value; stale values stay at normal text contrast and are marked.
-fn result_value(ui: &mut Ui, text: impl Into<RichText>, stale: bool) -> Response {
+pub(crate) fn result_value(ui: &mut Ui, text: impl Into<RichText>, stale: bool) -> Response {
     let text = text.into();
     let response = ui.label(if stale { text.italics() } else { text });
     if stale {

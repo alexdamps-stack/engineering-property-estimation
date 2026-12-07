@@ -4156,6 +4156,18 @@ fn desktop_equation_model_loads_a_starter_and_solves_it() {
             .temperature_k,
         325.0
     );
+
+    for label in [
+        "Operating mode",
+        "Module assembly",
+        "Open model builder",
+        "Load starter heater",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    h.get_by_label("-- Stale (recalculate)");
+    assert!(h.query_by_label("Solved values (SI)").is_none());
 }
 
 #[test]
@@ -4389,6 +4401,9 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     };
     assert_eq!(graph.links, initial_links);
     assert!(matches!(graph.modules[1].kind, ModuleKind::Authored { .. }));
+    h.get_by_label("Inputs changed since the last solve");
+    let duty = h.get_by_label_contains("Q = ");
+    assert_eq!(duty.accesskit_node().data().description(), Some("Stale"));
     h.get_by_label("Solve (F5)").click();
     h.step();
     finish_solve(&mut h);
@@ -4483,6 +4498,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     finish_solve(&mut h);
     let failure = &h.state().editor().failure.as_ref().unwrap().message;
     assert!(failure.contains("Heater law outside calibrated range"));
+    assert!(h.query_by_label("Solved values (SI)").is_none());
     h.get_by_label(&format!("Locate module 2: {failure}"))
         .click();
     h.run();
@@ -4537,7 +4553,134 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
             .source()
             .contains("driving_force")
     );
+    h.get_by_label("Back to flowsheet").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    for label in [
+        "Edit components",
+        "ethane",
+        "Review changes",
+        "Apply changes",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    assert_eq!(
+        h.state().editor().package.as_ref().unwrap().components,
+        ["methane", "ethane"]
+    );
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    h.state_mut().editor_mut().selection = Some(Selection::Unit(unit));
+    h.run();
+    h.get_by_label("Open model builder").click();
+    h.run();
+    assert!(
+        h.state()
+            .editor()
+            .results
+            .as_ref()
+            .unwrap()
+            .units
+            .contains_key(&unit)
+    );
+    h.get_by_label("-- Stale (recalculate)");
+    assert!(h.query_by_label("Solved values (SI)").is_none());
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn module_delete_uses_graph_focus_and_undo_restores_the_whole_module() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::UserUnitSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection, Project};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into()],
+        "Builder keyboard test",
+    ));
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(210.0, 160.0));
+    let mut h = harness(app, egui::Theme::Light);
+    for label in [
+        "Open model builder",
+        "Load starter heater",
+        "Select Heat-transfer law",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let before = h.state().editor().to_project().unwrap();
+    let graph = |project: &Project| {
+        let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            graph,
+        ))) = &project.flowsheet.unit(unit).unwrap().spec
+        else {
+            panic!("expected module graph");
+        };
+        graph.clone()
+    };
+    assert!(
+        graph(&before)
+            .exposed_parameters
+            .iter()
+            .any(|parameter| parameter.module == 2)
+    );
+    for label in ["Zoom in", "Search modules"] {
+        h.get_all_by_label(label)
+            .find(|control| !control.accesskit_node().is_disabled())
+            .unwrap()
+            .focus();
+        h.run();
+        key(&mut h, Key::Delete);
+        assert!(h.query_by_role(Role::Dialog).is_none());
+    }
+    h.get_by_role_and_label(Role::MenuItem, "File").click();
+    h.run();
+    key(&mut h, Key::Delete);
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    key(&mut h, Key::Escape);
+
+    h.get_by_label("Select Process inlet").click();
+    h.run();
+    h.get_by_label("Select Heat-transfer law").focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::Delete, Modifiers::SHIFT);
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    assert_eq!(
+        graph(&h.state().editor().to_project().unwrap()),
+        graph(&before)
+    );
+
+    key(&mut h, Key::Delete);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Delete module");
+    dialog.get_by_label_contains("wires connected to the module");
+    dialog.get_by_label("Delete").click();
+    h.run();
+    let removed = h.state().editor().to_project().unwrap();
+    assert!(!graph(&removed).modules.iter().any(|module| module.id == 2));
+    assert!(
+        graph(&removed)
+            .links
+            .iter()
+            .all(|link| link.from.module != 2 && link.to.module != 2)
+    );
+    assert!(
+        graph(&removed)
+            .exposed_parameters
+            .iter()
+            .all(|parameter| parameter.module != 2)
+    );
+    assert!(!removed.module_layout[&unit].contains_key(&2));
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    let restored = h.state().editor().to_project().unwrap();
+    assert_eq!(graph(&restored), graph(&before));
+    assert_eq!(restored.module_layout, before.module_layout);
 }
 
 #[test]

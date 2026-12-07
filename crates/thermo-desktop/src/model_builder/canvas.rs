@@ -9,6 +9,7 @@ use flowsheet_core::units::simple_logical::module_assembly::{
 use super::{
     Edit, ModelBuilder, PaletteEntry, Positions, direction_label, endpoint_label, visual_kind,
 };
+use crate::app::commands::CommandId;
 use crate::model_builder_visual::{PortKind, PortState, draw_card, draw_port, draw_wire};
 use crate::symbols::Theme;
 
@@ -272,24 +273,30 @@ impl ModelBuilder {
                 card_size(module) * self.view.zoom,
             );
             if card.intersects(rect) {
-                graph.push_id(module.id, |ui| {
-                    self.card(ui, assembly, module, position, card, edit)
-                });
+                let focus = graph
+                    .push_id(module.id, |ui| {
+                        self.card(ui, assembly, module, position, card, edit)
+                    })
+                    .inner;
+                if let Some(focus) = focus
+                    && ui.is_enabled()
+                    && self.view.drag.is_none()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && take_delete_shortcut(ui)
+                {
+                    self.request_delete(assembly, module.id, focus, edit);
+                }
             }
         }
-        if ui.is_enabled() && !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx()) {
-            if ui.input(|input| input.key_pressed(Key::Delete))
-                && let Some(id) = self.selected
-            {
-                *edit = Some(Edit::Delete(id));
-            }
-            if (self.output.is_some() || self.input.is_some() || self.rejection.is_some())
-                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
-            {
-                self.output = None;
-                self.input = None;
-                self.rejection = None;
-            }
+        if ui.is_enabled()
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && (self.output.is_some() || self.input.is_some() || self.rejection.is_some())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.output = None;
+            self.input = None;
+            self.rejection = None;
         }
     }
 
@@ -301,7 +308,7 @@ impl ModelBuilder {
         position: Pos2,
         card: Rect,
         edit: &mut Option<Edit>,
-    ) {
+    ) -> Option<egui::Id> {
         let theme = Theme::for_ui(ui);
         let zoom = self.view.zoom;
         let header = Rect::from_min_size(card.min, vec2(card.width(), HEADER_HEIGHT * zoom));
@@ -327,6 +334,7 @@ impl ModelBuilder {
                 .sense(Sense::click_and_drag()),
             )
             .accessible_name(format!("Select {}", module.name));
+        let mut focus = response.has_focus().then_some(response.id);
         theme.focus_outline(ui, &response, -1.0);
         if response.clicked() || response.drag_started() {
             self.selected = Some(module.id);
@@ -392,6 +400,9 @@ impl ModelBuilder {
                         endpoint_label(assembly, end)
                     ))
                     .on_hover_text(endpoint_label(assembly, end));
+                if response.has_focus() {
+                    focus = Some(response.id);
+                }
                 let state = match (direction, self.output) {
                     (_, _) if response.has_focus() || self.output == Some(end) => {
                         PortState::Focused
@@ -421,7 +432,25 @@ impl ModelBuilder {
                 }
             }
         }
+        focus
     }
+}
+
+fn take_delete_shortcut(ui: &Ui) -> bool {
+    let Some(shortcut) = CommandId::Delete.command().shortcut else {
+        return false;
+    };
+    ui.input_mut(|input| {
+        let count = input.events.len();
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                    if *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers)
+            )
+        });
+        input.events.len() != count
+    })
 }
 
 fn port_point(card: Rect, direction: PortDirection, row: usize, zoom: f32) -> Pos2 {
