@@ -258,29 +258,37 @@ fn display_distinguishes_tiny_rates_and_csv_round_trips() {
 
 #[test]
 fn energy_residual_readout_distinguishes_both_sides_of_closure_tolerance() {
-    let mut document = Document::example();
-    let loss = document
-        .flows
-        .iter()
-        .find(|flow| flow.name == "Heat loss")
-        .unwrap()
-        .id;
-    let product = document.flows.last_mut().unwrap();
-    let FlowSpec::Material { energy, .. } = &mut product.spec else {
-        unreachable!();
+    let mut document = Document::default();
+    document.energy_enabled = true;
+    document.energy_reference = "Test material reference".into();
+    let source = document
+        .add_block(Role::Source, "Feed".into(), [0.0; 2])
+        .unwrap();
+    let process = document
+        .add_block(Role::Process, "Process".into(), [0.0; 2])
+        .unwrap();
+    let sink = document
+        .add_block(Role::Sink, "Product".into(), [0.0; 2])
+        .unwrap();
+    let material = |watts| FlowSpec::Material {
+        mass: Some(MassSpec::Fixed(1.0)),
+        energy: Some(EnergySpec::Fixed(watts)),
     };
+    document
+        .add_flow(source, process, "Feed".into(), material(115_000.0))
+        .unwrap();
+    document
+        .add_flow(
+            process,
+            sink,
+            "Product".into(),
+            material(115_000.0 - 0.114_99),
+        )
+        .unwrap();
     let quantity = Quantity::Energy;
     // The plant boundary closes at 1 ppm of its 115 kW inlet.
-    *energy = Some(EnergySpec::Fixed(107_500.0 - 0.114_99));
     let closed = document.evaluate();
-    document
-        .flows
-        .iter_mut()
-        .find(|flow| flow.id == loss)
-        .unwrap()
-        .spec = FlowSpec::Energy {
-        energy: Some(EnergySpec::Fixed(2500.0 - 0.000_02)),
-    };
+    document.flows[1].spec = material(115_000.0 - 0.115_01);
     let open = document.evaluate();
     for (evaluation, expected) in [(closed, Status::Closed), (open, Status::Unbalanced)] {
         let boundary = evaluation.boundary(quantity);

@@ -614,16 +614,43 @@ mod tests {
 
     #[test]
     fn svg_contains_complete_unicode_rows_inside_the_view_box() {
-        let mut document = Document::example();
+        let mut document = Document::default();
+        document.energy_enabled = true;
         document.sankey_appearance.spacing = SankeySpacing::Compact;
         let name = "工業🧪é<&>".repeat(80);
         let reference = "蒸気♨️ <温度 & 圧力>".repeat(90);
         document.energy_reference.clone_from(&reference);
-        document.flows[0].name.clone_from(&name);
-        let FlowSpec::Material { energy, .. } = &mut document.flows[0].spec else {
-            unreachable!();
-        };
-        *energy = Some(EnergySpec::Fixed(-0.000_1));
+        let a = document
+            .add_block(BlockRole::Source, "A".into(), [0.0; 2])
+            .unwrap();
+        let b = document
+            .add_block(BlockRole::Process, "B".into(), [0.0; 2])
+            .unwrap();
+        let c = document
+            .add_block(BlockRole::Sink, "C".into(), [0.0; 2])
+            .unwrap();
+        for (from, to, name) in [(a, b, name.clone()), (b, c, "Product".into())] {
+            document
+                .add_flow(
+                    from,
+                    to,
+                    name,
+                    FlowSpec::Material {
+                        mass: Some(MassSpec::Fixed(1.0)),
+                        energy: Some(EnergySpec::Fixed(-0.000_1)),
+                    },
+                )
+                .unwrap();
+            document
+                .add_energy_flow(
+                    from,
+                    to,
+                    "Heat".into(),
+                    EnergyKind::Heat,
+                    EnergySpec::Fixed(5000.0),
+                )
+                .unwrap();
+        }
         let evaluation = document.evaluate();
         let chart = Chart::new(&document, &evaluation, Quantity::Energy);
         let svg = chart.svg().unwrap();
