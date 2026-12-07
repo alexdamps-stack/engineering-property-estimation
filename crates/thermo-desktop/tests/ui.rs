@@ -4387,6 +4387,72 @@ fn desktop_equation_model_loads_a_starter_and_solves_it() {
 }
 
 #[test]
+fn module_builder_shared_entry_and_graph_controls() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let unit = app
+        .editor_mut()
+        .add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 100.0));
+    app.editor_mut().selection = Some(Selection::Unit(unit));
+    let mut h = harness(app, egui::Theme::Light);
+    let center = to_screen(&h, h.state().editor().layout[&unit]);
+    right_click_at(&mut h, center);
+    h.get_by_role_and_label(Role::Menu, "Unit context menu")
+        .get_by_role_and_label(Role::MenuItem, "Open model builder");
+    key(&mut h, Key::Escape);
+
+    open_command_search(&mut h);
+    search_for(&mut h, "open model builder");
+    key(&mut h, Key::Enter);
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::Tab, "Model builder")
+            .accesskit_node()
+            .data()
+            .is_selected(),
+        Some(true)
+    );
+    assert!(h.get_by_label("Back to flowsheet").is_focused());
+
+    let outer_zoom = h.state().editor().viewport.zoom;
+    h.get_by_label("Zoom out").click();
+    h.run();
+    let field = h.get_by_label("Module graph zoom percentage");
+    assert_eq!(field.accesskit_node().data().value(), Some("83 %"));
+    assert_eq!(h.state().editor().viewport.zoom, outer_zoom);
+    h.get_by_label("Graph panels adapt to window width");
+
+    open_command_search(&mut h);
+    search_for(&mut h, "place module");
+    key(&mut h, Key::Enter);
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, "Place module")
+        .get_by_label("Place Process inlet")
+        .click();
+    h.run();
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::UserUnitSpec;
+    let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(graph))) =
+        &h.state().editor().fs.unit(unit).unwrap().spec
+    else {
+        panic!("expected module graph");
+    };
+    assert_eq!(graph.modules.len(), 1);
+
+    h.get_by_label("Back to flowsheet").click();
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::Tab, "Flowsheet")
+            .accesskit_node()
+            .data()
+            .is_selected(),
+        Some(true)
+    );
+}
+
+#[test]
 fn incomplete_module_graph_blocks_solve_and_explains_the_missing_role() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

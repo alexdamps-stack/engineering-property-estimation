@@ -9,7 +9,9 @@ use eframe::egui::{
     self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Ui, ViewportCommand, accesskit::Role,
     vec2,
 };
-use flowsheet_core::{PaletteCategory, UnitKind};
+use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::simple_logical::UserUnitSpec;
+use flowsheet_core::{PaletteCategory, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{CubicVariantChoice, Currency, PackageSelection, format_utc};
 
 use crate::canvas;
@@ -270,7 +272,7 @@ impl FlowsheetApp {
                 && self
                     .model_builder
                     .as_ref()
-                    .is_some_and(ModelBuilder::confirming_delete))
+                    .is_some_and(ModelBuilder::dialog_open))
             || self
                 .preferences_window
                 .as_ref()
@@ -425,10 +427,12 @@ impl eframe::App for FlowsheetApp {
                     }
                 });
                 if close {
-                    if let Some(builder) = &self.model_builder {
-                        ctx.memory_mut(|mem| mem.request_focus(builder.trigger));
-                    }
+                    let trigger = self.model_builder.as_ref().map(|builder| builder.trigger);
+                    ctx.data_mut(|data| {
+                        data.insert_temp(Id::unique("builder_return_focus"), trigger)
+                    });
                     self.select_workspace_tab(WorkspaceTab::Flowsheet);
+                    ctx.request_repaint();
                 }
             }
         }
@@ -530,6 +534,9 @@ impl eframe::App for FlowsheetApp {
 
 impl FlowsheetApp {
     fn select_workspace_tab(&mut self, tab: WorkspaceTab) {
+        if self.workspace_tab != tab {
+            self.zoom_draft = None;
+        }
         if tab != WorkspaceTab::ModelBuilder && !self.has_source_draft() {
             self.model_builder = None;
         }
@@ -558,7 +565,7 @@ impl FlowsheetApp {
             WorkspaceTab::Properties,
             WorkspaceTab::ModelBuilder,
         ];
-        let tabs = &tabs[..2 + usize::from(self.has_source_draft())];
+        let tabs = &tabs[..2 + usize::from(self.model_builder.is_some())];
         let labels = || tabs.iter().map(|tab| tab.label());
         if menu_bar::width(ui) + menu_bar::button_row_width(ui, labels()) > ui.available_width() {
             // Tighten horizontal spacing at high interface scales, preserving text and height.
@@ -591,6 +598,17 @@ impl FlowsheetApp {
                 .iter()
                 .map(|&tab| ui.selectable_label(self.workspace_tab == tab, tab.label()))
                 .collect();
+            if let Some(trigger) = ui
+                .data_mut(|data| data.remove_temp::<Option<Id>>(Id::unique("builder_return_focus")))
+            {
+                ui.memory_mut(|mem| {
+                    mem.request_focus(
+                        trigger
+                            .filter(|id| *id != Id::NULL)
+                            .unwrap_or(responses[0].id),
+                    )
+                });
+            }
             for (index, response) in responses.iter().enumerate() {
                 if response.clicked() {
                     self.select_workspace_tab(tabs[index]);
@@ -793,33 +811,50 @@ impl FlowsheetApp {
                     .execute(self, &response.ctx, Some(response.id));
             }
             Some(ProjectAction::OpenModelBuilder(unit, trigger, diagnostic)) => {
-                if self.editor.module_assembly(unit).is_none() {
-                    return;
-                }
-                self.model_editor = None;
-                if self.has_source_draft() {
-                    if self
-                        .model_builder
-                        .as_ref()
-                        .is_some_and(|builder| !builder.is_for_unit(unit))
-                    {
-                        self.editor.status = Some(
-                            "Save or cancel the open source draft before opening another model."
-                                .into(),
-                        );
-                    }
-                } else {
-                    self.model_builder = Some(ModelBuilder::new(
-                        unit,
-                        trigger,
-                        &self.editor,
-                        diagnostic.as_deref(),
-                    ));
-                }
-                self.select_workspace_tab(WorkspaceTab::ModelBuilder);
+                self.open_model_builder(unit, trigger, diagnostic.as_deref())
             }
             None => {}
         }
+    }
+
+    fn builder_entry_reason(&self) -> Option<&'static str> {
+        if self.workspace_tab == WorkspaceTab::ModelBuilder {
+            return Some("The model builder is already open.");
+        }
+        let Some(Selection::Unit(unit)) = self
+            .editor
+            .selection
+            .filter(|_| self.editor.selection_count() == 1)
+        else {
+            return Some("Select a single User unit first.");
+        };
+        ModelBuilder::entry_reason(&self.editor, unit, self.model_builder.as_ref())
+    }
+
+    fn open_model_builder(&mut self, unit: UnitId, trigger: Id, diagnostic: Option<&str>) {
+        if let Some(reason) =
+            ModelBuilder::entry_reason(&self.editor, unit, self.model_builder.as_ref())
+        {
+            self.editor.status = Some(reason.into());
+            return;
+        }
+        if self.editor.module_assembly(unit).is_none()
+            && let Err(error) = self.editor.set_spec(
+                unit,
+                UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+                    Default::default(),
+                ))),
+                Some(trigger),
+            )
+        {
+            self.editor.status = Some(error.to_string());
+            return;
+        }
+        self.model_editor = None;
+        if !self.has_source_draft() {
+            self.model_builder = Some(ModelBuilder::new(unit, trigger, &self.editor, diagnostic));
+        }
+        self.select_workspace_tab(WorkspaceTab::ModelBuilder);
     }
 
     fn show_status_bar(&mut self, ui: &mut Ui, counts: panels::MessageCounts) {
@@ -957,6 +992,7 @@ impl FlowsheetApp {
             ui,
             !self.dialog_open() && !self.editing_project_properties(),
             |ui, menu, trigger| {
+                let builder = self.workspace_tab == WorkspaceTab::ModelBuilder;
                 let mut rows = |ui: &mut Ui, ids: &[CommandId]| {
                     commands::show_items(self, ui, trigger, ids.iter().copied());
                 };
@@ -1003,6 +1039,13 @@ impl FlowsheetApp {
                         rows(ui, &[ResetLayout]);
                     }
                     Menu::Insert => {
+                        if builder {
+                            rows(
+                                ui,
+                                &[PlaceModule, ConnectModulePorts, DisconnectModulePorts],
+                            );
+                            return;
+                        }
                         rows(
                             ui,
                             &[
@@ -1032,7 +1075,11 @@ impl FlowsheetApp {
                     Menu::Flowsheet => {
                         rows(ui, &[Solve, CancelSolve, AutoSolve]);
                         ui.separator();
-                        rows(ui, &[Equipment]);
+                        if builder {
+                            rows(ui, &[EditModuleSource]);
+                        } else {
+                            rows(ui, &[Equipment, OpenModelBuilder]);
+                        }
                     }
                     Menu::Tools => rows(
                         ui,

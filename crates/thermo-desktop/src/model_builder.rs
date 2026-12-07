@@ -3,12 +3,16 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, ComboBox, Id, Pos2, ScrollArea, Ui};
+use flowsheet_core::units::SimpleLogicalSpec;
+use flowsheet_core::units::simple_logical::UserUnitSpec;
 use flowsheet_core::units::simple_logical::module_assembly::{
     ModuleAssemblySpec, ModuleDefinition, ModuleDiagnostic, ModuleEndpoint, ModuleInstance,
     ModuleKind, ModuleLink, ModuleParameterRef, ModuleParameterSpec,
 };
-use flowsheet_core::{PortDirection, UnitId};
+use flowsheet_core::{PortDirection, UnitId, UnitSpec};
 
+use crate::app::commands::{Check, CommandId};
+use crate::dialog_focus;
 use crate::editor::{Editor, ItemStatus, edit_field};
 use crate::model_builder_visual;
 use crate::panels::{result_value, status_style};
@@ -60,6 +64,8 @@ pub(crate) struct ModelBuilder {
     unit: UnitId,
     generation: u64,
     pub(crate) trigger: Id,
+    entering: bool,
+    command_dialog: Option<(CommandId, Id, Option<Pos2>, bool)>,
     pending_delete: Option<PendingDelete>,
     filter: String,
     selected: Option<u32>,
@@ -95,6 +101,8 @@ impl ModelBuilder {
             unit,
             generation: ed.project_generation,
             trigger,
+            entering: true,
+            command_dialog: None,
             pending_delete: None,
             filter: String::new(),
             selected,
@@ -121,8 +129,187 @@ impl ModelBuilder {
         self.source.as_ref().is_some_and(source::Draft::is_dirty)
     }
 
-    pub(crate) fn confirming_delete(&self) -> bool {
-        self.pending_delete.is_some()
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.pending_delete.is_some() || self.command_dialog.is_some()
+    }
+
+    pub(crate) fn entry_reason(
+        ed: &Editor,
+        unit: UnitId,
+        builder: Option<&Self>,
+    ) -> Option<&'static str> {
+        let spec = match ed.fs.unit(unit).map(|unit| &unit.spec) {
+            Some(UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec))) => spec,
+            _ => return Some("Select a single User unit first."),
+        };
+        if builder.is_some_and(|builder| builder.has_dirty_source() && !builder.is_for_unit(unit)) {
+            return Some("Save or cancel the open source draft before opening another model.");
+        }
+        Self::mode_reason(spec)
+    }
+
+    pub(crate) fn mode_reason(spec: &UserUnitSpec) -> Option<&'static str> {
+        (!matches!(
+            spec,
+            UserUnitSpec::Unconfigured | UserUnitSpec::ModuleAssembly(_)
+        ))
+        .then_some("Choose Module assembly as the operating mode first.")
+    }
+
+    pub(crate) fn zoom(&self) -> f32 {
+        self.view.zoom()
+    }
+
+    pub(crate) fn set_zoom(&mut self, zoom: f32) {
+        self.view.set_zoom(zoom);
+    }
+
+    pub(crate) fn command_reason(&self, id: CommandId, ed: &Editor) -> Option<&'static str> {
+        self.graph_command_reason(id, ed.module_assembly(self.unit))
+    }
+
+    fn graph_command_reason(
+        &self,
+        id: CommandId,
+        assembly: Option<&ModuleAssemblySpec>,
+    ) -> Option<&'static str> {
+        use CommandId::*;
+        if self.source.is_some() {
+            return Some("Close the source editor to use the module graph.");
+        }
+        let Some(assembly) = assembly else {
+            return Some("Restore the assembly with Undo first.");
+        };
+        match id {
+            ConnectModulePorts if assembly.modules.len() < 2 => Some("Place two modules first."),
+            DisconnectModulePorts if assembly.links.is_empty() => Some("Connect ports first."),
+            EditModuleSource
+                if self
+                    .selected
+                    .and_then(|id| instance(assembly, id))
+                    .is_none_or(|module| {
+                        !matches!(
+                            module.kind,
+                            ModuleKind::Authored { .. } | ModuleKind::HeatTransferLaw
+                        )
+                    }) =>
+            {
+                Some("Select a heat-transfer law or an authored module first.")
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn run_command(
+        &mut self,
+        id: CommandId,
+        ed: &Editor,
+        opener: Id,
+        position: Option<Pos2>,
+    ) {
+        if let Some(assembly) = ed.module_assembly(self.unit) {
+            self.run_graph_command(id, assembly, opener, position);
+        }
+    }
+
+    fn run_graph_command(
+        &mut self,
+        id: CommandId,
+        assembly: &ModuleAssemblySpec,
+        opener: Id,
+        position: Option<Pos2>,
+    ) {
+        use CommandId::*;
+        if self.graph_command_reason(id, Some(assembly)).is_some() {
+            return;
+        }
+        match id {
+            Fit => self.view.fit = true,
+            ZoomIn => self.set_zoom(self.zoom() * 1.2),
+            ZoomOut => self.set_zoom(self.zoom() / 1.2),
+            ZoomReset => self.set_zoom(1.0),
+            EditModuleSource => {
+                if let Some(module) = self.selected.and_then(|id| instance(assembly, id)) {
+                    self.open_source(assembly, module, opener);
+                }
+            }
+            PlaceModule | ConnectModulePorts | DisconnectModulePorts => {
+                self.command_dialog = Some((id, opener, position, true));
+            }
+            _ => {}
+        }
+    }
+
+    fn graph_commands(
+        &mut self,
+        ui: &mut Ui,
+        assembly: &ModuleAssemblySpec,
+        opener: Id,
+        position: Pos2,
+    ) {
+        use CommandId::*;
+        for id in [
+            PlaceModule,
+            ConnectModulePorts,
+            DisconnectModulePorts,
+            EditModuleSource,
+            Fit,
+            ZoomOut,
+            ZoomIn,
+            ZoomReset,
+        ] {
+            let command = id.command();
+            if crate::menu_bar::command(
+                ui,
+                &command,
+                command.label,
+                self.graph_command_reason(id, Some(assembly)),
+                Check::None,
+            ) {
+                self.run_graph_command(id, assembly, opener, Some(position));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    fn show_command_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        assembly: &ModuleAssemblySpec,
+        palette: &[PaletteEntry],
+        edit: &mut Option<Edit>,
+    ) {
+        use CommandId::*;
+        let Some((id, opener, position, mut entering)) = self.command_dialog else {
+            return;
+        };
+        let dialog_id = Id::unique("module_graph_command");
+        let title = id.command().label.trim_end_matches('…');
+        let dialog = dialog_focus::modal(ctx, dialog_id, title, |ui| {
+            ui.heading(title);
+            let cancel = ui.button("Cancel");
+            dialog_focus::initial(ui, &cancel, &mut entering);
+            ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 115.0).max(80.0))
+                .show(ui, |ui| match id {
+                    PlaceModule => {
+                        self.palette(ui, palette, edit);
+                        if let Some(Edit::Place(_, at)) = edit {
+                            *at = position;
+                        }
+                    }
+                    ConnectModulePorts => self.connection_form(ui, assembly, edit),
+                    DisconnectModulePorts => self.disconnect_form(ui, assembly, edit, None),
+                    _ => {}
+                });
+            cancel.clicked()
+        });
+        if edit.is_some() || dialog.inner || dialog.should_close() {
+            self.command_dialog = None;
+            dialog_focus::restore(ctx, (opener != Id::NULL).then_some(opener));
+        } else {
+            self.command_dialog = Some((id, opener, position, entering));
+        }
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) -> bool {
@@ -136,7 +323,11 @@ impl ModelBuilder {
         let mut close = false;
         let tag = &ed.fs.unit(self.unit).expect("builder unit").name;
         ui.horizontal_wrapped(|ui| {
-            close = ui.button("Back to flowsheet").clicked();
+            let back = ui.button("Back to flowsheet");
+            if ui.is_enabled() && std::mem::take(&mut self.entering) {
+                back.request_focus();
+            }
+            close = back.clicked();
             ui.heading(format!("{tag} · Model builder"));
             if assembly.modules.is_empty() && ui.button("Load starter heater").clicked() {
                 edit = Some(Edit::LoadStarter);
@@ -180,25 +371,15 @@ impl ModelBuilder {
         } else {
             let wide = ui.available_width() >= 1030.0;
             let mut inspector_menu = None;
-            ui.horizontal_wrapped(|ui| {
-                let fit = ui.button("Fit graph");
-                if fit.clicked() {
-                    self.view.fit = true;
-                }
-                if ui.button("Zoom out").clicked() {
-                    self.view.zoom_by(0.8);
-                }
-                if ui.button("Zoom in").clicked() {
-                    self.view.zoom_by(1.25);
-                }
-                if !wide {
+            if !wide {
+                ui.horizontal_wrapped(|ui| {
                     ui.menu_button("Module palette", |ui| self.palette(ui, &palette, &mut edit));
                     let menu = ui.menu_button("Module inspector", |ui| {
                         self.inspector(ui, ed, &assembly, &palette, status, &mut edit);
                     });
                     inspector_menu = Some(menu.response);
-                }
-            });
+                });
+            }
             ui.separator();
             if wide {
                 egui::Panel::left(ui.scope_id().with("module_palette"))
@@ -228,6 +409,7 @@ impl ModelBuilder {
                 }
             }
         }
+        self.show_command_dialog(ui.ctx(), &assembly, &palette, &mut edit);
         self.confirm_delete(ui.ctx(), &assembly, &mut edit);
         if let Some(edit) = edit {
             self.apply(ed, assembly, positions, edit);
@@ -504,11 +686,18 @@ impl ModelBuilder {
         {
             *edit = Some(Edit::Connect(ModuleLink { from, to }));
         }
+        self.disconnect_form(ui, assembly, edit, self.selected);
+    }
+
+    fn disconnect_form(
+        &self,
+        ui: &mut Ui,
+        assembly: &ModuleAssemblySpec,
+        edit: &mut Option<Edit>,
+        selected: Option<u32>,
+    ) {
         for link in &assembly.links {
-            if self
-                .selected
-                .is_none_or(|id| link.from.module == id || link.to.module == id)
-            {
+            if selected.is_none_or(|id| link.from.module == id || link.to.module == id) {
                 ui.horizontal_wrapped(|ui| {
                     let label = format!(
                         "{} to {}",

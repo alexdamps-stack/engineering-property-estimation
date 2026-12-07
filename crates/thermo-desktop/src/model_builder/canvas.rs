@@ -21,6 +21,7 @@ const MAX_DRAWING_COORDINATE: f32 = 1e6;
 pub(super) struct View {
     zoom: f32,
     origin: Vec2,
+    center: Vec2,
     drag: Option<(u32, Pos2)>,
     pub(super) fit: bool,
 }
@@ -30,6 +31,7 @@ impl Default for View {
         Self {
             zoom: 1.0,
             origin: vec2(20.0, 20.0),
+            center: Vec2::ZERO,
             drag: None,
             fit: true,
         }
@@ -37,6 +39,17 @@ impl Default for View {
 }
 
 impl View {
+    pub(super) fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub(super) fn set_zoom(&mut self, zoom: f32) {
+        let old = self.zoom;
+        self.zoom = zoom.clamp(0.35, 1.65);
+        self.origin = self.center - (self.center - self.origin) * (self.zoom / old);
+        self.fit = false;
+    }
+
     pub(super) fn zoom_by(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(0.35, 1.65);
     }
@@ -122,7 +135,14 @@ impl ModelBuilder {
         edit: &mut Option<Edit>,
     ) {
         let theme = Theme::for_ui(ui);
-        let (rect, background) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
+        let (rect, background) =
+            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.view.center = rect.size() / 2.0;
+        ui.ctx().accesskit_node_builder(background.id, |node| {
+            node.set_label("Module graph");
+            node.set_has_popup(egui::accesskit::HasPopup::Menu);
+            node.add_action(egui::accesskit::Action::ShowContextMenu);
+        });
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme.background);
         let mut graph = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("module_graph"));
@@ -141,6 +161,19 @@ impl ModelBuilder {
                 self.view.zoom_by((scroll * 0.003).exp());
                 self.view.origin = pointer - rect.min - anchor.to_vec2() * self.view.zoom;
             }
+        }
+        let pointer_menu = ui
+            .input(|input| {
+                input
+                    .pointer
+                    .secondary_clicked()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            })
+            .filter(|point| ui.is_enabled() && rect.contains(*point));
+        let mut menu_anchor = pointer_menu.map(|point| (point, false));
+        if ui.is_enabled() && crate::canvas::context_menu_requested(ui, &background) {
+            menu_anchor = Some((rect.center(), true));
         }
 
         if std::mem::take(&mut self.view.fit) && !assembly.modules.is_empty() {
@@ -273,6 +306,9 @@ impl ModelBuilder {
                 card_size(module) * self.view.zoom,
             );
             if card.intersects(rect) {
+                if pointer_menu.is_some_and(|point| card.contains(point)) {
+                    self.selected = Some(module.id);
+                }
                 let focus = graph
                     .push_id(module.id, |ui| {
                         self.card(ui, assembly, module, position, card, edit)
@@ -285,6 +321,34 @@ impl ModelBuilder {
                     && take_delete_shortcut(ui)
                 {
                     self.request_delete(assembly, module.id, focus, edit);
+                }
+            }
+        }
+        let popup = egui::Popup::default_response_id(&background);
+        if let Some(anchor) = menu_anchor {
+            ui.data_mut(|data| data.insert_temp(popup, anchor));
+            egui::Popup::open_id(ui.ctx(), popup);
+        }
+        if let Some((point, keyboard)) = ui.data(|data| data.get_temp::<(Pos2, bool)>(popup)) {
+            egui::Popup::menu(&background)
+                .open_memory(None)
+                .at_position(point)
+                .accessible_name("Module graph context menu")
+                .style(crate::ui_style::menu)
+                .show(|ui| {
+                    if keyboard && !ui.is_sizing_pass() {
+                        background.request_focus();
+                        ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::Down));
+                        ui.data_mut(|data| data.insert_temp(popup, (point, false)));
+                    }
+                    self.graph_commands(ui, assembly, background.id, self.view.world(rect, point));
+                });
+        }
+        if ui.is_enabled() && background.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
+            for id in [CommandId::Fit, CommandId::ZoomIn, CommandId::ZoomOut] {
+                if id.command().take_shortcut(ui.ctx()) {
+                    self.run_graph_command(id, assembly, background.id, None);
+                    ui.ctx().request_repaint();
                 }
             }
         }
