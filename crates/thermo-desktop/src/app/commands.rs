@@ -466,8 +466,8 @@ impl Command {
         // The property editors need a focus target even when started outside a menu.
         let trigger = || return_focus.unwrap_or(Id::NULL);
         match self.id {
-            New => app.begin_project_setup(),
-            Open => app.request(Pending::Open),
+            New => app.begin_project_setup(return_focus),
+            Open => app.request(Pending::Open, return_focus),
             Save | SaveAs => {
                 app.save(self.id == SaveAs);
             }
@@ -662,7 +662,13 @@ impl Command {
                     self::Workbench::PropertyAnalysis => PropertiesSection::PropertyAnalysis,
                 });
             }
-            InventoryStudy => app.inventory_control_open = true,
+            InventoryStudy => {
+                if !app.inventory_control_open {
+                    app.inventory_control_entering = true;
+                    app.inventory_control_opener = return_focus;
+                }
+                app.inventory_control_open = true;
+            }
             Shortcuts | About => {
                 app.command_dialog = Some(CommandDialog::information(self.id, return_focus));
             }
@@ -754,6 +760,9 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     use CommandId::*;
     // Use egui's standard bindings with the same scale choices as the View menu.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
+    if ctx.memory(|mem| mem.top_modal_layer().is_some()) {
+        return;
+    }
     for id in [ResetScale, ScaleUp, ScaleDown] {
         let command = id.command();
         if command.take_shortcut(ctx) {
@@ -801,7 +810,8 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     }
     let solve = Solve.command();
     if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
-        && !ctx.egui_wants_keyboard_input()
+        && !ctx.text_edit_focused()
+        && !Popup::is_any_open(ctx)
         && solve.take_shortcut(ctx)
     {
         solve.execute(app, ctx, None);
@@ -950,8 +960,8 @@ pub(super) fn canvas_menu(
         let inspect = OpenInspector.command();
         if let Some(command) = shortcut {
             command.execute(app, ctx, Some(response.id));
-        } else if (matches!(app.editor.selection, Some(Selection::Unit(_)))
-            || app.editor.selection_count() > 1)
+        } else if app.editor.drag.is_none()
+            && app.editor.selection.is_some()
             && inspect.take_shortcut(ctx)
         {
             inspect.execute(app, ctx, Some(response.id));

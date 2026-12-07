@@ -7,7 +7,9 @@ use flowsheet_project::{
     InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
 };
 
+use crate::dialog_focus;
 use crate::editor::Editor;
+use crate::symbols::Theme;
 
 fn run_group() -> Id {
     Id::unique("PI inventory run")
@@ -20,19 +22,34 @@ pub(crate) struct InventoryControlSession {
     error: Option<String>,
 }
 
-pub(crate) fn show(ctx: &egui::Context, open: &mut bool, editor: &mut Editor) {
+pub(crate) fn show(
+    ctx: &egui::Context,
+    open: &mut bool,
+    entering: &mut bool,
+    opener: Option<Id>,
+    editor: &mut Editor,
+) {
     if editor.package.is_none() {
         *open = false;
+        dialog_focus::restore(ctx, opener);
         return;
     }
     let mut session = std::mem::take(&mut editor.inventory_control_session);
-    egui::Window::new("PI inventory study")
+    let popup_was_open = egui::Popup::is_any_open(ctx);
+    let window = egui::Window::new("PI inventory study")
         .open(open)
         .collapsible(false)
         .default_width(440.0)
-        .show(ctx, |ui| session.contents(ui, editor));
+        .show(ctx, |ui| session.contents(ui, editor, entering));
+    if let Some(window) = window {
+        dialog_focus::name_window(ctx, window.response.id, "PI inventory study");
+        if dialog_focus::window_escape(ctx, window.response.layer_id, popup_was_open) {
+            *open = false;
+        }
+    }
     if !*open {
         session.pause();
+        dialog_focus::restore(ctx, opener);
     }
     editor.inventory_control_session = session;
 }
@@ -46,14 +63,18 @@ impl InventoryControlSession {
         self.running.then(run_group)
     }
 
-    fn contents(&mut self, ui: &mut Ui, editor: &mut Editor) {
+    fn contents(&mut self, ui: &mut Ui, editor: &mut Editor, entering: &mut bool) {
         let Some(study) = editor.inventory_control else {
-            if ui.button("Add PI inventory example").clicked() {
+            let add = ui.button("Add PI inventory example");
+            dialog_focus::initial(ui, &add, entering);
+            if add.clicked() {
                 editor.set_inventory_control(
                     "add PI inventory study",
                     None,
                     InventoryControlStudy::example(),
                 );
+                *entering = true;
+                ui.request_repaint();
             }
             return;
         };
@@ -78,14 +99,16 @@ impl InventoryControlSession {
         let scale = spec.full_scale_inventory_mol.mol();
         ui.horizontal(|ui| {
             let label = ui.label("Setpoint (mol)");
-            ui.add_enabled(
-                !self.running,
-                crate::units::decimal_drag(ui, &mut setpoint)
-                    .range(0.0..=scale)
-                    .speed(scale / 200.0),
-            )
-            .labelled_by(label.id)
-            .on_hover_text("Changing the setpoint resets the trajectory to time zero.");
+            let field = ui
+                .add_enabled(
+                    !self.running,
+                    crate::units::decimal_drag(ui, &mut setpoint)
+                        .range(0.0..=scale)
+                        .speed(scale / 200.0),
+                )
+                .labelled_by(label.id)
+                .on_hover_text("Changing the setpoint resets the trajectory to time zero.");
+            Theme::for_ui(ui).focus_outline(ui, &field, -1.0);
         });
         if setpoint != spec.setpoint_mol.mol() {
             match InventoryMol::new(setpoint)
@@ -113,10 +136,8 @@ impl InventoryControlSession {
         let mut single_step = false;
         let mut reset = false;
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(can_step && !self.running, Button::new("Step once"))
-                .clicked()
-            {
+            let step = ui.add_enabled(can_step && !self.running, Button::new("Step once"));
+            if step.clicked() {
                 single_step = true;
             }
             if ui
@@ -125,13 +146,20 @@ impl InventoryControlSession {
             {
                 self.running = true;
             }
-            if ui
-                .add_enabled(self.running, Button::new("Pause study"))
-                .clicked()
-            {
+            let pause = ui.add_enabled(self.running, Button::new("Pause study"));
+            if pause.clicked() {
                 self.running = false;
             }
-            reset = ui.button("Reset study").clicked();
+            let reset_button = ui.button("Reset study");
+            let initial = if step.enabled() {
+                &step
+            } else if pause.enabled() {
+                &pause
+            } else {
+                &reset_button
+            };
+            dialog_focus::initial(ui, initial, entering);
+            reset = reset_button.clicked();
         });
         if reset {
             self.running = false;

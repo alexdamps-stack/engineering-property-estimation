@@ -102,8 +102,11 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
 /// flowsheet.
 pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     let (response, _) = show_revealing(ui, ed, dialog_open, None, None, false);
-    if !dialog_open && delete_requested(&response) {
-        ed.delete_selection();
+    if !dialog_open && !Popup::is_any_open(ui.ctx()) {
+        if delete_requested(&response) {
+            ed.delete_selection();
+        }
+        cancel_interaction(&response, ed, None);
     }
 }
 
@@ -170,7 +173,7 @@ pub(crate) fn show_revealing(
     }
     if !dialog_open {
         handle_view_input(ui, &response, ed, canvas);
-        handle_edit_input(ui, &response, ed, canvas, keyboard_enabled, targets);
+        handle_edit_input(ui, &response, ed, canvas, targets);
     }
     let minimap = show_minimap
         .then(|| minimap::Minimap::interact(ui, ed, canvas, keyboard_enabled))
@@ -900,7 +903,6 @@ fn handle_edit_input(
     response: &Response,
     ed: &mut Editor,
     canvas: Rect,
-    keyboard_enabled: bool,
     targets: HitTargets,
 ) {
     let press_origin = ui.input(|i| i.pointer.press_origin());
@@ -955,25 +957,39 @@ fn handle_edit_input(
             _ => {}
         }
     }
+}
 
-    if keyboard_enabled
-        && (response.has_focus() || !ui.ctx().egui_wants_keyboard_input())
-        && ui.input(|i| i.key_pressed(Key::Escape))
+pub(crate) fn cancel_interaction(
+    response: &Response,
+    ed: &mut Editor,
+    previous_focus: Option<Id>,
+) -> bool {
+    let ctx = &response.ctx;
+    let had_focus = ctx.memory(|mem| mem.had_focus_last_frame(response.id));
+    let owns_selection = response.has_focus()
+        || had_focus
+        || (previous_focus.is_none() && !ctx.egui_wants_keyboard_input());
+    if (ed.drag.is_some() || owns_selection && ed.selection.is_some())
+        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
     {
-        ed.drag = None;
-        ed.select(None);
-        ui.request_repaint();
-        if !response.has_focus() && ui.memory(|mem| mem.had_focus_last_frame(response.id)) {
+        if ed.drag.take().is_none() {
+            ed.select(None);
+        } else {
+            ctx.stop_dragging();
+        }
+        if had_focus {
             response.request_focus();
         }
+        ctx.request_repaint();
+        return true;
     }
+    false
 }
 
 /// Keep Delete scoped to the canvas. Backspace follows text editing conventions.
 pub(crate) fn delete_requested(response: &Response) -> bool {
     let ctx = &response.ctx;
-    response.hovered()
-        && (response.has_focus() || !ctx.egui_wants_keyboard_input())
+    (response.has_focus() || (response.hovered() && !ctx.egui_wants_keyboard_input()))
         && !Popup::is_any_open(ctx)
         && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete))
 }

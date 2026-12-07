@@ -1,4 +1,4 @@
-use eframe::egui::{self, Key, Modifiers, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Id, Key, Modifiers, RichText, ScrollArea, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
 use property_packages::AminePackage;
 
@@ -35,7 +35,9 @@ impl ProjectSetup {
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui) -> (Option<PackageSelection>, bool) {
+    pub(crate) fn show(&mut self, ui: &mut Ui) -> (Option<(PackageSelection, Id)>, bool) {
+        crate::dialog_focus::name_window(ui.ctx(), ui.unique_id(), "New project");
+        let popup_was_open = egui::Popup::is_any_open(ui.ctx());
         ui.heading("New project");
         let entering =
             ui.is_enabled() && !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
@@ -68,11 +70,17 @@ impl ProjectSetup {
             create,
             cancel
                 || ui.is_enabled()
+                    && !popup_was_open
+                    && !egui::Popup::is_any_open(ui.ctx())
                     && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)),
         )
     }
 
-    fn choose_model(&mut self, ui: &mut Ui, entering: bool) -> (Option<PackageSelection>, bool) {
+    fn choose_model(
+        &mut self,
+        ui: &mut Ui,
+        entering: bool,
+    ) -> (Option<(PackageSelection, Id)>, bool) {
         ui.strong("Property model");
         let mut model = self.model;
         ui.horizontal_wrapped(|ui| {
@@ -179,12 +187,11 @@ impl ProjectSetup {
                     self.error = None;
                     ui.request_repaint();
                 }
-                if ui
-                    .add_enabled(
-                        self.supported.is_some() && !has_unsupported && !incomplete_amine_roster,
-                        egui::Button::new("Create"),
-                    )
-                    .clicked()
+                let submit = ui.add_enabled(
+                    self.supported.is_some() && !has_unsupported && !incomplete_amine_roster,
+                    egui::Button::new("Create"),
+                );
+                if submit.clicked()
                     && let Some(model) = self.model
                 {
                     let mut selection = PackageSelection::default_for(
@@ -197,7 +204,7 @@ impl ProjectSetup {
                         selection.ph_maximum_temperature_k,
                     ] = self.ph_interval;
                     match selection.build() {
-                        Ok(_) => create = Some(selection),
+                        Ok(_) => create = Some((selection, submit.id)),
                         Err(error) => self.error = Some(error.to_string()),
                     }
                 }

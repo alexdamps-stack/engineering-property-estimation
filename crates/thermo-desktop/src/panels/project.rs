@@ -116,10 +116,8 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
         ui.label(
             "Choose components and a property package in New project, or open a flowsheet file.",
         );
-        return ui
-            .button("New project…")
-            .clicked()
-            .then_some(ProjectAction::New);
+        let opener = ui.button("New project…");
+        return opener.clicked().then_some(ProjectAction::New(opener.id));
     };
     ui.label("Select a unit or stream to inspect it.");
     ui.separator();

@@ -262,6 +262,95 @@ fn preferences_pages_open_from_file_and_keyboard_and_restore_focus() {
 }
 
 #[test]
+fn new_project_restores_menu_and_command_search_openers() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_menu_path(&mut h, &["File"]);
+    h.get_by_role_and_label(Role::MenuItem, "New project…")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::Dialog, "New project")
+            .get_by_role_and_label(Role::TextInput, "Filter components")
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_role_and_label(Role::MenuItem, "File").is_focused());
+
+    h.get_by_label("Fit view").focus();
+    h.run();
+    open_command_search(&mut h);
+    search_for(&mut h, "new project");
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::Dialog, "New project")
+            .get_by_role_and_label(Role::TextInput, "Filter components")
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_label("Fit view").is_focused());
+
+    // With no initiating widget, the workspace tab is the return target.
+    h.ctx.memory_mut(|mem| {
+        if let Some(id) = mem.focused() {
+            mem.surrender_focus(id);
+        }
+    });
+    open_command_search(&mut h);
+    search_for(&mut h, "new project");
+    key(&mut h, Key::Enter);
+    h.run();
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_role_and_label(Role::Tab, "Flowsheet").is_focused());
+}
+
+#[test]
+fn pi_inventory_study_names_and_returns_focus_to_the_tools_menu() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_role_and_label(Role::MenuItem, "PI inventory study…")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::Dialog, "PI inventory study")
+            .get_by_label("Add PI inventory example")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    let study = h.state().editor().inventory_control.unwrap();
+    let dialog = h.get_by_role_and_label(Role::Dialog, "PI inventory study");
+    let field = dialog.get_by_role_and_label(Role::SpinButton, "Setpoint (mol)");
+    assert!(dialog.get_by_label("Step once").is_focused());
+    let node = field.accesskit_node();
+    assert_eq!(node.data().min_numeric_value(), Some(0.0));
+    assert_eq!(
+        node.data().max_numeric_value(),
+        Some(study.spec().full_scale_inventory_mol.mol())
+    );
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, "Setpoint (mol)")
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    assert!(
+        h.query_by_role_and_label(Role::Dialog, "PI inventory study")
+            .is_none()
+    );
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Tools")
+            .is_focused()
+    );
+}
+
+#[test]
 fn appearance_preferences_survive_relaunch_and_can_be_reset() {
     use egui::accesskit::Role;
 
@@ -3981,8 +4070,18 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
     let sheet = unit_of_kind(&h, UnitKind::Spreadsheet);
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(sheet)));
 
-    h.get_by_label("Open worksheet").click();
+    h.get_by_label("Open worksheet").focus();
     h.run();
+    key(&mut h, Key::Enter);
+    let name = &h.state().editor().fs.unit(sheet).unwrap().name;
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, &format!("Worksheet {name}"))
+            .get_by_label("Back to flowsheet")
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_label("Open worksheet").is_focused());
+    key(&mut h, Key::Enter);
     h.get_by_label("Close worksheet window");
     for key in ["Aa Text", "123 Number", "fx Formula", "link Bound value"] {
         h.get_by_label(key);
@@ -4474,7 +4573,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     h.get_by_role_and_label(Role::Tab, "Model builder").click();
     h.run();
     key_with_modifiers(&mut h, Key::O, Modifiers::COMMAND);
-    h.get_by_label("Unsaved module source");
+    h.get_by_role_and_label(Role::Dialog, "Unsaved module source");
     h.get_by_label("Keep editing").click();
     h.run();
     assert_eq!(
@@ -4510,11 +4609,13 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
         h.get_by_label(label).click();
         h.run();
     }
-    h.get_by_label("Unsaved module source");
+    h.get_by_role_and_label(Role::Dialog, "Unsaved module source");
     h.get_by_label("Discard source draft and continue").click();
     h.run();
     assert!(h.state().editor().fs.unit(unit).is_some());
-    h.get_by_role(Role::Dialog).get_by_label("Discard").click();
+    h.get_by_role_and_label(Role::Dialog, "Unsaved changes")
+        .get_by_label("Discard")
+        .click();
     h.run();
     assert!(
         h.query_by_role_and_label(Role::Tab, "Model builder")
@@ -5974,6 +6075,81 @@ fn canvas_keyboard_travel_announces_flow_order_and_exits_at_both_ends() {
 }
 
 #[test]
+fn keyboard_inspects_and_deletes_a_stream_with_pointer_outside_canvas() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    app.editor_mut().select(None);
+    let mut h = harness(app, egui::Theme::Light);
+    key(&mut h, Key::F11);
+    h.event(Event::PointerMoved(egui::pos2(1.0, 1.0)));
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    let next_stream = h.state().editor().fs.material_streams().next().unwrap().id;
+    for _ in 0..=h.state().editor().fs.units().count() {
+        key(&mut h, Key::Tab);
+    }
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(next_stream))
+    );
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "Stream")
+            .is_none()
+    );
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::TextInput, "Stream");
+    key(&mut h, Key::Delete);
+    assert!(h.state().editor().fs.stream(next_stream).is_none());
+}
+
+#[test]
+fn canvas_escape_gives_popup_drag_and_selection_priority_over_solve() {
+    use egui::accesskit::Role;
+    use thermo_desktop::editor::Drag;
+
+    let mut h = harness(
+        FlowsheetApp::with_recycle_demonstration(),
+        egui::Theme::Dark,
+    );
+    let unit = h.state().editor().fs.units().next().unwrap().id;
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(unit)));
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::F10, Modifiers::SHIFT);
+    h.get_by_role_and_label(Role::Menu, "Unit context menu");
+    h.state_mut().editor_mut().drag = Some(Drag::Panning);
+    key(&mut h, Key::Escape);
+    assert!(
+        h.query_by_role_and_label(Role::Menu, "Unit context menu")
+            .is_none()
+    );
+    assert!(h.state().editor().drag.is_some());
+    key(&mut h, Key::Escape);
+    assert!(h.state().editor().drag.is_none());
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(unit)));
+
+    h.state_mut().editor_mut().start_solve(None);
+    key(&mut h, Key::Escape);
+    assert_eq!(h.state().editor().selection, None);
+    assert!(h.state().editor().is_solving());
+    key(&mut h, Key::Escape);
+    assert!(!h.state().editor().is_solving());
+    assert!(
+        h.state()
+            .editor()
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("cancelled")
+    );
+}
+
+#[test]
 fn held_canvas_nudges_form_one_undo_step_and_taps_stay_separate() {
     use egui::accesskit::Role;
     use thermo_desktop::view::SNAP;
@@ -6074,7 +6250,16 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
 
     h.get_by_label("Open").click();
     h.run();
-    h.get_by_label("Unsaved changes");
+    let confirm = h.get_by_role_and_label(Role::Dialog, "Unsaved changes");
+    assert!(confirm.get_by_label("Cancel").is_focused());
+    for label in ["Save", "Discard", "Cancel"] {
+        key(&mut h, Key::Tab);
+        assert!(
+            h.get_by_role_and_label(Role::Dialog, "Unsaved changes")
+                .get_by_label(label)
+                .is_focused()
+        );
+    }
     key(&mut h, Key::F5);
     assert!(!h.state().editor().is_solving(), "F5 started a modal solve");
     let current = statuses(&mut h);
@@ -6085,9 +6270,13 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
         h.state().editor().is_modified(),
         "Ctrl+S saved behind the dialog"
     );
-    h.get_by_label("Unsaved changes");
+    h.get_by_role_and_label(Role::Dialog, "Unsaved changes");
     key(&mut h, Key::Escape);
-    assert!(h.query_by_label("Unsaved changes").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Dialog, "Unsaved changes")
+            .is_none()
+    );
+    assert!(h.get_by_label("Open").is_focused());
 
     key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
     assert!(!h.state().editor().is_modified());
@@ -6119,9 +6308,18 @@ fn global_shortcuts_do_not_act_behind_project_dialogs() {
     h.run();
     h.get_by_label("Create").click();
     h.run();
-    h.get_by_label("Unsaved changes");
+    assert!(
+        h.get_by_role_and_label(Role::Dialog, "Unsaved changes")
+            .get_by_label("Cancel")
+            .is_focused()
+    );
     assert!(h.state().editor().fs.unit(valve).is_some());
     key(&mut h, Key::Escape);
+    assert!(
+        h.get_by_role_and_label(Role::Dialog, "New project")
+            .get_by_label("Create")
+            .is_focused()
+    );
     key(&mut h, Key::Escape);
     assert!(
         h.query_by_role_and_label(Role::TabPanel, "Properties")
@@ -6157,14 +6355,19 @@ fn valve_specification_is_edited_from_the_properties_panel() {
         .add_unit_at(UnitKind::Valve, egui::pos2(0.0, 0.0));
     let mut h = harness(app, egui::Theme::Dark);
 
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter outlet pressure").focus();
     h.run();
+    key(&mut h, Key::Enter);
     assert_eq!(
         h.state().editor().fs.unit(valve).unwrap().spec,
         UnitSpec::Valve {
             pressure: PressureSpec::OutletPressure(Some(101_325.0))
         }
     );
+    h.get_by_label("Clear outlet pressure").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Enter outlet pressure");
 
     h.get_by_label("Pressure drop").click();
     h.run();
@@ -6311,7 +6514,7 @@ fn component_splitter_recovery_is_edited_from_the_properties_panel() {
         .add_unit_at(UnitKind::ComponentSplitter, egui::pos2(0.0, 0.0));
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("methane");
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter methane").click();
     h.run();
     assert_eq!(
         h.state().editor().fs.unit(splitter).unwrap().spec,
@@ -6366,7 +6569,7 @@ fn logical_stream_specs_and_exchange_use_the_properties_panel() {
     ed.load_project(Project::from_json(&project.to_json().unwrap()).unwrap());
     ed.selection = Some(Selection::Unit(scale));
     let mut h = harness(app, egui::Theme::Dark);
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter flow factor").click();
     h.run();
     assert_eq!(
         h.state().editor().fs.unit(scale).unwrap().spec,
@@ -6823,7 +7026,8 @@ fn adjust_links_bounds_and_tolerance_are_editable_and_solve_from_the_panel() {
         ("Lower bound", "30"),
         ("Upper bound", "70"),
     ] {
-        h.get_all_by_label("Enter value").next().unwrap().click();
+        h.get_by_label(&format!("Enter {}", label.to_lowercase()))
+            .click();
         h.run();
         h.get_by_label(label).click();
         h.run();
@@ -6967,7 +7171,8 @@ fn balance_total_molar_flow_is_editable_solved_and_saved_from_desktop() {
         ("Upper flow bound", "9"),
         ("Absolute flow tolerance", "0.000001"),
     ] {
-        h.get_all_by_label("Enter value").next().unwrap().click();
+        h.get_by_label(&format!("Enter {}", label.to_lowercase()))
+            .click();
         h.run();
         h.get_by_label(label).click();
         h.run();
@@ -7642,21 +7847,12 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
     assert!(chip.center().y < canvas.bottom() && chip.center().y >= canvas.top());
     click_at(&mut h, chip.center());
     h.run();
-    let hetp_label = h.get_by_role_and_label(Role::Label, "HETP").rect();
-    let vertical_distance =
-        |button: &egui_kittest::Node<'_>| (button.rect().center().y - hetp_label.center().y).abs();
-    let hetp = h
-        .get_all_by_role_and_label(Role::Button, "Enter value")
-        .min_by(|left, right| vertical_distance(left).total_cmp(&vertical_distance(right)))
-        .expect("packed-column HETP input");
-    hetp.focus();
+    h.get_by_role_and_label(Role::Button, "Enter HETP").focus();
     h.run();
     h.run_steps(12);
-    let hetp = h
-        .get_all_by_role_and_label(Role::Button, "Enter value")
-        .find(|button| button.is_focused())
-        .expect("focused HETP input")
-        .rect();
+    let hetp = h.get_by_role_and_label(Role::Button, "Enter HETP");
+    assert!(hetp.is_focused());
+    let hetp = hetp.rect();
     assert!(
         hetp.center().y < canvas.bottom() && hetp.center().y >= canvas.top(),
         "HETP clipped at {width}×{height}, {scale}: field {hetp:?}, canvas {canvas:?}"
@@ -7743,9 +7939,26 @@ fn inspector_jumps_keep_header_visible_and_remember_collapse_per_kind() {
     let packing = h.get_by_role_and_label(Role::Button, "Packing");
     let chip = h.get_by_label("Jump to Packing").rect();
     assert!(packing.rect().top() > chip.bottom());
-    packing.click_accesskit();
+    assert!(packing.is_focused());
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::RadioButton, "Ideal trays")
+            .is_focused()
+    );
+    h.get_by_role_and_label(Role::Button, "Packing")
+        .click_accesskit();
     h.run();
     assert!(h.query_by_role_and_label(Role::Label, "HETP").is_none());
+    click_at(&mut h, chip.center());
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Packing")
+            .is_focused()
+    );
+    h.get_by_label("Enter HETP");
+    h.get_by_role_and_label(Role::Button, "Packing")
+        .click_accesskit();
+    h.run();
     for id in [other, second] {
         h.state_mut().editor_mut().select(Some(Selection::Unit(id)));
         h.run();
@@ -7762,10 +7975,8 @@ fn inspector_jumps_keep_header_visible_and_remember_collapse_per_kind() {
     h.get_by_label(&format!("! {tag}: missing HETP.")).focus();
     h.run();
     key(&mut h, Key::Enter);
-    let hetp = h
-        .get_all_by_role_and_label(Role::Button, "Enter value")
-        .find(|response| response.is_focused())
-        .expect("HETP input should have focus");
+    let hetp = h.get_by_role_and_label(Role::Button, "Enter HETP");
+    assert!(hetp.is_focused());
     let label = h.get_by_role_and_label(Role::Label, "HETP");
     assert!((hetp.rect().center().y - label.rect().center().y).abs() < 12.0);
     assert!(hetp.rect().top() > h.get_by_label("Jump to Packing").rect().bottom());
@@ -7776,6 +7987,42 @@ fn inspector_jumps_keep_header_visible_and_remember_collapse_per_kind() {
             .is_expanded(),
         Some(false)
     );
+}
+
+#[test]
+fn column_catalog_dialogs_start_inside_and_restore_the_inspector_opener() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let column = add_packed_column(&mut app);
+    app.editor_mut().select(Some(Selection::Unit(column)));
+    let mut h = harness(app, egui::Theme::Light);
+    for (opener, name, first) in [
+        ("Browse packings", "Packing catalog", "All packings"),
+        (
+            "Browse local catalog",
+            "Local internals catalog",
+            "Load catalog JSON",
+        ),
+    ] {
+        h.get_by_role_and_label(Role::Button, opener).focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        let dialog = h.get_by_role_and_label(Role::Dialog, name);
+        assert!(dialog.get_by_label(first).is_focused());
+        for keycode in [Key::Tab, Key::Tab, Key::Tab] {
+            key(&mut h, keycode);
+            assert!(
+                h.get_by_role_and_label(Role::Dialog, name)
+                    .children_recursive()
+                    .any(|child| child.is_focused())
+            );
+        }
+        key(&mut h, Key::Escape);
+        assert!(h.query_by_role_and_label(Role::Dialog, name).is_none());
+        assert!(h.get_by_role_and_label(Role::Button, opener).is_focused());
+    }
 }
 
 #[test]
@@ -8908,7 +9155,7 @@ fn kinetic_inspector_requires_density_only_for_catalyst_mass_rates() {
     h.run();
     h.get_by_label("Catalyst bulk density");
     h.get_by_label("required");
-    h.get_by_role_and_label(Role::Button, "Enter value")
+    h.get_by_role_and_label(Role::Button, "Enter catalyst bulk density")
         .click_accesskit();
     h.run();
     h.get_by_role_and_label(Role::SpinButton, "Catalyst bulk density");
@@ -8938,7 +9185,7 @@ fn conversion_inspector_keeps_both_extent_variants() {
         .click_accesskit();
     h.run();
     assert_eq!(extent(&h), ReactionExtent::MolarExtent(None));
-    h.get_by_role_and_label(Role::Button, "Enter value")
+    h.get_by_role_and_label(Role::Button, "Enter extent")
         .click_accesskit();
     h.run();
     assert_eq!(extent(&h), ReactionExtent::MolarExtent(Some(1.0)));
@@ -9425,7 +9672,7 @@ fn tank_thermal_mode_is_editable_and_duty_is_reported() {
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Outlet T").click();
     h.run();
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter outlet temperature").click();
     h.run();
     assert_eq!(
         h.state().editor().fs.unit(tank).unwrap().spec,
@@ -9507,7 +9754,7 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
         }
         h.get_by_label("Outlet T").click();
         h.run();
-        h.get_by_label("Enter value").click();
+        h.get_by_label("Enter outlet temperature").click();
         h.run();
         let UnitSpec::Multiphase(
             MultiphaseSpec::ThreePhaseSeparator(spec) | MultiphaseSpec::Decanter(spec),
@@ -9650,7 +9897,7 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     h.run();
     h.get_by_label("Dry-air mass flow");
     h.get_by_label("Fan power (≥ 0)");
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter outlet temperature").click();
     h.run();
     key(&mut h, Key::F5);
     finish_solve(&mut h);
@@ -9907,7 +10154,7 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.get_by_label("Fixed hot-end approach").click();
     h.run();
     h.get_by_label("Hot inlet − cold outlet");
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter hot inlet − cold outlet").click();
     h.run();
     assert!(matches!(
         h.state().editor().fs.unit(exchanger).unwrap().spec,
@@ -9922,7 +10169,8 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.get_by_label("Fixed cold-end approach").click();
     h.run();
     h.get_by_label("Process outlet − ambient air inlet");
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter process outlet − ambient air inlet")
+        .click();
     h.run();
     air_spec.thermal = AirCoolerThermal::ColdEndApproach(Some(0.0));
     assert_eq!(
@@ -9962,7 +10210,7 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.get_by_label("UA rating").click();
     h.run();
     h.get_by_label("Effective UA");
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter effective UA").click();
     h.run();
     assert!(matches!(
         h.state().editor().fs.unit(cooler).unwrap().spec,
@@ -10067,7 +10315,7 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_prope
     h.get_all_by_label("Fixed approach").nth(1).unwrap().click();
     h.run();
     h.get_by_label("Hot inlet − cold outlet");
-    h.get_by_label("Enter value").click();
+    h.get_by_label("Enter hot inlet − cold outlet").click();
     h.run();
     spec.passes[1].thermal = ExchangerPassThermal::TerminalApproach {
         reference_pass: 1,
@@ -10795,8 +11043,8 @@ fn properties_tab_creates_a_package_and_feeds_take_a_composition() {
     );
     h.get_by_label("New").click();
     h.run();
-    h.get_by_role_and_label(Role::TabPanel, "Properties");
-    assert!(h.query_by_role(Role::Dialog).is_none());
+    h.get_by_role_and_label(Role::TabPanel, "Properties")
+        .get_by_role_and_label(Role::Dialog, "New project");
     h.get_by_label("Mixture · 0 selected");
     assert!(h.query_by_label("PR-BM").is_none());
     assert!(
@@ -13025,7 +13273,7 @@ fn structural_messages_preserve_unit_and_field_context() {
     h.get_by_label_contains("missing outlet pressure").focus();
     h.run();
     key(&mut h, Key::Space);
-    assert!(h.get_by_label("Enter value").is_focused());
+    assert!(h.get_by_label("Enter outlet pressure").is_focused());
     assert!(h.query_by_label(&notice).is_none());
     assert_eq!(h.state().editor().fs.revision(), revision);
     assert!(!h.state().editor().is_solving());
@@ -13907,7 +14155,7 @@ fn distillation_form_selects_packing_and_displays_solved_stages() {
     h.run();
     h.get_by_label("Browse local catalog").click();
     h.run();
-    h.get_by_label("Local internals catalog");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Local internals catalog");
     h.get_by_label("Load catalog JSON");
     h.get_by_label("Close").click();
     h.run();
@@ -14183,6 +14431,22 @@ fn petroleum_fractionator_form_offers_end_product_cut_points() {
     );
     assert_eq!(unit.ports().last().unwrap().label(), "reboiler duty");
 
+    for (caption, name) in [
+        (
+            "Distillate reflux flow estimate",
+            "distillate reflux flow estimate",
+        ),
+        ("Bottoms flow estimate", "bottoms flow estimate"),
+    ] {
+        h.get_by_label(&format!("Enter {name}")).focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, caption);
+        h.get_by_label(&format!("Clear {name}")).focus();
+        h.run();
+        key(&mut h, Key::Enter);
+    }
+
     h.get_by_label("Distillate rate").scroll_to_me();
     h.run();
     h.get_by_label("Distillate rate").click_accesskit();
@@ -14411,7 +14675,7 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Operating limits and transport");
     h.get_by_label("Browse local catalog").click();
     h.run();
-    h.get_by_label("Local internals catalog");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Local internals catalog");
     h.get_by_label("Close").click();
     h.run();
     h.get_by_label("Browse packings").click();

@@ -75,6 +75,7 @@ struct Browser {
     search: String,
     selected: Option<usize>,
     error: Option<String>,
+    entering: bool,
 }
 
 impl Browser {
@@ -84,6 +85,7 @@ impl Browser {
             search: String::new(),
             selected: None,
             error: None,
+            entering: true,
         }
     }
 }
@@ -94,7 +96,8 @@ pub(super) fn browse(ui: &mut Ui, trayed: bool) {
     let mut browser = ui.data_mut(|data| data.get_temp::<Browser>(id));
 
     ui.label("Internals references");
-    if ui.button("Browse local catalog").clicked() {
+    let opener = ui.button("Browse local catalog");
+    if opener.clicked() {
         browser = Some(Browser::new(if trayed {
             Kind::Tray
         } else {
@@ -104,11 +107,13 @@ pub(super) fn browse(ui: &mut Ui, trayed: bool) {
     ui.end_row();
 
     if let Some(state) = &mut browser {
-        let dialog = egui::Modal::new(id).show(ui.ctx(), |ui| {
+        let dialog = crate::dialog_focus::modal(ui.ctx(), id, "Local internals catalog", |ui| {
             ui.set_min_width(440.0);
             ui.heading("Local internals catalog");
             let mut catalog = ui.data_mut(|data| data.get_temp::<Arc<Vec<Entry>>>(catalog_id));
-            if ui.button("Load catalog JSON").clicked()
+            let load_button = ui.button("Load catalog JSON");
+            crate::dialog_focus::initial(ui, &load_button, &mut state.entering);
+            if load_button.clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("JSON", &["json"])
                     .pick_file()
@@ -133,10 +138,13 @@ pub(super) fn browse(ui: &mut Ui, trayed: bool) {
                     "Local reference data. Loaded entries cannot change the active calculation.",
                 );
             }
-            ui.button("Close").clicked()
+            let close = ui.button("Close");
+            crate::dialog_focus::tab_edges(ui, &load_button, &close);
+            close.clicked()
         });
         if dialog.inner || dialog.should_close() {
             browser = None;
+            crate::dialog_focus::restore(ui.ctx(), Some(opener.id));
         }
     }
     ui.data_mut(|data| {

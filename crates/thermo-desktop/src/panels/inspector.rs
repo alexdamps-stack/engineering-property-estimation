@@ -182,9 +182,7 @@ impl Sections {
         if jump || header.changed() {
             ui.data_mut(|data| data.insert_persisted(id, open));
         }
-        if jump {
-            header.scroll_to_me_animation(Some(egui::Align::TOP), ScrollAnimation::none());
-        } else if header.gained_focus() {
+        if !jump && header.gained_focus() {
             header.scroll_to_me(None);
         }
         let lookup = editable && FieldLookup::enter_section(ui, id, !open);
@@ -193,6 +191,14 @@ impl Sections {
         }
         if lookup {
             FieldLookup::leave_section(ui);
+        }
+        if jump {
+            header.scroll_to_me_animation(Some(egui::Align::TOP), ScrollAnimation::none());
+            if !ui.is_sizing_pass() {
+                header.request_focus();
+                Theme::for_ui(ui).focus_outline(ui, &header, -1.0);
+                ui.request_repaint();
+            }
         }
     }
 }
