@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use eframe::egui::{ComboBox, TextEdit, Ui};
+use eframe::egui::{self, ComboBox, Id, TextEdit, Ui};
 use flowsheet_core::Flowsheet;
+use flowsheet_core::units::simple_logical::module_assembly::ModuleTarget;
 use flowsheet_core::units::simple_logical::{
     CalculatorSpec, CellAddress, CustomThermal, CustomUnitSpec, EquationModelSpec,
     ModuleAssemblySpec, SetQuantity, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
@@ -19,7 +20,7 @@ pub(in crate::panels) fn form(
     spec: &mut UserUnitSpec,
     fs: &Flowsheet,
     units: UnitDisplay,
-) {
+) -> Option<(ModuleTarget, Id)> {
     let modes = [
         "Choose a mode",
         "Custom Unit",
@@ -63,9 +64,10 @@ pub(in crate::panels) fn form(
         UserUnitSpec::EquationModel(model) => equation_form(ui, model),
         UserUnitSpec::Calculator(calculator) => calculator_form(ui, calculator, fs),
         UserUnitSpec::ModuleAssembly(assembly) => {
-            crate::model_builder::exposed_form(ui, assembly, units)
+            return crate::model_builder::exposed_form(ui, assembly, units);
         }
     }
+    None
 }
 
 const TEMPERATURE_OFFSET: &str =
@@ -283,20 +285,37 @@ fn calculator_form(ui: &mut Ui, spec: &mut CalculatorSpec, fs: &Flowsheet) {
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut target, None, "No write");
                         if input.is_none_or(|cell| matches!(cell, SpreadsheetCell::Text(_))) {
+                            ui.label("Use a formula, number or bound value to write to a process specification.");
                             return;
                         }
+                        let mut has_targets = false;
                         for unit in fs.units() {
                             for field in SetTargetField::ALL {
-                                if quantity.is_none_or(|q| q == field.quantity())
-                                    && field.input(&unit.spec) == Some(None)
-                                {
-                                    let write = SetTarget {
-                                        unit: unit.id,
-                                        field,
-                                    };
+                                let Some(fixed) = field.input(&unit.spec) else {
+                                    continue;
+                                };
+                                has_targets = true;
+                                let write = SetTarget { unit: unit.id, field };
+                                let reason = match quantity {
+                                    Some(q) if q != field.quantity() => Some(format!(
+                                        "Incompatible quantity · cell supplies {}", q.label()
+                                    )),
+                                    _ if fixed.is_some() => Some("Clear the fixed value first".into()),
+                                    _ => None,
+                                };
+                                if let Some(reason) = reason {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(format!("{} · {reason}", title(write)))
+                                            .wrap_mode(egui::TextWrapMode::Wrap),
+                                    );
+                                } else {
                                     ui.selectable_value(&mut target, Some(write), title(write));
                                 }
                             }
+                        }
+                        if !has_targets {
+                            ui.label("This project has no Calculator targets.");
                         }
                     })
                     .response

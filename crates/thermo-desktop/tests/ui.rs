@@ -4292,6 +4292,66 @@ fn user_unit_mode_editor_configures_and_solves_a_portless_calculator() {
 }
 
 #[test]
+fn calculator_target_picker_explains_unavailable_targets() {
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{
+        CalculatorSpec, MaterialCellProperty, SpreadsheetCell, UserUnitSpec,
+    };
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    let mut calculator = CalculatorSpec::default();
+    calculator.sheet.cells.insert(
+        "A1".parse().unwrap(),
+        SpreadsheetCell::Material {
+            stream: None,
+            property: MaterialCellProperty::Temperature,
+        },
+    );
+    ed.fs.set_spec(
+        unit,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::Calculator(
+            calculator,
+        ))),
+    );
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness(app, egui::Theme::Light);
+    let picker = "Write A1 to process spec";
+    h.get_by_label(picker).click();
+    h.run();
+    h.get_by_label("This project has no Calculator targets.");
+    key(&mut h, Key::Escape);
+
+    let ed = h.state_mut().editor_mut();
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(30.0, 170.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(300.0),
+            pressure_pa: None,
+            molar_flow_mol_s: None,
+        },
+    );
+    let tag = ed.fs.unit(feed).unwrap().name.clone();
+    ed.selection = Some(Selection::Unit(unit));
+    h.run();
+    h.get_by_label(picker).click();
+    h.run();
+    for label in [
+        "temperature · Temperature (K) · Clear the fixed value first",
+        "pressure · Absolute pressure (Pa) · Incompatible quantity · cell supplies Temperature (K)",
+    ] {
+        assert!(
+            h.get_by_label(&format!("{tag} · {label}"))
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+}
+
+#[test]
 fn desktop_equation_model_loads_a_starter_and_solves_it() {
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
 
@@ -4922,6 +4982,9 @@ fn module_builder_parameter_units_preserve_si_inputs() {
     assert_eq!(h.state().editor().fs.unit(unit).unwrap().spec, original);
 
     let enter = |h: &mut Harness<FlowsheetApp>, label: &str, text: &str| {
+        h.get_by_role_and_label(Role::SpinButton, label)
+            .scroll_to_me();
+        h.run();
         let field = h
             .get_by_role_and_label(Role::SpinButton, label)
             .rect()
@@ -4950,14 +5013,68 @@ fn module_builder_parameter_units_preserve_si_inputs() {
         Some(25_000.0)
     );
 
-    h.get_by_label("Open model builder").click();
-    h.run();
+    open_command_search(&mut h);
+    search_for(&mut h, "open model builder");
+    key(&mut h, Key::Enter);
     h.get_by_label("Select Heat-transfer law").click();
     h.run();
     assert!((displayed(&h, "T_utility") - 177.85).abs() < 1e-10);
     h.get_by_label("Fork heat-transfer law").click();
     h.run();
     h.get_by_label("Use SI units and decimal points (1.5). p_out is absolute pressure in Pa.");
+}
+
+#[test]
+fn exposed_parameter_can_reset_and_focus_its_module_field() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
+    use flowsheet_project::DisplayUnitSet;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    ed.units = DisplayUnitSet::Si;
+    let unit = ed.add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 170.0));
+    let spec = |assembly| {
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            assembly,
+        )))
+    };
+    ed.fs.set_spec(unit, spec(ModuleAssemblySpec::default()));
+    ed.selection = Some(Selection::Unit(unit));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label(
+        "Open the model builder, select a module and enable Expose beside the parameter.",
+    );
+
+    let mut assembly = ModuleAssemblySpec::heater_starter();
+    assembly.modules[1]
+        .parameter_overrides
+        .insert("UA".into(), 240.0);
+    let original = spec(assembly);
+    h.state_mut()
+        .editor_mut()
+        .fs
+        .set_spec(unit, original.clone());
+    h.run();
+    h.get_by_label("Overall heat-transfer conductance.");
+    h.get_by_label("Default 100.000 W/K · Overridden");
+    let reset = "Reset Heat-transfer law · UA to default";
+    h.get_by_label(reset).focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label(reset).accesskit_node().is_disabled());
+    h.get_by_label("Default 100.000 W/K · In use");
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().fs.unit(unit).unwrap().spec, original);
+
+    let locate = h.get_by_label("Go to Heat-transfer law · UA");
+    locate.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(h.get_by_role_and_label(Role::SpinButton, "UA").is_focused());
 }
 
 #[test]

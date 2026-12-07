@@ -109,7 +109,6 @@ pub(super) fn unit_properties(
         sections.show(ui, SPECIFICATIONS, true, |ui| {
             if let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(spec)) = &mut spec {
                 ui.push_id(("user_unit", id), |ui| {
-                    user_unit::form(ui, spec, &ed.fs, u);
                     let command = CommandId::OpenModelBuilder.command();
                     let reason = crate::model_builder::ModelBuilder::mode_reason(spec);
                     let response =
@@ -122,7 +121,10 @@ pub(super) fn unit_properties(
                         response.clone().on_disabled_hover_text(reason);
                     }
                     if response.clicked() {
-                        action = Some(ProjectAction::OpenModelBuilder(id, response.id));
+                        action = Some(ProjectAction::OpenModelBuilder(id, response.id, None));
+                    }
+                    if let Some((target, trigger)) = user_unit::form(ui, spec, &ed.fs, u) {
+                        action = Some(ProjectAction::OpenModelBuilder(id, trigger, Some(target)));
                     }
                 });
             } else {
