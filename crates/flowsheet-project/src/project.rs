@@ -114,6 +114,8 @@ pub struct Project {
     pub inventory_control: Option<InventoryControlStudy>,
     /// Utility profiles and energy-stream planning assignments.
     pub utilities: UtilityCatalog,
+    /// Optional post-solve FEL sizing bases for control valves.
+    pub control_valve_sizing: BTreeMap<UnitId, crate::ControlValveSizingBasis>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -130,6 +132,8 @@ struct UnitRecord {
     kind: KindRecord,
     tag: String,
     spec: SpecRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    control_valve_sizing: Option<crate::ControlValveSizingBasis>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -208,6 +212,7 @@ impl Project {
             results: None,
             inventory_control: None,
             utilities: UtilityCatalog::default(),
+            control_valve_sizing: BTreeMap::new(),
         }
     }
 
@@ -247,13 +252,20 @@ impl Project {
             reaction_library,
             units: fs
                 .units()
-                .map(|u| UnitRecord {
-                    id: u.id.0,
-                    kind: u.kind.into(),
-                    tag: u.name.clone(),
-                    spec: (&u.spec).into(),
+                .map(|u| -> Result<_, ProjectError> {
+                    let sizing = self.control_valve_sizing.get(&u.id);
+                    if let Some(basis) = sizing {
+                        check_control_valve_basis(u.kind, &u.name, basis)?;
+                    }
+                    Ok(UnitRecord {
+                        id: u.id.0,
+                        kind: u.kind.into(),
+                        tag: u.name.clone(),
+                        spec: (&u.spec).into(),
+                        control_valve_sizing: sizing.cloned(),
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
             streams: fs
                 .streams()
                 .map(|s| StreamRecord {
@@ -434,6 +446,7 @@ impl Project {
             .map_err(ProjectError::Invalid)?;
         let mut reactions: ReactionLibrary = file.reaction_library.into();
         let mut units = Vec::new();
+        let mut control_valve_sizing = BTreeMap::new();
         for u in file.units {
             if u.kind.since_format() > version {
                 return Err(ProjectError::Invalid(format!(
@@ -449,6 +462,10 @@ impl Project {
                 .map_err(|e| ProjectError::Invalid(format!("unit {}: {e}", u.tag)))?;
             if legacy_placeholder && let Some((kind, _)) = spec.reaction_set() {
                 spec.set_reaction_set(reactions.add_set(u.tag.clone(), kind));
+            }
+            if let Some(basis) = u.control_valve_sizing {
+                check_control_valve_basis(u.kind.into(), &u.tag, &basis)?;
+                control_valve_sizing.insert(UnitId(u.id), basis);
             }
             units.push(Unit {
                 id: UnitId(u.id),
@@ -562,6 +579,7 @@ impl Project {
             results: file.results,
             inventory_control: file.inventory_control,
             utilities: file.utilities,
+            control_valve_sizing,
         })
     }
 
@@ -603,6 +621,24 @@ impl Project {
     pub fn feed_compositions(&self) -> Result<FeedCompositions, Vec<InputIssue>> {
         feed_compositions(&self.flowsheet, &self.feeds, &self.package)
     }
+}
+
+fn check_control_valve_basis(
+    kind: UnitKind,
+    name: &str,
+    basis: &crate::ControlValveSizingBasis,
+) -> Result<(), ProjectError> {
+    if kind != UnitKind::Valve {
+        return Err(ProjectError::Invalid(format!(
+            "Unit {name}: control valve sizing requires a Valve unit."
+        )));
+    }
+    if !basis.numbers().into_iter().all(f64::is_finite) {
+        return Err(non_finite(&format!(
+            "control valve sizing basis for {name}"
+        )));
+    }
+    Ok(())
 }
 
 fn module_assembly(fs: &Flowsheet, unit: UnitId) -> Option<&ModuleAssemblySpec> {
@@ -1022,5 +1058,6 @@ pub(crate) fn solve_with_postprocessing<T>(
             }
         }
     }
+    crate::control_valve::attach_results(&mut results, project, &calc, package, alternate);
     Ok((results, postprocess(&calc, alternate)))
 }

@@ -25,6 +25,7 @@
 
 mod acceptance;
 mod cooler_sizing;
+mod control_valve;
 mod demonstration;
 mod edit;
 mod error;
@@ -46,6 +47,10 @@ pub use acceptance::{AcceptanceReport, run_acceptance};
 pub use cooler_sizing::{
     CoolerProcessRegime, CoolerSizing, CoolerSizingBasis, CoolerSurface, cooler_on_utility_stream,
     size_cooler,
+};
+pub use control_valve::{
+    ControlValveEstimate, ControlValveSizingBasis, ControlValveSizingIssue,
+    ControlValveSizingIssueKind, ControlValveSizingResult,
 };
 pub use demonstration::{
     DEMONSTRATION_COMPONENTS, DEMONSTRATION_INTERACTIONS, demonstration, recycle_demonstration,

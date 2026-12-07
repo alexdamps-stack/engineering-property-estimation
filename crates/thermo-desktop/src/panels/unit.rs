@@ -721,6 +721,25 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                 if let Some(sizing) = &r.tank_sizing {
                     tank_sizing_rows(ui, u, stale, sizing);
                 }
+                if let Some(sizing) = &r.control_valve_sizing {
+                    let stale = stale || sizing.basis.as_ref() != ed.control_valve_sizing.get(&id);
+                    match &sizing.outcome {
+                        Ok(estimate) => {
+                            ui.label("FEL liquid control valve Kᵥ")
+                                .on_hover_text("Design flow coefficient for the current case, including flow margin.");
+                            numeric_readout(ui, format!("{:.6e}", estimate.design_kv_m3_h), "m³/h at 1 bar", stale);
+                            ui.end_row();
+                            ui.label("FEL liquid control valve Cᵥ");
+                            numeric_readout(ui, format!("{:.6e}", estimate.design_cv_us_gpm), "US gal/min at 1 psi", stale);
+                            ui.end_row();
+                        }
+                        Err(issue) => {
+                            ui.label("FEL liquid control valve sizing");
+                            ui.label(if stale { "Stale" } else { "Unavailable" }).on_hover_text(&issue.message);
+                            ui.end_row();
+                        }
+                    }
+                }
                 if let Some(relief) = &r.relief_valve {
                     ui.label(if relief.subcritical {
                         "Ideal subcritical throat area"

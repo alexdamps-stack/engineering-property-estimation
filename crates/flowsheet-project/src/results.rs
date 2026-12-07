@@ -305,6 +305,10 @@ pub struct UnitResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fired_heater_sizing:
         Option<flowsheet_core::units::heat_transport::FiredHeaterSizingEstimate>,
+    /// Optional single-case FEL liquid flow coefficient for a control valve.
+    /// Check the unit currency and compare the stored basis with current inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_valve_sizing: Option<crate::ControlValveSizingResult>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -1171,6 +1175,7 @@ impl ResultSet {
                             residual_mol_s: r.residual_mol_s,
                             evaluations: r.evaluations,
                         }),
+                        control_valve_sizing: None,
                         warnings: u.warnings.clone(),
                         max_scaled_component_residual: u
                             .balance
@@ -1493,6 +1498,14 @@ impl ResultSet {
                         || bad(r.fired_input_w)
                         || bad(r.exposed_surface_m2)
                         || opt(r.fuel_mass_flow_kg_s)
+                })
+                || u.control_valve_sizing.as_ref().is_some_and(|r| {
+                    r.basis
+                        .as_ref()
+                        .is_some_and(|basis| basis.numbers().into_iter().any(bad))
+                        || r.outcome
+                            .as_ref()
+                            .is_ok_and(|estimate| estimate.numbers().any(bad))
                 })
                 || opt(u.max_scaled_component_residual)
                 || opt(u.scaled_energy_residual)
