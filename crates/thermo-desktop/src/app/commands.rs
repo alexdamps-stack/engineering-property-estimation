@@ -894,6 +894,19 @@ pub(crate) fn solve_disabled_reason(editor: &mut Editor) -> Option<String> {
     })
 }
 
+pub(super) fn group_inspector_items(app: &mut FlowsheetApp) -> Vec<(Command, Option<String>)> {
+    use CommandId::*;
+    [Cut, Copy, Duplicate, Delete]
+        .into_iter()
+        .chain(Arrangement::ALL.map(Arrange))
+        .map(|id| {
+            let command = id.command();
+            let disabled = command.disabled_reason(app);
+            (command, disabled)
+        })
+        .collect()
+}
+
 pub(super) fn inspector_items(app: &mut FlowsheetApp) -> Vec<(Command, Option<String>)> {
     use CommandId::*;
     if app.editor.selection_count() != 1 {
