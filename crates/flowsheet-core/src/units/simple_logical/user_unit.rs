@@ -36,8 +36,16 @@ impl UserUnitSpec {
             Self::Calculator(_) => return vec![],
             Self::EquationModel(spec) if spec.source.trim().is_empty() => "equation model",
             Self::EquationModel(_) => return vec![],
-            Self::ModuleAssembly(spec) if spec.modules.is_empty() => "module assembly",
-            Self::ModuleAssembly(_) => return vec![],
+            Self::ModuleAssembly(spec) => {
+                return spec
+                    .diagnostic()
+                    .map(|_| SpecIssue {
+                        field: "module assembly",
+                        problem: SpecProblem::IncompleteModuleAssembly,
+                    })
+                    .into_iter()
+                    .collect();
+            }
         };
         vec![SpecIssue {
             field: missing,
