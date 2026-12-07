@@ -6979,6 +6979,82 @@ fn multi_selection_arranges_from_edit_and_canvas_menus() {
 }
 
 #[test]
+fn multi_selection_roster_arranges_and_removes_members_with_keyboard_focus() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = selection_flowsheet();
+    app.editor_mut()
+        .add_unit_at(UnitKind::Feed, egui::pos2(350.0, 100.0));
+    app.editor_mut().select(None);
+    let mut h = harness(app, egui::Theme::Light);
+    let feeds: Vec<_> = h
+        .state()
+        .editor()
+        .fs
+        .units()
+        .filter(|unit| unit.kind == UnitKind::Feed)
+        .map(|unit| (unit.id, format!("Remove {} from selection", unit.name)))
+        .collect();
+    for (id, _) in &feeds {
+        ctrl_click_unit(&mut h, *id);
+    }
+    h.get_by_role_and_label(Role::Status, "2 items selected");
+    for (_, label) in &feeds {
+        h.get_by_role_and_label(Role::Button, label.as_str());
+    }
+    h.get_by_role_and_label(Role::Button, "Arrange").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let distribute = h.get_by_role_and_label(Role::MenuItem, "Distribute horizontally");
+    assert_eq!(
+        distribute.accesskit_node().data().description(),
+        Some("Select at least 3 units on the canvas.")
+    );
+    h.get_by_role_and_label(Role::MenuItem, "Align centre")
+        .click();
+    h.run();
+    let ed = h.state().editor();
+    assert_eq!(ed.layout[&feeds[0].0].x, ed.layout[&feeds[1].0].x);
+
+    h.get_by_role_and_label(Role::Button, feeds[0].1.as_str())
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Unit(feeds[1].0))
+    );
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Inspector actions")
+            .is_focused()
+    );
+
+    select_all_on_canvas(&mut h);
+    h.get_by_role_and_label(Role::Status, "6 items selected");
+    let stream_rows: Vec<_> = h
+        .state()
+        .editor()
+        .fs
+        .streams()
+        .map(|stream| format!("Remove {} from selection", stream.name))
+        .collect();
+    for label in &stream_rows {
+        h.get_by_role_and_label(Role::Button, label.as_str());
+    }
+    h.get_by_role_and_label(Role::Button, stream_rows[0].as_str())
+        .focus();
+    h.run();
+    key(&mut h, Key::Space);
+    h.get_by_role_and_label(Role::Status, "5 items selected");
+    assert!(
+        h.get_by_role_and_label(Role::Button, stream_rows[1].as_str())
+            .is_focused()
+    );
+    assert_eq!(h.state().editor().fs.streams().count(), 2);
+}
+
+#[test]
 fn multi_selection_clipboard_preserves_layout_and_internal_connections() {
     use egui::accesskit::Role;
 

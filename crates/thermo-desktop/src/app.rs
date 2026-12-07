@@ -958,7 +958,11 @@ impl FlowsheetApp {
         if let Some(kind) = insert {
             CommandId::Insert(kind).command().execute(self, ctx, None);
         }
-        let inspector_items = commands::inspector_items(self);
+        let inspector_items = if self.editor.selection_count() > 1 {
+            commands::group_inspector_items(self)
+        } else {
+            commands::inspector_items(self)
+        };
         let focus_inspector = std::mem::take(&mut self.focus_inspector);
         let ed = &mut self.editor;
         let mut project_action = None;

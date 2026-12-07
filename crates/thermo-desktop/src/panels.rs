@@ -8,7 +8,7 @@ use eframe::egui::{
     Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, accesskit::Role,
 };
 
-use crate::app::commands::{Command, CommandId, CsvSeparator, solve_disabled_reason};
+use crate::app::commands::{Check, Command, CommandId, CsvSeparator, solve_disabled_reason};
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
 use crate::ui_style;
@@ -194,6 +194,15 @@ pub(crate) fn properties(
     let mut action = None;
     let mut selected_unit = None;
     let header_in_scroll = ui_style::short_workspace(ui);
+    let roster_focus_id = ui.make_persistent_id("selection_roster_focus");
+    let roster_focus = if ui.is_sizing_pass() {
+        None
+    } else {
+        ui.data_mut(|data| data.remove_temp::<Option<Selection>>(roster_focus_id))
+            .flatten()
+    };
+    let focus_inspector =
+        focus_inspector || roster_focus.is_some_and(|item| ed.selection == Some(item));
     let selected_header = |ui: &mut Ui, ed: &mut Editor| {
         let mut action = None;
         let mut selected_unit = None;
@@ -269,24 +278,13 @@ pub(crate) fn properties(
             }
             let count = ed.selection_count();
             if count > 1 {
-                use crate::app::commands::CommandId::{Copy, Cut, Delete, Duplicate};
                 ui.heading(format!("{count} items selected"));
                 for (kind, count) in ed.selection_kinds() {
                     ui.label(format!("{kind} ({count})"));
                 }
+                action = group_actions(ui, items);
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    for command in [Cut, Copy, Duplicate, Delete] {
-                        let enabled = command == Delete || ed.can_copy();
-                        let label = command.command().label;
-                        let button = ui
-                            .add_enabled(enabled, egui::Button::new(label))
-                            .accessible_name(format!("{label} selection"));
-                        if button.clicked() {
-                            action = Some(ProjectAction::SelectionCommand(command, button));
-                        }
-                    }
-                });
+                selection_roster(ui, ed, roster_focus_id, roster_focus, focus_inspector);
                 return;
             }
             if let Some(inspector) = selected_unit {
@@ -301,6 +299,120 @@ pub(crate) fn properties(
                 _ => action = action.take().or_else(|| project_shortcuts(ui, ed)),
             }
         });
+    action
+}
+
+fn selection_roster(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    focus_id: egui::Id,
+    focus_target: Option<Selection>,
+    focus_first: bool,
+) {
+    let mut roster: Vec<_> = ed
+        .selected_items()
+        .filter_map(|item| {
+            let tag = match item {
+                Selection::Unit(id) => ed.fs.unit(id)?.name.clone(),
+                Selection::Stream(id) => {
+                    let stream = ed.fs.stream(id)?;
+                    let tag = crate::canvas::stream_tag_name(&ed.fs, stream);
+                    if tag == stream.name {
+                        tag
+                    } else {
+                        format!("{tag} ({})", stream.name)
+                    }
+                }
+            };
+            Some((item, tag))
+        })
+        .collect();
+    roster.sort_unstable_by_key(|&(item, _)| item);
+
+    let mut removal = None;
+    for (index, (item, tag)) in roster.iter().enumerate() {
+        let item = *item;
+        let button = ui
+            .push_id(item, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tag);
+                    ui.small_button("Remove")
+                        .accessible_name(format!("Remove {tag} from selection"))
+                })
+                .inner
+            })
+            .inner;
+        if focus_target == Some(item) || focus_target.is_none() && focus_first && index == 0 {
+            button.request_focus();
+        }
+        if button.has_focus() {
+            button.scroll_to_me(None);
+        }
+        if button.clicked() {
+            let next = if index + 1 < roster.len() {
+                index + 1
+            } else {
+                index - 1
+            };
+            removal = Some((item, roster[next].0));
+        }
+    }
+    if let Some((item, next)) = removal {
+        ed.toggle_selection(item);
+        ui.data_mut(|data| data.insert_temp(focus_id, Some(next)));
+        ui.request_repaint();
+    }
+}
+
+fn group_actions(ui: &mut Ui, items: &[(Command, Option<String>)]) -> Option<ProjectAction> {
+    let (edits, arrangements) = items.split_at(
+        items.partition_point(|(command, _)| !matches!(command.id, CommandId::Arrange(_))),
+    );
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        for (command, disabled) in edits {
+            let button = ui
+                .add_enabled(disabled.is_none(), egui::Button::new(command.label))
+                .accessible_name(format!("{} selection", command.label));
+            if let Some(reason) = disabled {
+                ui.ctx()
+                    .accesskit_node_builder(button.id, |node| node.set_description(reason));
+                button.on_disabled_hover_text(reason);
+            } else if button.clicked() {
+                action = Some(ProjectAction::SelectionCommand(command.id, button));
+            }
+        }
+        let trigger = ui.button("Arrange");
+        let mut enter = trigger.clicked() && !trigger.clicked_by(egui::PointerButton::Primary);
+        let popup = egui::Popup::menu(&trigger)
+            .accessible_name("Arrange selection menu")
+            .style(ui_style::menu)
+            .show(|ui| {
+                if !ui.is_sizing_pass() && std::mem::take(&mut enter) {
+                    ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::Down));
+                }
+                for (command, disabled) in arrangements {
+                    if crate::menu_bar::command(
+                        ui,
+                        command,
+                        command.label,
+                        disabled.as_deref(),
+                        Check::None,
+                    ) {
+                        action = Some(ProjectAction::SelectionCommand(command.id, trigger.clone()));
+                    }
+                }
+            });
+        ui.ctx().accesskit_node_builder(trigger.id, |node| {
+            node.set_has_popup(egui::accesskit::HasPopup::Menu);
+            node.set_expanded(popup.is_some());
+        });
+        if popup.is_some_and(|popup| popup.response.should_close())
+            && !ui.input(|input| input.pointer.any_click())
+        {
+            trigger.request_focus();
+        }
+    });
     action
 }
 
