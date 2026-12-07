@@ -10,7 +10,7 @@ use property_packages::{EquilibriumPhase, EquilibriumState, FlowsheetPackage};
 use serde::{Deserialize, Serialize};
 use thermo_types::{Phase, ValidityStatus};
 
-use crate::project::solve_project_with_analysis;
+use crate::project::solve_with_postprocessing;
 use crate::{PreparedPackage, Project, ResultSet, SolveFailure};
 
 /// User-supplied sizing assumptions. Enter margins as fractions (0.10 is 10%).
@@ -94,7 +94,7 @@ pub fn solve_project_with_compressor_sizing(
     solved_at_unix_s: u64,
     requests: &BTreeMap<UnitId, CompressorSizingBasis>,
 ) -> Result<(ResultSet, CompressorSizingReports), SolveFailure> {
-    solve_project_with_analysis(
+    solve_with_postprocessing(
         project,
         package,
         progress,

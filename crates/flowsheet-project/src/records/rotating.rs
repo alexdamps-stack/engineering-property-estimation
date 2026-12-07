@@ -6,7 +6,7 @@
 use flowsheet_core::DEFAULT_EFFICIENCY;
 use flowsheet_core::units::RotatingSpec;
 use flowsheet_core::units::rotating::{
-    ExpanderSizingSpec, MAX_COMPRESSOR_STAGES, MultistageCompressorSpec,
+    CompressorSizingBasis, ExpanderSizingSpec, MAX_COMPRESSOR_STAGES, MultistageCompressorSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,6 +79,8 @@ pub(crate) enum RotatingRecord {
         efficiency: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         intercooler_temperature_k: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<CompressorSizingBasis>,
     },
 }
 
@@ -90,10 +92,17 @@ impl RotatingRecord {
                 outlet_pressure_pa,
                 efficiency,
                 intercooler_temperature_k,
+                sizing,
                 ..
             } => std::iter::once(*efficiency)
                 .chain(*outlet_pressure_pa)
                 .chain(*intercooler_temperature_k)
+                .chain(
+                    sizing
+                        .iter()
+                        .copied()
+                        .flat_map(CompressorSizingBasis::numbers),
+                )
                 .collect(),
         }
     }
@@ -107,6 +116,7 @@ impl From<&RotatingSpec> for RotatingRecord {
                 outlet_pressure_pa: s.outlet_pressure_pa,
                 efficiency: s.efficiency,
                 intercooler_temperature_k: s.intercooler_temperature_k,
+                sizing: s.sizing,
             },
         }
     }
@@ -122,11 +132,13 @@ impl TryFrom<RotatingRecord> for RotatingSpec {
                 outlet_pressure_pa,
                 efficiency,
                 intercooler_temperature_k,
+                sizing,
             } => Self::MultistageCompressor(MultistageCompressorSpec {
                 stages: count_in(stages, "stages", 1..=MAX_COMPRESSOR_STAGES)?,
                 outlet_pressure_pa,
                 efficiency,
                 intercooler_temperature_k,
+                sizing,
             }),
         })
     }
@@ -143,6 +155,7 @@ mod tests {
             outlet_pressure_pa: Some(6e6),
             efficiency: 0.8,
             intercooler_temperature_k: Some(310.0),
+            sizing: None,
         });
         let json = serde_json::to_string(&RotatingRecord::from(&spec)).unwrap();
         let back: RotatingRecord = serde_json::from_str(&json).unwrap();

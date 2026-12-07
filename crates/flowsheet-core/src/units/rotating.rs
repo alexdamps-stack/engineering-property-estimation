@@ -14,6 +14,13 @@
 //! \(W = \dot n\,\Delta h\) is the unit's external duty (positive into the
 //! fluid) and closes the energy balance.
 
+mod sizing;
+
+pub use sizing::{
+    CompressorSizingBasis, CompressorSizingDiagnostic, CompressorSizingReport,
+    CompressorSizingResult, CompressorStageSizing,
+};
+
 use super::{CalcContext, GroupSpec, UnitInputs, UnitOutput, kind_info};
 use crate::UnitSpec;
 use crate::engine::{MaterialStream, empty};
@@ -94,6 +101,8 @@ pub struct MultistageCompressorSpec {
     pub efficiency: f64,
     /// Intercooler outlet temperature, K. Required for two or more stages.
     pub intercooler_temperature_k: Option<f64>,
+    /// Optional FEL sizing screen evaluated on the solved stage conditions.
+    pub sizing: Option<CompressorSizingBasis>,
 }
 
 impl Default for MultistageCompressorSpec {
@@ -103,6 +112,7 @@ impl Default for MultistageCompressorSpec {
             outlet_pressure_pa: None,
             efficiency: DEFAULT_EFFICIENCY,
             intercooler_temperature_k: None,
+            sizing: None,
         }
     }
 }
@@ -193,6 +203,8 @@ pub struct RotatingResult {
     pub pump_hydraulics: Option<PumpHydraulics>,
     /// Expander capacity and rating estimates when explicitly requested.
     pub expander_sizing: Option<ExpanderSizing>,
+    /// Multistage compressor only, when requested.
+    pub compressor_sizing: Option<CompressorSizingResult>,
 }
 
 /// Hydraulic quantities of a pump on the package's engineering liquid
@@ -461,6 +473,7 @@ fn zero_flow_output(
         intercooler_duty_w: 0.0,
         pump_hydraulics: None,
         expander_sizing,
+        compressor_sizing: None,
     });
     out
 }
@@ -568,6 +581,7 @@ pub(crate) fn calculate_core(
         intercooler_duty_w: 0.0,
         pump_hydraulics,
         expander_sizing,
+        compressor_sizing: None,
     });
     Ok(output)
 }
@@ -592,7 +606,11 @@ fn multistage(
 ) -> Result<UnitOutput, String> {
     first_issue(spec.issues())?;
     let Some((state, n)) = inlet_state(kind, inputs)? else {
-        return Ok(zero_flow_output(kind, spec.efficiency, 2, None));
+        let mut output = zero_flow_output(kind, spec.efficiency, 2, None);
+        if let Some(result) = &mut output.rotating {
+            result.compressor_sizing = spec.sizing.map(|basis| basis.evaluate(0.0, Vec::new()));
+        }
+        return Ok(output);
     };
     let p_in = state.pressure_pa;
     let p_out = spec.outlet_pressure_pa.ok_or("missing outlet pressure")?;
@@ -607,6 +625,7 @@ fn multistage(
     let mut stages = Vec::with_capacity(usize::from(count));
     let mut warnings = Vec::new();
     let mut cooled_w = 0.0;
+    let mut sizing_points = spec.sizing.map(|_| Vec::with_capacity(usize::from(count)));
     for k in 1..=count {
         let p = if k == count {
             p_out
@@ -621,21 +640,19 @@ fn multistage(
                 .into_iter()
                 .map(|w| format!("Stage {k}: {w}")),
         );
-        stages.push(result);
-        current = discharge;
-        if k < count {
+        let cooled = if k < count {
             let t = spec
                 .intercooler_temperature_k
                 .ok_or("missing intercooler temperature")?;
-            if t > current.temperature_k {
+            if t > discharge.temperature_k {
                 return Err(format!(
                     "intercooler {k} outlet temperature {t} K exceeds the stage discharge \
                      temperature {} K",
-                    current.temperature_k
+                    discharge.temperature_k
                 ));
             }
             let cooled = ctx
-                .tp(&current.mole_fractions, t, p)
+                .tp(&discharge.mole_fractions, t, p)
                 .map_err(|e| format!("intercooler {k}: {e}"))?;
             if phase_fraction(&cooled, Phase::Liquid) > 0.0 {
                 return Err(format!(
@@ -643,9 +660,23 @@ fn multistage(
                      temperature or separate the condensate"
                 ));
             }
-            cooled_w += n * (current.enthalpy() - cooled.enthalpy());
-            current = cooled;
+            let duty = n * (discharge.enthalpy() - cooled.enthalpy());
+            cooled_w += duty;
+            Some((cooled, duty))
+        } else {
+            None
+        };
+        if let Some(points) = &mut sizing_points {
+            points.push(sizing::StagePoint::from_solve(
+                k,
+                &current,
+                &discharge,
+                result.power_w,
+                cooled.as_ref().map(|(_, duty)| *duty),
+            ));
         }
+        current = cooled.map_or(discharge, |(state, _)| state);
+        stages.push(result);
     }
     let result = RotatingResult {
         efficiency: spec.efficiency,
@@ -653,6 +684,10 @@ fn multistage(
         intercooler_duty_w: cooled_w,
         pump_hydraulics: None,
         expander_sizing: None,
+        compressor_sizing: spec
+            .sizing
+            .zip(sizing_points)
+            .map(|(basis, points)| basis.evaluate(n, points)),
     };
     let power = result.power_w();
     let mut output = UnitOutput::new(

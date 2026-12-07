@@ -8,6 +8,8 @@ use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal, HeatExchangerSizingEstimate,
     HeatExchangerSizingIssue,
 };
+use flowsheet_core::units::rotating::{CompressorSizingResult
+};
 use flowsheet_core::units::multiphase::DecanterSizingResult;
 use flowsheet_core::units::separator_sizing::SeparatorSizingResult;
 use flowsheet_core::units::simple_logical::{AdjustSpec, BalanceSpec, CalculatorSpec, SetSpec, TankSizing};
@@ -1968,6 +1970,82 @@ fn rotating_rows(
             ui.end_row();
         }
         None => {}
+    }
+    let report = match &m.compressor_sizing {
+        Some(CompressorSizingResult::Calculated(report)) => report,
+        Some(CompressorSizingResult::Unavailable(diagnostic)) => {
+            ui.label("FEL sizing");
+            result_warning(ui, &diagnostic.to_string(), stale);
+            ui.end_row();
+            return;
+        }
+        None => return,
+    };
+    ui.label("FEL capacity control");
+    result_value(
+        ui,
+        RichText::new(format!("Stage {}", report.controlling_capacity_stage)),
+        stale,
+    );
+    ui.end_row();
+    if let Some(flow) = report.basis.design_molar_flow_mol_s {
+        row(
+            ui,
+            "FEL design molar flow".into(),
+            Quantity::MolarFlow,
+            flow,
+        );
+    }
+    row(
+        ui,
+        "FEL driver shaft power with margin".into(),
+        Quantity::Duty,
+        report.driver_shaft_basis_w,
+    );
+    row(
+        ui,
+        "FEL train cooling duty with margin".into(),
+        Quantity::Duty,
+        report.train_intercooler_duty_basis_w,
+    );
+    for stage in &report.stages {
+        let k = stage.stage;
+        for (label, quantity, value) in [
+            (
+                "inlet pressure",
+                Quantity::Pressure,
+                stage.inlet_pressure_pa,
+            ),
+            (
+                "inlet temperature",
+                Quantity::Temperature,
+                stage.inlet_temperature_k,
+            ),
+            (
+                "actual inlet capacity with margin",
+                Quantity::VolumeFlow,
+                stage.inlet_capacity_basis_m3_s,
+            ),
+        ] {
+            row(ui, format!("FEL stage {k} {label}"), quantity, value);
+        }
+        if let Some(duty) = stage.intercooler_duty_basis_w {
+            row(
+                ui,
+                format!("FEL intercooler {k} duty with margin"),
+                Quantity::Duty,
+                duty,
+            );
+        }
+    }
+    if report.property_domain_unassessed {
+        ui.label("FEL property basis");
+        result_warning(
+            ui,
+            "The package has unassessed stage property validity.",
+            stale,
+        );
+        ui.end_row();
     }
 }
 

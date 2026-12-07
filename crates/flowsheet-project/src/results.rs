@@ -6,6 +6,7 @@ use flowsheet_core::units::heat_transport::{
     ExchangerZonePinch, HeatExchangerSizingEstimate, HeatExchangerSizingIssue,
 };
 use flowsheet_core::units::multiphase::{DecanterSizingResult, ThreePhaseSeparatorSizing};
+use flowsheet_core::units::rotating::CompressorSizingResult;
 use flowsheet_core::units::simple_logical::TankSizing;
 use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
 use property_packages::FlowsheetPackage;
@@ -934,6 +935,9 @@ pub struct RotatingPerformance {
     /// Pumps: hydraulic quantities on the engineering liquid density (#228).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pump_hydraulics: Option<PumpHydraulicsResult>,
+    /// Optional multistage compressor FEL screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressor_sizing: Option<CompressorSizingResult>,
     /// Expander FEL estimates or a reason they are unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expander_sizing: Option<ExpanderSizingResult>,
@@ -1058,6 +1062,15 @@ impl RotatingPerformance {
                     .into_iter()
                     .flatten(),
             )
+            .chain(
+                self.compressor_sizing
+                    .iter()
+                    .filter_map(|sizing| match sizing {
+                        CompressorSizingResult::Calculated(report) => Some(report.numbers()),
+                        CompressorSizingResult::Unavailable(_) => None,
+                    })
+                    .flatten(),
+            )
     }
 }
 
@@ -1079,6 +1092,7 @@ impl From<&flowsheet_core::units::rotating::RotatingResult> for RotatingPerforma
                 .collect(),
             intercooler_duty_w: r.intercooler_duty_w,
             expander_sizing: r.expander_sizing.as_ref().map(Into::into),
+            compressor_sizing: r.compressor_sizing.clone(),
             pump_hydraulics: r.pump_hydraulics.as_ref().map(|h| {
                 use flowsheet_core::units::rotating::PumpHydraulics;
                 match h {

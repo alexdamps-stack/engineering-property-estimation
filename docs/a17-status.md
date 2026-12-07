@@ -53,6 +53,50 @@ and driver efficiency, pressure ratio as a specification, intercooler
 pressure drop, power taken from an energy stream (for example an expander
 driving a compressor). The machines call the package PS flash (`FlowsheetPackage::ps`, #226), available for PR/PR-BM/SRK, NRTL-IG, GERG-2008 and the EOS-CG-2021 gas branch. Under NRTL-IG the liquid enthalpy and entropy do not depend on pressure (no Poynting term), so a pump does no work in that model; the unit reports this as a warning. An engineering liquid density is #228.
 
+### Multistage compressor FEL sizing
+
+Select **FEL sizing → Design point** in the multistage compressor's
+Specifications, enter the train design molar flow, then solve and open
+Results. Projects store the optional `sizing` object on the compressor spec
+and report the outcome in `UnitResult::rotating.compressor_sizing`. The design
+flow is entered in mol/s in SI projects. Capacity, driver and intercooler
+margins are independent, finite nonnegative fractions entered as decimals.
+Zero applies no allowance.
+
+The screen holds solved composition, stage pressures, intercooler outlet
+temperature and stage efficiency fixed. For each stage, it calculates actual
+inlet volume flow as `design flow × stage inlet molar volume`, in m³/s.
+The molar volume comes from the package at that stage's own suction
+conditions, including intercooling upstream of later stages. The inlet
+capacity basis is that flow multiplied by `1 + capacity margin`. The largest
+inlet capacity basis controls by this metric, with the first stage reported
+on a tie.
+
+Stage shaft loads and individual intercooler duties scale by
+`design flow / solved flow`, since the respective molar enthalpy changes
+stay fixed. The driver basis in W is the sum of those shaft loads multiplied
+by `1 + driver margin`, at the delivered shaft boundary. Each intercooler's
+heat removal basis in W is its scaled process duty multiplied by
+`1 + intercooler margin`. The train cooling basis sums the individual
+requirements. The last stage has no intercooler. The margins apply to their
+respective outputs independently. The relations follow mass continuity and
+the steady-flow energy balance with negligible kinetic and potential energy
+changes. [NASA Glenn flow continuity](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/mass-flow-rate-equations/),
+[NASA Glenn energy balance and shaft work](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/conservation-of-energy/).
+
+Scope is a single steady design point for one train. The screen requires a
+positive-flow solve with a pressure rise, positive shaft load, and a single
+vapor or supercritical phase at each suction and discharge. It requires a
+positive, finite suction molar volume and nonnegative intercooler duties.
+Extrapolated package states are outside the domain. Unassessed package
+validity is shown with the result. Missing data, invalid inputs and
+out-of-domain conditions make the screen unavailable while preserving
+any successful process solve. Material and energy balances use the simulated
+operating point. Use the results as capacity and duty requirements for later
+equipment selection. Compressor maps, surge/choke and turndown, geometry,
+mechanical transmission losses, motor electrical demand, exchanger area,
+and cooling utility conditions are outside the scope.
+
 ## Heat transport
 
 | Kind | Issue | Status | Specification | Validation / reference | Notes |

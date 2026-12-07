@@ -200,6 +200,7 @@ fn machine_for(case: &Value) -> Machine {
                     outlet_pressure_pa: Some(p_out),
                     efficiency,
                     intercooler_temperature_k: Some(number(&case["intercooler_T"])),
+                    sizing: None,
                 },
             )),
         ),
@@ -560,6 +561,7 @@ fn intercooler_condensation_and_single_stage_operation() {
                     outlet_pressure_pa: Some(6e6),
                     efficiency: 0.75,
                     intercooler_temperature_k: t,
+                    sizing: None,
                 },
             )),
         )

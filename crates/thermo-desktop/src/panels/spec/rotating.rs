@@ -3,7 +3,7 @@
 
 use eframe::egui::Ui;
 use flowsheet_core::units::RotatingSpec;
-use flowsheet_core::units::rotating::{ExpanderSizingSpec, MAX_COMPRESSOR_STAGES};
+use flowsheet_core::units::rotating::{CompressorSizingBasis, ExpanderSizingSpec, MAX_COMPRESSOR_STAGES};
 use flowsheet_core::{PressureRise, PressureSpec, UnitSpec};
 
 use super::{choice, count_field, note_row, opt_field, value_field};
@@ -151,6 +151,39 @@ pub(super) fn form(ui: &mut Ui, spec: &mut RotatingSpec, u: UnitDisplay) {
                 ui,
                 "Equal stage pressure ratio; intercoolers between stages, no aftercooler.",
             );
+            match choice(
+                ui,
+                "FEL sizing",
+                usize::from(s.sizing.is_some()),
+                &["Off", "Design point"],
+            ) {
+                Some(0) => s.sizing = None,
+                Some(_) => s.sizing = Some(CompressorSizingBasis::default()),
+                None => {}
+            }
+            if let Some(basis) = &mut s.sizing {
+                opt_field(
+                    ui,
+                    "Design train molar flow",
+                    &mut basis.design_molar_flow_mol_s,
+                    Quantity::MolarFlow,
+                    u,
+                );
+                for (label, margin) in [
+                    ("Inlet capacity margin", &mut basis.capacity_margin_fraction),
+                    ("Driver shaft margin", &mut basis.driver_margin_fraction),
+                    (
+                        "Intercooler duty margin",
+                        &mut basis.intercooler_margin_fraction,
+                    ),
+                ] {
+                    value_field(ui, label, margin, Quantity::Factor, u);
+                }
+                note_row(
+                    ui,
+                    "Uses the solved stage conditions. A margin of 0.10 adds 10%.",
+                );
+            }
         }
     }
 }
