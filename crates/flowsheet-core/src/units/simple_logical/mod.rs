@@ -283,7 +283,12 @@ pub(crate) fn calculate(
     inputs: &UnitInputs,
     ctx: &CalcContext,
     cancelled: &mut dyn FnMut() -> bool,
-) -> Result<UnitOutput, String> {
+) -> Result<UnitOutput, crate::engine::UnitCalculationError> {
+    if let SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(assembly)) = spec {
+        return assembly
+            .calculate(&inputs.material[0], ctx, cancelled)
+            .map_err(Into::into);
+    }
     match spec {
         SimpleLogicalSpec::ComponentSplitter(s) => {
             component_splitter::calculate(s, &inputs.material[0], ctx)
@@ -294,9 +299,6 @@ pub(crate) fn calculate(
         }
         SimpleLogicalSpec::UserUnit(UserUnitSpec::EquationModel(s)) => {
             s.calculate(&inputs.material[0], ctx)
-        }
-        SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(s)) => {
-            s.calculate(&inputs.material[0], ctx, cancelled)
         }
         SimpleLogicalSpec::UserUnit(UserUnitSpec::Calculator(_)) => {
             Ok(UnitOutput::new(vec![], 0.0, vec![]))
@@ -354,6 +356,7 @@ pub(crate) fn calculate(
         )),
         _ => Err(super::not_implemented(kind)),
     }
+    .map_err(Into::into)
 }
 
 /// Accounts for each boundary stream at its own phase state.

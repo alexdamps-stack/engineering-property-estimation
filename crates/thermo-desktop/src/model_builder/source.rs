@@ -1,7 +1,7 @@
 use eframe::egui::{self, Id, RichText, ScrollArea, TextEdit, Ui};
 use flowsheet_core::units::simple_logical::module_assembly::{
     MAX_MODULE_SOURCE_BYTES, MODULE_INTERFACE_VERSION, ModuleAssemblySpec, ModuleDefinition,
-    ModuleImplementation, ModuleInstance, ModuleKind,
+    ModuleImplementation, ModuleInstance, ModuleKind, SourceDiagnostic,
 };
 
 use super::{
@@ -28,7 +28,7 @@ pub(super) struct Draft {
     content: DraftContent,
     original: DraftContent,
     pub(super) opener: Option<Id>,
-    reveal_line: Option<usize>,
+    pub(super) reveal_line: Option<usize>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -101,9 +101,8 @@ impl Draft {
 pub(super) fn draft_for_diagnostic(
     assembly: &ModuleAssemblySpec,
     id: u32,
-    message: &str,
+    line: usize,
 ) -> Option<Draft> {
-    let line = source_line(message)?;
     let ModuleKind::Authored { definition } = instance(assembly, id)?.kind else {
         return None;
     };
@@ -253,9 +252,9 @@ impl ModelBuilder {
                 .show(ui);
             let response = (*source.response).clone().labelled_by(source_label.id);
             let definition = draft.to_definition(draft.definition.unwrap_or(1));
-            let validation = definition.validate().and_then(|()| {
+            let validation = definition.validate_source().and_then(|()| {
                 if definition.name.is_empty() || definition.name.len() > 96 {
-                    Err("Enter a definition name of 1 to 96 bytes.".into())
+                    Err(SourceDiagnostic::from("Enter a definition name of 1 to 96 bytes."))
                 } else {
                     Ok(())
                 }
@@ -265,26 +264,29 @@ impl ModelBuilder {
             match &validation {
                 Ok(()) => { ui.colored_label(theme.ok, "Definition valid"); }
                 Err(error) => {
-                    if let Some(line) = source_line(error) {
-                        if ui.link(RichText::new(error).color(theme.error))
+                    if let Some(line) = error.line {
+                        if ui.link(RichText::new(&error.message).color(theme.error))
                             .accessible_name(format!("Go to source line {line}: {error}"))
                             .clicked()
                         {
                             reveal_line = Some(line);
                         }
                     } else {
-                        ui.colored_label(theme.error, error);
+                        ui.colored_label(theme.error, &error.message);
                     }
                 }
             }
             if let Some(line) = reveal_line {
                 let start = definition.implementation.source().split_inclusive('\n')
                     .take(line.saturating_sub(1)).map(|line| line.chars().count()).sum::<usize>();
-                source.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-                    egui::text::CCursor::new(start),
-                )));
+                let cursor = egui::text::CCursor::new(start);
+                source.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
                 source.state.store(ui.ctx(), response.id);
                 response.request_focus();
+                ui.scroll_to_rect(
+                    source.galley.pos_from_cursor(cursor).translate(source.galley_pos.to_vec2()),
+                    Some(egui::Align::Center),
+                );
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(assembly.is_some() && validation.is_ok(), egui::Button::new("Save to module library")).clicked() {
@@ -307,14 +309,6 @@ impl ModelBuilder {
             ui.ctx().request_repaint();
         }
     }
-}
-
-fn source_line(error: &str) -> Option<usize> {
-    let (_, after) = error
-        .split_once("Line ")
-        .or_else(|| error.split_once("line "))?;
-    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
 }
 
 fn source_interface(ui: &mut Ui, implementation: Implementation) {

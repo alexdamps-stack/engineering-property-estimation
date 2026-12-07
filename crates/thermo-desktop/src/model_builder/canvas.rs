@@ -3,7 +3,8 @@ use eframe::egui::{
 };
 use flowsheet_core::PortDirection;
 use flowsheet_core::units::simple_logical::module_assembly::{
-    ModuleAssemblySpec, ModuleEndpoint, ModuleInstance, ModuleLink, ModuleMedium, ModulePort,
+    ModuleAssemblySpec, ModuleEndpoint, ModuleField, ModuleInstance, ModuleLink, ModuleMedium,
+    ModulePort,
 };
 
 use super::{
@@ -398,6 +399,7 @@ impl ModelBuilder {
                 .sense(Sense::click_and_drag()),
             )
             .accessible_name(format!("Select {}", module.name));
+        self.focus_diagnostic(&response, module.id, ModuleField::Module);
         let mut focus = response.has_focus().then_some(response.id);
         theme.focus_outline(ui, &response, -1.0);
         if response.clicked() || response.drag_started() {
@@ -464,6 +466,7 @@ impl ModelBuilder {
                         endpoint_label(assembly, end)
                     ))
                     .on_hover_text(endpoint_label(assembly, end));
+                self.focus_diagnostic(&response, module.id, ModuleField::Port(port.port));
                 if response.has_focus() {
                     focus = Some(response.id);
                 }

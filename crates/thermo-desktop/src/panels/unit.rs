@@ -122,10 +122,7 @@ pub(super) fn unit_properties(
                         response.clone().on_disabled_hover_text(reason);
                     }
                     if response.clicked() {
-                        let diagnostic = activated
-                            .or(notice.as_ref())
-                            .map(|message| message.text.clone());
-                        action = Some(ProjectAction::OpenModelBuilder(id, response.id, diagnostic));
+                        action = Some(ProjectAction::OpenModelBuilder(id, response.id));
                     }
                 });
             } else {

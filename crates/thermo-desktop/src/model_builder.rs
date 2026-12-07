@@ -6,8 +6,8 @@ use eframe::egui::{self, ComboBox, Id, Pos2, ScrollArea, Ui};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::UserUnitSpec;
 use flowsheet_core::units::simple_logical::module_assembly::{
-    ModuleAssemblySpec, ModuleDefinition, ModuleDiagnostic, ModuleEndpoint, ModuleInstance,
-    ModuleKind, ModuleLink, ModuleParameterRef, ModuleParameterSpec,
+    ModuleAssemblySpec, ModuleDefinition, ModuleDiagnostic, ModuleEndpoint, ModuleField,
+    ModuleInstance, ModuleKind, ModuleLink, ModuleParameterRef, ModuleParameterSpec, ModuleTarget,
 };
 use flowsheet_core::{PortDirection, UnitId, UnitSpec};
 
@@ -74,6 +74,7 @@ pub(crate) struct ModelBuilder {
     rejection: Option<ModuleDiagnostic>,
     view: canvas::View,
     module_to_reveal: Option<u32>,
+    diagnostic_focus: Option<ModuleTarget>,
     source: Option<source::Draft>,
     source_return_focus: Option<Id>,
 }
@@ -92,12 +93,13 @@ enum Edit {
 }
 
 impl ModelBuilder {
-    pub(crate) fn new(unit: UnitId, trigger: Id, ed: &Editor, diagnostic: Option<&str>) -> Self {
-        let assembly = ed.module_assembly(unit);
-        let selected = diagnostic.and_then(|message| diagnostic_module(assembly?, message));
-        let source = diagnostic
-            .and_then(|message| source::draft_for_diagnostic(assembly?, selected?, message));
-        Self {
+    pub(crate) fn new(
+        unit: UnitId,
+        trigger: Id,
+        ed: &Editor,
+        diagnostic: Option<ModuleTarget>,
+    ) -> Self {
+        let mut builder = Self {
             unit,
             generation: ed.project_generation,
             trigger,
@@ -105,15 +107,20 @@ impl ModelBuilder {
             command_dialog: None,
             pending_delete: None,
             filter: String::new(),
-            selected,
+            selected: None,
             output: None,
             input: None,
             rejection: None,
             view: canvas::View::default(),
-            module_to_reveal: selected,
-            source,
+            module_to_reveal: None,
+            diagnostic_focus: None,
+            source: None,
             source_return_focus: None,
+        };
+        if let (Some(assembly), Some(target)) = (ed.module_assembly(unit), diagnostic) {
+            builder.locate_diagnostic(assembly, target, trigger);
         }
+        builder
     }
 
     pub(crate) fn matches(&self, ed: &Editor) -> bool {
@@ -358,12 +365,11 @@ impl ModelBuilder {
             if status == ItemStatus::Failed
                 && let Some(failure) = ed.unit_failure(self.unit, &fps)
             {
-                let module = diagnostic_module(&assembly, &failure.message);
-                self.diagnostic_link(ui, &assembly, module, &failure.message);
+                self.diagnostic_link(ui, &assembly, failure.module_target, &failure.message);
             } else if let Some(diagnostic) = self.rejection.as_ref().or(diagnostic.as_ref()) {
-                let module = diagnostic.module;
+                let target = diagnostic.target;
                 let message = diagnostic.to_string();
-                self.diagnostic_link(ui, &assembly, module, &message);
+                self.diagnostic_link(ui, &assembly, target, &message);
             }
         });
         if self.source.is_some() {
@@ -377,6 +383,16 @@ impl ModelBuilder {
                     let menu = ui.menu_button("Module inspector", |ui| {
                         self.inspector(ui, ed, &assembly, &palette, status, &mut edit);
                     });
+                    if self
+                        .diagnostic_focus
+                        .is_some_and(|target| matches!(target.field, ModuleField::Parameter(_)))
+                    {
+                        egui::Popup::open_id(
+                            ui.ctx(),
+                            egui::Popup::default_response_id(&menu.response),
+                        );
+                        ui.ctx().request_repaint();
+                    }
                     inspector_menu = Some(menu.response);
                 });
             }
@@ -422,27 +438,57 @@ impl ModelBuilder {
         &mut self,
         ui: &mut Ui,
         assembly: &ModuleAssemblySpec,
-        module: Option<u32>,
+        target: Option<ModuleTarget>,
         message: &str,
     ) {
         let theme = Theme::for_ui(ui);
-        if let Some(id) = module {
+        if let Some(target) = target.filter(|target| instance(assembly, target.module).is_some()) {
             let response = ui
                 .link(message)
-                .accessible_name(format!("Locate module {id}: {message}"));
+                .accessible_name(format!("Locate module {}: {message}", target.module));
             theme.focus_outline(ui, &response, -1.0);
             if response.clicked() && !self.has_dirty_source() {
-                self.selected = Some(id);
-                self.module_to_reveal = Some(id);
-                if self.source.as_ref().is_none_or(|draft| draft.module != id) {
-                    self.source = source::draft_for_diagnostic(assembly, id, message);
-                    if let Some(draft) = &mut self.source {
-                        draft.opener = Some(response.id);
-                    }
-                }
+                self.locate_diagnostic(assembly, target, response.id);
+                ui.ctx().request_repaint();
             }
         } else {
             ui.colored_label(theme.warning, message);
+        }
+    }
+
+    fn locate_diagnostic(
+        &mut self,
+        assembly: &ModuleAssemblySpec,
+        target: ModuleTarget,
+        opener: Id,
+    ) {
+        self.selected = Some(target.module);
+        self.module_to_reveal = Some(target.module);
+        self.diagnostic_focus = None;
+        if let ModuleField::SourceLine(line) = target.field {
+            if let Some(draft) = self
+                .source
+                .as_mut()
+                .filter(|draft| draft.module == target.module)
+            {
+                draft.reveal_line = Some(line);
+            } else {
+                self.source = source::draft_for_diagnostic(assembly, target.module, line);
+                if let Some(draft) = &mut self.source {
+                    draft.opener = Some(opener);
+                }
+            }
+        } else {
+            self.source = None;
+            self.diagnostic_focus = Some(target);
+        }
+    }
+
+    fn focus_diagnostic(&mut self, response: &egui::Response, module: u32, field: ModuleField) {
+        if response.enabled() && self.diagnostic_focus == Some(ModuleTarget { module, field }) {
+            response.scroll_to_me(Some(egui::Align::Center));
+            response.request_focus();
+            self.diagnostic_focus = None;
         }
     }
 
@@ -569,7 +615,11 @@ impl ModelBuilder {
             let mut value = module
                 .parameter(parameter.name)
                 .unwrap_or(parameter.default);
-            if parameter_input(ui, parameter.name, parameter, &mut value) {
+            let input = parameter_input(ui, parameter.name, parameter, &mut value);
+            if !ui.is_sizing_pass() {
+                self.focus_diagnostic(&input, module.id, ModuleField::Parameter(parameter.name));
+            }
+            if input.changed() && value.is_finite() {
                 *edit = Some(Edit::SetParameter(
                     module.id,
                     parameter.name.to_owned(),
@@ -843,8 +893,10 @@ impl ModelBuilder {
 
     fn reject(&mut self, module: Option<u32>, message: &str) {
         self.rejection = Some(ModuleDiagnostic {
-            module,
-            port: None,
+            target: module.map(|module| ModuleTarget {
+                module,
+                field: ModuleField::Module,
+            }),
             message: message.to_owned(),
         });
     }
@@ -913,36 +965,6 @@ fn direction_label(direction: PortDirection) -> &'static str {
         PortDirection::Outlet => "Output",
         PortDirection::Inlet => "Input",
     }
-}
-
-fn diagnostic_module(assembly: &ModuleAssemblySpec, message: &str) -> Option<u32> {
-    if let Some(diagnostic) = assembly.diagnostic()
-        && diagnostic.module.is_some()
-    {
-        return diagnostic.module;
-    }
-    // Runtime failures cross the solver boundary as messages. Prefer the
-    // stable module ID and then a matching instance or kind name.
-    let lower = message.to_ascii_lowercase();
-    lower
-        .rmatch_indices("module ")
-        .filter_map(|(start, prefix)| {
-            let suffix = &lower[start + prefix.len()..];
-            let end = suffix
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(suffix.len());
-            suffix[..end].parse::<u32>().ok()
-        })
-        .find(|id| instance(assembly, *id).is_some())
-        .or_else(|| {
-            assembly
-                .modules
-                .iter()
-                .find(|module| {
-                    message.contains(&module.name) || message.contains(module.kind.label())
-                })
-                .map(|module| module.id)
-        })
 }
 
 fn visual_kind(kind: ModuleKind) -> model_builder_visual::ModuleKind {
@@ -1021,21 +1043,20 @@ fn parameter_input(
     label: &str,
     parameter: &ModuleParameterSpec,
     value: &mut f64,
-) -> bool {
+) -> egui::Response {
     let units = parameter.quantity.unit();
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(label);
-        let changed = ui
+        let response = ui
             .add(
                 egui::DragValue::new(value)
                     .range(parameter.min..=parameter.max)
                     .clamp_existing_to_range(false),
             )
             .labelled_by(label.id)
-            .on_hover_text(format!("{} to {} {units}", parameter.min, parameter.max))
-            .changed();
+            .on_hover_text(format!("{} to {} {units}", parameter.min, parameter.max));
         ui.label(units);
-        changed && value.is_finite()
+        response
     })
     .inner
 }
@@ -1066,7 +1087,7 @@ pub(crate) fn exposed_form(ui: &mut Ui, assembly: &mut ModuleAssemblySpec) {
         let label = format!("{} · {}", module.name, parameter.name);
         if ui
             .push_id((exposed.module, parameter.name), |ui| {
-                parameter_input(ui, &label, parameter, &mut value)
+                parameter_input(ui, &label, parameter, &mut value).changed() && value.is_finite()
             })
             .inner
         {

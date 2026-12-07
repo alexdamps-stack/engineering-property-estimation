@@ -137,16 +137,59 @@ pub struct ModuleParameterSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleDiagnostic {
-    pub module: Option<u32>,
-    pub port: Option<ModulePort>,
+    pub target: Option<ModuleTarget>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModuleTarget {
+    pub module: u32,
+    pub field: ModuleField,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleField {
+    Module,
+    Port(ModulePort),
+    Parameter(&'static str),
+    SourceLine(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceDiagnostic {
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+impl fmt::Display for SourceDiagnostic {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&self.message)
+    }
+}
+
+impl From<&str> for SourceDiagnostic {
+    fn from(message: &str) -> Self {
+        Self {
+            line: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl SourceDiagnostic {
+    fn at(line: usize, message: impl fmt::Display) -> Self {
+        Self {
+            line: Some(line),
+            message: format!("Line {line}: {message}"),
+        }
+    }
 }
 
 impl fmt::Display for ModuleDiagnostic {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(module) = self.module {
-            write!(out, "Module {module}")?;
-            if let Some(port) = self.port {
+        if let Some(target) = self.target {
+            write!(out, "Module {}", target.module)?;
+            if let ModuleField::Port(port) = target.field {
                 write!(out, " port {}", port.label())?;
             }
             write!(out, ": ")?;
@@ -160,24 +203,31 @@ impl std::error::Error for ModuleDiagnostic {}
 impl ModuleDiagnostic {
     fn graph(message: impl Into<String>) -> Self {
         Self {
-            module: None,
-            port: None,
+            target: None,
             message: message.into(),
         }
     }
 
     fn endpoint(endpoint: ModuleEndpoint, message: impl Into<String>) -> Self {
         Self {
-            module: Some(endpoint.module),
-            port: Some(endpoint.port),
+            target: Some(ModuleTarget {
+                module: endpoint.module,
+                field: ModuleField::Port(endpoint.port),
+            }),
             message: message.into(),
         }
     }
 
     fn instance(instance: &ModuleInstance, message: impl fmt::Display) -> Self {
+        Self::field(instance, ModuleField::Module, message)
+    }
+
+    fn field(instance: &ModuleInstance, field: ModuleField, message: impl fmt::Display) -> Self {
         Self {
-            module: Some(instance.id),
-            port: None,
+            target: Some(ModuleTarget {
+                module: instance.id,
+                field,
+            }),
             message: format!("{}: {message}", instance.name),
         }
     }
@@ -357,6 +407,10 @@ impl ModuleDefinition {
     /// Check the version and compile the definition against its native
     /// interface, independent of placement, links and instance values.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_source().map_err(|error| error.to_string())
+    }
+
+    pub fn validate_source(&self) -> Result<(), SourceDiagnostic> {
         program::CompiledLaw::compile(Some(self)).map(|_| ())
     }
 }
@@ -506,8 +560,10 @@ impl ModuleAssemblySpec {
             .iter()
             .find(|module| module.id == id)
             .ok_or_else(|| ModuleDiagnostic {
-                module: Some(id),
-                port: None,
+                target: Some(ModuleTarget {
+                    module: id,
+                    field: ModuleField::Module,
+                }),
                 message: "module does not exist".into(),
             })
     }

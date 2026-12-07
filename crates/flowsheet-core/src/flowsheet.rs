@@ -184,6 +184,11 @@ pub enum DiagnosticKind {
     MissingSpecification(UnitId, Vec<&'static str>),
     /// A specified value is outside its admissible range.
     InvalidSpecification(UnitId, SpecIssue),
+    /// A module field caused a User unit calculation to fail.
+    ModuleAssembly(
+        UnitId,
+        crate::units::simple_logical::module_assembly::ModuleTarget,
+    ),
     /// A Balance audit reference cannot be used.
     InvalidBalanceReference(UnitId),
     /// A cycle requires the tear-stream solver rather than the acyclic API.

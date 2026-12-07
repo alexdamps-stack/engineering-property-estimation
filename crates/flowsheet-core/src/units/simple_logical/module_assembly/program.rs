@@ -6,6 +6,7 @@ use super::super::arithmetic::{Op, Parser, finite, run};
 use super::super::{CellError, EquationModelSpec};
 use super::{
     MAX_MODULE_SOURCE_BYTES, MODULE_INTERFACE_VERSION, ModuleDefinition, ModuleImplementation,
+    SourceDiagnostic,
 };
 
 const MAX_STATEMENTS: usize = 48;
@@ -95,15 +96,20 @@ pub(super) struct HeatLawOutput<'a> {
 }
 
 impl<'a> CompiledLaw<'a> {
-    pub(super) fn compile(definition: Option<&'a ModuleDefinition>) -> Result<Self, String> {
+    pub(super) fn compile(
+        definition: Option<&'a ModuleDefinition>,
+    ) -> Result<Self, SourceDiagnostic> {
         let Some(definition) = definition else {
             return Ok(Self::BuiltIn);
         };
         if definition.interface_version != MODULE_INTERFACE_VERSION {
-            return Err(format!(
-                "definition {} ({}) uses unsupported interface version {} (expected {MODULE_INTERFACE_VERSION})",
-                definition.id, definition.name, definition.interface_version,
-            ));
+            return Err(SourceDiagnostic {
+                line: None,
+                message: format!(
+                    "definition {} ({}) uses unsupported interface version {} (expected {MODULE_INTERFACE_VERSION})",
+                    definition.id, definition.name, definition.interface_version,
+                ),
+            });
         }
         let routine = matches!(
             definition.implementation,
@@ -111,15 +117,19 @@ impl<'a> CompiledLaw<'a> {
         );
         Program::compile(definition.implementation.source(), routine)
             .map(Self::Authored)
-            .map_err(|error| {
-                format!(
+            .map_err(|error| SourceDiagnostic {
+                line: error.line,
+                message: format!(
                     "definition {} ({}): {error}",
                     definition.id, definition.name
-                )
+                ),
             })
     }
 
-    pub(super) fn evaluate(&self, inputs: HeatLawInputs) -> Result<HeatLawOutput<'a>, String> {
+    pub(super) fn evaluate(
+        &self,
+        inputs: HeatLawInputs,
+    ) -> Result<HeatLawOutput<'a>, SourceDiagnostic> {
         let [t_in, t_out, p_out, ua, utility] = [
             inputs.inlet_temperature_k,
             inputs.outlet_temperature_k,
@@ -129,7 +139,12 @@ impl<'a> CompiledLaw<'a> {
         ];
         match self {
             Self::BuiltIn => Ok(HeatLawOutput {
-                duty_w: finite(ua * (utility - (t_in + t_out) / 2.0)).map_err(|e| e.to_string())?,
+                duty_w: finite(ua * (utility - (t_in + t_out) / 2.0)).map_err(|error| {
+                    SourceDiagnostic {
+                        line: None,
+                        message: error.to_string(),
+                    }
+                })?,
                 intermediates: Vec::new(),
             }),
             Self::Authored(program) => program.evaluate([t_in, t_out, p_out, ua, utility]),
@@ -138,9 +153,12 @@ impl<'a> CompiledLaw<'a> {
 }
 
 impl<'a> Program<'a> {
-    fn compile(source: &'a str, routine: bool) -> Result<Self, String> {
+    fn compile(source: &'a str, routine: bool) -> Result<Self, SourceDiagnostic> {
         if source.len() > MAX_MODULE_SOURCE_BYTES {
-            return Err(format!("source exceeds {MAX_MODULE_SOURCE_BYTES} bytes"));
+            return Err(SourceDiagnostic {
+                line: None,
+                message: format!("source exceeds {MAX_MODULE_SOURCE_BYTES} bytes"),
+            });
         }
         let mut names: BTreeMap<&str, usize> = INPUT_NAMES.into_iter().zip(0..).collect();
         let mut program = Self {
@@ -153,7 +171,7 @@ impl<'a> Program<'a> {
             (!code.is_empty()).then_some((index + 1, code))
         });
         for (count, (line, code)) in statements.enumerate() {
-            let at = |message: &str| format!("Line {line}: {message}");
+            let at = |message: &str| SourceDiagnostic::at(line, message);
             if count == MAX_STATEMENTS {
                 return Err(at(&format!("source exceeds {MAX_STATEMENTS} statements")));
             }
@@ -240,7 +258,10 @@ impl<'a> Program<'a> {
         Ok(program)
     }
 
-    fn evaluate(&self, inputs: [f64; INPUT_NAMES.len()]) -> Result<HeatLawOutput<'a>, String> {
+    fn evaluate(
+        &self,
+        inputs: [f64; INPUT_NAMES.len()],
+    ) -> Result<HeatLawOutput<'a>, SourceDiagnostic> {
         let mut values = Vec::from(inputs);
         for binding in &self.bindings {
             values.push(evaluate(binding.line, &binding.expression, &values)?);
@@ -264,9 +285,9 @@ impl<'a> Program<'a> {
                         .zip(values.into_iter().skip(INPUT_NAMES.len()))
                         .collect(),
                 }),
-                Output::DomainError(message) => Err(format!(
-                    "Line {}: outside routine domain ({message})",
-                    branch.line
+                Output::DomainError(message) => Err(SourceDiagnostic::at(
+                    branch.line,
+                    format!("outside routine domain ({message})"),
                 )),
             };
         }
@@ -278,7 +299,7 @@ fn expression(
     line: usize,
     code: &str,
     names: &BTreeMap<&str, usize>,
-) -> Result<Expression, String> {
+) -> Result<Expression, SourceDiagnostic> {
     let mut missing = None;
     Parser::parse(code, true, |name| {
         names.get(name).copied().ok_or_else(|| {
@@ -287,11 +308,15 @@ fn expression(
         })
     })
     .map_err(|error| match missing {
-        Some(name) => format!("Line {line}: unknown or forward reference '{name}'"),
-        None => format!("Line {line}: {error}"),
+        Some(name) => SourceDiagnostic::at(line, format!("unknown or forward reference '{name}'")),
+        None => SourceDiagnostic::at(line, error),
     })
 }
 
-fn evaluate(line: usize, expression: &[Op<usize>], values: &[f64]) -> Result<f64, String> {
-    run(expression, |slot| finite(values[slot])).map_err(|error| format!("Line {line}: {error}"))
+fn evaluate(
+    line: usize,
+    expression: &[Op<usize>],
+    values: &[f64],
+) -> Result<f64, SourceDiagnostic> {
+    run(expression, |slot| finite(values[slot])).map_err(|error| SourceDiagnostic::at(line, error))
 }

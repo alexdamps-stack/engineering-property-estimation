@@ -778,6 +778,12 @@ impl Flowsheet {
                         message: failure.message.clone(),
                     });
                 }
+                if let Some(target) = e.module_target {
+                    failure.diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::ModuleAssembly(id, target),
+                        message: failure.message.clone(),
+                    });
+                }
                 failure
             })?;
             if tears.is_empty() {
@@ -1120,6 +1126,7 @@ fn requires_heat(
 pub(crate) struct UnitCalculationError {
     message: String,
     issue: Option<SpecIssue>,
+    module_target: Option<crate::units::simple_logical::module_assembly::ModuleTarget>,
 }
 
 impl UnitCalculationError {
@@ -1137,6 +1144,7 @@ impl UnitCalculationError {
         Self {
             message: message.into(),
             issue: Some(issue),
+            module_target: None,
         }
     }
 }
@@ -1146,6 +1154,7 @@ impl From<String> for UnitCalculationError {
         Self {
             message,
             issue: None,
+            module_target: None,
         }
     }
 }
@@ -1153,6 +1162,18 @@ impl From<String> for UnitCalculationError {
 impl From<&str> for UnitCalculationError {
     fn from(message: &str) -> Self {
         message.to_owned().into()
+    }
+}
+
+impl From<crate::units::simple_logical::module_assembly::ModuleDiagnostic>
+    for UnitCalculationError
+{
+    fn from(error: crate::units::simple_logical::module_assembly::ModuleDiagnostic) -> Self {
+        Self {
+            message: error.to_string(),
+            issue: None,
+            module_target: error.target,
+        }
     }
 }
 
@@ -1180,13 +1201,7 @@ fn calculate_unit(
             return units::heat_transport::calculate(s, unit_inputs, ctx);
         }
         UnitSpec::SimpleLogical(s) => {
-            return Ok(units::simple_logical::calculate(
-                kind,
-                s,
-                unit_inputs,
-                ctx,
-                cancelled,
-            )?);
+            return units::simple_logical::calculate(kind, s, unit_inputs, ctx, cancelled);
         }
         UnitSpec::Columns(s) => return Ok(units::columns::calculate(kind, s, unit_inputs, ctx)?),
         UnitSpec::Multiphase(s) => return Ok(units::multiphase::calculate(s, unit_inputs, ctx)?),

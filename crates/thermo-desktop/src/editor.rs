@@ -97,6 +97,8 @@ pub struct Failure {
     pub unit: Option<UnitId>,
     /// Specification involved in the failure, if known.
     pub field: Option<&'static str>,
+    /// Internal User unit field involved in the failure, if known.
+    pub module_target: Option<flowsheet_core::units::simple_logical::module_assembly::ModuleTarget>,
     /// Fingerprint of that unit's inputs when it failed.
     pub unit_fingerprint: Option<Fingerprint>,
     /// User-facing cause.
@@ -1131,6 +1133,7 @@ impl Editor {
                 self.failure = Some(Failure {
                     unit: f.unit,
                     field: f.field,
+                    module_target: f.module_target,
                     unit_fingerprint: f.unit.and_then(|u| job.inputs.units.get(&u).copied()),
                     message: f.message,
                     inputs: job.inputs.combined(),
