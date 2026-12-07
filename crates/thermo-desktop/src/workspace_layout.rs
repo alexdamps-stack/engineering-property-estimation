@@ -151,7 +151,13 @@ impl WorkspaceLayout {
         let line_height = spacing.interact_size.y + spacing.item_spacing.y;
         let minimum_usable_results =
             (2.0 * line_height + spacing.item_spacing.y + 2.0).min(height * 0.5);
-        let maximum = (height - MIN_CANVAS_HEIGHT.min(height * 0.65)).max(minimum_usable_results);
+        let short = crate::ui_style::short_workspace(ui);
+        let maximum = if short {
+            // Balance the table header and first row against the canvas and inspector.
+            height - (height * 0.40).max(2.0 * line_height).min(height)
+        } else {
+            (height - MIN_CANVAS_HEIGHT.min(height * 0.65)).max(minimum_usable_results)
+        };
         self.panels.results.show(
             ui,
             "bottom_panel",
@@ -162,12 +168,19 @@ impl WorkspaceLayout {
                 // Keep the frame at its allocated size. Results content may
                 // need to scroll when the window is short at a larger scale.
                 let mut results = ui.new_child(UiBuilder::new());
+                if short {
+                    let spacing = results.spacing_mut();
+                    spacing.interact_size.y = 22.0;
+                    spacing.item_spacing = eframe::egui::vec2(6.0, 4.0);
+                    spacing.button_padding = eframe::egui::vec2(6.0, 2.0);
+                }
                 contents(&mut results);
             },
         );
     }
 
     pub(crate) fn show_palette(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+        let short = crate::ui_style::short_workspace(ui);
         let minimum_scale = self.side_panel_minimum_scale(ui);
         let inspector_space = if self.panels.inspector.visible {
             INSPECTOR.minimum * minimum_scale
@@ -181,11 +194,19 @@ impl WorkspaceLayout {
             Panel::left("palette"),
             PanelSizing::new(0, PALETTE.minimum * minimum_scale, PALETTE.initial),
             maximum,
-            |ui, _| contents(ui),
+            |ui, _| {
+                if short {
+                    // Keep the side-panel resize handle within the workspace.
+                    contents(&mut ui.new_child(UiBuilder::new()));
+                } else {
+                    contents(ui);
+                }
+            },
         );
     }
 
     pub(crate) fn show_inspector(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui, bool)) {
+        let short = crate::ui_style::short_workspace(ui);
         let minimum_scale = self.side_panel_minimum_scale(ui);
         let maximum = ui.available_width() - minimum_canvas_width(ui);
         if self.panels.inspector.visible && std::mem::take(&mut self.reset_inspector_size) {
@@ -198,7 +219,13 @@ impl WorkspaceLayout {
             Panel::right("properties"),
             PanelSizing::new(0, INSPECTOR.minimum * minimum_scale, INSPECTOR.initial),
             maximum,
-            contents,
+            |ui, width_limited| {
+                if short {
+                    contents(&mut ui.new_child(UiBuilder::new()), true);
+                } else {
+                    contents(ui, width_limited);
+                }
+            },
         );
     }
 

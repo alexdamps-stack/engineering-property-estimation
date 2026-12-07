@@ -116,6 +116,9 @@ fn dropdown_inner<T: Copy + PartialEq, Label: AsRef<str>>(
         None => combo.response,
     };
     let expanded = egui::ComboBox::is_open(ui.ctx(), trigger.id);
+    if crate::ui_style::short_workspace(ui) && trigger.gained_focus() {
+        trigger.scroll_to_me(None);
+    }
     if expanded {
         Theme::for_ui(ui).focus_outline(ui, &trigger, 0.0);
     }

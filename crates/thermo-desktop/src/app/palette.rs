@@ -58,7 +58,12 @@ impl Palette {
 
     pub(super) fn show(&mut self, ui: &mut Ui, interactive: bool) -> Option<UnitKind> {
         ui.add_space(ui_style::PANEL_TOP_SPACE);
-        ui.heading(RichText::new("Unit operations").strong());
+        let heading = if ui_style::short_workspace(ui) && ui.available_width() < 110.0 {
+            "Units"
+        } else {
+            "Unit operations"
+        };
+        ui.heading(RichText::new(heading).strong());
 
         let filter_id = filter_id();
         let owns_focus = ui.memory(|mem| {
@@ -121,6 +126,7 @@ impl Palette {
         ui.add_space(ui_style::PANEL_TOP_SPACE);
         let mut scroll = ScrollArea::vertical()
             .id_salt(("palette_results", filtering))
+            .min_scrolled_height(0.0)
             .auto_shrink([false, true]);
         if field.changed() && filtering {
             scroll = scroll.vertical_scroll_offset(0.0);

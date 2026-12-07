@@ -507,8 +507,12 @@ impl StateDraft {
 fn text_field(ui: &mut Ui, label: &str, text: &mut String) {
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(label);
-        ui.add(egui::TextEdit::singleline(text).desired_width(120.0))
+        let response = ui
+            .add(egui::TextEdit::singleline(text).desired_width(120.0))
             .labelled_by(label.id);
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
     });
 }
 

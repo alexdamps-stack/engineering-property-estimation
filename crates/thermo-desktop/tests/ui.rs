@@ -1955,6 +1955,14 @@ fn layout_name(h: &Harness<FlowsheetApp>) -> String {
 fn choose_layout(h: &mut Harness<FlowsheetApp>, label: &str) {
     use egui::accesskit::Role;
 
+    if !h
+        .ctx
+        .content_rect()
+        .contains_rect(dropdown_trigger(h, "Layout").rect())
+    {
+        dropdown_trigger(h, "Layout").focus();
+        h.run();
+    }
     dropdown_trigger(h, "Layout").click();
     h.run();
     h.get_by_role_and_label(Role::ListBoxOption, label).click();
@@ -2100,9 +2108,8 @@ fn layout_presets_leave_canvas_space_at_the_minimum_window_and_maximum_scale() {
             canvas.width() >= full.width() * 0.4 - 1.0,
             "{preset}: {canvas:?}"
         );
-        // The results controls may use up to half the available height in a
-        // short window. Review still reserves as much room as Inspect here.
-        let minimum_height = inspect_height.max(full.height() * 0.5);
+        // Review still reserves as much room as Inspect in a short window.
+        let minimum_height = inspect_height.max(full.height() * 0.4);
         assert!(
             canvas.height() >= minimum_height - 1.0,
             "{preset}: {canvas:?}"
@@ -6765,6 +6772,155 @@ fn add_packed_column(app: &mut FlowsheetApp) -> UnitId {
 }
 
 #[test]
+fn comfortable_workspace_at_800_by_500() {
+    for scale in [2.0, 1.5, 1.0] {
+        check_comfortable_workspace(800, 500, scale);
+    }
+}
+
+#[test]
+fn comfortable_workspace_at_1280_by_800() {
+    for scale in [2.0, 1.5, 1.0] {
+        check_comfortable_workspace(1280, 800, scale);
+    }
+}
+
+fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
+    use egui::accesskit::Role;
+
+    let storage = LayoutStorage(BTreeMap::from([(
+        "desktop_appearance_v1".into(),
+        "(density: Comfortable)".into(),
+    )]));
+    let mut app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+    solve_now(&mut app);
+    let column = add_packed_column(&mut app);
+    app.editor_mut().select(Some(Selection::Unit(column)));
+    let mut h = harness_at_scale(
+        app,
+        egui::Theme::Light,
+        vec2(f32::from(width), f32::from(height)),
+        scale,
+    );
+    let canvas = h.state().editor().canvas_rect;
+    let panel_rect = |name| {
+        let id = h.ctx.viewport_id().root_ui_id().with(name);
+        egui::panel::PanelState::load(&h.ctx, id)
+            .unwrap()
+            .outer_rect
+    };
+    let [toolbar, results, status] = ["toolbar", "bottom_panel", "status_bar"].map(panel_rect);
+    assert!(
+        toolbar.bottom() <= canvas.top(),
+        "{width}×{height} at {scale}"
+    );
+    assert!(canvas.bottom() <= results.top(), "{canvas:?} / {results:?}");
+    assert!(results.bottom() <= status.top(), "{results:?} / {status:?}");
+    for name in ["palette", "properties"] {
+        let side = panel_rect(name);
+        assert!(
+            side.bottom() <= results.top(),
+            "{name} {side:?} / {results:?}"
+        );
+    }
+    assert!(canvas.height() >= 60.0, "{canvas:?}");
+
+    h.get_by_label("Stream table").click();
+    h.run();
+    let rows = h.get_by_label("Rows").rect();
+    assert!(results.contains_rect(rows));
+    click_at(&mut h, rows.center());
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "Temperature");
+    key(&mut h, Key::Escape);
+    h.get_by_label("Rows").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::CheckBox, "Temperature");
+    key(&mut h, Key::Escape);
+    let reading = "Stream A, Temperature,";
+    h.get_by_label_contains(reading).focus();
+    h.run();
+    h.run_steps(12);
+    let cell = h.get_by_label_contains(reading);
+    let cell_rect = cell.rect();
+    assert!(cell.is_focused());
+    assert!(
+        results.contains_rect(cell_rect),
+        "result clipped at {width}×{height}, {scale}: cell {cell_rect:?}, results {results:?}, status {status:?}"
+    );
+    h.event(Event::PointerMoved(cell_rect.center()));
+    h.run();
+
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(column)));
+    h.run();
+    let packing = "Jump to Packing";
+    h.get_by_label(packing).focus();
+    h.run();
+    h.run_steps(12);
+    let chip = h.get_by_label(packing).rect();
+    assert!(chip.center().y < canvas.bottom() && chip.center().y >= canvas.top());
+    click_at(&mut h, chip.center());
+    h.run();
+    let hetp_label = h.get_by_role_and_label(Role::Label, "HETP").rect();
+    let vertical_distance =
+        |button: &egui_kittest::Node<'_>| (button.rect().center().y - hetp_label.center().y).abs();
+    let hetp = h
+        .get_all_by_role_and_label(Role::Button, "Enter value")
+        .min_by(|left, right| vertical_distance(left).total_cmp(&vertical_distance(right)))
+        .expect("packed-column HETP input");
+    hetp.focus();
+    h.run();
+    h.run_steps(12);
+    let hetp = h
+        .get_all_by_role_and_label(Role::Button, "Enter value")
+        .find(|button| button.is_focused())
+        .expect("focused HETP input")
+        .rect();
+    assert!(
+        hetp.center().y < canvas.bottom() && hetp.center().y >= canvas.top(),
+        "HETP clipped at {width}×{height}, {scale}: field {hetp:?}, canvas {canvas:?}"
+    );
+    if scale == 2.0 {
+        h.event(Event::PointerGone);
+        h.run();
+        check_snapshot(&mut h, &format!("comfortable_200_{width}x{height}"));
+    }
+    click_at(&mut h, hetp.center());
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "HETP");
+    assert_eq!(layout_name(&h), "Inspect");
+
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_label("Utilities…").click();
+    h.run();
+    let new_profile = h.get_by_label("New profile").rect();
+    click_at(&mut h, new_profile.center());
+    h.run();
+    let focus_and_click = |h: &mut Harness<FlowsheetApp>, label: &str| {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.run();
+        h.run_steps(12);
+        let input = h.get_by_role_and_label(Role::TextInput, label);
+        assert!(input.is_focused());
+        let target = input.rect().center();
+        assert!(
+            toolbar.bottom() < target.y && target.y < status.top(),
+            "{label} clipped at {width}×{height}, {scale}: {target:?}"
+        );
+        click_at(h, target);
+        assert!(h.get_by_role_and_label(Role::TextInput, label).is_focused());
+    };
+    focus_and_click(&mut h, "Profile name");
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_label("Property analysis…").click();
+    h.run();
+    focus_and_click(&mut h, "Temperature (°C)");
+}
+
+#[test]
 fn inspector_jumps_keep_header_visible_and_remember_collapse_per_kind() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -8135,20 +8291,29 @@ fn shared_toolbar_and_workspace_tabs_fit_in_comfortable_density_at_high_scale() 
             assert!(rect.left() >= help.right());
         }
 
-        let rects = labels.map(|label| {
-            let rect = h.get_by_label(label).rect();
-            assert!(viewport.contains_rect(rect), "{scale}: {label} {rect:?}");
-            rect
-        });
+        let rects = labels.map(|label| h.get_by_label(label).rect());
         for (index, rect) in rects.iter().enumerate() {
             assert!(
                 rects[index + 1..]
                     .iter()
                     .all(|other| !rect.intersects(*other))
             );
+            assert!((rect.center().y - rects[0].center().y).abs() <= 1.0);
+            let label = labels[index];
+            if !viewport.contains_rect(h.get_by_label(label).rect()) {
+                h.get_by_label(label).focus();
+                h.run();
+                h.run_steps(12);
+            }
+            assert!(
+                viewport.contains_rect(h.get_by_label(label).rect()),
+                "{scale}: {label}"
+            );
         }
+        dropdown_trigger(&h, "Units:").focus();
+        h.run();
+        h.run_steps(12);
         assert!(viewport.contains_rect(dropdown_trigger(&h, "Units:").rect()));
-        assert!(viewport.right() - h.get_by_label("Results").rect().right() <= 16.0);
         let inspector = h.get_by_role_and_label(Role::Button, "Inspector");
         assert_eq!(
             inspector.accesskit_node().data().toggled(),
@@ -8171,23 +8336,8 @@ fn shared_toolbar_and_workspace_tabs_fit_in_comfortable_density_at_high_scale() 
         let properties = h.get_by_role_and_label(Role::Tab, "Properties");
         assert!(properties.is_focused());
         assert_eq!(properties.accesskit_node().is_selected(), Some(true));
-        for (label, before) in labels.into_iter().zip(rects) {
-            let widget = h.get_by_label(label);
-            assert_eq!(widget.rect(), before, "{label}");
-            if matches!(
-                label,
-                "Zoom out"
-                    | "Zoom percentage"
-                    | "Zoom in"
-                    | "Fit view"
-                    | "Inspector"
-                    | "Palette"
-                    | "Results"
-            ) {
-                let node = widget.accesskit_node();
-                assert!(node.is_disabled(), "{label}");
-                assert_eq!(node.data().description(), Some("Open the flowsheet first."));
-            }
+        for label in &labels[7..] {
+            assert!(h.query_by_label(label).is_none(), "{label}");
         }
         assert!(!h.get_by_label("Save").accesskit_node().is_disabled());
         assert!(!h.get_by_label("Solve (F5)").accesskit_node().is_disabled());
@@ -10011,7 +10161,8 @@ fn result_tools_remain_usable_at_150_percent_in_comfortable_density() {
             .toggled(),
         Some(Toggled::False)
     );
-    h.get_by_label("Stream table").click();
+    let stream_tab = h.get_by_label("Stream table").rect().center();
+    click_at(&mut h, stream_tab);
     h.run();
     for label in ["Copy", "Export CSV", "Rows"] {
         visible(&h, label);

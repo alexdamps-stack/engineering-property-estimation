@@ -498,16 +498,35 @@ pub(super) fn optional_field(
             }
         }
         None => {
-            ui.label(RichText::new(u.symbol(q)).weak());
-            if required {
-                let warning = Theme::for_ui(ui).warning;
-                ui.label(RichText::new("required").italics().color(warning));
-            }
-            let enter = ui
-                .button("Enter value")
-                .on_hover_text("Enter a value (starts from standard conditions)");
-            FieldLookup::record(ui, label, &enter);
-            if enter.clicked() {
+            let hint = |ui: &mut Ui| {
+                ui.label(RichText::new(u.symbol(q)).weak());
+                if required {
+                    let warning = Theme::for_ui(ui).warning;
+                    ui.label(RichText::new("required").italics().color(warning));
+                }
+            };
+            let button = |ui: &mut Ui| {
+                let enter = ui
+                    .button("Enter value")
+                    .on_hover_text("Enter a value (starts from standard conditions)");
+                FieldLookup::record(ui, label, &enter);
+                if enter.gained_focus() {
+                    enter.scroll_to_me(None);
+                }
+                enter.clicked()
+            };
+            let clicked = if crate::ui_style::short_workspace(ui) {
+                ui.vertical(|ui| {
+                    let clicked = button(ui);
+                    ui.horizontal(hint);
+                    clicked
+                })
+                .inner
+            } else {
+                hint(ui);
+                button(ui)
+            };
+            if clicked {
                 *value = Some(starting_value(q));
             }
         }
