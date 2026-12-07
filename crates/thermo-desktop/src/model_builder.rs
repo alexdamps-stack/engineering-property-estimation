@@ -799,13 +799,23 @@ impl ModelBuilder {
                         port: port.port,
                     };
                     let label = endpoint_label(assembly, endpoint);
+                    let is_selected = *selected == Some(endpoint);
+                    let visible = if is_selected {
+                        format!("Selected · {label}")
+                    } else {
+                        label.clone()
+                    };
                     let response = ui
                         .add(
-                            egui::Button::new(&label)
-                                .selected(*selected == Some(endpoint))
+                            egui::Button::new(visible)
+                                .selected(is_selected)
                                 .wrap_mode(egui::TextWrapMode::Wrap),
                         )
                         .accessible_name(format!("{} {label}", direction_label(direction)));
+                    ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.clear_toggled();
+                        node.set_selected(is_selected);
+                    });
                     if response.gained_focus() {
                         response.scroll_to_me(None);
                     }

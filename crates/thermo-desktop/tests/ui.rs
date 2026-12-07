@@ -5080,6 +5080,7 @@ fn module_graph_tab_reveals_offscreen_modules_and_held_nudges_undo_together() {
 #[test]
 fn module_port_list_at_minimum_size_and_double_scale() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
 
     for theme in [
         "LightClassic",
@@ -5142,6 +5143,12 @@ fn module_port_list_at_minimum_size_and_double_scale() {
                 .focus();
             h.run();
             key(&mut h, Key::Enter);
+            if label != "Connect ports" {
+                let port = h
+                    .get_by_role_and_label(Role::Dialog, "Module ports")
+                    .get_by_label(label);
+                assert_eq!(port.accesskit_node().is_selected(), Some(true));
+            }
         }
         assert!(
             h.query_by_role_and_label(Role::Dialog, "Module ports")
