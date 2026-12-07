@@ -93,6 +93,7 @@ pub enum EnergyKind {
 
 impl EnergyKind {
     pub const MATERIAL_LABEL: &str = "Material energy";
+    pub const MATERIAL_TAG: &str = "ME";
     pub const ALL: [Self; 5] = [
         Self::ElectricalPower,
         Self::ShaftWork,
@@ -109,6 +110,22 @@ impl EnergyKind {
             Self::Cooling => "Cooling",
             Self::Unspecified => "Unspecified",
         }
+    }
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::ElectricalPower => "EP",
+            Self::ShaftWork => "SW",
+            Self::Heat => "H",
+            Self::Cooling => "C",
+            Self::Unspecified => "E",
+        }
+    }
+
+    pub fn legend_entry(kind: Option<Self>) -> String {
+        let tag = kind.map_or(Self::MATERIAL_TAG, Self::tag);
+        let label = kind.map_or(Self::MATERIAL_LABEL, Self::label);
+        format!("{tag} · {label}")
     }
 
     pub fn allows_thermal_utility(self) -> bool {

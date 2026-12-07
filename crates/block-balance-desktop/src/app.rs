@@ -1317,7 +1317,7 @@ mod tests {
         }
         activate(&mut harness, "Add material flow");
         let flow = &harness.state().document.flows[0];
-        let flow_label = format!("{} · Material flow · #{}", flow.name, flow.id);
+        let flow_label = format!("[M] {} · Material flow · #{}", flow.name, flow.id);
         harness.get_by_role_and_label(egui::Role::Button, &flow_label);
         harness.get_by_label("Flow name");
     }
@@ -1445,13 +1445,14 @@ mod tests {
         harness.state_mut().document = Document::example();
         harness.get_by_label("Energy Sankey").click();
         harness.run();
-        harness.get_by_label("Material energy");
+        let material_legend = EnergyKind::legend_entry(None);
+        harness.get_by_label(&material_legend);
         harness.get_by_label("Appearance…").click();
         harness.run();
         harness.get_by_label("Show energy legend").click();
         harness.run();
         assert!(!harness.state().document.sankey_appearance.show_legend);
-        assert!(harness.query_by_label("Material energy").is_none());
+        assert!(harness.query_by_label(&material_legend).is_none());
         harness.get_by_label("Layout spacing").click();
         harness.run();
         harness.get_by_label("Spacious").click();
@@ -1506,7 +1507,8 @@ mod tests {
         assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
         harness.get_by_label("Energy Sankey").click();
         harness.run();
-        assert_eq!(harness.get_all_by_label("Electrical power").count(), 2);
+        harness.get_by_label("Electrical power");
+        harness.get_by_label(&EnergyKind::legend_entry(Some(EnergyKind::ElectricalPower)));
     }
 
     #[test]
