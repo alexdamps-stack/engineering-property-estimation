@@ -153,7 +153,6 @@ pub(super) fn unit_properties(
             }
         });
     }
-    let mut action = None;
     if !reactor_sections(&spec).is_empty() {
         sections.show(ui, REACTIONS, true, |ui| {
             action = reactor_reactions(ui, ed, &mut spec, u);
