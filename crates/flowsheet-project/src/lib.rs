@@ -24,6 +24,7 @@
 //! [`Calculation`]: flowsheet_core::Calculation
 
 mod acceptance;
+mod cooler_sizing;
 mod demonstration;
 mod edit;
 mod error;
@@ -41,6 +42,10 @@ mod utility;
 mod utility_evaluation;
 
 pub use acceptance::{AcceptanceReport, run_acceptance};
+pub use cooler_sizing::{
+    CoolerProcessRegime, CoolerSizing, CoolerSizingBasis, CoolerSurface, cooler_on_utility_stream,
+    size_cooler,
+};
 pub use demonstration::{
     DEMONSTRATION_COMPONENTS, DEMONSTRATION_INTERACTIONS, demonstration, recycle_demonstration,
 };
