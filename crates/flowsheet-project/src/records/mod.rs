@@ -9,6 +9,7 @@
 //! [`crate::FORMAT_VERSION`] (`docs/a17-architecture.md`).
 
 use flowsheet_core::units::heat_transport::HeatExchangerSizingBasis;
+use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorSizing;
 use flowsheet_core::{
     EnergySourceDuty, ExchangerSpec, MAX_IDENTIFIER, MixerPressure, PressureRise, PressureSpec,
     ReactionExtent, ReactionId, ReactionSetId, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -266,6 +267,8 @@ pub(crate) enum SpecRecord {
         extents: BTreeMap<String, ExtentRecord>,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ConversionReactorSizing>,
     },
     YieldReactor {
         mass_yields: Vec<YieldRecord>,
@@ -414,10 +417,14 @@ impl SpecRecord {
                 extents,
                 thermal: t,
                 pressure_drop_pa,
+                sizing,
                 ..
             } => {
                 let mut v = vec![thermal(t), Some(*pressure_drop_pa)];
                 v.extend(extents.values().map(|e| e.number()));
+                if let Some(sizing) = sizing {
+                    v.extend([sizing.residence_time_s, sizing.fill_fraction]);
+                }
                 v
             }
             SpecRecord::YieldReactor {
@@ -629,6 +636,7 @@ impl From<&UnitSpec> for SpecRecord {
                 ref extents,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => SpecRecord::ConversionReactor {
                 reaction_set: reaction_set.map(|id| id.0),
                 extents: extents
@@ -637,6 +645,7 @@ impl From<&UnitSpec> for SpecRecord {
                     .collect(),
                 thermal: thermal_record(thermal),
                 pressure_drop_pa,
+                sizing,
             },
             UnitSpec::YieldReactor {
                 ref mass_yields,
@@ -841,6 +850,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 extents,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => UnitSpec::ConversionReactor {
                 reaction_set: reaction_set.map(ReactionSetId),
                 extents: extents
@@ -856,6 +866,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                     .collect::<Result<_, _>>()?,
                 thermal: separator_thermal(thermal)?,
                 pressure_drop_pa,
+                sizing,
             },
             SpecRecord::YieldReactor {
                 mass_yields,

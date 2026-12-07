@@ -1059,5 +1059,6 @@ pub(crate) fn solve_with_postprocessing<T>(
         }
     }
     crate::control_valve::attach_results(&mut results, project, &calc, package, alternate);
+    results.attach_conversion_reactor_sizing(&calc, &project.flowsheet, package, alternate);
     Ok((results, postprocess(&calc, alternate)))
 }

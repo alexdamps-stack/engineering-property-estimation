@@ -346,6 +346,7 @@ fn conversion_setup(
             extents: Default::default(),
             thermal,
             pressure_drop_pa,
+            sizing: None,
         },
         definitions,
     );

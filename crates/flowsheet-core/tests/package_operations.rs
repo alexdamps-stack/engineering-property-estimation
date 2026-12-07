@@ -373,6 +373,7 @@ fn reactors_fail_explicitly_without_a_formation_basis() {
             extents: [(reaction, ReactionExtent::MolarExtent(Some(0.0)))].into(),
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     fs.set_reactions(library);

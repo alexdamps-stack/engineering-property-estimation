@@ -14161,6 +14161,7 @@ fn reactor_flowsheet() -> (FlowsheetApp, UnitId) {
             .into(),
             thermal: SeparatorThermal::OutletTemperature(Some(560.0)),
             pressure_drop_pa: 2.0e4,
+            sizing: None,
         },
     );
     ed.fs.set_spec(
@@ -14365,6 +14366,46 @@ fn snapshot_solved_kinetic_reactors() {
 fn show_reactor_results(h: &mut Harness<FlowsheetApp>) {
     h.get_by_label("Element balance residual").scroll_to_me();
     h.run();
+}
+
+#[test]
+fn conversion_reactor_sizing_uses_explicit_inspector_inputs() {
+    use egui::accesskit::Role;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    app.editor_mut().selection = Some(Selection::Unit(reactor));
+    app.editor_mut().units = flowsheet_project::DisplayUnitSet::Si;
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label("Actual inlet").click_accesskit();
+    h.run();
+    h.get_by_label("Enter Nominal residence time")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Nominal residence time")
+        .set_value_accesskit(90.0);
+    h.run();
+    h.get_by_label("Enter Fill fraction (optional)")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Fill fraction (optional)")
+        .set_value_accesskit(0.75);
+    h.run();
+
+    solve_now(h.state_mut());
+    h.run();
+    h.get_by_label("FEL volume estimate").click_accesskit();
+    h.run();
+    h.get_by_label("Working volume");
+    h.get_by_label("Gross vessel volume");
+    let results = h.state().editor().results.as_ref().unwrap();
+    let estimate = results.units[&reactor]
+        .conversion_reactor_sizing
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert_eq!(estimate.residence_time_s, 90.0);
+    assert_eq!(estimate.fill_fraction, Some(0.75));
 }
 
 #[test]

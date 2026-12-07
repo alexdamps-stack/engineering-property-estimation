@@ -8,9 +8,10 @@ use flowsheet_core::units::heat_transport::{
 };
 use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
 use flowsheet_core::units::multiphase::{DecanterSizingResult, ThreePhaseSeparatorSizing};
+use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimate;
 use flowsheet_core::units::rotating::CompressorSizingResult;
 use flowsheet_core::units::simple_logical::TankSizing;
-use flowsheet_core::{Calculation, Flowsheet, MaterialStream, StreamId, UnitId};
+use flowsheet_core::{Calculation, Flowsheet, MaterialStream, PortRef, StreamId, UnitId, UnitSpec};
 use property_packages::FlowsheetPackage;
 use serde::{Deserialize, Serialize};
 use thermo_types::{DiagnosticSeverity, Phase, ValidityStatus};
@@ -312,6 +313,9 @@ pub struct UnitResult {
     /// Check the unit currency and compare the stored basis with current inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_valve_sizing: Option<crate::ControlValveSizingResult>,
+    /// Optional post-solve volume estimate or its sizing-specific diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion_reactor_sizing: Option<Result<ConversionReactorEstimate, String>>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -1277,6 +1281,7 @@ impl ResultSet {
                         separator_sizing: None,
                         tank_sizing: u.tank_sizing.clone(),
                         fired_heater_sizing: u.fired_heater_sizing,
+                        conversion_reactor_sizing: None,
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1442,6 +1447,36 @@ impl ResultSet {
                 project.package()
             }
         });
+    }
+
+    pub(crate) fn attach_conversion_reactor_sizing(
+        &mut self,
+        calc: &Calculation,
+        fs: &Flowsheet,
+        project: &PreparedPackage,
+        alternate: Option<&PreparedPackage>,
+    ) {
+        for unit in fs.units() {
+            let UnitSpec::ConversionReactor {
+                sizing: Some(sizing),
+                ..
+            } = unit.spec
+            else {
+                continue;
+            };
+            let Some(result) = self.units.get_mut(&unit.id) else {
+                continue;
+            };
+            let stream = fs
+                .stream_at(PortRef::new(unit.id, sizing.reference.port()))
+                .and_then(|stream| calc.streams.get(&stream.id));
+            let package = if calc.unit_uses_alternate_package(unit.id) {
+                alternate.expect("an alternate package was used in the solve")
+            } else {
+                project
+            };
+            result.conversion_reactor_sizing = Some(sizing.estimate(stream, package.package()));
+        }
     }
 
     fn attach_liquid_densities<'a>(

@@ -11,6 +11,7 @@ use flowsheet_core::units::heat_transport::{
     HeatExchangerSizingIssue,
 };
 use flowsheet_core::units::multiphase::three_phase_column::sizing::ThreePhaseColumnSizing;
+use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimate;
 use flowsheet_core::units::rotating::{CompressorSizingResult
 };
 use flowsheet_core::units::multiphase::DecanterSizingResult;
@@ -1231,6 +1232,12 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     ui.end_row();
                 }
             });
+        if let Some(sizing) = &r.conversion_reactor_sizing {
+            ui.collapsing("FEL volume estimate", |ui| match sizing {
+                Ok(estimate) => conversion_sizing_results(ui, id, u, estimate, stale),
+                Err(message) => result_warning(ui, message, stale),
+            });
+        }
         if let Some(reaction) = &r.reaction {
             let library = ed.fs.reactions();
             let set = ed.fs.unit(id)
@@ -1267,6 +1274,71 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
             super::pump_sizing::panel(ui, ed, id, status, fps);
         }
     });
+}
+
+fn conversion_sizing_results(
+    ui: &mut Ui,
+    id: UnitId,
+    units: UnitDisplay,
+    estimate: &ConversionReactorEstimate,
+    stale: bool,
+) {
+    result_value(
+        ui,
+        format!(
+            "{} · {}",
+            estimate.reference.label(),
+            estimate.reference_phase
+        ),
+        stale,
+    );
+    result_value(
+        ui,
+        format!("{} · {}", estimate.volume_basis, estimate.volume_validity),
+        stale,
+    );
+    inspector_grid(ui, ("conversion_reactor_sizing", id)).show(ui, |ui| {
+        for (label, quantity, value) in [
+            (
+                "Reference temperature",
+                Quantity::Temperature,
+                Some(estimate.reference_temperature_k),
+            ),
+            (
+                "Reference pressure",
+                Quantity::Pressure,
+                Some(estimate.reference_pressure_pa),
+            ),
+            (
+                "Reference flow",
+                Quantity::VolumeFlow,
+                Some(estimate.reference_volume_flow_m3_s),
+            ),
+            (
+                "Nominal residence time",
+                Quantity::Time,
+                Some(estimate.residence_time_s),
+            ),
+            ("Fill fraction", Quantity::Fraction, estimate.fill_fraction),
+            (
+                "Working volume",
+                Quantity::Volume,
+                Some(estimate.working_volume_m3),
+            ),
+            (
+                "Gross vessel volume",
+                Quantity::Volume,
+                estimate.gross_volume_m3,
+            ),
+        ] {
+            if let Some(value) = value {
+                ui.label(label);
+                quantity_readout(ui, units, quantity, value, stale);
+                ui.end_row();
+            }
+        }
+    });
+    result_value(ui, &estimate.scope, stale);
 }
 
 fn reactor_tables(

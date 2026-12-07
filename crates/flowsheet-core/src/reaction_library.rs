@@ -403,6 +403,7 @@ mod tests {
             extents: [(reaction, ReactionExtent::MolarExtent(Some(extent)))].into(),
             thermal: crate::SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         };
         let resolve = |set, extent| {
             let ResolvedReactions::Conversion(reactions) =

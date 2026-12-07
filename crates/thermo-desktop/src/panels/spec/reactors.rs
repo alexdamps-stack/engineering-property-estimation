@@ -1,7 +1,10 @@
 use eframe::egui::Ui;
+use flowsheet_core::units::reactors::conversion_sizing::{
+    ConversionReactorSizing, SCOPE, VolumeReference,
+};
 use flowsheet_core::{BatchThermal, FugacityBasis, PlugFlowThermal, UnitSpec};
 
-use super::{choice, note_row, opt_field, value_field, vessel_thermal_fields};
+use super::{choice, note_row, opt_field, optional_field_from, value_field, vessel_thermal_fields};
 use crate::units::{Quantity, UnitDisplay};
 
 pub(super) fn form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
@@ -29,9 +32,13 @@ pub(super) fn form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
         UnitSpec::ConversionReactor {
             thermal,
             pressure_drop_pa,
+            sizing,
             ..
+        } => {
+            vessel_thermal_fields(ui, thermal, pressure_drop_pa, u);
+            conversion_sizing_form(ui, sizing, u);
         }
-        | UnitSpec::YieldReactor {
+        UnitSpec::YieldReactor {
             thermal,
             pressure_drop_pa,
             ..
@@ -135,5 +142,59 @@ pub(super) fn form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
             );
         }
         _ => unreachable!("expected a reactor specification"),
+    }
+}
+
+fn conversion_sizing_form(
+    ui: &mut Ui,
+    sizing: &mut Option<ConversionReactorSizing>,
+    units: UnitDisplay,
+) {
+    let inlet = VolumeReference::InletActual;
+    let outlet = VolumeReference::OutletActual;
+    let current = match sizing.map(|s| s.reference) {
+        None => 0,
+        Some(VolumeReference::InletActual) => 1,
+        Some(VolumeReference::OutletActual) => 2,
+    };
+    match choice(
+        ui,
+        "FEL vessel sizing",
+        current,
+        &["Off", inlet.label(), outlet.label()],
+    ) {
+        Some(0) => *sizing = None,
+        Some(selection) => {
+            let reference = if selection == 1 { inlet } else { outlet };
+            sizing
+                .get_or_insert(ConversionReactorSizing {
+                    reference,
+                    residence_time_s: None,
+                    fill_fraction: None,
+                })
+                .reference = reference;
+        }
+        None => {}
+    }
+    if let Some(sizing) = sizing {
+        optional_field_from(
+            ui,
+            "Nominal residence time",
+            &mut sizing.residence_time_s,
+            Quantity::Time,
+            units,
+            true,
+            Some(0.0),
+        );
+        optional_field_from(
+            ui,
+            "Fill fraction (optional)",
+            &mut sizing.fill_fraction,
+            Quantity::Fraction,
+            units,
+            false,
+            Some(0.0),
+        );
+        note_row(ui, SCOPE);
     }
 }

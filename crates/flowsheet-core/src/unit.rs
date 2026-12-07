@@ -654,6 +654,7 @@ impl UnitKind {
                     extents: BTreeMap::new(),
                     thermal: SeparatorThermal::OutletTemperature(None),
                     pressure_drop_pa: 0.0,
+                    sizing: None,
                 },
                 UnitKind::YieldReactor => UnitSpec::YieldReactor {
                     mass_yields: Vec::new(),
@@ -1003,6 +1004,8 @@ pub enum UnitSpec {
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional post-solve hydraulic volume estimate.
+        sizing: Option<units::reactors::conversion_sizing::ConversionReactorSizing>,
     },
     /// Yield reactor with one outlet.
     YieldReactor {

@@ -556,7 +556,7 @@ pub(super) fn optional_field(
     u: UnitDisplay,
     required: bool,
 ) {
-    optional_field_from(ui, label, value, q, u, required, starting_value(q));
+    optional_field_from(ui, label, value, q, u, required, None);
 }
 
 fn optional_field_from(
@@ -566,7 +566,7 @@ fn optional_field_from(
     q: Quantity,
     u: UnitDisplay,
     required: bool,
-    seed: f64,
+    initial_si: Option<f64>,
 ) {
     let caption = ui.label(label);
     ui.horizontal(|ui| match value {
@@ -593,8 +593,12 @@ fn optional_field_from(
             let button = |ui: &mut Ui| {
                 let enter = ui
                     .button("Enter value")
-                    .accessible_name(field_action_name("Enter", label))
-                    .on_hover_text("Enter a value");
+                    .accessible_name(field_action_name("Enter", label));
+                let enter = if initial_si.is_some() {
+                    enter.on_hover_text("Enter a value")
+                } else {
+                    enter.on_hover_text("Enter a value (starts from standard conditions)")
+                };
                 FieldLookup::record(ui, label, &enter);
                 if enter.gained_focus() {
                     enter.scroll_to_me(None);
@@ -613,7 +617,7 @@ fn optional_field_from(
                 button(ui)
             };
             if clicked {
-                *value = Some(seed);
+                *value = Some(initial_si.unwrap_or_else(|| starting_value(q)));
             }
         }
     });

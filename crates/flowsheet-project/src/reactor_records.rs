@@ -1,6 +1,7 @@
 //! Project file records of the reaction library and reactor
 //! specifications (JSON spelling in SI units; `null` means unset).
 
+use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorSizing;
 use flowsheet_core::{
     Arrhenius, BatchThermal, ConcentrationBasis, Correlation, EquilibriumConstant,
     EquilibriumOptions, EquilibriumReaction, FugacityBasis, KineticOptions, KineticReaction,
@@ -481,6 +482,8 @@ pub(crate) enum LegacyReactorSpec {
         reactions: Vec<ReactionRecord>,
         thermal: ThermalRecord,
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<ConversionReactorSizing>,
     },
     EquilibriumReactor {
         reactions: Vec<EquilibriumReactionRecord>,
@@ -820,6 +823,7 @@ impl LegacyReactorSpec {
                 SpecRecord::ConversionReactor {
                     thermal,
                     pressure_drop_pa,
+                    sizing,
                     ..
                 },
                 ResolvedReactions::Conversion(reactions),
@@ -833,6 +837,7 @@ impl LegacyReactorSpec {
                     .collect(),
                 thermal,
                 pressure_drop_pa,
+                sizing,
             },
             (
                 SpecRecord::EquilibriumReactor {
@@ -932,6 +937,7 @@ impl LegacyReactorSpec {
                 reactions,
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => SpecRecord::ConversionReactor {
                 reaction_set,
                 extents: reactions
@@ -948,6 +954,7 @@ impl LegacyReactorSpec {
                     .collect(),
                 thermal,
                 pressure_drop_pa,
+                sizing,
             },
             Self::EquilibriumReactor {
                 reactions,
