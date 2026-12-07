@@ -3743,6 +3743,8 @@ fn desktop_equation_model_loads_a_starter_and_solves_it() {
     }
     h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Model equations");
     h.get_by_label("Solve (F5)").click();
+    // Dispatch the queued click before checking whether the solver is running.
+    h.step();
     finish_solve(&mut h);
     let results = h.state().editor().results.as_ref().unwrap();
     assert_eq!(
@@ -3767,6 +3769,7 @@ fn desktop_equation_model_loads_a_starter_and_solves_it() {
     ));
     h.run();
     h.get_by_label("Solve (F5)").click();
+    h.step();
     finish_solve(&mut h);
     let results = h.state().editor().results.as_ref().unwrap();
     assert_eq!(
@@ -3836,6 +3839,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     h.run();
     key(&mut h, Key::Enter);
     h.get_by_label("Solve (F5)").click();
+    h.step();
     finish_solve(&mut h);
     let starter = h.state().editor().to_project().unwrap();
     let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(graph))) =
@@ -3912,6 +3916,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     assert_eq!(graph.links, initial_links);
     assert!(matches!(graph.modules[1].kind, ModuleKind::Authored { .. }));
     h.get_by_label("Solve (F5)").click();
+    h.step();
     finish_solve(&mut h);
     let results = h.state().editor().results.as_ref().unwrap();
     let values = results.units[&unit].equation_values.as_ref().unwrap();
@@ -3936,6 +3941,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
         h.run();
     }
     h.get_by_label("Solve (F5)").click();
+    h.step();
     finish_solve(&mut h);
     let results = h.state().editor().results.as_ref().unwrap();
     let values = results.units[&unit].equation_values.as_ref().unwrap();
@@ -3960,6 +3966,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     h.get_by_label("Save to module library").click();
     h.run();
     h.get_by_label("Solve (F5)").click();
+    h.step();
     finish_solve(&mut h);
     let failure = &h.state().editor().failure.as_ref().unwrap().message;
     assert!(failure.contains("Heater law outside calibrated range"));
