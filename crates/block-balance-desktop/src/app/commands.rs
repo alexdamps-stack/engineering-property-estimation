@@ -90,11 +90,19 @@ impl Command {
             SaveAs => (Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
             Search => (Modifiers::COMMAND, Key::K),
             Undo => (Modifiers::COMMAND, Key::Z),
-            Redo => (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+            Redo => (Modifiers::COMMAND, Key::Y),
             Delete => (Modifiers::NONE, Key::Delete),
             _ => return None,
         };
         Some(KeyboardShortcut::new(modifiers, key))
+    }
+
+    fn take_shortcut(self, ctx: &Context) -> bool {
+        let alternate = matches!(self, Redo)
+            .then(|| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
+        alternate.into_iter().chain(self.shortcut()).any(|shortcut| {
+            ctx.input_mut(|input| input.consume_shortcut(&shortcut))
+        })
     }
 
     fn view(self) -> Option<View> {
@@ -271,12 +279,12 @@ impl App {
         {
             return;
         }
-        // Check the more specific binding before Save.
+        // Check more specific bindings before Save and Undo.
         for command in [SaveAs, Save, New, Open, Search, Redo, Undo, Delete] {
-            if command
-                .shortcut()
-                .is_some_and(|key| ctx.input_mut(|input| input.consume_shortcut(&key)))
-            {
+            if matches!(command, Undo | Redo) && ctx.dragged_id().is_some() {
+                continue;
+            }
+            if command.take_shortcut(ctx) {
                 self.execute(command, ctx, None, ctx.theme() == egui::Theme::Dark);
                 break;
             }

@@ -1482,6 +1482,14 @@ mod tests {
         assert_eq!(harness.state().document, deleted);
         assert!(harness.query_by_label("Unsaved").is_none());
 
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(harness.state().document, before);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        harness.run();
+        assert_eq!(harness.state().document, deleted);
+        assert!(harness.query_by_label("Unsaved").is_none());
+
         harness.get_by_label("Undo").click();
         harness.run();
         harness.get_by_label("Add sink").click();
