@@ -575,6 +575,7 @@ fn reactor_model_failures_are_reported() {
     let id = spec
         .library
         .add_reaction(NamedReaction {
+            source: None,
             name: "Dependent reaction".into(),
             definition: ReactionDefinition::Equilibrium(double),
         })

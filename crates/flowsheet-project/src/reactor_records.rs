@@ -620,6 +620,8 @@ pub(crate) struct ReactionLibraryRecord {
 #[serde(deny_unknown_fields)]
 struct NamedReactionRecord {
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
     definition: ReactionDefinitionRecord,
 }
 
@@ -671,6 +673,7 @@ impl From<&ReactionLibrary> for ReactionLibraryRecord {
                     id.0,
                     NamedReactionRecord {
                         name: r.name.clone(),
+                        source: r.source.clone(),
                         definition,
                     },
                 )
@@ -709,6 +712,7 @@ impl From<ReactionLibraryRecord> for ReactionLibrary {
                         ReactionId(id),
                         NamedReaction {
                             name: r.name,
+                            source: r.source,
                             definition: match r.definition {
                                 ReactionDefinitionRecord::Conversion(c) => {
                                     ReactionDefinition::Conversion(coefficients_from(c))
@@ -900,7 +904,11 @@ impl LegacyReactorSpec {
             count += 1;
             let name = format!("{tag} reaction {count}");
             let id = library
-                .add_reaction(NamedReaction { name, definition })
+                .add_reaction(NamedReaction {
+                    name,
+                    source: None,
+                    definition,
+                })
                 .expect("file size bounds reaction count");
             library.include(set, id);
             id.0

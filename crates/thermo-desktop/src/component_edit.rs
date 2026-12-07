@@ -492,6 +492,7 @@ mod tests {
             .unwrap();
         let reaction = library
             .add_reaction(NamedReaction {
+                source: None,
                 name: "Reaction 1".into(),
                 definition: ReactionDefinition::Kinetic(KineticReaction {
                     coefficients: vec![("methane".into(), -1.0)],

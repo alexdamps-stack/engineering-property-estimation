@@ -23,6 +23,7 @@ impl ReactorSetup {
         for definition in reactions {
             let id = library
                 .add_reaction(NamedReaction {
+                    source: None,
                     name: "Test reaction".into(),
                     definition,
                 })

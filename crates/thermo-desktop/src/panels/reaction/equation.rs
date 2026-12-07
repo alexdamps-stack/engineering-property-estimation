@@ -299,7 +299,7 @@ fn numeric_prefix(term: &str) -> usize {
 
 const SUBSCRIPTS: &str = "₀₁₂₃₄₅₆₇₈₉";
 
-fn ascii_formula(formula: &str) -> String {
+pub(super) fn ascii_formula(formula: &str) -> String {
     formula
         .chars()
         .map(|c| {

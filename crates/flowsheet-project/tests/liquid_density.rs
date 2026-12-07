@@ -274,6 +274,7 @@ fn liquid_cstr(basis: LiquidVolumeBasis, t: f64, z: Vec<f64>) -> (Project, UnitI
         .unwrap();
     let reaction = library
         .add_reaction(NamedReaction {
+            source: None,
             name: "Reaction 1".into(),
             definition: ReactionDefinition::Kinetic(KineticReaction {
                 coefficients: vec![

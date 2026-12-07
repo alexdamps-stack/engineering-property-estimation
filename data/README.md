@@ -24,14 +24,40 @@ Models need their own data for activity coefficients, transport, and engineering
 liquid density. A project that uses an imported component needs the same local
 catalog on the machine that opens it.
 
-In a conversion, equilibrium, or kinetic reactor, **Add from reaction database**
-lists balanced equations whose components are all selected. Selecting a reaction
-copies its coefficients into the editable reactor specification. Equilibrium
-reactors derive the default constant from Gibbs energies. Conversion and kinetic
-reactors require independent conversion or rate inputs. **Add reaction** starts a
-blank custom equation. Ionic and solid reaction records require a compatible
-property package. Encoded constants and case-specific rate laws require
-independently verified units and conventions before import.
+In **Properties → Reactions**, open a set and choose **Add from reaction catalog**.
+Search by name, equation (formulas or component names), or source. The picker
+filters out entries that require components outside the project. Its checkbox
+reveals those entries and names the missing components.
+
+Adding a catalog entry copies its equation and records its source in the project.
+Kinetic sets copy power-law kinetics where supplied, and equilibrium sets copy
+the equilibrium correlation where supplied. A conversion set copies only
+stoichiometry. For entries that contain only stoichiometry, equilibrium sets
+start with Gibbs-energy equilibrium constants, and kinetic sets require
+independent rate inputs. **Add reaction** starts a blank custom equation.
+
+The importer writes `local-aspen-catalog-v2`. Version 1 catalogs still load.
+The Aspen export fields mapped by the importer supply only stoichiometry. The
+importer leaves out kinetics and equilibrium data until their source equation,
+basis and units can be verified. Ionic and solid reaction records require a
+compatible property package.
+
+Catalog v2 reaction records retain `name`, `source` and `coefficients`. They may
+also include either or both of the following objects.
+
+- `kinetics` contains `phase` (`vapor` or `liquid`), `basis`
+  (`molar_concentration`, `mass_concentration`, `mole_fraction`,
+  `mass_fraction`, `partial_pressure` or `fugacity`), `rate_basis`
+  (`reactor_volume` or `catalyst_mass`), `forward` and optional `reverse`.
+  Each rate term contains `pre_exponential`, `activation_energy_j_mol`,
+  `temperature_exponent`, optional `reference_temperature_k`, and `orders`
+  (pairs of component ID and exponent, with unlisted species at order zero).
+  Concentrations are in mol/m³ or kg/m³, and partial pressure and fugacity in
+  Pa. Rates are in mol/(m³ s) or mol/(kg catalyst s). The units of
+  `pre_exponential` follow from these bases, the orders and whether
+  `reference_temperature_k` is set. See the [power-law form](../docs/a17-reactors.md).
+- `equilibrium` contains coefficients `a`, `b`, `c` and `d` for
+  `ln K = a + b/T + c ln(T) + d T`, with T in kelvin and a 1 bar standard state.
 
 ## Embedded data
 

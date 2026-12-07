@@ -1,0 +1,47 @@
+{
+  "schema": "local-aspen-catalog-v2",
+  "version": "synthetic-ui-test",
+  "components": [],
+  "reactions": [
+    {
+      "name": "Methane oxidation",
+      "source": "Synthetic rate study",
+      "coefficients": [
+        ["methane", -1.0], ["oxygen", -2.0], ["carbon-dioxide", 1.0], ["water", 2.0]
+      ],
+      "kinetics": {
+        "phase": "vapor",
+        "basis": "partial_pressure",
+        "rate_basis": "catalyst_mass",
+        "forward": {
+          "pre_exponential": 0.000024,
+          "activation_energy_j_mol": 36000.0,
+          "temperature_exponent": 0.5,
+          "reference_temperature_k": 700.0,
+          "orders": [["methane", 0.75], ["oxygen", 1.5]]
+        },
+        "reverse": {
+          "pre_exponential": 0.000003,
+          "activation_energy_j_mol": 52000.0,
+          "temperature_exponent": 1.25,
+          "orders": [["carbon-dioxide", 1.0], ["water", 0.5]]
+        }
+      }
+    },
+    {
+      "name": "Reverse methane oxidation",
+      "source": "Synthetic equilibrium study",
+      "coefficients": [
+        ["carbon-dioxide", -1.0], ["water", -2.0], ["methane", 1.0], ["oxygen", 2.0]
+      ],
+      "equilibrium": {"a": 3.0, "b": -2000.0, "c": 0.5, "d": -0.001}
+    },
+    {
+      "name": "Water-gas shift",
+      "source": "Synthetic stoichiometry list",
+      "coefficients": [
+        ["carbon-monoxide", -1.0], ["water", -1.0], ["carbon-dioxide", 1.0], ["hydrogen", 1.0]
+      ]
+    }
+  ]
+}

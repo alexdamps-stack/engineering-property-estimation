@@ -351,6 +351,7 @@ fn reactors_fail_explicitly_without_a_formation_basis() {
         .unwrap();
     let reaction = library
         .add_reaction(NamedReaction {
+            source: None,
             name: "Test reaction".into(),
             definition: ReactionDefinition::Conversion(vec![
                 ("ethane".into(), -1.0),
