@@ -6,6 +6,7 @@ use engineering_desktop_style::commands::{command_button, shortcuts_available};
 
 use super::{Action, App, View, block_position};
 use Command::*;
+use engineering_desktop_style::dialog::DialogFocus;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Command {
@@ -224,38 +225,70 @@ impl App {
     pub(super) fn command_menus(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             for &(label, commands) in MENUS {
-                ui.menu_button(label, |ui| {
-                    for &command in commands {
-                        self.command_button(ui, command, true);
-                    }
+                let menu = ui.menu_button(label, |ui| {
+                    let selected = self.menu_selection(ui, commands.iter().copied());
                     if label == "File" {
-                        self.examples_menu(ui);
+                        selected.or(self.examples_selection(ui).inner.flatten())
+                    } else {
+                        selected
                     }
                 });
+                if let Some(command) = menu.inner.flatten() {
+                    self.execute(
+                        command,
+                        ui.ctx(),
+                        Some(menu.response.id),
+                        ui.visuals().dark_mode,
+                    );
+                }
             }
         });
+    }
+
+    fn menu_selection(
+        &self,
+        ui: &mut Ui,
+        commands: impl IntoIterator<Item = Command>,
+    ) -> Option<Command> {
+        commands
+            .into_iter()
+            .filter(|&command| self.command_row(ui, command, true).clicked())
+            .last()
+    }
+
+    fn examples_selection(&self, ui: &mut Ui) -> egui::InnerResponse<Option<Option<Command>>> {
+        ui.menu_button("Examples", |ui| self.menu_selection(ui, examples()))
     }
 
     pub(super) fn examples_menu(&mut self, ui: &mut Ui) {
-        ui.menu_button("Examples", |ui| {
-            for command in examples() {
-                self.command_button(ui, command, true);
-            }
-        });
+        let menu = self.examples_selection(ui);
+        if let Some(command) = menu.inner.flatten() {
+            self.execute(
+                command,
+                ui.ctx(),
+                Some(menu.response.id),
+                ui.visuals().dark_mode,
+            );
+        }
     }
 
-    pub(super) fn command_button(&mut self, ui: &mut Ui, command: Command, menu: bool) {
-        let response = command_button(
+    fn command_row(&self, ui: &mut Ui, command: Command, menu: bool) -> Response {
+        command_button(
             ui,
             command.label(),
             command.shortcut(),
             command.disabled(self),
             menu,
             command.view() == Some(self.view),
-        );
+        )
+    }
+
+    pub(super) fn command_button(&mut self, ui: &mut Ui, command: Command, menu: bool) -> Response {
+        let response = self.command_row(ui, command, menu);
         if response.clicked() {
             self.execute(command, ui.ctx(), Some(response.id), ui.visuals().dark_mode);
         }
+        response
     }
 
     pub(super) fn diagram_menu(&mut self, response: &Response) {
@@ -265,8 +298,8 @@ impl App {
             } else {
                 &[AddProcess, AddSource, AddSink, Search]
             };
-            for &command in commands {
-                self.command_button(ui, command, true);
+            if let Some(command) = self.menu_selection(ui, commands.iter().copied()) {
+                self.execute(command, ui.ctx(), Some(response.id), ui.visuals().dark_mode);
             }
         });
     }
@@ -276,6 +309,7 @@ impl App {
             || self.search.is_some()
             || self.properties_open
             || self.library.open
+            || (self.sankey_quantity().is_some() && self.sankey.dialog_open())
             || !shortcuts_available(ctx)
         {
             return;
@@ -305,15 +339,29 @@ impl App {
             return;
         }
         match command {
-            New => self.request(Action::New, ctx),
-            Open => self.request(Action::Open, ctx),
-            Example => self.request(Action::Example, ctx),
-            Plant(example) => self.request(Action::ProcessExample(example), ctx),
+            New => self.request(Action::New, ctx, opener),
+            Open => self.request(Action::Open, ctx, opener),
+            Example => self.request(Action::Example, ctx, opener),
+            Plant(example) => self.request(Action::ProcessExample(example), ctx, opener),
             Save | SaveAs => {
+                if matches!(command, SaveAs) || self.path.is_none() {
+                    self.restore_focus = Some(DialogFocus::new(
+                        opener.or_else(|| ctx.memory(|mem| mem.focused())),
+                    ));
+                }
                 self.save(matches!(command, SaveAs));
             }
-            ExportCsv => self.export(None, dark),
-            ExportSvg => self.export(self.sankey_quantity(), dark),
+            ExportCsv | ExportSvg => {
+                self.restore_focus = Some(DialogFocus::new(
+                    opener.or_else(|| ctx.memory(|mem| mem.focused())),
+                ));
+                let quantity = if matches!(command, ExportSvg) {
+                    self.sankey_quantity()
+                } else {
+                    None
+                };
+                self.export(quantity, dark);
+            }
             Undo | Redo => self.traverse_history(matches!(command, Redo)),
             Delete => {
                 if let Some(id) = self.selected.take() {
@@ -357,8 +405,11 @@ impl App {
                     }
                 }
             }
-            Library => self.library.open = true,
-            Properties => self.properties_open = true,
+            Library => self.library.open_from(opener),
+            Properties => {
+                self.properties_open = true;
+                self.properties_focus = DialogFocus::new(opener);
+            }
             Search => {
                 self.search = Some(SearchDialog::new(
                     opener.or_else(|| ctx.memory(|mem| mem.focused())),
@@ -374,15 +425,13 @@ impl App {
             return;
         };
         if let Some(target) = search.closing {
-            if let Some(opener) = search.opener {
-                ctx.memory_mut(|mem| mem.request_focus(opener));
-            }
+            self.restore_focus = Some(search.ui.focus);
             match target {
                 SearchOutcome::Dismiss => {}
                 SearchOutcome::Run(Target::Command(command)) => self.execute(
                     command,
                     ctx,
-                    search.opener,
+                    search.ui.focus.opener(),
                     ctx.theme() == egui::Theme::Dark,
                 ),
                 SearchOutcome::Run(Target::Item(id)) => {
@@ -443,15 +492,13 @@ enum SearchOutcome {
 
 pub(super) struct SearchDialog {
     ui: SearchUi,
-    opener: Option<egui::Id>,
     closing: Option<SearchOutcome>,
 }
 
 impl SearchDialog {
     fn new(opener: Option<egui::Id>) -> Self {
         Self {
-            ui: SearchUi::default(),
-            opener,
+            ui: SearchUi::new(opener),
             closing: None,
         }
     }

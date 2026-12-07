@@ -10,6 +10,7 @@ use block_balance::{
 };
 use edit_history::EditHistory;
 use eframe::egui::{self, ComboBox, Panel, ScrollArea, Ui, ViewportCommand};
+use engineering_desktop_style::dialog::{DialogFocus, name_dialog};
 use rfd::FileDialog;
 
 use crate::{diagram, sankey, templates, thermo};
@@ -46,10 +47,15 @@ pub struct App {
     view: View,
     sankey: sankey::SankeyView,
     pending: Option<Action>,
+    pending_focus: DialogFocus,
+    restore_focus: Option<DialogFocus>,
+    focus_document: bool,
+    fallback_focus: Option<egui::Id>,
     search: Option<SearchDialog>,
     feedback: Option<String>,
     allow_close: bool,
     properties_open: bool,
+    properties_focus: DialogFocus,
     property_worker: thermo::PropertyWorker,
     library: templates::Library,
 }
@@ -70,10 +76,15 @@ impl App {
             view: View::Diagram,
             sankey: sankey::SankeyView::default(),
             pending: None,
+            pending_focus: DialogFocus::default(),
+            restore_focus: None,
+            focus_document: false,
+            fallback_focus: None,
             search: None,
             feedback: None,
             allow_close: false,
             properties_open: false,
+            properties_focus: DialogFocus::default(),
             property_worker: thermo::PropertyWorker::default(),
             library: templates::Library::default(),
         };
@@ -99,6 +110,7 @@ impl App {
         self.tracked = document.clone();
         self.document = document;
         self.history = EditHistory::default();
+        self.focus_document = true;
         self.path = path;
         self.selected = None;
         self.start = None;
@@ -153,10 +165,15 @@ impl App {
         self.sankey.document_changed();
     }
 
-    fn request(&mut self, action: Action, ctx: &egui::Context) {
+    fn request(&mut self, action: Action, ctx: &egui::Context, opener: Option<egui::Id>) {
+        let focus = DialogFocus::new(opener.or_else(|| ctx.memory(|mem| mem.focused())));
         if self.saved == self.document {
+            if matches!(action, Action::Open) {
+                self.restore_focus = Some(focus);
+            }
             self.perform(action, ctx);
         } else {
+            self.pending_focus = focus;
             self.pending = Some(action);
         }
     }
@@ -166,6 +183,7 @@ impl App {
             Action::New => self.replace(Document::default(), None, true),
             Action::Open => {
                 if let Some(path) = FileDialog::new()
+                    .set_title("Open balance")
                     .add_filter("Balance document", &["balance.json"])
                     .pick_file()
                 {
@@ -188,6 +206,7 @@ impl App {
     fn save(&mut self, choose: bool) -> bool {
         let path = if choose || self.path.is_none() {
             FileDialog::new()
+                .set_title("Save balance")
                 .set_file_name("project.balance.json")
                 .add_filter("Balance document", &["balance.json"])
                 .save_file()
@@ -236,6 +255,11 @@ impl App {
             None => (evaluation.csv(&self.document), "balances.csv", "csv"),
         };
         if let Some(path) = FileDialog::new()
+            .set_title(if quantity.is_some() {
+                "Export SVG"
+            } else {
+                "Export CSV"
+            })
             .set_file_name(name)
             .add_filter(extension, &[extension])
             .save_file()
@@ -250,13 +274,8 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         self.command_menus(ui);
         ui.horizontal_wrapped(|ui| {
-            for command in [
-                Command::New,
-                Command::Open,
-                Command::Save,
-                Command::Undo,
-                Command::Redo,
-            ] {
+            self.fallback_focus = Some(self.command_button(ui, Command::New, false).id);
+            for command in [Command::Open, Command::Save, Command::Undo, Command::Redo] {
                 self.command_button(ui, command, false);
             }
             self.examples_menu(ui);
@@ -413,8 +432,10 @@ impl App {
                         port.name
                     ));
                 }
-                if ui.button("Edit template copy…").clicked() {
+                let edit = ui.button("Edit template copy…");
+                if edit.clicked() {
                     self.library.edit(template.clone());
+                    self.library.open_from(Some(edit.id));
                 }
             }
         }
@@ -680,28 +701,42 @@ impl App {
         if self.pending.is_none() {
             return;
         }
-        egui::Modal::new(egui::Id::unique("confirm_document")).show(ctx, |ui| {
-            ui.heading("Save changes?");
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked()
-                    && self.save(false)
-                    && let Some(action) = self.pending.take()
-                {
-                    self.perform(action, ctx);
+        let id = egui::Id::unique("confirm_document");
+        let dialog = egui::Modal::new(id)
+            .area(
+                egui::Modal::default_area(id)
+                    .role(egui::Role::Dialog)
+                    .accessible_name("Unsaved changes"),
+            )
+            .show(ctx, |ui| {
+                ui.heading("Save changes?");
+                let choice = ui
+                    .horizontal(|ui| {
+                        let save = ui.button("Save");
+                        let discard = ui.button("Discard");
+                        let cancel = ui.button("Cancel");
+                        self.pending_focus.initial(ui, &cancel);
+                        (save.clicked(), discard.clicked(), cancel.clicked())
+                    })
+                    .inner;
+                if let Some(message) = &self.feedback {
+                    ui.label(message);
                 }
-                if ui.button("Discard").clicked()
-                    && let Some(action) = self.pending.take()
-                {
-                    self.perform(action, ctx);
-                }
-                if ui.button("Cancel").clicked() {
-                    self.pending = None;
-                }
+                choice
             });
-            if let Some(message) = &self.feedback {
-                ui.label(message);
-            }
-        });
+        name_dialog(ctx, id, "Unsaved changes", true);
+        let (save, discard, cancel) = dialog.inner;
+        if cancel || dialog.should_close() {
+            self.pending = None;
+        } else if (discard || (save && self.save(false)))
+            && let Some(action) = self.pending.take()
+        {
+            self.perform(action, ctx);
+        }
+        if self.pending.is_none() {
+            self.restore_focus = Some(self.pending_focus);
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -797,6 +832,7 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.pending = Some(Action::Close);
+            self.pending_focus = DialogFocus::new(ctx.memory(|mem| mem.focused()));
         }
         self.show_search(&ctx);
         self.shortcuts(&ctx);
@@ -840,9 +876,12 @@ impl eframe::App for App {
                     &mut self.selected,
                     &mut self.document.sankey_appearance,
                 ) {
-                    Some(sankey::Action::Export) => {
-                        self.execute(Command::ExportSvg, &ctx, None, ui.visuals().dark_mode)
-                    }
+                    Some(sankey::Action::Export(opener)) => self.execute(
+                        Command::ExportSvg,
+                        &ctx,
+                        Some(opener),
+                        ui.visuals().dark_mode,
+                    ),
                     Some(sankey::Action::OpenBlockFlow) => self.view = View::Diagram,
                     None => {}
                 }
@@ -851,8 +890,14 @@ impl eframe::App for App {
                 ScrollArea::both().show(ui, |ui| self.table(ui, &evaluation));
             }
         });
-        thermo::package_window(&ctx, &mut self.properties_open, &mut self.document);
-        match self.library.show(&ctx) {
+        thermo::package_window(
+            &ctx,
+            &mut self.properties_open,
+            &mut self.properties_focus,
+            self.fallback_focus,
+            &mut self.document,
+        );
+        match self.library.show(&ctx, self.fallback_focus) {
             Some(templates::LibraryAction::Place(template)) => {
                 let position = block_position(self.document.blocks.len());
                 match self.document.place_template(template, position) {
@@ -866,12 +911,18 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
             Some(templates::LibraryAction::Example(template)) => {
-                self.request(Action::UnitExample(template), &ctx);
+                self.request(Action::UnitExample(template), &ctx, self.library.opener());
                 ctx.request_repaint();
             }
             None => {}
         }
         self.record_edit("Edit document", Self::active_edit(&ctx));
+        if std::mem::take(&mut self.focus_document) {
+            self.restore_focus = Some(DialogFocus::default());
+        }
+        if let Some(focus) = self.restore_focus.take() {
+            focus.restore(&ctx, self.fallback_focus);
+        }
         self.confirm(&ctx);
     }
 }
@@ -1544,6 +1595,133 @@ mod tests {
         harness.run();
         assert_eq!(harness.state().document, document);
         assert!(harness.state().history.undo_label().is_none());
+    }
+
+    #[test]
+    fn tool_dialogs_name_themselves_and_return_keyboard_focus_to_their_openers() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .with_max_steps(20)
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(Document::example(), None, true);
+                app
+            });
+
+        for (opener, title, first) in [
+            ("Block library…", "Block library", "Process templates"),
+            (
+                "Process properties…",
+                "Process properties",
+                "Select a process package",
+            ),
+            ("Appearance…", "Sankey appearance", "Layout and style"),
+        ] {
+            if opener == "Appearance…" {
+                harness.get_by_label("Mass Sankey").click();
+                harness.run();
+            }
+            harness.get_by_label(opener).focus();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            let dialog = harness.get_by_role_and_label(egui::Role::Dialog, title);
+            assert!(dialog.get_by_label(first).is_focused());
+            harness.key_press(egui::Key::Tab);
+            harness.run();
+            assert!(
+                harness
+                    .get_by_role_and_label(egui::Role::Dialog, title)
+                    .children_recursive()
+                    .any(|node| node.is_focused())
+            );
+            harness.key_press(egui::Key::Escape);
+            harness.run();
+            assert!(harness.get_by_label(opener).is_focused(), "{opener}");
+            assert!(
+                harness
+                    .query_by_role_and_label(egui::Role::Dialog, title)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn modal_dismissal_returns_focus_and_replacement_focuses_new() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .with_max_steps(20)
+            .build_eframe(|_| App::new(None));
+        harness.get_by_label("Add source").click();
+        harness.run();
+        harness.get_by_label("Save").focus();
+        harness.run();
+        assert!(harness.get_by_label("Save").is_focused());
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        harness.run();
+        let search = harness.get_by_role_and_label(egui::Role::Dialog, "Command search");
+        assert!(
+            search
+                .get_by_label("Search commands, blocks and flows")
+                .is_focused()
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.state().search.is_none(), "search stayed open");
+        assert!(harness.get_by_label("Save").is_focused());
+
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        harness.run();
+        let confirm = harness.get_by_role_and_label(egui::Role::Dialog, "Unsaved changes");
+        assert!(confirm.get_by_label("Cancel").is_focused());
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(harness.get_by_label("Save").is_focused());
+
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        harness.run();
+        assert!(harness.get_by_label("Discard").is_focused());
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(harness.get_by_label("New").is_focused());
+        assert_eq!(harness.state().document, Document::default());
+    }
+
+    #[test]
+    fn the_sankey_zoom_buttons_have_keyboard_focus_in_each_theme() {
+        for theme in block_balance::SankeyTheme::ALL {
+            for chrome in [egui::Theme::Light, egui::Theme::Dark] {
+                let mut harness = Harness::builder()
+                    .with_size(egui::vec2(1240.0, 770.0))
+                    .build_eframe(|creation| {
+                        creation.egui_ctx.set_theme(chrome);
+                        let mut app = App::new(None);
+                        let mut document = Document::example();
+                        document.sankey_appearance.theme = theme;
+                        app.replace(document, None, true);
+                        app.view = View::Mass;
+                        app
+                    });
+                harness
+                    .get_by_role_and_label(egui::Role::Button, "Zoom out")
+                    .focus();
+                harness.run();
+                assert!(
+                    harness
+                        .get_by_role_and_label(egui::Role::Button, "Zoom out")
+                        .is_focused()
+                );
+                harness.key_press(egui::Key::Tab);
+                harness.run();
+                assert!(
+                    harness
+                        .get_by_role_and_label(egui::Role::Button, "Zoom in")
+                        .is_focused()
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use engineering_desktop_style::dialog::{DialogFocus, escape_window, name_dialog};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use block_balance::{
@@ -69,31 +70,49 @@ impl PropertyWorker {
     }
 }
 
-pub fn package_window(ctx: &egui::Context, open: &mut bool, document: &mut Document) {
+pub fn package_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    focus: &mut DialogFocus,
+    fallback: Option<egui::Id>,
+    document: &mut Document,
+) {
+    let title = "Process properties";
+    let id = egui::Id::unique(title);
     if !*open {
         return;
     }
+    if escape_window(ctx, id) {
+        *open = false;
+        focus.restore(ctx, fallback);
+        return;
+    }
     let before = document.process_package.clone();
-    egui::Window::new("Process properties")
+    egui::Window::new(title)
+        .id(id)
+        .collapsible(false)
         .open(open)
         .default_width(430.0)
         .show(ctx, |ui| {
             ScrollArea::vertical().max_height(490.0).show(ui, |ui| {
                 let Some(package) = &mut document.process_package else {
-                    if ui.button("Select a process package").clicked() {
+                    let select = ui.button("Select a process package");
+                    focus.initial(ui, &select);
+                    if select.clicked() {
                         document.process_package = Some(ProcessPackage::default());
                     }
                     return;
                 };
                 ui.label("Use one process package for the material energy balance.");
                 let previous = package.model;
-                ComboBox::from_label("Model")
+                let model = ComboBox::from_label("Model")
                     .selected_text(package.model.label())
                     .show_ui(ui, |ui| {
                         for model in PROCESS_MODELS {
                             ui.selectable_value(&mut package.model, model, model.label());
                         }
                     });
+                focus.initial(ui, &model.response);
                 if previous != package.model {
                     package.clear_interactions();
                 }
@@ -141,7 +160,14 @@ pub fn package_window(ctx: &egui::Context, open: &mut bool, document: &mut Docum
                     document.process_package = None;
                 }
             });
+            if ui.button("Close").clicked() {
+                ui.close();
+            }
         });
+    name_dialog(ctx, id, title, false);
+    if !*open {
+        focus.restore(ctx, fallback);
+    }
     if document.process_package != before {
         ctx.request_repaint();
     }
