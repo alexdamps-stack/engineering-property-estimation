@@ -97,6 +97,7 @@ fn spec_for(case: &Value) -> DistillationColumnSpec {
             })
             .collect(),
         internals: ColumnInternals::Trays(count(&case["internal_stages"])),
+        sizing: None,
         pressure_pa: Some(number(&case["pressure_Pa"])),
         condenser_pressure_drop_pa: number(&case["condenser_pressure_drop_Pa"]),
         pressure_drop: ColumnPressureDrop::PerStage(number(&case["stage_pressure_drop_Pa"])),

@@ -5,6 +5,7 @@ mod heater_sizing;
 
 use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
 use flowsheet_core::units::columns::ShortcutTraySizing;
+use flowsheet_core::units::columns::DistillationSizingResult;
 use flowsheet_core::units::heat_transport::{
     AirCoolerThermal, ExchangerPassDirection, ExchangerPassThermal, HeatExchangerSizingEstimate,
     HeatExchangerSizingIssue,
@@ -1003,6 +1004,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         );
                         ui.end_row();
                     }
+                    if let Some(sizing) = &c.sizing {
+                        distillation_sizing_rows(ui, u, stale, sizing);
+                    }
                     stage_profile(ui, u, stale, &c.stage_temperatures_k, c.packed_height_m);
                     product_curve_rows(ui, u, stale, &c.product_curves);
                 }
@@ -1430,6 +1434,65 @@ fn product_curve_rows(
             );
             ui.end_row();
         }
+    }
+}
+
+fn distillation_sizing_rows(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    stale: bool,
+    result: &DistillationSizingResult,
+) {
+    let estimate = match result {
+        DistillationSizingResult::Estimated { estimate } => estimate,
+        DistillationSizingResult::MissingData { message }
+        | DistillationSizingResult::InvalidBasis { message }
+        | DistillationSizingResult::OutsideValidityDomain { message }
+        | DistillationSizingResult::Unavailable { message } => {
+            ui.label("Preliminary shell sizing");
+            result_warning(ui, message, stale);
+            ui.end_row();
+            return;
+        }
+    };
+    for (label, quantity, value) in [
+        (
+            "FEL shell inside diameter",
+            Quantity::Length,
+            estimate.shell_inside_diameter_m,
+        ),
+        (
+            "FEL straight shell height",
+            Quantity::Length,
+            estimate.shell_straight_height_m,
+        ),
+        (
+            "Contacting height",
+            Quantity::Length,
+            estimate.contacting_height_m,
+        ),
+        (
+            "Design vapour velocity",
+            Quantity::Velocity,
+            estimate.design_vapor_velocity_m_s,
+        ),
+        (
+            "Controlling vapour load",
+            Quantity::VolumeFlow,
+            estimate.controlling_vapor_m3_s,
+        ),
+    ] {
+        ui.label(label);
+        quantity_readout(ui, units, quantity, value, stale);
+        ui.end_row();
+    }
+    ui.label("Controlling vapour stage");
+    numeric_readout(ui, estimate.controlling_stage.to_string(), "", stale);
+    ui.end_row();
+    if let Some(trays) = estimate.actual_trays {
+        ui.label("Physical tray count");
+        numeric_readout(ui, trays.to_string(), "", stale);
+        ui.end_row();
     }
 }
 

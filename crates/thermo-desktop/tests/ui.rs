@@ -14834,12 +14834,40 @@ fn distillation_form_selects_packing_and_displays_solved_stages() {
                 if section.packing == Some(flowsheet_core::units::columns::packing_data::Packing::Mellapak250Y)
                     && section.hetp_m == Some(0.4))
     ));
+    h.get_by_label("Jump to Stages").click_accesskit();
+    h.run();
+    h.get_by_label("Preliminary shell sizing").click_accesskit();
+    h.run();
+    h.get_by_label("FEL estimate").click_accesskit();
+    h.run();
+    {
+        use flowsheet_core::units::columns::DistillationHeightBasis;
+
+        h.get_by_label("Allowable vapour velocity");
+        let ed = h.state_mut().editor_mut();
+        let UnitSpec::Columns(ColumnSpec::Distillation(mut spec)) =
+            ed.fs.unit(column).unwrap().spec.clone()
+        else {
+            unreachable!();
+        };
+        let sizing = spec.sizing.as_mut().expect("enabled FEL estimate");
+        assert_eq!(sizing.height_basis, DistillationHeightBasis::Packed);
+        sizing.allowable_vapor_velocity_m_s = Some(1.0);
+        sizing.capacity_fraction = Some(0.8);
+        sizing.vapor_area_fraction = Some(1.0);
+        sizing.non_contacting_height_m = Some(2.0);
+        ed.fs
+            .set_spec(column, UnitSpec::Columns(ColumnSpec::Distillation(spec)));
+    }
+
     key(&mut h, Key::F5);
     finish_solve(&mut h);
     let results = h.state().editor().results.as_ref().unwrap();
     let column = results.units[&column].distillation_column.as_ref().unwrap();
     assert_eq!(column.packed_height_m, Some(1.6));
     assert_eq!(column.stage_temperatures_k.len(), 6);
+    h.get_by_label("FEL shell inside diameter");
+    h.get_by_label("FEL straight shell height");
     h.get_by_label("Stage 1 temperature");
     h.get_by_label("Reboiler duty (+ supplied)");
 }

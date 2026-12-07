@@ -13,9 +13,9 @@ use flowsheet_core::units::columns::packing_data::{
 use flowsheet_core::units::columns::sieve_tray::{SieveTrayGeometry, SieveTraySpec};
 use flowsheet_core::units::columns::{
     AbsorberSpec, BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget,
-    CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate,
-    FractionatorBottom, FractionatorTop, GapOverlap, GapProduct, LiquidSideDraw, MAX_COLUMN_PORTS,
-    PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
+    CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DistillationSizingSpec,
+    DrawRate, FractionatorBottom, FractionatorTop, GapOverlap, GapProduct, LiquidSideDraw,
+    MAX_COLUMN_PORTS, PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
     ShortcutCondenser, ShortcutReflux, ShortcutTraySizingSpec, SideProduct, SideStripper,
     SideStripperBottom, TopSpecification, VaporSideDraw,
 };
@@ -1232,6 +1232,8 @@ pub(crate) enum ColumnRecord {
         vapor_side_draws: u16,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         vapor_draws: Vec<LiquidDrawRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<Box<DistillationSizingSpec>>,
     },
     Absorber {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1332,6 +1334,7 @@ impl ColumnRecord {
                 condenser_pressure_drop_pa,
                 pressure_drop,
                 vapor_draws,
+                sizing,
                 ..
             } => {
                 let liquid_distillate = match condenser {
@@ -1358,6 +1361,7 @@ impl ColumnRecord {
                 values.extend(liquid_draws.iter().filter_map(|draw| draw.molar_flow_mol_s));
                 values.extend(vapor_draws.iter().filter_map(|draw| draw.molar_flow_mol_s));
                 values.extend(internals.iter().flat_map(|i| i.numbers()));
+                values.extend(sizing.iter().flat_map(|s| s.numbers()));
                 values
             }
             Self::Absorber {
@@ -1463,6 +1467,7 @@ impl From<&ColumnSpec> for ColumnRecord {
                         ColumnPressureDrop::Column(v) => PressureDropRecord::ColumnPa(v),
                     },
                     vapor_side_draws: x.vapor_side_draws,
+                    sizing: x.sizing.clone(),
                     vapor_draws: draw_records(
                         x.vapor_draws.iter().map(|d| (d.stage, d.molar_flow_mol_s)),
                     ),
@@ -1560,6 +1565,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 pressure_drop,
                 vapor_side_draws,
                 vapor_draws,
+                sizing,
             } => {
                 if feed_stages.len() > usize::from(feeds)
                     || liquid_draws.len() > usize::from(side_draws)
@@ -1568,6 +1574,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                     return Err("column has more feed or draw specifications than ports".into());
                 }
                 Self::Distillation(DistillationColumnSpec {
+                    sizing,
                     feeds: count_in(feeds, "feeds", 1..=MAX_COLUMN_PORTS)?,
                     side_draws: count_in(side_draws, "side_draws", 0..=MAX_COLUMN_PORTS)?,
                     feed_stages,

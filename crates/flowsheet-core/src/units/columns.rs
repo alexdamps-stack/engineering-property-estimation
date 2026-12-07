@@ -13,6 +13,7 @@ use crate::unit::{
 
 mod absorber;
 mod distillation;
+mod distillation_sizing;
 mod mesh;
 mod petroleum;
 mod petroleum_curves;
@@ -24,6 +25,10 @@ pub use absorber::{AbsorberResult, AbsorberSpec};
 pub use distillation::{
     BottomSpecification, ColumnPressureDrop, ComponentTarget, DistillationColumnResult,
     DistillationColumnSpec, DistillationCondenser, LiquidSideDraw, TopSpecification, VaporSideDraw,
+};
+pub use distillation_sizing::{
+    DistillationHeightBasis, DistillationShellEstimate, DistillationSizingResult,
+    DistillationSizingSpec,
 };
 pub use petroleum::{
     DrawRate, FractionatorBottom, FractionatorTop, PetroleumFractionatorSpec, PumpAround,

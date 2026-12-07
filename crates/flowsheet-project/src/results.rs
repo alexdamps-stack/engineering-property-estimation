@@ -536,6 +536,9 @@ pub struct DistillationColumnEstimate {
     pub condenser_duty_w: f64,
     pub reboiler_duty_w: f64,
     pub packed_height_m: Option<f64>,
+    /// Optional preliminary shell estimate or sizing diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<flowsheet_core::units::columns::DistillationSizingResult>,
     pub iterations: usize,
     /// Stage pressures (#186 pressure profile, added behind format version 4;
     /// empty in results saved before it).
@@ -649,6 +652,7 @@ impl From<&flowsheet_core::units::columns::DistillationColumnResult>
             condenser_duty_w: r.condenser_duty_w,
             reboiler_duty_w: r.reboiler_duty_w,
             packed_height_m: r.packed_height_m,
+            sizing: r.sizing.clone(),
             iterations: r.iterations,
             stage_pressures_pa: r.stage_pressures_pa.clone(),
             distillate_mol_s: Some(r.distillate_mol_s),
@@ -1553,6 +1557,11 @@ impl ResultSet {
                     bad(r.condenser_duty_w)
                         || bad(r.reboiler_duty_w)
                         || opt(r.packed_height_m)
+                        || matches!(
+                            r.sizing.as_ref(),
+                            Some(flowsheet_core::units::columns::DistillationSizingResult::Estimated { estimate })
+                                if estimate.numbers().into_iter().any(bad)
+                        )
                         || r.stage_temperatures_k.iter().copied().any(bad)
                         || r.stage_pressures_pa.iter().copied().any(bad)
                         || r.pump_around_duties_w.iter().copied().any(bad)

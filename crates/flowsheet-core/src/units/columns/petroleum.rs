@@ -343,6 +343,7 @@ impl PetroleumFractionatorSpec {
             vapor_side_draws: 0,
             vapor_draws: Vec::new(),
             internals: self.internals,
+            sizing: None,
             pressure_pa: self.pressure_pa,
             condenser_pressure_drop_pa: self.condenser_pressure_drop_pa,
             pressure_drop: self.pressure_drop,
