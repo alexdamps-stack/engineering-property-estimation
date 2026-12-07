@@ -8,6 +8,7 @@ use flowsheet_core::units::simple_logical::{
 };
 use flowsheet_core::{Flowsheet, PortMedium, Stream, StreamId, UnitId, UnitKind, UnitSpec};
 
+use crate::app::commands::{CommandId, WorksheetAction};
 use crate::dialog_focus;
 use crate::editor::{Editor, Selection, edit_field};
 use crate::panels::numeric_readout;
@@ -15,8 +16,86 @@ use crate::symbols::Theme;
 use crate::ui_style::section_heading;
 use crate::units::UnitDisplay;
 
+fn window_id(id: UnitId) -> egui::Id {
+    egui::Id::unique(("worksheet_window", id))
+}
+
+pub(crate) fn command_reason(ed: &mut Editor, action: WorksheetAction) -> Option<String> {
+    match ed.selection.filter(|_| ed.selection_count() == 1) {
+        Some(Selection::Unit(id)) => worksheet_reason(ed, id, action),
+        _ => Some("Select a single Spreadsheet unit first.".into()),
+    }
+}
+
+fn worksheet_reason(ed: &mut Editor, id: UnitId, action: WorksheetAction) -> Option<String> {
+    let Some(spec) = ed
+        .fs
+        .unit(id)
+        .and_then(|unit| SpreadsheetSpec::of(&unit.spec))
+    else {
+        return Some("Select a single Spreadsheet unit first.".into());
+    };
+    match action {
+        WorksheetAction::Export if spec.uses_streams() => {
+            let fps = ed.fingerprints();
+            ed.current_spreadsheet_values(id, &fps)
+                .is_none()
+                .then(|| "Solve to update stream values before exporting.".into())
+        }
+        WorksheetAction::Set
+            if !spec
+                .cells
+                .iter()
+                .any(|(&cell, input)| set_source(id, cell, input).is_some()) =>
+        {
+            Some("Add a numeric cell that can be exported via Set.".into())
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn execute_command(
+    ed: &mut Editor,
+    ctx: &egui::Context,
+    id: UnitId,
+    action: WorksheetAction,
+) {
+    if worksheet_reason(ed, id, action).is_some() {
+        return;
+    }
+    let file = || rfd::FileDialog::new().add_filter("CSV", &["csv"]);
+    match action {
+        WorksheetAction::Open => {
+            ctx.data_mut(|data| {
+                if !data.get_temp::<bool>(window_id(id)).unwrap_or(false) {
+                    data.insert_temp(window_id(id), true);
+                    data.insert_temp(window_id(id).with("entering"), true);
+                }
+            });
+        }
+        WorksheetAction::Import => {
+            if let Some(path) = file().pick_file()
+                && let Err(error) = ed.import_spreadsheet_csv(id, &path)
+            {
+                ed.status = Some(error);
+            }
+        }
+        WorksheetAction::Export => {
+            if let Some(path) = file().set_file_name("spreadsheet.csv").save_file()
+                && let Err(error) = ed.export_spreadsheet_csv(id, &path)
+            {
+                ed.status = Some(error);
+            }
+        }
+        WorksheetAction::Set => {
+            ctx.data_mut(|data| data.insert_temp(window_id(id).with("set"), true));
+        }
+    }
+    ctx.request_repaint();
+}
+
 pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
-    let window_id = egui::Id::unique(("worksheet_window", id));
+    let window_id = window_id(id);
     let mut expanded = ui.data_mut(|data| data.get_temp::<bool>(window_id).unwrap_or(false));
     let entering_id = window_id.with("entering");
     let mut entering = ui.data(|data| data.get_temp::<bool>(entering_id).unwrap_or(false));
@@ -25,11 +104,16 @@ pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     let opener = ui.button(if expanded {
         "Close worksheet window"
     } else {
-        "Open worksheet"
+        WorksheetAction::Open.label()
     });
     if opener.clicked() {
-        expanded = !expanded;
-        entering = expanded;
+        if expanded {
+            expanded = false;
+        } else {
+            execute_command(ed, ui.ctx(), id, WorksheetAction::Open);
+            expanded = true;
+            entering = true;
+        }
     }
     if expanded {
         let view = ui.ctx().content_rect();
@@ -75,53 +159,78 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
             .unwrap()
             .clone()
     };
-    let mut spec = input(ed);
     let mut export = None;
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .button("Replace cells from CSV…")
-            .on_hover_text("CSV uses comma-separated fields and decimal dots.")
-            .clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("CSV", &["csv"])
-                .pick_file()
-        {
-            match ed.import_spreadsheet_csv(id, &path) {
-                Ok(()) => spec = input(ed),
-                Err(error) => ed.status = Some(error),
+        for (action, help) in [
+            (
+                WorksheetAction::Import,
+                "CSV uses comma-separated fields and decimal dots.",
+            ),
+            (
+                WorksheetAction::Export,
+                "CSV exports full-precision values with decimal dots.",
+            ),
+        ] {
+            let command = CommandId::Worksheet(action).command();
+            let reason = worksheet_reason(ed, id, action);
+            if command
+                .button(ui, command.label, reason.as_deref())
+                .on_hover_text(help)
+                .clicked()
+            {
+                execute_command(ed, ui.ctx(), id, action);
             }
         }
-        let fps = ed.fingerprints();
-        let can_export = !spec.uses_streams() || ed.current_spreadsheet_values(id, &fps).is_some();
-        if ui
-            .add_enabled(can_export, egui::Button::new("Export values to CSV…"))
-            .on_hover_text("CSV exports full-precision values with decimal dots.")
-            .on_disabled_hover_text("Solve to update stream values before exporting.")
-            .clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("CSV", &["csv"])
-                .set_file_name("spreadsheet.csv")
-                .save_file()
-            && let Err(error) = ed.export_spreadsheet_csv(id, &path)
-        {
-            ed.status = Some(error);
-        }
-        ComboBox::from_id_salt("export_via_set")
-            .selected_text("Export cell via Set")
-            .show_ui(ui, |ui| {
-                for (&cell, input) in &spec.cells {
-                    if let Some(source) = set_source(id, cell, input)
-                        && ui
-                            .selectable_label(false, format!("Export {cell}"))
-                            .clicked()
-                    {
-                        export = Some(source);
-                    }
+        let action = WorksheetAction::Set;
+        let reason = worksheet_reason(ed, id, action);
+        let open_request = window_id(id).with("set");
+        let mut focus_first = !ui.is_sizing_pass()
+            && ui
+                .data_mut(|data| data.remove_temp::<bool>(open_request))
+                .unwrap_or(false)
+            && reason.is_none();
+        let trigger = ui
+            .add_enabled_ui(reason.is_none(), |ui| {
+                let salt = "export_via_set";
+                let trigger_id = crate::dropdown::trigger_id(ui, salt);
+                if focus_first {
+                    egui::Popup::open_id(ui.ctx(), trigger_id.with("popup"));
                 }
+                ComboBox::from_id_salt(salt)
+                    .selected_text(action.label())
+                    .show_ui(ui, |ui| {
+                        if ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                        }) {
+                            focus_first = false;
+                            ui.close();
+                            ui.memory_mut(|mem| mem.request_focus(trigger_id));
+                            return;
+                        }
+                        for (&cell, input) in &input(ed).cells {
+                            if let Some(source) = set_source(id, cell, input) {
+                                let option = ui.selectable_label(false, format!("Export {cell}"));
+                                dialog_focus::initial(ui, &option, &mut focus_first);
+                                if option.clicked() {
+                                    export = Some(source);
+                                }
+                            }
+                        }
+                    })
+                    .response
+                    .accessible_name(action.label())
             })
-            .response
-            .accessible_name("Export cell via Set");
+            .inner;
+        if focus_first {
+            ui.data_mut(|data| data.insert_temp(open_request, true));
+        }
+        if let Some(reason) = reason {
+            ui.ctx()
+                .accesskit_node_builder(trigger.id, |node| node.set_description(&reason));
+            trigger.on_disabled_hover_text(reason);
+        }
     });
+    let mut spec = input(ed);
     let mut selected_link = None;
     for writer in ed.fs.units() {
         if let Some(SetSource::SpreadsheetCell { sheet, cell, .. }) =

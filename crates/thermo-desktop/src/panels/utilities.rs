@@ -4,6 +4,7 @@ use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::UtilityService;
 use flowsheet_project::{UtilityCatalog, UtilityProfile, UtilityProfileId, UtilityState};
 
+use crate::app::commands::{CommandId, UtilityAction};
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::symbols::Theme;
@@ -19,7 +20,7 @@ pub(crate) struct UtilityManager {
 }
 
 impl UtilityManager {
-    pub(super) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) {
+    fn sync(&mut self, ed: &Editor) {
         if self.generation != ed.project_generation {
             *self = Self {
                 generation: ed.project_generation,
@@ -33,43 +34,48 @@ impl UtilityManager {
             }
             self.units = units;
         }
-        ui.label("Set supply and return conditions for your site's utilities. Assign profiles in an energy stream’s inspector.");
-        ui.add_enabled_ui(self.draft.is_none(), |ui| {
-            if ui.button("New profile").clicked() {
-                self.draft = Some(Draft::new());
-                self.error = None;
+    }
+
+    pub(crate) fn command_reason(&self, ed: &Editor, action: UtilityAction) -> Option<String> {
+        use UtilityAction::*;
+        if ed.package.is_none() {
+            return Some("Create or open a project first.".into());
+        }
+        let editing = self.generation == ed.project_generation && self.draft.is_some();
+        match action {
+            New | Edit(_) | Delete(_) if editing => {
+                Some("Save or cancel the profile you are editing first.".into())
             }
-            if ed.utilities.profiles().next().is_none() {
-                ui.weak("No utility profiles configured.");
+            Save | Cancel if !editing => Some("Open a utility profile for editing first.".into()),
+            Edit(id) | Delete(id) if id.and_then(|id| ed.utilities.profile(id)).is_none() => {
+                Some("Create a utility profile first.".into())
             }
-            let mut remove = None;
-            for (id, profile) in ed.utilities.profiles() {
-                ui.push_id(id, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(&profile.name);
-                        ui.label(profile.service.label());
-                        if profile.project_default {
-                            ui.colored_label(Theme::for_ui(ui).operating_ink, "Project default");
-                        }
-                        if ui
-                            .button("Edit")
-                            .accessible_name(format!("Edit {}", profile.name))
-                            .clicked()
-                        {
-                            self.draft = Some(Draft::edit(id, profile, units));
-                            self.error = None;
-                        }
-                        if ui
-                            .button("Delete")
-                            .accessible_name(format!("Delete {}", profile.name))
-                            .clicked()
-                        {
-                            remove = Some(id);
-                        }
-                    });
-                });
+            Delete(Some(id)) => ed
+                .utilities
+                .clone()
+                .remove_profile(&ed.fs, id)
+                .err()
+                .map(|error| error.to_string()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn execute(&mut self, ed: &mut Editor, action: UtilityAction) {
+        use UtilityAction::*;
+        self.sync(ed);
+        if self.command_reason(ed, action).is_some() {
+            return;
+        }
+        self.error = None;
+        match action {
+            New => self.draft = Some(Draft::new()),
+            Edit(Some(id)) => {
+                self.draft = ed
+                    .utilities
+                    .profile(id)
+                    .map(|p| Draft::edit(id, p, self.units));
             }
-            if let Some(id) = remove {
+            Delete(Some(id)) => {
                 self.error = ed
                     .edit(None, |inputs| {
                         let tag = &inputs.utilities.profile(id).expect("selected profile").name;
@@ -80,20 +86,9 @@ impl UtilityManager {
                     .err()
                     .map(|e| e.to_string());
             }
-        });
-        if let Some(draft) = &mut self.draft {
-            ui.separator();
-            draft.show(ui, &ed.utilities, units);
-            let (save, cancel) = ui
-                .horizontal(|ui| {
-                    (
-                        ui.button("Save profile").clicked(),
-                        ui.button("Cancel").clicked(),
-                    )
-                })
-                .inner;
-            if save {
-                match draft.profile(units.decimal()).and_then(|profile| {
+            Save => {
+                let Some(draft) = &self.draft else { return };
+                match draft.profile(self.units.decimal()).and_then(|profile| {
                     ed.edit(None, |inputs| {
                         let label = format!("save {} utility profile", profile.name);
                         inputs.utilities.save_profile(draft.id, profile)?;
@@ -101,16 +96,60 @@ impl UtilityManager {
                     })
                     .map_err(|error| error.to_string())
                 }) {
-                    Ok(_) => {
-                        self.draft = None;
-                        self.error = None;
-                    }
+                    Ok(_) => self.draft = None,
                     Err(error) => self.error = Some(error),
                 }
-            } else if cancel {
-                self.draft = None;
-                self.error = None;
             }
+            Cancel => self.draft = None,
+            Edit(None) | Delete(None) => {}
+        }
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        use UtilityAction::*;
+        self.sync(ed);
+        ui.label("Set supply and return conditions for your site's utilities. Assign profiles in an energy stream’s inspector.");
+        let mut action = utility_button(ui, self, ed, New, "New profile")
+            .clicked()
+            .then_some(New);
+        if ed.utilities.profiles().next().is_none() {
+            ui.weak("No utility profiles configured.");
+        }
+        for (id, profile) in ed.utilities.profiles() {
+            ui.push_id(id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(&profile.name);
+                    ui.label(profile.service.label());
+                    if profile.project_default {
+                        ui.colored_label(Theme::for_ui(ui).operating_ink, "Project default");
+                    }
+                    for (candidate, label) in
+                        [(Edit(Some(id)), "Edit"), (Delete(Some(id)), "Delete")]
+                    {
+                        if utility_button(ui, self, ed, candidate, label)
+                            .accessible_name(format!("{label} {}", profile.name))
+                            .clicked()
+                        {
+                            action = Some(candidate);
+                        }
+                    }
+                });
+            });
+        }
+        if let Some(draft) = &mut self.draft {
+            ui.separator();
+            draft.show(ui, &ed.utilities, self.units);
+            ui.horizontal(|ui| {
+                for (candidate, label) in [(Save, "Save profile"), (Cancel, "Cancel")] {
+                    if utility_button(ui, self, ed, candidate, label).clicked() {
+                        action = Some(candidate);
+                    }
+                }
+            });
+        }
+        if let Some(action) = action {
+            self.execute(ed, action);
+            ui.request_repaint();
         }
         if let Some(error) = &self.error {
             ui.colored_label(Theme::for_ui(ui).error, error);
@@ -121,6 +160,20 @@ impl UtilityManager {
             super::energy::package_requirements,
         );
     }
+}
+
+fn utility_button(
+    ui: &mut Ui,
+    manager: &UtilityManager,
+    ed: &Editor,
+    action: UtilityAction,
+    label: &str,
+) -> egui::Response {
+    CommandId::Utility(action).command().button(
+        ui,
+        label,
+        manager.command_reason(ed, action).as_deref(),
+    )
 }
 
 struct Draft {

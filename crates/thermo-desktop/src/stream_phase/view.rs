@@ -6,6 +6,7 @@ use flowsheet_project::Fingerprints;
 use property_packages::{CubicSaturationKind, EnvelopeStop, PhaseEnvelope};
 
 use super::{BRANCHES, STEP_K, Source, StreamPhase, Traces};
+use crate::app::commands::CommandId;
 use crate::canvas::stream_tag_name;
 use crate::editor::Editor;
 use crate::panels::{accessibility_bounds, finish_row, project_section, set_cell_role};
@@ -74,10 +75,8 @@ fn show_source(
         .job
         .as_ref()
         .map(|(key, _)| key.as_ref() == Some(&source.key));
-    let run = ui.add_enabled(
-        phase.job.is_none(),
-        egui::Button::new("Calculate phase plot"),
-    );
+    let command = CommandId::CalculatePhasePlot.command();
+    let run = command.button(ui, command.label, phase.command_reason());
     if run.gained_focus() {
         run.scroll_to_me(None);
     }

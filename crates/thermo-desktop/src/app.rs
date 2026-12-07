@@ -1016,6 +1016,8 @@ impl FlowsheetApp {
             !self.dialog_open() && !self.editing_project_properties(),
             |ui, menu, trigger| {
                 let builder = self.workspace_tab == WorkspaceTab::ModelBuilder;
+                let profiles = matches!(menu, Menu::Tools)
+                    .then(|| commands::utility_profile_commands(&self.editor));
                 let mut rows = |ui: &mut Ui, ids: &[CommandId]| {
                     commands::show_items(self, ui, trigger, ids.iter().copied());
                 };
@@ -1049,17 +1051,25 @@ impl FlowsheetApp {
                         });
                         menu_bar::submenu(ui, "Interface scale", |ui| {
                             rows(ui, &preferences::SCALES.map(InterfaceScale));
+                            ui.separator();
+                            rows(ui, &[ScaleUp, ScaleDown, ResetScale]);
                         });
-                        rows(ui, &[ToggleMinimap]);
+                        rows(
+                            ui,
+                            &[ToggleInspector, TogglePalette, ToggleResults, ToggleMinimap],
+                        );
                         ui.separator();
                         menu_bar::submenu(ui, "Export stream table", |ui| {
                             rows(ui, &CsvSeparator::ALL.map(ExportTable));
+                        });
+                        menu_bar::submenu(ui, "Results tools", |ui| {
+                            rows(ui, &[CopyMessages, CopyEnergyStreams, StreamRows]);
                         });
                         ui.separator();
                         menu_bar::submenu(ui, "Layout", |ui| {
                             rows(ui, &LayoutPreset::ALL.map(ApplyLayout));
                         });
-                        rows(ui, &[ResetLayout]);
+                        rows(ui, &[ToggleCanvasOnly, ResetLayout]);
                     }
                     Menu::Insert => {
                         if builder {
@@ -1104,16 +1114,31 @@ impl FlowsheetApp {
                             rows(ui, &[Equipment, OpenModelBuilder]);
                         }
                     }
-                    Menu::Tools => rows(
-                        ui,
-                        &[
-                            Components,
-                            PropertyModel,
-                            CommandId::Workbench(commands::Workbench::Utilities),
-                            CommandId::Workbench(commands::Workbench::PropertyAnalysis),
-                            InventoryStudy,
-                        ],
-                    ),
+                    Menu::Tools => {
+                        rows(
+                            ui,
+                            &[Components, EditComponents, PropertyModel, ChangeModel],
+                        );
+                        rows(ui, &[Workbench(commands::Workbench::Utilities)]);
+                        menu_bar::submenu(ui, "Utility profile actions", |ui| {
+                            rows(ui, &commands::UtilityAction::GENERAL.map(Utility));
+                            if let Some(profiles) = &profiles {
+                                rows(ui, profiles);
+                            }
+                        });
+                        rows(ui, &[Workbench(commands::Workbench::PropertyAnalysis)]);
+                        menu_bar::submenu(ui, "Analysis actions", |ui| {
+                            rows(ui, &commands::AnalysisAction::ALL.map(Analysis));
+                            rows(ui, &[CalculatePhasePlot]);
+                        });
+                        menu_bar::submenu(ui, "Worksheet", |ui| {
+                            rows(ui, &commands::WorksheetAction::ALL.map(Worksheet));
+                        });
+                        menu_bar::submenu(ui, "Column catalogs", |ui| {
+                            rows(ui, &commands::ColumnCatalogAction::ALL.map(ColumnCatalog));
+                        });
+                        rows(ui, &[InventoryStudy]);
+                    }
                     Menu::Help => rows(
                         ui,
                         &[Shortcuts, SymbolReference, Units, About, CommandSearch],

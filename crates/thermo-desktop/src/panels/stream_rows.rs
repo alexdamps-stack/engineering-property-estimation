@@ -1,4 +1,6 @@
-use eframe::egui::{self, ComboBox, PopupCloseBehavior, ScrollArea, Ui};
+use eframe::egui::{
+    self, ComboBox, Context, Id, Key, Modifiers, Popup, PopupCloseBehavior, ScrollArea, Ui,
+};
 use serde::{Deserialize, Serialize};
 
 use super::presentation::{StreamProperty, component_names};
@@ -78,12 +80,33 @@ impl StreamTableRows {
     }
 }
 
+pub(crate) fn open_stream_rows(ctx: &Context) {
+    ctx.data_mut(|data| data.insert_temp(Id::unique("open_stream_rows"), true));
+    ctx.request_repaint();
+}
+
 pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
-    ComboBox::from_id_salt("stream_rows_menu")
+    let open_request = Id::unique("open_stream_rows");
+    let mut focus_first = !ui.is_sizing_pass()
+        && ui
+            .data_mut(|data| data.remove_temp::<bool>(open_request))
+            .unwrap_or(false);
+    let id = "stream_rows_menu";
+    let trigger_id = crate::dropdown::trigger_id(ui, id);
+    if focus_first {
+        Popup::open_id(ui.ctx(), trigger_id.with("popup"));
+    }
+    let combo = ComboBox::from_id_salt(id)
         .selected_text("Rows")
         .width(52.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                focus_first = false;
+                ui.close();
+                ui.memory_mut(|mem| mem.request_focus(trigger_id));
+                return;
+            }
             let components = component_names(ed);
             let preferences = &mut ed.stream_table_rows;
             for key in StreamTableRows::defaults(&components) {
@@ -107,7 +130,8 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
                         for (position, &index) in positions.iter().enumerate() {
                             let row = &mut preferences.0[index];
                             let label = row.key.label();
-                            ui.checkbox(&mut row.visible, &label);
+                            let checkbox = ui.checkbox(&mut row.visible, &label);
+                            crate::dialog_focus::initial(ui, &checkbox, &mut focus_first);
                             for (button, direction, neighbor) in [
                                 ("Up", "up", position.checked_sub(1)),
                                 ("Down", "down", Some(position + 1)),
@@ -129,9 +153,15 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
             if let Some((index, neighbor)) = swap {
                 preferences.0.swap(index, neighbor);
             }
-        })
-        .response
-        .accessible_name("Rows");
+        });
+    if focus_first {
+        ui.data_mut(|data| data.insert_temp(open_request, true));
+    }
+    let trigger = combo.response.accessible_name("Rows");
+    ui.ctx().accesskit_node_builder(trigger.id, |node| {
+        node.set_has_popup(egui::accesskit::HasPopup::Listbox);
+        node.set_expanded(combo.inner.is_some());
+    });
 }
 
 #[cfg(test)]

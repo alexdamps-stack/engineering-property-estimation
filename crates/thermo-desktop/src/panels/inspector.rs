@@ -123,6 +123,10 @@ impl Section {
     pub(super) fn open(ui: &Ui, id: Id) {
         ui.data_mut(|data| data.insert_persisted(id, true));
     }
+
+    pub(super) fn open_for(self, ctx: &egui::Context, kind: UnitKind) {
+        ctx.data_mut(|data| data.insert_persisted(self.state_id(kind), true));
+    }
 }
 
 pub(super) struct Sections {

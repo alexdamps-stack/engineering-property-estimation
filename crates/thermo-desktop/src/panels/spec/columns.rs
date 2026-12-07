@@ -19,7 +19,10 @@ use flowsheet_core::units::columns::{
     ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom, TopSpecification,
 };
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
+use flowsheet_core::{UnitId, UnitSpec};
 
+use crate::app::commands::{ColumnCatalogAction, CommandId};
+use crate::editor::{Editor, Selection};
 use crate::panels::inspector::{Section, Sections};
 use crate::ui_style;
 
@@ -34,6 +37,60 @@ const CUT_POINT_CHOICE: usize = 6;
 const PACKING: Section = Section::new("packing", "Packing");
 const STAGES: Section = Section::new("stages", "Stages");
 
+pub(crate) fn catalog_reason(ed: &Editor, action: ColumnCatalogAction) -> Option<&'static str> {
+    let Some(Selection::Unit(id)) = ed.selection.filter(|_| ed.selection_count() == 1) else {
+        return Some("Select a single column with an internals section first.");
+    };
+    let Some(UnitSpec::Columns(spec)) = ed.fs.unit(id).map(|unit| &unit.spec) else {
+        return Some("Select a single column with an internals section first.");
+    };
+    let internals = match spec {
+        ColumnSpec::Distillation(s) => &s.internals,
+        ColumnSpec::PetroleumFractionator(s) => &s.internals,
+        ColumnSpec::Absorber(s) => match &s.calculation {
+            PackedCalculation::Equilibrium => &s.internals,
+            PackedCalculation::RateBased(rate) => {
+                return match action {
+                    ColumnCatalogAction::Packing if rate.sieve_tray.is_some() => {
+                        Some("Choose packed internals first.")
+                    }
+                    ColumnCatalogAction::ClearPacking => {
+                        Some("Choose an equilibrium packed bed first.")
+                    }
+                    _ => None,
+                };
+            }
+        },
+        ColumnSpec::Shortcut(_) => return Some("Select a column with an internals section first."),
+    };
+    match (action, internals) {
+        (ColumnCatalogAction::Local, _) => None,
+        (ColumnCatalogAction::ClearPacking, ColumnInternals::Packed(section)) => section
+            .packing
+            .is_none()
+            .then_some("Choose a packing first."),
+        (_, ColumnInternals::Packed(_)) => None,
+        _ => Some("Choose packed internals first."),
+    }
+}
+
+fn catalog_request(id: UnitId) -> egui::Id {
+    egui::Id::unique(("column_catalog_request", id))
+}
+
+pub(crate) fn open_catalog(
+    ed: &Editor,
+    ctx: &egui::Context,
+    id: UnitId,
+    action: ColumnCatalogAction,
+) {
+    if let Some(unit) = ed.fs.unit(id) {
+        PACKING.open_for(ctx, unit.kind);
+        ctx.data_mut(|data| data.insert_temp(catalog_request(id), Some(action)));
+        ctx.request_repaint();
+    }
+}
+
 pub(in crate::panels) fn section_list(spec: &ColumnSpec) -> &'static [Section] {
     match spec {
         ColumnSpec::Distillation(_) | ColumnSpec::PetroleumFractionator(_) => &[PACKING, STAGES],
@@ -45,19 +102,32 @@ pub(in crate::panels) fn section_list(spec: &ColumnSpec) -> &'static [Section] {
 pub(in crate::panels) fn extra_form(
     ui: &mut Ui,
     sections: &Sections,
+    id: UnitId,
     spec: &mut ColumnSpec,
     units: UnitDisplay,
     components: &[String],
 ) {
     if section_list(spec).contains(&PACKING) {
         sections.show(ui, PACKING, true, |ui| {
+            let request = (!ui.is_sizing_pass())
+                .then(|| {
+                    ui.data_mut(|data| {
+                        data.remove_temp::<Option<ColumnCatalogAction>>(catalog_request(id))
+                    })
+                    .flatten()
+                })
+                .flatten();
             ui_style::inspector_grid(ui, "column_internals").show(ui, |ui| match spec {
-                ColumnSpec::Distillation(s) => internals_form(ui, &mut s.internals, units),
-                ColumnSpec::PetroleumFractionator(s) => internals_form(ui, &mut s.internals, units),
+                ColumnSpec::Distillation(s) => internals_form(ui, &mut s.internals, units, request),
+                ColumnSpec::PetroleumFractionator(s) => {
+                    internals_form(ui, &mut s.internals, units, request)
+                }
                 ColumnSpec::Absorber(s) => match &mut s.calculation {
-                    PackedCalculation::Equilibrium => internals_form(ui, &mut s.internals, units),
+                    PackedCalculation::Equilibrium => {
+                        internals_form(ui, &mut s.internals, units, request)
+                    }
                     PackedCalculation::RateBased(rate) => {
-                        rate_based_form(ui, &mut s.internals, rate, units, components);
+                        rate_based_form(ui, &mut s.internals, rate, units, components, request);
                     }
                 },
                 ColumnSpec::Shortcut(_) => {}
@@ -1106,7 +1176,12 @@ fn bottom_fields(
     }
 }
 
-fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: UnitDisplay) {
+fn internals_form(
+    ui: &mut Ui,
+    internals: &mut ColumnInternals,
+    units: UnitDisplay,
+    request: Option<ColumnCatalogAction>,
+) {
     let packed = matches!(*internals, ColumnInternals::Packed(_)) as usize;
     match choice(
         ui,
@@ -1122,13 +1197,22 @@ fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: UnitDispl
         ColumnInternals::Trays(count) => {
             count_field(ui, "Internal trays", count, 1..=MAX_COLUMN_STAGES);
         }
-        ColumnInternals::Packed(spec) => packed_form(ui, spec, units),
+        ColumnInternals::Packed(spec) => packed_form(ui, spec, units, request),
     }
-    super::column_reference_catalog::browse(ui, !matches!(internals, ColumnInternals::Packed(_)));
+    super::column_reference_catalog::browse(
+        ui,
+        !matches!(internals, ColumnInternals::Packed(_)),
+        request == Some(ColumnCatalogAction::Local),
+    );
 }
 
-fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, units: UnitDisplay) {
-    packing_chooser(ui, &mut spec.packing, true, units);
+fn packed_form(
+    ui: &mut Ui,
+    spec: &mut PackedSectionSpec,
+    units: UnitDisplay,
+    request: Option<ColumnCatalogAction>,
+) {
+    packing_chooser(ui, &mut spec.packing, true, units, request);
     opt_field(ui, "HETP", &mut spec.hetp_m, Quantity::Length, units);
     let stages = matches!(spec.basis, PackedSectionBasis::TheoreticalStages(_)) as usize;
     match choice(
@@ -1212,6 +1296,7 @@ fn rate_based_form(
     rate: &mut RateBasedSpec,
     units: UnitDisplay,
     components: &[String],
+    request: Option<ColumnCatalogAction>,
 ) {
     RateSection::Geometry.heading(ui);
     if let Some(tray) = &mut rate.sieve_tray {
@@ -1286,6 +1371,11 @@ fn rate_based_form(
         ] {
             required_positive_input(ui, label, value, quantity, units);
         }
+        super::column_reference_catalog::browse(
+            ui,
+            true,
+            request == Some(ColumnCatalogAction::Local),
+        );
         rate_transport_fields(ui, rate, units, components);
         return;
     }
@@ -1304,11 +1394,11 @@ fn rate_based_form(
         units,
     );
     let mut selected = Some(rate.packing);
-    packing_chooser(ui, &mut selected, false, units);
+    packing_chooser(ui, &mut selected, false, units, request);
     if let Some(packing) = selected.filter(|packing| *packing != rate.packing) {
         select_rate_packing(rate, packing);
     }
-    super::column_reference_catalog::browse(ui, false);
+    super::column_reference_catalog::browse(ui, false, request == Some(ColumnCatalogAction::Local));
     if let Some(data) = rate.packing.data() {
         note_row(
             ui,
@@ -1655,6 +1745,7 @@ fn packing_chooser(
     packing: &mut Option<Packing>,
     equilibrium: bool,
     units: UnitDisplay,
+    request: Option<ColumnCatalogAction>,
 ) {
     let decimal = units.decimal();
     let id = ui.make_persistent_id(("packing catalog", equilibrium));
@@ -1664,11 +1755,18 @@ fn packing_chooser(
     let opener = ui
         .horizontal_wrapped(|ui| {
             ui.label(packing.map_or("Unspecified", Packing::name));
-            if equilibrium && packing.is_some() && ui.small_button("Clear packing").clicked() {
+            if equilibrium
+                && packing.is_some()
+                && (request == Some(ColumnCatalogAction::ClearPacking)
+                    || ui
+                        .small_button(ColumnCatalogAction::ClearPacking.label())
+                        .clicked())
+            {
                 *packing = None;
             }
-            let opener = ui.button("Browse packings");
-            if opener.clicked() {
+            let command = CommandId::ColumnCatalog(ColumnCatalogAction::Packing).command();
+            let opener = command.button(ui, command.label, None);
+            if request == Some(ColumnCatalogAction::Packing) || opener.clicked() {
                 browser = Some(PackingBrowser {
                     filter: None,
                     selected: packing.map_or("", Packing::name),

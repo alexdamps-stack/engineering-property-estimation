@@ -90,14 +90,16 @@ impl Browser {
     }
 }
 
-pub(super) fn browse(ui: &mut Ui, trayed: bool) {
+pub(super) fn browse(ui: &mut Ui, trayed: bool, open: bool) {
     let id = ui.make_persistent_id("local column reference browser");
     let catalog_id = egui::Id::unique("machine local column reference data");
     let mut browser = ui.data_mut(|data| data.get_temp::<Browser>(id));
 
     ui.label("Internals references");
-    let opener = ui.button("Browse local catalog");
-    if opener.clicked() {
+    use crate::app::commands::{ColumnCatalogAction, CommandId};
+    let command = CommandId::ColumnCatalog(ColumnCatalogAction::Local).command();
+    let opener = command.button(ui, command.label, None);
+    if open || opener.clicked() {
         browser = Some(Browser::new(if trayed {
             Kind::Tray
         } else {

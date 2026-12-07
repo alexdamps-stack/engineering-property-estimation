@@ -39,6 +39,21 @@ struct Source {
 }
 
 impl Editor {
+    pub(crate) fn phase_plot_reason(&mut self, stream: StreamId) -> Option<String> {
+        let fps = self.fingerprints();
+        self.stream_phase_source(stream, &fps)
+            .err()
+            .or_else(|| self.stream_phase.command_reason().map(str::to_owned))
+    }
+
+    pub(crate) fn calculate_phase_plot(&mut self, stream: StreamId, ctx: &Context) {
+        if self.stream_phase.command_reason().is_none() {
+            let fps = self.fingerprints();
+            if let Ok(source) = self.stream_phase_source(stream, &fps) {
+                self.stream_phase.start(source, ctx);
+            }
+        }
+    }
     pub(crate) fn poll_stream_phase(&mut self) {
         self.stream_phase.poll();
         let Some(key) = self.stream_phase.source_key() else {
@@ -158,6 +173,14 @@ impl Editor {
             package: package.clone(),
             bounds,
         })
+    }
+}
+
+impl StreamPhase {
+    fn command_reason(&self) -> Option<&'static str> {
+        self.job
+            .is_some()
+            .then_some("A phase plot is already calculating.")
     }
 }
 

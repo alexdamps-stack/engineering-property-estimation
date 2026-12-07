@@ -469,8 +469,8 @@ impl Editor {
                 |unit| format!("{action} {}", unit.name),
             ),
             [Selection::Stream(id)] => self.fs.stream(*id).map_or_else(
-                || "disconnect stream".into(),
-                |stream| format!("disconnect {}", stream.name),
+                || format!("{action} stream"),
+                |stream| format!("{action} {}", stream.name),
             ),
             _ => format!("{action} selection"),
         };
