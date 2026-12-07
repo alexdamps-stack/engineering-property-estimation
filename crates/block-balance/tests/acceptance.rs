@@ -362,3 +362,41 @@ fn energy_residual_readout_distinguishes_both_sides_of_closure_tolerance() {
     }
     assert_eq!(quantity.format_residual(1.150_01), "0.00115001 kW");
 }
+#[test]
+fn sankey_export_reasons_distinguish_disabled_zero_missing_invalid_and_pending_rates() {
+    let mut document = Document::example();
+    let reason = |document: &Document| {
+        let evaluation = document.evaluate_with_properties(None);
+        let chart = Chart::new(document, &evaluation, Quantity::Energy);
+        let reason = chart.export_blocker().unwrap();
+        assert_eq!(chart.svg().unwrap_err(), reason);
+        reason
+    };
+    document.energy_enabled = false;
+    assert!(reason(&document).contains("Track energy"));
+    document.energy_enabled = true;
+    for flow in &mut document.flows {
+        flow.spec = match flow.spec.medium() {
+            block_balance::FlowMedium::Material => FlowSpec::Material {
+                mass: Some(MassSpec::Fixed(1.0)),
+                energy: Some(EnergySpec::Fixed(0.0)),
+            },
+            block_balance::FlowMedium::Energy => FlowSpec::Energy {
+                energy: Some(EnergySpec::Fixed(0.0)),
+            },
+        };
+        flow.confirm_material_energy(&document.energy_reference);
+    }
+    assert!(reason(&document).contains("All rates are zero"));
+    for (energy, expected) in [
+        (None, "missing rates"),
+        (Some(EnergySpec::FromState), "pending"),
+        (Some(EnergySpec::FollowMassSplit), "invalid rates"),
+    ] {
+        document.flows[0].spec = FlowSpec::Material {
+            mass: Some(MassSpec::Fixed(1.0)),
+            energy,
+        };
+        assert!(reason(&document).contains(expected));
+    }
+}

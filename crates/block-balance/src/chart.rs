@@ -70,6 +70,7 @@ pub struct Chart {
     pub blocks: Vec<ChartBlock>,
     pub ribbons: Vec<Ribbon>,
     pub label_width: f32,
+    export_blocker: Option<&'static str>,
     appearance: SankeyAppearance,
     energy_reference: String,
     property_sources: BTreeSet<String>,
@@ -212,6 +213,7 @@ impl Chart {
             blocks,
             ribbons,
             label_width,
+            export_blocker: evaluation.sankey_blocker(document, quantity),
             appearance: appearance.clone(),
             energy_reference: document.energy_reference.clone(),
             property_sources: property_sources(document, evaluation, quantity),
@@ -237,15 +239,17 @@ impl Chart {
         &self.energy_reference
     }
 
+    pub fn export_blocker(&self) -> Option<&'static str> {
+        self.export_blocker
+    }
+
     pub fn svg(&self) -> Result<String, &'static str> {
         self.svg_for_theme(false)
     }
 
     pub fn svg_for_theme(&self, system_dark: bool) -> Result<String, &'static str> {
-        if self.status != Status::Closed || self.ribbons.is_empty() {
-            return Err(
-                "The selected Sankey needs a closed balance and at least one nonzero rate.",
-            );
+        if let Some(reason) = self.export_blocker() {
+            return Err(reason);
         }
         let title = format!(
             "{} Sankey ({})",

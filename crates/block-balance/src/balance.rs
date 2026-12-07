@@ -50,6 +50,7 @@ impl Quantity {
 pub enum Rate {
     Value(f64),
     Missing,
+    Pending,
     Unresolved,
     Invalid(&'static str),
     NotApplicable,
@@ -67,6 +68,7 @@ impl Rate {
         match self {
             Self::Value(_) => "Known",
             Self::Missing => "Missing input",
+            Self::Pending => "Calculating property state",
             Self::Unresolved => "Needs other rates",
             Self::Invalid(message) => message,
             Self::NotApplicable => "—",
@@ -214,7 +216,7 @@ impl Document {
                 let declared = match rule(self, flow, Quantity::Energy, Some(&mass), &properties) {
                     Rule::Value(value) => checked_rate(value, Quantity::Energy),
                     Rule::Missing => Rate::Missing,
-                    Rule::Pending => Rate::Invalid("Calculating property state"),
+                    Rule::Pending => Rate::Pending,
                     Rule::Invalid(message) => Rate::Invalid(message),
                     _ => Rate::Invalid("Enter a fixed or utility-derived duty to compare"),
                 };
@@ -329,6 +331,73 @@ impl Evaluation {
             .get(&id)
             .copied()
             .unwrap_or(Rate::NotApplicable)
+    }
+
+    pub fn rate_diagnostic(&self, quantity: Quantity, id: Id) -> String {
+        let rate = if quantity == Quantity::Energy {
+            self.linked_utility_duty(id)
+                .map_or_else(|| self.rate(quantity, id), |duty| duty.declared)
+        } else {
+            self.rate(quantity, id)
+        };
+        if quantity == Quantity::Energy && matches!(rate, Rate::Invalid(_)) {
+            if let Some(Err(error)) = self.properties.state(id) {
+                return error.clone();
+            }
+            if let Some(Err(error)) = self.properties.utility(id) {
+                return error.clone();
+            }
+            if rate == Rate::Invalid("Property package could not be prepared")
+                && let Some(error) = &self.properties.setup_error
+            {
+                return error.clone();
+            }
+        }
+        rate.status().into()
+    }
+
+    pub(crate) fn sankey_blocker(
+        &self,
+        document: &Document,
+        quantity: Quantity,
+    ) -> Option<&'static str> {
+        if quantity == Quantity::Energy && !document.energy_enabled {
+            return Some("Turn on Track energy in Block Flow.");
+        }
+        let result = self.result(quantity);
+        let mut known = false;
+        let mut nonzero = false;
+        let mut missing = false;
+        let mut unresolved = false;
+        let mut pending = false;
+        for &rate in result.rates.values() {
+            match rate {
+                Rate::Value(value) => {
+                    known = true;
+                    nonzero |= value != 0.0;
+                }
+                Rate::Missing => missing = true,
+                Rate::Unresolved => unresolved = true,
+                Rate::Pending => pending = true,
+                Rate::Invalid(_) => return Some("Correct the invalid rates listed in Balances."),
+                Rate::NotApplicable => {}
+            }
+        }
+        if pending {
+            Some("Property rates are pending. See Balances for affected flows.")
+        } else if missing || !result.missing_ports.is_empty() {
+            Some("Enter missing rates or connect the required ports in Block Flow.")
+        } else if unresolved || self.status(quantity) == Status::Incomplete {
+            Some("Set the input rates needed by the calculated flows in Balances.")
+        } else if self.status(quantity) == Status::Unbalanced {
+            Some("Resolve the unbalanced blocks or plant boundary in Balances.")
+        } else if !nonzero && known {
+            Some("All rates are zero. Enter a nonzero rate in Block Flow.")
+        } else if !nonzero {
+            Some("Add flows and set their rates in Block Flow.")
+        } else {
+            None
+        }
     }
 
     pub fn block(&self, quantity: Quantity, id: Id) -> Option<Balance> {
@@ -879,7 +948,7 @@ fn resolve(
         .map(|(flow, rule)| match *rule {
             Rule::Value(value) => checked_rate(value, quantity),
             Rule::Missing => Rate::Missing,
-            Rule::Pending => Rate::Invalid("Calculating property state"),
+            Rule::Pending => Rate::Pending,
             Rule::Invalid(message) => Rate::Invalid(message),
             Rule::NotApplicable => Rate::NotApplicable,
             Rule::Remainder | Rule::Share(_) | Rule::MaterialShare(_)

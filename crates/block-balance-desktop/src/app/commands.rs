@@ -1,6 +1,4 @@
-use block_balance::{
-    Chart, Direction, Endpoint, FlowMedium, Id, ProcessExample, Quantity, Role, Status,
-};
+use block_balance::{Chart, Direction, Endpoint, FlowMedium, Id, ProcessExample, Quantity, Role};
 use eframe::egui::{self, Context, Key, KeyboardShortcut, Modifiers, Response, Ui};
 use engineering_desktop_style::commands::{command_button, shortcuts_available};
 
@@ -155,8 +153,7 @@ impl Command {
 }
 
 pub(crate) fn svg_disabled(chart: &Chart) -> Option<&'static str> {
-    (chart.status != Status::Closed || chart.ribbons.is_empty())
-        .then_some("The selected Sankey needs a closed balance and at least one nonzero rate.")
+    chart.export_blocker()
 }
 
 fn all() -> impl Iterator<Item = Command> {
