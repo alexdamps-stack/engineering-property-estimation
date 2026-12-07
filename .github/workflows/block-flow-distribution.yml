@@ -44,6 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: block-flow-windows
+          cache-on-failure: true
       - name: Prepare installer and UI automation
         shell: pwsh
         run: |
@@ -78,6 +79,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: block-flow-ubuntu
+          cache-on-failure: true
       - name: Build Block Flow archive
         run: bash packaging/ubuntu/build-block-flow.sh
       - name: Build clean Ubuntu desktop test environment
@@ -87,6 +89,12 @@ jobs:
           docker run --rm --network none \
             -v "$PWD/target/block-flow-ubuntu:/artifacts" block-flow-smoke \
             /artifacts/BlockFlow-0.0.0-ubuntu-x64.tar.gz /artifacts/smoke
+      - name: Make the container's smoke reports readable by the runner
+        if: always()
+        run: |
+          if [[ -d target/block-flow-ubuntu/smoke ]]; then
+            sudo chown -R "$(id -u):$(id -g)" target/block-flow-ubuntu/smoke
+          fi
       - name: Upload archive and smoke evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

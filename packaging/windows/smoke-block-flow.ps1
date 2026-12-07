@@ -5,9 +5,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
 $report = Join-Path (Split-Path -Parent $Setup) 'smoke'
-$install = Join-Path $env:TEMP "Block Flow Smoke $PID"
+$install = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Block Flow Smoke $PID"
 $exe = Join-Path $install 'block-balance-desktop.exe'
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Block Flow and Sankey'
+$shortcut = Join-Path $menu 'Block Flow and Sankey.lnk'
 $association = 'HKCU:\Software\Classes\PropertyEstimation.BlockFlow\shell\open\command'
 $firewallRule = "BlockFlowSmoke-$PID"
 $previousPath = $env:Path
@@ -26,11 +27,11 @@ New-Item -ItemType Directory -Force $report | Out-Null
 try {
     Invoke-Checked $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
         "/DIR=`"$install`"", "/LOG=`"$report\install.log`"")
-    $shortcut = Join-Path $menu 'Block Flow and Sankey.lnk'
     if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut is missing' }
     $shell = New-Object -ComObject WScript.Shell
-    if ($shell.CreateShortcut($shortcut).TargetPath -ne $exe) {
-        throw 'Start menu shortcut points to the wrong application'
+    $target = $shell.CreateShortcut($shortcut).TargetPath
+    if ($target -ne $exe) {
+        throw "Start menu shortcut points to '$target', expected '$exe'"
     }
     if ((Get-Item -LiteralPath $association).GetValue('') -ne "`"$exe`" `"%1`"") {
         throw 'The .blockflow association does not launch the standalone app'
