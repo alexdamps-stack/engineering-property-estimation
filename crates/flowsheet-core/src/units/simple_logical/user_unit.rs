@@ -85,9 +85,9 @@ impl CustomUnitSpec {
                     Ok(())
                 } else {
                     Err(format!(
-                        "{address} contains {}. This output needs {}.",
-                        actual.label(),
-                        quantity.label()
+                        "{address}: expected {}, found {}",
+                        quantity.label(),
+                        actual.label()
                     ))
                 }
             }
@@ -117,12 +117,12 @@ impl CustomUnitSpec {
         }
         let values = self.sheet.evaluate_inlet(inlet);
         let output = |address: CellAddress, quantity: SetQuantity| {
-            Self::validate_output_cell(&self.sheet, address, quantity)?;
-            values
+            let value = values
                 .get(&address)
                 .copied()
-                .ok_or_else(|| format!("{address}: expected a numeric cell"))?
-                .map_err(|error| format!("{address}: {error}"))
+                .ok_or_else(|| format!("{address}: expected a numeric cell"))?;
+            Self::validate_output_cell(&self.sheet, address, quantity)?;
+            value.map_err(|error| format!("{address}: {error}"))
         };
         let pressure = self
             .outlet_pressure

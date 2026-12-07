@@ -4384,7 +4384,7 @@ fn custom_unit_output_mappings_follow_cell_changes_and_undo() {
     assert!(
         warning(&h, temperature)
             .unwrap()
-            .contains("B1 contains Absolute pressure (Pa)")
+            .contains("B1: expected Temperature (K), found Absolute pressure (Pa)")
     );
     activate(&mut h, Role::Link, "Go to B1");
     assert!(
@@ -4403,7 +4403,7 @@ fn custom_unit_output_mappings_follow_cell_changes_and_undo() {
     assert!(
         warning(&h, duty)
             .unwrap()
-            .contains("C1 contains Molar flow")
+            .contains("C1: expected Duty (W), found Molar flow")
     );
     activate(&mut h, Role::ComboBox, duty);
     assert!(h.query_by_role_and_label(Role::Button, "C1").is_none());
