@@ -82,6 +82,7 @@ pub struct Chart {
     appearance: SankeyAppearance,
     energy_reference: String,
     property_sources: BTreeSet<String>,
+    calculation_provenance_json: Option<String>,
 }
 
 struct Link<'a> {
@@ -256,6 +257,20 @@ impl Chart {
             appearance: appearance.clone(),
             energy_reference: document.energy_reference.clone(),
             property_sources: property_sources(document, evaluation, quantity),
+            calculation_provenance_json: (quantity == Quantity::Energy)
+                .then(|| {
+                    document
+                        .flows
+                        .iter()
+                        .filter_map(|flow| {
+                            evaluation
+                                .calculation_provenance(flow)
+                                .map(|record| (flow.id, record))
+                        })
+                        .collect::<BTreeMap<_, _>>()
+                })
+                .filter(|records| !records.is_empty())
+                .map(|records| serde_json::to_string(&records).expect("serializable provenance")),
         }
     }
 
@@ -376,8 +391,19 @@ impl Chart {
             .fold(0.0, f32::max);
         let width = self.width.max(legend_width + 36.0).max(text_width);
         let mut svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">\n<title>{title}</title>\n<rect width=\"100%\" height=\"100%\" fill=\"{background}\"/>\n<g fill=\"{text}\" font-family=\"sans-serif\">\n<text x=\"18\" y=\"23\" font-size=\"16\">{title}</text>\n",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">\n<title>{title}</title>\n",
             width, height, width, height,
+        );
+        if let Some(provenance) = &self.calculation_provenance_json {
+            let _ = writeln!(
+                svg,
+                "<metadata id=\"calculation-provenance\">{}</metadata>",
+                xml(provenance)
+            );
+        }
+        let _ = writeln!(
+            svg,
+            "<rect width=\"100%\" height=\"100%\" fill=\"{background}\"/>\n<g fill=\"{text}\" font-family=\"sans-serif\">\n<text x=\"18\" y=\"23\" font-size=\"16\">{title}</text>"
         );
         if let Some(reference) = reference {
             let _ = writeln!(

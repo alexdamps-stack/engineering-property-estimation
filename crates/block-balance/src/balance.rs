@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use property_packages::utility::UtilityRates;
+use serde::Serialize;
 
+use crate::properties::CalculationInputs;
 use crate::{
     Direction, Document, EnergyKind, EnergySpec, Flow, FlowMedium, FlowSpec, Id, MassSpec,
     PropertyResults, Role,
@@ -117,6 +119,17 @@ pub struct Evaluation {
     energy: QuantityResult,
     properties: PropertyResults,
     linked_utilities: BTreeMap<Id, LinkedUtilityDuty>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct CalculationProvenance<'a> {
+    #[serde(flatten)]
+    inputs: CalculationInputs<'a>,
+    model: &'a str,
+    model_version: &'a str,
+    data: &'a str,
+    data_version: &'a str,
+    caloric_reference: &'a str,
 }
 
 /// Rates on the direction of the energy link. The declared rate is retained for comparison.
@@ -293,6 +306,38 @@ impl Evaluation {
         &self.properties
     }
 
+    pub(crate) fn calculation_provenance<'a>(
+        &'a self,
+        flow: &Flow,
+    ) -> Option<CalculationProvenance<'a>> {
+        if let Some(entry) = &flow.utility
+            && let Some(Ok(utility)) = self.properties.utility(flow.id)
+        {
+            return Some(CalculationProvenance {
+                inputs: self
+                    .properties
+                    .utility_inputs(flow.id, entry.mass_rate_kg_s)?,
+                model: &utility.model.identifier,
+                model_version: &utility.model.implementation_version,
+                data: &utility.data.identifier,
+                data_version: &utility.data.version,
+                caloric_reference: &utility.caloric_reference.identifier,
+            });
+        }
+        let state = self.properties.state(flow.id)?.as_ref().ok()?;
+        let metadata = self.properties.package.as_ref()?;
+        Some(CalculationProvenance {
+            inputs: self
+                .properties
+                .process_inputs(flow.id, self.rate(Quantity::Mass, flow.id).value())?,
+            model: &metadata.model,
+            model_version: &metadata.model_version,
+            data: &metadata.data,
+            data_version: &metadata.data_version,
+            caloric_reference: &state.caloric_reference,
+        })
+    }
+
     pub fn infer_utility_rate(
         &self,
         document: &Document,
@@ -442,7 +487,7 @@ impl Evaluation {
             .map(|block| (block.id, block.name.as_str()))
             .collect();
         let mut csv = String::from(
-            "type,id,name,from,to,quantity,unit,value,inflow,outflow,residual,status,origin,energy_reference,model,model_version,data,data_version,energy_type,utility_accounting,utility_supply_flow_id,utility_return_flow_id,declared_duty_kw,material_duty_kw,duty_mismatch_kw\r\n",
+            "type,id,name,from,to,quantity,unit,value,inflow,outflow,residual,status,origin,energy_reference,model,model_version,data,data_version,energy_type,utility_accounting,utility_supply_flow_id,utility_return_flow_id,declared_duty_kw,material_duty_kw,duty_mismatch_kw,calculation_provenance_json\r\n",
         );
         for quantity in [Quantity::Mass, Quantity::Energy] {
             let unit = quantity.unit();
@@ -558,9 +603,13 @@ impl Evaluation {
                         rate.map(|rate| quantity.to_display(rate).to_string())
                             .unwrap_or_default()
                     });
+                let provenance = (quantity == Quantity::Energy)
+                    .then(|| self.calculation_provenance(flow))
+                    .flatten()
+                    .map(|record| serde_json::to_string(&record).expect("serializable provenance"));
                 let _ = write!(
                     csv,
-                    "flow,{},{},{},{},{label},{unit},{value},,,,{},{},{},{},{},{},{},{},{},{supply},{return_flow},{declared},{material},{mismatch}\r\n",
+                    "flow,{},{},{},{},{label},{unit},{value},,,,{},{},{},{},{},{},{},{},{},{supply},{return_flow},{declared},{material},{mismatch},{}\r\n",
                     flow.id,
                     csv_text(&flow.name),
                     csv_text(from),
@@ -573,7 +622,8 @@ impl Evaluation {
                     csv_text(data),
                     csv_text(data_version),
                     csv_text(energy_type),
-                    csv_text(accounting.as_deref().unwrap_or_default())
+                    csv_text(accounting.as_deref().unwrap_or_default()),
+                    provenance.as_deref().map(csv_text).unwrap_or_default()
                 );
             }
             let boundary = std::iter::once((0, "Plant boundary", self.boundary(quantity)));
@@ -599,7 +649,7 @@ impl Evaluation {
                     });
                 let _ = write!(
                     csv,
-                    "balance,{id},{},,,{label},{unit},,{inlet},{outlet},{residual},{},,{},,,,,,,,,,,\r\n",
+                    "balance,{id},{},,,{label},{unit},,{inlet},{outlet},{residual},{},,{},,,,,,,,,,,,\r\n",
                     csv_text(name),
                     csv_text(&status),
                     csv_text(reference)

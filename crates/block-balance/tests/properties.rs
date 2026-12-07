@@ -1,6 +1,6 @@
 use block_balance::{
-    Document, EnergySpec, FlowSpec, MassSpec, PackageChoice, ProcessPackage, Quantity, Rate, Role,
-    Status, StreamEnthalpy, StreamState,
+    Document, EnergySpec, FlowSpec, MassSpec, PROCESS_MODELS, PackageChoice, ProcessPackage,
+    Quantity, Rate, Role, Status, StreamEnthalpy, StreamState,
 };
 use serde_json::Value;
 
@@ -70,12 +70,53 @@ fn state(document: &Document) -> StreamEnthalpy {
     let results = document.property_request().calculate();
     assert!(results.setup_error.is_none(), "{:?}", results.setup_error);
     assert!(!results.package.as_ref().unwrap().data_version.is_empty());
-    results
-        .state(document.flows[0].id)
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .clone()
+    let feed = document.flows[0].id;
+    let state = results.state(feed).unwrap().as_ref().unwrap().clone();
+    let mut document = document.clone();
+    document
+        .energy_reference
+        .clone_from(&state.caloric_reference);
+    let evaluation = document.evaluate_with_properties(Some(&results));
+    assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
+    close_to(
+        evaluation.rate(Quantity::Energy, feed).value().unwrap(),
+        2.0 * state.molar_enthalpy_j_mol / state.molar_mass_kg_mol,
+        1e-8,
+    );
+    state
+}
+
+#[test]
+fn each_exposed_process_model_rejects_invalid_pressure_and_composition() {
+    for (model, component) in PROCESS_MODELS.into_iter().zip([
+        "methane",
+        "methane",
+        "methane",
+        "water",
+        "water",
+        "methane",
+        "carbon-dioxide",
+    ]) {
+        let mut document = document(model, &[component], &[1.0], 300.0, -1.0);
+        for invalid_pressure in [true, false] {
+            let input = document.flows[0].state.as_mut().unwrap();
+            if !invalid_pressure {
+                input.pressure_pa = Some(101_325.0);
+                input.mole_fractions.insert("outside-roster".into(), 0.1);
+            }
+            let result = document.evaluate();
+            assert!(
+                matches!(
+                    result.properties().state(document.flows[0].id),
+                    Some(Err(_))
+                ),
+                "{model:?}: {:?}",
+                result.properties().setup_error
+            );
+            assert_eq!(result.status(Quantity::Energy), Status::Incomplete);
+            assert_eq!(result.status(Quantity::Mass), Status::Closed);
+        }
+    }
 }
 
 fn fixture_case(model: PackageChoice, row: &Value, fractions_key: &str) -> Document {
