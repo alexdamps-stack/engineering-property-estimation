@@ -357,6 +357,7 @@ impl BuiltinTemplate {
                 }
                 _ => {}
             }
+            flow.confirm_material_energy(&document.energy_reference);
         }
         document
     }

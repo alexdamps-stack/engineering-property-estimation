@@ -71,21 +71,9 @@ fn documents_reopen_and_reject_invalid_data() {
     let text = document.to_json().unwrap();
     assert_eq!(Document::from_json(&text).unwrap(), document);
     assert!(
-        Document::from_json(&text.replace("\"format_version\": 5", "\"format_version\": 6"))
+        Document::from_json(&text.replace("\"format_version\": 6", "\"format_version\": 7"))
             .is_err()
     );
-    let mut unclassified = document.clone();
-    for flow in &mut unclassified.flows {
-        flow.energy_kind = EnergyKind::Unspecified;
-    }
-    let unclassified_json = unclassified.to_json().unwrap();
-    for version in [1, 2, 3, 4] {
-        let legacy = unclassified_json.replace(
-            "\"format_version\": 5",
-            &format!("\"format_version\": {version}"),
-        );
-        assert_eq!(Document::from_json(&legacy).unwrap(), unclassified);
-    }
     let mut invalid = document;
     invalid.flows[0].to = u64::MAX;
     assert!(invalid.to_json().is_err());
@@ -94,6 +82,76 @@ fn documents_reopen_and_reject_invalid_data() {
     Document::default().save(&path).unwrap();
     assert!(invalid.save(&path).is_err());
     assert_eq!(Document::open(&path).unwrap(), Document::default());
+}
+
+#[test]
+fn legacy_energy_projects_keep_their_rates_and_save_as_version_six() {
+    let example = Document::example();
+    let expected = example.evaluate();
+    let saved = example.to_json().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for version in 1..=5 {
+        let mut legacy: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        legacy["format_version"] = version.into();
+        for flow in legacy["flows"].as_array_mut().unwrap() {
+            let flow = flow.as_object_mut().unwrap();
+            flow.remove("confirmed_energy_reference");
+            if version < 5 {
+                flow.remove("energy_kind");
+            }
+        }
+        let path = dir.path().join(format!("legacy-v{version}.balance.json"));
+        std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+        let loaded = Document::open(&path).unwrap();
+        let evaluation = loaded.evaluate();
+        assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
+        for flow in &loaded.flows {
+            assert_eq!(
+                evaluation.rate(Quantity::Energy, flow.id),
+                expected.rate(Quantity::Energy, flow.id)
+            );
+            assert!(flow.utility_material_pair.is_none());
+            if flow.duty_kind().is_some() && version < 5 {
+                assert_eq!(flow.energy_kind, EnergyKind::Unspecified);
+            }
+        }
+        loaded.save(&path).unwrap();
+        let v6: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v6["format_version"], 6);
+        assert_eq!(Document::open(&path).unwrap(), loaded);
+    }
+}
+
+#[test]
+fn pending_manual_energy_confirmation_survives_reopen() {
+    let mut document = Document::example();
+    document.energy_reference = "New material energy basis".into();
+    let document = Document::from_json(&document.to_json().unwrap()).unwrap();
+    let evaluation = document.evaluate();
+    assert_eq!(evaluation.status(Quantity::Energy), Status::Incomplete);
+    assert_eq!(evaluation.status(Quantity::Mass), Status::Closed);
+    assert_eq!(
+        evaluation.rate(Quantity::Energy, document.flows[1].id),
+        Rate::Value(15_000.0)
+    );
+    assert!(
+        Chart::new(&document, &evaluation, Quantity::Energy)
+            .svg()
+            .is_err()
+    );
+    let mut document = document;
+    for flow in &mut document.flows {
+        if flow.spec.has_manual_material_energy() {
+            assert!(matches!(
+                evaluation.rate(Quantity::Energy, flow.id),
+                Rate::Invalid(_)
+            ));
+            flow.confirm_material_energy(&document.energy_reference);
+        }
+    }
+    let reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
+    assert_eq!(reopened.evaluate().status(Quantity::Energy), Status::Closed);
 }
 
 #[test]
