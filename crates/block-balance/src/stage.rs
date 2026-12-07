@@ -90,29 +90,26 @@ impl<'a> StageLayout<'a> {
     }
 
     pub fn blocks(&self) -> Vec<Cow<'a, Block>> {
-        let mut positions = BTreeMap::<Id, [f64; 2]>::new();
-        let mut blocks = Vec::new();
-        for block in &self.document.blocks {
-            if let Some(stage) = self.stage_of(block.id).filter(|stage| stage.collapsed) {
-                let center = positions.entry(stage.id).or_default();
-                for (sum, position) in center.iter_mut().zip(block.position) {
-                    *sum += f64::from(position);
-                }
-            } else {
-                blocks.push(Cow::Borrowed(block));
-            }
-        }
-        blocks.extend(self.document.stages.iter().filter_map(|stage| {
-            let position = positions.get(&stage.id)?;
-            Some(Cow::Owned(Block {
-                id: stage.id,
-                name: stage.name.clone(),
-                role: Role::Process,
-                position: position.map(|sum| (sum / stage.members.len() as f64) as f32),
-                template: None,
-            }))
-        }));
-        blocks
+        let mut shown = BTreeSet::new();
+        self.document
+            .blocks
+            .iter()
+            .filter_map(|block| {
+                let Some(stage) = self.stage_of(block.id).filter(|stage| stage.collapsed) else {
+                    return Some(Cow::Borrowed(block));
+                };
+                // Reuse a member's position so collapse cannot create a new overlap.
+                shown.insert(stage.id).then(|| {
+                    Cow::Owned(Block {
+                        id: stage.id,
+                        name: stage.name.clone(),
+                        role: Role::Process,
+                        position: block.position,
+                        template: None,
+                    })
+                })
+            })
+            .collect()
     }
 
     pub fn endpoints(&self, flow: &Flow) -> Option<[Endpoint; 2]> {

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use block_balance::{
-    Chart, Document, EnergySpec, FlowMedium, FlowSpec, Id, MassSpec, Quantity, Role, Status,
+    Chart, Document, EnergySpec, FlowMedium, FlowSpec, Id, MassSpec, Quantity, Role, StageLayout,
+    Status,
 };
 use engineering_units::{DecimalPreference, Quantity as Measure, UnitOverride};
 
@@ -27,6 +28,20 @@ fn collapsing_the_analytical_stage_preserves_crossing_rates_and_closure() {
         .unwrap()
         .id;
     let stage = analytical_stage(&mut document);
+    let first_member = document
+        .blocks
+        .iter()
+        .find(|block| block.role == Role::Process)
+        .unwrap();
+    assert_eq!(
+        StageLayout::new(&document)
+            .blocks()
+            .into_iter()
+            .find(|block| block.id == stage)
+            .unwrap()
+            .position,
+        first_member.position,
+    );
     let evaluation = document.evaluate();
     let csv = evaluation.csv(&document);
     for (quantity, throughput) in [(Quantity::Mass, 1000.0), (Quantity::Energy, 115.0)] {
