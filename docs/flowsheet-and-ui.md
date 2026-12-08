@@ -1,6 +1,6 @@
 # Flowsheet and User Interface — Proposal
 
-Date: November 7, 2026; decisions updated November 8, 2026. Status: **A8 and A9 decisions recorded in section 5.** This document describes how the flowsheet engine (A8) behaves and how the desktop interface (A9) looks and works. Remaining items marked *proposed* (for example undo/redo, typed-unit input and localization) are not implemented yet. The GUI framework decision (section 4.7) is based on the prototype described in the [development plan](development-plan.md), section 8; the implementation record is [A9 status](a9-status.md).
+This document describes the flowsheet engine and the current desktop workflow. Sections 3 and 4 cover the current window, commands, results, and preferences. Section 4.7 records the A9 prototype and framework evaluation. Section 5 records the A8 decisions. See the [development plan](development-plan.md) and [A9 implementation record](a9-status.md) for the original prototype scope.
 
 ## 1. Target users and design principles
 
@@ -11,7 +11,7 @@ does not imply an implemented unit-operation model.
 
 The users are **process engineers**. They know commercial and open simulators (Aspen HYSYS/Plus, DWSIM, UniSim) and expect a process flow diagram (PFD), forms for specifications, stream tables, and engineering units. Design principles that follow from this:
 
-- **Familiar conventions over novelty.** Canvas with unit symbols and streams, a properties panel, and a stream table, as in established simulators.
+- **Familiar conventions over novelty.** Canvas with unit symbols and streams, an inspector, and a stream table, as in established simulators.
 - **Traceability.** Every result shows its property package, model and data version, and solver status. Values are never shown without a status.
 - **No silent wrong numbers.** Stale, out-of-domain, and failed results are visibly different from valid results. `NaN` is never displayed.
 - **Keyboard and clipboard friendly.** Engineers move numbers between the simulator, spreadsheets, and reports all the time.
@@ -96,57 +96,47 @@ Project files use JSON with a top-level `format_version`. Writers use version 5,
 Reading and writing support up to 64 MiB, 10,000 units, and 20,000 streams. New identifiers stay within the range of integers that JSON readers can exchange exactly. Duplicate layout entries and stored compositions that have the wrong number of components are rejected. Both the editor and the project API save through an atomic replacement of the destination file.
 
 The optional PI inventory study stores its settings and committed step count in
-the project. Open it from the **Flowsheet** menu to run or resume it.
+the project. Open it from the **Tools** menu to run or resume it.
 [PI inventory study](a17-dynamic-controls.md)
 
 ## 3. Main window
 
-```
-┌───────────────────────────────────────────────────────────────────────────────────┐
-│ File  Edit  View  Flowsheet  Tools  Help                                          │
-│ [New][Open][Save] │ [Undo][Redo] │ [▶ Solve F5] [■ Cancel] [Auto-solve ☐] │ Units: Process metric ▾ │
-├──────────┬───────────────────────────────────────────────────────┬────────────────┤
-│ PALETTE  │ CANVAS                                                │ PROPERTIES     │
-│          │                                                       │ V-100 (Valve)  │
-│ Streams  │  [Feed 1]─S1─┐                                        │ Status: Solved │
-│  Material│              ├─[M-100]─S3─[E-100]─S4─[V-100]─S5─[D-100]─S6 (vapor)
-│  Energy  │  [Feed 2]─S2─┘              │Q-1                     │   └─S7 (liquid)│
-│ Units    │                                                       │ Spec:          │
-│  Mixer   │                                                       │ ◉ Outlet p     │
-│  Heater  │                                                       │   [ 20.0 ] bar(a)
-│  Cooler  │                                                       │ ○ Pressure drop│
-│  Valve   │                                                       │ Results:       │
-│  Separat.│                                                       │ T out  -28.4 °C│
-│  Splitter│                                                       │ Vap.fr. 0.912  │
-├──────────┴───────────────────────────────────────────────────────┴────────────────┤
-│ [Stream table] [Messages (2)] [Diagnostics]                                         │
-│           S1        S2        S3        S4        S5        S6        S7           │
-│ T  °C     25.0      40.0      31.2     -10.0     -28.4     -28.4     -28.4          │
-│ p  bar(a) 50.0      50.0      50.0      49.5      20.0      20.0      20.0          │
-│ ...                                                                               │
-├───────────────────────────────────────────────────────────────────────────────────┤
-│ Package: PR-BM (data v0.3) │ Solved 14:02:11, 6 units, 0 errors, 1 warning        │
-└───────────────────────────────────────────────────────────────────────────────────┘
+```text
+File  Edit  View  Insert  Flowsheet  Tools  Help       [Flowsheet] [Properties]
+New Open Save | Undo Redo | Solve (F5) Auto-solve | − 100% + Fit | Units ▾
+                                      Layout ▾  [Inspector] [Palette] [Results]
+┌─────────────────┬──────────────────────────┬─────────────────────────────────┐
+│ Palette         │ Canvas                   │ Inspector                       │
+│ Filter          │ PFD and stream tags      │ V-100               Actions ⋯   │
+│ Recent          │                          │ Valve · ✓ Solved                │
+│ Unit categories │                 Minimap  │ Specifications and results      │
+├─────────────────┴──────────────────────────┴─────────────────────────────────┤
+│ Messages | Stream table | Energy streams                     Results tools   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Property package · Solve status · Error and warning counts                   │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 | Area | Content |
 |---|---|
-| Toolbar | File actions, undo/redo, solve/cancel, auto-solve toggle, active unit set |
-| Palette | Material and energy streams, unit operations; drag onto the canvas or click to place |
-| Canvas | PFD with standard-like unit symbols, auto-generated tags (`M-100`, `E-100`, `V-100`, `D-100`, `S1` …), zoom, pan, snap to grid |
-| Properties panel | Specification form and key results for the selected unit or stream; radio buttons for mutually exclusive specifications |
-| Bottom panel | Stream table, message list, solver diagnostics |
-| Status bar | Property package and data version, last solve time, error and warning counts |
+| Menu row | Seven menus and the **Flowsheet** and **Properties** workspace tabs. **Model builder** appears when a user-unit model is open and can move to a second row when space is tight. |
+| Toolbar | File and history groups, **Solve** (replaced by **Cancel** with progress while solving) and **Auto-solve**, canvas zoom and **Fit**, the project's **Units** picker, and the workspace layout group. The toolbar adapts to the active workspace. |
+| Palette | Filter by unit or category, reuse recent units, or browse categorized equipment and stream endpoints. |
+| Canvas | PFD with equipment symbols, editable tags, and port connections. Zoom, pan, or use **View → Fit view** (`F`) to frame the drawing. Fit remains active through canvas resizes until you pan or zoom. |
+| Inspector | The selection header shows the editable tag or stream name, kind, status chip, and **Inspector actions** menu. In long equipment forms, section chips expand their section, scroll to it, and focus its heading. |
+| Properties | The workspace lists project sections beside the selected section's content. Use **Properties → Reactions** to edit the project reaction library and ordered reaction sets. The reactor inspector selects the applicable set. |
+| Results | **Messages**, **Stream table**, and **Energy streams** when energy streams exist. Each tab offers **Copy**. The stream table also offers **Rows** and **CSV**. |
+| Status bar | The active property package, solve status, and counts of errors and warnings. A timestamp is available for the latest recorded solve or attempt. |
 
-The numbers in the sketch are illustrative layout content, not calculated results.
-
-Use the **Inspector**, **Palette**, and **Results** checkboxes in the toolbar to
-hide or restore each panel. Use Tab to reach a checkbox and Space to toggle it,
-or drag a panel's inner edge to resize it. The application remembers the panels'
-visibility and preferred sizes across restarts. On a smaller window, panels may
-use less space so the canvas stays usable. **Fit view** frames the equipment in
-the available canvas and keeps it framed as the canvas resizes, until you pan or
-zoom.
+Choose a preset from the toolbar **Layout** picker or **View → Layout**.
+**Draw** hides Results. **Inspect** shows all three panels. **Review** hides
+Palette and gives Results more height. **Canvas only** hides all three panels.
+Use the **Inspector**, **Palette**, or **Results** buttons or their matching
+commands in **View** to show or hide a panel. Drag a panel's inner edge to resize
+it. The app remembers visibility and preferred sizes across restarts and
+allocates less space to panels in smaller windows. **View → Toggle canvas only**
+(`F11`) switches between Canvas only and the previous arrangement.
+**View → Reset layout** restores Inspect.
 
 Select **Amine Package — Experimental** for a water/MEA/CO₂ project and
 open **Properties → Property analysis** to evaluate equilibrium CO₂ partial
@@ -155,50 +145,117 @@ selection and the analysis stays in the desktop session. Flowsheet solving
 requires TP and PH, which this pressure screen cannot provide.
 [Scope and comparison evidence](mea-pressure-estimate.md)
 
-## 4. Proposals for the open items
+## 4. Desktop workflow and conventions
 
 ### 4.1 Demonstration workflow
 
-1. **New project** → add components from the database in the **Properties** tab,
-   then choose a property model (PR-BM for the demonstration). Setup highlights any components
-   for which the selected model has no data.
-2. Place two **Feeds**, a **Mixer**, a **Cooler**, a **Valve**, and a **Separator**. Drag from outlet to inlet or use **Flowsheet → Connect…** to choose the ports by keyboard.
-3. Enter feed conditions and compositions in the properties panel; unspecified fields are highlighted.
-4. Specify cooler outlet temperature and valve outlet pressure; the separator stays adiabatic.
-5. **Solve** → units turn to "solved"; read the stream table; check messages.
-6. Change the valve pressure → downstream streams turn stale → solve again.
-7. **Save**, close, **reopen**: inputs and layout are restored; results are shown as valid only if versions match.
+1. Start a new project, add components in **Properties → Components**, and
+   select PR-BM in **Properties → Property model**. Setup highlights
+   missing model data for the selected components.
+2. Place two feeds, a mixer, a cooler, a valve, and a separator. Drag between
+   matching ports or open **Insert → Connect…** to choose material ports by
+   keyboard. For energy ports, use **Insert → Connect energy stream…**.
+3. Enter feed conditions and compositions in the inspector. Use **Messages**
+   to find missing inputs and jump to their settings.
+4. Specify cooler outlet temperature and valve outlet pressure. Leave the
+   separator adiabatic.
+5. Press `F5` or choose **Flowsheet → Solve**. Review the stream table and messages.
+6. Change the valve pressure and observe the stale downstream results, then
+   solve again.
+7. Save, close, and reopen the project. Its inputs and drawing are restored.
+   Result currency follows the inputs and calculation provenance (section 2.6).
 
-This workflow is also the A9 acceptance script.
+This workflow also records the A9 acceptance sequence.
 
 ### 4.2 Result presentation
 
-- **Stream table** with streams as columns and properties as rows. Quantity and Units stay in view when scrolling across streams. Use **Rows** to show, hide and reorder results. The desktop app remembers the row layout. The proposed phase-specific rows group vapor and liquid results.
-- Result table significant figures in Preferences applies to material and energy streams, property and phase analysis, reactor results, and worksheet readings. Comparable readings share a decimal count. Nonzero values below 0.001 or at least 1,000,000 use scientific notation. Result-table exports keep full numeric precision and use the selected decimal separator. Worksheet CSV uses decimal dots and comma delimiters. Worksheet formulas accept typed decimal commas and store them as dots.
-- **Unit summary** in the properties panel: duty, pressure drop, vapor fraction, outlet temperature.
-- **Copy** on each results tab produces tab-separated text for spreadsheets. Export **CSV** from the Stream table tab or **View → Export stream table**, with a comma or semicolon separator. Stream table exports preserve the visible quantity order and full numeric precision, and always include the Status row. Failed streams carry the failure diagnostic and have empty result cells.
-- **Phase envelope plot** for a stream after A13, with the stream's operating point marked.
-- A **printable report** (PDF or HTML) with inputs, results, versions, and messages is a later addition.
+- **Messages** shows errors, warnings, and missing inputs, with filters for
+  each. **Energy streams** lists duty and utility service, including the
+  effective utility profile where applicable.
+- **Stream table** shows streams as columns and quantities as rows. Quantity
+  and Units stay in view when scrolling across streams. Use **Rows** to show,
+  hide, or reorder quantities. The app remembers this row layout.
+- **Copy** on each results tab produces tab-separated text. Use **CSV** on the
+  Stream table tab or **View → Export stream table** to save that table. The
+  export preserves the visible quantity order and includes the Status row
+  even when it is hidden. Failed streams carry the failure diagnostic and have
+  empty result cells. **View → Results tools** also provides message and energy
+  stream copy commands and the stream table row chooser.
+- Select a material stream with a current thermodynamic state and a supported
+  property package. Use **Tools → Analysis actions → Calculate phase plot**
+  or choose **Calculate phase plot** in the stream's context menu. The
+  **Stream phase plot** section in the inspector offers the same action, draws
+  the sampled bubble and dew branches, and marks the operating point.
+  **Phase plot data** lists the samples.
+- A printable PDF or HTML report with inputs, results, versions, and messages
+  remains proposed.
 
 ### 4.3 Units of measure
 
-- All calculations run in SI internally; conversion happens only at input and display.
-- Predefined unit sets: **SI** (K, Pa, mol/s, W) and **Process metric** (°C, bar, kg/h, kmol/h, Nm³/h, kW) as the default for process engineers. Users can override individual quantities.
-- **Gauge versus absolute pressure is always explicit** (`bar(a)` / `bar(g)`); gauge values require a project-wide atmospheric pressure setting.
-- **Standard volume units show their reference conditions** (for example `Nm³/h (0 °C, 1.01325 bar)`, `Sm³/h (15 °C, 1.01325 bar)`), following the A1 contract.
-- Every input field shows its unit and accepts a typed unit (`5 barg`, `-10 C`).
+- Calculations use SI internally. Use the toolbar **Units** picker for the
+  active project. **SI** includes K, Pa, mol/s, and W. **Process metric**
+  includes °C, bar(a), kg/h, kmol/h, and kW.
+- Set **Default unit set for new projects** and per-quantity **Unit overrides**
+  under **Preferences → Units and numbers**. The active unit set is saved with
+  the project. Overrides apply across projects in the local desktop app.
+- Pressure labels distinguish absolute and gauge pressure, for example
+  `bar(a)` and `bar(g)`. Set the gauge reference under **Preferences → Units
+  and numbers → Atmospheric pressure** in kPa(a). The app stores this reference
+  in local preferences and applies it across projects. Pressure differences
+  use a difference unit such as bar, with no reference offset.
+- Quantity-aware specification fields accept a number in the displayed unit
+  or a compatible suffix such as `5 barg` for pressure or `-10 C` for
+  temperature. Read the displayed unit for numeric-only controls, such as
+  **Atmospheric pressure** and the column cut flow estimates. Integer counts
+  take a whole number. Worksheet formulas use the worksheet's expression
+  syntax.
 
 ### 4.4 Interaction basics
 
-- **Undo/redo** for all model edits (specifications, placement, connections), implemented as commands on the flowsheet model, not in the GUI layer.
-- Copy/paste and duplicate of units including specifications; delete with confirmation if streams would be disconnected.
-- Keyboard shortcuts for common actions (`F5` solve, `Ctrl+Z/Y`, `Del`, `Ctrl+C/V`).
-- Auto-generated, editable tags following common PFD conventions.
+- Open **Help → Command search…** (`Ctrl+K`) to find commands, place a unit by
+  kind, or reveal an existing equipment tag or stream. Use the arrow keys
+  and Enter to choose a result.
+- Right-click an item or blank canvas for actions specific to equipment,
+  streams, or the drawing. With canvas focus use `Shift+F10` or the Menu key
+  to open the context menu.
+- With the canvas focused, use Tab or Shift+Tab to travel through equipment
+  and streams. Arrow keys nudge selected equipment by one grid step.
+  Shift+arrow nudges by five steps. Use **Flowsheet → Equipment and streams…**
+  for a tagged list that can reveal an item and open the inspector.
+- Ctrl-click toggles items in the selection. Shift-drag from blank canvas
+  selects equipment and streams inside the rectangle. The inspector shows
+  the selected roster and group actions. **Edit → Arrange** offers alignment
+  and distribution commands for selected equipment.
+- Use **Edit → Undo** and **Redo** (`Ctrl+Z` and `Ctrl+Y`) for model edits
+  such as specifications, placement and connections. **Edit** also offers
+  cut, copy, paste, duplicate, delete, and rename.
 
-### 4.5 Language and number format — *proposed*
+### 4.5 Preferences, language, and number format
 
-- Interface text in **English first**, with all strings externalized (for example with the `fluent` crate) so a **German** translation can follow without code changes.
-- Number format follows the operating-system locale for display and input (decimal comma in German locales). Clipboard copy uses the same locale as the user's spreadsheet application, which normally matches the system locale; CSV export uses a selectable separator.
+Open **File → Preferences…** (`Ctrl+,`). Appearance and number settings are
+remembered across restarts.
+
+- **Appearance** offers **Follow system** (the default, using Light Classic or
+  Dark Classic), **Light Classic**, **Dark Classic**, **Blueprint**,
+  **Drafting Paper**, and **High Contrast**. **View → Theme** offers the same
+  choices.
+- **Interface scale** offers 90%, 100%, 125%, 150%, and 200%, also available
+  under **View → Interface scale**. **Density** offers **Compact** and
+  **Comfortable**. The shared desktop style uses a minimum chrome text size of
+  12 px at 100% interface scale.
+- **Units and numbers → Result table significant figures** sets 3–8 figures
+  (default 5) for result grids, including material and energy stream tables,
+  property and phase analysis, reactor results, and worksheet readings.
+  Comparable readings share a decimal count. Nonzero values below 0.001 or at
+  least 1,000,000 use scientific notation.
+- **Units and numbers → Decimal separator** offers **Follow system**, **Dot
+  (.)**, and **Comma (,)** for localized input and display. Stream table
+  exports retain full precision and use the selected decimal mark. The default
+  CSV command uses a comma delimiter with decimal dots and a semicolon with
+  decimal commas. The explicit comma and semicolon commands choose the field
+  delimiter. Worksheet CSV always uses decimal dots and comma delimiters.
+  Worksheet formulas accept typed decimal commas and store them as dots.
+- The interface is in English. German interface translation remains proposed.
 
 ### 4.6 Status and error display
 
@@ -215,17 +272,28 @@ Each unit and stream has one status. Status uses **color, shape and text**. Equi
 
 Messages with an associated unit link to it. Click a link or activate it with the keyboard to select the unit, bring it into view and open its inspector. When the message names a specification the inspector can identify, it scrolls to the corresponding control and gives it keyboard focus. Other linked messages show the diagnostic alongside the unit's specifications. Flowsheet-wide messages stay in the Messages pane.
 
-Open **View → Theme** to choose Light Classic, Dark Classic, Blueprint, Drafting Paper or High Contrast. The setting applies to Flowsheet and Properties and is saved as a desktop preference. Light Classic is the default until a different preset is saved.
+Each stale inspector results section shows one notice with a solve action.
+Retained values use italic text. Hover a material stream line or tag to see
+its status and available readings in the active display units. Hovering a
+solved absent-phase stream shows zero flows and explains why its thermodynamic
+state is unavailable.
 
 Use **View → Stream overlay** to color solved material streams by absolute pressure, temperature or phase. The pressure and temperature legends show the range of current results in the active display units. Stale, failed and unavailable results use status marks.
+
+Use **View → Minimap** to show the drawing geometry and viewport in a small
+map. Click or drag inside the map to pan. With keyboard focus on the minimap,
+use the arrow keys to pan.
 
 The [User unit model builder reference](design-reference/model-builder/README.md)
 shows the internal module cards, typed ports, connection states and steady-state
 heater walkthrough.
 
-### 4.7 GUI framework candidates
+### 4.7 GUI framework candidates and A9 history
 
-The prototype in development plan section 8 compares at least two candidates on the same small task: canvas with five units and connections, a properties form, a stream table, a background solve with cancel, and an installer for Windows.
+The evaluation plan in development plan section 8 called for comparing at
+least two candidates on the same small task, including a canvas with five
+units and connections, a properties form, a stream table, a background solve
+with cancel, and a Windows installer.
 
 | Candidate | Strengths | Points to check |
 |---|---|---|
@@ -235,7 +303,9 @@ The prototype in development plan section 8 compares at least two candidates on 
 
 Evaluation criteria: canvas performance with about 100 units, table and form quality, keyboard and clipboard support, high-DPI rendering, Windows packaging and installer size, accessibility, license, and project activity. Proposed starting point: prototype with `egui` first, compare with `Slint`.
 
-**Prototype status (November 7, 2026).** A first `egui` prototype is in `crates/thermo-desktop`. It edits the GUI-independent topology model in `flowsheet-core`. It covers:
+**Prototype status (November 7, 2026).** The first `egui` prototype in
+`crates/thermo-desktop` edited the GUI-independent topology model in
+`flowsheet-core`. It covered the following features.
 
 - The canvas: place, move, connect, pan, and zoom.
 - A technical-drawing look for the canvas:
@@ -250,9 +320,11 @@ Evaluation criteria: canvas performance with about 100 units, table and form qua
 - Additional units beyond the demonstration: splitter (two outlets, one split fraction), two-stream shell-and-tube heat exchanger, pump, compressor, and expander. Pumps, compressors, and expanders can be drawn and specified (pressure plus an editable 75 % default efficiency) but were marked as not yet calculable at A9 (section 2.3).
 - Stream numbers placed beside their lines, avoiding equipment, status badges, other numbers, and all stream lines.
 
-**A9 status (November 8, 2026).** The editor now also covers background solving with progress and cancel, an auto-solve toggle, the section 4.6 statuses on canvas and in tables, results in the properties panel and stream table with tab-separated copy, feed compositions, a new-project dialog, versioned save/load, and a Windows installer. The A17 work adds energy streams. The A9 work deferred splitters with more than two outlets, undo/redo, typed-unit input, CSV export, and localization.
+**A9 status (November 8, 2026).** A9 added background solving with progress and cancel, an auto-solve toggle, status on canvas and in tables, results in the then-named properties panel and stream table with tab-separated copy, feed compositions, a new-project dialog, versioned save/load, and a Windows installer. A17 later added energy streams. A9 deferred splitters with more than two outlets, undo/redo, typed-unit input, CSV export, and localization.
 
-**Evaluation and decision (#52).** The criteria were assessed on the A9 editor, which is the prototype's full successor; details and measurements are in [A9 status](a9-status.md), section 4.
+**Evaluation and decision (#52).** The table records the assessment of the A9
+editor at the time. The [A9 status report](a9-status.md) gives the measurement
+details in section 4.
 
 | Criterion | egui result |
 |---|---|
@@ -261,7 +333,7 @@ Evaluation criteria: canvas performance with about 100 units, table and form qua
 | Keyboard and clipboard | F5, Esc, Del, Ctrl+N/O/S/Shift+S; stream table copied as tab-separated text through the platform clipboard |
 | High DPI | egui follows the operating-system scale factor; the canvas is vector line work that scales with zoom. Not snapshot-tested at a scale factor other than 1 |
 | Windows packaging | One statically linked executable without runtime dependencies; 17 MB executable; 7.1 MB Inno Setup installer and 7.2 MB portable ZIP, built and smoke-tested on the Windows CI runner |
-| Accessibility | **Flowsheet → Equipment and streams…** opens a tagged list. Use the arrow keys to reach an item and Enter to select it in the canvas and open its inspector. **Flowsheet → Connect…** offers labeled outlet and inlet selectors and announces rejected connections through AccessKit. The headless UI tests locate these controls through the accessibility tree. |
+| Accessibility | At the time, the tagged equipment and streams list and the keyboard Connect dialog were under **Flowsheet**. The Connect dialog offered labeled port selectors and announced rejected connections through AccessKit. Headless UI tests located the controls through the accessibility tree. See section 4.1 for the current Connect path. |
 | License and activity | MIT/Apache-2.0; actively maintained |
 
 A Slint prototype was **not** built. The comparison was judged unnecessary for this gate because egui meets every criterion above. Slint offers no immediate-mode painter, so the PFD canvas (routing, tags, hit-testing and symbols) would have to be re-expressed as declarative path elements. Its royalty-free or GPLv3 licensing would also need a distribution decision. The geometry in `view.rs` and the whole calculation and project layer are framework-independent, so a later port stays bounded. **Decision: egui is the GUI framework.**
@@ -270,7 +342,7 @@ A Slint prototype was **not** built. The comparison was judged unnecessary for t
 
 A8 decisions recorded November 8, 2026 for #47. Sections 2.1–2.3 are
 accepted for the headless engine with the explicit implementation scope below.
-The desktop layout and framework evaluation remain A9 proposals.
+Sections 3 and 4 describe the current desktop layout and workflow.
 
 | Decision | Selected behavior | Implementation / owner |
 |---|---|---|
