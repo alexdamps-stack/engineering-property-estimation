@@ -11879,7 +11879,8 @@ fn specified_solids_units_are_editable_and_show_recovery_and_distributions() {
                 0.55,
             )
         } else {
-            h.get_by_label("Enter value").click();
+            h.get_by_role_and_label(Role::Button, "Enter solids recovery")
+                .click();
             h.run();
             enter(&mut h, "Solids recovery", "0.65");
             (

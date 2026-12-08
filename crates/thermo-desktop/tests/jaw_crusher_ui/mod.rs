@@ -32,7 +32,8 @@ fn jaw_crusher_ui_selects_rates_and_reopens_a_native_project() {
     h.get_by_label("Confirm impact-precrushed and screened feed")
         .click();
     h.run();
-    h.get_by_label("Enter value").click();
+    h.get_by_role_and_label(Role::Button, "Enter closed-side setting")
+        .click();
     h.run();
     let position = h
         .get_by_role_and_label(Role::SpinButton, JawCrusherRatingSpec::CSS_FIELD)
