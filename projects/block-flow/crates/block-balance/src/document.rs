@@ -17,7 +17,6 @@ const MAX_ID: Id = (1 << 53) - 1;
 const MANUAL_REFERENCE_VERSION: u32 = 6;
 const DISPLAY_UNITS_VERSION: u32 = 7;
 const STAGE_FORMAT_VERSION: u32 = 8;
-const FORMAT_VERSION: u32 = STAGE_FORMAT_VERSION;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -294,7 +293,7 @@ impl Default for Document {
     fn default() -> Self {
         Self {
             document_type: "block_balance".into(),
-            format_version: FORMAT_VERSION,
+            format_version: Self::FORMAT_VERSION,
             next_id: 1,
             blocks: Vec::new(),
             flows: Vec::new(),
@@ -309,6 +308,9 @@ impl Default for Document {
 }
 
 impl Document {
+    /// The format written by Save.
+    pub const FORMAT_VERSION: u32 = STAGE_FORMAT_VERSION;
+
     pub(crate) fn assign_id(&mut self) -> Result<Id, String> {
         if self.next_id >= MAX_ID {
             return Err("The document has exhausted its identifiers.".into());
@@ -514,10 +516,15 @@ impl Document {
     }
 
     pub fn from_json(text: &str) -> Result<Self, String> {
+        Self::from_json_with_source_version(text).map(|(document, _)| document)
+    }
+
+    fn from_json_with_source_version(text: &str) -> Result<(Self, u32), String> {
         if text.len() as u64 > MAX_FILE_BYTES {
             return Err("The balance document exceeds 8 MiB.".into());
         }
         let mut document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        let source_version = document.format_version;
         if document.format_version < STAGE_FORMAT_VERSION {
             #[derive(Deserialize)]
             struct LegacyFields {
@@ -582,7 +589,7 @@ impl Document {
             document.format_version = STAGE_FORMAT_VERSION;
         }
         document.validate()?;
-        Ok(document)
+        Ok((document, source_version))
     }
 
     pub fn to_json(&self) -> Result<String, String> {
@@ -595,12 +602,17 @@ impl Document {
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_source_version(path).map(|(document, _)| document)
+    }
+
+    /// Opens a document and reports its on-disk format before migration.
+    pub fn open_with_source_version(path: &Path) -> Result<(Self, u32), String> {
         let file = File::open(path).map_err(|error| error.to_string())?;
         let mut text = String::new();
         file.take(MAX_FILE_BYTES + 1)
             .read_to_string(&mut text)
             .map_err(|error| error.to_string())?;
-        Self::from_json(&text)
+        Self::from_json_with_source_version(&text)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -608,7 +620,7 @@ impl Document {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.document_type != "block_balance" || self.format_version != FORMAT_VERSION {
+        if self.document_type != "block_balance" || self.format_version != Self::FORMAT_VERSION {
             return Err("Unsupported balance document type or version.".into());
         }
         self.sankey_appearance.validate()?;

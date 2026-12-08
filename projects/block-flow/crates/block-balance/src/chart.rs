@@ -114,6 +114,7 @@ pub struct Chart {
     property_sources: BTreeSet<String>,
     calculation_provenance_json: Option<String>,
     duty_diagnostics: Vec<DutyDiagnostics>,
+    stage_balances: Vec<(Id, String, Balance)>,
 }
 
 #[derive(Debug)]
@@ -382,6 +383,15 @@ impl Chart {
             energy_reference: document.energy_reference.clone(),
             property_sources: property_sources(document, evaluation, quantity),
             duty_diagnostics,
+            stage_balances: document
+                .stages()
+                .iter()
+                .filter_map(|stage| {
+                    evaluation
+                        .stage(quantity, stage.id)
+                        .map(|balance| (stage.id, stage.name.clone(), balance))
+                })
+                .collect(),
             calculation_provenance_json: (quantity == Quantity::Energy)
                 .then(|| {
                     document
@@ -492,24 +502,8 @@ impl Chart {
         let block_rows: Vec<_> = self
             .blocks
             .iter()
+            .filter(|block| block.stage_balance.is_none())
             .map(|block| {
-                if let Some(balance) = block.stage_balance {
-                    let residual = balance.residual.map_or_else(
-                        || "Incomplete".into(),
-                        |value| {
-                            self.units
-                                .format_residual(self.quantity, value, self.decimal)
-                        },
-                    );
-                    return format!(
-                        "{} (#{}), {} · In {} · Out {} · Residual {residual}",
-                        block.caption(),
-                        block.id,
-                        balance.status.label(),
-                        self.format_balance_rate(balance.inlet),
-                        self.format_balance_rate(balance.outlet)
-                    );
-                }
                 let [incoming, outgoing] = block.balance_rates;
                 format!(
                     "{} (#{}) · In {} · Out {}",
@@ -519,6 +513,24 @@ impl Chart {
                     self.format_balance_rate(outgoing)
                 )
             })
+            .chain(self.stage_balances.iter().map(|(id, name, balance)| {
+                let rate = |value: Option<f64>| {
+                    value.map_or_else(
+                        || "Incomplete".into(),
+                        |value| {
+                            let number = self.units.csv_value(self.quantity, value, self.decimal);
+                            format!("{number} {}", self.unit())
+                        },
+                    )
+                };
+                format!(
+                    "{name} · Stage (#{id}), {} · In {} · Out {} · Residual {}",
+                    balance.status.label(),
+                    rate(balance.inlet),
+                    rate(balance.outlet),
+                    rate(balance.residual)
+                )
+            }))
             .collect();
         let mut diagnostic_rows = Vec::new();
         for duty in &self.duty_diagnostics {

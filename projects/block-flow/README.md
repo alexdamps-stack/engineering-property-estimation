@@ -38,6 +38,9 @@ the Ubuntu archive.
 
 ## Using the app
 
+Open **Help → Quick start** for an offline walkthrough from a blank diagram
+to a closed mass and energy balance with exports.
+
 Choose **Examples → Basic balance** for a two-block material and energy balance, or add sources,
 process blocks, and sinks to a new diagram. Switch to **Mass Sankey** or
 **Energy Sankey** to explore the live diagram. Drag to pan, use Ctrl+scroll

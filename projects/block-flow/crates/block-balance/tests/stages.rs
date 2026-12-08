@@ -79,12 +79,16 @@ fn collapsing_the_analytical_stage_preserves_crossing_rates_and_closure() {
         let svg = collapsed.svg().unwrap();
         assert!(svg.contains("Preparation &amp; split"));
         assert!(!svg.contains("Heated feed"));
+        let stage_record = format!("Preparation &amp; split · Stage (#{stage}), Closed");
+        assert_eq!(svg.matches(&stage_record).count(), 1);
         document.set_stage_collapsed(stage, false);
         let expanded = Chart::new(&document, &evaluation, quantity);
         let mut crossing = rates(&expanded);
         assert!(crossing.remove(&internal).is_some());
         assert_eq!(rates(&collapsed), crossing);
-        assert!(expanded.svg().unwrap().contains("Heated feed"));
+        let expanded_svg = expanded.svg().unwrap();
+        assert!(expanded_svg.contains("Heated feed"));
+        assert_eq!(expanded_svg.matches(&stage_record).count(), 1);
         assert!(!expanded.blocks.iter().any(|block| block.id == stage));
         document.set_stage_collapsed(stage, true);
     }
@@ -120,11 +124,66 @@ fn stage_exports_use_project_units_and_decimal_preference() {
     assert_eq!(headers[25], "calculation_provenance_json");
     assert_eq!(row[25], "");
 
+    let stage = document.stages()[0].id;
+    for collapsed in [true, false] {
+        document.set_stage_collapsed(stage, collapsed);
+        let svg = Chart::new(&document, &evaluation, Quantity::Energy)
+            .with_decimal(decimal)
+            .svg()
+            .unwrap();
+        let rates = format!(
+            "Closed · In {} {} · Out {} {} · Residual {} {}",
+            row[8], row[6], row[9], row[6], row[10], row[6]
+        );
+        assert_eq!(svg.matches(&rates).count(), 1);
+    }
+}
+
+#[test]
+fn stage_export_lists_each_stage_with_signed_rates_in_a_mixed_projection() {
+    let mut document = Document::default();
+    document.energy_enabled = true;
+    document.energy_reference = "Test basis".into();
+    let nodes = [
+        ("Source", Role::Source),
+        ("A", Role::Process),
+        ("B", Role::Process),
+        ("C", Role::Process),
+        ("D", Role::Process),
+        ("Sink", Role::Sink),
+    ]
+    .map(|(name, role)| document.add_block(role, name.into(), [0.0; 2]).unwrap());
+    for (index, endpoints) in nodes.windows(2).enumerate() {
+        document
+            .add_flow(
+                endpoints[0],
+                endpoints[1],
+                format!("Link {index}"),
+                FlowSpec::Material {
+                    mass: Some(MassSpec::Fixed(1.0)),
+                    energy: Some(EnergySpec::Fixed(-10_000.0)),
+                },
+            )
+            .unwrap();
+    }
+    let expanded = document
+        .add_stage("Expanded".into(), BTreeSet::from([nodes[1], nodes[2]]))
+        .unwrap();
+    let collapsed = document
+        .add_stage("Collapsed".into(), BTreeSet::from([nodes[3], nodes[4]]))
+        .unwrap();
+    document.set_stage_collapsed(expanded, false);
+    let evaluation = document.evaluate();
     let svg = Chart::new(&document, &evaluation, Quantity::Energy)
-        .with_decimal(decimal)
         .svg()
         .unwrap();
-    assert!(svg.contains("Closed · In 0,115 MW · Out 0,115 MW · Residual"));
+    assert!(svg.contains("Link 1"));
+    assert!(!svg.contains("Link 3"));
+    for (name, id) in [("Expanded", expanded), ("Collapsed", collapsed)] {
+        let row =
+            format!("{name} · Stage (#{id}), Closed · In -10 kW · Out -10 kW · Residual 0 kW");
+        assert_eq!(svg.matches(&row).count(), 1);
+    }
 }
 
 #[test]

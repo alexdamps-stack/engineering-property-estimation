@@ -47,6 +47,7 @@ pub(crate) enum Command {
     Library,
     Properties,
     Preferences,
+    QuickStart,
     Search,
     Example,
     Plant(ProcessExample),
@@ -89,7 +90,7 @@ const MENUS: &[(&str, &[Command])] = &[
         ],
     ),
     ("Tools", &[Properties]),
-    ("Help", &[Search]),
+    ("Help", &[QuickStart, Search]),
 ];
 
 const LAYOUT_COMMANDS: &[Command] = &[Draw, Review, CanvasOnly, ShowPalette, ShowInspector];
@@ -135,6 +136,7 @@ impl Command {
             Library => "Block library…",
             Properties => "Process properties…",
             Preferences => "Preferences…",
+            QuickStart => "Quick start",
             Search => "Command search…",
             Example => "Basic balance",
             Plant(example) => example.label(),
@@ -489,6 +491,7 @@ impl App {
     pub(super) fn dialog_open(&self) -> bool {
         self.pending.is_some()
             || self.search.is_some()
+            || self.quick_start_focus.is_some()
             || self.properties_open
             || self.preferences_focus.is_some()
             || self.library.open
@@ -656,6 +659,11 @@ impl App {
             }
             Preferences => {
                 self.preferences_focus = Some(DialogFocus::new(
+                    opener.or_else(|| ctx.memory(|mem| mem.focused())),
+                ));
+            }
+            QuickStart => {
+                self.quick_start_focus = Some(DialogFocus::new(
                     opener.or_else(|| ctx.memory(|mem| mem.focused())),
                 ));
             }

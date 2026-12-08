@@ -27,6 +27,9 @@ Ubuntu Desktop provides these components.
 
 ## First balance
 
+Open **Help → Quick start** for an offline walkthrough of the Basic balance
+example and a new diagram. A copy is also included as `quick-start.md`.
+
 Choose **Examples → Basic balance** or use **New** and add blocks and flows
 from the diagram palette. The **Balance Table** shows rates, discrepancies
 and missing inputs. **Mass Sankey** and **Energy Sankey** show the calculated
@@ -49,7 +52,7 @@ document association, blocks outbound access for the installed executable,
 and verifies that uninstallation removes its files and registration.
 Ubuntu CI exercises the archive in an Ubuntu 24.04 runtime container with
 network access disabled and no Cargo or simulator. The desktop smoke test
-drives the application's public controls and native file pickers through
+opens Quick start and drives the application's public controls and native file pickers through
 New, Draw, Balance, Export, Save and Open. The balance contains a methane
 TP flash and the smoke test checks the closed balance and exports.
 

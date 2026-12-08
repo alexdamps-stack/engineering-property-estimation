@@ -29,6 +29,7 @@ try {
     Invoke-Checked $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
         "/DIR=`"$install`"", "/LOG=`"$report\install.log`"")
     if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut is missing' }
+    if (-not (Test-Path -LiteralPath "$install\quick-start.md")) { throw 'Quick start is missing' }
     $shell = New-Object -ComObject WScript.Shell
     $target = $shell.CreateShortcut($shortcut).TargetPath
     if ($target -ne $exe) {
