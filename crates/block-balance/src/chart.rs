@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::{
-    Balance, Document, EnergyKind, EnergySpec, Evaluation, FlowSpec, Id, Quantity, Role,
-    SankeyAppearance, SankeyColor, StageLayout, Status,
+    Balance, Document, EnergyKind, EnergySpec, Evaluation, FlowSpec, Id, LinkedUtilityDuty,
+    Quantity, Rate, Role, SankeyAppearance, SankeyColor, StageLayout, Status,
 };
 
 const NODE_WIDTH: f32 = 13.0;
@@ -19,6 +19,9 @@ pub struct ChartBlock {
     pub role: Role,
     pub stage_name: Option<String>,
     pub stage_balance: Option<Balance>,
+    /// Signed totals in the declared flow directions, with an independent completeness flag
+    /// (None) for each side.
+    pub balance_rates: [Option<f64>; 2],
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -110,6 +113,16 @@ pub struct Chart {
     energy_reference: String,
     property_sources: BTreeSet<String>,
     calculation_provenance_json: Option<String>,
+    duty_diagnostics: Vec<DutyDiagnostics>,
+}
+
+#[derive(Debug)]
+struct DutyDiagnostics {
+    id: Id,
+    name: String,
+    rate: Rate,
+    calculation: Option<(&'static str, String)>,
+    linked: Option<LinkedUtilityDuty>,
 }
 
 struct Link<'a> {
@@ -140,15 +153,27 @@ impl Chart {
         let appearance = &document.sankey_appearance;
         let stage_layout = StageLayout::new(document);
         let [mut column_spacing, row_spacing] = appearance.spacing.spacing();
+        let mut boundary_rates = BTreeMap::<Id, [Option<f64>; 2]>::new();
         let links: Vec<_> = document
             .flows
             .iter()
             .filter_map(|flow| {
-                let value = evaluation.rate(quantity, flow.id).value()?;
-                if value == 0.0 {
+                let rate = evaluation.rate(quantity, flow.id);
+                if rate == Rate::NotApplicable {
                     return None;
                 }
                 let [from, to] = stage_layout.endpoints(flow)?.map(|endpoint| endpoint.block);
+                for (id, side) in [(from, 1), (to, 0)] {
+                    let total = &mut boundary_rates.entry(id).or_insert([Some(0.0); 2])[side];
+                    *total = total
+                        .zip(rate.value())
+                        .map(|(total, value)| total + value)
+                        .filter(|value| quantity.to_display(*value).is_finite());
+                }
+                let value = rate.value()?;
+                if value == 0.0 {
+                    return None;
+                }
                 let original_endpoints =
                     ((from, to) != (flow.from, flow.to)).then_some([flow.from, flow.to]);
                 let (from, to) = if value < 0.0 { (to, from) } else { (from, to) };
@@ -205,6 +230,17 @@ impl Chart {
         let mut max_y: f32 = 170.0;
         for block in stage_layout.blocks() {
             let stage_balance = evaluation.stage(quantity, block.id);
+            let balance_rates = stage_balance
+                .or_else(|| evaluation.block(quantity, block.id))
+                .map_or_else(
+                    || {
+                        boundary_rates
+                            .get(&block.id)
+                            .copied()
+                            .unwrap_or([Some(0.0); 2])
+                    },
+                    |balance| [balance.inlet, balance.outlet],
+                );
             let Some(column) = columns.get(&block.id).copied().or(stage_balance.map(|_| 0)) else {
                 continue;
             };
@@ -234,6 +270,7 @@ impl Chart {
                     .stage_of(block.id)
                     .map(|stage| stage.name.clone()),
                 stage_balance,
+                balance_rates,
                 x,
                 y,
                 width: NODE_WIDTH,
@@ -307,6 +344,30 @@ impl Chart {
                 [max_x, max_y],
             );
         }
+        let duty_diagnostics = if quantity == Quantity::Energy && document.energy_enabled {
+            document
+                .flows
+                .iter()
+                .filter_map(|flow| {
+                    let linked = evaluation.linked_utility_duty(flow.id).copied();
+                    let calculation = evaluation
+                        .utility_calculation(flow)
+                        .map(|(status, diagnostic)| (status, diagnostic.to_owned()));
+                    (linked.is_some() || calculation.is_some()).then(|| DutyDiagnostics {
+                        id: flow.id,
+                        name: flow.name.clone(),
+                        rate: linked.map_or_else(
+                            || evaluation.rate(quantity, flow.id),
+                            |duty| duty.declared,
+                        ),
+                        calculation,
+                        linked,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             quantity,
             status: evaluation.status(quantity),
@@ -320,6 +381,7 @@ impl Chart {
             decimal: DecimalSeparator::default(),
             energy_reference: document.energy_reference.clone(),
             property_sources: property_sources(document, evaluation, quantity),
+            duty_diagnostics,
             calculation_provenance_json: (quantity == Quantity::Energy)
                 .then(|| {
                     document
@@ -356,6 +418,7 @@ impl Chart {
         &self.energy_reference
     }
 
+    /// Subtotals of visible ribbons, in the plotted direction.
     pub fn block_rates(&self, id: Id) -> [f64; 2] {
         self.ribbons.iter().fold([0.0; 2], |mut rates, ribbon| {
             if ribbon.to == id {
@@ -366,6 +429,10 @@ impl Chart {
             }
             rates
         })
+    }
+
+    pub fn format_balance_rate(&self, value: Option<f64>) -> String {
+        value.map_or_else(|| "Incomplete".into(), |value| self.format_rate(value))
     }
 
     pub fn export_blocker(&self) -> Option<&'static str> {
@@ -427,9 +494,6 @@ impl Chart {
             .iter()
             .map(|block| {
                 if let Some(balance) = block.stage_balance {
-                    let format = |value: Option<f64>| {
-                        value.map_or_else(|| "Incomplete".into(), |value| self.format_rate(value))
-                    };
                     let residual = balance.residual.map_or_else(
                         || "Incomplete".into(),
                         |value| {
@@ -442,29 +506,60 @@ impl Chart {
                         block.caption(),
                         block.id,
                         balance.status.label(),
-                        format(balance.inlet),
-                        format(balance.outlet)
+                        self.format_balance_rate(balance.inlet),
+                        self.format_balance_rate(balance.outlet)
                     );
                 }
-                let [incoming, outgoing] = self.block_rates(block.id);
+                let [incoming, outgoing] = block.balance_rates;
                 format!(
                     "{} (#{}) · In {} · Out {}",
                     block.caption(),
                     block.id,
-                    self.format_rate(incoming),
-                    self.format_rate(outgoing)
+                    self.format_balance_rate(incoming),
+                    self.format_balance_rate(outgoing)
                 )
             })
             .collect();
+        let mut diagnostic_rows = Vec::new();
+        for duty in &self.duty_diagnostics {
+            let name = &duty.name;
+            let id = duty.id;
+            let rate = duty
+                .rate
+                .value()
+                .map_or_else(|| duty.rate.status().into(), |rate| self.format_rate(rate));
+            if let Some((status, diagnostic)) = &duty.calculation {
+                let mut row =
+                    format!("{name} (#{id}) · Duty {rate} · Utility calculation {status}");
+                if !diagnostic.is_empty() {
+                    let _ = write!(row, " · {diagnostic}");
+                }
+                diagnostic_rows.push(row);
+            }
+            if let Some(linked) = duty.linked {
+                let comparison = linked.comparison(&self.units, self.decimal);
+                let material = self.format_balance_rate(linked.material_rate);
+                diagnostic_rows.push(format!(
+                    "{name} (#{id}) · Linked duty {rate} · Material enthalpy change {material} · {comparison}"
+                ));
+            }
+        }
         let flow_table_y = self.height + if legend.is_empty() { 0.0 } else { 23.0 };
         let block_table_y = flow_table_y + (flow_rows.len() as f32 + 1.0) * 18.0;
-        let source_y = block_table_y + (block_rows.len() as f32 + 1.0) * 18.0;
+        let diagnostics_y = block_table_y + (block_rows.len() as f32 + 1.0) * 18.0;
+        let source_y = diagnostics_y
+            + if diagnostic_rows.is_empty() {
+                0.0
+            } else {
+                (diagnostic_rows.len() as f32 + 1.0) * 18.0
+            };
         let height = source_y + (self.property_sources.len() as f32 + 1.0) * 18.0;
         let text_width = [(title.as_str(), 16.0)]
             .into_iter()
             .chain(reference.iter().map(|row| (row.as_str(), 12.0)))
             .chain(flow_rows.iter().map(|row| (row.as_str(), 12.0)))
             .chain(block_rows.iter().map(|row| (row.as_str(), 12.0)))
+            .chain(diagnostic_rows.iter().map(|row| (row.as_str(), 12.0)))
             .chain(self.property_sources.iter().map(|row| (row.as_str(), 12.0)))
             .map(|(row, size)| 36.0 + svg_text_width(row, size))
             .fold(0.0, f32::max);
@@ -585,6 +680,21 @@ impl Chart {
                 block_table_y + (index as f32 + 2.0) * 18.0 - 4.0,
                 xml(row)
             );
+        }
+        if !diagnostic_rows.is_empty() {
+            let _ = writeln!(
+                svg,
+                "<text x=\"18\" y=\"{}\" font-size=\"13\" font-weight=\"bold\">Utility diagnostics</text>",
+                diagnostics_y + 13.0
+            );
+            for (index, row) in diagnostic_rows.iter().enumerate() {
+                let _ = writeln!(
+                    svg,
+                    "<text x=\"18\" y=\"{}\" font-size=\"12\">{}</text>",
+                    diagnostics_y + (index as f32 + 2.0) * 18.0 - 4.0,
+                    xml(row)
+                );
+            }
         }
         for (index, source) in self.property_sources.iter().enumerate() {
             let _ = writeln!(

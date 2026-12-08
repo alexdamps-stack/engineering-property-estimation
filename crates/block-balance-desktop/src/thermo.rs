@@ -79,8 +79,10 @@ impl PropertyWorker {
         match std::thread::Builder::new()
             .name("block-properties".into())
             .spawn(move || {
-                let result = request.calculate();
-                let _ = sender.send(result);
+                if let Ok(result) = std::panic::catch_unwind(|| request.calculate()) {
+                    let _ = sender.send(result);
+                }
+                drop(sender);
                 ctx.request_repaint();
             }) {
             Ok(_) => {
@@ -339,7 +341,8 @@ pub fn stream_editor(
     state: &mut Option<StreamState>,
     package: Option<&ProcessPackage>,
 ) {
-    let inputs = state.get_or_insert_with(StreamState::default);
+    let mut draft = StreamState::default();
+    let inputs = state.as_mut().unwrap_or(&mut draft);
     let before = inputs.clone();
     optional_number(
         ui,
@@ -401,6 +404,9 @@ pub fn stream_editor(
         ui.label("Select a package in Process properties.");
     }
     if *inputs != before {
+        if state.is_none() {
+            *state = Some(draft);
+        }
         ui.ctx().request_repaint();
     }
 }

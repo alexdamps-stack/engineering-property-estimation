@@ -507,11 +507,8 @@ impl App {
                     ctx.theme() == egui::Theme::Dark,
                 ),
                 SearchOutcome::Run(Target::Item(id)) => {
-                    self.selected = Some(id);
-                    self.view = View::Diagram;
-                    if self.document.stage(id).is_some() {
-                        self.layout.inspector = true;
-                    }
+                    self.restore_focus = None;
+                    self.reveal_item(id);
                 }
             }
             return;

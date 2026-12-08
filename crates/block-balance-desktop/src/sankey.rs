@@ -172,10 +172,14 @@ impl SankeyView {
                                     (
                                         block.id,
                                         format!(
-                                            "{} · #{} · {}",
+                                            "{} · #{} · {}{}",
                                             block.caption(),
                                             block.id,
-                                            block_summary(chart, block)
+                                            block_summary(chart, block),
+                                            plotted_summary(chart, block)
+                                                .map_or_else(String::new, |summary| format!(
+                                                    " · {summary}"
+                                                ))
                                         ),
                                     )
                                 })
@@ -393,7 +397,11 @@ impl SankeyView {
             }
         } else if let Some(block) = chart.blocks.iter().find(|block| block.id == id) {
             let connected = || chart.ribbons.iter().filter(|r| r.from == id || r.to == id);
-            detail_title(ui, &block.caption(), &block_summary(chart, block), None);
+            ui.strong(block.caption());
+            ui.label(block_summary(chart, block));
+            if let Some(summary) = plotted_summary(chart, block) {
+                ui.label(summary);
+            }
             ui.horizontal(|ui| {
                 ui.menu_button("Connected flows", |ui| {
                     egui::ScrollArea::vertical()
@@ -680,14 +688,24 @@ fn block_name(chart: &Chart, id: Id) -> &str {
 }
 
 fn block_summary(chart: &Chart, block: &ChartBlock) -> String {
-    let [incoming, outgoing] = block.stage_balance.map_or_else(
-        || chart.block_rates(block.id).map(Some),
-        |balance| [balance.inlet, balance.outlet],
-    );
-    let rate = |value: Option<f64>| {
-        value.map_or_else(|| "Incomplete".into(), |value| chart.format_rate(value))
+    let [incoming, outgoing] = block
+        .balance_rates
+        .map(|rate| chart.format_balance_rate(rate));
+    let prefix = if chart.quantity == Quantity::Energy {
+        "Balance · "
+    } else {
+        ""
     };
-    format!("In {} · Out {}", rate(incoming), rate(outgoing))
+    format!("{prefix}In {incoming} · Out {outgoing}")
+}
+
+fn plotted_summary(chart: &Chart, block: &ChartBlock) -> Option<String> {
+    (chart.quantity == Quantity::Energy).then(|| {
+        let [incoming, outgoing] = chart
+            .block_rates(block.id)
+            .map(|rate| chart.format_rate(rate));
+        format!("Plotted subtotals · In {incoming} · Out {outgoing}")
+    })
 }
 
 fn material_reference<'a>(chart: &'a Chart, ribbon: &Ribbon) -> Option<&'a str> {
@@ -927,11 +945,14 @@ mod tests {
         let chart = Chart::new(&document, &document.evaluate(), Quantity::Energy);
         let ribbon = &chart.ribbons[0];
         assert_eq!([ribbon.from, ribbon.to], [b, a]);
+        let block = chart.blocks.iter().find(|block| block.id == b).unwrap();
+        assert_eq!(block.balance_rates, [Some(-5000.0), Some(0.0)]);
+        assert_eq!(chart.block_rates(b), [0.0, 5000.0]);
         let tooltip = ribbon_tooltip(&chart, ribbon);
         for expected in ["-5 kW", "A to B", "B to A", "Caloric basis A"] {
             assert!(tooltip.contains(expected), "{tooltip}");
         }
-        let harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().build_ui_state(
             |ui, (view, selection): &mut (SankeyView, Option<Id>)| {
                 view.details(ui, &chart, selection);
             },
@@ -945,6 +966,10 @@ mod tests {
         ] {
             harness.get_by_label(label);
         }
+        harness.state_mut().1 = Some(b);
+        harness.run();
+        harness.get_by_label("Balance · In -5 kW · Out 0 kW");
+        harness.get_by_label("Plotted subtotals · In 0 kW · Out 5 kW");
     }
 
     #[test]

@@ -549,14 +549,11 @@ impl App {
             self.stage_details(ui, evaluation, id);
             return;
         }
-        if let Some(stage) = self
-            .document
-            .stages()
-            .iter()
-            .find(|stage| stage.members.contains(&id))
+        if let Some(stage) =
+            block_balance::StageLayout::new(&self.document).stage_containing_item(id)
             && ui.link(format!("Open stage · {}", stage.name)).clicked()
         {
-            self.selected = Some(stage.id);
+            self.reveal_item(stage.id);
             return;
         }
         if let Some(block) = self.document.blocks.iter_mut().find(|block| block.id == id) {
@@ -649,9 +646,12 @@ impl App {
                     .iter()
                     .any(|block| block.id == flow.to && block.role == Role::Sink);
             let property_status = if self.document.energy_enabled
-                && (previous.energy() == Some(EnergySpec::FromState) || flow.utility.is_some())
+                && (previous.energy() == Some(EnergySpec::FromState)
+                    || (boundary_utility
+                        && flow.energy_kind.allows_thermal_utility()
+                        && flow.utility.is_some()))
             {
-                property_readout_status(self.property_worker.status(), evaluation, id)
+                property_readout_status(self.property_worker.status(), evaluation, flow)
             } else {
                 None
             };
@@ -986,10 +986,19 @@ impl App {
                 }
             });
         if let Some(id) = inspect {
-            self.selected = Some(id);
-            self.view = View::Diagram;
-            self.layout.inspector = true;
+            self.reveal_item(id);
         }
+    }
+
+    fn reveal_item(&mut self, id: Id) {
+        let stage = block_balance::StageLayout::new(&self.document)
+            .stage_containing_item(id)
+            .filter(|stage| stage.collapsed)
+            .map(|stage| stage.id);
+        self.diagram.reveal(stage);
+        self.selected = Some(id);
+        self.view = View::Diagram;
+        self.layout.inspector = true;
     }
 
     fn confirm(&mut self, ctx: &egui::Context) {
@@ -1147,6 +1156,7 @@ impl eframe::App for App {
         self.show_search(&ctx);
         self.shortcuts(&ctx);
         Panel::top("commands").show(ui, |ui| self.toolbar(ui));
+        self.property_worker.update(&self.document, &ctx);
         Panel::bottom("status").show(ui, |ui| {
             if let Some(message) = &self.feedback {
                 ui.label(message);
@@ -1173,7 +1183,6 @@ impl eframe::App for App {
                     ScrollArea::new([panel_width < 590.0, true]).show(ui, |ui| self.palette(ui));
                 });
         }
-        self.property_worker.update(&self.document, &ctx);
         let evaluation = self
             .document
             .evaluate_with_properties(self.property_worker.result());
@@ -1232,7 +1241,13 @@ impl eframe::App for App {
                         Some(opener),
                         ui.visuals().dark_mode,
                     ),
-                    Some(sankey::Action::OpenBlockFlow) => self.view = View::Diagram,
+                    Some(sankey::Action::OpenBlockFlow) => {
+                        if let Some(id) = self.selected {
+                            self.reveal_item(id);
+                        } else {
+                            self.view = View::Diagram;
+                        }
+                    }
                     Some(sankey::Action::OpenBalances) => self.view = View::Table,
                     None => {}
                 }
@@ -1622,24 +1637,29 @@ fn status_chip(ui: &mut Ui, label: &str) {
 fn property_readout_status(
     status: PropertyStatus,
     evaluation: &Evaluation,
-    id: Id,
+    flow: &block_balance::Flow,
 ) -> Option<(&'static str, Option<&'static str>)> {
     let properties = evaluation.properties();
     match status {
-        PropertyStatus::Idle => None,
+        PropertyStatus::Idle | PropertyStatus::Failed => None,
         PropertyStatus::Calculating => Some(("Calculating", None)),
         PropertyStatus::Stale => Some((
             "Stale",
             Some("Inputs changed. Waiting for new property results."),
         )),
-        PropertyStatus::Failed => {
-            Some(("Failed", Some("Retry properties to update these results.")))
-        }
         PropertyStatus::Current => {
-            let failed = properties.setup_error.is_some()
-                || properties.state(id).is_some_and(Result::is_err)
-                || properties.utility(id).is_some_and(Result::is_err);
-            Some((if failed { "Failed" } else { "Current" }, None))
+            let success = match flow.spec {
+                FlowSpec::Material {
+                    energy: Some(EnergySpec::FromState),
+                    ..
+                } => properties
+                    .state(flow.id)
+                    .map(Result::is_ok)
+                    .or_else(|| properties.setup_error.as_ref().map(|_| false)),
+                FlowSpec::Energy { .. } => properties.utility(flow.id).map(Result::is_ok),
+                _ => None,
+            };
+            success.map(|success| (if success { "Current" } else { "Failed" }, None))
         }
     }
 }
@@ -1806,19 +1826,72 @@ mod tests {
                     app
                 });
             let stage_label = format!("Process · Stage · #{stage}");
-            harness
-                .get_by_role_and_label(egui::Role::Button, &stage_label)
-                .click();
+            let flow_label = format!("Heated feed · #{internal}");
+            let canvas_label = format!("[M] Heated feed · Material flow · #{internal}");
+            for view in ["Mass Sankey", "Energy Sankey"] {
+                harness.get_by_label(view).click();
+                harness.run();
+                harness
+                    .get_by_role_and_label(egui::Role::Button, &stage_label)
+                    .click();
+                harness.run();
+                harness.get_by_label("Mass · Missing input");
+                harness.get_by_label("Energy · Missing input");
+                harness
+                    .get_by_role_and_label(egui::Role::Link, &flow_label)
+                    .click();
+                harness.run();
+                assert_eq!(harness.state().selected, Some(internal));
+                assert_eq!(harness.state().document, document);
+                assert!(harness.get_by_label("Block Flow canvas").is_focused());
+                harness.get_by_role_and_label(egui::Role::Button, &canvas_label);
+                harness.get_by_label("Flow name");
+                harness.get_by_label("Open stage · Process").click();
+                harness.run();
+                harness.get_by_label("Stage · Collapsed");
+                assert!(harness.query_by_label(&canvas_label).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn search_reveals_a_stage_member_and_internal_flow_in_canvas_only() {
+        let mut document = Document::example();
+        let members = document
+            .blocks
+            .iter()
+            .filter(|block| block.role == Role::Process)
+            .map(|block| block.id)
+            .collect();
+        document.add_stage("Process".into(), members).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(document.clone(), None, true);
+                app.layout = Layout::CANVAS_ONLY;
+                app
+            });
+        for (name, field, canvas_item) in [
+            ("Product split", "Block name", "Member of Process"),
+            ("Heated feed", "Flow name", "Material flow"),
+        ] {
+            harness.state_mut().layout = Layout::CANVAS_ONLY;
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
             harness.run();
-            harness.get_by_label("Mass · Missing input");
-            harness.get_by_label("Energy · Missing input");
-            harness
-                .get_by_role_and_label(egui::Role::Link, &format!("Heated feed · #{internal}"))
-                .click();
+            harness.event(egui::Event::Text(name.into()));
             harness.run();
-            assert_eq!(harness.state().selected, Some(internal));
-            assert!(harness.state().document.stage(stage).unwrap().collapsed);
-            harness.get_by_label("Flow name");
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            harness.get_by_label(field);
+            let canvas = harness.get_by_label("Block Flow canvas");
+            assert!(canvas.is_focused());
+            let description = canvas.accesskit_node().description().unwrap();
+            assert!(description.contains(name) && description.contains(canvas_item));
+            assert_eq!(harness.state().document, document);
+            harness.get_by_label("Open stage · Process").click();
+            harness.run();
+            harness.get_by_label("Stage · Collapsed");
         }
     }
 
@@ -2587,6 +2660,49 @@ mod tests {
     }
 
     #[test]
+    fn inspecting_an_absent_stream_state_stays_clean_through_undo() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("incomplete.balance.json");
+        let mut document = Document::example();
+        let feed = document
+            .flows
+            .iter_mut()
+            .find(|flow| flow.name == "Feed")
+            .unwrap();
+        let FlowSpec::Material { energy, .. } = &mut feed.spec else {
+            unreachable!()
+        };
+        *energy = Some(EnergySpec::FromState);
+        let id = feed.id;
+        document.save(&path).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(Some(path.clone())));
+        harness.state_mut().reveal_item(id);
+        harness.run();
+        assert_eq!(harness.state().document, document);
+        assert!(harness.state().history.undo_label().is_none());
+        assert!(harness.query_by_label("Unsaved").is_none());
+        harness.get_by_label("Set temperature").click();
+        harness.run();
+        let state = harness
+            .state()
+            .document
+            .flows
+            .iter()
+            .find(|flow| flow.id == id)
+            .unwrap();
+        assert_eq!(state.state.as_ref().unwrap().temperature_k, Some(298.15));
+        harness.get_by_label("Unsaved");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(harness.state().document, document);
+        assert!(harness.state().history.undo_label().is_none());
+        assert!(harness.query_by_label("Unsaved").is_none());
+        harness.get_by_label("Set temperature");
+    }
+
+    #[test]
     fn a_drag_and_a_continuous_text_edit_each_make_one_history_step() {
         let mut document = Document::default();
         let id = document
@@ -2900,6 +3016,56 @@ mod tests {
     }
 
     #[test]
+    fn sankey_finder_and_details_distinguish_an_unknown_outlet_from_zero() {
+        let mut document = Document::example();
+        let outlet = document
+            .flows
+            .iter_mut()
+            .find(|flow| flow.name == "Heated feed")
+            .unwrap();
+        let (block_id, flow_id) = (outlet.from, outlet.id);
+        let name = &document
+            .blocks
+            .iter()
+            .find(|block| block.id == block_id)
+            .unwrap()
+            .name;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(document.clone(), None, true);
+                app.view = View::Mass;
+                app
+            });
+        for theme in engineering_desktop_style::theme::ThemePreset::ALL {
+            harness.state_mut().preferences.theme = Some(theme);
+            for (rate, expected) in [(None, "Incomplete"), (Some(MassSpec::Fixed(0.0)), "0 kg/h")] {
+                let flow = harness
+                    .state_mut()
+                    .document
+                    .flows
+                    .iter_mut()
+                    .find(|flow| flow.id == flow_id)
+                    .unwrap();
+                let FlowSpec::Material { mass, .. } = &mut flow.spec else {
+                    unreachable!()
+                };
+                *mass = rate;
+                harness.run();
+                harness.get_by_label("Find in Sankey").click();
+                harness.run();
+                let totals = format!("In 1000 kg/h · Out {expected}");
+                harness
+                    .get_by_label(&format!("{name} · #{block_id} · {totals}"))
+                    .click();
+                harness.run();
+                harness.get_by_label(&totals);
+            }
+        }
+    }
+
+    #[test]
     fn block_library_opens_a_balanced_unit_example() {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1240.0, 770.0))
@@ -3074,5 +3240,96 @@ mod tests {
         harness.get_by_label("Energy Sankey").click();
         harness.run();
         harness.get_by_label("kW · Closed");
+    }
+
+    #[test]
+    fn utility_badges_use_the_selected_calculation_even_when_process_setup_fails() {
+        use block_balance::{UtilityEntry, UtilityService, UtilityState};
+
+        let mut document = Document::example();
+        let feed = document
+            .flows
+            .iter_mut()
+            .find(|flow| flow.name == "Feed")
+            .unwrap();
+        let FlowSpec::Material { energy, .. } = &mut feed.spec else {
+            unreachable!()
+        };
+        *energy = Some(EnergySpec::FromState);
+        let feed = feed.id;
+        let steam = document
+            .flows
+            .iter_mut()
+            .find(|flow| flow.name == "Utility heat")
+            .unwrap();
+        steam.spec = FlowSpec::Energy {
+            energy: Some(EnergySpec::FromUtility),
+        };
+        let mut entry = UtilityEntry::new(UtilityService::SteamHp);
+        entry.spec.supply = UtilityState::SaturatedSteam { pressure_pa: 1e6 };
+        entry.spec.return_state = UtilityState::SaturatedCondensate { pressure_pa: 1e6 };
+        entry.mass_rate_kg_s = Some(2.5);
+        steam.utility = Some(entry);
+        let steam = steam.id;
+        let evaluation = document.evaluate();
+        let duty = evaluation.rate(Quantity::Energy, steam).value().unwrap();
+        let duty = document
+            .display_units
+            .format_rate(Quantity::Energy, duty, Default::default());
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(document.clone(), None, true);
+                app
+            });
+        let wait_for_properties = |harness: &mut Harness<'_, App>| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            harness.step();
+            while harness.state().property_worker.result().is_none() {
+                assert!(harness.state().property_worker.error().is_none());
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Property worker did not finish"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                harness.step();
+            }
+            harness.run();
+        };
+        harness.state_mut().reveal_item(feed);
+        wait_for_properties(&mut harness);
+        harness.get_by_label("Failed");
+        harness.get_by_label("Select a process property package.");
+
+        harness.state_mut().reveal_item(steam);
+        harness.run();
+        harness.get_by_label("Current");
+        harness.get_by_label(&duty);
+        assert!(harness.query_by_label("Failed").is_none());
+
+        let flow = harness
+            .state_mut()
+            .document
+            .flows
+            .iter_mut()
+            .find(|flow| flow.id == steam)
+            .unwrap();
+        flow.utility.as_mut().unwrap().spec.supply =
+            UtilityState::SaturatedSteam { pressure_pa: 0.0 };
+        wait_for_properties(&mut harness);
+        let error = harness
+            .state()
+            .property_worker
+            .result()
+            .unwrap()
+            .utility(steam)
+            .unwrap()
+            .as_ref()
+            .unwrap_err()
+            .clone();
+        harness.get_by_label("Failed");
+        harness.get_by_label(&error);
+        assert!(harness.query_by_label("Current").is_none());
     }
 }

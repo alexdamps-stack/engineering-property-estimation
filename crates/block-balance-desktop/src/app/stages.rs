@@ -232,9 +232,7 @@ impl App {
         self.command_button(ui, toggle, false);
         self.command_button(ui, Command::UngroupStage, false);
         if let Some(item) = inspect {
-            self.selected = Some(item);
-            self.view = View::Diagram;
-            self.layout.inspector = true;
+            self.reveal_item(item);
         }
     }
 }
