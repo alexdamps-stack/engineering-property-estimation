@@ -60,8 +60,23 @@ impl PaletteEntry {
 
 struct PendingDelete {
     module: u32,
-    opener: Id,
+    return_focus: ReturnFocus,
     entering: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturnFocus {
+    Source(u32),
+    InspectorDelete(u32),
+    Card(u32),
+}
+
+impl ReturnFocus {
+    fn module(self) -> u32 {
+        match self {
+            Self::Source(id) | Self::InspectorDelete(id) | Self::Card(id) => id,
+        }
+    }
 }
 
 pub(crate) struct ModelBuilder {
@@ -82,7 +97,7 @@ pub(crate) struct ModelBuilder {
     module_to_reveal: Option<u32>,
     diagnostic_focus: Option<ModuleTarget>,
     source: Option<source::Draft>,
-    source_return_focus: Option<Id>,
+    return_focus: Option<ReturnFocus>,
 }
 
 enum Edit {
@@ -123,10 +138,10 @@ impl ModelBuilder {
             module_to_reveal: None,
             diagnostic_focus: None,
             source: None,
-            source_return_focus: None,
+            return_focus: None,
         };
         if let (Some(assembly), Some(target)) = (ed.module_assembly(unit), diagnostic) {
-            builder.locate_diagnostic(assembly, target, trigger);
+            builder.locate_diagnostic(assembly, target);
         }
         builder
     }
@@ -276,7 +291,7 @@ impl ModelBuilder {
             ZoomReset => self.set_zoom(1.0),
             EditModuleSource => {
                 if let Some(module) = self.selected.and_then(|id| instance(assembly, id)) {
-                    self.open_source(assembly, module, opener);
+                    self.open_source(assembly, module);
                 }
             }
             PlaceModule | ConnectModulePorts | DisconnectModulePorts => {
@@ -521,21 +536,40 @@ impl ModelBuilder {
                         self.inspector(ui, ed, &assembly, &palette, status, &mut edit)
                     });
             }
-            self.canvas(ui, &assembly, &positions, &mut edit);
-            if let Some(opener) = self.source_return_focus.take() {
-                if let Some(response) = ui.ctx().read_response(opener) {
-                    response.request_focus();
-                } else if let Some(menu) = inspector_menu {
-                    let popup = egui::Popup::default_response_id(&menu);
-                    if egui::Popup::is_id_open(ui.ctx(), popup) || opener == Id::NULL {
-                        menu.request_focus();
-                    } else {
-                        egui::Popup::open_id(ui.ctx(), popup);
-                        self.source_return_focus = Some(opener);
-                        ui.ctx().request_repaint();
+            if !wide && let Some(module) = self.selected.and_then(|id| instance(&assembly, id)) {
+                egui::Panel::bottom(ui.scope_id().with("selected_module_detail")).show(ui, |ui| {
+                    ScrollArea::vertical().max_height(68.0).show(ui, |ui| {
+                        section_heading(ui, &module.name);
+                        ui.horizontal_wrapped(|ui| {
+                            for port in module.kind.ports() {
+                                ui.label(format!(
+                                    "{} {}",
+                                    direction_label(port.direction),
+                                    port_label(port.port)
+                                ));
+                            }
+                        });
+                    });
+                });
+            }
+            let mut graph_fallback = false;
+            if ui.is_enabled()
+                && let Some(target) = self.return_focus.take()
+            {
+                if matches!(target, ReturnFocus::InspectorDelete(_))
+                    && let Some(menu) = inspector_menu
+                {
+                    menu.request_focus();
+                    ui.ctx().request_repaint();
+                } else {
+                    graph_fallback = true;
+                    if instance(&assembly, target.module()).is_some() {
+                        self.module_to_reveal = Some(target.module());
+                        self.view.reveal_focus(target.module());
                     }
                 }
             }
+            self.canvas(ui, &assembly, &positions, &mut edit, graph_fallback);
         }
         self.show_command_dialog(ui.ctx(), &assembly, &palette, &mut edit);
         self.confirm_delete(ui.ctx(), &assembly, &mut edit);
@@ -560,7 +594,7 @@ impl ModelBuilder {
                 .accessible_name(format!("Locate module {}: {message}", target.module));
             theme.focus_outline(ui, &response, -1.0);
             if response.clicked() && !self.has_dirty_source() {
-                self.locate_diagnostic(assembly, target, response.id);
+                self.locate_diagnostic(assembly, target);
                 ui.ctx().request_repaint();
             }
         } else {
@@ -568,12 +602,7 @@ impl ModelBuilder {
         }
     }
 
-    fn locate_diagnostic(
-        &mut self,
-        assembly: &ModuleAssemblySpec,
-        target: ModuleTarget,
-        opener: Id,
-    ) {
+    fn locate_diagnostic(&mut self, assembly: &ModuleAssemblySpec, target: ModuleTarget) {
         self.select_module(Some(target.module));
         self.module_to_reveal = Some(target.module);
         self.diagnostic_focus = None;
@@ -586,9 +615,6 @@ impl ModelBuilder {
                 draft.reveal_line = Some(line);
             } else {
                 self.source = source::draft_for_diagnostic(assembly, target.module, line);
-                if let Some(draft) = &mut self.source {
-                    draft.opener = Some(opener);
-                }
             }
         } else {
             self.source = None;
@@ -783,19 +809,29 @@ impl ModelBuilder {
         }
         self.source_actions(ui, assembly, module, catalog, edit);
         let delete = ui.button("Delete module");
+        self.restore_inspector_focus(ui, &delete, ReturnFocus::InspectorDelete(module.id));
         if delete.clicked() {
-            self.request_delete(assembly, module.id, delete.id, edit);
+            self.request_delete(assembly, ReturnFocus::InspectorDelete(module.id), edit);
             ui.close();
+        }
+    }
+
+    fn restore_inspector_focus(&mut self, ui: &Ui, response: &egui::Response, target: ReturnFocus) {
+        if self.return_focus == Some(target) && response.enabled() && !ui.is_sizing_pass() {
+            self.return_focus = None;
+            response.request_focus();
+            response.scroll_to_me(None);
+            ui.ctx().request_repaint();
         }
     }
 
     fn request_delete(
         &mut self,
         assembly: &ModuleAssemblySpec,
-        module: u32,
-        opener: Id,
+        return_focus: ReturnFocus,
         edit: &mut Option<Edit>,
     ) {
+        let module = return_focus.module();
         if assembly
             .links
             .iter()
@@ -803,11 +839,12 @@ impl ModelBuilder {
         {
             self.pending_delete = Some(PendingDelete {
                 module,
-                opener,
+                return_focus,
                 entering: true,
             });
         } else {
             *edit = Some(Edit::Delete(module));
+            self.return_focus = Some(return_focus);
         }
     }
 
@@ -855,11 +892,10 @@ impl ModelBuilder {
         let (cancel, delete) = dialog.inner;
         if delete {
             *edit = Some(Edit::Delete(id));
-        } else if cancel || dialog.should_close() {
-            ctx.memory_mut(|mem| mem.request_focus(pending.opener));
-        } else {
+        } else if !cancel && !dialog.should_close() {
             return;
         }
+        self.return_focus = Some(pending.return_focus);
         self.pending_delete = None;
         ctx.request_repaint();
     }
@@ -988,7 +1024,7 @@ impl ModelBuilder {
         edit: Edit,
     ) {
         let mut group = None;
-        let close_source = matches!(&edit, Edit::SaveSource(..));
+        let mut saved_source = None;
         let label = match edit {
             Edit::LoadStarter => {
                 let definitions = std::mem::take(&mut assembly.definitions);
@@ -1089,6 +1125,7 @@ impl ModelBuilder {
                     self.reject(Some(draft.module), &error);
                     return;
                 }
+                saved_source = Some(draft.module);
                 "save module definition"
             }
             Edit::Replace(id, entry) => {
@@ -1106,8 +1143,8 @@ impl ModelBuilder {
         match ed.edit_module_assembly(self.unit, assembly, positions, label, group) {
             Ok(()) => {
                 self.rejection = None;
-                if close_source {
-                    self.source = None;
+                if let Some(module) = saved_source {
+                    self.close_source(module);
                 }
             }
             Err(error) => self.reject(self.selected, &error),

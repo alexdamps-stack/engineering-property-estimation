@@ -1,4 +1,4 @@
-use eframe::egui::{self, Id, RichText, ScrollArea, TextEdit, Ui};
+use eframe::egui::{self, RichText, ScrollArea, TextEdit, Ui};
 use flowsheet_core::units::simple_logical::module_assembly::{
     MAX_MODULE_SOURCE_BYTES, MODULE_INTERFACE_VERSION, ModuleAssemblySpec, ModuleDefinition,
     ModuleImplementation, ModuleInstance, ModuleKind, SourceDiagnostic,
@@ -8,7 +8,8 @@ use flowsheet_core::units::simple_logical::{
 };
 
 use super::{
-    Edit, ModelBuilder, PaletteEntry, direction_label, instance, next_id, port_label, replace,
+    Edit, ModelBuilder, PaletteEntry, ReturnFocus, direction_label, instance, next_id, port_label,
+    replace,
 };
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
@@ -30,7 +31,6 @@ pub(super) struct Draft {
     definition: Option<u32>,
     content: DraftContent,
     original: DraftContent,
-    pub(super) opener: Option<Id>,
     pub(super) reveal_line: Option<usize>,
 }
 
@@ -67,7 +67,6 @@ impl Draft {
             definition: definition.map(|definition| definition.id),
             original: content.clone(),
             content,
-            opener: None,
             reveal_line: None,
         }
     }
@@ -151,12 +150,7 @@ pub(super) fn save(
 }
 
 impl ModelBuilder {
-    pub(super) fn open_source(
-        &mut self,
-        assembly: &ModuleAssemblySpec,
-        module: &ModuleInstance,
-        opener: Id,
-    ) {
+    pub(super) fn open_source(&mut self, assembly: &ModuleAssemblySpec, module: &ModuleInstance) {
         let definition = match module.kind {
             ModuleKind::Authored { definition } => assembly
                 .definitions
@@ -164,9 +158,13 @@ impl ModelBuilder {
                 .find(|item| item.id == definition),
             _ => None,
         };
-        let mut draft = Draft::new(module.id, definition);
-        draft.opener = Some(opener);
-        self.source = Some(draft);
+        self.source = Some(Draft::new(module.id, definition));
+    }
+
+    pub(super) fn close_source(&mut self, module: u32) {
+        self.select_module(Some(module));
+        self.return_focus = Some(ReturnFocus::Source(module));
+        self.source = None;
     }
 
     pub(super) fn source_actions(
@@ -192,8 +190,9 @@ impl ModelBuilder {
             "Fork heat-transfer law"
         };
         let opener = ui.button(label);
+        self.restore_inspector_focus(ui, &opener, ReturnFocus::Source(module.id));
         if opener.clicked() {
-            self.open_source(assembly, module, opener.id);
+            self.open_source(assembly, module);
             ui.close();
         }
         ui.menu_button("Replace module", |ui| {
@@ -343,9 +342,8 @@ impl ModelBuilder {
             source_interface(ui, draft.content.implementation);
         });
         if cancel {
-            self.selected = Some(draft.module);
-            self.source_return_focus = Some(draft.opener.unwrap_or(Id::NULL));
-            self.source = None;
+            let module = draft.module;
+            self.close_source(module);
             ui.ctx().request_repaint();
         }
     }
