@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import json
 import math
 import os
 from pathlib import Path
@@ -292,6 +293,11 @@ def main():
         try:
             ui = Workflow(desktop, process)
             ui.find(example.name)
+            ui.click("Help")
+            desktop.choose(ui.find("Quick start"))
+            ui.find("Open Basic balance")
+            ui.find("Draw a new balance")
+            ui.click("Close guide")
             ui.click("New")
             ui.find("Untitled balance")
 
@@ -341,6 +347,18 @@ def main():
             ui.find(project.name)
             ui.click("Balance Table")
             ui.find("Overall energy · Closed")
+
+            legacy = report / "version-seven.blockflow"
+            legacy_bytes = example.read_bytes().replace(b'"format_version": 8', b'"format_version": 7')
+            assert json.loads(legacy_bytes)["format_version"] == 7
+            legacy.write_bytes(legacy_bytes)
+            ui.click("Open…")
+            desktop.file_dialog("Open balance", legacy)
+            ui.find("Opened format 7. Saving updates this file to format 8.")
+            copy = report / "version-eight-copy.blockflow"
+            ui.save_to("Save as copy…", "Save balance copy", copy)
+            assert legacy.read_bytes() == legacy_bytes
+            assert json.loads(copy.read_bytes())["format_version"] == 8
         finally:
             process.terminate()
             process.wait(timeout=10)
@@ -356,7 +374,8 @@ def main():
         process.terminate()
         process.wait(timeout=10)
     (report / "ui-status.txt").write_text(
-        "Passed New → Draw → Balance → Export → Save → Open in the packaged app.\n",
+        "Passed offline Quick start, New → Draw → Balance → Export → Save → Open, "
+        "and Save as copy in the packaged app.\n",
         encoding="utf-8",
     )
 

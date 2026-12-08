@@ -1,4 +1,5 @@
 pub(crate) mod commands;
+mod quick_start;
 mod stages;
 
 use std::path::PathBuf;
@@ -89,6 +90,7 @@ pub struct App {
     tracked: Document,
     history: EditHistory<Document, egui::Id>,
     path: Option<PathBuf>,
+    source_version: Option<u32>,
     selected: Option<Id>,
     start: Option<Id>,
     end: Option<Id>,
@@ -108,6 +110,7 @@ pub struct App {
     focus_document: bool,
     fallback_focus: Option<egui::Id>,
     search: Option<SearchDialog>,
+    quick_start_focus: Option<DialogFocus>,
     stage_dialog: Option<stages::StageDialog>,
     feedback: Option<String>,
     allow_close: bool,
@@ -125,6 +128,7 @@ impl App {
             tracked: Document::default(),
             history: EditHistory::default(),
             path: None,
+            source_version: None,
             selected: None,
             start: None,
             end: None,
@@ -144,6 +148,7 @@ impl App {
             focus_document: false,
             fallback_focus: None,
             search: None,
+            quick_start_focus: None,
             stage_dialog: None,
             feedback: None,
             allow_close: false,
@@ -165,8 +170,11 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
-        match Document::open(&path) {
-            Ok(document) => self.replace(document, Some(path), true),
+        match Document::open_with_source_version(&path) {
+            Ok((document, version)) => {
+                self.replace(document, Some(path), true);
+                self.source_version = (version < Document::FORMAT_VERSION).then_some(version);
+            }
             Err(error) => self.feedback = Some(format!("Open failed: {error}")),
         }
     }
@@ -182,6 +190,7 @@ impl App {
         self.history = EditHistory::default();
         self.focus_document = true;
         self.path = path;
+        self.source_version = None;
         self.selected = None;
         self.start = None;
         self.end = None;
@@ -288,6 +297,58 @@ impl App {
             self.path.clone()
         };
         let Some(path) = path else { return false };
+        self.save_to(path)
+    }
+
+    fn save_migration_copy(&mut self, path: PathBuf) -> bool {
+        if self.path.as_ref().is_some_and(|original| {
+            *original == path
+                || original
+                    .canonicalize()
+                    .ok()
+                    .zip(path.canonicalize().ok())
+                    .is_some_and(|(original, copy)| original == copy)
+        }) {
+            self.feedback = Some("Choose a different file for the copy.".into());
+            return false;
+        }
+        self.save_to(path)
+    }
+
+    fn migration_notice(&mut self, ui: &mut Ui) {
+        let Some(version) = self.source_version else {
+            return;
+        };
+        let target = Document::FORMAT_VERSION;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "Opened format {version}. Saving updates this file to format {target}."
+            ));
+            let copy = ui
+                .button("Save as copy…")
+                .on_hover_text("Keep the original file in its older format.");
+            if copy.clicked() {
+                let mut dialog = FileDialog::new()
+                    .set_title("Save balance copy")
+                    .set_file_name("project-copy.blockflow")
+                    .add_filter("Block Flow document", &["blockflow", "balance.json"]);
+                if let Some(directory) = self
+                    .path
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .filter(|directory| !directory.as_os_str().is_empty())
+                {
+                    dialog = dialog.set_directory(directory);
+                }
+                self.restore_focus = Some(DialogFocus::new(Some(copy.id)));
+                if let Some(path) = dialog.save_file() {
+                    self.save_migration_copy(path);
+                }
+            }
+        });
+    }
+
+    fn save_to(&mut self, path: PathBuf) -> bool {
         match self.document.save(&path) {
             Ok(()) => {
                 // Keep history across saves, with dirty state based on the saved contents.
@@ -295,6 +356,7 @@ impl App {
                 self.history.keep_group(None);
                 self.feedback = Some(format!("Saved {}", path.display()));
                 self.path = Some(path);
+                self.source_version = None;
                 true
             }
             Err(error) => {
@@ -1173,6 +1235,7 @@ impl eframe::App for App {
         Panel::top("commands").show(ui, |ui| self.toolbar(ui));
         self.property_worker.update(&self.document, &ctx);
         Panel::bottom("status").show(ui, |ui| {
+            self.migration_notice(ui);
             if let Some(message) = &self.feedback {
                 ui.label(message);
             }
@@ -1349,6 +1412,7 @@ impl eframe::App for App {
             focus.restore(&ctx, self.fallback_focus);
         }
         self.confirm(&ctx);
+        self.show_quick_start(&ctx);
         if let Some(mut focus) = self.preferences_focus.take() {
             let before = self.document.display_units.clone();
             let closed = self
@@ -1760,6 +1824,144 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn legacy_open_is_clean_and_saving_a_copy_keeps_the_original() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("legacy.blockflow");
+        let copy = directory.path().join("copy.blockflow");
+        let legacy = Document::example()
+            .to_json()
+            .unwrap()
+            .replace("\"format_version\": 8", "\"format_version\": 7");
+        std::fs::write(&original, &legacy).unwrap();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(Some(original.clone())));
+        let notice = "Opened format 7. Saving updates this file to format 8.";
+        h.get_by_label(notice);
+        h.get_by_role_and_label(egui::Role::Button, "Save as copy…");
+        assert_eq!(h.state().saved, h.state().document);
+        assert!(h.query_by_label("Unsaved").is_none());
+        assert!(!h.state_mut().save_migration_copy(original.clone()));
+        assert!(h.state_mut().save_migration_copy(copy.clone()));
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), legacy);
+        let (document, version) = Document::open_with_source_version(&copy).unwrap();
+        assert_eq!(version, 8);
+        assert_eq!(document, Document::example());
+        h.run();
+        assert!(h.query_by_label(notice).is_none());
+
+        h.state_mut().open(copy);
+        h.run();
+        assert!(h.query_by_label("Save as copy…").is_none());
+    }
+
+    #[test]
+    fn quick_start_opens_from_help_and_returns_focus_across_themes() {
+        use engineering_desktop_style::theme::ThemePreset;
+
+        for theme in std::iter::once(None).chain(ThemePreset::ALL.into_iter().map(Some)) {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(850.0, 600.0))
+                .build_eframe(|_| {
+                    let mut app = App::new(None);
+                    app.preferences.theme = theme;
+                    app
+                });
+            h.get_by_label("Help").click();
+            h.run();
+            h.get_by_role_and_label(egui::Role::MenuItem, "Quick start")
+                .focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            let guide = h.get_by_role_and_label(egui::Role::Dialog, "Quick start");
+            guide.get_by_label("Open Basic balance");
+            guide.get_by_label("Draw a new balance");
+            assert!(guide.get_by_label("Close guide").is_focused());
+            h.key_press(egui::Key::PageDown);
+            h.run();
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(
+                h.query_by_role_and_label(egui::Role::Dialog, "Quick start")
+                    .is_none()
+            );
+            assert!(h.get_by_label("Help").is_focused());
+            assert_eq!(h.state().saved, h.state().document);
+        }
+    }
+
+    #[test]
+    fn quick_start_rates_close_a_new_balance() {
+        fn click(h: &mut Harness<'_, App>, label: &str) {
+            h.get_by_label(label).click();
+            h.run();
+        }
+
+        fn select(h: &mut Harness<'_, App>, combo: &str, choice: &str) {
+            h.get_by_role_and_label(egui::Role::ComboBox, combo).click();
+            h.run();
+            click(h, choice);
+        }
+
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| App::new(None));
+        for label in ["Add source", "Add process block", "Add sink"] {
+            click(&mut h, label);
+        }
+        select(&mut h, "From", "Source 1 · #1");
+        select(&mut h, "To", "Process block 2 · #2");
+        click(&mut h, "Add material flow");
+        select(&mut h, "Mass", "Fixed rate");
+        h.get_by_role_and_label(egui::Role::SpinButton, "Mass rate")
+            .set_value_accesskit(3600.0);
+        h.run();
+        select(&mut h, "From", "Process block 2 · #2");
+        select(&mut h, "To", "Sink 3 · #3");
+        click(&mut h, "Add material flow");
+        select(&mut h, "Mass", "Remainder");
+        click(&mut h, "Balance Table");
+        h.get_by_label("Overall mass · Closed");
+        click(&mut h, "Block Flow");
+        click(&mut h, "Track energy");
+        h.get_by_label("Material energy reference").focus();
+        h.run();
+        h.event(egui::Event::Text("Example basis".into()));
+        h.run();
+        for (index, choice) in ["Fixed rate", "Remainder"].into_iter().enumerate() {
+            let flow = &h.state().document.flows[index];
+            let label = format!(
+                "[M] {} · 3600 kg/h · Material flow · #{}",
+                flow.name, flow.id
+            );
+            h.get_by_role_and_label(egui::Role::Button, &label)
+                .click_accesskit();
+            h.run();
+            select(&mut h, "Energy", choice);
+            if index == 0 {
+                h.get_by_role_and_label(egui::Role::SpinButton, "Energy rate")
+                    .set_value_accesskit(10.0);
+                h.run();
+            }
+        }
+        click(&mut h, "Balance Table");
+        h.get_by_label("Overall mass · Closed");
+        h.get_by_label("Overall energy · Closed");
+        assert!(
+            !h.get_by_label("Export CSV…")
+                .accesskit_node()
+                .data()
+                .is_disabled()
+        );
+        for view in ["Mass Sankey", "Energy Sankey"] {
+            click(&mut h, view);
+            let svg = h.get_by_label("Export SVG…");
+            assert!(!svg.accesskit_node().data().is_disabled());
+        }
+    }
 
     #[test]
     fn diagram_context_menus_support_keyboard_and_accesskit_targets() {

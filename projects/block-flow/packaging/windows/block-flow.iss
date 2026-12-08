@@ -37,6 +37,7 @@ ChangesAssociations=yes
 [Files]
 Source: "{#StageDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\quick-start.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\notices\*"; DestDir: "{app}\notices"; Flags: ignoreversion
 
 [Icons]

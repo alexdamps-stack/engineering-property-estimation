@@ -26,6 +26,7 @@ mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal" "$HOME/app"
 printf '[preferred]\ndefault=gtk\n' >"$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
 tar -xzf "$archive" -C "$HOME/app" --strip-components=1
+test -s "$HOME/app/quick-start.md"
 launcher="$HOME/app/block-flow"
 
 "$launcher" --self-test "$report"

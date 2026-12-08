@@ -16,6 +16,7 @@ def main():
     notices = args.stage / "notices"
     notices.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(packaging / "README.md", args.stage / "README.md")
+    shutil.copyfile(packaging.parent / "docs" / "quick-start.md", args.stage / "quick-start.md")
     for source, name in [
         ("LICENSE", "LICENSE"),
         (packaging / "NOTICE.txt", "NOTICE.txt"),
