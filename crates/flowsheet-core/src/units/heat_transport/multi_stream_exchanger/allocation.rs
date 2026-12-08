@@ -176,6 +176,7 @@ fn terminal_capacity(
     if pass.direction.allows_duty(duty) {
         return Ok((
             MaterialStream {
+                particles: Vec::new(),
                 molar_flow_mol_s: flow,
                 state: Some(outlet),
             },

@@ -11,6 +11,8 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
   homogeneous water with fully dissociated NaCl.
   `thermo-data` also characterises petroleum pseudo-components from assay
   data (Tb, SG; [pseudo-components](pseudo-components-status.md)).
+  Dry solid caloric methods use a separate [particle constituent catalog and
+  project data](particle-material-streams.md).
 - `thermo-solvers` implements Rachford–Rice, TPD stability, two-phase TP/PH
   flash and pure saturation ([A4 status](a4-status.md)), native GERG density
   inversion and TP/PH flash, NRTL bubble/dew and flash, and bounded PR/PR-BM
@@ -23,7 +25,10 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
 - `property-packages` supplies the immutable flowsheet packages behind the
   `FlowsheetPackage` interface: cubic (PR, PR-BM, SRK), NRTL-IG, GERG-2008,
   EOS-CG-2021 and [Aqueous-Henry-IG](aqueous-henry-status.md) for molecular gas
-  solubility in dilute water. Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`
+  solubility in dilute water. [KCl-Brine](kcl-brine-status.md) evaluates
+  component-resolved aqueous KCl streams on a bounded homogeneous TP/PH
+  branch with a caloric reference shared by dry KCl.
+  Cubic and NRTL-IG also provide the three-phase `vlle_tp`/`vlle_ph`
   operations; the others return `UnsupportedCapability`. The cubic packages also accept characterised petroleum
   pseudo-components (#229). Each retains model, interaction, data and caloric-reference
   metadata. Phase viscosity, thermal conductivity and surface tension come
@@ -37,7 +42,8 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
 - `flowsheet-core` holds a GUI-independent topology and sequential calculation
   engine: units, ports, material streams, specifications, balances and
   diagnostics ([A8 record](a8-status.md)), with tear-stream recycle solving
-  ([A10](a10-status.md)).
+  ([A10](a10-status.md)). [Particle streams](particle-material-streams.md)
+  carry independent free-carrier, dry-solid and retained-liquid inventories.
 - `flowsheet-project` holds the versioned project file, package selection,
   result snapshots and per-unit result invalidation for the editor
   ([A9](a9-status.md)). It is independent of any GUI framework.

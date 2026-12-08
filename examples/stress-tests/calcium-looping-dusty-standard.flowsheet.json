@@ -1,0 +1,1088 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR",
+    "components": [
+      "carbon-dioxide",
+      "hydrogen",
+      "methane",
+      "water",
+      "nitrogen",
+      "oxygen",
+      "carbon-monoxide",
+      "sulfur-dioxide"
+    ],
+    "kij": [
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "interaction_source": "Explicit zero-interaction screening assumption for dilute SO2 flue gas and reverse water-gas shift.",
+    "ph_minimum_temperature_k": 300,
+    "ph_maximum_temperature_k": 600
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Sulfur-bearing wet flue gas",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 100,
+        "temperature_k": 410,
+        "pressure_pa": 112000
+      }
+    },
+    {
+      "id": 2,
+      "kind": "cooler",
+      "tag": "Recovered CO₂ cooler",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 410
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 5,
+      "kind": "carbonator",
+      "tag": "Carbonator",
+      "spec": {
+        "type": "solids",
+        "unit": {
+          "kind": "carbonator",
+          "temperature_k": 875,
+          "oxide_utilization": 0.24,
+          "sulfate_removal": 0.92,
+          "nitrogen_carryover": 0.0025
+        }
+      }
+    },
+    {
+      "id": 7,
+      "kind": "product",
+      "tag": "Treated stack gas",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 8,
+      "kind": "feed",
+      "tag": "Hydrogen supply",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 5,
+        "temperature_k": 380,
+        "pressure_pa": 112000
+      }
+    },
+    {
+      "id": 10,
+      "kind": "mixer",
+      "tag": "Makeup mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 11,
+      "kind": "mixer",
+      "tag": "Recycle mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 12,
+      "kind": "conversion_reactor",
+      "tag": "Reverse shift",
+      "spec": {
+        "type": "conversion_reactor",
+        "thermal": {
+          "outlet_temperature_k": 590
+        },
+        "pressure_drop_pa": 0,
+        "reactions": [
+          {
+            "coefficients": [
+              {
+                "component": "carbon-dioxide",
+                "coefficient": -1
+              },
+              {
+                "component": "hydrogen",
+                "coefficient": -1
+              },
+              {
+                "component": "carbon-monoxide",
+                "coefficient": 1
+              },
+              {
+                "component": "water",
+                "coefficient": 1
+              }
+            ],
+            "extent": {
+              "conversion": {
+                "key": "carbon-dioxide",
+                "fraction": 0.12
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "kind": "component_splitter",
+      "tag": "CO polishing",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "component_splitter",
+          "overhead_recovery": {
+            "carbon-dioxide": 0.0007,
+            "hydrogen": 0.001,
+            "methane": 0,
+            "water": 0.0001,
+            "nitrogen": 0.001,
+            "oxygen": 0.001,
+            "carbon-monoxide": 0.94,
+            "sulfur-dioxide": 0
+          }
+        }
+      }
+    },
+    {
+      "id": 14,
+      "kind": "splitter",
+      "tag": "Reject divider",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.25
+      }
+    },
+    {
+      "id": 15,
+      "kind": "product",
+      "tag": "Utilization gas purge",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 16,
+      "kind": "product",
+      "tag": "CO product",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 17,
+      "kind": "energy_source",
+      "tag": "Calciner heat supply",
+      "spec": {
+        "type": "energy_source",
+        "duty": "calculated"
+      }
+    },
+    {
+      "id": 18,
+      "kind": "energy_sink",
+      "tag": "Carbonator heat exchange",
+      "spec": {
+        "type": "energy_sink"
+      }
+    },
+    {
+      "id": 19,
+      "kind": "energy_sink",
+      "tag": "Carbonator gas conditioning",
+      "spec": {
+        "type": "energy_sink"
+      }
+    },
+    {
+      "id": 20,
+      "kind": "calciner",
+      "tag": "Calciner",
+      "spec": {
+        "type": "solids",
+        "unit": {
+          "kind": "calciner",
+          "temperature_k": 1210,
+          "pressure_pa": 112000,
+          "calcination": 0.985
+        }
+      }
+    },
+    {
+      "id": 21,
+      "kind": "solids_separator",
+      "tag": "Sorbent recovery",
+      "spec": {
+        "type": "solids",
+        "unit": {
+          "kind": "solids_separator",
+          "solids_recovery": 0.96
+        }
+      }
+    },
+    {
+      "id": 22,
+      "kind": "recycle_block",
+      "tag": "Sorbent recycle",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "recycle_block"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "kind": "feed",
+      "tag": "Fresh CaO",
+      "spec": {
+        "type": "particle_feed",
+        "feed": {
+          "carrier_molar_flow_mol_s": 0,
+          "populations": [
+            {
+              "name": "Calcium sorbent",
+              "temperature_k": 298.15,
+              "dry_constituents": [
+                {
+                  "component": "calcium_oxide",
+                  "class_mass_kg_s": [
+                    0.04710468
+                  ],
+                  "properties": {
+                    "source": "Calcium looping screening data (see calcium-looping.md)",
+                    "temperature_range_k": [
+                      298.15,
+                      1273.15
+                    ],
+                    "cp_j_kg_k": 891.6311500258573,
+                    "formation_enthalpy_j_kg": -11325320.541398434
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 24,
+      "kind": "product",
+      "tag": "Sorbent purge",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 25,
+      "kind": "energy_sink",
+      "tag": "Calciner gas conditioning",
+      "spec": {
+        "type": "energy_sink"
+      }
+    },
+    {
+      "id": 26,
+      "kind": "cooler",
+      "tag": "Stack conditioning",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 410
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 27,
+      "kind": "feed",
+      "tag": "Fly ash challenge feed",
+      "spec": {
+        "type": "particle_feed",
+        "feed": {
+          "carrier_molar_flow_mol_s": 0,
+          "populations": [
+            {
+              "name": "Fly ash surrogate",
+              "temperature_k": 410,
+              "mesh_edges_m": [
+                0,
+                4e-06,
+                1.6e-05,
+                4.8e-05
+              ],
+              "dry_constituents": [
+                {
+                  "component": "fly_ash_surrogate",
+                  "class_mass_kg_s": [
+                    8e-05,
+                    0.00014,
+                    0.00018
+                  ],
+                  "properties": {
+                    "source": "Synthetic fly ash challenge values for dry-collection stress test",
+                    "temperature_range_k": [
+                      298.15,
+                      450
+                    ],
+                    "cp_j_kg_k": 800,
+                    "density_kg_m3": 2300
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 28,
+      "kind": "mixer",
+      "tag": "Dust addition",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 29,
+      "kind": "cyclone",
+      "tag": "Cyclone screening",
+      "spec": {
+        "type": "solids",
+        "unit": {
+          "kind": "cyclone",
+          "body_diameter_m": 1.3725,
+          "gas_outlet_diameter_m": 0.684,
+          "inlet_height_m": 0.684,
+          "inlet_width_m": 0.2745,
+          "vortex_finder_immersion_m": 0.684,
+          "total_height_m": 5.49,
+          "cylinder_height_m": 2.0565,
+          "dust_outlet_diameter_m": 0.513,
+          "gas_viscosity_pa_s": 2.3e-05
+        }
+      }
+    },
+    {
+      "id": 30,
+      "kind": "baghouse",
+      "tag": "Baghouse",
+      "spec": {
+        "type": "solids",
+        "unit": {
+          "kind": "baghouse",
+          "pressure_drop_pa": 650,
+          "mesh_edges_m": [
+            0,
+            4e-06,
+            1.6e-05,
+            4.8e-05
+          ],
+          "capture_by_bin": [
+            0.85,
+            0.95,
+            0.98
+          ]
+        }
+      }
+    },
+    {
+      "id": 31,
+      "kind": "electrostatic_precipitator",
+      "tag": "Electrostatic precipitator",
+      "spec": {
+        "type": "solids",
+        "unit": {
+          "kind": "electrostatic_precipitator",
+          "pressure_drop_pa": 140,
+          "mesh_edges_m": [
+            0,
+            4e-06,
+            1.6e-05,
+            4.8e-05
+          ],
+          "capture_by_bin": [
+            0.55,
+            0.75,
+            0.9
+          ]
+        }
+      }
+    },
+    {
+      "id": 32,
+      "kind": "product",
+      "tag": "Cyclone catch",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 33,
+      "kind": "product",
+      "tag": "Baghouse catch",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 34,
+      "kind": "product",
+      "tag": "ESP catch",
+      "spec": {
+        "type": "product"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "Wet flue gas",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "Recovered CO₂ at 500 K",
+      "from": {
+        "unit": 20,
+        "port": 1
+      },
+      "to": {
+        "unit": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Carbonator off-gas",
+      "from": {
+        "unit": 5,
+        "port": 3
+      },
+      "to": {
+        "unit": 26,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "name": "Utilization CO₂ feed",
+      "from": {
+        "unit": 2,
+        "port": 1
+      },
+      "to": {
+        "unit": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "H2 feed",
+      "from": {
+        "unit": 8,
+        "port": 0
+      },
+      "to": {
+        "unit": 10,
+        "port": 1
+      }
+    },
+    {
+      "id": 8,
+      "name": "Fresh charge",
+      "from": {
+        "unit": 10,
+        "port": 2
+      },
+      "to": {
+        "unit": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "Reactor charge",
+      "from": {
+        "unit": 11,
+        "port": 2
+      },
+      "to": {
+        "unit": 12,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "name": "Reactor effluent",
+      "from": {
+        "unit": 12,
+        "port": 1
+      },
+      "to": {
+        "unit": 13,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "name": "Purified product",
+      "from": {
+        "unit": 13,
+        "port": 1
+      },
+      "to": {
+        "unit": 16,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "name": "Reject",
+      "from": {
+        "unit": 13,
+        "port": 2
+      },
+      "to": {
+        "unit": 14,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "name": "Recycle",
+      "from": {
+        "unit": 14,
+        "port": 1
+      },
+      "to": {
+        "unit": 11,
+        "port": 1
+      }
+    },
+    {
+      "id": 14,
+      "name": "Purge",
+      "from": {
+        "unit": 14,
+        "port": 2
+      },
+      "to": {
+        "unit": 15,
+        "port": 0
+      }
+    },
+    {
+      "id": 15,
+      "name": "Calciner vessel heat",
+      "from": {
+        "unit": 17,
+        "port": 0
+      },
+      "to": {
+        "unit": 20,
+        "port": 3
+      }
+    },
+    {
+      "id": 16,
+      "name": "Carbonator vessel heat",
+      "from": {
+        "unit": 5,
+        "port": 5
+      },
+      "to": {
+        "unit": 18,
+        "port": 0
+      }
+    },
+    {
+      "id": 17,
+      "name": "Carbonator gas conditioning",
+      "from": {
+        "unit": 5,
+        "port": 6
+      },
+      "to": {
+        "unit": 19,
+        "port": 0
+      }
+    },
+    {
+      "id": 18,
+      "name": "Carbonated sorbent and N₂ crossover",
+      "from": {
+        "unit": 5,
+        "port": 4
+      },
+      "to": {
+        "unit": 20,
+        "port": 0
+      }
+    },
+    {
+      "id": 19,
+      "name": "Regenerated sorbent",
+      "from": {
+        "unit": 20,
+        "port": 2
+      },
+      "to": {
+        "unit": 21,
+        "port": 0
+      }
+    },
+    {
+      "id": 20,
+      "name": "Recovered sorbent",
+      "from": {
+        "unit": 21,
+        "port": 2
+      },
+      "to": {
+        "unit": 22,
+        "port": 0
+      }
+    },
+    {
+      "id": 21,
+      "name": "Sorbent return",
+      "from": {
+        "unit": 22,
+        "port": 1
+      },
+      "to": {
+        "unit": 5,
+        "port": 1
+      }
+    },
+    {
+      "id": 22,
+      "name": "Fresh CaO makeup",
+      "from": {
+        "unit": 23,
+        "port": 0
+      },
+      "to": {
+        "unit": 5,
+        "port": 2
+      }
+    },
+    {
+      "id": 23,
+      "name": "Sorbent purge",
+      "from": {
+        "unit": 21,
+        "port": 1
+      },
+      "to": {
+        "unit": 24,
+        "port": 0
+      }
+    },
+    {
+      "id": 24,
+      "name": "Calciner gas conditioning",
+      "from": {
+        "unit": 20,
+        "port": 4
+      },
+      "to": {
+        "unit": 25,
+        "port": 0
+      }
+    },
+    {
+      "id": 25,
+      "name": "Conditioned stack gas",
+      "from": {
+        "unit": 26,
+        "port": 1
+      },
+      "to": {
+        "unit": 28,
+        "port": 0
+      }
+    },
+    {
+      "id": 26,
+      "name": "Fresh fly ash",
+      "from": {
+        "unit": 27,
+        "port": 0
+      },
+      "to": {
+        "unit": 28,
+        "port": 1
+      }
+    },
+    {
+      "id": 27,
+      "name": "Dusty flue gas",
+      "from": {
+        "unit": 28,
+        "port": 2
+      },
+      "to": {
+        "unit": 29,
+        "port": 0
+      }
+    },
+    {
+      "id": 28,
+      "name": "Cyclone gas and fines",
+      "from": {
+        "unit": 29,
+        "port": 1
+      },
+      "to": {
+        "unit": 30,
+        "port": 0
+      }
+    },
+    {
+      "id": 29,
+      "name": "Cyclone dry catch",
+      "from": {
+        "unit": 29,
+        "port": 2
+      },
+      "to": {
+        "unit": 32,
+        "port": 0
+      }
+    },
+    {
+      "id": 30,
+      "name": "Baghouse gas and fines",
+      "from": {
+        "unit": 30,
+        "port": 1
+      },
+      "to": {
+        "unit": 31,
+        "port": 0
+      }
+    },
+    {
+      "id": 31,
+      "name": "Baghouse dry catch",
+      "from": {
+        "unit": 30,
+        "port": 2
+      },
+      "to": {
+        "unit": 33,
+        "port": 0
+      }
+    },
+    {
+      "id": 32,
+      "name": "Treated stack gas",
+      "from": {
+        "unit": 31,
+        "port": 1
+      },
+      "to": {
+        "unit": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 33,
+      "name": "ESP dry catch",
+      "from": {
+        "unit": 31,
+        "port": 2
+      },
+      "to": {
+        "unit": 34,
+        "port": 0
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        0.05,
+        0,
+        0,
+        0.06,
+        0.85995,
+        0.03,
+        0,
+        5e-05
+      ]
+    },
+    {
+      "unit": 8,
+      "mole_fractions": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "unit": 2,
+      "x": 930,
+      "y": 95
+    },
+    {
+      "unit": 5,
+      "x": 270,
+      "y": 0
+    },
+    {
+      "unit": 7,
+      "x": 1600,
+      "y": -520
+    },
+    {
+      "unit": 8,
+      "x": 950,
+      "y": 300
+    },
+    {
+      "unit": 10,
+      "x": 1160,
+      "y": 95
+    },
+    {
+      "unit": 11,
+      "x": 1360,
+      "y": 95
+    },
+    {
+      "unit": 12,
+      "x": 1560,
+      "y": 95
+    },
+    {
+      "unit": 13,
+      "x": 1760,
+      "y": 95
+    },
+    {
+      "unit": 14,
+      "x": 1830,
+      "y": 305
+    },
+    {
+      "unit": 15,
+      "x": 2040,
+      "y": 305
+    },
+    {
+      "unit": 16,
+      "x": 1990,
+      "y": -50
+    },
+    {
+      "unit": 17,
+      "x": 590,
+      "y": -160
+    },
+    {
+      "unit": 18,
+      "x": 0,
+      "y": -180
+    },
+    {
+      "unit": 19,
+      "x": 270,
+      "y": -230
+    },
+    {
+      "unit": 20,
+      "x": 620,
+      "y": 95
+    },
+    {
+      "unit": 21,
+      "x": 620,
+      "y": 360
+    },
+    {
+      "unit": 22,
+      "x": 270,
+      "y": 360
+    },
+    {
+      "unit": 23,
+      "x": 0,
+      "y": 230
+    },
+    {
+      "unit": 24,
+      "x": 825,
+      "y": 525
+    },
+    {
+      "unit": 25,
+      "x": 865,
+      "y": -155
+    },
+    {
+      "unit": 26,
+      "x": 470,
+      "y": -520
+    },
+    {
+      "unit": 27,
+      "x": 480,
+      "y": -735
+    },
+    {
+      "unit": 28,
+      "x": 685,
+      "y": -520
+    },
+    {
+      "unit": 29,
+      "x": 900,
+      "y": -520
+    },
+    {
+      "unit": 30,
+      "x": 1100,
+      "y": -520
+    },
+    {
+      "unit": 31,
+      "x": 1320,
+      "y": -520
+    },
+    {
+      "unit": 32,
+      "x": 900,
+      "y": -310
+    },
+    {
+      "unit": 33,
+      "x": 1100,
+      "y": -310
+    },
+    {
+      "unit": 34,
+      "x": 1320,
+      "y": -310
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

@@ -25,6 +25,7 @@ mod flowsheet;
 mod kinetic_units;
 pub mod liquid_volume;
 mod numerics;
+mod particles;
 mod reaction;
 mod reaction_library;
 mod reactors;
@@ -36,6 +37,7 @@ mod utility;
 pub use edit::{EditHistory, UnitClipboard};
 pub use engine::*;
 pub use kinetic_units::KineticUnits;
+pub use particles::*;
 pub use reaction::{ReactionBalance, ReactionComponentFlow, ReactionDetail, ReactionTerms};
 pub use reaction_library::*;
 pub use reactors::{

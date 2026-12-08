@@ -1,0 +1,417 @@
+//! Solve and round-trip the reacting stress projects across throughput, quality and dispatch modes.
+use std::{ops::ControlFlow, path::Path};
+
+use flowsheet_core::{UnitId, UnitKind, UnitSpec};
+use flowsheet_project::{Project, ResultSet, StreamResult, solve_project};
+
+fn stream<'a>(project: &Project, result: &'a ResultSet, name: &str) -> &'a StreamResult {
+    let edge = project
+        .flowsheet
+        .streams()
+        .find(|s| s.name == name)
+        .unwrap();
+    &result.streams[&edge.id]
+}
+
+fn scale_feeds(project: &mut Project, factor: f64) -> Vec<f64> {
+    let mut input = vec![0.0; project.package.components.len()];
+    for (&id, fractions) in &project.feeds {
+        let mut spec = project.flowsheet.unit(id).unwrap().spec.clone();
+        let UnitSpec::Feed {
+            molar_flow_mol_s: Some(ref mut rate),
+            ..
+        } = spec
+        else {
+            panic!("expected a specified feed rate")
+        };
+        *rate *= factor;
+        for (total, fraction) in input.iter_mut().zip(fractions) {
+            *total += *rate * fraction;
+        }
+        assert!(project.flowsheet.set_spec(id, spec));
+    }
+    input
+}
+
+fn check_balance(project: &Project, result: &ResultSet, available: &[f64]) {
+    let mut output = vec![0.0; available.len()];
+    for edge in project
+        .flowsheet
+        .streams()
+        .filter(|s| project.flowsheet.unit(s.to.unit).unwrap().kind == UnitKind::Product)
+    {
+        let outlet = &result.streams[&edge.id];
+        assert!(outlet.molar_flow_mol_s > 0.0);
+        for (total, fraction) in output
+            .iter_mut()
+            .zip(&outlet.state.as_ref().unwrap().mole_fractions)
+        {
+            *total += outlet.molar_flow_mol_s * fraction;
+        }
+    }
+    for (feed, products) in available.iter().zip(output) {
+        assert!(
+            (feed - products).abs() < 1e-7 * feed.max(1.0),
+            "component balance: {feed} in, {products} out"
+        );
+    }
+}
+
+struct Scenario {
+    name: &'static str,
+    product: &'static str,
+    component: &'static str,
+    purity_limits: [f64; 2],
+    upset_feed: &'static [f64],
+    reactor: UnitId,
+    divider: UnitId,
+    conversion: f64,
+    load_limit: f64,
+    load: fn(&Project, &ResultSet) -> f64,
+}
+
+fn run(case: Scenario) {
+    let name = case.name;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stress-tests");
+    let scratch = std::env::temp_dir().join(format!("flowsheet-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let saved = scratch.join("run.flowsheet.json");
+    for (mode, purity_limit) in ["standard", "tight"].into_iter().zip(case.purity_limits) {
+        let path = dir.join(format!("{name}-{mode}.flowsheet.json"));
+        let mut nominal = None;
+        for (factor, upset) in [(1.0, false), (0.25, false), (2.0, false), (1.0, true)] {
+            let mut project = Project::load(&path).unwrap();
+            if upset {
+                *project.feeds.get_mut(&UnitId(1)).unwrap() = case.upset_feed.to_vec();
+            }
+            let input = scale_feeds(&mut project, factor);
+            let result = solve_project(
+                &project,
+                &project.package.prepare().unwrap(),
+                |_| ControlFlow::Continue(()),
+                0,
+            )
+            .unwrap_or_else(|e| panic!("{name} {mode} at {factor}x, upset={upset}: {}", e.message));
+            let reaction = result.units[&case.reactor]
+                .reaction
+                .as_ref()
+                .expect("active reactor");
+            let details = reaction.details.as_ref().unwrap();
+            assert!(details.max_scaled_element_residual < 1e-9);
+            assert!((details.reactions[0].key_conversion.unwrap() - case.conversion).abs() < 1e-8);
+            let extent = reaction.extents_mol_s[0];
+            assert!(extent > 0.0);
+            let available: Vec<_> = input
+                .iter()
+                .zip(&reaction.generation_mol_s)
+                .map(|(fresh, generated)| fresh + generated)
+                .collect();
+            check_balance(&project, &result, &available);
+            assert!(result.recycle.as_ref().unwrap().max_scaled_residual <= 1e-10);
+            let recycle = stream(&project, &result, "Recycle").molar_flow_mol_s;
+            assert!(recycle > 0.0);
+            if factor == 1.0 && !upset {
+                let mut once_through = project.clone();
+                assert!(once_through.flowsheet.set_spec(
+                    case.divider,
+                    UnitSpec::Splitter {
+                        fraction_to_first: Some(0.0),
+                    }
+                ));
+                let reference = solve_project(
+                    &once_through,
+                    &once_through.package.prepare().unwrap(),
+                    |_| ControlFlow::Continue(()),
+                    0,
+                )
+                .unwrap();
+                assert_eq!(
+                    stream(&once_through, &reference, "Recycle").molar_flow_mol_s,
+                    0.0
+                );
+                let baseline = reference.units[&case.reactor]
+                    .reaction
+                    .as_ref()
+                    .unwrap()
+                    .extents_mol_s[0];
+                println!(
+                    "{name} {mode}: once-through extent {baseline:.5}, with recycle {extent:.5} mol/s"
+                );
+                assert!(extent > baseline + 1e-6);
+            }
+            let outlet = stream(&project, &result, case.product);
+            let index = project
+                .package
+                .components
+                .iter()
+                .position(|c| c == case.component)
+                .unwrap();
+            let purity = outlet.state.as_ref().unwrap().mole_fractions[index];
+            let rate = outlet.molar_flow_mol_s;
+            let load = (case.load)(&project, &result);
+            assert!(load > 0.0);
+            let (nominal_rate, nominal_purity) = *nominal.get_or_insert((rate, purity));
+            if !upset {
+                assert!((rate - factor * nominal_rate).abs() < 1e-7 * nominal_rate);
+                assert!((purity - nominal_purity).abs() < 1e-8);
+                assert_eq!(purity >= case.purity_limits[1], mode == "tight");
+            }
+            println!(
+                "{name} {mode} {factor}x upset={upset}: product {rate:.5} mol/s, purity {:.5} mol%, recovery {:.4}%, load {load:.3} / {:.1}, recycle {recycle:.4}, extent {extent:.4}",
+                purity * 100.0,
+                100.0 * purity * rate / available[index],
+                case.load_limit
+            );
+            assert_eq!(
+                purity >= purity_limit,
+                !upset,
+                "{name} {mode} product specification"
+            );
+            let overload = factor == 2.0 || (upset && mode == "tight");
+            assert_eq!(
+                load > case.load_limit,
+                overload,
+                "{name} {mode} load {load}"
+            );
+            project.results = Some(result);
+            project.save(&saved).unwrap();
+            let serialized = project.to_json().unwrap();
+            drop(project);
+            assert_eq!(
+                serialized,
+                Project::load(&saved).unwrap().to_json().unwrap()
+            );
+        }
+    }
+    std::fs::remove_file(saved).unwrap();
+    std::fs::remove_dir(scratch).unwrap();
+}
+
+#[test]
+fn condensate() {
+    run(Scenario {
+        name: "condensate",
+        product: "Residue gas",
+        component: "methane",
+        purity_limits: [0.86, 0.89],
+        upset_feed: &[0.80, 0.09, 0.08, 0.02, 0.01, 0.0],
+        reactor: UnitId(17),
+        divider: UnitId(19),
+        conversion: 0.35,
+        load_limit: 700.0, // cold-box refrigeration, kW
+        load: |project, result| {
+            assert!(stream(project, result, "Recovered gas").molar_flow_mol_s > 0.0);
+            -result.units[&UnitId(4)].duty_w / 1000.0
+        },
+    });
+}
+
+#[test]
+fn methanol() {
+    run(Scenario {
+        name: "methanol",
+        product: "Stabilized methanol",
+        component: "methanol",
+        purity_limits: [0.995, 0.998],
+        upset_feed: &[0., 0.54, 0.28, 0.18],
+        reactor: UnitId(10),
+        divider: UnitId(13),
+        conversion: 0.25,
+        load_limit: 535.0, // synthesis condenser cooling, kW
+        load: |project, result| {
+            assert!(stream(project, result, "Light ends").molar_flow_mol_s > 0.0);
+            let line = stream(project, result, "Pipeline delivery");
+            let berth = stream(project, result, "Berth loading");
+            let total = stream(project, result, "Stabilized methanol").molar_flow_mol_s;
+            assert!((line.molar_flow_mol_s + berth.molar_flow_mol_s - total).abs() < 1e-8);
+            let dispatch_fraction = line.molar_flow_mol_s / total;
+            assert!(
+                (dispatch_fraction - 0.25).abs() < 1e-8 || (dispatch_fraction - 0.80).abs() < 1e-8
+            );
+            assert!(line.state.as_ref().unwrap().pressure_pa < 3e6);
+            -result.units[&UnitId(11)].duty_w / 1000.0
+        },
+    });
+}
+
+#[test]
+fn hydrogen() {
+    run(Scenario {
+        name: "hydrogen",
+        product: "Hydrogen product",
+        component: "hydrogen",
+        purity_limits: [0.985, 0.998],
+        upset_feed: &[0.60, 0.21, 0.06, 0.05, 0.08],
+        reactor: UnitId(11),
+        divider: UnitId(5),
+        conversion: 0.75,
+        load_limit: 56.0, // bulk-stage inlet including recycle, mol/s
+        load: |project, result| stream(project, result, "Combined feed").molar_flow_mol_s,
+    });
+}
+
+fn terminal_mode(
+    file: &str,
+    product: &str,
+    species: &str,
+    flue_gas: bool,
+    limits: [f64; 2],
+    meets_tight: bool,
+) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests")
+        .join(format!("{file}.flowsheet.json"));
+    let saved = std::env::temp_dir().join(format!("{file}-{}.flowsheet.json", std::process::id()));
+    for factor in [0.5, 1.0, 1.5] {
+        let compositions: &[Option<&[f64]>] = if flue_gas {
+            &[
+                Some(&[0.05, 0., 0., 0.08, 0.75, 0.12, 0.]),
+                Some(&[0.10, 0., 0., 0.06, 0.78, 0.06, 0.]),
+                Some(&[0.18, 0., 0., 0.06, 0.73, 0.03, 0.]),
+            ]
+        } else {
+            &[None]
+        };
+        for composition in compositions {
+            let mut project = Project::load(&path).unwrap();
+            if let Some(z) = composition {
+                let fraction = z[0];
+                project.feeds.insert(UnitId(1), z.to_vec());
+                let mut spec = project.flowsheet.unit(UnitId(8)).unwrap().spec.clone();
+                if let UnitSpec::Feed {
+                    molar_flow_mol_s, ..
+                } = &mut spec
+                {
+                    *molar_flow_mol_s = Some(100.0 * fraction);
+                }
+                project.flowsheet.set_spec(UnitId(8), spec);
+            }
+            let input = scale_feeds(&mut project, factor);
+            let result = solve_project(
+                &project,
+                &project.package.prepare().unwrap(),
+                |_| ControlFlow::Continue(()),
+                0,
+            )
+            .unwrap_or_else(|e| panic!("{file} {factor}x {composition:?}: {}", e.message));
+            let reaction = result.units[&UnitId(12)].reaction.as_ref().unwrap();
+            assert!(reaction.extents_mol_s[0] > 0.0);
+            assert!(
+                reaction
+                    .details
+                    .as_ref()
+                    .unwrap()
+                    .max_scaled_element_residual
+                    < 1e-9
+            );
+            assert!(result.recycle.as_ref().unwrap().max_scaled_residual < 1e-9);
+            assert!(stream(&project, &result, "Recycle").molar_flow_mol_s > 0.0);
+            let available: Vec<_> = input
+                .iter()
+                .zip(&reaction.generation_mol_s)
+                .map(|(f, g)| f + g)
+                .collect();
+            check_balance(&project, &result, &available);
+            let outlet = stream(&project, &result, product);
+            let index = project
+                .package
+                .components
+                .iter()
+                .position(|c| c == species)
+                .unwrap();
+            let purity = outlet.state.as_ref().unwrap().mole_fractions[index];
+            assert!(purity >= limits[0], "{file} missed standard purity");
+            assert_eq!(purity >= limits[1], meets_tight, "{file} tight purity");
+            let mut drop_kpa = 0.0;
+            if !flue_gas {
+                let inlet = stream(&project, &result, "Line inlet")
+                    .state
+                    .as_ref()
+                    .unwrap();
+                let delivery = stream(&project, &result, "Pipeline delivery")
+                    .state
+                    .as_ref()
+                    .unwrap();
+                drop_kpa = (inlet.pressure_pa - delivery.pressure_pa) / 1000.0;
+                assert!(drop_kpa > 0.0);
+                assert!(
+                    delivery.pressure_pa > 0.99 * inlet.pressure_pa,
+                    "{file} delivery below 99% of inlet pressure"
+                );
+                if product != "Pipeline delivery" {
+                    assert!(delivery.mole_fractions[0] >= 0.99);
+                    // Eight hours of blocked export, constant receipt and utilization.
+                    let export = stream(&project, &result, "Pipeline delivery");
+                    let buffer_m3 = export.mass_flow_kg_s * (8.0 * 3600.0) / 1000.0;
+                    println!("{file} {factor}x: blocked-export buffer {buffer_m3:.2} m3");
+                    assert_eq!(buffer_m3 > 20.0, !meets_tight && factor >= 1.0);
+                    let split = stream(&project, &result, "Pipeline delivery").molar_flow_mol_s
+                        / (20.0 * factor);
+                    let target = if meets_tight { 0.35 } else { 0.80 };
+                    assert!((split - target).abs() < 1e-8);
+                }
+            } else {
+                let capture = stream(&project, &result, "CO2 feed");
+                let conditioned = stream(&project, &result, "Conditioned flue gas");
+                let co2_rate = |s: &StreamResult| {
+                    s.molar_flow_mol_s * s.state.as_ref().unwrap().mole_fractions[0]
+                };
+                assert!((co2_rate(capture) / co2_rate(conditioned) - 0.90).abs() < 1e-8);
+            }
+            println!(
+                "{file} {factor}x, fresh CO2 {:.3}, product {:.4} mol/s, purity {:.5} mol%, pipe loss {drop_kpa:.4} kPa, criteria {:?}",
+                input[0],
+                outlet.molar_flow_mol_s,
+                100.0 * purity,
+                limits.map(|v| purity >= v)
+            );
+            project.results = Some(result);
+            project.save(&saved).unwrap();
+            assert_eq!(
+                Project::load(&saved).unwrap().to_json().unwrap(),
+                project.to_json().unwrap()
+            );
+        }
+    }
+    std::fs::remove_file(saved).unwrap();
+}
+
+#[test]
+fn co2_terminal_modes() {
+    for mode in ["export", "utilization"] {
+        terminal_mode(
+            &format!("co2-terminal-{mode}"),
+            "Purified product",
+            "methane",
+            false,
+            [0.95, 0.99],
+            mode == "utilization",
+        );
+    }
+}
+#[test]
+fn lng_sendout_modes() {
+    for mode in ["base", "peak"] {
+        terminal_mode(
+            &format!("lng-sendout-{mode}"),
+            "Pipeline delivery",
+            "methane",
+            false,
+            [0.96, 0.97],
+            mode == "base",
+        );
+    }
+}
+#[test]
+fn flue_carbon_modes() {
+    for mode in ["dilute", "rich"] {
+        terminal_mode(
+            &format!("flue-carbon-{mode}"),
+            "Purified product",
+            "carbon-monoxide",
+            true,
+            [0.98, 0.99],
+            mode == "rich",
+        );
+    }
+}

@@ -271,7 +271,10 @@ pub fn starting_value(q: Quantity) -> f64 {
         | Quantity::ActivationEnergy
         | Quantity::MolarEntropy
         | Quantity::SpecificEnthalpy
-        | Quantity::Density => 0.0,
+        | Quantity::Density
+        | Quantity::DustConcentration => 0.0,
+        Quantity::GasViscosity => 1.81e-5,
+        Quantity::ParticleDiameter => 1e-6,
         Quantity::Volume | Quantity::Area | Quantity::Length => 1.0,
         Quantity::Time => 60.0,
         Quantity::HeatTransferCoefficient => 100.0,

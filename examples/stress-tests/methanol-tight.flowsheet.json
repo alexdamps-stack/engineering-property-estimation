@@ -1,0 +1,556 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR",
+    "components": [
+      "methanol",
+      "hydrogen",
+      "carbon-monoxide",
+      "methane"
+    ],
+    "kij": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "interaction_source": "Synthetic zero binary interactions for a reacting recycle screening case.",
+    "ph_minimum_temperature_k": 200.0,
+    "ph_maximum_temperature_k": 600.0
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Fresh synthesis gas",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 40,
+        "temperature_k": 490,
+        "pressure_pa": 5000000.0
+      }
+    },
+    {
+      "id": 2,
+      "kind": "heater",
+      "tag": "Stabilizer trim",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 320
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 3,
+      "kind": "separator",
+      "tag": "LP degasser",
+      "spec": {
+        "type": "separator",
+        "thermal": "adiabatic",
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 5,
+      "kind": "product",
+      "tag": "Methanol product",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 6,
+      "kind": "product",
+      "tag": "Light ends",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 9,
+      "kind": "mixer",
+      "tag": "Synthesis mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 10,
+      "kind": "conversion_reactor",
+      "tag": "Methanol reactor",
+      "spec": {
+        "type": "conversion_reactor",
+        "thermal": {
+          "outlet_temperature_k": 510
+        },
+        "pressure_drop_pa": 0,
+        "reactions": [
+          {
+            "coefficients": [
+              {
+                "component": "carbon-monoxide",
+                "coefficient": -1
+              },
+              {
+                "component": "hydrogen",
+                "coefficient": -2
+              },
+              {
+                "component": "methanol",
+                "coefficient": 1
+              }
+            ],
+            "extent": {
+              "conversion": {
+                "key": "carbon-monoxide",
+                "fraction": 0.25
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "kind": "cooler",
+      "tag": "Crude condenser",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 305
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 12,
+      "kind": "separator",
+      "tag": "HP knockout",
+      "spec": {
+        "type": "separator",
+        "thermal": "adiabatic",
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 13,
+      "kind": "splitter",
+      "tag": "Purge divider",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.45
+      }
+    },
+    {
+      "id": 14,
+      "kind": "product",
+      "tag": "Loop purge",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 15,
+      "kind": "valve",
+      "tag": "Crude letdown",
+      "spec": {
+        "type": "valve",
+        "pressure": {
+          "outlet_pressure_pa": 500000.0
+        }
+      }
+    },
+    {
+      "id": 20,
+      "kind": "tank",
+      "tag": "Product buffer",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "tank",
+          "thermal": {
+            "outlet_temperature_k": 300
+          },
+          "pressure_drop_pa": 0
+        }
+      }
+    },
+    {
+      "id": 21,
+      "kind": "splitter",
+      "tag": "Dispatch routing",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.8
+      }
+    },
+    {
+      "id": 22,
+      "kind": "pipe_segment",
+      "tag": "Transfer line",
+      "spec": {
+        "type": "heat_transport",
+        "unit": {
+          "kind": "pipe_segment",
+          "length_m": 1000,
+          "inside_diameter_m": 0.065,
+          "darcy_friction_factor": 0.022,
+          "elevation_change_m": 0,
+          "reference_density_kg_m3": 785.0
+        }
+      }
+    },
+    {
+      "id": 23,
+      "kind": "product",
+      "tag": "Berth delivery",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 24,
+      "kind": "pump",
+      "tag": "Transfer pump",
+      "spec": {
+        "type": "pressurize",
+        "pressure": {
+          "outlet_pressure_pa": 3000000.0
+        },
+        "efficiency": 0.78
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "Crude feed",
+      "from": {
+        "unit": 15,
+        "port": 1
+      },
+      "to": {
+        "unit": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "Heated feed",
+      "from": {
+        "unit": 2,
+        "port": 1
+      },
+      "to": {
+        "unit": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 3,
+      "name": "Stabilized methanol",
+      "from": {
+        "unit": 3,
+        "port": 2
+      },
+      "to": {
+        "unit": 24,
+        "port": 0
+      }
+    },
+    {
+      "id": 4,
+      "name": "Light ends",
+      "from": {
+        "unit": 3,
+        "port": 1
+      },
+      "to": {
+        "unit": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Fresh syngas",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 9,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "name": "Synthesis charge",
+      "from": {
+        "unit": 9,
+        "port": 2
+      },
+      "to": {
+        "unit": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "Reactor effluent",
+      "from": {
+        "unit": 10,
+        "port": 1
+      },
+      "to": {
+        "unit": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "name": "Cooled crude",
+      "from": {
+        "unit": 11,
+        "port": 1
+      },
+      "to": {
+        "unit": 12,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "Unconverted gas",
+      "from": {
+        "unit": 12,
+        "port": 1
+      },
+      "to": {
+        "unit": 13,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "name": "Recycle",
+      "from": {
+        "unit": 13,
+        "port": 1
+      },
+      "to": {
+        "unit": 9,
+        "port": 1
+      }
+    },
+    {
+      "id": 11,
+      "name": "Purge",
+      "from": {
+        "unit": 13,
+        "port": 2
+      },
+      "to": {
+        "unit": 14,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "name": "Crude liquid",
+      "from": {
+        "unit": 12,
+        "port": 2
+      },
+      "to": {
+        "unit": 15,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "name": "Tank outlet",
+      "from": {
+        "unit": 20,
+        "port": 1
+      },
+      "to": {
+        "unit": 21,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "name": "Line inlet",
+      "from": {
+        "unit": 21,
+        "port": 1
+      },
+      "to": {
+        "unit": 22,
+        "port": 0
+      }
+    },
+    {
+      "id": 15,
+      "name": "Pipeline delivery",
+      "from": {
+        "unit": 22,
+        "port": 1
+      },
+      "to": {
+        "unit": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 16,
+      "name": "Berth loading",
+      "from": {
+        "unit": 21,
+        "port": 2
+      },
+      "to": {
+        "unit": 23,
+        "port": 0
+      }
+    },
+    {
+      "id": 24,
+      "name": "Pumped liquid",
+      "from": {
+        "unit": 24,
+        "port": 1
+      },
+      "to": {
+        "unit": 20,
+        "port": 0
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        0,
+        0.63,
+        0.32,
+        0.05
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": -1550,
+      "y": 30
+    },
+    {
+      "unit": 2,
+      "x": 185,
+      "y": 30
+    },
+    {
+      "unit": 3,
+      "x": 380,
+      "y": 30
+    },
+    {
+      "unit": 5,
+      "x": 1430,
+      "y": 70
+    },
+    {
+      "unit": 6,
+      "x": 590,
+      "y": -100
+    },
+    {
+      "unit": 9,
+      "x": -1360,
+      "y": 30
+    },
+    {
+      "unit": 10,
+      "x": -1150,
+      "y": 30
+    },
+    {
+      "unit": 11,
+      "x": -935,
+      "y": 30
+    },
+    {
+      "unit": 12,
+      "x": -740,
+      "y": 30
+    },
+    {
+      "unit": 13,
+      "x": -735,
+      "y": -165
+    },
+    {
+      "unit": 14,
+      "x": -470,
+      "y": -165
+    },
+    {
+      "unit": 15,
+      "x": -465,
+      "y": 30
+    },
+    {
+      "unit": 20,
+      "x": 800,
+      "y": 150
+    },
+    {
+      "unit": 21,
+      "x": 1000,
+      "y": 150
+    },
+    {
+      "unit": 22,
+      "x": 1220,
+      "y": 70
+    },
+    {
+      "unit": 23,
+      "x": 1220,
+      "y": 260
+    },
+    {
+      "unit": 24,
+      "x": 590,
+      "y": 145
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

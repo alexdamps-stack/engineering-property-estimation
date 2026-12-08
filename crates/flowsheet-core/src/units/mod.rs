@@ -116,10 +116,20 @@ pub struct UnitOutput {
     pub batch_sizing: Option<crate::BatchSizingResult>,
     /// Named SI values from an equation model or a module assembly.
     pub equation_values: Option<std::collections::BTreeMap<String, f64>>,
+    /// Extents, flow and heat duties of the internal calcium circuit.
+    pub calcium_looping: Option<solids::CalciumLoopingResult>,
+    /// Extents and duties of a connectable carbonator or calciner.
+    pub calcium_stage: Option<solids::CalciumStageResult>,
+    /// Dry mass recovery to the solids or oversize outlet.
+    pub solids_separation: Option<solids::SolidsSeparationResult>,
+    pub granulation: Option<solids::GranulationResult>,
+    pub crystallization: Option<solids::CrystallizationResult>,
     /// Material crossing the flowsheet boundary at this unit.
     pub material_exchange: Option<MaterialExchange>,
     /// Species generation and formation-enthalpy terms for reacting units.
     pub reaction: Option<crate::ReactionTerms>,
+    /// Free-carrier and dry-solid generation on the sensible stream basis.
+    pub particle_reaction: Option<crate::engine::ParticleReaction>,
     /// Warnings shown with the result.
     pub warnings: Vec<String>,
     /// Duty in W at each energy port, in energy-port order, positive in the
@@ -151,8 +161,14 @@ impl UnitOutput {
             fired_heater_sizing: None,
             batch_sizing: None,
             equation_values: None,
+            calcium_looping: None,
+            calcium_stage: None,
+            solids_separation: None,
+            granulation: None,
+            crystallization: None,
             material_exchange: None,
             reaction: None,
+            particle_reaction: None,
             warnings,
             energy: Vec::new(),
         }

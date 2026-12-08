@@ -31,6 +31,8 @@ use thermo_desktop::view::{line_crosses_rect, port_exit, port_pos, stream_route,
 
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
 
+mod jaw_crusher_ui;
+
 fn dense_streams() -> FlowsheetApp {
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
@@ -6475,6 +6477,127 @@ fn desktop_custom_unit_configures_connects_solves_and_reloads() {
 }
 
 #[test]
+fn particle_feeds_can_be_entered_inspected_and_recalculated_after_reopening() {
+    use egui::accesskit::Role;
+    use flowsheet_project::{CubicVariantChoice, DisplayUnitSet, PackageSelection};
+
+    for mixed in [false, true] {
+        let mut app = FlowsheetApp::default();
+        let ed = app.editor_mut();
+        ed.new_project(PackageSelection::zero_interactions(
+            CubicVariantChoice::PengRobinson,
+            vec!["nitrogen".into(), "water".into()],
+            "Particle feed UI test",
+        ));
+        ed.units = DisplayUnitSet::Si;
+        let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+        if mixed {
+            ed.fs.set_spec(
+                feed,
+                UnitSpec::Feed {
+                    temperature_k: Some(330.0),
+                    pressure_pa: Some(200_000.0),
+                    molar_flow_mol_s: Some(5.0),
+                },
+            );
+            ed.feeds.insert(feed, vec![1.0, 0.0]);
+        }
+        let product = ed.add_unit_at(UnitKind::Product, egui::pos2(300.0, 0.0));
+        let stream = ed
+            .fs
+            .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+        ed.selection = Some(Selection::Unit(feed));
+
+        let mut h = harness(app, egui::Theme::Light);
+        h.get_by_role_and_label(Role::RadioButton, "Particles")
+            .click();
+        h.run();
+        let enter = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+            h.get_by_role_and_label(Role::SpinButton, label)
+                .scroll_to_me();
+            h.run();
+            let rect = h.get_by_role_and_label(Role::SpinButton, label).rect();
+            click_at(h, rect.center());
+            key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+            h.event(Event::Text(value.into()));
+            key(h, Key::Enter);
+        };
+        if mixed {
+            h.get_by_label("Set mesh").scroll_to_me();
+            h.run();
+            h.get_by_label("Set mesh").click();
+            h.run();
+            h.get_by_label("Add size bin").scroll_to_me();
+            h.run();
+            h.get_by_label("Add size bin").click();
+            h.run();
+            enter(&mut h, "Bin 1 dry mass flow", "0.25");
+            enter(&mut h, "Bin 2 dry mass flow", "0.75");
+            let chooser = dropdown_trigger(&h, "Retained liquid");
+            chooser.scroll_to_me();
+            h.run();
+            dropdown_trigger(&h, "Retained liquid").click();
+            h.run();
+            h.get_by_role_and_label(Role::ListBoxOption, "water")
+                .click();
+            h.run();
+            enter(&mut h, "Retained water", "0.01");
+        } else {
+            enter(&mut h, "Bulk dry mass flow", "1.25");
+        }
+
+        let check_stream = |h: &Harness<FlowsheetApp>| {
+            let ed = h.state().editor();
+            assert!(ed.failure.is_none(), "{:?}", ed.failure);
+            let r = &ed.results.as_ref().unwrap().streams[&stream];
+            assert_eq!(r.state.is_some(), mixed);
+            let population = &r.particle_populations[0];
+            assert_eq!(
+                population.dry_mass_flow_kg_s,
+                if mixed { 1.0 } else { 1.25 }
+            );
+            assert_eq!(
+                population.retained_mass_flow_kg_s,
+                if mixed { 0.01 } else { 0.0 }
+            );
+            assert_eq!(
+                population.bin_mass_fractions,
+                mixed.then_some(vec![0.25, 0.75])
+            );
+        };
+        let solve = |h: &mut Harness<FlowsheetApp>| {
+            h.get_by_label("Solve (F5)").click();
+            h.step();
+            finish_solve(h);
+        };
+        solve(&mut h);
+        check_stream(&h);
+        for selected in [Selection::Stream(stream), Selection::Unit(product)] {
+            h.state_mut().editor_mut().select(Some(selected));
+            h.run();
+            h.get_by_label("Particles 1").click();
+            h.run();
+            h.get_by_label("Dry mass flow");
+        }
+        let path = std::env::temp_dir().join(format!(
+            "thermo-particles-ui-{}-{mixed}.flowsheet.json",
+            std::process::id()
+        ));
+        let ed = h.state_mut().editor_mut();
+        ed.save_to(&path).unwrap();
+        ed.clear();
+        ed.open_path(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        check_stream(&h);
+        h.state_mut().editor_mut().results = None;
+        h.run();
+        solve(&mut h);
+        check_stream(&h);
+    }
+}
+
+#[test]
 fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::{
@@ -8561,6 +8684,86 @@ fn balance_audit_form_reports_residuals_and_missing_references() {
     h.get_by_label(&format!(
         "unavailable balance reference to material stream {outlet}"
     ));
+}
+
+#[test]
+fn particle_audit_shows_dry_classes_and_retained_liquid() {
+    use flowsheet_core::units::simple_logical::{
+        AuditDirection, AuditReference, AuditSource, BalanceSpec, SimpleLogicalSpec,
+    };
+    use flowsheet_core::{DryConstituentSpec, ParticleFeedSpec, ParticlePopulationSpec};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(flowsheet_project::PackageSelection::default_for(
+        flowsheet_project::CubicVariantChoice::NrtlIdealGas,
+        vec!["methanol".into(), "water".into()],
+        "",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 0.0));
+    let second_feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(0.0, 120.0));
+    let mixer = ed.add_unit_at(UnitKind::Mixer, egui::pos2(200.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(400.0, 0.0));
+    let audit = ed.add_unit_at(UnitKind::Balance, egui::pos2(200.0, 160.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::ParticleFeed(ParticleFeedSpec {
+            carrier_molar_flow_mol_s: 0.0,
+            carrier_temperature_k: None,
+            pressure_pa: Some(200_000.0),
+            populations: vec![ParticlePopulationSpec {
+                name: "Wet solids".into(),
+                temperature_k: 350.0,
+                mesh_edges_m: vec![0.0, 0.001, 0.002],
+                dry_constituents: vec![DryConstituentSpec {
+                    component: "calcium_oxide".into(),
+                    class_mass_kg_s: vec![0.4, 0.6],
+                    properties: None,
+                }],
+                retained_liquid_kg_s: [("water".into(), 0.036), ("methanol".into(), 0.0032)].into(),
+            }],
+        }),
+    );
+    let second_spec = ed.fs.unit(feed).unwrap().spec.clone();
+    ed.fs.set_spec(second_feed, second_spec);
+    let inlet = ed
+        .fs
+        .connect(PortRef::new(feed, 0), PortRef::new(mixer, 0))
+        .unwrap();
+    let second_inlet = ed
+        .fs
+        .connect(PortRef::new(second_feed, 0), PortRef::new(mixer, 1))
+        .unwrap();
+    let outlet = ed
+        .fs
+        .connect(PortRef::new(mixer, 2), PortRef::new(product, 0))
+        .unwrap();
+    let references = [
+        (inlet, AuditDirection::In),
+        (second_inlet, AuditDirection::In),
+        (outlet, AuditDirection::Out),
+    ]
+    .into_iter()
+    .map(|(id, direction)| AuditReference {
+        source: AuditSource::Material(id),
+        direction,
+    })
+    .collect();
+    ed.fs.set_spec(
+        audit,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Balance(BalanceSpec::Audit {
+            references,
+        })),
+    );
+    ed.selection = Some(Selection::Unit(audit));
+
+    let mut h = harness(app, egui::Theme::Light);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label("Scaled particle balance residual");
+    h.get_by_label("calcium_oxide dry class 1");
+    h.get_by_label("calcium_oxide dry class 2");
+    h.get_by_label("water retained liquid");
 }
 
 #[test]
@@ -11099,7 +11302,7 @@ fn every_palette_entry_places_its_unit_kind() {
     let mut h = harness(FlowsheetApp::default(), egui::Theme::Dark);
     let available = UnitKind::ALL
         .into_iter()
-        .filter(|kind| kind.category() != PaletteCategory::Solids)
+        .filter(|kind| kind.category() != PaletteCategory::Solids || kind.calculation_planned())
         .filter(|kind| !matches!(kind, UnitKind::Multiplier | UnitKind::Selector));
     for kind in available.clone() {
         // Only the kind's palette category is expanded, so it is in view.
@@ -11122,11 +11325,11 @@ fn every_palette_entry_places_its_unit_kind() {
 }
 
 #[test]
-fn solids_are_absent_from_add_palette_and_existing_projects_still_open() {
+fn deferred_solids_are_absent_from_add_palette_and_existing_projects_still_open() {
     use flowsheet_project::{CubicVariantChoice, Project, demonstration};
 
     let mut project = demonstration(CubicVariantChoice::PengRobinson);
-    let existing = project.flowsheet.add_unit(UnitKind::Cyclone);
+    let existing = project.flowsheet.add_unit(UnitKind::Crystallizer);
     project.layout.insert(existing, [160.0, 190.0]);
     let path = std::env::temp_dir().join(format!(
         "thermo-existing-solids-{}.json",
@@ -11139,13 +11342,39 @@ fn solids_are_absent_from_add_palette_and_existing_projects_still_open() {
             .set_palette_category_open(category, category == PaletteCategory::Solids);
     }
     h.run();
-    assert!(h.query_by_label("Solids").is_none());
+    assert!(h.query_by_label("Solids").is_some());
+    assert!(h.query_by_label(UnitKind::CalciumLooping.label()).is_some());
+    assert!(h.query_by_label(UnitKind::Carbonator.label()).is_some());
+    assert!(h.query_by_label(UnitKind::Calciner.label()).is_some());
+    assert!(
+        h.query_by_label(UnitKind::SolidsSeparator.label())
+            .is_some()
+    );
+    assert!(h.query_by_label(UnitKind::Screen.label()).is_some());
+    for kind in [
+        UnitKind::Cyclone,
+        UnitKind::Baghouse,
+        UnitKind::ElectrostaticPrecipitator,
+        UnitKind::VenturiScrubber,
+        UnitKind::Hydrocyclone,
+        UnitKind::RotaryFilter,
+        UnitKind::Centrifuge,
+        UnitKind::SolidsWasher,
+        UnitKind::Dryer,
+        UnitKind::Crusher,
+        UnitKind::Granulator,
+        UnitKind::Crystallizer,
+    ] {
+        assert!(h.query_by_label(kind.label()).is_some(), "{kind}");
+    }
     for kind in PaletteCategory::Solids.kinds() {
-        assert!(h.query_by_label(kind.label()).is_none(), "{kind}");
+        if !kind.calculation_planned() {
+            assert!(h.query_by_label(kind.label()).is_none(), "{kind}");
+        }
     }
     let ed = h.state_mut().editor_mut();
     let unit = ed.fs.unit(existing).unwrap();
-    assert_eq!(unit.kind, UnitKind::Cyclone);
+    assert_eq!(unit.kind, UnitKind::Crystallizer);
     assert_eq!(
         unit.ports(),
         project.flowsheet.unit(existing).unwrap().ports()
@@ -11158,6 +11387,530 @@ fn solids_are_absent_from_add_palette_and_existing_projects_still_open() {
             .flowsheet
             .same_calculation_inputs(&project.flowsheet)
     );
+}
+
+#[test]
+fn slurry_project_edits_solves_inspects_saves_and_reopens_in_desktop() {
+    use egui::accesskit::Role;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests/calcium-looping-purge-standard.flowsheet.json");
+    let mut h = harness(FlowsheetApp::with_file(path), egui::Theme::Light);
+    for (id, label) in [
+        (28, "Liquor recovery"),
+        (30, "Cake liquor fraction"),
+        (32, "Cake liquor fraction"),
+        (34, "Cake liquor fraction"),
+        (39, "Water evaporation fraction"),
+    ] {
+        h.state_mut()
+            .editor_mut()
+            .select(Some(Selection::Unit(UnitId(id))));
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, label);
+    }
+
+    let evaporation = "Water evaporation fraction";
+    h.get_by_role_and_label(Role::SpinButton, evaporation)
+        .scroll_to_me();
+    h.run();
+    let position = h
+        .get_by_role_and_label(Role::SpinButton, evaporation)
+        .rect()
+        .center();
+    click_at(&mut h, position);
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("65".into()));
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state_mut().editor_mut().solve_blocker(), None);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let ed = h.state().editor();
+    assert!(ed.failure.is_none(), "{:?}", ed.failure);
+    let results = ed.results.as_ref().unwrap();
+    assert!(results.units[&UnitId(39)].duty_w > 0.0);
+    assert!(results.streams[&StreamId(37)].molar_flow_mol_s > 0.0);
+    h.get_by_label("Duty (+ into unit)");
+
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Stream(StreamId(42))));
+    h.run();
+    h.get_by_label("Calcium sorbent").scroll_to_me();
+    h.run();
+    h.get_by_label("Calcium sorbent").click();
+    h.run();
+    h.get_by_label("Retained water");
+
+    let saved = std::env::temp_dir().join(format!(
+        "thermo-ui-slurry-{}.flowsheet.json",
+        std::process::id()
+    ));
+    h.state_mut().editor_mut().save_to(&saved).unwrap();
+    let mut reopened = harness(FlowsheetApp::with_file(saved.clone()), egui::Theme::Light);
+    reopened
+        .state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(UnitId(39))));
+    reopened.run();
+    reopened.get_by_label("Duty (+ into unit)");
+    let spec = &reopened.state().editor().fs.unit(UnitId(39)).unwrap().spec;
+    let UnitSpec::Solids(flowsheet_core::units::SolidsSpec::Dryer(spec)) = spec else {
+        panic!("expected persisted dryer");
+    };
+    assert_eq!(spec.water_evaporation_fraction, Some(0.65));
+    std::fs::remove_file(saved).unwrap();
+}
+
+#[test]
+fn dry_collection_project_shows_method_inputs_and_solves_from_desktop() {
+    use egui::accesskit::Role;
+    use flowsheet_core::UnitId;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests/calcium-looping-dusty-standard.flowsheet.json");
+    let mut app = FlowsheetApp::with_file(path);
+    app.editor_mut().select(Some(Selection::Unit(UnitId(29))));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_label("Body diameter");
+    h.get_by_label("Inlet gas viscosity");
+    for (id, grade) in [(30, "82"), (31, "54")] {
+        h.state_mut()
+            .editor_mut()
+            .select(Some(Selection::Unit(UnitId(id))));
+        h.run();
+        h.get_by_label("Gas pressure drop");
+        h.get_by_label("Size edge 1");
+        let label = "Capture by bin (1)";
+        h.get_by_role_and_label(Role::SpinButton, label)
+            .scroll_to_me();
+        h.run();
+        let position = h
+            .get_by_role_and_label(Role::SpinButton, label)
+            .rect()
+            .center();
+        click_at(&mut h, position);
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(grade.into()));
+        key(&mut h, Key::Enter);
+    }
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(UnitId(29))));
+    h.run();
+    assert_eq!(h.state_mut().editor_mut().solve_blocker(), None);
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    let ed = h.state().editor();
+    assert!(
+        ed.failure.is_none() && ed.results.is_some(),
+        "{:?}",
+        ed.failure
+    );
+    for (id, expected) in [(30, 0.82), (31, 0.54)] {
+        let dry = ed.results.as_ref().unwrap().units[&UnitId(id)]
+            .solids_separation
+            .as_ref()
+            .unwrap()
+            .dry_collection
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            dry.capture_by_bin["Fly ash surrogate"]["fly_ash_surrogate"][0],
+            expected
+        );
+    }
+    h.get_by_label("Dry gas collection");
+    h.get_by_label("Inlet gas velocity");
+    h.get_by_label("Outlet fines concentration");
+    h.get_by_label("Fly ash surrogate · fly_ash_surrogate · bin 1 capture");
+}
+
+#[test]
+fn wet_collection_project_opens_solves_saves_and_recalculates_in_desktop() {
+    use egui::accesskit::Role;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests/calcium-looping-wet-standard.flowsheet.json");
+    let venturi = UnitId(29);
+    let mut app = FlowsheetApp::with_file(path);
+    app.editor_mut().select(Some(Selection::Unit(venturi)));
+    let mut h = harness(app, egui::Theme::Light);
+    for label in [
+        "Droplet recovery",
+        "Water evaporation fraction",
+        "Gas pressure drop",
+        "Capture by bin (1)",
+    ] {
+        h.get_by_role_and_label(Role::SpinButton, label);
+    }
+
+    let label = "Capture by bin (1)";
+    h.get_by_role_and_label(Role::SpinButton, label)
+        .scroll_to_me();
+    h.run();
+    let position = h
+        .get_by_role_and_label(Role::SpinButton, label)
+        .rect()
+        .center();
+    click_at(&mut h, position);
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("94".into()));
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state_mut().editor_mut().solve_blocker(), None);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let editor = h.state().editor();
+    assert!(editor.failure.is_none(), "{:?}", editor.failure);
+    let solved = editor.results.as_ref().unwrap().units[&venturi]
+        .solids_separation
+        .clone();
+    let wet = solved.as_ref().unwrap().wet_collection.as_ref().unwrap();
+    assert_eq!(
+        wet.gas.capture_by_bin["Fly ash surrogate"]["fly_ash_surrogate"][0],
+        0.94
+    );
+    assert!(wet.liquor_mist_kg_s > 0.0 && wet.slurry_liquor_kg_s > 0.0);
+    h.get_by_label("Wet gas collection");
+    h.get_by_label("Stack liquor mist");
+
+    let saved = std::env::temp_dir().join(format!(
+        "thermo-ui-venturi-{}.flowsheet.json",
+        std::process::id()
+    ));
+    h.state_mut().editor_mut().save_to(&saved).unwrap();
+    drop(h);
+    let mut app = FlowsheetApp::with_file(saved.clone());
+    app.editor_mut().select(Some(Selection::Unit(venturi)));
+    let mut reopened = harness(app, egui::Theme::Light);
+    std::fs::remove_file(saved).unwrap();
+    reopened.get_by_label("Wet gas collection");
+    assert_eq!(
+        reopened.state().editor().results.as_ref().unwrap().units[&venturi].solids_separation,
+        solved
+    );
+    key(&mut reopened, Key::F5);
+    finish_solve(&mut reopened);
+    let editor = reopened.state().editor();
+    assert!(editor.failure.is_none(), "{:?}", editor.failure);
+    assert_eq!(
+        editor.results.as_ref().unwrap().units[&venturi].solids_separation,
+        solved
+    );
+}
+
+#[test]
+fn solid_size_change_project_opens_solves_saves_and_recalculates_in_desktop() {
+    use egui::accesskit::Role;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests/calcium-looping-sized-standard.flowsheet.json");
+    let mut app = FlowsheetApp::with_file(path);
+    let crusher = UnitId(35);
+    let granulator = UnitId(36);
+    app.editor_mut().select(Some(Selection::Unit(crusher)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(Role::SpinButton, "Parent 2 to daughter 1");
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Unit(granulator)));
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Calibration count ratio");
+    h.get_by_role_and_label(Role::SpinButton, "Target count ratio");
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let editor = h.state().editor();
+    assert!(editor.failure.is_none(), "{:?}", editor.failure);
+    let rated = editor.results.as_ref().unwrap().units[&granulator]
+        .granulation
+        .unwrap();
+    h.get_by_label("Rated granulation residence time");
+
+    let saved = std::env::temp_dir().join(format!(
+        "thermo-ui-size-change-{}.flowsheet.json",
+        std::process::id(),
+    ));
+    h.state_mut().editor_mut().save_to(&saved).unwrap();
+    drop(h);
+    let mut app = FlowsheetApp::with_file(saved.clone());
+    app.editor_mut().select(Some(Selection::Unit(granulator)));
+    let mut reopened = harness(app, egui::Theme::Light);
+    std::fs::remove_file(saved).unwrap();
+    reopened.get_by_label("Outlet/inlet particle count");
+    assert_eq!(
+        reopened.state().editor().results.as_ref().unwrap().units[&granulator].granulation,
+        Some(rated)
+    );
+    key(&mut reopened, Key::F5);
+    finish_solve(&mut reopened);
+    let editor = reopened.state().editor();
+    assert!(editor.failure.is_none(), "{:?}", editor.failure);
+    assert_eq!(
+        editor.results.as_ref().unwrap().units[&granulator].granulation,
+        Some(rated)
+    );
+}
+
+#[test]
+fn kcl_crystallizer_opens_solves_saves_and_resolves_in_desktop() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/kcl-brine-crystallizer.flowsheet.json");
+    let unit = UnitId(2);
+    let mut app = FlowsheetApp::with_file(path);
+    app.editor_mut().select(Some(Selection::Unit(unit)));
+    let mut h = harness(app, egui::Theme::Light);
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Outlet temperature");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Grow sized KCl seeds");
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let editor = h.state().editor();
+    assert!(editor.failure.is_none(), "{:?}", editor.failure);
+    let result = editor.results.as_ref().unwrap().units[&unit]
+        .crystallization
+        .unwrap();
+    assert!(result.new_crystals_kg_s > 0.0);
+    assert!(result.seed_diameter_growth_m.unwrap() > 0.0);
+    h.get_by_label("New dry KCl crystals");
+    h.get_by_label("Seed diameter increase");
+
+    let saved = std::env::temp_dir().join(format!(
+        "thermo-ui-kcl-{}.flowsheet.json",
+        std::process::id(),
+    ));
+    h.state_mut().editor_mut().save_to(&saved).unwrap();
+    drop(h);
+    let mut app = FlowsheetApp::with_file(saved.clone());
+    app.editor_mut().select(Some(Selection::Unit(unit)));
+    let mut reopened = harness(app, egui::Theme::Light);
+    std::fs::remove_file(saved).unwrap();
+    reopened.get_by_label("Mother liquor KCl mass fraction");
+    assert_eq!(
+        reopened.state().editor().results.as_ref().unwrap().units[&unit].crystallization,
+        Some(result)
+    );
+    key(&mut reopened, Key::F5);
+    finish_solve(&mut reopened);
+    let editor = reopened.state().editor();
+    assert!(editor.failure.is_none(), "{:?}", editor.failure);
+    assert_eq!(
+        editor.results.as_ref().unwrap().units[&unit].crystallization,
+        Some(result)
+    );
+}
+
+#[test]
+fn solids_and_legacy_examples_reopen_current_and_resolve_in_desktop() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut cases = vec![
+        examples.join("demonstration.flowsheet.json"),
+        examples.join("recycle.flowsheet.json"),
+        examples.join("kcl-brine-crystallizer.flowsheet.json"),
+    ];
+    let stress = examples.join("stress-tests");
+    for variant in ["", "-explicit", "-dusty", "-wet", "-purge", "-sized"] {
+        for mode in ["standard", "tight"] {
+            cases.push(stress.join(format!("calcium-looping{variant}-{mode}.flowsheet.json")));
+        }
+    }
+
+    let saved = std::env::temp_dir().join(format!(
+        "thermo-ui-solids-lifecycle-{}.flowsheet.json",
+        std::process::id()
+    ));
+    for path in cases {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let mut h = harness(FlowsheetApp::with_file(path.clone()), egui::Theme::Light);
+        key(&mut h, Key::F5);
+        finish_solve(&mut h);
+        let editor = h.state_mut().editor_mut();
+        assert!(editor.failure.is_none(), "{name}: {:?}", editor.failure);
+        let project = editor.to_project().expect("opened example");
+        let result = editor.results.as_mut().expect("solved example");
+        assert!(!result.streams.is_empty(), "{name}");
+        result.solved_at_unix_s = 1;
+        editor.save_to(&saved).unwrap();
+        drop(h);
+
+        let mut reopened = harness(FlowsheetApp::with_file(saved.clone()), egui::Theme::Light);
+        std::fs::remove_file(&saved).unwrap();
+        let editor = reopened.state_mut().editor_mut();
+        let loaded = editor.to_project().expect("opened saved copy");
+        assert!(
+            project.flowsheet.same_calculation_inputs(&loaded.flowsheet),
+            "{name}"
+        );
+        assert_eq!(loaded.results.unwrap().solved_at_unix_s, 1, "{name}");
+        assert_eq!(editor.count_stale(), 0, "{name}");
+        key(&mut reopened, Key::F5);
+        finish_solve(&mut reopened);
+        let editor = reopened.state_mut().editor_mut();
+        assert!(editor.failure.is_none(), "{name}: {:?}", editor.failure);
+        assert!(
+            editor.results.as_ref().unwrap().solved_at_unix_s > 1,
+            "{name}"
+        );
+        assert_eq!(editor.count_stale(), 0, "{name}");
+    }
+}
+
+#[test]
+fn explicit_calcium_loop_solves_and_shows_stage_and_sorbent_results() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests/calcium-looping-explicit-standard.flowsheet.json");
+    let mut h = harness(FlowsheetApp::with_file(path), egui::Theme::Light);
+    let carbonator = unit_of_kind(&h, UnitKind::Carbonator);
+    let calciner = unit_of_kind(&h, UnitKind::Calciner);
+    for (unit, label) in [
+        (carbonator, "Available CaO utilization"),
+        (calciner, "Calciner pressure"),
+    ] {
+        h.state_mut()
+            .editor_mut()
+            .select(Some(Selection::Unit(unit)));
+        h.run();
+        h.get_by_label(label);
+    }
+
+    h.get_by_label("Solve (F5)").click();
+    h.step();
+    finish_solve(&mut h);
+    let editor = h.state().editor();
+    assert!(editor.failure.is_none(), "{:?}", editor.failure);
+    let result = editor.results.as_ref().unwrap();
+    assert!(
+        result.units[&carbonator]
+            .calcium_stage
+            .unwrap()
+            .carbonation_mol_s
+            > 0.0
+    );
+    assert!(
+        result.units[&calciner]
+            .calcium_stage
+            .unwrap()
+            .regeneration_mol_s
+            > 0.0
+    );
+    h.get_by_label("Calcination extent");
+
+    let return_stream = h
+        .state()
+        .editor()
+        .fs
+        .streams()
+        .find(|s| s.name == "Sorbent return")
+        .unwrap()
+        .id;
+    h.state_mut()
+        .editor_mut()
+        .select(Some(Selection::Stream(return_stream)));
+    h.run();
+    h.get_by_label("Calcium sorbent");
+}
+
+#[test]
+fn specified_solids_units_are_editable_and_show_recovery_and_distributions() {
+    use egui::accesskit::Role;
+    use flowsheet_core::{DryConstituentSpec, ParticleFeedSpec, ParticlePopulationSpec};
+    use flowsheet_project::{CubicVariantChoice, DisplayUnitSet, PackageSelection};
+
+    for kind in [UnitKind::SolidsSeparator, UnitKind::Screen] {
+        let mut app = FlowsheetApp::default();
+        let ed = app.editor_mut();
+        ed.new_project(PackageSelection::default_for(
+            CubicVariantChoice::PengRobinson,
+            vec!["nitrogen".into(), "water".into()],
+            "Specified solids UI test",
+        ));
+        ed.units = DisplayUnitSet::Si;
+        let feed = ed.add_unit_at(UnitKind::Feed, Pos2::new(0.0, 0.0));
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::ParticleFeed(ParticleFeedSpec {
+                carrier_temperature_k: None,
+                pressure_pa: None,
+                carrier_molar_flow_mol_s: 0.0,
+                populations: vec![ParticlePopulationSpec {
+                    mesh_edges_m: vec![0.0, 0.001, 0.002],
+                    dry_constituents: vec![DryConstituentSpec {
+                        component: "calcium_oxide".into(),
+                        class_mass_kg_s: vec![0.4, 0.6],
+                        properties: None,
+                    }],
+                    ..ParticlePopulationSpec::bulk("Graded solids".into())
+                }],
+            }),
+        );
+        let unit = ed.add_unit_at(kind, Pos2::new(180.0, 0.0));
+        ed.fs
+            .connect(PortRef::new(feed, 0), PortRef::new(unit, 0))
+            .unwrap();
+        for port in [1, 2] {
+            let product = ed.add_unit_at(UnitKind::Product, Pos2::new(360.0, port as f32 * 80.0));
+            ed.fs
+                .connect(PortRef::new(unit, port), PortRef::new(product, 0))
+                .unwrap();
+        }
+        ed.select(Some(Selection::Unit(unit)));
+
+        let mut h = harness(app, egui::Theme::Light);
+        let enter = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+            h.get_by_role_and_label(Role::SpinButton, label)
+                .scroll_to_me();
+            h.run();
+            let rect = h.get_by_role_and_label(Role::SpinButton, label).rect();
+            click_at(h, rect.center());
+            key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+            h.event(Event::Text(value.into()));
+            key(h, Key::Enter);
+        };
+        let (heading, labels, expected) = if kind == UnitKind::Screen {
+            for _ in 0..2 {
+                h.get_by_label("Add bin").scroll_to_me();
+                h.run();
+                h.get_by_label("Add bin").click();
+                h.run();
+            }
+            enter(&mut h, "Oversize recovery by bin (1)", "0.25");
+            enter(&mut h, "Oversize recovery by bin (2)", "0.75");
+            (
+                "Dry mass recovery to oversize",
+                ["Oversize", "Undersize"],
+                0.55,
+            )
+        } else {
+            h.get_by_role_and_label(Role::Button, "Enter solids recovery")
+                .click();
+            h.run();
+            enter(&mut h, "Solids recovery", "0.65");
+            (
+                "Dry mass recovery to solids outlet",
+                ["Fluid outlet", "Solids outlet"],
+                0.65,
+            )
+        };
+        assert_eq!(h.state_mut().editor_mut().solve_blocker(), None, "{kind}");
+        h.get_by_label("Solve (F5)").click();
+        h.step();
+        finish_solve(&mut h);
+        let ed = h.state().editor();
+        assert!(
+            ed.failure.is_none() && ed.results.is_some(),
+            "{kind}: {:?}",
+            ed.failure
+        );
+        h.get_by_label(heading);
+        h.get_by_role_and_label(Role::Label, labels[0]);
+        h.get_by_role_and_label(Role::Label, labels[1]);
+        assert_eq!(h.get_all_by_label("Graded solids").count(), 3);
+        let recovery = h.state().editor().results.as_ref().unwrap().units[&unit]
+            .solids_separation
+            .as_ref()
+            .unwrap()
+            .dry_recovery_fraction
+            .unwrap();
+        assert!((recovery - expected).abs() < 1e-12, "{kind}: {recovery}");
+    }
 }
 
 #[test]
@@ -13731,7 +14484,7 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
     let mut app = FlowsheetApp::default();
     app.editor_mut().new_project(PackageSelection::default_for(
         PackageChoice::EosCg2021,
-        vec!["ammonia".into(), "carbon-dioxide".into()],
+        vec!["methyldiethanolamine".into(), "carbon-dioxide".into()],
         "",
     ));
     let mut h = harness(app, egui::Theme::Light);
@@ -13754,6 +14507,21 @@ fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
         .click();
     h.run();
     h.get_by_label_contains("No constants or ideal-gas caloric record");
+    assert!(
+        PackageSelection::available_components_for(PackageChoice::PengRobinson)
+            .unwrap()
+            .contains(&"ammonia".to_owned())
+    );
+    dropdown_trigger(&h, "Canonical ID").click();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "ammonia")
+        .click_accesskit();
+    h.run();
+    h.get_by_label_contains("7664-41-7");
+    assert!(
+        h.query_by_label_contains("No constants or ideal-gas caloric record")
+            .is_none()
+    );
     select_property_section(&mut h, "Property analysis");
     h.get_by_label_contains("EOS-CG-2021 provides gas-branch properties only.");
     assert!(h.query_by_label("Run analysis").is_none());

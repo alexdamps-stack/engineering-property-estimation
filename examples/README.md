@@ -7,8 +7,20 @@ Use **File > Open** in the simulator to select an example, then press **F5** to 
 - [Demonstration](demonstration.flowsheet.json) mixes two natural-gas feeds, cools
   and expands the mixture, and separates the vapor and liquid.
 - [Recycle](recycle.flowsheet.json) heats and splits a stream with a recycle loop.
+- [KCl crystallizer](kcl-brine-crystallizer.flowsheet.json) shows isothermal
+  precipitation and geometric seed growth from already-cooled binary brine.
+  The phase-transfer example sits outside the reacting stress-test suite.
+  [KCl scope and evidence](../docs/solids-size-change.md#binary-kcl-and-water)
 
 Use **File > Save as** to keep an edited copy.
+
+The [reacting stress tests](stress-tests/README.md) include 30 native projects
+arranged as 15 pairs of operating modes. They cover LOHC, ammonia, methanol,
+kerosene and CO₂ terminals, warm LNG send-out, flue-gas utilization, condensate
+treatment, hydrogen purification, and six calcium-looping pairs. The calcium
+cases cover the original combined unit, the explicit sorbent circuit, dry
+stack collection, wet stack collection, slurry purge treatment and size change.
+Each project includes an active chemical reaction and a flowing material recycle.
 
 ## CLI cases
 

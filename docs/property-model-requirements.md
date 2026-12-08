@@ -69,6 +69,9 @@ and temperature. `require_flowsheet_equilibrium`, TP and PH return
 solving with that selection. The phase and caloric operations below are
 unavailable for this package. [Amine scope and verification](mea-pressure-estimate.md)
 
+[KCl-Brine](kcl-brine-status.md) supplies TP and PH on a bounded binary
+liquid branch and a separate solid–liquid solubility operation.
+
 ### 2.2 Returned states
 
 `EquilibriumState` and each `EquilibriumPhase` must carry:
@@ -108,11 +111,20 @@ the unit and the operation.
 | Viscosity, thermal conductivity, surface tension | Pipe segment, relief valve, exchanger rating, column hydraulics | ✔ (8 components, [domain](transport-properties.md)) | ✔ (same) | ✔ (same) | ✔ (CO2 only; H2 has no data) | #225 |
 | Engineering liquid density | Liquid-phase kinetics, pump hydraulics, relief and pipe sizing | ✔ (COSTALD + ChemSep water/methanol; qualified components, see [status](liquid-density-status.md)) | — | — | — | #228 |
 | Pseudo-components from assay data | Petroleum fractionator | ✔ ([status](pseudo-components-status.md)) | — | — | — | #229 |
+| Dry solid sensible properties | Particle feed | ✔ | ✔ | ✔ (dry-only stream) | ✔ (dry-only stream) | [Particle feed scope](particle-material-streams.md) |
 
 [Aqueous-Henry-IG](aqueous-henry-status.md) supports TP, PH and PS, homogeneous
 vapor and dilute water, fugacities and K-values, and bounded bubble and dew
 calculations. Reactive formation operations, three-phase flash, independent
 engineering liquid density and pseudo-component characterisation are unsupported.
+
+| KCl-Brine operation | Capability |
+|---|---|
+| TP and PH | Homogeneous aqueous liquid, 298.15–308.15 K, 95–105 kPa absolute and 4.5–5.0 mol KCl/kg water |
+| Component molar masses | Water and apparent KCl formula units in package order |
+| KCl solid–liquid saturation mass fraction | Measured binary solubility interpolation within the package pressure and temperature bounds |
+| Dry crystalline KCl properties | Shomate sensible enthalpy and heat capacity with the same 298.15 K datum as the liquid |
+| Other operations listed above | Unsupported |
 
 Since #226 these operations are `FlowsheetPackage` methods (`ps`,
 `homogeneous`, `ln_fugacity_coefficients`, `k_values`,

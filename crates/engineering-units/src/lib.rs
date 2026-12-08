@@ -53,6 +53,12 @@ pub enum Quantity {
     MolarEntropy,
     /// Mass density, stored in kg/m³.
     Density,
+    /// Dust concentration, stored in kg/m³ and displayed in mg/m³.
+    DustConcentration,
+    /// Dynamic viscosity, stored in Pa·s and displayed in µPa·s.
+    GasViscosity,
+    /// Particle diameter, stored in m and displayed in µm.
+    ParticleDiameter,
     /// Volume, stored in m³.
     Volume,
     /// Area, stored in m².
@@ -247,6 +253,9 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::ProcessMetric, Quantity::SpecificEnthalpy) => "kJ/kg",
             (DisplayUnits::Si, Quantity::MolarEntropy) => "J/(mol K)",
             (_, Quantity::Density) => "kg/m³",
+            (_, Quantity::DustConcentration) => "mg/m³",
+            (_, Quantity::GasViscosity) => "µPa·s",
+            (_, Quantity::ParticleDiameter) => "µm",
             (_, Quantity::Volume) => "m³",
             (_, Quantity::Area) => "m²",
             (DisplayUnits::Si, Quantity::VolumeFlow) => "m³/s",
@@ -282,6 +291,10 @@ impl DisplayUnitsExt for DisplayUnits {
 
     fn si_to_display(self, q: Quantity, si: f64) -> f64 {
         match (self, q) {
+            (
+                _,
+                Quantity::DustConcentration | Quantity::GasViscosity | Quantity::ParticleDiameter,
+            ) => si * 1.0e6,
             (DisplayUnits::Si, _) => si,
             (DisplayUnits::ProcessMetric, Quantity::Temperature) => si - 273.15,
             (DisplayUnits::ProcessMetric, Quantity::Pressure | Quantity::PressureDrop) => {
@@ -327,6 +340,10 @@ impl DisplayUnitsExt for DisplayUnits {
 
     fn display_to_si(self, q: Quantity, shown: f64) -> f64 {
         match (self, q) {
+            (
+                _,
+                Quantity::DustConcentration | Quantity::GasViscosity | Quantity::ParticleDiameter,
+            ) => shown / 1.0e6,
             (DisplayUnits::Si, _) => shown,
             (DisplayUnits::ProcessMetric, Quantity::Temperature) => shown + 273.15,
             (DisplayUnits::ProcessMetric, Quantity::Pressure | Quantity::PressureDrop) => {
@@ -413,6 +430,21 @@ impl DisplayUnitsExt for DisplayUnits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn particulate_quantities_keep_their_scale_in_both_display_sets() {
+        for units in [DisplayUnits::Si, DisplayUnits::ProcessMetric] {
+            for (quantity, symbol) in [
+                (Quantity::DustConcentration, "mg/m³"),
+                (Quantity::GasViscosity, "µPa·s"),
+                (Quantity::ParticleDiameter, "µm"),
+            ] {
+                assert_eq!(units.symbol(quantity), symbol);
+                assert_eq!(units.si_to_display(quantity, 2.5e-6), 2.5);
+                assert_eq!(units.display_to_si(quantity, 2.5), 2.5e-6);
+            }
+        }
+    }
 
     #[test]
     fn typed_units_convert_the_localized_value_directly_to_si() {

@@ -351,6 +351,7 @@ pub(super) fn calculate(
 
         UnitOutput::new(
             vec![MaterialStream {
+                particles: Vec::new(),
                 molar_flow_mol_s: flow,
                 state: Some(outlet),
             }],
@@ -488,6 +489,7 @@ mod tests {
 
     fn process_inlet(ctx: &CalcContext) -> MaterialStream {
         MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: 40.0,
             state: Some(ctx.tp(&[0.8, 0.2], 420.0, 2.0e6).unwrap()),
         }

@@ -1,0 +1,530 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR",
+    "components": [
+      "hydrogen",
+      "1-dodecene",
+      "n-dodecane"
+    ],
+    "kij": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "interaction_source": "Synthetic zero binary interactions for a molecular kerosene screening case.",
+    "ph_minimum_temperature_k": 273.15,
+    "ph_maximum_temperature_k": 600.0
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Off-spec kerosene",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 73.40246395517748,
+        "temperature_k": 310.0,
+        "pressure_pa": 1000000.0
+      }
+    },
+    {
+      "id": 2,
+      "kind": "feed",
+      "tag": "Hydrogen makeup",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 8.806186404657181,
+        "temperature_k": 310.0,
+        "pressure_pa": 1000000.0
+      }
+    },
+    {
+      "id": 3,
+      "kind": "mixer",
+      "tag": "Hydrogen loop mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 4,
+      "kind": "mixer",
+      "tag": "Skid charge mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 5,
+      "kind": "conversion_reactor",
+      "tag": "Olefin hydrogenation",
+      "spec": {
+        "type": "conversion_reactor",
+        "thermal": {
+          "outlet_temperature_k": 480.0
+        },
+        "pressure_drop_pa": 0.0,
+        "reactions": [
+          {
+            "coefficients": [
+              {
+                "component": "hydrogen",
+                "coefficient": -1.0
+              },
+              {
+                "component": "1-dodecene",
+                "coefficient": -1.0
+              },
+              {
+                "component": "n-dodecane",
+                "coefficient": 1.0
+              }
+            ],
+            "extent": {
+              "conversion": {
+                "key": "1-dodecene",
+                "fraction": 0.995
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "kind": "separator",
+      "tag": "Cooled HP separator",
+      "spec": {
+        "type": "separator",
+        "thermal": {
+          "outlet_temperature_k": 310.0
+        },
+        "pressure_drop_pa": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "kind": "splitter",
+      "tag": "Hydrogen recycle / purge",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.4
+      }
+    },
+    {
+      "id": 8,
+      "kind": "product",
+      "tag": "Skid purge outlet",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 9,
+      "kind": "recycle_block",
+      "tag": "Hydrogen recycle",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "recycle_block"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "kind": "feed",
+      "tag": "On-spec kerosene",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 8.15388118317786,
+        "temperature_k": 310.0,
+        "pressure_pa": 1000000.0
+      }
+    },
+    {
+      "id": 12,
+      "kind": "mixer",
+      "tag": "Dispatch blend",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 13,
+      "kind": "pipe_segment",
+      "tag": "Batch pipeline",
+      "spec": {
+        "type": "heat_transport",
+        "unit": {
+          "kind": "pipe_segment",
+          "length_m": 1000.0,
+          "inside_diameter_m": 0.25,
+          "darcy_friction_factor": 0.022,
+          "elevation_change_m": 0.0,
+          "reference_density_kg_m3": 790.0
+        }
+      }
+    },
+    {
+      "id": 14,
+      "kind": "splitter",
+      "tag": "Interface cut",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.0625
+      }
+    },
+    {
+      "id": 15,
+      "kind": "tank",
+      "tag": "Slop tank",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "tank",
+          "thermal": "adiabatic",
+          "pressure_drop_pa": 0.0
+        }
+      }
+    },
+    {
+      "id": 16,
+      "kind": "product",
+      "tag": "Saleable kerosene outlet",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 17,
+      "kind": "product",
+      "tag": "Slop inventory boundary",
+      "spec": {
+        "type": "product"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "Off-spec feed",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "Fresh hydrogen",
+      "from": {
+        "unit": 2,
+        "port": 0
+      },
+      "to": {
+        "unit": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 3,
+      "name": "Hydrogen charge",
+      "from": {
+        "unit": 3,
+        "port": 2
+      },
+      "to": {
+        "unit": 4,
+        "port": 1
+      }
+    },
+    {
+      "id": 4,
+      "name": "Skid charge",
+      "from": {
+        "unit": 4,
+        "port": 2
+      },
+      "to": {
+        "unit": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Reactor effluent",
+      "from": {
+        "unit": 5,
+        "port": 1
+      },
+      "to": {
+        "unit": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "name": "Separator gas",
+      "from": {
+        "unit": 6,
+        "port": 1
+      },
+      "to": {
+        "unit": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "Hydrogen recycle",
+      "from": {
+        "unit": 9,
+        "port": 1
+      },
+      "to": {
+        "unit": 3,
+        "port": 1
+      }
+    },
+    {
+      "id": 8,
+      "name": "Hydrogen purge",
+      "from": {
+        "unit": 7,
+        "port": 2
+      },
+      "to": {
+        "unit": 8,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "Finished kerosene",
+      "from": {
+        "unit": 6,
+        "port": 2
+      },
+      "to": {
+        "unit": 12,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "name": "On-spec bypass",
+      "from": {
+        "unit": 11,
+        "port": 0
+      },
+      "to": {
+        "unit": 12,
+        "port": 1
+      }
+    },
+    {
+      "id": 11,
+      "name": "Pipeline inlet",
+      "from": {
+        "unit": 12,
+        "port": 2
+      },
+      "to": {
+        "unit": 13,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "name": "Pipeline delivery",
+      "from": {
+        "unit": 13,
+        "port": 1
+      },
+      "to": {
+        "unit": 14,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "name": "Interface to slop",
+      "from": {
+        "unit": 14,
+        "port": 1
+      },
+      "to": {
+        "unit": 15,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "name": "Saleable kerosene",
+      "from": {
+        "unit": 14,
+        "port": 2
+      },
+      "to": {
+        "unit": 16,
+        "port": 0
+      }
+    },
+    {
+      "id": 15,
+      "name": "Slop inventory",
+      "from": {
+        "unit": 15,
+        "port": 1
+      },
+      "to": {
+        "unit": 17,
+        "port": 0
+      }
+    },
+    {
+      "id": 16,
+      "name": "Gas to recycle",
+      "from": {
+        "unit": 7,
+        "port": 1
+      },
+      "to": {
+        "unit": 9,
+        "port": 0
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        0.0,
+        0.02023467474766885,
+        0.9797653252523312
+      ]
+    },
+    {
+      "unit": 2,
+      "mole_fractions": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "unit": 11,
+      "mole_fractions": [
+        0.0,
+        5.059877316375247e-05,
+        0.9999494012268362
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": -890,
+      "y": 20
+    },
+    {
+      "unit": 2,
+      "x": -1120,
+      "y": -180
+    },
+    {
+      "unit": 3,
+      "x": -890,
+      "y": -180
+    },
+    {
+      "unit": 4,
+      "x": -650,
+      "y": 20
+    },
+    {
+      "unit": 5,
+      "x": -420,
+      "y": 20
+    },
+    {
+      "unit": 6,
+      "x": -170,
+      "y": 20
+    },
+    {
+      "unit": 7,
+      "x": -170,
+      "y": -180
+    },
+    {
+      "unit": 8,
+      "x": 80,
+      "y": -180
+    },
+    {
+      "unit": 9,
+      "x": -490,
+      "y": -180
+    },
+    {
+      "unit": 11,
+      "x": 280,
+      "y": 190
+    },
+    {
+      "unit": 12,
+      "x": 280,
+      "y": 20
+    },
+    {
+      "unit": 13,
+      "x": 510,
+      "y": 20
+    },
+    {
+      "unit": 14,
+      "x": 740,
+      "y": 20
+    },
+    {
+      "unit": 15,
+      "x": 980,
+      "y": 190
+    },
+    {
+      "unit": 16,
+      "x": 980,
+      "y": 20
+    },
+    {
+      "unit": 17,
+      "x": 1210,
+      "y": 190
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

@@ -231,6 +231,7 @@ fn cubic_stage_properties_reproduce_a_tp_flash() {
     let feed = StageFeed::from_stream(
         1,
         &MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: n,
             state: Some(state.clone()),
         },

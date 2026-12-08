@@ -342,6 +342,7 @@ fn rejects_pure_and_material_link_cycles_even_with_explicit_tears() {
             &[(
                 upstream,
                 flowsheet_core::MaterialStream {
+                    particles: Vec::new(),
                     molar_flow_mol_s: 0.0,
                     state: None,
                 },

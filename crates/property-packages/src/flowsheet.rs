@@ -29,8 +29,31 @@ pub use multiphase::{MultiphaseEquilibrium, PhaseRole};
 
 /// Equilibrium operations required by a sequential flowsheet.
 pub trait FlowsheetPackage: Debug + Send + Sync {
+    /// Independent, pressure-invariant dry-solid caloric method. The constituent
+    /// is identified separately from the free fluid component roster.
+    fn solid_properties(
+        &self,
+        id: &str,
+        input: Option<&thermo_data::SolidPropertyInput>,
+        temperature_k: f64,
+    ) -> Result<thermo_models::SolidProperties, CalculationError> {
+        thermo_models::solid_properties(id, input, temperature_k)
+    }
+
     fn identity(&self) -> &Arc<()>;
     fn component_ids(&self) -> Vec<&str>;
+
+    /// Molar masses in kg/mol, in package order, on the same apparent species
+    /// basis as stream mole fractions. This does not require formation data.
+    fn component_molar_masses_kg_mol(&self) -> Result<Vec<f64>, CalculationError> {
+        self.formation_components()
+            .map(|components| components.iter().map(|c| c.molar_mass().value()).collect())
+            .map_err(|error| match error {
+                CalculationError::UnsupportedCapability(_) => unsupported("component molar masses"),
+                other => other,
+            })
+    }
+
     fn temperature_interval(&self) -> [f64; 2];
     fn validate_composition(&self, fractions: &[f64]) -> Result<(), CalculationError>;
     fn tp(
@@ -45,6 +68,15 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError>;
+
+    /// Mass fraction of dissolved KCl at solid/liquid saturation in binary KCl brine.
+    fn kcl_saturation_mass_fraction(
+        &self,
+        _temperature_k: f64,
+        _pressure_pa: f64,
+    ) -> Result<f64, CalculationError> {
+        Err(unsupported("binary KCl/water solid–liquid solubility"))
+    }
 
     /// Whether this package can be used to start a flowsheet solve. Pressure
     /// screening models without TP/PH return `UnsupportedCapability`.

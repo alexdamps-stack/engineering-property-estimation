@@ -97,6 +97,7 @@ pub(super) fn calculate(
                     })?
             };
             MaterialStream {
+                particles: Vec::new(),
                 molar_flow_mol_s: flow,
                 state: Some(outlet_state),
             }

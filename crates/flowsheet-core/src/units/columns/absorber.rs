@@ -441,12 +441,14 @@ mod published_boundary {
         // inlet as vapor. Preserve that specified phase for the column-only
         // diagnostic, with the PR enthalpy evaluated on the vapor root.
         let tp_gas = MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: n_gas,
             state: Some(tp),
         };
         let feed = Stage::equilibrium(gas_temperature_k, p, 0.0, n_gas, vec![], gas_composition);
         let gas = mesh::product(&ctx, &feed, n_gas, Phase::Vapor).unwrap();
         let liquid = MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: n_liquid,
             state: Some(ctx.tp(&[0.0, 1.0, 0.0, 0.0], 20.0 + 273.15, p).unwrap()),
         };

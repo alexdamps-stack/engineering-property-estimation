@@ -1,5 +1,57 @@
 # Component and interaction data
 
+## Molecular components for the reacting terminals
+
+The [terminal component extract](source-extracts/components-terminal.provisional.json)
+embeds the following neutral molecules for PR, PR-BM and SRK. The desktop
+component catalog and project loader use the same IDs. New local catalog
+imports reuse the embedded IDs by CAS. Older projects can still use their
+original `aspen:` IDs with the catalogs that supplied them. Packages that use
+the embedded terminal records report the `+terminal-2026-12-07.1` data suffix.
+
+| Embedded ID | CAS | Formula | Molar mass (g/mol) | Ideal-gas formation enthalpy at 298.15 K (kJ/mol) |
+|---|---|---|---:|---:|
+| `ammonia` | 7664-41-7 | NH₃ | 17.03052 | −45.900 |
+| `methylcyclohexane` | 108-87-2 | C₇H₁₄ | 98.18607 | −154.700 |
+| `toluene` | 108-88-3 | C₇H₈ | 92.13843 | +50.200 |
+| `1-dodecene` | 112-41-4 | C₁₂H₂₄ | 168.3190 | −165.400 |
+| `n-dodecane` | 112-40-3 | C₁₂H₂₆ | 170.3348 | −290.830 |
+
+Critical constants, acentric factors and molar masses come from ChemSep 8.3
+via DWSIM ([Artistic 2.0 notice](source-extracts/ChemSep-LICENSE.txt)).
+For 1-dodecene, the critical constants and acentric factor come from the
+[PSRK Revision 4 appendix](https://doi.org/10.1016/j.fluid.2004.11.002), and
+the molar mass is the numerical value from the [NIST Chemistry WebBook](https://webbook.nist.gov/cgi/cbook.cgi?ID=C112414).
+The pinned `chemicals` 1.5.2 redistribution supplies the PSRK, Poling
+heat-capacity and Yaws formation enthalpy and absolute entropy rows
+([MIT notice](source-extracts/chemicals-LICENSE.txt)).
+
+The Poling `cp/R` polynomials map directly to NASA7 coefficients a1–a5.
+Coefficients a6 and a7 recover the tabulated formation enthalpies and
+absolute ideal-gas entropies at 298.15 K. The package uses its usual zero
+sensible enthalpy and entropy at 298.15 K and 1 bar. The embedded polynomials
+cover 200–1000 K, and the cubic packages use 200–600 K. Liquid terminal
+operations are above the pure C12 melting points, about 238 K for 1-dodecene
+and 264 K for n-dodecane. Solid phases are outside the cubic model.
+The extract supplies pure-component data for cubic screening. Binary
+interactions remain explicit project inputs. It does not qualify ammonia
+association, fitted mixture VLE, NRTL, transport or engineering liquid density.
+
+Reproduce the extract with
+`python3 validation/prepare-terminal-component-data.py --output-directory data/source-extracts`.
+The generator verifies the pinned input hashes and evaluates no EOS.
+`cargo test --locked -p property-packages --test terminal_components` checks
+the caloric anchor, the published Poling reference heat capacities (1%),
+normal boiling temperatures (6 K screening tolerance at 101.325 kPa) and
+single-phase TP–PH and TP–PS round trips (20 µK) for all three cubic variants.
+The normal boiling references are ChemSep for ammonia and NIST SRD 69 for
+[methylcyclohexane](https://webbook.nist.gov/cgi/cbook.cgi?ID=C108872&Mask=4),
+[toluene](https://webbook.nist.gov/cgi/cbook.cgi?ID=C108883&Mask=4),
+[1-dodecene](https://webbook.nist.gov/cgi/cbook.cgi?ID=C112414&Mask=D) and
+[n-dodecane](https://webbook.nist.gov/cgi/cbook.cgi?ID=C112403&Mask=4).
+The largest observed boiling-temperature deviation was 3.0 K for 1-dodecene
+in PR and PR-BM. That comparison screens pure VLE around one atmosphere.
+
 ## Local Aspen catalog
 
 The simulator can use a private component and reaction catalog prepared from an
@@ -78,3 +130,17 @@ The [flue-gas component extract](source-extracts/components-flue-gas.provisional
 #224 adds two ChemSep extension extracts, produced only by [`prepare-chemsep-nrtl-source-data.py`](../validation/prepare-chemsep-nrtl-source-data.py) from the same pinned DWSIM commit (ChemSep 8.3, Artistic License 2.0, [notice](source-extracts/ChemSep-LICENSE.txt) retained). [`components-chemsep.provisional.json`](source-extracts/components-chemsep.provisional.json) holds 1-butanol: ChemSep critical constants, acentric factor and molar mass, and NASA7 coefficients that represent the ChemSep RPP ideal-gas heat-capacity polynomial exactly (a1..a5 = cp/R), with a6/a7 from the ChemSep ideal-gas formation enthalpy and absolute entropy. The polynomial ends at 1000 K, so the upper NASA7 interval is empty and higher temperatures are outside the domain. [`liquid-chemsep-nrtl.provisional.json`](source-extracts/liquid-chemsep-nrtl.provisional.json) holds the ChemSep equation 101 vapour pressure and equation 105 saturated-liquid density of 1-butanol and the ChemSep/DECHEMA 1 atm NRTL rows water/n-butanol and methanol/1-butanol (cross-checked against the `thermo` ChemSep table). Both files are separate so that fixtures hashing the A2/A7 extracts stay valid; selections using 1-butanol report `+chemsep-2026-11-27.1` data versions. 1-butanol has no COSTALD or transport record. See [VLLE status](../docs/vlle-status.md).
 
 #225 adds [`transport.provisional.json`](source-extracts/transport.provisional.json): for the eight base components, the ChemSep 8.3 critical volumes, dipole moments and saturated-liquid viscosity, liquid thermal-conductivity and surface-tension correlations (from the pinned DWSIM copy of the ChemSep database, Artistic License 2.0, [notice](source-extracts/ChemSep-LICENSE.txt) retained), plus the Chung et al. (1988) association factors of water and methanol. It is produced only by [`prepare-transport-source-data.py`](../validation/prepare-transport-source-data.py). Hydrogen and carbon monoxide have no transport record and fail as missing data. See [transport properties](../docs/transport-properties.md).
+
+## Dry solid data for particle streams
+
+The [calcium oxide record](../crates/thermo-data/src/solid.rs) uses five
+solid-phase Shomate heat-capacity coefficients, molecular weight and the
+298.15 K solid formation enthalpy from the [NIST Chemistry WebBook, SRD 69,
+CAS 1305-78-8](https://webbook.nist.gov/cgi/cbook.cgi?ID=C1305788&Mask=7#Thermo-Condensed),
+as reviewed by Chase (1998). The heat capacity is in J/(mol K) with the
+dimensionless fit argument T/(1000 K). Its range is 298–3200 K. The
+formation enthalpy was converted from kJ/mol to J/mol and the molecular
+weight to kg/mol. The NIST compilation is copyright by the U.S. Secretary
+of Commerce on behalf of the U.S.A. under the Standard Reference Data Act.
+The numerical record does not supply density. See the [stream model and
+caloric reference](../docs/particle-material-streams.md).

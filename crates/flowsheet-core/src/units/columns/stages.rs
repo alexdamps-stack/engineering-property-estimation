@@ -907,11 +907,13 @@ mod tests {
                 .contains("singular")
         );
         let flowing_without_state = MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: 1.0,
             state: None,
         };
         assert!(StageFeed::from_stream(1, &flowing_without_state, 2).is_err());
         let unconnected = MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: 0.0,
             state: None,
         };

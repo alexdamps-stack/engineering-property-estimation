@@ -310,6 +310,7 @@ pub(crate) fn embedded_interactions(choice: PackageChoice) -> Option<&'static st
         PackageChoice::Amine => {
             Some("CCSI Aspen Plus numerical rows and approximate AspenTech HYSYS curve reads")
         }
+        PackageChoice::KclBrine => Some("Embedded KCl/water solubility, calorimetry and density"),
         _ => None,
     }
 }

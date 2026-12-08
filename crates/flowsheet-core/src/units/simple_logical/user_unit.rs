@@ -194,6 +194,7 @@ pub(super) fn calculate_outlet(
     };
     Ok(UnitOutput::new(
         vec![MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: flow,
             state: Some(outlet),
         }],

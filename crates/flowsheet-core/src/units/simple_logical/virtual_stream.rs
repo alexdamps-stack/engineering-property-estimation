@@ -98,6 +98,7 @@ impl VirtualStreamSpec {
                     empty()
                 } else {
                     MaterialStream {
+                        particles: Vec::new(),
                         molar_flow_mol_s: selected.molar_flow_mol_s * factor,
                         state: selected.state.clone(),
                     }

@@ -29,3 +29,8 @@ reference as editable SVG assets, plus searchable HTML and PNG contact sheets.
 Reuse the traced source geometry and retain its attribution/license. Define
 connection ports separately; the reference does not imply implemented simulator
 capabilities. Follow `docs/flowsheet-and-ui.md` for the current interface proposal.
+
+Include at least one active chemical reaction and one flowing material recycle
+in every flowsheet stress-test scenario. Exercise them at different fresh-feed
+rates and product purity requirements. Check reaction extent, recycle closure
+and balances including chemical generation. See `examples/stress-tests/README.md`.

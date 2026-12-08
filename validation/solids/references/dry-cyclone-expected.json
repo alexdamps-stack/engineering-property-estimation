@@ -1,0 +1,114 @@
+{
+  "hurricane_mk_loading_sweep": {
+    "nominal_gas_volume_flow_m3_s": 0.08638888888888889,
+    "samples": {
+      "A": {
+        "measured_anchor_run_id": 1,
+        "comparisons": [
+          {
+            "holdout_run_id": 2,
+            "inlet_loading_kg_m3": 0.00045,
+            "observed_fines_concentration_kg_m3": 3.2999999999999996e-05,
+            "estimated_observed_fines_kg_s_at_nominal_gas_flow": 2.850833333333333e-06,
+            "held_out_published_exponent": {
+              "bulk_collection_fraction": 0.9297711390986201,
+              "bulk_collection_error_fraction": 0.0027711390986200346,
+              "bulk_collection_screen_pass": true,
+              "fines_concentration_kg_m3": 3.160298740562098e-05,
+              "relative_fines_error": -0.04233371498118234,
+              "fines_screen_pass": true
+            },
+            "descriptive_author_fitted_exponent": {
+              "bulk_collection_fraction": 0.9277384140127509,
+              "fines_concentration_kg_m3": 3.2517713694262055e-05
+            }
+          },
+          {
+            "holdout_run_id": 3,
+            "inlet_loading_kg_m3": 0.000584,
+            "observed_fines_concentration_kg_m3": 3.9999999999999996e-05,
+            "estimated_observed_fines_kg_s_at_nominal_gas_flow": 3.455555555555555e-06,
+            "held_out_published_exponent": {
+              "bulk_collection_fraction": 0.9329900082758567,
+              "bulk_collection_error_fraction": 0.000990008275856602,
+              "bulk_collection_screen_pass": true,
+              "fines_concentration_kg_m3": 3.913383516689971e-05,
+              "relative_fines_error": -0.021654120827507305,
+              "fines_screen_pass": true
+            },
+            "descriptive_author_fitted_exponent": {
+              "bulk_collection_fraction": 0.9307442503116797,
+              "fines_concentration_kg_m3": 4.044535781797904e-05
+            }
+          }
+        ]
+      },
+      "B": {
+        "measured_anchor_run_id": 1,
+        "comparisons": [
+          {
+            "holdout_run_id": 2,
+            "inlet_loading_kg_m3": 0.000363,
+            "observed_fines_concentration_kg_m3": 1.4999999999999999e-05,
+            "estimated_observed_fines_kg_s_at_nominal_gas_flow": 1.2958333333333331e-06,
+            "held_out_published_exponent": {
+              "bulk_collection_fraction": 0.9597918349317833,
+              "bulk_collection_error_fraction": 0.0017918349317833648,
+              "bulk_collection_screen_pass": true,
+              "fines_concentration_kg_m3": 1.4595563919762664e-05,
+              "relative_fines_error": -0.026962405349155696,
+              "fines_screen_pass": true
+            },
+            "descriptive_author_fitted_exponent": {
+              "bulk_collection_fraction": 0.9580316414958978,
+              "fines_concentration_kg_m3": 1.5234514136989096e-05
+            }
+          },
+          {
+            "holdout_run_id": 3,
+            "inlet_loading_kg_m3": 0.0012309999999999999,
+            "observed_fines_concentration_kg_m3": 4.2999999999999995e-05,
+            "estimated_observed_fines_kg_s_at_nominal_gas_flow": 3.7147222222222218e-06,
+            "held_out_published_exponent": {
+              "bulk_collection_fraction": 0.9677261335790444,
+              "bulk_collection_error_fraction": 0.0027261335790443875,
+              "bulk_collection_screen_pass": true,
+              "fines_concentration_kg_m3": 3.972912956419637e-05,
+              "relative_fines_error": -0.0760667543210145,
+              "fines_screen_pass": true
+            },
+            "descriptive_author_fitted_exponent": {
+              "bulk_collection_fraction": 0.9646700980802998,
+              "fines_concentration_kg_m3": 4.3491109263150916e-05
+            }
+          }
+        ]
+      }
+    }
+  },
+  "stairmand_fly_ash": {
+    "shepherd_lapple_pressure_heads": 6.3999999999999995,
+    "comparisons": [
+      {
+        "inlet_velocity_m_s": 10,
+        "gas_volume_flow_m3_s_from_geometry": 0.0841,
+        "nominal_feed_dust_kg_s": 0.000841,
+        "unrecovered_feed_kg_s_by_difference": 5.046000000000004e-05,
+        "measured_pressure_drop_pa": 440,
+        "untuned_shepherd_lapple_pressure_drop_pa": 385.2799999999999,
+        "relative_pressure_error": -0.12436363636363655,
+        "pressure_screen_pass": false
+      },
+      {
+        "inlet_velocity_m_s": 17,
+        "gas_volume_flow_m3_s_from_geometry": 0.14296999999999999,
+        "nominal_feed_dust_kg_s": 0.0014297,
+        "unrecovered_feed_kg_s_by_difference": 6.862560000000006e-05,
+        "measured_pressure_drop_pa": 1180,
+        "untuned_shepherd_lapple_pressure_drop_pa": 1113.4591999999998,
+        "relative_pressure_error": -0.05639050847457645,
+        "pressure_screen_pass": true
+      }
+    ]
+  }
+}

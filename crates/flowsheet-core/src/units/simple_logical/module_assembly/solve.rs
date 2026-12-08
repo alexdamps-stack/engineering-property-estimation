@@ -229,6 +229,7 @@ impl<'a> Assembly<'a> {
         let h_out = solution.outlet.enthalpy();
         let residual = solution.residual();
         let outlet = MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: flow,
             state: Some(solution.outlet),
         };

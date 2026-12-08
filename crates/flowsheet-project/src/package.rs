@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 pub use property_packages::PackageChoice;
-use property_packages::{AminePackage, FlowsheetPackage, PackageInput};
+use property_packages::{AminePackage, FlowsheetPackage, KclBrinePackage, PackageInput};
 use serde::{Deserialize, Serialize};
 use thermo_data::{COMPONENT_DATASET_ID, PseudoComponentInput};
 use thermo_models::{CUBIC_TEMPERATURE_RANGE_K, CubicVariant};
@@ -138,8 +138,22 @@ impl PackageSelection {
         if variant == PackageChoice::Amine && !self.has_amine_roster() {
             return Some(AminePackage::ROSTER_REQUIREMENT.into());
         }
+        if variant == PackageChoice::KclBrine && !KclBrinePackage::accepts_roster(&self.components)
+        {
+            return Some(KclBrinePackage::ROSTER_REQUIREMENT.into());
+        }
         // The cubic packages share the embedded component database.
         if variant.uses_kij() {
+            if self
+                .components
+                .iter()
+                .any(|id| id == thermo_data::kcl_water::KCL_COMPONENT_ID)
+            {
+                return Some(format!(
+                    "{} has no cubic or ideal-gas data for potassium_chloride.",
+                    variant.label(),
+                ));
+            }
             if self.components.iter().any(|id| id == "monoethanolamine") {
                 return Some(format!(
                     "{} has no cubic or ideal-gas data for monoethanolamine.",

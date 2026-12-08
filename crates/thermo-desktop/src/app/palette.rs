@@ -297,14 +297,13 @@ impl FlowsheetApp {
 }
 
 pub(super) fn palette_categories() -> impl Iterator<Item = PaletteCategory> {
-    PaletteCategory::ALL
-        .into_iter()
-        .filter(|category| *category != PaletteCategory::Solids)
+    PaletteCategory::ALL.into_iter()
 }
 
 pub(super) fn palette_kinds(category: PaletteCategory) -> impl Iterator<Item = UnitKind> {
     category
         .kinds()
+        .filter(move |kind| category != PaletteCategory::Solids || kind.calculation_planned())
         .filter(|kind| !matches!(kind, UnitKind::Multiplier | UnitKind::Selector))
 }
 

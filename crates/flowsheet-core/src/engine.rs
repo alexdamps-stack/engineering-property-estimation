@@ -39,34 +39,56 @@ pub type FeedCompositions = BTreeMap<UnitId, Composition>;
 /// is inferred for an absent phase.
 #[derive(Debug, Clone)]
 pub struct MaterialStream {
+    /// Free carrier flow in mol/s. Retained liquid and dry solids are mass-based.
     pub molar_flow_mol_s: f64,
     pub state: Option<EquilibriumState>,
+    pub particles: Vec<crate::ParticlePopulation>,
 }
 
 impl MaterialStream {
-    /// Mass flow from the phase molar masses (rho * molar volume), kg/s.
-    /// The empty outlet carries zero mass without a fabricated molar mass.
+    pub fn has_flowing_particles(&self) -> bool {
+        self.particles
+            .iter()
+            .any(crate::ParticlePopulation::has_flow)
+    }
+
+    /// Total mass flow of the free carrier, dry solids and retained liquid, kg/s.
     pub fn mass_flow_kg_s(&self) -> f64 {
         self.state
             .as_ref()
             .map_or(0.0, |s| self.molar_flow_mol_s * s.molar_mass_kg_mol())
+            + self
+                .particles
+                .iter()
+                .map(|p| p.dry_mass_flow_kg_s() + p.retained_mass_flow_kg_s())
+                .sum::<f64>()
     }
 
     pub fn enthalpy_flow_w(&self) -> f64 {
         self.state
             .as_ref()
             .map_or(0.0, |s| self.molar_flow_mol_s * s.enthalpy())
+            + self
+                .particles
+                .iter()
+                .map(|p| p.dry_enthalpy_flow_w + p.retained_enthalpy_flow_w)
+                .sum::<f64>()
     }
 
-    /// Thermal energy-flow scale n·cp·T in W, independent of the caloric
-    /// reference point (phase-weighted cp, latent heat not included). Used to
-    /// scale enthalpy comparisons where |n·h| alone can be close to zero.
+    /// Heat capacity rate times absolute temperature, in W. Used to scale
+    /// enthalpy comparisons where absolute reference enthalpy can be small.
     pub fn thermal_scale_w(&self) -> f64 {
         self.state
             .as_ref()
             .map_or(0.0, |s| self.molar_flow_mol_s * molar_thermal_scale(s))
+            + self
+                .particles
+                .iter()
+                .map(crate::ParticlePopulation::thermal_scale_w)
+                .sum::<f64>()
     }
 
+    /// Free carrier component flows in package order. Particle inventories are stored by mass.
     pub fn component_flows_mol_s(&self, count: usize) -> Vec<f64> {
         self.state.as_ref().map_or_else(
             || vec![0.0; count],
@@ -103,12 +125,37 @@ pub struct MaterialExchange {
     pub enthalpy_flow_w: f64,
 }
 
+/// Stoichiometric generation in a dry bulk population, kg/s by constituent.
+#[derive(Debug, Clone)]
+pub struct ParticleGeneration {
+    pub name: String,
+    pub dry_kg_s: std::collections::BTreeMap<String, f64>,
+}
+
+/// Signed generation and reaction heat for a heterogeneous reaction. Material
+/// crossing a modeled port is accounted for by its stream alone.
+#[derive(Debug, Clone)]
+pub struct ParticleReaction {
+    pub gas_generation_mol_s: Vec<f64>,
+    pub dry_generation: Option<ParticleGeneration>,
+    pub standard_reaction_enthalpy_w: f64,
+}
+
+pub(crate) enum BalanceReaction<'a> {
+    Fluid(&'a ReactionTerms, &'a Chemistry),
+    Particles(&'a ParticleReaction),
+}
+
 /// Outlet minus inlet residuals after accounting for external material and
 /// duty. Boundary feeds/products have no internal balance.
 #[derive(Debug, Clone)]
 pub struct Balance {
+    /// Generation and formation-enthalpy terms used for heterogeneous closure.
+    pub particle_reaction: Option<ParticleReaction>,
     pub component_residuals_mol_s: Vec<f64>,
     pub max_scaled_component_residual: f64,
+    pub particle_residuals: Vec<crate::ParticleResidual>,
+    pub max_scaled_particle_residual: f64,
     pub energy_residual_w: f64,
     pub scaled_energy_residual: f64,
     /// Outlet minus inlet gravitational potential energy flow in W.
@@ -155,6 +202,13 @@ pub struct UnitCalculation {
     pub batch_sizing: Option<crate::BatchSizingResult>,
     /// Named SI values from an equation model or a module assembly.
     pub equation_values: Option<BTreeMap<String, f64>>,
+    /// Extents, flow and heat duties of the internal calcium circuit.
+    pub calcium_looping: Option<units::solids::CalciumLoopingResult>,
+    pub calcium_stage: Option<units::solids::CalciumStageResult>,
+    /// Dry mass recovery to the solids or oversize outlet.
+    pub solids_separation: Option<units::solids::SolidsSeparationResult>,
+    pub granulation: Option<units::solids::GranulationResult>,
+    pub crystallization: Option<units::solids::CrystallizationResult>,
     /// Report-only cells evaluated from the final solved streams.
     pub spreadsheet: Option<SpreadsheetResults>,
     /// Final bounded design-specification solve.
@@ -602,7 +656,7 @@ impl Flowsheet {
             }
             self.check_reactor_package(u, package)
                 .map_err(|e| fail(u.id, e))?;
-            if u.kind == UnitKind::Feed {
+            if u.spec.requires_carrier_composition() {
                 let c = feeds
                     .get(&u.id)
                     .ok_or_else(|| fail(u.id, "missing feed composition".into()))?;
@@ -737,6 +791,18 @@ impl Flowsheet {
                 continue;
             }
             let spec = report.effective_spec(u);
+            if u.kind == UnitKind::ElectrostaticPrecipitator
+                && ports.energy.iter().any(|port| port.stream.is_some())
+            {
+                return Err(fail(id, "Specified ESP grade and pressure drop require the power port to be unconnected".into()));
+            }
+            if u.kind == UnitKind::Crusher && ports.energy.iter().any(|port| port.stream.is_some())
+            {
+                return Err(fail(
+                    id,
+                    "Crusher gradation models require an unconnected power port".into(),
+                ));
+            }
             let inlets: Vec<MaterialStream> = ports
                 .material_inlets
                 .iter()
@@ -791,9 +857,15 @@ impl Flowsheet {
                 fired_heater_sizing,
                 batch_sizing,
                 equation_values,
+                calcium_looping,
+                calcium_stage,
+                solids_separation,
+                granulation,
+                crystallization,
                 material_exchange,
                 warnings,
                 reaction,
+                particle_reaction,
                 energy,
             } = output.map_err(|e| {
                 let mut failure = fail(id, e.message);
@@ -849,14 +921,19 @@ impl Flowsheet {
                 None
             } else {
                 Some(
-                    balance(
+                    balance_on_basis(
                         &inlets,
                         &outlets,
                         duty_w,
                         potential_energy_change_w,
                         material_exchange.as_ref(),
                         package.component_ids().len(),
-                        reaction.as_ref().zip(chemistry.as_ref()),
+                        reaction
+                            .as_ref()
+                            .zip(chemistry.as_ref())
+                            .map(|(terms, chemistry)| BalanceReaction::Fluid(terms, chemistry))
+                            .or_else(|| particle_reaction.as_ref().map(BalanceReaction::Particles)),
+                        BalanceBasis::for_unit(u.kind, package),
                     )
                     .map_err(|e| fail(id, e))?,
                 )
@@ -899,6 +976,11 @@ impl Flowsheet {
                     fired_heater_sizing,
                     batch_sizing,
                     equation_values,
+                    calcium_looping,
+                    calcium_stage,
+                    solids_separation,
+                    granulation,
+                    crystallization,
                     spreadsheet: None,
                     adjust: None,
                     balance_solve: None,
@@ -1043,6 +1125,7 @@ fn transfer_energy(
 /// Zero-flow outlet without a thermodynamic state.
 pub(crate) fn empty() -> MaterialStream {
     MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: 0.0,
         state: None,
     }
@@ -1228,7 +1311,41 @@ fn calculate_unit(
     reactions: &ResolvedReactions,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<UnitOutput, UnitCalculationError> {
+    if !matches!(
+        kind,
+        UnitKind::Product
+            | UnitKind::Mixer
+            | UnitKind::Splitter
+            | UnitKind::SolidsSeparator
+            | UnitKind::Screen
+            | UnitKind::Crusher
+            | UnitKind::Granulator
+            | UnitKind::Crystallizer
+            | UnitKind::Cyclone
+            | UnitKind::Baghouse
+            | UnitKind::ElectrostaticPrecipitator
+            | UnitKind::Carbonator
+            | UnitKind::Calciner
+            | UnitKind::RecycleBlock
+    ) && !units::solids::transfers_liquor(kind)
+        && unit_inputs
+            .material
+            .iter()
+            .any(MaterialStream::has_flowing_particles)
+    {
+        return Err(
+            "unsupported particle or retained-liquid input; this unit requires free fluid only"
+                .into(),
+        );
+    }
     match spec {
+        UnitSpec::ParticleFeed(s) => {
+            return Ok(UnitOutput::new(
+                vec![s.solve(ctx.package(), ctx.feed())?],
+                0.0,
+                vec![],
+            ));
+        }
         UnitSpec::Pressurize { .. } | UnitSpec::Expand { .. } => {
             return Ok(units::rotating::calculate_core(
                 kind,
@@ -1275,6 +1392,7 @@ fn calculate_unit(
     let tp =
         |s: &EquilibriumState, p, t| pkg.tp(&s.mole_fractions, t, p).map_err(|e| e.to_string());
     let stream = |flow, state| MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: flow,
         state: Some(state),
     };
@@ -1320,14 +1438,25 @@ fn calculate_unit(
         UnitSpec::Mixer { outlet_pressure } => {
             let active: Vec<_> = inputs.iter().filter(|s| s.molar_flow_mol_s > 0.0).collect();
             let n: f64 = active.iter().map(|s| s.molar_flow_mol_s).sum();
-            if n <= 0.0 || !n.is_finite() {
+            let has_populations = inputs.iter().any(|s| !s.particles.is_empty());
+            let flowing_particles = inputs.iter().any(MaterialStream::has_flowing_particles);
+            if !n.is_finite() || (n == 0.0 && !has_populations) {
                 return Err("mixer needs a finite positive total inlet flow".into());
             }
-            let mut pmin = f64::INFINITY;
+            let mut pmin = inputs
+                .iter()
+                .flat_map(|s| &s.particles)
+                .filter(|p| p.retained_mass_flow_kg_s() > 0.0)
+                .filter_map(|p| p.retained_state.as_ref().map(|s| s.pressure_pa))
+                .fold(f64::INFINITY, f64::min);
             let mut z = vec![0.0; ctx.component_count()];
             let mut h = 0.0;
             for s in active {
                 let a = state(s)?;
+                if flowing_particles {
+                    crate::particles::require_particle_carrier_reference(a)
+                        .map_err(|e| e.to_string())?;
+                }
                 pmin = pmin.min(a.pressure_pa);
                 for (out, x) in z.iter_mut().zip(&a.mole_fractions) {
                     *out += s.molar_flow_mol_s / n * x;
@@ -1335,8 +1464,8 @@ fn calculate_unit(
                 h += s.molar_flow_mol_s / n * a.enthalpy();
             }
             let p = match outlet_pressure {
-                MixerPressure::LowestInlet => pmin,
-                MixerPressure::Specified(Some(p)) if p <= pmin => p,
+                MixerPressure::LowestInlet => pmin.is_finite().then_some(pmin),
+                MixerPressure::Specified(Some(p)) if p <= pmin => Some(p),
                 _ => {
                     return Err(UnitCalculationError::specification(
                         "outlet pressure",
@@ -1344,11 +1473,19 @@ fn calculate_unit(
                     ));
                 }
             };
-            Ok(UnitOutput::new(
-                vec![stream(n, pkg.ph(&z, p, h).map_err(|e| e.to_string())?)],
-                0.0,
-                vec![],
-            ))
+            let mut out = empty();
+            if n > 0.0 {
+                let carrier = pkg
+                    .ph(&z, p.expect("flowing fluid supplies pressure"), h)
+                    .map_err(|e| e.to_string())?;
+                if flowing_particles {
+                    crate::particles::require_particle_carrier_reference(&carrier)
+                        .map_err(|e| e.to_string())?;
+                }
+                out = stream(n, carrier);
+            }
+            out.particles = crate::particles::mix_populations(inputs, pkg, p)?;
+            Ok(UnitOutput::new(vec![out], 0.0, vec![]))
         }
         UnitSpec::HeatExchange { .. } if zero(&inputs[0]) => Ok(pass_through(1)),
         UnitSpec::HeatExchange {
@@ -1473,6 +1610,12 @@ fn calculate_unit(
             let mut b = a.clone();
             a.molar_flow_mol_s *= f;
             b.molar_flow_mol_s *= 1.0 - f;
+            for population in &mut a.particles {
+                population.scale(f);
+            }
+            for population in &mut b.particles {
+                population.scale(1.0 - f);
+            }
             Ok(UnitOutput::new(vec![a, b], 0.0, vec![]))
         }
         UnitSpec::HeatExchanger {
@@ -1528,7 +1671,13 @@ fn calculate_unit(
                 fired_heater_sizing: None,
                 batch_sizing: None,
                 equation_values: None,
+                calcium_looping: None,
+                calcium_stage: None,
+                solids_separation: None,
+                granulation: None,
+                crystallization: None,
                 material_exchange: None,
+                particle_reaction: None,
                 energy: Vec::new(),
                 warnings: vec![
                     "Zero flow on one or both exchanger sides: no heat transferred; empty sides pass through as zero-flow outlets without a thermodynamic state.".into(),
@@ -1639,7 +1788,13 @@ fn calculate_unit(
                 fired_heater_sizing: None,
                 batch_sizing: None,
                 equation_values: None,
+                calcium_looping: None,
+                calcium_stage: None,
+                solids_separation: None,
+                granulation: None,
+                crystallization: None,
                 material_exchange: None,
+                particle_reaction: None,
                 energy: Vec::new(),
                 warnings: vec![],
                 reaction: None,
@@ -1995,6 +2150,7 @@ pub(crate) fn react(
     };
     let mut result = UnitOutput::new(
         vec![MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: n_out,
             state: Some(out),
         }],
@@ -2015,13 +2171,56 @@ pub(crate) fn balance(
     potential_energy_change_w: f64,
     exchange: Option<&MaterialExchange>,
     count: usize,
-    reacting: Option<(&ReactionTerms, &Chemistry)>,
+    reacting: Option<BalanceReaction<'_>>,
+) -> Result<Balance, String> {
+    balance_on_basis(
+        inputs,
+        outputs,
+        duty,
+        potential_energy_change_w,
+        exchange,
+        count,
+        reacting,
+        BalanceBasis::default(),
+    )
+}
+
+#[derive(Default)]
+pub(crate) struct BalanceBasis<'a> {
+    combine_liquor: Option<&'a dyn FlowsheetPackage>,
+    merge_solid_kcl: Option<&'a dyn FlowsheetPackage>,
+    changes_particle_sizes: bool,
+}
+
+impl<'a> BalanceBasis<'a> {
+    pub(crate) fn for_unit(kind: UnitKind, package: &'a dyn FlowsheetPackage) -> Self {
+        Self {
+            combine_liquor: units::solids::transfers_liquor(kind).then_some(package),
+            merge_solid_kcl: (kind == UnitKind::Crystallizer).then_some(package),
+            changes_particle_sizes: matches!(kind, UnitKind::Crusher | UnitKind::Granulator),
+        }
+    }
+}
+
+/// Audits material on the unit's declared basis. Crystallization combines
+/// dissolved and crystalline formula units without a reaction generation term.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn balance_on_basis(
+    inputs: &[MaterialStream],
+    outputs: &[MaterialStream],
+    duty: f64,
+    potential_energy_change_w: f64,
+    exchange: Option<&MaterialExchange>,
+    count: usize,
+    reacting: Option<BalanceReaction<'_>>,
+    basis: BalanceBasis<'_>,
 ) -> Result<Balance, String> {
     let mut residual = vec![0.0; count];
+    let mut particles = crate::particles::ParticleBalance::default();
     let mut energy = potential_energy_change_w - duty;
     let mut energy_scale = duty.abs() + potential_energy_change_w.abs();
     let mut thermal_scale = 0.0;
-    if let Some((terms, _)) = reacting {
+    if let Some(BalanceReaction::Fluid(terms, _)) = reacting {
         for (r, g) in residual.iter_mut().zip(&terms.generation_mol_s) {
             *r -= g;
         }
@@ -2044,6 +2243,30 @@ pub(crate) fn balance(
         energy_scale += x.enthalpy_flow_w.abs();
         external_inflow = x.molar_flow_mol_s.max(0.0);
     }
+    let liquor_components = basis
+        .combine_liquor
+        .map(FlowsheetPackage::formation_components)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let crystalline_kcl = if let Some(package) = basis.merge_solid_kcl {
+        let index = package
+            .component_ids()
+            .iter()
+            .position(|&id| id == "potassium_chloride")
+            .filter(|&i| i < count)
+            .ok_or("missing potassium_chloride for phase-transfer balance")?;
+        let mass = package
+            .component_molar_masses_kg_mol()
+            .map_err(|e| e.to_string())?
+            .get(index)
+            .copied()
+            .filter(|mass| mass.is_finite() && *mass > 0.0)
+            .ok_or("invalid potassium_chloride molar mass for phase-transfer balance")?;
+        Some((index, mass))
+    } else {
+        None
+    };
+    let mut retained_inlet_mol_s = 0.0;
     for (sign, streams) in [(-1.0, inputs), (1.0, outputs)] {
         for s in streams {
             if !s.molar_flow_mol_s.is_finite() || s.molar_flow_mol_s < 0.0 {
@@ -2052,13 +2275,77 @@ pub(crate) fn balance(
             for (r, n) in residual.iter_mut().zip(s.component_flows_mol_s(count)) {
                 *r += sign * n;
             }
+            if let Some((index, molar_mass)) = crystalline_kcl {
+                for population in s.particles.iter().filter(|p| p.has_flow()) {
+                    if !crate::particles::is_dry_brine_seed(&population.specification) {
+                        return Err(
+                            "unsupported particle inventory for the KCl phase-transfer balance"
+                                .into(),
+                        );
+                    }
+                    let moles = population.dry_mass_flow_kg_s() / molar_mass;
+                    residual[index] += sign * moles;
+                    if sign < 0.0 {
+                        retained_inlet_mol_s += moles;
+                    }
+                }
+            } else {
+                particles.add_on_basis(
+                    s,
+                    sign > 0.0,
+                    basis.combine_liquor.is_none(),
+                    basis.changes_particle_sizes,
+                )?;
+            }
+            if let Some(components) = &liquor_components {
+                for (id, mass) in s
+                    .particles
+                    .iter()
+                    .flat_map(|p| &p.specification.retained_liquid_kg_s)
+                {
+                    if *mass == 0.0 {
+                        continue;
+                    }
+                    let index = components
+                        .iter()
+                        .position(|c| c.id() == id)
+                        .ok_or_else(|| format!("unknown retained liquor component {id}"))?;
+                    let moles = mass / components[index].molar_mass().value();
+                    residual[index] += sign * moles;
+                    if sign < 0.0 {
+                        retained_inlet_mol_s += moles;
+                    }
+                }
+            }
             let h = s.enthalpy_flow_w();
             energy += sign * h;
             energy_scale += h.abs();
             thermal_scale += s.thermal_scale_w();
         }
     }
-    let flow_scale = (inputs.iter().map(|s| s.molar_flow_mol_s).sum::<f64>() + external_inflow)
+    let particle_reaction = if let Some(BalanceReaction::Particles(terms)) = reacting {
+        if terms.gas_generation_mol_s.len() != count {
+            return Err("invalid heterogeneous reaction component count".into());
+        }
+        for (r, g) in residual.iter_mut().zip(&terms.gas_generation_mol_s) {
+            *r -= g;
+        }
+        if let Some(generation) = &terms.dry_generation {
+            particles.add_bulk_generation(generation)?;
+        }
+        energy += terms.standard_reaction_enthalpy_w;
+        energy_scale += terms.standard_reaction_enthalpy_w.abs();
+        Some(terms)
+    } else {
+        None
+    };
+    let gross_generation = particle_reaction.map_or(0.0, |terms| {
+        terms.gas_generation_mol_s.iter().map(|g| g.max(0.0)).sum()
+    });
+    let flow_scale = (inputs.iter().map(|s| s.molar_flow_mol_s).sum::<f64>()
+        + retained_inlet_mol_s
+        + external_inflow
+        + gross_generation)
         .max(f64::MIN_POSITIVE);
     let max_scaled = residual
         .iter()
@@ -2067,6 +2354,12 @@ pub(crate) fn balance(
     // |Q| + sum |n h| depends on the caloric reference point and can collapse
     // when h is near zero; sum n cp T keeps a reference-independent scale.
     let scaled_energy = energy / energy_scale.max(thermal_scale).max(1.0);
+    let (particle_residuals, max_scaled_particle_residual) = particles.finish()?;
+    if max_scaled_particle_residual > COMPONENT_TOLERANCE {
+        return Err(
+            "dry class or retained-liquid balance failed (1e-8 relative mass budget)".into(),
+        );
+    }
     if residual.iter().any(|r| !r.is_finite())
         || !energy.is_finite()
         || !energy_scale.is_finite()
@@ -2079,8 +2372,8 @@ pub(crate) fn balance(
         return Err("component or energy balance failed (1e-8 relative component; 2e-9 scaled energy budget)".into());
     }
     let reaction = match reacting {
-        None => None,
-        Some((terms, chemistry)) => {
+        None | Some(BalanceReaction::Particles(_)) => None,
+        Some(BalanceReaction::Fluid(terms, chemistry)) => {
             let total_flows = |streams: &[MaterialStream]| {
                 streams.iter().fold(vec![0.0; count], |mut acc, s| {
                     for (a, n) in acc.iter_mut().zip(s.component_flows_mol_s(count)) {
@@ -2148,8 +2441,11 @@ pub(crate) fn balance(
         }
     };
     Ok(Balance {
+        particle_reaction: particle_reaction.cloned(),
         component_residuals_mol_s: residual,
         max_scaled_component_residual: max_scaled,
+        particle_residuals,
+        max_scaled_particle_residual,
         energy_residual_w: energy,
         scaled_energy_residual: scaled_energy,
         potential_energy_change_w,

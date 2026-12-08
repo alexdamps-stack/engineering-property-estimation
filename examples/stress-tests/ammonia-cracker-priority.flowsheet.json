@@ -1,0 +1,500 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR",
+    "components": [
+      "ammonia",
+      "nitrogen",
+      "hydrogen"
+    ],
+    "kij": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "interaction_source": "Explicit zero-interaction screening assumption for carrier terminal exercise.",
+    "ph_minimum_temperature_k": 250,
+    "ph_maximum_temperature_k": 600
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Liquid ammonia receipt",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 163.10586980184854,
+        "temperature_k": 290,
+        "pressure_pa": 2000000
+      }
+    },
+    {
+      "id": 2,
+      "kind": "tank",
+      "tag": "Ammonia receipt tank",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "tank",
+          "thermal": {
+            "outlet_temperature_k": 290
+          },
+          "pressure_drop_pa": 0
+        }
+      }
+    },
+    {
+      "id": 3,
+      "kind": "splitter",
+      "tag": "Liquid export / cracker",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.3
+      }
+    },
+    {
+      "id": 4,
+      "kind": "pipe_segment",
+      "tag": "Liquid export header",
+      "spec": {
+        "type": "heat_transport",
+        "unit": {
+          "kind": "pipe_segment",
+          "length_m": 400,
+          "inside_diameter_m": 0.1,
+          "darcy_friction_factor": 0.022,
+          "elevation_change_m": 0,
+          "reference_density_kg_m3": 620
+        }
+      }
+    },
+    {
+      "id": 5,
+      "kind": "product",
+      "tag": "Liquid vessel loading",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 6,
+      "kind": "heater",
+      "tag": "Ammonia vaporizer",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 360
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 7,
+      "kind": "mixer",
+      "tag": "Recycle mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 8,
+      "kind": "conversion_reactor",
+      "tag": "Ammonia cracker",
+      "spec": {
+        "type": "conversion_reactor",
+        "thermal": {
+          "outlet_temperature_k": 590
+        },
+        "pressure_drop_pa": 0,
+        "reactions": [
+          {
+            "coefficients": [
+              {
+                "component": "ammonia",
+                "coefficient": -2
+              },
+              {
+                "component": "nitrogen",
+                "coefficient": 1
+              },
+              {
+                "component": "hydrogen",
+                "coefficient": 3
+              }
+            ],
+            "extent": {
+              "conversion": {
+                "key": "ammonia",
+                "fraction": 0.75
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "kind": "cooler",
+      "tag": "Cracker effluent cooler",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 300
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 10,
+      "kind": "component_splitter",
+      "tag": "Bulk ammonia recovery",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "component_splitter",
+          "overhead_recovery": {
+            "ammonia": 0.02,
+            "nitrogen": 0.998,
+            "hydrogen": 0.998
+          }
+        }
+      }
+    },
+    {
+      "id": 11,
+      "kind": "component_splitter",
+      "tag": "Hydrogen purifier",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "component_splitter",
+          "overhead_recovery": {
+            "ammonia": 0.00015,
+            "nitrogen": 0.00018,
+            "hydrogen": 0.96
+          }
+        }
+      }
+    },
+    {
+      "id": 12,
+      "kind": "product",
+      "tag": "Hydrogen outlet",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 13,
+      "kind": "product",
+      "tag": "Purifier offgas outlet",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 14,
+      "kind": "splitter",
+      "tag": "Ammonia recovery divider",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.92
+      }
+    },
+    {
+      "id": 15,
+      "kind": "product",
+      "tag": "Ammonia purge outlet",
+      "spec": {
+        "type": "product"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "Ammonia receipt",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "Tank outlet",
+      "from": {
+        "unit": 2,
+        "port": 1
+      },
+      "to": {
+        "unit": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 3,
+      "name": "Liquid header inlet",
+      "from": {
+        "unit": 3,
+        "port": 1
+      },
+      "to": {
+        "unit": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 4,
+      "name": "Liquid export",
+      "from": {
+        "unit": 4,
+        "port": 1
+      },
+      "to": {
+        "unit": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Fresh cracker draw",
+      "from": {
+        "unit": 3,
+        "port": 2
+      },
+      "to": {
+        "unit": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "name": "Vaporized ammonia",
+      "from": {
+        "unit": 6,
+        "port": 1
+      },
+      "to": {
+        "unit": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "Reactor feed",
+      "from": {
+        "unit": 7,
+        "port": 2
+      },
+      "to": {
+        "unit": 8,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "name": "Cracker effluent",
+      "from": {
+        "unit": 8,
+        "port": 1
+      },
+      "to": {
+        "unit": 9,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "Cooled effluent",
+      "from": {
+        "unit": 9,
+        "port": 1
+      },
+      "to": {
+        "unit": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "name": "Crude hydrogen",
+      "from": {
+        "unit": 10,
+        "port": 1
+      },
+      "to": {
+        "unit": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "name": "Hydrogen product",
+      "from": {
+        "unit": 11,
+        "port": 1
+      },
+      "to": {
+        "unit": 12,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "name": "Purifier offgas",
+      "from": {
+        "unit": 11,
+        "port": 2
+      },
+      "to": {
+        "unit": 13,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "name": "Recovered ammonia",
+      "from": {
+        "unit": 10,
+        "port": 2
+      },
+      "to": {
+        "unit": 14,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "name": "Recycle",
+      "from": {
+        "unit": 14,
+        "port": 1
+      },
+      "to": {
+        "unit": 7,
+        "port": 1
+      }
+    },
+    {
+      "id": 15,
+      "name": "Ammonia purge",
+      "from": {
+        "unit": 14,
+        "port": 2
+      },
+      "to": {
+        "unit": 15,
+        "port": 0
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "unit": 2,
+      "x": 190,
+      "y": 0
+    },
+    {
+      "unit": 3,
+      "x": 405,
+      "y": 0
+    },
+    {
+      "unit": 4,
+      "x": 625,
+      "y": -180
+    },
+    {
+      "unit": 5,
+      "x": 860,
+      "y": -180
+    },
+    {
+      "unit": 6,
+      "x": 625,
+      "y": 15
+    },
+    {
+      "unit": 7,
+      "x": 840,
+      "y": 15
+    },
+    {
+      "unit": 8,
+      "x": 1050,
+      "y": 15
+    },
+    {
+      "unit": 9,
+      "x": 1270,
+      "y": 15
+    },
+    {
+      "unit": 10,
+      "x": 1500,
+      "y": 15
+    },
+    {
+      "unit": 11,
+      "x": 1730,
+      "y": -145
+    },
+    {
+      "unit": 12,
+      "x": 1960,
+      "y": -235
+    },
+    {
+      "unit": 13,
+      "x": 1960,
+      "y": -65
+    },
+    {
+      "unit": 14,
+      "x": 1440,
+      "y": 235
+    },
+    {
+      "unit": 15,
+      "x": 1680,
+      "y": 240
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

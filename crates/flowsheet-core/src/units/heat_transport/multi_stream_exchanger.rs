@@ -389,6 +389,7 @@ fn calculate_pass(
     };
     Ok((
         MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: flow,
             state: Some(outlet),
         },
@@ -551,6 +552,7 @@ mod tests {
         let package = pure_fluid("methane");
         let ctx = CalcContext::new(&package, None);
         let mut inlets = [300.0, 350.0, 305.0, 325.0].map(|t| MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: 1.0,
             state: Some(ctx.tp(&[1.0], t, 100_000.0).unwrap()),
         });
@@ -603,6 +605,7 @@ mod tests {
         let ctx = CalcContext::new(&methane, None);
         let mut inlets =
             [(400.0, 2.0), (300.0, 1.0), (300.0, 1.0)].map(|(t, flow)| MaterialStream {
+                particles: Vec::new(),
                 molar_flow_mol_s: flow,
                 state: Some(ctx.tp(&[1.0], t, 100_000.0).unwrap()),
             });
@@ -657,6 +660,7 @@ mod tests {
         for hot_bar in [6.0, 12.0] {
             let inlets =
                 [(345.0, hot_bar), (245.0, 10.0)].map(|(temperature, bar)| MaterialStream {
+                    particles: Vec::new(),
                     molar_flow_mol_s: 1.0,
                     state: Some(ctx.tp(&[1.0], temperature, bar * 1e5).unwrap()),
                 });
@@ -759,6 +763,7 @@ mod tests {
         let temperature = |enthalpy| ctx.ph(&[1.0], pressure, enthalpy).unwrap().temperature_k;
         let inlets =
             [(hot_flow, hot_in_h), (1.0, cold_in_h)].map(|(flow, enthalpy)| MaterialStream {
+                particles: Vec::new(),
                 molar_flow_mol_s: flow,
                 state: Some(ctx.ph(&[1.0], pressure, enthalpy).unwrap()),
             });

@@ -72,6 +72,7 @@ fn network(
 
 fn start(pkg: &CubicPackage, flow: f64, temperature: f64) -> MaterialStream {
     MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: flow,
         state: Some(
             pkg.tp(&[0.88, 0.06, 0.03, 0.02, 0.01], temperature, 5e6)
@@ -911,6 +912,7 @@ fn incomplete_tears_bad_guesses_invalid_options_and_missing_inputs_fail() {
             &[(
                 tear,
                 MaterialStream {
+                    particles: Vec::new(),
                     molar_flow_mol_s: 1.0,
                     state: None
                 }

@@ -94,6 +94,7 @@ pub(super) fn calculate(
         ctx,
         UnitOutput::new(
             vec![MaterialStream {
+                particles: Vec::new(),
                 molar_flow_mol_s: n,
                 state: Some(outlet),
             }],

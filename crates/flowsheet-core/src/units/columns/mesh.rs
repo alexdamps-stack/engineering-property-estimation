@@ -330,6 +330,7 @@ pub(super) fn product(
     };
     let state = ctx.homogeneous(composition, stage.temperature_k, stage.pressure_pa, root)?;
     Ok(MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: flow,
         state: Some(EquilibriumState {
             temperature_k: stage.temperature_k,

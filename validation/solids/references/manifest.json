@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "generator": "generate.py",
+  "computed_fixture": "expected.json",
+  "published_cyclone_observations": "dirgo-leith-1985.json",
+  "published_dry_cyclone_observations": "dry-cyclone-observations.json",
+  "computed_dry_cyclone_fixture": "dry-cyclone-expected.json",
+  "commands_from_repo_root": {
+    "generate": "python3 validation/solids/references/generate.py --write",
+    "check": "python3 validation/solids/references/generate.py --check"
+  },
+  "tolerances": {
+    "computed_fixture_absolute": 1e-12,
+    "computed_fixture_relative": 1e-10,
+    "recycle_acceptance_kg_s_per_bin": 1e-8,
+    "experimental_grade_screen_absolute_fraction": 0.1,
+    "experimental_pressure_screen_relative": 0.1,
+    "dry_bulk_collection_screen_absolute_fraction": 0.01,
+    "dry_outlet_fines_screen_relative": 0.1
+  },
+  "split": {
+    "source": "https://docs.google.com/document/d/1n3vqCbBzyd7u9ezoDkYs7UkuzDrrD_uZ/edit",
+    "locator": "Implementation reference for a property-estimating flowsheet, numerical balance check",
+    "size_order": ["fine", "middle", "coarse"],
+    "size_edges_m": null,
+    "feed_total_kg_h": 100,
+    "feed_mass_fraction": [0.2, 0.35, 0.45],
+    "coarse_collection_fraction": [0.1, 0.5, 0.9],
+    "changed_feed_mass_fraction": [0.45, 0.35, 0.2]
+  },
+  "recycle": {
+    "source": "Synthetic numerical checks for step 2 of docs/solids-implementation-plan.md",
+    "size_order": ["fine", "middle", "coarse"],
+    "previous_kg_h": [20, 35, 45],
+    "candidate_kg_h": [45, 35, 20],
+    "closed_loop_fresh_feed_kg_h": [20, 35, 45],
+    "bulk_recycle_split_fraction": 0.5
+  },
+  "dry_cyclone": {
+    "loading_model": "Smolik bulk penetration correction, as reproduced by Alves et al. (2015), Eq. 12",
+    "loading_model_source": "https://doi.org/10.1016/j.powtec.2014.11.016",
+    "smolik_published_exponent": 0.18,
+    "stairmand_nominal_air_density_kg_m3": 1.204
+  },
+  "cyclone": {
+    "source": "https://doi.org/10.1080/02786828508959066",
+    "rating_basis": "Dirgo and Leith Table 1 rounded metre dimensions and Table 2 inlet velocities",
+    "grade_model": "Leith-Licht as specified by Dirgo and Leith (1985), Eqs. 10-15",
+    "grade_model_equations": "https://www.tandfonline.com/doi/pdf/10.1080/02786828508959066#page=6",
+    "comparison_grade_model": "Lapple cut diameter with buoyancy and Theodore-DePaola grade fit",
+    "comparison_grade_lapple_effective_turns": 5,
+    "comparison_grade_cut_diameter_source": "https://www3.epa.gov/ttn/catc/cica/files/finepmtech.pdf#page=89",
+    "comparison_grade_fit_source": "https://doi.org/10.1080/00022470.1980.10465160",
+    "pressure_model": "Shepherd-Lapple standard tangential inlet without vane, as specified by Leith and Mehta (1973), Eq. 3",
+    "pressure_model_equations": "https://www.academia.edu/14779416/CYCLONE_PERFORMANCE_AND_DESIGN",
+    "nominal_air_temperature_k": 293.15,
+    "nominal_air_pressure_pa": 101325,
+    "nominal_air_density_kg_m3": 1.204,
+    "nominal_air_dynamic_viscosity_pa_s": 0.0000181,
+    "synthetic_loading_kg_m3": 0.000025,
+    "synthetic_case_inputs": [
+      {"id": "low_rate", "velocity_m_s": 10, "mass_fractions": [0.2, 0.35, 0.45]},
+      {"id": "design_rate", "velocity_m_s": 15, "mass_fractions": [0.2, 0.35, 0.45]},
+      {"id": "high_rate", "velocity_m_s": 20, "mass_fractions": [0.2, 0.35, 0.45]},
+      {"id": "design_rate_finer_feed", "velocity_m_s": 15, "mass_fractions": [0.45, 0.35, 0.2]}
+    ],
+    "synthetic_representative_diameters_m": [0.000001375, 0.000002875, 0.000005125]
+  }
+}

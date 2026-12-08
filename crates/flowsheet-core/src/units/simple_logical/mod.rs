@@ -320,6 +320,7 @@ pub(crate) fn calculate(
                 empty()
             } else {
                 MaterialStream {
+                    particles: Vec::new(),
                     molar_flow_mol_s: flow,
                     state: inlet.state.clone(),
                 }

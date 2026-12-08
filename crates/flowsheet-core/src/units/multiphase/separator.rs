@@ -118,6 +118,7 @@ pub(super) fn calculate(
         let mut single = phase.clone();
         single.phase_fraction = 1.0;
         outlets[index] = MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: n * phase.phase_fraction,
             state: Some(EquilibriumState {
                 mole_fractions: phase.composition.clone(),

@@ -1,0 +1,437 @@
+{
+  "archer_1999": {
+    "source": "https://doi.org/10.1063/1.556034",
+    "open_copy": "https://www.nist.gov/system/files/documents/srd/jpcrd554.pdf",
+    "basis": "Table 4 parameter rows b_i,j in j order; Table 5 rows T/K, A_phi, beta0, beta1, 1000*C; Table 6 rows T/K, standard aqueous enthalpy increment in kJ/mol; Table 2 rows T/K and solid enthalpy relative to 0 K in kJ/mol. Section 4 standard-state solution enthalpy in J/mol. Pressure 0.1 MPa.",
+    "beta0": [
+      0.413229483398493,
+      -0.0870121476114027,
+      0.101413736179231,
+      -0.0199822538522801,
+      -0.0998120581680816,
+      0
+    ],
+    "beta1": [
+      0.206691413598171,
+      0.102544606022162,
+      0,
+      0,
+      0,
+      -0.00188349608000903
+    ],
+    "c": [
+      -0.00133515934994478,
+      0,
+      0,
+      0.00234117693834228,
+      -0.00075896583546707,
+      0
+    ],
+    "cp5": [
+      0.392752231164169,
+      0.238245380035212,
+      -0.332010848757757
+    ],
+    "temperature_parameters": [
+      [
+        273.15,
+        0.376422,
+        0.0287052,
+        0.164183,
+        0.74853
+      ],
+      [
+        298.15,
+        0.391476,
+        0.0511414,
+        0.201879,
+        -0.68023
+      ],
+      [
+        323.15,
+        0.410277,
+        0.0628792,
+        0.230356,
+        -1.2985
+      ],
+      [
+        348.15,
+        0.433068,
+        0.0693401,
+        0.256955,
+        -1.61408
+      ],
+      [
+        373.15,
+        0.459887,
+        0.072702,
+        0.283021,
+        -1.78883
+      ]
+    ],
+    "standard_aqueous_enthalpy": [
+      [
+        273.15,
+        3.739
+      ],
+      [
+        298.15,
+        0
+      ],
+      [
+        323.15,
+        -2.607
+      ],
+      [
+        348.15,
+        -4.999
+      ],
+      [
+        373.15,
+        -7.539
+      ]
+    ],
+    "solid_enthalpy": [
+      [
+        280,
+        10.465
+      ],
+      [
+        298.15,
+        11.395
+      ],
+      [
+        300,
+        11.49
+      ],
+      [
+        320,
+        12.524
+      ],
+      [
+        340,
+        13.566
+      ],
+      [
+        360,
+        14.614
+      ]
+    ],
+    "solution_enthalpy_at_infinite_dilution": 17247
+  },
+  "toner_catling_2017": {
+    "source": "https://doi.org/10.1021/acs.jced.6b00812",
+    "readable_copy": "https://www.scribd.com/document/812166663/toner2017",
+    "basis": "Table 6, selected independent measurements near 298 K. Rows T/K, mol KCl/kg water, J/(g solution K). Authors give standard uncertainties 0.01 K, 0.01 mol/kg, 5 kPa and 1% in Cp. Highest-molality low-temperature rows can be metastable.",
+    "rows": [
+      [
+        288.15,
+        3.25,
+        3.25
+      ],
+      [
+        288.15,
+        3.72,
+        3.15
+      ],
+      [
+        288.15,
+        4.15,
+        3.08
+      ],
+      [
+        298.15,
+        3.25,
+        3.25
+      ],
+      [
+        298.15,
+        3.72,
+        3.16
+      ],
+      [
+        298.15,
+        4.15,
+        3.08
+      ],
+      [
+        298.15,
+        4.62,
+        3
+      ]
+    ]
+  },
+  "vikegard_2021": {
+    "source": "https://doi.org/10.1016/j.tca.2020.178810",
+    "readable_copy": "https://www.academia.edu/117352600/Dissolution_of_potassium_chloride_as_a_test_process_for_isothermal_calorimeters_operated_in_the_milli_Watt_range",
+    "basis": "Table 2, all blank-corrected heat-of-solution measurements at 298.15 K and 0.095–0.105 MPa. Columns mol/kg water, measured J/g KCl, standard uncertainty of the measurement in J/g KCl. Absolute systematic temperature effect estimated as at most 1.8 J/g KCl.",
+    "rows": [
+      [0.87, 229.6, 1.25], [0.98, 229.9, 1.13],
+      [0.88, 229.9, 1.24], [0.83, 231.0, 1.30],
+      [0.84, 228.0, 1.29], [0.88, 228.0, 1.24],
+      [0.92, 228.8, 1.19], [0.95, 229.4, 1.16],
+      [0.96, 228.7, 1.15], [0.81, 231.8, 1.33],
+      [0.86, 229.3, 1.26], [0.79, 231.1, 1.36],
+      [0.76, 231.8, 1.40], [0.80, 231.7, 1.35],
+      [0.82, 230.1, 1.31], [0.86, 229.3, 1.26]
+    ]
+  },
+  "pabalan_pitzer_1988": {
+    "source": "https://doi.org/10.1021/je00053a037",
+    "table_copy": "https://www.academia.edu/87232559/Apparent_molar_heat_capacity_and_other_thermodynamic_properties_of_aqueous_potassium_chloride_solutions_to_high_temperatures_and_pressures",
+    "basis": "Published fitted apparent molar Cp, 1 bar, rows T/K, mol KCl/kg water, J/(mol K). Independent formulation with some common primary data with Archer.",
+    "rows": [
+      [
+        298.15,
+        4,
+        -32.6
+      ],
+      [
+        323.15,
+        4,
+        -27.8
+      ],
+      [
+        323.15,
+        5,
+        -16.1
+      ],
+      [
+        373.15,
+        4,
+        -23.8
+      ],
+      [
+        373.15,
+        5,
+        -23.3
+      ]
+    ]
+  },
+  "lopes_farelo_2006": {
+    "source": "https://doi.org/10.1016/j.jcrysgro.2006.01.016",
+    "manuscript_text": "https://www.academia.edu/23675645/Growth_kinetics_of_potassium_chloride_I_Pure_aqueous_solutions",
+    "basis": "Table 1. Columns bed void fraction, temperature in K, representative seed size in micrometers, exposure in minutes, reported 100*kg coefficient in kg/(m2 s), number of observations, and reported Sr percent (within-series percent residual). Measured end weights reduced to mass rate per area with Eq. 4.",
+    "crystal_density_kg_m3": 1988,
+    "shape_factor_by_seed_um": {
+      "468": 6.6,
+      "519": 6.7,
+      "580": 6.1
+    },
+    "rows": [
+      [
+        0.93,
+        303,
+        468,
+        3,
+        0.43,
+        11,
+        12.5
+      ],
+      [
+        0.93,
+        303,
+        468,
+        12.5,
+        0.12,
+        10,
+        7.8
+      ],
+      [
+        0.93,
+        303,
+        519,
+        3,
+        0.479,
+        8,
+        9.8
+      ],
+      [
+        0.93,
+        303,
+        519,
+        5,
+        0.297,
+        12,
+        22.7
+      ],
+      [
+        0.93,
+        303,
+        519,
+        12.5,
+        0.131,
+        14,
+        16.2
+      ],
+      [
+        0.93,
+        303,
+        519,
+        20,
+        0.13,
+        12,
+        13.3
+      ],
+      [
+        0.93,
+        303,
+        580,
+        12.5,
+        0.136,
+        9,
+        23.1
+      ],
+      [
+        0.93,
+        308,
+        519,
+        5,
+        0.369,
+        13,
+        11.3
+      ],
+      [
+        0.93,
+        308,
+        519,
+        20,
+        0.168,
+        13,
+        16.3
+      ],
+      [
+        0.93,
+        313,
+        519,
+        5,
+        0.415,
+        11,
+        14.5
+      ],
+      [
+        0.93,
+        313,
+        519,
+        20,
+        0.22,
+        12,
+        14.8
+      ],
+      [
+        0.8,
+        303,
+        519,
+        3,
+        0.463,
+        14,
+        22.2
+      ],
+      [
+        0.8,
+        303,
+        519,
+        12.5,
+        0.118,
+        8,
+        11.6
+      ]
+    ]
+  },
+  "lopes_et_al_1999": {
+    "source": "https://scholar.tecnico.ulisboa.pt/api/records/65397e8b-c910-48a8-934f-276ed5f987c1/file/defba0195636239455d34994e816bb5244b85908a5e476432f97ec9ed9dc311d.pdf",
+    "basis": "Figure 6b, p. 8, filled diamonds only (0% ethanol, 303 K, 500 micrometer representative seeds, 0.90 bed void fraction). Marker centers picked by eye from the rendered plot, using tick spans 0 to 0.015 and 0 to 3e-5 kg/(m2 s). Columns dimensionless affinity, kg/(m2 s), calibration/holdout. Exclude origin because it is indistinguishable from line joins. Absolute reading uncertainties about 0.00008 and 0.5e-6 kg/(m2 s). The paper leaves the common run duration unspecified.",
+    "rows": [
+      [
+        0.00094,
+        0.0000051,
+        "calibration"
+      ],
+      [
+        0.00128,
+        0.0000063,
+        "holdout"
+      ],
+      [
+        0.00252,
+        0.00001,
+        "holdout"
+      ],
+      [
+        0.00293,
+        0.000015,
+        "calibration"
+      ],
+      [
+        0.00347,
+        0.0000204,
+        "holdout"
+      ],
+      [
+        0.00439,
+        0.0000169,
+        "holdout"
+      ],
+      [
+        0.00457,
+        0.0000231,
+        "calibration"
+      ],
+      [
+        0.00524,
+        0.0000225,
+        "holdout"
+      ],
+      [
+        0.00654,
+        0.0000254,
+        "holdout"
+      ]
+    ]
+  },
+  "cooling_cases": {
+    "basis": "Specified dissolved endpoint molalities approximate saturation; solubility is not fitted in this comparison. Selected inlet/outlet endpoint pairs lie at or below saturation within experimental solubility resolution, unless flagged as a metastable inlet for the diagnostic. Rows name, inlet K and mol/kg, outlet K and mol/kg, initial seed mol/kg water. At steady flow 1 kg water/s, J per kg water equals W.",
+    "rows": [
+      [
+        "short_cooling",
+        313.15,
+        5.3,
+        298.15,
+        4.825,
+        0
+      ],
+      [
+        "intermediate_cooling",
+        323.15,
+        5.72,
+        313.15,
+        5.35,
+        0.1
+      ],
+      [
+        "large_cooling",
+        348.15,
+        6.55,
+        298.15,
+        4.825,
+        0.2
+      ],
+      [
+        "sensible_only",
+        323.15,
+        4.2,
+        298.15,
+        4.2,
+        0
+      ],
+      [
+        "isothermal_precipitation",
+        298.15,
+        5,
+        298.15,
+        4.825,
+        0
+      ]
+    ]
+  }
+}

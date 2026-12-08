@@ -228,6 +228,7 @@ fn energy_streams_are_never_torn() {
         .unwrap();
     assert_eq!(fs.automatic_tears(), [material].into());
     let guess = MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: 1.0,
         state: None,
     };

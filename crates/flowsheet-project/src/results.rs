@@ -12,6 +12,9 @@ use flowsheet_core::units::reactors::conversion_sizing::ConversionReactorEstimat
 use flowsheet_core::units::reactors::yield_sizing::YieldReactorSizingResult;
 use flowsheet_core::units::rotating::CompressorSizingResult;
 use flowsheet_core::units::simple_logical::TankSizing;
+use flowsheet_core::units::solids::{
+    CalciumLoopingResult, CalciumStageResult, DryCollectionResult, SolidsSeparationResult,
+};
 use flowsheet_core::{
     BatchPeakSource, BatchSizingResult, Calculation, Flowsheet, MaterialStream, PortRef, StreamId,
     UnitId, UnitSpec,
@@ -231,7 +234,7 @@ pub struct StreamResult {
     /// Alternate package provenance, if this stream was produced in its region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Provenance>,
-    /// Total molar flow, mol/s.
+    /// Free carrier molar flow, mol/s.
     pub molar_flow_mol_s: f64,
     /// Total mass flow, kg/s.
     pub mass_flow_kg_s: f64,
@@ -242,8 +245,134 @@ pub struct StreamResult {
     pub engineering_liquid_volume_flow_m3_s: Option<f64>,
     /// Equilibrium state; `None` for an absent separator phase (zero flow).
     pub state: Option<StateResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_populations: Vec<ParticlePopulationResult>,
+    /// Total carrier, retained liquid and dry-solid enthalpy flow on their declared references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enthalpy_flow_w: Option<f64>,
     /// Warnings derived from state validity and solver diagnostics.
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticlePopulationResult {
+    pub inventory: crate::records::particles::ParticlePopulationRecord,
+    pub dry_mass_flow_kg_s: f64,
+    pub retained_mass_flow_kg_s: f64,
+    /// Undefined for bulk particles and for zero dry mass on a specified mesh.
+    pub bin_mass_fractions: Option<Vec<f64>>,
+    pub dry_enthalpy_flow_w: f64,
+    pub retained_enthalpy_flow_w: f64,
+    pub dry_enthalpy_reference: String,
+    pub dry_properties: BTreeMap<String, DrySolidPropertyResult>,
+    pub retained_liquid_state: Option<RetainedLiquidStateResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetainedLiquidStateResult {
+    pub pressure_pa: f64,
+    pub caloric_reference: String,
+    pub model: String,
+    pub model_version: String,
+    pub data: String,
+    pub data_version: String,
+    pub validity: String,
+    pub inferred_regression_interval: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrySolidPropertyResult {
+    pub sensible_enthalpy_j_kg: f64,
+    pub cp_j_kg_k: f64,
+    pub density_kg_m3: Option<f64>,
+    pub formation_enthalpy_j_kg: Option<f64>,
+    pub temperature_range_k: [f64; 2],
+    pub method: String,
+    pub source: String,
+    pub data_version: String,
+}
+
+impl ParticlePopulationResult {
+    fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
+        [
+            self.dry_mass_flow_kg_s,
+            self.retained_mass_flow_kg_s,
+            self.dry_enthalpy_flow_w,
+            self.retained_enthalpy_flow_w,
+        ]
+        .into_iter()
+        .chain(self.inventory.numbers())
+        .chain(self.retained_liquid_state.iter().map(|s| s.pressure_pa))
+        .chain(self.bin_mass_fractions.iter().flatten().copied())
+        .chain(self.dry_properties.values().flat_map(|p| {
+            [p.sensible_enthalpy_j_kg, p.cp_j_kg_k]
+                .into_iter()
+                .chain(p.temperature_range_k)
+                .chain(p.density_kg_m3)
+                .chain(p.formation_enthalpy_j_kg)
+        }))
+    }
+}
+
+impl From<&flowsheet_core::ParticlePopulation> for ParticlePopulationResult {
+    fn from(population: &flowsheet_core::ParticlePopulation) -> Self {
+        Self {
+            inventory: (&population.specification).into(),
+            dry_mass_flow_kg_s: population.dry_mass_flow_kg_s(),
+            retained_mass_flow_kg_s: population.retained_mass_flow_kg_s(),
+            bin_mass_fractions: population.bin_mass_fractions(),
+            dry_enthalpy_flow_w: population.dry_enthalpy_flow_w,
+            retained_enthalpy_flow_w: population.retained_enthalpy_flow_w,
+            dry_enthalpy_reference: flowsheet_core::SOLID_ENTHALPY_REFERENCE.into(),
+            dry_properties: population
+                .dry_properties
+                .iter()
+                .map(|(id, p)| {
+                    (
+                        id.clone(),
+                        DrySolidPropertyResult {
+                            sensible_enthalpy_j_kg: p.sensible_enthalpy_j_kg,
+                            cp_j_kg_k: p.cp_j_kg_k,
+                            density_kg_m3: p.density_kg_m3,
+                            formation_enthalpy_j_kg: p.formation_enthalpy_j_kg,
+                            temperature_range_k: p.temperature_range_k,
+                            method: p.method.into(),
+                            source: p.source.clone(),
+                            data_version: p.data_version.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            retained_liquid_state: population.retained_state.as_ref().and_then(|liquid| {
+                let state = &liquid.phases.iter().find(|p| p.phase_fraction > 0.0)?.state;
+                let qualified = liquid
+                    .phases
+                    .iter()
+                    .filter(|p| p.phase_fraction > 0.0)
+                    .all(|p| p.state.validity == ValidityStatus::WithinDeclaredDomain);
+                Some(RetainedLiquidStateResult {
+                    pressure_pa: state.pressure_pa,
+                    caloric_reference: state.caloric_reference.identifier.clone(),
+                    model: state.model.identifier.clone(),
+                    model_version: state.model.implementation_version.clone(),
+                    data: state.data.identifier.clone(),
+                    data_version: state.data.version.clone(),
+                    validity: if qualified {
+                        "within declared domain".into()
+                    } else {
+                        "unassessed".into()
+                    },
+                    inferred_regression_interval: liquid
+                        .phases
+                        .iter()
+                        .any(|p| p.phase_fraction > 0.0 && p.state.inferred_regression_interval),
+                })
+            }),
+        }
+    }
 }
 
 /// Result of one unit operation.
@@ -326,6 +455,19 @@ pub struct UnitResult {
     /// Optional FEL batch vessel sizing outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_sizing: Option<BatchSizingResult>,
+    /// Solved internal calcium recycle, purge, extents and heat duties.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calcium_looping: Option<CalciumLoopingPerformance>,
+    /// Extents and duties of an explicit carbonator or calciner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calcium_stage: Option<CalciumStagePerformance>,
+    /// Dry mass recovery to the solids or oversize outlet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solids_separation: Option<SolidsSeparationPerformance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granulation: Option<GranulationPerformance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crystallization: Option<CrystallizationPerformance>,
     /// Spreadsheet cell values in SI or cell-specific diagnostic text (#214).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spreadsheet: Option<BTreeMap<String, Result<f64, String>>>,
@@ -342,6 +484,9 @@ pub struct UnitResult {
     pub warnings: Vec<String>,
     /// Largest scaled component balance residual (internal units and audits).
     pub max_scaled_component_residual: Option<f64>,
+    /// Dry class and retained-liquid mass closure of a particle-capable unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particle_balance: Option<ParticleBalanceResult>,
     /// Scaled energy balance residual (internal units and audits).
     pub scaled_energy_residual: Option<f64>,
     /// Unscaled residuals of a read-only Balance audit, in package order.
@@ -351,6 +496,199 @@ pub struct UnitResult {
     /// reaction of the solved state. `None` for other units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction: Option<ReactionResult>,
+}
+
+/// Plug-flow contact time and outlet-to-inlet count ratio for the calibrated model.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GranulationPerformance {
+    pub residence_s: f64,
+    pub count_ratio: f64,
+}
+
+/// Solid–liquid phase transfer in the binary KCl crystallizer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrystallizationPerformance {
+    pub mother_liquor_kcl_mass_fraction: Option<f64>,
+    pub new_crystals_kg_s: f64,
+    pub dry_seed_feed_kg_s: f64,
+    pub seed_diameter_growth_m: Option<f64>,
+}
+
+/// Dry mass recovery by constituent and overall. Zero feed mass gives no fraction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SolidsSeparationPerformance {
+    pub dry_recovery_fraction: Option<f64>,
+    pub constituent_recovery_fractions: BTreeMap<String, Option<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry_collection: Option<DryCollectionPerformance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wet_collection: Option<WetCollectionPerformance>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WetCollectionPerformance {
+    pub gas: DryCollectionPerformance,
+    pub water_evaporated_kg_s: f64,
+    pub liquor_mist_kg_s: f64,
+    pub slurry_liquor_kg_s: f64,
+}
+
+impl WetCollectionPerformance {
+    fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
+        self.gas.numbers().chain([
+            self.water_evaporated_kg_s,
+            self.liquor_mist_kg_s,
+            self.slurry_liquor_kg_s,
+        ])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DryCollectionPerformance {
+    pub pressure_drop_pa: f64,
+    pub inlet_velocity_m_s: Option<f64>,
+    pub inlet_dust_kg_m3: f64,
+    pub outlet_fines_kg_s: f64,
+    pub outlet_fines_kg_m3: f64,
+    pub capture_by_bin: BTreeMap<String, BTreeMap<String, Vec<f64>>>,
+}
+
+impl DryCollectionPerformance {
+    fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
+        [
+            self.pressure_drop_pa,
+            self.inlet_dust_kg_m3,
+            self.outlet_fines_kg_s,
+            self.outlet_fines_kg_m3,
+        ]
+        .into_iter()
+        .chain(self.inlet_velocity_m_s)
+        .chain(
+            self.capture_by_bin
+                .values()
+                .flat_map(BTreeMap::values)
+                .flatten()
+                .copied(),
+        )
+    }
+}
+
+impl From<&DryCollectionResult> for DryCollectionPerformance {
+    fn from(r: &DryCollectionResult) -> Self {
+        Self {
+            pressure_drop_pa: r.pressure_drop_pa,
+            inlet_velocity_m_s: r.inlet_velocity_m_s,
+            inlet_dust_kg_m3: r.inlet_dust_kg_m3,
+            outlet_fines_kg_s: r.outlet_fines_kg_s,
+            outlet_fines_kg_m3: r.outlet_fines_kg_m3,
+            capture_by_bin: r.capture_by_bin.clone(),
+        }
+    }
+}
+
+impl From<&SolidsSeparationResult> for SolidsSeparationPerformance {
+    fn from(result: &SolidsSeparationResult) -> Self {
+        Self {
+            dry_recovery_fraction: result.dry_recovery_fraction,
+            constituent_recovery_fractions: result.constituent_recovery_fractions.clone(),
+            dry_collection: result.dry_collection.as_ref().map(Into::into),
+            wet_collection: result
+                .wet_collection
+                .as_ref()
+                .map(|r| WetCollectionPerformance {
+                    gas: (&r.gas).into(),
+                    water_evaporated_kg_s: r.water_evaporated_kg_s,
+                    liquor_mist_kg_s: r.liquor_mist_kg_s,
+                    slurry_liquor_kg_s: r.slurry_liquor_kg_s,
+                }),
+        }
+    }
+}
+
+/// Calcium loop result. Solids vectors are CaO, CaCO₃ and CaSO₄ in mol/s.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalciumLoopingPerformance {
+    pub carbonation_mol_s: f64,
+    pub regeneration_mol_s: f64,
+    pub sulfation_mol_s: f64,
+    pub makeup_cao_mol_s: f64,
+    pub recycle_mol_s: [f64; 3],
+    pub purge_mol_s: [f64; 3],
+    pub carbonator_duty_w: f64,
+    pub calciner_duty_w: f64,
+    pub gas_cooling_duty_w: f64,
+}
+
+impl From<CalciumLoopingResult> for CalciumLoopingPerformance {
+    fn from(r: CalciumLoopingResult) -> Self {
+        Self {
+            carbonation_mol_s: r.carbonation_mol_s,
+            regeneration_mol_s: r.regeneration_mol_s,
+            sulfation_mol_s: r.sulfation_mol_s,
+            makeup_cao_mol_s: r.makeup_cao_mol_s,
+            recycle_mol_s: r.recycle_mol_s,
+            purge_mol_s: r.purge_mol_s,
+            carbonator_duty_w: r.carbonator_duty_w,
+            calciner_duty_w: r.calciner_duty_w,
+            gas_cooling_duty_w: r.gas_cooling_duty_w,
+        }
+    }
+}
+
+impl CalciumLoopingPerformance {
+    fn numbers(self) -> impl Iterator<Item = f64> {
+        [
+            self.carbonation_mol_s,
+            self.regeneration_mol_s,
+            self.sulfation_mol_s,
+            self.makeup_cao_mol_s,
+            self.carbonator_duty_w,
+            self.calciner_duty_w,
+            self.gas_cooling_duty_w,
+        ]
+        .into_iter()
+        .chain(self.recycle_mol_s)
+        .chain(self.purge_mol_s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalciumStagePerformance {
+    pub carbonation_mol_s: f64,
+    pub sulfation_mol_s: f64,
+    pub regeneration_mol_s: f64,
+    pub vessel_duty_w: f64,
+    pub gas_conditioning_duty_w: f64,
+}
+
+impl From<CalciumStageResult> for CalciumStagePerformance {
+    fn from(r: CalciumStageResult) -> Self {
+        Self {
+            carbonation_mol_s: r.carbonation_mol_s,
+            sulfation_mol_s: r.sulfation_mol_s,
+            regeneration_mol_s: r.regeneration_mol_s,
+            vessel_duty_w: r.vessel_duty_w,
+            gas_conditioning_duty_w: r.gas_conditioning_duty_w,
+        }
+    }
+}
+
+impl CalciumStagePerformance {
+    fn numbers(self) -> [f64; 5] {
+        [
+            self.carbonation_mol_s,
+            self.sulfation_mol_s,
+            self.regeneration_mol_s,
+            self.vessel_duty_w,
+            self.gas_conditioning_duty_w,
+        ]
+    }
 }
 
 /// Values from the accepted Adjust trial.
@@ -408,6 +746,32 @@ impl From<ExchangerZonePinch> for ExchangerZonePinchResult {
 pub struct AuditResiduals {
     pub component_flows_mol_s: Vec<f64>,
     pub energy_w: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleBalanceResult {
+    pub max_scaled_residual: f64,
+    pub populations: Vec<ParticleResidualResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleResidualResult {
+    pub name: String,
+    pub mesh_edges_m: Vec<f64>,
+    pub dry_kg_s: BTreeMap<String, Vec<f64>>,
+    pub retained_liquid_kg_s: BTreeMap<String, f64>,
+}
+
+impl ParticleResidualResult {
+    fn numbers(&self) -> impl Iterator<Item = f64> + '_ {
+        self.mesh_edges_m
+            .iter()
+            .copied()
+            .chain(self.dry_kg_s.values().flatten().copied())
+            .chain(self.retained_liquid_kg_s.values().copied())
+    }
 }
 
 /// Reacting terms of a solved reactor.
@@ -1294,6 +1658,19 @@ impl ResultSet {
                         conversion_reactor_sizing: None,
                         yield_reactor_sizing: None,
                         batch_sizing: u.batch_sizing.clone(),
+                        calcium_looping: u.calcium_looping.map(Into::into),
+                        calcium_stage: u.calcium_stage.map(Into::into),
+                        solids_separation: u.solids_separation.as_ref().map(Into::into),
+                        granulation: u.granulation.map(|g| GranulationPerformance {
+                            residence_s: g.residence_s,
+                            count_ratio: g.count_ratio,
+                        }),
+                        crystallization: u.crystallization.map(|c| CrystallizationPerformance {
+                            mother_liquor_kcl_mass_fraction: c.mother_liquor_kcl_mass_fraction,
+                            new_crystals_kg_s: c.new_crystals_kg_s,
+                            dry_seed_feed_kg_s: c.dry_seed_feed_kg_s,
+                            seed_diameter_growth_m: c.seed_diameter_growth_m,
+                        }),
                         spreadsheet: u.spreadsheet.as_ref().map(|cells| {
                             cells
                                 .iter()
@@ -1323,6 +1700,23 @@ impl ResultSet {
                             .balance
                             .as_ref()
                             .map(|b| b.max_scaled_component_residual),
+                        particle_balance: u
+                            .balance
+                            .as_ref()
+                            .filter(|b| !b.particle_residuals.is_empty())
+                            .map(|b| ParticleBalanceResult {
+                                max_scaled_residual: b.max_scaled_particle_residual,
+                                populations: b
+                                    .particle_residuals
+                                    .iter()
+                                    .map(|p| ParticleResidualResult {
+                                        name: p.name.clone(),
+                                        mesh_edges_m: p.mesh_edges_m.clone(),
+                                        dry_kg_s: p.dry_kg_s.clone(),
+                                        retained_liquid_kg_s: p.retained_liquid_kg_s.clone(),
+                                    })
+                                    .collect(),
+                            }),
                         scaled_energy_residual: u
                             .balance
                             .as_ref()
@@ -1598,6 +1992,26 @@ impl ResultSet {
         }
         for (id, u) in &self.units {
             if bad(u.duty_w)
+                || u.calcium_looping.is_some_and(|r| r.numbers().any(bad))
+                || u.granulation
+                    .is_some_and(|g| !g.residence_s.is_finite() || !g.count_ratio.is_finite())
+                || u.crystallization.is_some_and(|c| {
+                    !c.new_crystals_kg_s.is_finite()
+                        || !c.dry_seed_feed_kg_s.is_finite()
+                        || c.mother_liquor_kcl_mass_fraction
+                            .is_some_and(|w| !w.is_finite())
+                        || c.seed_diameter_growth_m.is_some_and(|d| !d.is_finite())
+                })
+                || u.solids_separation.as_ref().is_some_and(|r| {
+                    opt(r.dry_recovery_fraction)
+                        || r.constituent_recovery_fractions.values().copied().any(opt)
+                        || r.dry_collection
+                            .as_ref()
+                            .is_some_and(|r| r.numbers().any(bad))
+                        || r.wet_collection
+                            .as_ref()
+                            .is_some_and(|r| r.numbers().any(bad))
+                })
                 || opt(u.transferred_duty_w)
                 || matches!(&u.yield_reactor_sizing, Some(YieldReactorSizingResult::Estimated(r))
                     if r.numbers().any(bad))
@@ -1720,6 +2134,15 @@ impl ResultSet {
                     _ => false,
                 }
                 || opt(u.max_scaled_component_residual)
+                || u.calcium_stage
+                    .is_some_and(|r| r.numbers().into_iter().any(bad))
+                || u.particle_balance.as_ref().is_some_and(|r| {
+                    bad(r.max_scaled_residual)
+                        || r.populations
+                            .iter()
+                            .flat_map(ParticleResidualResult::numbers)
+                            .any(bad)
+                })
                 || opt(u.scaled_energy_residual)
                 || u.audit_residuals.as_ref().is_some_and(|r| {
                     bad(r.energy_w) || r.component_flows_mol_s.iter().any(|v| bad(*v))
@@ -1789,6 +2212,11 @@ impl ResultSet {
             });
             if bad(s.molar_flow_mol_s)
                 || bad(s.mass_flow_kg_s)
+                || opt(s.enthalpy_flow_w)
+                || s.particle_populations
+                    .iter()
+                    .flat_map(ParticlePopulationResult::numbers)
+                    .any(bad)
                 || opt(s.engineering_liquid_volume_flow_m3_s)
                 || state_bad
             {
@@ -1961,6 +2389,8 @@ fn stream_result(s: &MaterialStream, fingerprint: Fingerprint) -> StreamResult {
         mass_flow_kg_s: s.mass_flow_kg_s(),
         engineering_liquid_volume_flow_m3_s: None,
         state,
+        particle_populations: s.particles.iter().map(Into::into).collect(),
+        enthalpy_flow_w: (!s.particles.is_empty()).then(|| s.enthalpy_flow_w()),
         warnings,
     }
 }

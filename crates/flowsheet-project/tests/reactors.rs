@@ -353,6 +353,7 @@ fn conversion_sizing_checks_the_liquid_density_domain_and_flow_state() {
         fill_fraction: Some(1.0),
     };
     let mut stream = MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: 2.0,
         state: Some(package.tp(&[0.3, 0.7], 260.0, 3e6).unwrap()),
     };
@@ -407,6 +408,7 @@ fn conversion_sizing_checks_the_liquid_density_domain_and_flow_state() {
     .unwrap();
     let water = water.package();
     let stream = MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: 2.0,
         state: Some(water.tp(&[1.0], 300.0, 1.2e7).unwrap()),
     };
@@ -426,6 +428,7 @@ fn conversion_sizing_checks_the_liquid_density_domain_and_flow_state() {
     .unwrap();
     let nrtl = nrtl.package();
     let stream = MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: 2.0,
         state: Some(nrtl.tp(&[0.5, 0.5], 350.0, 2e5).unwrap()),
     };

@@ -569,6 +569,7 @@ pub(crate) fn calculate_core(
     let expander_sizing = sizing.map(|sizing| sizing.estimate(state, &out, n, power));
     let mut output = UnitOutput::new(
         vec![MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: n,
             state: Some(out),
         }],
@@ -692,6 +693,7 @@ fn multistage(
     let power = result.power_w();
     let mut output = UnitOutput::new(
         vec![MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: n,
             state: Some(current),
         }],
