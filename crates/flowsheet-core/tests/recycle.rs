@@ -298,7 +298,8 @@ fn reuse_preserves_energy_writers_and_tear_driven_logical_branches() {
     assert!(performance.work.tp_samples > performance.work.tp_requests);
     assert_eq!(performance.work.recycle_passes, passes as u64);
     assert_eq!(performance.units[&mixer].executions, passes as u64);
-    assert_eq!(performance.units[&side_feed].executions, 1);
+    assert_eq!(performance.units[&side_feed].executions, passes as u64);
+    assert_eq!(performance.units[&fresh.from.unit].executions, 1);
     assert!(
         performance
             .recycle_passes
