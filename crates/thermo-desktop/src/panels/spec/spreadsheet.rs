@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Button, ComboBox, Response, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{
+    self, Button, ComboBox, EventFilter, Key, Modifiers, Popup, Response, RichText, Sense,
+    TextEdit, Ui, UiBuilder, accesskit::Role, style::ScrollAnimation, vec2,
+};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     CellAddress, MAX_EXPRESSION_NESTING, MAX_FORMULA_BYTES, MaterialCellProperty,
@@ -16,6 +19,7 @@ use crate::app::commands::{CommandId, WorksheetAction};
 use crate::dialog_focus;
 use crate::editor::{Editor, Selection, edit_field};
 use crate::panels::numeric_readout;
+use crate::panels::stream_table::{finish_row, set_cell_role};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
 use crate::units::UnitDisplay;
@@ -482,7 +486,7 @@ fn edit_worksheet(
     expanded: bool,
 ) {
     worksheet_legend(ui);
-    let selection_id = egui::Id::unique(("worksheet_selection", id));
+    let selection_id = egui::Id::unique(("worksheet_selection", ed.project_generation, id));
     let active = ui
         .data_mut(|data| data.get_temp::<CellAddress>(selection_id))
         .unwrap_or_else(|| CellAddress::at(0, 0).unwrap());
@@ -508,19 +512,39 @@ fn edit_worksheet(
     let empty = SpreadsheetCell::Formula(String::new());
     let mut draft = existing.cloned().unwrap_or_else(|| empty.clone());
     let mut remove = false;
+    let enter_id = ui.make_persistent_id((selection_id, "enter_editor"));
+    let enter_editor = !ui.is_sizing_pass()
+        && ui.data_mut(|data| data.remove_temp::<bool>(enter_id).unwrap_or(false));
+    let popup_was_open = Popup::is_any_open(ui.ctx());
+    let previous_focus = dialog_focus::previous_focus(ui.ctx());
+    let mut return_to_grid = false;
     ui.push_id(("worksheet_editor", active.to_string()), |ui| {
-        let label = ui
+        let (label, kind, clear) = ui
             .horizontal_wrapped(|ui| {
                 let label = ui.strong(active.to_string());
-                cell_type(ui, active, &mut draft, false);
-                remove = ui
-                    .add_enabled(existing.is_some(), Button::new("Clear cell"))
-                    .clicked();
-                label
+                let kind = cell_type(ui, active, &mut draft, false);
+                let clear = ui.add_enabled(existing.is_some(), Button::new("Clear cell"));
+                (label, kind, clear)
             })
             .inner;
-        if !remove {
-            cell_input(ui, active, &mut draft, &ed.fs, false, label.id);
+        remove = clear.clicked();
+        let fields = if remove {
+            Vec::new()
+        } else {
+            cell_input(ui, active, &mut draft, &ed.fs, false, label.id)
+        };
+        if enter_editor {
+            let field = fields.first().unwrap_or(&kind);
+            field.request_focus();
+            field.scroll_to_me_animation(None, ScrollAnimation::none());
+        }
+        if !popup_was_open
+            && fields
+                .iter()
+                .chain([&kind, &clear])
+                .any(|field| field.has_focus() || previous_focus == Some(field.id))
+        {
+            return_to_grid = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         }
     });
     if matches!(draft, SpreadsheetCell::Formula(_)) {
@@ -539,9 +563,28 @@ fn edit_worksheet(
         ui.small("Select a cell to edit its formula or binding.");
     }
 
-    let next = worksheet_grid(ui, spec, active, value, expanded, ed.display());
+    // The editor can add or remove rows when the active address changes.
+    // Give the grid a stable scope so those changes do not reset cell focus.
+    let grid_id = ui.make_persistent_id((selection_id, "cells"));
+    let (next, edit) = ui
+        .scope_builder(UiBuilder::new().scope_id(grid_id), |ui| {
+            worksheet_grid(
+                ui,
+                spec,
+                active,
+                value,
+                expanded,
+                ed.display(),
+                return_to_grid,
+            )
+        })
+        .inner;
     if next != active {
         ui.data_mut(|data| data.insert_temp(selection_id, next));
+        ui.ctx().request_repaint();
+    }
+    if edit {
+        ui.data_mut(|data| data.insert_temp(enter_id, true));
         ui.ctx().request_repaint();
     }
     if remove {
@@ -612,45 +655,64 @@ fn worksheet_grid(
     value: impl Fn(CellAddress) -> Option<Result<f64, String>>,
     expanded: bool,
     units: UnitDisplay,
-) -> CellAddress {
+    return_focus: bool,
+) -> (CellAddress, bool) {
     const ROW_HEADER: f32 = 30.0;
     const CELL_HEIGHT: f32 = 25.0;
     let width = ((ui.available_width() - ROW_HEADER - 16.0) / SPREADSHEET_COLUMNS as f32)
         .clamp(120.0, 180.0);
-    let mut next = active;
     let theme = Theme::for_ui(ui);
     let border = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
     let header = ui.visuals().faint_bg_color;
     let background = ui.visuals().extreme_bg_color;
     let selection = ui.visuals().selection;
     let height = if expanded { 435.0 } else { 312.0 };
-    egui::ScrollArea::both()
+    let scroll = egui::ScrollArea::both()
         .id_salt("worksheet_grid_scroll")
         .max_height(height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             let header_cell = |ui: &mut Ui, width, text: String| {
-                ui.add_sized(
-                    [width, CELL_HEIGHT],
+                ui.add(
                     Button::new(RichText::new(text).strong())
+                        .min_size(vec2(width, CELL_HEIGHT))
                         .sense(egui::Sense::hover())
                         .corner_radius(0)
                         .fill(header)
                         .stroke(border),
-                );
+                )
             };
             egui::Grid::new("worksheet_grid")
                 .num_columns(SPREADSHEET_COLUMNS + 1)
                 .min_col_width(0.0)
+                .max_col_width(width)
                 .spacing(vec2(0.0, 0.0))
                 .show(ui, |ui| {
+                    let grid_id = ui.unique_id();
+                    ui.ctx().accesskit_node_builder(grid_id, |node| {
+                        node.set_role(Role::Grid);
+                        node.set_label("Worksheet cells");
+                        node.set_description(
+                            "Use arrow keys to select a cell. Press Enter to edit it. Press Escape in the editor to return to the grid.",
+                        );
+                        node.set_row_count(SPREADSHEET_ROWS + 1);
+                        node.set_column_count(SPREADSHEET_COLUMNS + 1);
+                    });
                     ui.allocate_space(vec2(ROW_HEADER, CELL_HEIGHT));
-                    for column in 0..SPREADSHEET_COLUMNS {
-                        header_cell(ui, width, char::from(b'A' + column as u8).to_string());
-                    }
-                    ui.end_row();
+                    let headings = (0..SPREADSHEET_COLUMNS)
+                        .map(|column| {
+                            let letter = char::from(b'A' + column as u8);
+                            let cell = header_cell(ui, width, letter.to_string());
+                            set_cell_role(&cell, Role::ColumnHeader, 0, column + 1);
+                            cell
+                        })
+                        .collect::<Vec<_>>();
+                    let mut rows = vec![finish_row(ui, 0, &headings)];
+                    let mut cells = Vec::with_capacity(SPREADSHEET_ROWS);
                     for row in 0..SPREADSHEET_ROWS {
-                        header_cell(ui, ROW_HEADER, (row + 1).to_string());
+                        let heading = header_cell(ui, ROW_HEADER, (row + 1).to_string());
+                        set_cell_role(&heading, Role::RowHeader, row + 1, 0);
+                        let mut row_cells = vec![heading];
                         for column in 0..SPREADSHEET_COLUMNS {
                             let address = CellAddress::at(row, column).unwrap();
                             let address_label = address.to_string();
@@ -677,34 +739,136 @@ fn worksheet_grid(
                                 None => (RichText::new(""), String::new()),
                             };
                             let selected = active == address;
-                            let response = ui
-                                .add_sized(
-                                    [width, CELL_HEIGHT],
-                                    Button::new(display)
-                                        .truncate()
-                                        .corner_radius(0)
-                                        .stroke(if selected { selection.stroke } else { border })
-                                        .fill(if selected {
-                                            selection.bg_fill
-                                        } else {
-                                            background
-                                        }),
-                                )
-                                .accessible_name(format!("Cell {address_label}"));
+                            let response = ui.add(
+                                Button::new(display)
+                                    .min_size(vec2(width, CELL_HEIGHT))
+                                    .sense(if selected { Sense::click() } else { Sense::CLICK })
+                                    .truncate()
+                                    .corner_radius(0)
+                                    .stroke(if selected { selection.stroke } else { border })
+                                    .fill(if selected {
+                                        selection.bg_fill
+                                    } else {
+                                        background
+                                    }),
+                            );
+                            set_cell_role(&response, Role::GridCell, row + 1, column + 1);
+                            ui.ctx().accesskit_node_builder(response.id, |node| {
+                                let letter = char::from(b'A' + column as u8);
+                                let reading = if detail.is_empty() { "Blank" } else { &detail };
+                                node.set_label(format!("Cell {address_label}, {reading}"));
+                                node.set_description(format!("Row {}, column {letter}", row + 1));
+                                node.set_selected(selected);
+                            });
                             let response = if detail.is_empty() {
                                 response.on_hover_text(address_label)
                             } else {
                                 response.on_hover_text(format!("{address_label}: {detail}"))
                             };
-                            if response.clicked() {
-                                next = address;
-                            }
+                            row_cells.push(response);
                         }
-                        ui.end_row();
+                        rows.push(finish_row(ui, row + 1, &row_cells));
+                        cells.push(row_cells);
                     }
-                });
+                    ui.ctx().accesskit_node_builder(grid_id, |node| node.set_children(rows));
+                    navigate_worksheet(ui, &cells, active, return_focus)
+                })
+                .inner
         });
-    next
+    let (active, edit, reveal) = scroll.inner;
+    if let Some(rect) = reveal {
+        // The grid scrolls in both directions inside the inspector or window.
+        // Reveal the relevant part of its viewport in the surrounding panel.
+        let center = rect.center();
+        let visible_center = scroll.inner_rect.clamp(center);
+        let visible_rect = rect
+            .translate(visible_center - center)
+            .intersect(scroll.inner_rect);
+        ui.scroll_to_rect_animation(visible_rect, None, ScrollAnimation::none());
+    }
+    (active, edit)
+}
+
+fn navigate_worksheet(
+    ui: &Ui,
+    cells: &[Vec<Response>],
+    active: CellAddress,
+    return_focus: bool,
+) -> (CellAddress, bool, Option<egui::Rect>) {
+    if ui.is_sizing_pass() {
+        return (active, false, None);
+    }
+    let buttons = || cells.iter().flat_map(|row| row.iter().skip(1));
+    let index = CellAddress::all()
+        .position(|address| address == active)
+        .unwrap();
+    let row = index / SPREADSHEET_COLUMNS;
+    let col = index % SPREADSHEET_COLUMNS;
+    let cell_at = |row: usize, col: usize| &cells[row][col + 1];
+    let cell = cell_at(row, col);
+    let mut edit = false;
+    let mut navigated = false;
+    let (next_row, next_col) = if let Some(index) =
+        buttons().enumerate().find_map(|(index, response)| {
+            (index != row * SPREADSHEET_COLUMNS + col && response.clicked()).then_some(index)
+        }) {
+        (index / SPREADSHEET_COLUMNS, index % SPREADSHEET_COLUMNS)
+    } else if cell.has_focus() {
+        ui.input_mut(|input| {
+            let mut consume = |key| input.consume_key(Modifiers::NONE, key);
+            navigated = true;
+            if consume(Key::ArrowUp) {
+                (row.saturating_sub(1), col)
+            } else if consume(Key::ArrowDown) {
+                ((row + 1).min(SPREADSHEET_ROWS - 1), col)
+            } else if consume(Key::ArrowLeft) {
+                (row, col.saturating_sub(1))
+            } else if consume(Key::ArrowRight) {
+                (row, (col + 1).min(SPREADSHEET_COLUMNS - 1))
+            } else {
+                navigated = false;
+                edit = consume(Key::Enter);
+                (row, col)
+            }
+        })
+    } else {
+        (row, col)
+    };
+    if navigated {
+        ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
+    }
+    let next = CellAddress::at(next_row, next_col).unwrap();
+    let target = cell_at(next_row, next_col);
+    if next != active {
+        ui.ctx()
+            .accesskit_node_builder(cell.id, |node| node.set_selected(false));
+        ui.ctx()
+            .accesskit_node_builder(target.id, |node| node.set_selected(true));
+    }
+    if return_focus || next != active {
+        target.request_focus();
+    }
+    let mut reveal = None;
+    if target.has_focus() {
+        // Keep Tab available for normal focus traversal.
+        ui.memory_mut(|mem| {
+            mem.set_focus_lock_filter(
+                target.id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        Theme::for_ui(ui).focus_outline(ui, target, 2.0);
+        if target.gained_focus() || return_focus {
+            target.scroll_to_me_animation(None, ScrollAnimation::none());
+            reveal = Some(target.rect);
+            ui.request_repaint();
+        }
+    }
+    (next, edit, reveal)
 }
 
 pub(super) fn set_source(
@@ -813,7 +977,7 @@ pub(super) fn form(
                     (label, kind)
                 })
                 .inner;
-            let field = cell_input(ui, address, cell, fs, local_inlet, label.id);
+            let fields = cell_input(ui, address, cell, fs, local_inlet, label.id);
             if let SpreadsheetCell::Formula(expression) = cell
                 && !expression.trim().is_empty()
                 && let Err(error) = SpreadsheetSpec::validate_formula(expression)
@@ -821,7 +985,7 @@ pub(super) fn form(
                 ui.colored_label(Theme::for_ui(ui).error, format!("Cell {address} · {error}"));
             }
             if focus_cell == Some(address) {
-                let focus = field.unwrap_or(kind);
+                let focus = fields.first().unwrap_or(&kind);
                 focus.scroll_to_me(Some(egui::Align::Center));
                 focus.request_focus();
                 ui.request_repaint();
@@ -918,7 +1082,7 @@ fn cell_input(
     fs: &Flowsheet,
     local_inlet: bool,
     label: egui::Id,
-) -> Option<Response> {
+) -> Vec<Response> {
     match cell {
         SpreadsheetCell::Formula(expression) => {
             let response = ui
@@ -927,28 +1091,27 @@ fn cell_input(
             if response.changed() && expression.contains(',') {
                 *expression = expression.replace(',', ".");
             }
-            Some(response)
+            vec![response]
         }
-        SpreadsheetCell::Number(value) => Some(
+        SpreadsheetCell::Number(value) => vec![
             ui.add(crate::units::decimal_drag(ui, value))
                 .labelled_by(label),
-        ),
-        SpreadsheetCell::Text(text) => Some(
+        ],
+        SpreadsheetCell::Text(text) => vec![
             ui.add(TextEdit::multiline(text).desired_rows(1))
                 .labelled_by(label),
-        ),
-        SpreadsheetCell::Specification(input) => {
-            input_choice(ui, address, input, fs);
-            None
-        }
+        ],
+        SpreadsheetCell::Specification(input) => vec![input_choice(ui, address, input, fs)],
         SpreadsheetCell::Material { stream, property } => {
-            if !local_inlet {
+            let stream_field = if !local_inlet {
                 let material = fs
                     .streams()
                     .filter(|stream| fs.stream_medium(stream.id) == Some(PortMedium::Material))
                     .collect::<Vec<_>>();
-                stream_choice(ui, address, stream, &material);
-            }
+                Some(stream_choice(ui, address, stream, &material))
+            } else {
+                None
+            };
             let previous = *property;
             let response = ComboBox::from_id_salt("property")
                 .selected_text(property.label())
@@ -962,16 +1125,16 @@ fn cell_input(
             if *property != previous {
                 ui.request_repaint();
             }
-            Some(response)
+            stream_field.into_iter().chain([response]).collect()
         }
         SpreadsheetCell::Energy { stream } => {
             let energy = fs
                 .streams()
                 .filter(|stream| fs.stream_medium(stream.id) == Some(PortMedium::Energy))
                 .collect::<Vec<_>>();
-            stream_choice(ui, address, stream, &energy);
+            let field = stream_choice(ui, address, stream, &energy);
             ui.label("Duty (W, positive into the destination)");
-            None
+            vec![field]
         }
     }
 }
@@ -981,14 +1144,14 @@ fn input_choice(
     address: CellAddress,
     selected: &mut Option<SetTarget>,
     fs: &Flowsheet,
-) {
+) -> Response {
     let label = |input: SetTarget| {
         let name = fs
             .unit(input.unit)
             .map_or_else(|| input.unit.to_string(), |unit| unit.name.clone());
         format!("{name} · {}", input.field.label())
     };
-    ComboBox::from_id_salt("process_input")
+    let field = ComboBox::from_id_salt("process_input")
         .selected_text(selected.map_or_else(|| "Choose a fixed input".into(), label))
         .show_ui(ui, |ui| {
             ui.selectable_value(selected, None, "Choose a fixed input");
@@ -1009,6 +1172,7 @@ fn input_choice(
     if let Some(input) = selected {
         ui.label(input.field.quantity().label());
     }
+    field
 }
 
 fn stream_choice(
@@ -1016,7 +1180,7 @@ fn stream_choice(
     address: CellAddress,
     selected: &mut Option<StreamId>,
     streams: &[&Stream],
-) {
+) -> Response {
     let label = |s: &Stream| format!("{} ({})", s.name, s.id);
     let current = match *selected {
         None => "Choose a stream".into(),
@@ -1034,5 +1198,5 @@ fn stream_choice(
             }
         })
         .response
-        .accessible_name(format!("{address} stream"));
+        .accessible_name(format!("{address} stream"))
 }

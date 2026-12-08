@@ -6,7 +6,8 @@ use eframe::egui::{self, Context, Id, Key, Modifiers, Ui, accesskit::Role};
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::ThemePreset;
-use crate::dropdown::dropdown;
+use crate::dropdown::{dropdown, trigger_id};
+use crate::symbols::Theme;
 use crate::units::{
     DEFAULT_TABLE_FIGURES, DecimalPreference, DisplayOptions, DisplayUnits, DisplayUnitsExt,
     OVERRIDABLE, Quantity, STANDARD_ATMOSPHERE_PA, UnitOverride,
@@ -379,7 +380,7 @@ fn show_units(
         "Overrides apply to all projects. Active set is {}.",
         active_set.label()
     ));
-    egui::Grid::new("unit_overrides")
+    let quantity_picker = egui::Grid::new("unit_overrides")
         .num_columns(2)
         .show(ui, |ui| {
             if let Some(quantity) = dropdown(
@@ -421,5 +422,52 @@ fn show_units(
                 }
             }
             ui.end_row();
+            trigger_id(ui, "override_quantity")
+        })
+        .inner;
+
+    let mut overrides = settings.display_options().active_overrides().peekable();
+    if overrides.peek().is_none() {
+        ui.label("No active overrides.");
+        return;
+    }
+    let theme = Theme::for_ui(ui);
+    let mut clear = None;
+    egui::Grid::new("active_unit_overrides")
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (quantity, label, choice) in overrides {
+                let unit = choice.symbol(quantity);
+                ui.label(format!("{label} ({unit})"));
+                let button = ui
+                    .push_id(label, |ui| ui.small_button("Clear"))
+                    .inner
+                    .accessible_name(format!("Clear {label} override ({unit})"));
+                theme.focus_outline(ui, &button, -2.0);
+                if button.gained_focus() {
+                    button.scroll_to_me(None);
+                }
+                if button.clicked() {
+                    clear = Some(quantity);
+                }
+                ui.end_row();
+            }
         });
+    let clear_all = ui.button("Clear all overrides");
+    theme.focus_outline(ui, &clear_all, -2.0);
+    if clear_all.gained_focus() {
+        clear_all.scroll_to_me(None);
+    }
+    if clear_all.clicked() {
+        settings.overrides.clear();
+    } else if let Some(quantity) = clear {
+        settings.overrides.remove(&quantity);
+    } else {
+        return;
+    }
+    if let Some(picker) = ui.ctx().read_response(quantity_picker) {
+        picker.request_focus();
+        picker.scroll_to_me(None);
+    }
+    ui.request_repaint();
 }

@@ -51,6 +51,15 @@ impl Default for DisplayOptions {
 }
 
 impl DisplayOptions {
+    pub(crate) fn active_overrides(
+        self,
+    ) -> impl Iterator<Item = (Quantity, &'static str, UnitOverride)> {
+        OVERRIDABLE
+            .into_iter()
+            .zip(self.overrides)
+            .filter_map(|((quantity, label), choice)| Some((quantity, label, choice?)))
+    }
+
     pub(crate) fn new(
         overrides: &BTreeMap<Quantity, UnitOverride>,
         atmospheric_pressure_pa: f64,
