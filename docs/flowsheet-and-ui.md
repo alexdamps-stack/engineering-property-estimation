@@ -149,16 +149,38 @@ requires TP and PH, which this pressure screen cannot provide.
 
 ### 4.1 Demonstration workflow
 
-1. Start a new project, add components in **Properties → Components**, and
-   select PR-BM in **Properties → Property model**. Setup highlights
-   missing model data for the selected components.
-2. Place two feeds, a mixer, a cooler, a valve, and a separator. Drag between
-   matching ports or open **Insert → Connect…** to choose material ports by
-   keyboard. For energy ports, use **Insert → Connect energy stream…**.
-3. Enter feed conditions and compositions in the inspector. Use **Messages**
-   to find missing inputs and jump to their settings.
-4. Specify cooler outlet temperature and valve outlet pressure. Leave the
-   separator adiabatic.
+1. Open **Properties** on a blank flowsheet. Add methane, ethane, propane,
+   nitrogen, and carbon dioxide in that order. Choose PR-BM, enter a PH search
+   interval of 200–400 K, and apply the package. The example uses the same
+   components and synthetic zero binary interactions.
+   [Demonstration project](../examples/demonstration.flowsheet.json).
+2. Place Feed 1, Feed 2, Mixer (M-100), Cooler (E-100), Valve (V-100),
+   Separator (D-100), and two Product units named Vapor and
+   Liquid. Drag between the listed ports or open **Insert → Connect…** and
+   choose the same source and destination ports by keyboard.
+
+   | From | To |
+   |---|---|
+   | Feed 1 · out | M-100 · in 1 |
+   | Feed 2 · out | M-100 · in 2 |
+   | M-100 · out | E-100 · in |
+   | E-100 · out | V-100 · in |
+   | V-100 · out | D-100 · in |
+   | D-100 · vapor | Vapor · in |
+   | D-100 · liquid | Liquid · in |
+
+3. Enter the feed conditions and mole fractions in the inspector. The
+   fractions follow the component order from step 1. Use **Messages** to find
+   missing inputs and jump to their settings.
+
+   | Feed | Temperature | Absolute pressure | Molar flow | Mole fractions |
+   |---|---:|---:|---:|---|
+   | Feed 1 | 330 K | 5 MPa | 100 mol/s | 0.88, 0.06, 0.03, 0.02, 0.01 |
+   | Feed 2 | 350 K | 5 MPa | 20 mol/s | 0.70, 0.15, 0.13, 0.01, 0.01 |
+
+4. Set the cooler outlet temperature to 240 K and the valve outlet pressure
+   to 1.5 MPa absolute. Keep the mixer at lowest inlet pressure and leave the
+   separator adiabatic. Use zero pressure drop for the cooler and separator.
 5. Press `F5` or choose **Flowsheet → Solve**. Review the stream table and messages.
 6. Change the valve pressure and observe the stale downstream results, then
    solve again.
@@ -253,8 +275,11 @@ remembered across restarts.
   exports retain full precision and use the selected decimal mark. The default
   CSV command uses a comma delimiter with decimal dots and a semicolon with
   decimal commas. The explicit comma and semicolon commands choose the field
-  delimiter. Worksheet CSV always uses decimal dots and comma delimiters.
-  Worksheet formulas accept typed decimal commas and store them as dots.
+  delimiter. Worksheet CSV offers comma fields with decimal dots or semicolon
+  fields with decimal commas. The initial format follows the decimal separator
+  preference. Review the import preview and choose **Replace cells** to apply
+  the import. Worksheet formulas accept typed decimal commas and store them
+  as dots.
 - The interface is in English. German interface translation remains proposed.
 
 ### 4.6 Status and error display

@@ -114,11 +114,11 @@ pub(crate) fn property_sections(ui: &mut Ui, current: &mut PropertiesSection, re
 pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectAction> {
     let Some(package) = &ed.package else {
         ui.heading("Project");
-        ui.label(
-            "Choose components and a property package in New project, or open a flowsheet file.",
-        );
-        let opener = ui.button("New project…");
-        return opener.clicked().then_some(ProjectAction::New(opener.id));
+        ui.label("Choose a property package for the current drawing, or open a flowsheet file.");
+        let opener = ui.button("Set up property package");
+        return opener
+            .clicked()
+            .then_some(ProjectAction::SetupPackage(opener.id));
     };
     ui.label("Select a unit or stream to inspect it.");
     ui.separator();

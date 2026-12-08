@@ -466,7 +466,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
     section_heading(ui, "Composition (mole fractions)");
     let Some(package) = ed.package.clone() else {
         ui.label(
-            RichText::new("Create a project to choose components first (File > New project).")
+            RichText::new("Choose components and a property package in Properties.")
                 .small()
                 .weak(),
         );

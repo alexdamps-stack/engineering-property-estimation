@@ -790,8 +790,11 @@ impl Command {
                         .unwrap_or(Pos2::ZERO);
                     app.editor.try_add_unit_near(kind, hint)
                 };
-                if added.is_some() {
+                if let Some(unit) = added {
                     app.palette.record_placement(kind);
+                    if position.is_none() {
+                        app.reveal_target = Some(Selection::Unit(unit));
+                    }
                     ctx.request_repaint();
                 }
             }

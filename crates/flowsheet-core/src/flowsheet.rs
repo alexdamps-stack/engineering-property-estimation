@@ -505,12 +505,8 @@ impl Flowsheet {
     /// Connects an outlet port to an inlet port with a new stream. Material
     /// streams are named `S<n>`, energy streams `Q<n>`.
     pub fn connect(&mut self, from: PortRef, to: PortRef) -> Result<StreamId, ConnectError> {
-        let medium = self.check_connection(from, to, |port| self.stream_at(port).is_some())?;
-        let next = self
-            .next_stream
-            .checked_add(1)
-            .filter(|&id| id <= MAX_IDENTIFIER)
-            .ok_or(ConnectError::StreamIdsExhausted)?;
+        let medium = self.connection_medium(from, to)?;
+        let next = self.next_stream + 1;
         self.next_stream = next;
         let id = StreamId(next);
         let name = match medium {
@@ -531,7 +527,20 @@ impl Flowsheet {
         Ok(id)
     }
 
-    /// The checks of [`Self::connect`], with port occupancy supplied by the
+    /// Validates a proposed stream without changing the flowsheet.
+    pub fn connection_medium(
+        &self,
+        from: PortRef,
+        to: PortRef,
+    ) -> Result<PortMedium, ConnectError> {
+        let medium = self.check_connection(from, to, |port| self.stream_at(port).is_some())?;
+        if self.next_stream >= MAX_IDENTIFIER {
+            return Err(ConnectError::StreamIdsExhausted);
+        }
+        Ok(medium)
+    }
+
+    /// The port checks of [`Self::connect`], with occupancy supplied by the
     /// caller so [`Self::restore`] can use an index instead of a scan.
     fn check_connection(
         &self,
@@ -1394,11 +1403,19 @@ mod tests {
         let p2 = restored.add_unit(UnitKind::Product);
         let f2 = restored.add_unit(UnitKind::Feed);
         assert_eq!(
+            restored.connection_medium(out(f2), PortRef::new(p2, 0)),
+            Ok(PortMedium::Material)
+        );
+        assert_eq!(
             restored.connect(out(f2), PortRef::new(p2, 0)),
             Ok(StreamId(MAX_IDENTIFIER))
         );
         restored.disconnect(StreamId(MAX_IDENTIFIER)).unwrap();
         let before = restored.clone();
+        assert_eq!(
+            restored.connection_medium(out(f2), PortRef::new(p2, 0)),
+            Err(ConnectError::StreamIdsExhausted)
+        );
         assert_eq!(
             restored.connect(out(f2), PortRef::new(p2, 0)),
             Err(ConnectError::StreamIdsExhausted)

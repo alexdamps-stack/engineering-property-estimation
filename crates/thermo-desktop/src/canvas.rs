@@ -101,7 +101,7 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
 /// ignores keyboard shortcuts, so keys meant for the dialog never edit the
 /// flowsheet.
 pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
-    let (response, _) = show_revealing(ui, ed, dialog_open, None, None, false);
+    let (response, _, _) = show_revealing(ui, ed, dialog_open, None, None, false);
     if !dialog_open && !Popup::is_any_open(ui.ctx()) {
         if delete_requested(&response) {
             ed.delete_selection();
@@ -122,7 +122,7 @@ pub(crate) fn show_revealing(
     reveal: Option<Selection>,
     overlay: Option<&OverlayData>,
     show_minimap: bool,
-) -> (Response, Option<MenuRequest>) {
+) -> (Response, Option<MenuRequest>, Option<String>) {
     let id = ui.make_persistent_id("flowsheet_canvas");
     let keyboard_enabled = !dialog_open && !Popup::is_any_open(ui.ctx());
     // Handle travel before the response registers for egui's Tab navigation.
@@ -158,6 +158,7 @@ pub(crate) fn show_revealing(
                         ed.viewport.to_screen(canvas, bounds.min),
                         ed.viewport.to_screen(canvas, bounds.max),
                     )
+                    .expand(12.0)
                 })
         }
         Some(target @ Selection::Stream(_)) => selection_position(ed, canvas, target)
@@ -171,10 +172,12 @@ pub(crate) fn show_revealing(
         ed.viewport.pan += canvas.center() - bounds.center();
         ui.ctx().request_repaint();
     }
-    if !dialog_open {
+    let connection_error = if !dialog_open {
         handle_view_input(ui, &response, ed, canvas);
-        handle_edit_input(ui, &response, ed, canvas, targets);
-    }
+        handle_edit_input(ui, &response, ed, canvas, targets)
+    } else {
+        None
+    };
     let minimap = show_minimap
         .then(|| minimap::Minimap::interact(ui, ed, canvas, keyboard_enabled))
         .flatten();
@@ -208,9 +211,21 @@ pub(crate) fn show_revealing(
 
     draw_grid(&painter, ed, canvas, &theme);
 
-    let hover = response.hover_pos();
+    let hover = if matches!(ed.drag, Some(Drag::Connecting { .. })) {
+        response
+            .interact_pointer_pos()
+            .filter(|p| canvas.contains(*p))
+    } else {
+        response.hover_pos()
+    };
     let idle = ed.drag.is_none();
     let hovered_port = hover.and_then(|p| port_at(ed, canvas, p, targets.port_radius));
+    let connection_rejection = match (ed.drag, hovered_port) {
+        (Some(Drag::Connecting { from }), Some(to)) if from != to => {
+            ed.connection_rejection(from, to)
+        }
+        _ => None,
+    };
     let hovered_unit = hover
         .filter(|_| idle && hovered_port.is_none())
         .and_then(|p| unit_at(ed, canvas, p, targets));
@@ -560,6 +575,7 @@ pub(crate) fn show_revealing(
             let target =
                 matches!(ed.drag, Some(Drag::Connecting { from }) if ed.can_connect(from, port));
             let hovered = hovered_port == Some(port);
+            let rejected = hovered && connection_rejection.is_some();
             if (free && (!spec.optional || show_optional)) || hovered {
                 let size = if hovered || target { 10.0 } else { 7.0 };
                 let marker = Rect::from_center_size(p, Vec2::splat(size));
@@ -572,9 +588,14 @@ pub(crate) fn show_revealing(
                     marker,
                     0,
                     fill,
-                    Stroke::new(1.5, theme.snap),
+                    Stroke::new(1.5, if rejected { theme.error } else { theme.snap }),
                     eframe::egui::StrokeKind::Middle,
                 );
+                if rejected {
+                    let stroke = Stroke::new(1.5, theme.error);
+                    painter.line_segment([marker.left_top(), marker.right_bottom()], stroke);
+                    painter.line_segment([marker.left_bottom(), marker.right_top()], stroke);
+                }
             }
             if hovered {
                 let exit = unit_port_exit(unit, index);
@@ -608,6 +629,21 @@ pub(crate) fn show_revealing(
             StrokeKind::Inside,
         );
     }
+    if let Some(reason) = connection_rejection {
+        let galley = painter.layout(
+            reason,
+            egui::TextStyle::Body.resolve(ui.style()),
+            theme.error,
+            (canvas.width() - 24.0).max(1.0),
+        );
+        let at = canvas.min + vec2(12.0, 12.0);
+        painter.rect_filled(
+            Rect::from_min_size(at, galley.size()).expand(4.0),
+            2.0,
+            theme.background,
+        );
+        painter.galley(at, galley, theme.error);
+    }
     if ed.fs.units().next().is_none() {
         let guide = painter.layout(
             "Place a unit or open a flowsheet.\n\
@@ -628,7 +664,7 @@ pub(crate) fn show_revealing(
         minimap.draw(ui, ed, canvas, &routes, &theme);
     }
     describe_canvas(ui, &response, ed, &fps, &theme, dialog_open, overlay);
-    (response, menu)
+    (response, menu, connection_error)
 }
 
 /// Status badge: `!` underspecified, check mark solved, triangle warning,
@@ -904,7 +940,7 @@ fn handle_edit_input(
     ed: &mut Editor,
     canvas: Rect,
     targets: HitTargets,
-) {
+) -> Option<String> {
     let press_origin = ui.input(|i| i.pointer.press_origin());
 
     if response.drag_started_by(PointerButton::Middle) {
@@ -944,9 +980,13 @@ fn handle_edit_input(
             Some(Drag::Connecting { from }) => {
                 if let Some(to) = response
                     .interact_pointer_pos()
+                    .filter(|p| canvas.contains(*p))
                     .and_then(|p| port_at(ed, canvas, p, targets.port_radius))
+                    && from != to
+                    && ed.connect(from, to).is_none()
                 {
-                    ed.connect(from, to);
+                    ui.request_repaint();
+                    return ed.status.clone();
                 }
             }
             Some(Drag::Moving { offset, .. }) => ed.move_selection(offset, None),
@@ -957,6 +997,7 @@ fn handle_edit_input(
             _ => {}
         }
     }
+    None
 }
 
 pub(crate) fn cancel_interaction(
@@ -1297,17 +1338,18 @@ fn pending_route(ed: &Editor, canvas: Rect, from: PortRef, pointer: Pos2) -> Opt
 }
 
 fn port_at(ed: &Editor, canvas: Rect, p: Pos2, radius: f32) -> Option<PortRef> {
-    ed.fs.units().find_map(|unit| {
-        (0..unit.ports().len())
-            .filter_map(|i| {
+    ed.fs
+        .units()
+        .flat_map(|unit| {
+            (0..unit.ports().len()).filter_map(move |i| {
                 let port = PortRef::new(unit.id, i);
                 let (pos, _) = port_world(ed, port)?;
                 let distance = ed.viewport.to_screen(canvas, pos).distance(p);
                 (distance <= radius).then_some((distance, port))
             })
-            .min_by(|(a, _), (b, _)| a.total_cmp(b))
-            .map(|(_, port)| port)
-    })
+        })
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, port)| port)
 }
 
 fn unit_at(ed: &Editor, canvas: Rect, p: Pos2, targets: HitTargets) -> Option<UnitId> {
