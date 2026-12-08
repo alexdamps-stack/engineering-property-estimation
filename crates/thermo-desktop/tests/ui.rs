@@ -5057,6 +5057,334 @@ fn module_builder_shared_entry_and_graph_controls() {
 }
 
 #[test]
+fn module_builder_restores_visible_focus_after_leaving_and_editing() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let unit = app
+        .editor_mut()
+        .add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 100.0));
+    app.editor_mut().selection = Some(Selection::Unit(unit));
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(940.0, 660.0));
+
+    h.get_by_label("Open model builder").click();
+    h.run();
+    h.get_by_label("Back to flowsheet").click();
+    h.run();
+    assert!(h.get_by_label("Open model builder").is_focused());
+
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("Edit components").focus();
+    h.run();
+    open_command_search(&mut h);
+    search_for(&mut h, "open model builder");
+    key(&mut h, Key::Enter);
+    h.get_by_label("Back to flowsheet").click();
+    h.run();
+    assert!(h.get_by_role_and_label(Role::Tab, "Flowsheet").is_focused());
+
+    for label in [
+        "Open model builder",
+        "Load starter heater",
+        "Select Heat-transfer law",
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    for escape in [false, true] {
+        h.get_by_label("Module inspector").click();
+        h.run();
+        h.get_by_label("Delete module").click();
+        h.run();
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Delete module");
+        if escape {
+            key(&mut h, Key::Escape);
+        } else {
+            dialog.get_by_label("Cancel").click();
+        }
+        h.run();
+        assert!(h.get_by_label("Module inspector").is_focused());
+        assert!(
+            h.query_by_role_and_label(Role::Dialog, "Delete module")
+                .is_none()
+        );
+    }
+
+    for action in [
+        "Cancel source edit",
+        "Save to module library",
+        "Save and replace module",
+    ] {
+        h.get_by_label("Module inspector").click();
+        h.run();
+        h.get_by_label("Fork heat-transfer law").click();
+        h.run();
+        h.get_by_label(action).click();
+        h.run();
+        let card = h.get_by_label("Select Heat-transfer law");
+        assert!(card.is_focused(), "{action}");
+        assert!(
+            h.get_by_label("Module graph")
+                .rect()
+                .contains_rect(card.rect())
+        );
+    }
+    h.get_by_label("Module inspector").click();
+    h.run();
+    h.get_by_label("Edit module source");
+}
+
+#[test]
+fn module_builder_fit_keeps_starter_routes_and_selected_details_visible() {
+    use egui::Shape;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::PortDirection;
+    use flowsheet_core::units::simple_logical::module_assembly::ModuleAssemblySpec;
+
+    let starter = ModuleAssemblySpec::heater_starter();
+    for (width, height) in [(1280.0, 720.0), (1024.0, 768.0)] {
+        for scale in [150, 200] {
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                for high_contrast in [false, true] {
+                    let mut storage = LayoutStorage(BTreeMap::from([(
+                        "desktop_appearance_v1".into(),
+                        format!("(scale:{scale},density:Comfortable,smallest_text:12)"),
+                    )]));
+                    if high_contrast {
+                        storage
+                            .0
+                            .insert("desktop_theme_v1".into(), "HighContrast".into());
+                    }
+                    let mut app = FlowsheetApp::with_demonstration()
+                        .with_saved_workspace_layout(Some(&storage));
+                    let unit = app
+                        .editor_mut()
+                        .add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 100.0));
+                    app.editor_mut().selection = Some(Selection::Unit(unit));
+                    let mut h =
+                        harness_at_size(app, theme, vec2(width, height) / (scale as f32 / 100.0));
+                    for label in [
+                        "Open model builder",
+                        "Load starter heater",
+                        "Fit module graph",
+                    ] {
+                        h.get_by_label(label).focus();
+                        h.run();
+                        key(&mut h, Key::Enter);
+                    }
+                    h.event(Event::PointerGone);
+                    h.run();
+                    let graph = h.get_by_role_and_label(Role::Pane, "Module graph");
+                    let bounds = graph.rect();
+                    let case = (width, height, scale, theme, high_contrast);
+                    let port_name = |port: flowsheet_core::units::simple_logical::module_assembly::ModulePort| {
+                        let unit = match port.quantity().unit() {
+                            "" => "material",
+                            unit => unit,
+                        };
+                        format!("{} ({unit})", port.label())
+                    };
+                    for module in &starter.modules {
+                        assert!(
+                            bounds.contains_rect(
+                                h.get_by_label(&format!("Select {}", module.name)).rect()
+                            ),
+                            "{case:?} {}",
+                            module.name,
+                        );
+                    }
+                    assert_eq!(
+                        h.get_all_by_role(Role::Button)
+                            .filter(|node| node
+                                .accesskit_node()
+                                .data()
+                                .label()
+                                .is_some_and(|label| label.starts_with("Select wire from ")))
+                            .count(),
+                        starter.links.len(),
+                        "{case:?}",
+                    );
+                    for link in &starter.links {
+                        for (direction, endpoint) in [("Output", link.from), ("Input", link.to)] {
+                            let module = &starter.modules[endpoint.module as usize - 1];
+                            let label = format!(
+                                "{direction} {} · {}",
+                                module.name,
+                                port_name(endpoint.port)
+                            );
+                            assert!(
+                                bounds.contains_rect(h.get_by_label(&label).rect()),
+                                "{case:?} {label}"
+                            );
+                        }
+                    }
+                    let wire_paths = h
+                        .output()
+                        .shapes
+                        .iter()
+                        .filter(|entry| {
+                            entry.clip_rect.min.distance(bounds.min) < 0.01
+                                && entry.clip_rect.max.distance(bounds.max) < 0.01
+                        })
+                        .filter_map(|entry| match &entry.shape {
+                            Shape::Path(path) => Some(path),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert!(!wire_paths.is_empty(), "{case:?}");
+                    assert!(
+                        wire_paths
+                            .iter()
+                            .all(|path| path.points.iter().all(|&point| bounds.contains(point))),
+                        "{case:?}"
+                    );
+
+                    graph.focus();
+                    h.run();
+                    for index in [0, 3, 1, 2, 4] {
+                        key(&mut h, Key::Tab);
+                        h.run();
+                        let module = &starter.modules[index];
+                        let label = format!("Select {}", module.name);
+                        let card = h.get_by_label(&label);
+                        assert!(card.is_focused(), "{case:?} {}", module.name);
+                        assert!(
+                            h.get_by_label("Module graph")
+                                .rect()
+                                .contains_rect(card.rect()),
+                            "{case:?}"
+                        );
+                        assert!(
+                            h.ctx
+                                .content_rect()
+                                .contains_rect(h.get_by_label(&module.name).rect()),
+                            "{case:?}"
+                        );
+                        for port in module.kind.ports() {
+                            let direction = match port.direction {
+                                PortDirection::Inlet => "Input",
+                                PortDirection::Outlet => "Output",
+                            };
+                            let label = format!("{direction} {}", port_name(port.port));
+                            let detail = h.get_by_label(&label);
+                            assert!(
+                                h.ctx.content_rect().contains_rect(detail.rect()),
+                                "{case:?} {label}"
+                            );
+                        }
+                    }
+                    let port = "Input Heat-transfer law · T_in (K)";
+                    h.get_by_label(port).focus();
+                    h.run();
+                    assert!(h.get_by_label(port).is_focused(), "{case:?}");
+                    h.get_by_label("Heat-transfer law");
+                    h.get_by_label("Input T_in (K)");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn module_builder_graph_has_its_own_keyboard_focus_outline_in_each_theme() {
+    use egui::accesskit::Role;
+    use egui::{Color32, Shape};
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::contrast_ratio;
+
+    for theme in [
+        "LightClassic",
+        "DarkClassic",
+        "Blueprint",
+        "DraftingPaper",
+        "HighContrast",
+    ] {
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), theme.into())]));
+        let mut app =
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        let unit = app
+            .editor_mut()
+            .add_unit_at(UnitKind::UserUnit, egui::pos2(230.0, 100.0));
+        app.editor_mut().selection = Some(Selection::Unit(unit));
+        let mut h = harness_at_size(app, egui::Theme::Light, vec2(940.0, 660.0));
+        h.get_by_label("Open model builder").click();
+        h.run();
+        let graph_border = |h: &Harness<FlowsheetApp>| {
+            let bounds = h.get_by_label("Module graph").rect();
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Rect(shape)
+                        if shape.rect == bounds.shrink(3.0) && shape.stroke.width > 0.0 =>
+                    {
+                        Some(shape.stroke.color)
+                    }
+                    _ => None,
+                })
+        };
+        for populated in [false, true] {
+            if populated {
+                h.get_by_label("Load starter heater").click();
+                h.run();
+            }
+            h.event(Event::PointerGone);
+            h.get_by_label("Module inspector").focus();
+            h.run();
+            key(&mut h, Key::Tab);
+            h.run();
+            let graph = h.get_by_role_and_label(Role::Pane, "Module graph");
+            assert!(graph.is_focused(), "{theme}");
+            let bounds = graph.rect();
+            let focus = graph_border(&h).expect("graph focus outline");
+            let background = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    Shape::Rect(shape) if shape.rect == bounds && shape.stroke.is_empty() => {
+                        Some(shape.fill)
+                    }
+                    _ => None,
+                })
+                .expect("graph background");
+            let gray = |color: Color32| {
+                Color32::from_gray(
+                    (0.2126 * f32::from(color.r())
+                        + 0.7152 * f32::from(color.g())
+                        + 0.0722 * f32::from(color.b()))
+                    .round() as u8,
+                )
+            };
+            assert!(
+                contrast_ratio(gray(focus), gray(background)) >= 3.0,
+                "{theme}"
+            );
+        }
+        key(&mut h, Key::Tab);
+        h.run();
+        let card = h.get_by_label("Select Process inlet");
+        assert!(card.is_focused(), "{theme}");
+        assert!(card.accesskit_node().is_selected().unwrap(), "{theme}");
+        assert!(graph_border(&h).is_none(), "{theme}");
+        key(&mut h, Key::Enter);
+        h.run();
+        let port = h.get_by_label("Output Process inlet · feed (material)");
+        assert!(port.is_focused(), "{theme}");
+        let port_focus_rect = port.rect().expand(1.0);
+        assert!(
+            h.output().shapes.iter().any(|entry| {
+                matches!(&entry.shape, Shape::Rect(shape) if shape.rect == port_focus_rect && !shape.stroke.is_empty())
+            }),
+            "{theme}",
+        );
+        assert!(graph_border(&h).is_none(), "{theme}");
+    }
+}
+
+#[test]
 fn module_builder_guides_the_first_heater_in_each_theme() {
     use egui::accesskit::Role;
 
@@ -6207,6 +6535,10 @@ fn module_delete_uses_graph_focus_and_undo_restores_the_whole_module() {
     dialog.get_by_label_contains("wires connected to the module");
     dialog.get_by_label("Delete").click();
     h.run();
+    assert!(
+        h.get_by_role_and_label(Role::Pane, "Module graph")
+            .is_focused()
+    );
     let removed = h.state().editor().to_project().unwrap();
     assert!(!graph(&removed).modules.iter().any(|module| module.id == 2));
     assert!(
@@ -6265,6 +6597,9 @@ fn module_graph_tab_reveals_offscreen_modules_and_held_nudges_undo_together() {
     h.run();
     h.get_by_label("Open model builder").click();
     h.run();
+    open_command_search(&mut h);
+    search_for(&mut h, "zoom to 100");
+    key(&mut h, Key::Enter);
     h.get_by_role_and_label(Role::Pane, "Module graph").focus();
     h.run();
     key(&mut h, Key::Tab);

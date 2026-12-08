@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{
-    self, Button, Event, FocusDirection, Id, Key, Modifiers, PointerButton, Pos2, Rect, RichText,
-    Sense, Stroke, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    self, Align2, Button, Event, FocusDirection, FontId, Id, Key, Modifiers, PointerButton, Pos2,
+    Rect, RichText, Sense, Stroke, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use flowsheet_core::PortDirection;
 use flowsheet_core::units::simple_logical::module_assembly::{
@@ -11,7 +11,8 @@ use flowsheet_core::units::simple_logical::module_assembly::{
 };
 
 use super::{
-    Edit, ModelBuilder, PaletteEntry, Positions, direction_label, endpoint_label, visual_kind,
+    Edit, ModelBuilder, PaletteEntry, Positions, ReturnFocus, direction_label, endpoint_label,
+    visual_kind,
 };
 use crate::app::commands::CommandId;
 use crate::model_builder_visual::{PortKind, PortState, draw_card, draw_port, draw_wire};
@@ -23,8 +24,11 @@ mod routing;
 const CARD_WIDTH: f32 = 234.0;
 const HEADER_HEIGHT: f32 = 36.0;
 const PORT_ROW: f32 = 26.0;
-const MIN_ZOOM: f32 = 0.75;
+const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 1.65;
+// Route stubs can extend 18 points beyond the card bounds. Leave room for
+// their strokes, port markers and the inset graph focus outline as well.
+const FIT_MARGIN: f32 = 24.0;
 const MAX_DRAWING_COORDINATE: f32 = 1e6;
 const WIRE_HIT_DISTANCE: f32 = 6.0;
 
@@ -46,6 +50,7 @@ pub(super) struct View {
     nudge: Option<(Id, Key, Id)>,
     nudge_generation: u64,
     pub(super) fit: bool,
+    fitted_size: Option<Vec2>,
     pub(super) reveal_wire: bool,
 }
 
@@ -63,6 +68,7 @@ impl Default for View {
             nudge: None,
             nudge_generation: 0,
             fit: true,
+            fitted_size: None,
             reveal_wire: false,
         }
     }
@@ -81,13 +87,19 @@ impl View {
 
     pub(super) fn set_zoom(&mut self, zoom: f32) {
         let old = self.zoom;
-        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.zoom = zoom.clamp(MIN_ZOOM.min(old), MAX_ZOOM);
         self.origin = self.center - (self.center - self.origin) * (self.zoom / old);
         self.fit = false;
+        self.fitted_size = None;
     }
 
     pub(super) fn zoom_by(&mut self, factor: f32) {
-        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM.min(self.zoom), MAX_ZOOM);
+        self.fitted_size = None;
+    }
+
+    pub(super) fn reveal_focus(&mut self, module: u32) {
+        self.reveal_focus = Some(module);
     }
 
     fn position(&self, module: &ModuleInstance, index: usize, positions: &Positions) -> Pos2 {
@@ -322,6 +334,7 @@ impl ModelBuilder {
         assembly: &ModuleAssemblySpec,
         positions: &Positions,
         edit: &mut Option<Edit>,
+        graph_fallback: bool,
     ) {
         let theme = Theme::for_ui(ui);
         let surface = ui.make_persistent_id("module_graph_surface");
@@ -344,7 +357,11 @@ impl ModelBuilder {
         });
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme.background);
-        let mut graph = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("module_graph"));
+        let mut graph = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .scope_id(surface.with("cards")),
+        );
         graph.set_clip_rect(graph.clip_rect().intersect(rect));
         self.view.focused_card = None;
 
@@ -362,7 +379,10 @@ impl ModelBuilder {
                 self.view.zoom_by(zoom);
                 self.view.origin = pointer - rect.min - anchor.to_vec2() * self.view.zoom;
             }
-            self.view.origin += scroll;
+            if scroll != Vec2::ZERO {
+                self.view.fitted_size = None;
+                self.view.origin += scroll;
+            }
         }
         let middle_pan = ui.input(|input| {
             input.pointer.button_down(PointerButton::Middle)
@@ -372,6 +392,7 @@ impl ModelBuilder {
                     .is_some_and(|p| rect.contains(p))
         });
         if ui.is_enabled() && middle_pan && !egui::Popup::is_any_open(ui.ctx()) {
+            self.view.fitted_size = None;
             self.view.origin += ui.input(|input| input.pointer.delta());
         }
         let pointer_menu = ui
@@ -388,7 +409,12 @@ impl ModelBuilder {
             menu_anchor = Some((rect.center(), true));
         }
 
-        if std::mem::take(&mut self.view.fit) && !assembly.modules.is_empty() {
+        let fit_requested = std::mem::take(&mut self.view.fit);
+        let fitted_size_changed = self
+            .view
+            .fitted_size
+            .is_some_and(|size| size != rect.size());
+        if (fit_requested || fitted_size_changed) && !assembly.modules.is_empty() {
             let bounds = assembly
                 .modules
                 .iter()
@@ -401,12 +427,16 @@ impl ModelBuilder {
                 })
                 .reduce(|a, b| a.union(b))
                 .expect("nonempty module graph");
-            let available = (rect.size() - vec2(36.0, 36.0)).max(vec2(1.0, 1.0));
+            let available = (rect.size() - Vec2::splat(2.0 * FIT_MARGIN)).max(Vec2::splat(1.0));
             self.view.zoom = (available.x / bounds.width())
                 .min(available.y / bounds.height())
-                .clamp(MIN_ZOOM, 1.0);
+                .min(1.0);
             self.view.origin = (rect.size() - bounds.size() * self.view.zoom) / 2.0
                 - bounds.min.to_vec2() * self.view.zoom;
+            self.view.fitted_size = Some(rect.size());
+            if fit_requested {
+                self.module_to_reveal = None;
+            }
         }
         if let Some(id) = self.module_to_reveal.take()
             && let Some((index, module)) = assembly
@@ -452,9 +482,10 @@ impl ModelBuilder {
                     }
                 }
                 self.view.origin += rect.center() - anchor;
+                self.view.fitted_size = None;
             }
         }
-        let spacing = 32.0 * self.view.zoom;
+        let spacing = (32.0 * self.view.zoom).max(16.0);
         let first = rect.min
             + vec2(
                 self.view.origin.x.rem_euclid(spacing),
@@ -544,6 +575,7 @@ impl ModelBuilder {
             let bounds = Rect::from_points(path);
             if !rect.shrink(12.0).contains_rect(bounds) {
                 self.view.origin += rect.center() - bounds.center();
+                self.view.fitted_size = None;
             }
             background.request_focus();
             ui.ctx().request_repaint();
@@ -573,6 +605,7 @@ impl ModelBuilder {
                 *end = pointer;
             }
         } else if background.dragged_by(PointerButton::Primary) {
+            self.view.fitted_size = None;
             self.view.origin += background.drag_delta();
             ui.ctx().request_repaint();
         }
@@ -634,7 +667,10 @@ impl ModelBuilder {
                     self.focus_module(module.id);
                 }
                 let focus = graph
-                    .push_id(module.id, |ui| self.card(ui, assembly, module, card, edit))
+                    .scope_builder(
+                        UiBuilder::new().scope_id(surface.with(("card", module.id))),
+                        |ui| self.card(ui, assembly, module, card, edit),
+                    )
                     .inner;
                 if let Some(focus) = focus
                     && let Some(response) = ui.ctx().read_response(focus)
@@ -643,13 +679,13 @@ impl ModelBuilder {
                     self.focus_module(module.id);
                     menu_anchor = Some((rect.clamp(card.center()), true));
                 }
-                if let Some(focus) = focus
+                if focus.is_some()
                     && ui.is_enabled()
                     && self.view.drag.is_none()
                     && !egui::Popup::is_any_open(ui.ctx())
                     && take_delete_shortcut(ui)
                 {
-                    self.request_delete(assembly, module.id, focus, edit);
+                    self.request_delete(assembly, ReturnFocus::Card(module.id), edit);
                 }
             }
         }
@@ -789,6 +825,11 @@ impl ModelBuilder {
             self.selected_wire = None;
             ui.ctx().stop_dragging();
         }
+        if graph_fallback && self.view.focused_card.is_none() {
+            self.view.reveal_focus = None;
+            background.request_focus();
+        }
+        theme.focus_outline(ui, &background, 3.0);
     }
 
     fn wire_control(
@@ -873,18 +914,14 @@ impl ModelBuilder {
             &theme,
         );
         let kind = visual_kind(module.kind);
-        let response = ui
-            .put(
-                header,
-                Button::new(
-                    RichText::new(format!("{} {}", kind.glyph(), module.name))
-                        .size((14.0 * zoom).max(min_text_size)),
-                )
-                .truncate()
-                .frame(false)
-                .sense(Sense::click_and_drag()),
-            )
-            .accessible_name(format!("Select {}", module.name));
+        let response = graph_button(
+            ui,
+            header,
+            format!("{} {}", kind.glyph(), module.name),
+            (14.0 * zoom).max(min_text_size),
+            zoom,
+        )
+        .accessible_name(format!("Select {}", module.name));
         self.focus_diagnostic(&response, module.id, ModuleField::Module);
         if self.view.reveal_focus == Some(module.id) {
             response.request_focus();
@@ -956,26 +993,24 @@ impl ModelBuilder {
                     format!("{} · {}", port.port.label(), port.port.quantity().unit())
                 };
                 let rect = port_hit_rect(card, p, direction == PortDirection::Outlet, zoom);
-                let response = ui
-                    .put(
-                        rect,
-                        Button::new(RichText::new(label).size((12.0 * zoom).max(min_text_size)))
-                            .truncate()
-                            .frame(false)
-                            .sense(Sense::click_and_drag()),
-                    )
-                    .accessible_name(format!(
-                        "{} {}",
-                        direction_label(direction),
-                        endpoint_label(assembly, end)
-                    ))
-                    .on_hover_text(endpoint_label(assembly, end));
+                let response =
+                    graph_button(ui, rect, label, (12.0 * zoom).max(min_text_size), zoom)
+                        .accessible_name(format!(
+                            "{} {}",
+                            direction_label(direction),
+                            endpoint_label(assembly, end)
+                        ))
+                        .on_hover_text(endpoint_label(assembly, end));
                 self.focus_diagnostic(&response, module.id, ModuleField::Port(port.port));
                 if std::mem::take(&mut enter_port) {
                     response.request_focus();
                 }
                 if response.has_focus() {
                     focus = Some(response.id);
+                }
+                if response.gained_focus() && self.selected != Some(module.id) {
+                    self.focus_module(module.id);
+                    ui.ctx().request_repaint();
                 }
                 if response.drag_started_by(PointerButton::Primary) {
                     self.select_module(Some(module.id));
@@ -1054,6 +1089,43 @@ impl ModelBuilder {
         }
         focus
     }
+}
+
+fn graph_button(
+    ui: &mut Ui,
+    rect: Rect,
+    label: String,
+    font_size: f32,
+    zoom: f32,
+) -> egui::Response {
+    let sense = Sense::click_and_drag();
+    if zoom >= 0.75 {
+        return ui.put(
+            rect,
+            Button::new(RichText::new(label).size(font_size))
+                .truncate()
+                .frame(false)
+                .sense(sense),
+        );
+    }
+    // At overview zoom, keep the hit area within its row even when the
+    // minimum interface text size is taller than the row itself.
+    ui.put(rect, |ui: &mut Ui| {
+        let response = ui.allocate_rect(rect, sense);
+        response.widget_info(|| {
+            WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), &label)
+        });
+        if rect.height() >= font_size + 2.0 {
+            ui.painter_at(rect).text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(font_size),
+                ui.visuals().text_color(),
+            );
+        }
+        response
+    })
 }
 
 fn take_delete_shortcut(ui: &Ui) -> bool {

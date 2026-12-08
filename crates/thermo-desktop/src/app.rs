@@ -104,6 +104,7 @@ pub struct FlowsheetApp {
     model_editor: Option<ModelEditor>,
     model_editor_origin: WorkspaceTab,
     model_builder: Option<ModelBuilder>,
+    builder_return_focus: Option<Id>,
     confirm: Option<Confirmation>,
     confirm_opener: Option<Id>,
     confirm_entering: bool,
@@ -464,6 +465,12 @@ impl eframe::App for FlowsheetApp {
                 self.project_feedback = None;
             }
         }
+        let builder_return_focus =
+            if self.workspace_tab == WorkspaceTab::Flowsheet && !self.dialog_open() {
+                self.builder_return_focus.take()
+            } else {
+                None
+            };
         let mut canvas_response = None;
         match self.workspace_tab {
             WorkspaceTab::Flowsheet => canvas_response = Some(self.show_flowsheet(ui, &ctx)),
@@ -487,10 +494,11 @@ impl eframe::App for FlowsheetApp {
                     }
                 });
                 if close {
-                    let trigger = self.model_builder.as_ref().map(|builder| builder.trigger);
-                    ctx.data_mut(|data| {
-                        data.insert_temp(Id::unique("builder_return_focus"), trigger)
-                    });
+                    self.builder_return_focus = Some(
+                        self.model_builder
+                            .as_ref()
+                            .map_or(Id::NULL, |builder| builder.trigger),
+                    );
                     self.select_workspace_tab(WorkspaceTab::Flowsheet);
                     ctx.request_repaint();
                 }
@@ -558,6 +566,18 @@ impl eframe::App for FlowsheetApp {
                     cancel.execute(self, &ctx, None);
                 }
             }
+        }
+        if let Some(opener) = builder_return_focus {
+            // This pass has drawn the Flowsheet. The previous pass only had
+            // builder controls and shared chrome, so a hidden workspace
+            // opener cannot be mistaken for a freshly drawn response.
+            let visible = ctx.read_response(opener).filter(|response| {
+                response.enabled()
+                    && response.sense.is_focusable()
+                    && response.interact_rect.is_positive()
+            });
+            dialog_focus::DialogFocus::new(visible.map(|response| response.id))
+                .restore(&ctx, self.workspace_focus_fallback);
         }
         dialog_focus::finish_frame(&ctx, self.workspace_focus_fallback, self.dialog_open());
 
@@ -676,17 +696,6 @@ impl FlowsheetApp {
                 .iter()
                 .map(|&tab| ui.selectable_label(self.workspace_tab == tab, tab.label()))
                 .collect();
-            if let Some(trigger) = ui
-                .data_mut(|data| data.remove_temp::<Option<Id>>(Id::unique("builder_return_focus")))
-            {
-                ui.memory_mut(|mem| {
-                    mem.request_focus(
-                        trigger
-                            .filter(|id| *id != Id::NULL)
-                            .unwrap_or(responses[0].id),
-                    )
-                });
-            }
             for (index, response) in responses.iter().enumerate() {
                 if response.clicked() {
                     self.select_workspace_tab(tabs[index]);
