@@ -9,7 +9,7 @@ use super::{
     MultiphaseTrial, MultiphaseTrialResult, PhaseRole,
 };
 use crate::flash::{dominant_eigenvalue_step, newton_step};
-use crate::stability::{TrialOutcome, normalized};
+use crate::stability::{TpdAcceleration, TpdPoint, TrialOutcome, normalized, tpd_point};
 
 /// At most vapor–liquid–liquid.
 pub(crate) const MAX_PHASES: usize = 3;
@@ -245,34 +245,28 @@ fn run_trial<A: VlleAdapter>(
         composition,
         iterations,
     };
+    let evaluate = |ln_w: &[f64]| {
+        tpd_point(
+            ln_w,
+            act,
+            d,
+            |big, _| expand(act, big, n),
+            |w| Ok((a.ln_phi(w, kind)?, ())),
+        )
+    };
+    let mut acceleration = TpdAcceleration::new();
     for iteration in 1..=options.trial_max_iterations {
-        thermo_types::performance::Work::TpdIteration.record();
-        let big: Vec<f64> = ln_w.iter().map(|l| l.exp()).collect();
-        let total: f64 = big.iter().sum();
-        if !total.is_finite() || total <= 0.0 {
-            return Err(Error::NumericalFailure(
-                "TPD trial amounts left the representable range".into(),
-            ));
-        }
-        let w = expand(act, &big, n);
-        let phi = a.ln_phi(&w, kind)?;
-        let mut tm = 1.0;
-        let mut change: f64 = 0.0;
-        let mut trivial_distance: f64 = 0.0;
-        for (q, &i) in act.iter().enumerate() {
-            tm += big[q] * (ln_w[q] + phi[i] - d[q] - 1.0);
-            let next = d[q] - phi[i];
-            change = change.max((next - ln_w[q]).abs());
-            trivial_distance = trivial_distance.max((w[i] - x[i]).abs());
-            ln_w[q] = next;
-        }
-        if !tm.is_finite() {
-            return Err(Error::NumericalFailure("nonfinite multiphase TPD".into()));
-        }
+        let TpdPoint {
+            composition: w,
+            tm,
+            change,
+            next,
+            extra: (),
+        } = acceleration.point(&ln_w, &evaluate)?;
         if best.as_ref().is_none_or(|(b, _)| tm < *b) {
             best = Some((tm, w.clone()));
         }
-        let trivial = kind == reference_kind && trivial_distance <= 1e-6;
+        let trivial = kind == reference_kind && act.iter().all(|&i| (w[i] - x[i]).abs() <= 1e-6);
         if !trivial && change <= DUPLICATE_DISTANCE {
             let duplicate = earlier.iter().position(|t| {
                 t.outcome == TrialOutcome::Converged
@@ -291,6 +285,7 @@ fn run_trial<A: VlleAdapter>(
             };
             return Ok(result(outcome, tm, w, iteration));
         }
+        ln_w = acceleration.advance(iteration, options.trial_max_iterations, next, tm, &evaluate);
     }
     let (tm, w) = best.expect("at least one trial iteration");
     let outcome = if tm < options.tm_threshold {

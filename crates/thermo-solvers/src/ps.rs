@@ -9,6 +9,7 @@
 //! mixing term), the same reference as [`crate::TpFlash`] phase states.
 use crate::{
     FlashPhase, PhFlashOptions, PureSaturation, TpFlash,
+    flash::{SplitStability, TpFlashSeed, tp_flash_seeded},
     ph::{TemperatureBracket, pure_coexistence_temperature},
     tp_flash,
 };
@@ -152,9 +153,25 @@ pub fn ps_flash(
             "PS bounds do not overlap an ordered caloric interval within {minimum}..={maximum} K"
         )));
     }
+    // Warm starts can change which TP iterates first meet the fugacity
+    // tolerance. Retry with independent samples if the caloric search fails.
+    solve_ps(model, pressure, target_entropy, options, lo, hi, true)
+        .or_else(|_| solve_ps(model, pressure, target_entropy, options, lo, hi, false))
+}
+
+fn solve_ps(
+    model: &CubicModel,
+    pressure: Pressure,
+    target_entropy: f64,
+    options: PsFlashOptions,
+    lo: f64,
+    hi: f64,
+    warm_start: bool,
+) -> Result<PsFlash, Error> {
     // Validate pressure and the inner solver before the separate saturation path.
     let low = tp_flash(model, Temperature::new(lo)?, pressure, options.tp)?;
     let high = tp_flash(model, Temperature::new(hi)?, pressure, options.tp)?;
+    let mut seed = TpFlashSeed::from_flash(&high);
     if let Some(index) = crate::saturation::single_active_component(model.fractions()) {
         let top = hi.min(0.95 * model.components()[index].critical_temperature());
         if top >= lo
@@ -225,7 +242,15 @@ pub fn ps_flash(
         let Some(temperature) = bracket.next(iteration) else {
             return Err(Error::NonConvergence("PS temperature bracket collapsed without entropy convergence; unresolved coexistence or ill-conditioned state".into()));
         };
-        let flash = tp_flash(model, Temperature::new(temperature)?, pressure, options.tp)?;
+        let trial_seed = if warm_start { seed.as_ref() } else { None };
+        let flash = tp_flash_seeded(
+            model,
+            Temperature::new(temperature)?,
+            pressure,
+            options.tp,
+            trial_seed,
+            SplitStability::Check,
+        )?;
         let residual = scaled(flash.entropy(), target_entropy);
         if residual.abs() <= options.energy_tolerance {
             return result(
@@ -235,6 +260,9 @@ pub fn ps_flash(
                 Some(flash),
                 None,
             );
+        }
+        if warm_start {
+            seed = TpFlashSeed::from_flash(&flash);
         }
         bracket.update(temperature, residual);
     }
