@@ -339,7 +339,10 @@ impl eframe::App for FlowsheetApp {
             self.preferences.apply_scale(&ctx);
         }
         self.editor.display_options = self.preferences.units.display_options();
-        self.editor.display_options.decimal.install(&ctx);
+        engineering_desktop_style::numbers::install_decimal(
+            &ctx,
+            self.editor.display_options.decimal,
+        );
         ui_style::install(ui, self.preferences.theme, self.preferences.appearance);
         self.editor.poll_solve();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {

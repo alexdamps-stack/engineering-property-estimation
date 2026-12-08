@@ -70,10 +70,9 @@ fn documents_reopen_and_reject_invalid_data() {
     let document = Document::example();
     let text = document.to_json().unwrap();
     assert_eq!(Document::from_json(&text).unwrap(), document);
-    assert!(
-        Document::from_json(&text.replace("\"format_version\": 6", "\"format_version\": 7"))
-            .is_err()
-    );
+    let mut future: serde_json::Value = serde_json::from_str(&text).unwrap();
+    future["format_version"] = u32::MAX.into();
+    assert!(Document::from_json(&future.to_string()).is_err());
     let mut invalid = document;
     invalid.flows[0].to = u64::MAX;
     assert!(invalid.to_json().is_err());
@@ -85,17 +84,19 @@ fn documents_reopen_and_reject_invalid_data() {
 }
 
 #[test]
-fn legacy_energy_projects_keep_their_rates_and_save_as_version_six() {
+fn legacy_projects_keep_their_energy_rates_and_gain_default_display_units() {
     let example = Document::example();
     let expected = example.evaluate();
     let saved = example.to_json().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    for version in 1..=5 {
+    for version in 1..=6 {
         let mut legacy: serde_json::Value = serde_json::from_str(&saved).unwrap();
         legacy["format_version"] = version.into();
         for flow in legacy["flows"].as_array_mut().unwrap() {
             let flow = flow.as_object_mut().unwrap();
-            flow.remove("confirmed_energy_reference");
+            if version < 6 {
+                flow.remove("confirmed_energy_reference");
+            }
             if version < 5 {
                 flow.remove("energy_kind");
             }
@@ -116,9 +117,12 @@ fn legacy_energy_projects_keep_their_rates_and_save_as_version_six() {
             }
         }
         loaded.save(&path).unwrap();
-        let v6: serde_json::Value =
+        let migrated: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v6["format_version"], 6);
+        let current: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(migrated["format_version"], current["format_version"]);
+        assert_eq!(loaded.display_units.rate_symbol(Quantity::Mass), "kg/h");
+        assert_eq!(loaded.display_units.rate_symbol(Quantity::Energy), "kW");
         assert_eq!(Document::open(&path).unwrap(), loaded);
     }
 }
@@ -450,4 +454,54 @@ fn wide_parallel_returns_reserve_stroke_clearance_and_keep_full_block_records() 
         assert!(block.label.is_some(), "Missing label for {}", block.name);
         assert!(svg.contains(&format!("{} (#{}) · In", block.name, block.id)));
     }
+}
+
+#[test]
+fn project_overrides_round_trip_and_exports_use_units_and_csv_decimal_choice() {
+    use engineering_units::{DecimalPreference, DisplayUnits, Quantity as Measure, UnitOverride};
+
+    let mut document = Document::example();
+    let before = document.evaluate();
+    document.display_units.preset = DisplayUnits::Si;
+    document
+        .display_units
+        .set_override(Measure::MassFlow, Some(UnitOverride::TonnePerHour));
+    document
+        .display_units
+        .set_override(Measure::Duty, Some(UnitOverride::Megawatt));
+    let json = document.to_json().unwrap();
+    let document = Document::from_json(&json).unwrap();
+    assert_eq!(document.display_units.preset, DisplayUnits::Si);
+    assert_eq!(document.display_units.rate_symbol(Quantity::Mass), "t/h");
+    assert_eq!(document.display_units.rate_symbol(Quantity::Energy), "MW");
+
+    let evaluation = document.evaluate();
+    for flow in &document.flows {
+        for quantity in [Quantity::Mass, Quantity::Energy] {
+            assert_eq!(
+                evaluation.rate(quantity, flow.id),
+                before.rate(quantity, flow.id)
+            );
+        }
+    }
+
+    let decimal = DecimalPreference::Comma.resolve();
+    let svg = Chart::new(&document, &evaluation, Quantity::Energy)
+        .with_decimal(decimal)
+        .svg()
+        .unwrap();
+    assert!(svg.contains("0,1075 MW"));
+    assert!(
+        evaluation
+            .csv_with_decimal(&document, decimal)
+            .contains(";Energy;MW;0,1075;")
+    );
+    assert!(evaluation.csv(&document).contains(",Energy,MW,0.1075,"));
+
+    let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
+    old["format_version"] = 6.into();
+    assert!(Document::from_json(&old.to_string()).is_err());
+    let mut incompatible: serde_json::Value = serde_json::from_str(&json).unwrap();
+    incompatible["display_units"]["overrides"]["duty"] = "tonne_per_hour".into();
+    assert!(Document::from_json(&incompatible.to_string()).is_err());
 }

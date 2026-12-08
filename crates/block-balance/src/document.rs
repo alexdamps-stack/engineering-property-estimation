@@ -5,6 +5,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ProjectUnits;
+
 use crate::{
     BlockTemplate, Direction, ProcessPackage, SankeyAppearance, StreamState, TemplatePort,
     UtilityEntry,
@@ -13,7 +15,9 @@ use crate::{
 pub type Id = u64;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ID: Id = (1 << 53) - 1;
-const FORMAT_VERSION: u32 = 6;
+const MANUAL_REFERENCE_VERSION: u32 = 6;
+const DISPLAY_UNITS_VERSION: u32 = 7;
+const FORMAT_VERSION: u32 = DISPLAY_UNITS_VERSION;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,6 +284,8 @@ pub struct Document {
     pub process_package: Option<ProcessPackage>,
     #[serde(default, skip_serializing_if = "SankeyAppearance::is_default")]
     pub sankey_appearance: SankeyAppearance,
+    #[serde(default, skip_serializing_if = "ProjectUnits::is_default")]
+    pub display_units: ProjectUnits,
 }
 
 impl Default for Document {
@@ -294,6 +300,7 @@ impl Default for Document {
             energy_reference: String::new(),
             process_package: None,
             sankey_appearance: SankeyAppearance::default(),
+            display_units: ProjectUnits::default(),
         }
     }
 }
@@ -530,7 +537,7 @@ impl Document {
                         Some(EnergySpec::InletShare(_) | EnergySpec::FollowMassSplit)
                     )
             });
-        if pre_template_format || matches!(document.format_version, 3..=5) {
+        if pre_template_format || (3..MANUAL_REFERENCE_VERSION).contains(&document.format_version) {
             for flow in &mut document.flows {
                 if flow.utility_material_pair.is_some() || flow.confirmed_energy_reference.is_some()
                 {
@@ -538,7 +545,15 @@ impl Document {
                 }
                 flow.confirm_material_energy(&document.energy_reference);
             }
-            document.format_version = FORMAT_VERSION;
+            document.format_version = MANUAL_REFERENCE_VERSION;
+        }
+        if (MANUAL_REFERENCE_VERSION..DISPLAY_UNITS_VERSION).contains(&document.format_version) {
+            if !document.display_units.is_default() {
+                return Err(
+                    "Display unit settings require a newer balance document format.".into(),
+                );
+            }
+            document.format_version = DISPLAY_UNITS_VERSION;
         }
         document.validate()?;
         Ok(document)
@@ -571,6 +586,7 @@ impl Document {
             return Err("Unsupported balance document type or version.".into());
         }
         self.sankey_appearance.validate()?;
+        self.display_units.validate()?;
         if !(1..=MAX_ID).contains(&self.next_id) {
             return Err("Invalid document identifier counter.".into());
         }

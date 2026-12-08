@@ -1714,7 +1714,7 @@ fn method_choice<T: Copy + PartialEq, const N: usize>(
 }
 
 fn contact_angle_field(ui: &mut Ui, angle_deg: &mut Option<f64>) {
-    let decimal = crate::units::DecimalSeparator::for_context(ui.ctx());
+    let decimal = crate::units::decimal_for_context(ui.ctx());
     let caption = ui.label("Packing contact angle (degrees)");
     let id = ui.make_persistent_id("Mellapak contact angle");
     let mut draft = ui

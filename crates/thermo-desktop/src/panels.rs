@@ -117,7 +117,7 @@ fn stale_notice(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Response {
-    let text = crate::units::DecimalSeparator::for_context(ui.ctx()).format(text);
+    let text = crate::units::decimal_for_context(ui.ctx()).format(text);
     let unavailable = text == "—";
     let name = if symbol.is_empty() {
         text.clone()
