@@ -445,7 +445,7 @@ impl Editor {
         }
     }
 
-    fn connection_reason(&self, e: ConnectError) -> String {
+    pub(crate) fn connection_reason(&self, e: ConnectError) -> String {
         let reason = match e {
             ConnectError::SourceNotOutlet(_) | ConnectError::DestinationNotInlet(_) => {
                 "Connect an outlet to an inlet.".into()

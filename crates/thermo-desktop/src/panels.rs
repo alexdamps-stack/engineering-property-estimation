@@ -205,9 +205,26 @@ pub(crate) fn properties(
     };
     let focus_inspector =
         focus_inspector || roster_focus.is_some_and(|item| ed.selection == Some(item));
+    let return_id = crate::canvas::inspector_return_id();
+    let return_to_canvas = |ui: &mut Ui| {
+        let canvas_id = ui.data(|data| data.get_temp::<egui::Id>(return_id));
+        if let Some(canvas_id) = canvas_id
+            && ui.button("Back to canvas").clicked()
+        {
+            ui.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            });
+            ui.memory_mut(|mem| mem.request_focus(canvas_id));
+            ui.data_mut(|data| data.remove::<egui::Id>(return_id));
+            ui.request_repaint();
+        }
+    };
     let selected_header = |ui: &mut Ui, ed: &mut Editor| {
         let mut action = None;
         let mut selected_unit = None;
+        if ed.selection.is_some() {
+            return_to_canvas(ui);
+        }
         if ed.selection_count() == 1
             && let Some(selection) = ed.selection
         {

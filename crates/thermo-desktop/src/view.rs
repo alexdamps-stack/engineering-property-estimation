@@ -402,34 +402,53 @@ pub fn line_crosses_rect(line: &[Pos2], rect: Rect) -> bool {
 
 /// Chooses the centre of a stream tag with half extents `half` for `route`.
 ///
-/// Tries the preferred midpoints, then positions along the same runs, on
-/// both sides of the line. The box must avoid `obstacles` (equipment and
-/// tags already placed) and `lines` (all stream routes, including this one).
-/// Omit the tag when all candidate positions collide.
+/// For each gap, try the preferred midpoints, then positions along the same
+/// runs, on both sides of the line. Leave a clear path between the route and
+/// the tag so a larger gap cannot put the tag beyond a neighbouring stream.
+/// Omit the tag when every candidate collides or falls outside the viewport.
 pub fn place_tag(
     route: &[Pos2],
     half: Vec2,
-    gap: f32,
+    gaps: &[f32],
     arrow_clearance: f32,
     obstacles: &[Rect],
     lines: &[&[Pos2]],
+    viewport: Rect,
 ) -> Option<Pos2> {
     let runs = route_label_runs(route, arrow_clearance);
-    for fraction in [0.5, 0.25, 0.75] {
-        for &(a, b, horizontal) in &runs {
-            let anchor = a + (b - a) * fraction;
-            for flip in [false, true] {
-                let center = tag_center(anchor, horizontal, half, gap, flip);
-                let rect = Rect::from_center_size(center, half * 2.0);
-                let free = !obstacles.iter().any(|o| o.intersects(rect))
-                    && !lines.iter().any(|l| line_crosses_rect(l, rect));
-                if free {
-                    return Some(center);
+    for (index, &gap) in gaps.iter().enumerate() {
+        for fraction in [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875] {
+            for &(a, b, horizontal) in &runs {
+                let anchor = a + (b - a) * fraction;
+                for flip in [false, true] {
+                    let center = tag_center(anchor, horizontal, half, gap, flip);
+                    let rect = Rect::from_center_size(center, half * 2.0);
+                    let free = viewport.contains_rect(rect)
+                        && !obstacles.iter().any(|o| o.intersects(rect))
+                        && !lines.iter().any(|l| line_crosses_rect(l, rect));
+                    if free
+                        && (index == 0 || clear_label_gap(anchor, center, gap, obstacles, lines))
+                    {
+                        return Some(center);
+                    }
                 }
             }
         }
     }
     None
+}
+
+fn clear_label_gap(
+    anchor: Pos2,
+    center: Pos2,
+    gap: f32,
+    obstacles: &[Rect],
+    lines: &[&[Pos2]],
+) -> bool {
+    let direction = (center - anchor).normalized();
+    let path = Rect::from_two_pos(anchor + direction * 0.5, anchor + direction * gap);
+    !obstacles.iter().any(|r| r.intersects(path))
+        && !lines.iter().any(|line| line_crosses_rect(line, path))
 }
 
 /// Shortest distance from `p` to a polyline.
@@ -758,9 +777,18 @@ mod tests {
         let b = vec![pos2(0.0, 20.0), pos2(100.0, 20.0)];
         let lines: Vec<&[Pos2]> = vec![&a, &b];
         let half = vec2(16.0, 9.0);
-        let first = place_tag(&a, half, 3.0, 0.0, &[], &lines).unwrap();
+        let first = place_tag(&a, half, &[3.0], 0.0, &[], &lines, Rect::EVERYTHING).unwrap();
         let first_rect = Rect::from_center_size(first, half * 2.0);
-        let second = place_tag(&b, half, 3.0, 0.0, &[first_rect], &lines).unwrap();
+        let second = place_tag(
+            &b,
+            half,
+            &[3.0],
+            0.0,
+            &[first_rect],
+            &lines,
+            Rect::EVERYTHING,
+        )
+        .unwrap();
         let second_rect = Rect::from_center_size(second, half * 2.0);
         assert!(!first_rect.intersects(second_rect), "{first:?} {second:?}");
         // Neither tag covers either line.
@@ -775,12 +803,62 @@ mod tests {
         let lines: Vec<&[Pos2]> = vec![&route];
         let half = vec2(16.0, 9.0);
         let above = Rect::from_min_max(pos2(-50.0, -40.0), pos2(150.0, -1.0));
-        let c = place_tag(&route, half, 3.0, 0.0, &[above], &lines).unwrap();
+        let c = place_tag(
+            &route,
+            half,
+            &[3.0],
+            0.0,
+            &[above],
+            &lines,
+            Rect::EVERYTHING,
+        )
+        .unwrap();
         assert!(c.y > 0.0, "should move below the line: {c:?}");
         let middle = Rect::from_min_max(pos2(45.0, -22.0), pos2(55.0, 22.0));
-        let shifted = place_tag(&route, half, 3.0, 0.0, &[middle], &lines).unwrap();
+        let shifted = place_tag(
+            &route,
+            half,
+            &[3.0],
+            0.0,
+            &[middle],
+            &lines,
+            Rect::EVERYTHING,
+        )
+        .unwrap();
         assert_eq!(shifted.x, 25.0);
         let below = Rect::from_min_max(pos2(-50.0, 1.0), pos2(150.0, 40.0));
-        assert!(place_tag(&route, half, 3.0, 0.0, &[above, below], &lines).is_none());
+        assert!(
+            place_tag(
+                &route,
+                half,
+                &[3.0],
+                0.0,
+                &[above, below],
+                &lines,
+                Rect::EVERYTHING
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn tag_uses_a_larger_gap_only_with_a_clear_path_to_its_stream() {
+        let route = [pos2(0.0, 0.0), pos2(100.0, 0.0)];
+        let neighbour = [pos2(0.0, -10.0), pos2(100.0, -10.0)];
+        let obstacle = Rect::from_min_max(pos2(40.0, -14.0), pos2(45.0, -7.0));
+        let viewport = Rect::from_min_max(pos2(41.0, -45.0), pos2(59.0, 12.0));
+        let place = |lines: &[&[Pos2]]| {
+            place_tag(
+                &route,
+                vec2(9.0, 5.0),
+                &[3.0, 15.0],
+                0.0,
+                &[obstacle],
+                lines,
+                viewport,
+            )
+        };
+        assert_eq!(place(&[&route]), Some(pos2(50.0, -20.0)));
+        assert_eq!(place(&[&route, &neighbour]), None);
     }
 }
