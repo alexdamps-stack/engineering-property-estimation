@@ -10,8 +10,9 @@ use flowsheet_core::units::heat_transport::{
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
 use super::{
-    choice, drawn_only_note, note_row, opt_field, optional_field, port_counts,
-    process_thermal_fields, section_row, value_field,
+    FieldLookup, choice, drawn_only_note, named_choice, named_value_field, note_row, opt_field,
+    optional_field, optional_field_impl, port_counts, process_thermal_fields, section_row,
+    value_field,
 };
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay};
@@ -486,10 +487,12 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
     section_row(ui, "Pass specifications", theme.method_ink);
     for i in 0..spec.passes.len() {
         let number = i + 1;
+        let pass_name = format!("Pass {number}");
         let cold = spec.passes[i].direction == Cold;
-        if let Some(pick) = choice(
+        if let Some(pick) = named_choice(
             ui,
-            &format!("Pass {number}"),
+            &pass_name,
+            &format!("{pass_name} direction"),
             usize::from(cold),
             &["Hot", "Cold"],
         ) {
@@ -509,9 +512,10 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
             Balance => 3,
             AutomaticDuty => 4,
         };
-        if let Some(pick) = choice(
+        if let Some(pick) = named_choice(
             ui,
             "Specify",
+            &format!("{pass_name} specification"),
             mode,
             &[
                 "Outlet T",
@@ -541,16 +545,31 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
             spec.passes[i].thermal = thermal;
         }
         let pass = &mut spec.passes[i];
+        let field = |ui: &mut Ui, label, name, value, quantity| {
+            optional_field_impl(
+                ui,
+                label,
+                value,
+                quantity,
+                u,
+                (true, None),
+                Some(&format!("{pass_name} {name}")),
+            );
+        };
         match &mut pass.thermal {
-            OutletTemperature(t) => {
-                opt_field(ui, "Outlet temperature", t, Quantity::Temperature, u)
-            }
+            OutletTemperature(t) => field(
+                ui,
+                "Outlet temperature",
+                "outlet temperature",
+                t,
+                Quantity::Temperature,
+            ),
             Duty(q) => {
                 let label = match pass.direction {
                     Hot => "Duty (≤ 0)",
                     Cold => "Duty (≥ 0)",
                 };
-                opt_field(ui, label, q, Quantity::Duty, u);
+                field(ui, label, "duty", q, Quantity::Duty);
             }
             TerminalApproach {
                 reference_pass,
@@ -562,7 +581,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
                 } else {
                     "Select opposite-direction inlet".into()
                 };
-                ComboBox::from_id_salt(("exchanger-reference-inlet", number))
+                let response = ComboBox::from_id_salt(("exchanger-reference-inlet", number))
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
                         for reference in &references {
@@ -574,14 +593,26 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
                         }
                     })
                     .response
-                    .labelled_by(label.id);
+                    .labelled_by(label.id)
+                    .accessible_name(format!("{pass_name} reference inlet"));
+                FieldLookup::record(
+                    ui,
+                    &format!("{pass_name} valid opposite-direction reference inlet"),
+                    &response,
+                );
                 ui.end_row();
                 let label = if pass.direction == Hot {
                     "Hot outlet − cold inlet"
                 } else {
                     "Hot inlet − cold outlet"
                 };
-                opt_field(ui, label, approach_k, Quantity::TemperatureDifference, u);
+                field(
+                    ui,
+                    label,
+                    "fixed terminal approach",
+                    approach_k,
+                    Quantity::TemperatureDifference,
+                );
             }
             Balance => note_row(
                 ui,
@@ -592,9 +623,10 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
                 "Shares the remaining duty in proportion to terminal enthalpy capacity.",
             ),
         }
-        value_field(
+        named_value_field(
             ui,
             "Pressure drop",
+            &format!("{pass_name} pressure drop"),
             &mut pass.pressure_drop_pa,
             Quantity::PressureDrop,
             u,

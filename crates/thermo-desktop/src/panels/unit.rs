@@ -30,12 +30,12 @@ use flowsheet_project::{Currency, Fingerprints, ReactionResult};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use super::inspector::{Section, Sections};
-use super::messages::Message;
+use super::messages::{Message, MessageTarget};
 use super::presentation::{ReactorTable, ReactorTables, StreamProperty};
 use super::reaction::{Chemistry, extent_form, inerts_form, set_picker, yields_form};
 use super::spec::{
     FieldLookup, adjustable_quantity, columns, difference_quantity, measurement_quantity,
-    opt_field, port_counts, spec_form, spreadsheet, user_unit,
+    opt_field, port_counts, quantity_edit, spec_form, spreadsheet, user_unit,
 };
 use super::{
     ProjectAction, numeric_readout, result_value, result_warning, stale_notice, status_style,
@@ -112,16 +112,25 @@ pub(super) fn unit_properties(
     let mut action = None;
     let u = ed.display();
     port_counts::begin(ui, ed, unit);
-    let pending = ui.make_persistent_id(("inspector_diagnostic_field", id));
-    let follow_up = ui.data_mut(|data| data.remove_temp::<&'static str>(pending));
-    let field = follow_up.or_else(|| activated.and_then(|message| message.field));
+    let pending = ui.make_persistent_id(("inspector_diagnostic_target", id));
+    let follow_up = ui
+        .data_mut(|data| data.remove_temp::<Option<Message>>(pending))
+        .flatten();
+    let probe = activated.is_some();
+    let activated = activated.or(follow_up.as_ref());
+    let activated_target = activated.and_then(|message| message.target);
+    let focus_composition = activated_target == Some(MessageTarget::FeedComposition);
+    let field = match activated_target {
+        Some(MessageTarget::Specification(field)) => Some(field),
+        _ => None,
+    };
     if let Some(field) = field
         && !ed.fs.units().any(|writer| {
             SetSpec::writes(writer)
                 .any(|(_, target)| target.unit == id && target.field.label() == field)
         })
     {
-        FieldLookup::begin(ui, field, follow_up.is_none());
+        FieldLookup::begin(ui, field, probe);
     }
     if !matches!(spec, UnitSpec::Product | UnitSpec::EnergySink) {
         sections.show(ui, SPECIFICATIONS, true, |ui| {
@@ -203,15 +212,15 @@ pub(super) fn unit_properties(
     }
     let lookup = FieldLookup::finish(ui);
     let target = lookup.as_ref().and_then(FieldLookup::target);
-    if lookup.is_some_and(|lookup| lookup.probed) {
-        // The probe visited closed sections to find the matching control. Lay
-        // the form out again with only the target section opened before focusing.
+    if lookup.is_some_and(|lookup| lookup.probed || lookup.sizing) {
+        // A collapsed section or a new grid may render only for measurement.
+        // Open the target section and look up its live control in the next pass.
         if let Some((_, _, section)) = target {
             if let Some(section) = section {
                 Section::open(ui, section);
             }
-            if let Some(field) = field {
-                ui.data_mut(|data| data.insert_temp(pending, field));
+            if let Some(message) = activated {
+                ui.data_mut(|data| data.insert_temp(pending, Some(message.clone())));
             }
         } else {
             diagnostic_notice(ui, activated, notice);
@@ -224,7 +233,7 @@ pub(super) fn unit_properties(
         // The key that activated the message must never reach the new editor.
         ui.memory_mut(|mem| mem.request_focus(field));
         ui.request_repaint();
-    } else {
+    } else if !focus_composition {
         diagnostic_notice(ui, activated, notice);
     }
     if let Some(s) = BalanceSpec::of(&spec).filter(|s| !matches!(s, BalanceSpec::Legacy))
@@ -248,12 +257,27 @@ pub(super) fn unit_properties(
             );
         }
     }
-    if ed
+    let composition = ed
         .fs
         .unit(id)
         .is_some_and(|unit| unit.spec.requires_carrier_composition())
-    {
-        feed_composition(ui, ed, id);
+        .then(|| feed_composition(ui, ed, id))
+        .flatten();
+    if focus_composition {
+        if let Some(response) = composition {
+            if response.enabled() {
+                response.scroll_to_me_animation(None, ScrollAnimation::none());
+                response.request_focus();
+                ui.request_repaint();
+            } else if probe && let Some(message) = activated {
+                ui.data_mut(|data| data.insert_temp(pending, Some(message.clone())));
+                ui.request_repaint();
+            } else {
+                diagnostic_notice(ui, activated, notice);
+            }
+        } else {
+            diagnostic_notice(ui, activated, notice);
+        }
     }
 
     let updated = ed.fs.unit(id).unwrap_or(unit);
@@ -452,25 +476,40 @@ fn diagnostic_notice(ui: &mut Ui, activated: Option<&Message>, notice: &mut Opti
         *notice = Some(message.clone());
     }
     if let Some(message) = notice {
-        let (_, _, color) = status_style(message.display_status(), &Theme::for_ui(ui));
-        let response = ui.add(egui::Label::new(RichText::new(&message.text).color(color)).wrap());
+        let theme = Theme::for_ui(ui);
+        let (_, _, color) = status_style(message.display_status(), &theme);
+        let response = ui
+            .push_id("diagnostic_notice", |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(&message.text).color(color))
+                        .wrap()
+                        .sense(egui::Sense::focusable_noninteractive()),
+                )
+            })
+            .inner;
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
         if activated.is_some() {
+            response.request_focus();
             response.scroll_to_me_animation(None, ScrollAnimation::none());
         }
+        theme.focus_outline(ui, &response, -1.0);
     }
 }
 
-fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
-    section_heading(ui, "Composition (mole fractions)");
+fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Response> {
+    let units = ed.display();
+    section_heading(
+        ui,
+        format!("Composition ({})", units.mole_fraction_symbol()),
+    );
     let Some(package) = ed.package.clone() else {
         ui.label(
             RichText::new("Choose components and a property package in Properties.")
                 .small()
                 .weak(),
         );
-        return;
+        return None;
     };
     let theme = Theme::for_ui(ui);
     let n = package.components.len();
@@ -479,47 +518,63 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
             theme.warning,
             "! The property package has no components; create a project with at least one component.",
         );
-        return;
+        return None;
     }
     let Some(mut x) = ed.feeds.get(&id).cloned() else {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("required").italics().color(theme.warning));
-            if ui
-                .small_button("Enter composition")
-                .on_hover_text("Start from equal mole fractions")
-                .clicked()
-            {
-                ed.set_feed(id, equal_fractions(n), None);
-            }
-        });
-        return;
+        return Some(
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("required").italics().color(theme.warning));
+                let enter = ui
+                    .small_button("Enter composition")
+                    .on_hover_text("Start from equal mole fractions");
+                if enter.clicked() {
+                    ed.set_feed(id, equal_fractions(n), None);
+                }
+                enter
+            })
+            .inner,
+        );
     };
-    egui::Grid::new(("composition", id))
+    let relevant = x.iter().position(|v| !(0.0..=1.0).contains(v)).unwrap_or(0);
+    let editor = egui::Grid::new(("composition", ed.project_generation, id))
         .num_columns(2)
         .show(ui, |ui| {
-            for (name, value) in package.components.iter().zip(x.iter_mut()) {
+            let mut editor = None;
+            for (index, (name, value)) in package.components.iter().zip(&mut x).enumerate() {
                 let label = ui.label(name);
-                ui.add(
-                    crate::units::decimal_drag(ui, value)
-                        .range(0.0..=1.0)
-                        .clamp_existing_to_range(false)
-                        .speed(0.001)
-                        .max_decimals(10),
-                )
-                .labelled_by(label.id);
+                let response = quantity_edit::mole_fraction(ui, label.id, value, units);
+                if index == relevant {
+                    editor = Some(response);
+                }
                 ui.end_row();
             }
-        });
+            editor
+        })
+        .inner;
     let sum: f64 = x.iter().sum();
     ui.horizontal(|ui| {
-        let off = (sum - 1.0).abs() > COMPOSITION_SUM_TOLERANCE;
+        let off = !sum.is_finite() || (sum - 1.0).abs() > COMPOSITION_SUM_TOLERANCE;
         let text = format!(
             "Sum {}",
-            ed.display().decimal().format(format!("{sum:.10}"))
+            units.mole_fraction_value(sum.is_finite().then_some(sum))
         );
         if off {
             ui.colored_label(theme.warning, format!("! {text}"));
-            if sum > 0.0 && ui.small_button("Normalize").clicked() {
+            if sum.is_finite()
+                && sum > 0.0
+                && x.iter().all(|v| v.is_finite() && *v >= 0.0)
+                && ui
+                    .small_button("Normalize")
+                    .accessible_name(format!(
+                        "Normalize composition to {}",
+                        units.mole_fraction_value(Some(1.0))
+                    ))
+                    .on_hover_text(format!(
+                        "Normalize to {}",
+                        units.mole_fraction_value(Some(1.0))
+                    ))
+                    .clicked()
+            {
                 for v in x.iter_mut() {
                     *v /= sum;
                 }
@@ -529,6 +584,7 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         }
     });
     ed.set_feed(id, x, edit_field(ui.ctx()));
+    editor
 }
 
 fn quantity_readout(ui: &mut Ui, units: UnitDisplay, q: Quantity, si: f64, stale: bool) {

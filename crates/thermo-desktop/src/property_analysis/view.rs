@@ -4,7 +4,7 @@ use eframe::egui::{
 };
 use flowsheet_project::{PackageChoice, PreparedPackage};
 use property_packages::{AminePackage, EquilibriumState};
-use thermo_types::{Phase, ValidityStatus};
+use thermo_types::{COMPOSITION_SUM_TOLERANCE, Phase, ValidityStatus};
 
 use super::{Draft, MAX_SAMPLES, Measurement, PropertyAnalysis, Report};
 use crate::app::commands::{AnalysisAction, CommandId};
@@ -86,7 +86,6 @@ impl PropertyAnalysis {
         let theme = Theme::for_ui(ui);
         ui.colored_label(theme.warning, "Experimental CO₂ partial-pressure screening");
         ui.label("Use apparent liquid mole fractions at nominal 30 wt% MEA on a CO₂-free water/MEA basis.");
-        ui.label("Enter a mole fraction for each component. The total must equal 1.");
         let roster = &prepared.selection().components;
         self.draft.set_units(units);
         let mut changed = false;
@@ -98,10 +97,8 @@ impl PropertyAnalysis {
                 units,
                 Quantity::Temperature,
             );
-            for (id, value) in roster.iter().zip(&mut self.draft.fractions) {
-                changed |= text_row(ui, &format!("{id} mole fraction"), value);
-            }
         });
+        changed |= self.draft.composition(ui, roster, self.project_generation);
         if changed {
             self.inputs_changed();
         }
@@ -218,11 +215,54 @@ impl Draft {
             }
         });
         ui.add_space(SECTION_SPACE);
-        ui.strong("Mole fractions (mol/mol)");
-        ui.label("Enter a value for every component, including 0 for absent components. The total must equal 1.");
+        changed | self.composition(ui, roster, generation)
+    }
+
+    fn composition(&mut self, ui: &mut Ui, roster: &[String], generation: u64) -> bool {
+        let units = self.units;
+        let symbol = units.mole_fraction_symbol();
+        let mut changed = false;
+        ui.strong(format!("Mole fractions ({symbol})"));
+        ui.label("Enter a value for every component, including 0 for absent components.");
         inspector_grid(ui, ("analysis_composition", generation, roster)).show(ui, |ui| {
             for (id, value) in roster.iter().zip(&mut self.fractions) {
-                changed |= text_row(ui, &format!("{id} mole fraction"), value);
+                if text_row(
+                    ui,
+                    &format!("{id} mole fraction ({symbol})"),
+                    &mut value.text,
+                ) {
+                    value.si = units.validate_mole_fraction(&value.text).ok();
+                    changed = true;
+                }
+            }
+        });
+        let sum: Option<f64> = self.fractions.iter().map(|value| value.si).sum();
+        ui.horizontal(|ui| {
+            let label = format!("Sum {}", units.mole_fraction_value(sum));
+            let off = sum.filter(|sum| (sum - 1.0).abs() > COMPOSITION_SUM_TOLERANCE);
+            if let Some(sum) = off {
+                ui.colored_label(Theme::for_ui(ui).warning, format!("! {label}"));
+                if sum > 0.0
+                    && ui
+                        .small_button("Normalize")
+                        .accessible_name(format!(
+                            "Normalize composition to {}",
+                            units.mole_fraction_value(Some(1.0))
+                        ))
+                        .on_hover_text(format!(
+                            "Normalize to {}",
+                            units.mole_fraction_value(Some(1.0))
+                        ))
+                        .clicked()
+                {
+                    for value in &mut self.fractions {
+                        value.si = value.si.map(|si| si / sum);
+                        value.redisplay(units, Quantity::Fraction);
+                    }
+                    changed = true;
+                }
+            } else {
+                ui.label(label);
             }
         });
         changed

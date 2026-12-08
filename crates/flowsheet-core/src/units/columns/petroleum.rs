@@ -840,7 +840,7 @@ mod tests {
         assert_eq!(
             fields,
             [
-                "side-draw molar flow",
+                "draw 2 molar flow",
                 "side-product standard liquid volume flow"
             ]
         );

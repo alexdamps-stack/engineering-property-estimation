@@ -3,7 +3,7 @@
 use eframe::egui::{Color32, RichText, ScrollArea, TextFormat, TextStyle, Ui, text::LayoutJob};
 use flowsheet_core::units::simple_logical::module_assembly::ModuleTarget;
 use flowsheet_core::{CalculationStatus, DiagnosticKind, StreamId, UnitId};
-use flowsheet_project::Currency;
+use flowsheet_project::{Currency, InputTarget};
 
 use super::status_style;
 use super::stream_table::write_delimited_row;
@@ -14,11 +14,17 @@ use crate::symbols::Theme;
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Message {
     pub(crate) unit: Option<UnitId>,
-    pub(crate) field: Option<&'static str>,
+    pub(crate) target: Option<MessageTarget>,
     pub(crate) module_target: Option<ModuleTarget>,
     status: ItemStatus,
     currency: Option<Currency>,
     pub(crate) text: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageTarget {
+    Specification(&'static str),
+    FeedComposition,
 }
 
 impl Message {
@@ -235,7 +241,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             });
         out.push(Message {
             unit: None,
-            field: None,
+            target: None,
             module_target: None,
             status: ItemStatus::Solved,
             currency: Some(if current {
@@ -258,7 +264,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     if let Some(f) = &ed.failure {
         out.push(Message {
             unit: f.unit,
-            field: f.field,
+            target: f.field.map(MessageTarget::Specification),
             module_target: f.module_target,
             status: ItemStatus::Failed,
             currency: None,
@@ -268,7 +274,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     if let Some(reason) = ed.package_solve_blocker() {
         out.push(Message {
             unit: None,
-            field: None,
+            target: None,
             module_target: None,
             status: ItemStatus::Underspecified,
             currency: None,
@@ -276,6 +282,28 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         });
     }
     for d in ed.fs.recycle_diagnostics() {
+        if let DiagnosticKind::MissingSpecification(unit, fields) = &d.kind
+            && fields.len() > 1
+            && let Some(source) = ed.fs.unit(*unit).filter(|unit| {
+                matches!(
+                    unit.kind,
+                    flowsheet_core::UnitKind::MultiStreamExchanger
+                        | flowsheet_core::UnitKind::DistillationColumn
+                        | flowsheet_core::UnitKind::PetroleumFractionator
+                )
+            })
+        {
+            let name = &source.name;
+            out.extend(fields.iter().map(|field| Message {
+                unit: Some(*unit),
+                target: Some(MessageTarget::Specification(field)),
+                module_target: None,
+                status: ItemStatus::Underspecified,
+                currency: None,
+                text: format!("{name}: missing {field}."),
+            }));
+            continue;
+        }
         let unit = match &d.kind {
             DiagnosticKind::UnconnectedPort(p) => Some(p.unit),
             DiagnosticKind::MissingSpecification(u, _)
@@ -301,7 +329,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         };
         out.push(Message {
             unit,
-            field,
+            target: field.map(MessageTarget::Specification),
             module_target: match d.kind {
                 DiagnosticKind::InvalidSpecification(unit, issue)
                     if issue.problem == flowsheet_core::SpecProblem::IncompleteModuleAssembly =>
@@ -328,7 +356,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 .map_or_else(String::new, |n| format!(" (#{n})"));
             out.push(Message {
                 unit: Some(u.id),
-                field: None,
+                target: None,
                 module_target: None,
                 status: ItemStatus::Warning,
                 currency: None,
@@ -342,7 +370,8 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     for i in ed.input_issues() {
         out.push(Message {
             unit: Some(i.unit),
-            field: None,
+            target: (i.target == InputTarget::FeedComposition)
+                .then_some(MessageTarget::FeedComposition),
             module_target: None,
             status: ItemStatus::Underspecified,
             currency: None,
@@ -358,7 +387,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             for w in &u.warnings {
                 out.push(Message {
                     unit: Some(*id),
-                    field: None,
+                    target: None,
                     module_target: None,
                     status: ItemStatus::Warning,
                     currency: Some(if current {

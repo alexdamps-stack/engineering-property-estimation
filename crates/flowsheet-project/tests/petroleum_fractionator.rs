@@ -472,7 +472,7 @@ fn infeasible_or_unsupported_fractionators_fail_explicitly() {
     spec.products[0].stage = 12;
     rig.set(spec);
     let message = rig.solve().unwrap_err().message;
-    assert!(message.contains("side-draw stage"), "{message}");
+    assert!(message.contains("draw 1 stage"), "{message}");
 
     // A missing side-product flow is a specification issue.
     let mut spec = base.clone();

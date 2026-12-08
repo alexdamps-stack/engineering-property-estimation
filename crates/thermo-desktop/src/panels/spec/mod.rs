@@ -7,7 +7,7 @@
 
 use eframe::egui::{
     Align, Color32, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder,
-    accesskit::Action,
+    accesskit::{Action, Role},
 };
 use flowsheet_core::units::separator_sizing::{SeparatorSizingSpec, VaporVelocityBasis};
 use flowsheet_core::{
@@ -26,7 +26,7 @@ mod heat_transport;
 mod multiphase;
 pub(super) mod particles;
 pub(super) mod port_counts;
-mod quantity_edit;
+pub(super) mod quantity_edit;
 mod reactors;
 mod rotating;
 mod simple_logical;
@@ -44,6 +44,7 @@ pub(super) struct FieldLookup {
     section: Option<Id>,
     probe: bool,
     pub(super) probed: bool,
+    pub(super) sizing: bool,
 }
 
 impl FieldLookup {
@@ -85,18 +86,31 @@ impl FieldLookup {
     }
 
     pub(super) fn record(ui: &Ui, label: &str, response: &Response) {
-        if !response.enabled() {
-            return;
-        }
         let name = match label {
             "Fraction to out 1" => "split fraction",
             "Hot inlet − cold outlet" => "hot-end approach",
             "Hot outlet − cold inlet" => "cold-end approach",
             "Isentropic efficiency" | "Stage isentropic efficiency" => "efficiency",
             "Intercooler outlet T" => "intercooler temperature",
+            "Recovery to distillate" => "distillate recovery",
+            "Recovery to distillate component" => "distillate recovery component",
+            "Recovery to bottoms" => "bottoms recovery",
+            "Recovery to bottoms component" => "bottoms recovery component",
             "U (wall)" => "heat-transfer coefficient",
             _ => label.split_once(" (").map_or(label, |(name, _)| name),
         };
+        if let Some(product) = name.strip_prefix("Product ") {
+            Self::record_names(ui, label, &format!("Draw {product}"), response);
+        } else {
+            Self::record_names(ui, label, name, response);
+        }
+    }
+
+    pub(super) fn record_names(ui: &Ui, label: &str, name: &str, response: &Response) {
+        let sizing = ui.is_sizing_pass();
+        if !response.enabled() && !sizing {
+            return;
+        }
         ui.data_mut(|data| {
             if let Some(mut lookup) = data.get_temp::<Self>(Id::NULL)
                 && (label.eq_ignore_ascii_case(lookup.name)
@@ -105,6 +119,7 @@ impl FieldLookup {
                 lookup
                     .matches
                     .push((response.id, response.rect, lookup.section));
+                lookup.sizing |= sizing;
                 data.insert_temp(Id::NULL, lookup);
             }
         });
@@ -424,7 +439,17 @@ fn vessel_thermal_fields(
 
 /// A row of radio buttons; returns the newly chosen index if it changed.
 pub(super) fn choice(ui: &mut Ui, label: &str, current: usize, options: &[&str]) -> Option<usize> {
-    ui.label(label);
+    named_choice(ui, label, label, current, options)
+}
+
+fn named_choice(
+    ui: &mut Ui,
+    label: &str,
+    name: &str,
+    current: usize,
+    options: &[&str],
+) -> Option<usize> {
+    let caption = ui.label(label);
     let mut picked = current;
     // Anchor a wrapped group at the top of its grid cell. Centering its first
     // line in the full row height would let the last line run into the next row.
@@ -433,8 +458,13 @@ pub(super) fn choice(ui: &mut Ui, label: &str, current: usize, options: &[&str])
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(bounds)
+            .accessibility_role(Role::RadioGroup)
+            .accessibility_label(name)
             .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
         |ui| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_labelled_by(vec![caption.id.accesskit_id()]);
+            });
             for (i, text) in options.iter().enumerate() {
                 ui.radio_value(&mut picked, i, *text);
             }
@@ -580,16 +610,36 @@ fn optional_field_from(
     required: bool,
     initial_si: Option<f64>,
 ) {
+    optional_field_impl(ui, label, value, q, u, (required, initial_si), None);
+}
+
+fn optional_field_impl(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Option<f64>,
+    q: Quantity,
+    u: UnitDisplay,
+    (required, initial_si): (bool, Option<f64>),
+    scope: Option<&str>,
+) {
     let caption = ui.label(label);
+    let name = scope.unwrap_or(label);
+    let record = |ui: &Ui, response: Response| {
+        FieldLookup::record(ui, name, &response);
+        if scope.is_some() {
+            response.clone().accessible_name(name);
+        }
+        response
+    };
     let draft_id = caption.id.with(("open quantity draft", label, q as u8));
     let opening = ui.data_mut(|data| data.remove_temp::<bool>(draft_id));
     ui.horizontal(|ui| match value {
         Some(si) => {
             let response = quantity_input(ui, caption.id, si, q, u);
-            FieldLookup::record(ui, label, &response);
+            record(ui, response);
             if ui
                 .small_button("×")
-                .accessible_name(field_action_name("Clear", label))
+                .accessible_name(field_action_name("Clear", name))
                 .on_hover_text("Clear")
                 .clicked()
             {
@@ -600,7 +650,7 @@ fn optional_field_from(
             let placeholder = initial_si.unwrap_or_else(|| starting_value(q));
             let (response, active) =
                 quantity_edit::input(ui, caption.id, value, q, u, placeholder, focus);
-            FieldLookup::record(ui, label, &response);
+            record(ui, response);
             if active {
                 ui.data_mut(|data| data.insert_temp(draft_id, false));
             } else {
@@ -616,11 +666,8 @@ fn optional_field_from(
                 }
             };
             let button = |ui: &mut Ui| {
-                let enter = ui
-                    .button("Enter value")
-                    .accessible_name(field_action_name("Enter", label))
-                    .on_hover_text("Enter a value");
-                FieldLookup::record(ui, label, &enter);
+                let enter = ui.button("Enter value").on_hover_text("Enter a value");
+                let enter = record(ui, enter).accessible_name(field_action_name("Enter", name));
                 if enter.gained_focus() {
                     enter.scroll_to_me(None);
                 }
@@ -661,10 +708,24 @@ fn field_action_name(action: &str, label: &str) -> String {
 
 /// A value that always has a default (for example a pressure drop of zero).
 pub(super) fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: UnitDisplay) {
+    named_value_field(ui, label, label, si, q, u);
+}
+
+fn named_value_field(
+    ui: &mut Ui,
+    label: &str,
+    name: &str,
+    si: &mut f64,
+    q: Quantity,
+    u: UnitDisplay,
+) {
     let caption = ui.label(label);
     ui.horizontal(|ui| {
         let response = quantity_input(ui, caption.id, si, q, u);
-        FieldLookup::record(ui, label, &response);
+        FieldLookup::record(ui, name, &response);
+        if label != name {
+            response.accessible_name(name);
+        }
     });
     ui.end_row();
 }

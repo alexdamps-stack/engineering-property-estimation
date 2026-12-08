@@ -467,7 +467,7 @@ fn legacy_column_keeps_its_feed_and_draw_connections() {
         column
             .issues()
             .iter()
-            .any(|issue| issue.field == "side-draw molar flow")
+            .any(|issue| issue.field == "draw 1 molar flow")
     );
 }
 
