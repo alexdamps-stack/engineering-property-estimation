@@ -31,8 +31,8 @@ also apply.
 
 Every example in `examples/` has a test that opens the document and checks
 that the balance closes. Each test also compares at least one stream against
-the worked-case value. Take expected values from the case's source calculation,
-not from the app's output. Do
+the worked-case value. Take expected values from the case's source calculation
+(for example, `examples/future-fuels/source/`), not from the app's output. Do
 not widen tolerances or change baselines to make a failing check pass. Find
 the cause in the document, the model or the source data.
 

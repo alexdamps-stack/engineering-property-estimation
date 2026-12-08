@@ -1,0 +1,228 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 22,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 CO₂ feed carbon",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "R-401 Reverse water-gas shift",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "E/V-401 Condition RWGS gas",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "M-401 Syngas conditioning",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "R-402 Fischer-Tropsch yield",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "R-403 Product upgrading",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "C-401 Product fractionation",
+      "role": "process",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 8,
+      "name": "OUT-02 Unconverted carbon",
+      "role": "sink",
+      "position": [
+        230,
+        195
+      ]
+    },
+    {
+      "id": 9,
+      "name": "OUT-04 FT non-liquid carbon",
+      "role": "sink",
+      "position": [
+        830,
+        195
+      ]
+    },
+    {
+      "id": 10,
+      "name": "OUT-05 Carbon in other cuts",
+      "role": "sink",
+      "position": [
+        1030,
+        195
+      ]
+    },
+    {
+      "id": 11,
+      "name": "OUT-01 Carbon in jet cut",
+      "role": "sink",
+      "position": [
+        1230,
+        195
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 12,
+      "name": "01 Carbon in fresh CO₂",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.3336388888888889
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 13,
+      "name": "02 Carbon to syngas",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "share": 0.9
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 14,
+      "name": "03 Dry syngas carbon",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 15,
+      "name": "04 Conditioned syngas carbon",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 16,
+      "name": "05 Carbon in FT liquids",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "share": 0.8
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 17,
+      "name": "06 Upgraded liquid carbon",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 18,
+      "name": "07 Unconverted carbon allocation",
+      "from": 2,
+      "to": 8,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 19,
+      "name": "09 FT non-liquid carbon allocation",
+      "from": 5,
+      "to": 9,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 20,
+      "name": "10 Carbon in other cuts",
+      "from": 7,
+      "to": 10,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 21,
+      "name": "11 Carbon in jet cut",
+      "from": 7,
+      "to": 11,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "share": 0.55
+        },
+        "energy": null
+      }
+    }
+  ],
+  "energy_enabled": false,
+  "energy_reference": ""
+}

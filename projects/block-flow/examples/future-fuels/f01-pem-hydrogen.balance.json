@@ -1,0 +1,220 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 20,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 Demineralized water",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "M-101 Feedwater loop",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "EL-101 PEM electrolyzer",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "V-101 H₂ gas-liquid separator",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "D-101 Dry H₂ specification",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "K-101 Pipeline delivery interface",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "OUT-01 Dry H₂ battery limit",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 8,
+      "name": "U-101 Electrical supply",
+      "role": "source",
+      "position": [
+        430,
+        195
+      ]
+    },
+    {
+      "id": 9,
+      "name": "OUT-02 Oxygen side",
+      "role": "sink",
+      "position": [
+        630,
+        195
+      ]
+    },
+    {
+      "id": 10,
+      "name": "OUT-03 Unallocated PEM energy",
+      "role": "sink",
+      "position": [
+        430,
+        345
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 11,
+      "name": "01 Fresh treated water",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 4.964451058201058
+        },
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "02 Water to electrolyzer",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "03 Net dry H₂ from electrolysis",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.5555555555555556
+        },
+        "energy": {
+          "specific_enthalpy": 119955357.14285715
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "04 Gas to dryer",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 119955357.14285715
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "05 Dry hydrogen",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 119955357.14285715
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "06 Pipeline hydrogen",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 119955357.14285715
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "07 Dry oxygen coproduct",
+      "from": 3,
+      "to": 9,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "08 PEM electrical input",
+      "from": 8,
+      "to": 3,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 104000000.0
+        }
+      },
+      "energy_kind": "electrical_power"
+    },
+    {
+      "id": 19,
+      "name": "Electricity above dry H₂ LHV",
+      "from": 3,
+      "to": 10,
+      "spec": {
+        "kind": "energy",
+        "energy": "remainder"
+      },
+      "energy_kind": "unspecified"
+    }
+  ],
+  "energy_enabled": true,
+  "energy_reference": "Hydrogen LHV on the workbook P03 basis. Water and oxygen carry zero chemical energy. PEM electricity less exported H₂ LHV is unallocated. Downstream compression work is outside this energy boundary."
+}

@@ -1,0 +1,301 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 27,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 Inferred liquid make-up",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "M-631 Unloading manifold",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "TK-631 LNG storage tank",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "P-631 Send-out pump",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "E-631 LNG vaporizer",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "M-632 Gas export header",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "OUT-01 Gas send-out",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 8,
+      "name": "OUT-02 Unrecovered BOG",
+      "role": "sink",
+      "position": [
+        230,
+        195
+      ]
+    },
+    {
+      "id": 9,
+      "name": "VH-631 BOG header and split",
+      "role": "process",
+      "position": [
+        430,
+        195
+      ]
+    },
+    {
+      "id": 10,
+      "name": "K-632 BOG recovery block",
+      "role": "process",
+      "position": [
+        630,
+        195
+      ]
+    },
+    {
+      "id": 11,
+      "name": "FM-632 Recovered-gas meter",
+      "role": "process",
+      "position": [
+        1030,
+        195
+      ]
+    },
+    {
+      "id": 12,
+      "name": "U-631 Tank heat leak",
+      "role": "source",
+      "position": [
+        430,
+        345
+      ]
+    },
+    {
+      "id": 13,
+      "name": "U-632 Vaporizer heat supply",
+      "role": "source",
+      "position": [
+        830,
+        345
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 14,
+      "name": "01 Steady liquid make-up",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 69.640522875817
+        },
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "02 Tank receipt",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "03 Cold tank liquid",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 69.44444444444444
+        },
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "04 Liquid send-out feed",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "05 Main vaporized gas",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 840000
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "06 Combined gas send-out",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": "remainder"
+      }
+    },
+    {
+      "id": 20,
+      "name": "07 Heat-driven boil-off",
+      "from": 3,
+      "to": 9,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 510000
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "08 Unrecovered BOG",
+      "from": 9,
+      "to": 8,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 510000
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "09 Recovered BOG",
+      "from": 9,
+      "to": 10,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "share": 0.9
+        },
+        "energy": {
+          "specific_enthalpy": 510000
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "10 Conditioned BOG",
+      "from": 10,
+      "to": 11,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 510000
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "11 Recovered gas to header",
+      "from": 11,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 510000
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "12 Storage heat input",
+      "from": 12,
+      "to": 3,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 100000
+        }
+      },
+      "energy_kind": "heat"
+    },
+    {
+      "id": 26,
+      "name": "13 Vaporizer and warm-up heat",
+      "from": 13,
+      "to": 5,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 58333333.33333333
+        }
+      },
+      "energy_kind": "heat"
+    }
+  ],
+  "energy_enabled": true,
+  "energy_reference": "Energy is measured from the stored-liquid reference. The benchmark supplies the latent and vaporizer enthalpy rises. Pump and recovery compression work are outside the two-duty balance."
+}

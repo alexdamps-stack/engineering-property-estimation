@@ -22,6 +22,11 @@ cases cover the original combined unit, the explicit sorbent circuit, dry
 stack collection, wet stack collection, slurry purge treatment and size change.
 Each project includes an active chemical reaction and a flowing material recycle.
 
+## Block Flow & Sankey
+
+See the [future fuels, terminals and pipelines examples](../projects/block-flow/examples/future-fuels/README.md)
+for native balance documents and their worked-case references.
+
 ## CLI cases
 
 The [aqueous Henry flash](aqueous-henry-flue-gas-tp.json) demonstrates the

@@ -1,0 +1,142 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 14,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 Dry hydrogen source",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "FM-711 Mass flow boundary",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "BL-711 Inlet, 60 bara",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "LN-711 Single-phase gas pipe",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "PI-712 Outlet, 59.353 bara",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "OUT-01 Receiving header",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "OUT-02 Hydrogen offtake",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 8,
+      "name": "01 Dry H₂ from F01",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.5555555555555556
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 9,
+      "name": "02 Measured H₂ flow",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 10,
+      "name": "03 Inlet state and flow",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 11,
+      "name": "04 Pipe outlet gas",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 12,
+      "name": "05 Hydrogen to receiver",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 13,
+      "name": "06 Steady gas offtake",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    }
+  ],
+  "energy_enabled": false,
+  "energy_reference": ""
+}

@@ -1,0 +1,124 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 12,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 Dry H₂ from F01",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "FM-721 Inflow boundary",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "LN-721 Pipeline, hour 4",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "FM-722 Hour-4 withdrawal",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "OUT-01 Delivered hydrogen",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "INV-721 Linepack release",
+      "role": "source",
+      "position": [
+        430,
+        195
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 7,
+      "name": "01 Dry hydrogen from F01",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.5555555555555556
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 8,
+      "name": "02 Pipeline inflow",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 9,
+      "name": "03 Pipeline withdrawal",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 10,
+      "name": "04 Hydrogen delivery",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 11,
+      "name": "Hour-4 net draw from inventory",
+      "from": 6,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.027777777777777776
+        },
+        "energy": null
+      }
+    }
+  ],
+  "energy_enabled": false,
+  "energy_reference": ""
+}
