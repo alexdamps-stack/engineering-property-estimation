@@ -20,6 +20,8 @@ pub struct DiagramView {
     fit: bool,
     placement: Option<Placement>,
     outlet: Option<(Endpoint, FlowMedium)>,
+    expanded_stage: Option<Id>,
+    reveal: bool,
 }
 
 impl Default for DiagramView {
@@ -29,6 +31,8 @@ impl Default for DiagramView {
             fit: false,
             placement: None,
             outlet: None,
+            expanded_stage: None,
+            reveal: false,
         }
     }
 }
@@ -42,6 +46,12 @@ impl DiagramView {
     pub fn cancel_tool(&mut self) {
         self.placement = None;
         self.outlet = None;
+    }
+
+    pub fn reveal(&mut self, stage: Option<Id>) {
+        self.cancel_tool();
+        self.expanded_stage = stage;
+        self.reveal = true;
     }
 
     fn zoom_by(&mut self, factor: f32) {
@@ -282,6 +292,11 @@ pub fn draw_bfd(
     let mut moved = None;
     let content = scroll_area.show(ui, |ui| {
         let stages = StageLayout::new(document);
+        let selected_stage = selected
+            .and_then(|id| stages.stage_containing_item(id))
+            .map(|stage| stage.id);
+        view.expanded_stage = view.expanded_stage.filter(|id| Some(*id) == selected_stage);
+        let stages = stages.with_expanded_stage(view.expanded_stage);
         let visible = stages.blocks();
         let blocks: BTreeMap<_, _> = visible
             .iter()
@@ -371,8 +386,13 @@ pub fn draw_bfd(
             .collect();
         let traveled = canvas::navigate(ui, canvas_id, &items, selected);
         let response = ui.interact(canvas_rect, canvas_id, Sense::click());
+        let requested = std::mem::take(&mut view.reveal);
+        if requested {
+            response.request_focus();
+        }
         let painter = ui.painter().with_clip_rect(canvas_rect);
-        let mut reveal = traveled
+        let mut reveal = requested
+            || traveled
             || ui.data(|data| {
                 data.get_temp::<Option<Id>>(response.id.with("selection")) != Some(*selected)
             });

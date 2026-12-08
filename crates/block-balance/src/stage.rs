@@ -75,6 +75,7 @@ impl Document {
 pub struct StageLayout<'a> {
     document: &'a Document,
     membership: BTreeMap<Id, &'a Stage>,
+    expanded: Option<Id>,
 }
 
 impl<'a> StageLayout<'a> {
@@ -82,11 +83,30 @@ impl<'a> StageLayout<'a> {
         Self {
             document,
             membership: document.stage_membership(),
+            expanded: None,
         }
+    }
+
+    pub fn with_expanded_stage(mut self, stage: Option<Id>) -> Self {
+        self.expanded = stage;
+        self
     }
 
     pub fn stage_of(&self, block: Id) -> Option<&'a Stage> {
         self.membership.get(&block).copied()
+    }
+
+    pub fn stage_containing_item(&self, id: Id) -> Option<&'a Stage> {
+        self.stage_of(id).or_else(|| {
+            let flow = self.document.flows.iter().find(|flow| flow.id == id)?;
+            let stage = self.stage_of(flow.from)?;
+            stage.members.contains(&flow.to).then_some(stage)
+        })
+    }
+
+    fn collapsed_stage_of(&self, block: Id) -> Option<&'a Stage> {
+        self.stage_of(block)
+            .filter(|stage| stage.collapsed && self.expanded != Some(stage.id))
     }
 
     pub fn blocks(&self) -> Vec<Cow<'a, Block>> {
@@ -95,7 +115,7 @@ impl<'a> StageLayout<'a> {
             .blocks
             .iter()
             .filter_map(|block| {
-                let Some(stage) = self.stage_of(block.id).filter(|stage| stage.collapsed) else {
+                let Some(stage) = self.collapsed_stage_of(block.id) else {
                     return Some(Cow::Borrowed(block));
                 };
                 // Reuse a member's position so collapse cannot create a new overlap.
@@ -114,8 +134,7 @@ impl<'a> StageLayout<'a> {
 
     pub fn endpoints(&self, flow: &Flow) -> Option<[Endpoint; 2]> {
         let endpoint = |id, port| {
-            self.stage_of(id)
-                .filter(|stage| stage.collapsed)
+            self.collapsed_stage_of(id)
                 .map_or(Endpoint { block: id, port }, |stage| {
                     Endpoint::block(stage.id)
                 })

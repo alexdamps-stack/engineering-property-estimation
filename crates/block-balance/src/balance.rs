@@ -142,6 +142,27 @@ pub struct LinkedUtilityDuty {
     pub mismatch: Option<f64>,
 }
 
+impl LinkedUtilityDuty {
+    pub(crate) fn comparison(self, units: &ProjectUnits, decimal: DecimalSeparator) -> String {
+        if let Some(difference) = self.mismatch {
+            let difference = units.format_residual(Quantity::Energy, difference, decimal);
+            format!("Declared duty differs from material enthalpy change by {difference}")
+        } else if self.declared.value().is_some() && self.material_rate.is_some() {
+            "Declared duty matches material enthalpy change".into()
+        } else {
+            format!(
+                "Duty comparison incomplete · Declared duty {} · Material enthalpy change {}",
+                self.declared.status(),
+                if self.material_rate.is_some() {
+                    "Known"
+                } else {
+                    "Incomplete"
+                }
+            )
+        }
+    }
+}
+
 #[derive(Debug)]
 struct QuantityResult {
     rates: BTreeMap<Id, Rate>,
@@ -295,15 +316,10 @@ impl Evaluation {
         flow.duty_kind()?;
         let rate = self.rate(Quantity::Energy, flow.id);
         if let Some(detail) = self.linked_utility_duty(flow.id) {
-            let mut description = "Linked to material supply and return".to_owned();
-            if let Some(difference) = detail.mismatch {
-                let difference = units.format_residual(Quantity::Energy, difference, decimal);
-                let _ = write!(
-                    description,
-                    " · Declared duty differs from material enthalpy change by {difference}"
-                );
-            }
-            Some(description)
+            Some(format!(
+                "Linked to material supply and return · {}",
+                detail.comparison(units, decimal)
+            ))
         } else if rate == Rate::NotApplicable {
             None
         } else if flow.utility_material_pair.is_some() {
@@ -315,6 +331,18 @@ impl Evaluation {
 
     pub fn properties(&self) -> &PropertyResults {
         &self.properties
+    }
+
+    pub(crate) fn utility_calculation<'a>(
+        &'a self,
+        flow: &Flow,
+    ) -> Option<(&'static str, &'a str)> {
+        flow.utility.as_ref()?;
+        Some(match self.properties.utility(flow.id) {
+            Some(Ok(_)) => ("Current", ""),
+            Some(Err(error)) => ("Failed", error.as_str()),
+            None => ("Pending", ""),
+        })
     }
 
     pub(crate) fn calculation_provenance<'a>(
@@ -549,6 +577,8 @@ impl Evaluation {
                 &format!("material_duty_{duty_unit}"),
                 &format!("duty_mismatch_{duty_unit}"),
                 "calculation_provenance_json",
+                "utility_calculation_status",
+                "utility_calculation_diagnostic",
             ],
         );
         for quantity in [Quantity::Mass, Quantity::Energy] {
@@ -620,12 +650,13 @@ impl Evaluation {
                         .and_then(|state| state.as_ref().err())
                         .or(self.properties.setup_error.as_ref())
                         .map_or_else(|| rate.status(), String::as_str)
-                } else if let Some(Err(error)) = utility
-                    && rate.value().is_none()
-                {
-                    error
                 } else {
                     linked.map_or(rate, |detail| detail.declared).status()
+                };
+                let (utility_status, utility_diagnostic) = if quantity == Quantity::Energy {
+                    self.utility_calculation(flow).unwrap_or_default()
+                } else {
+                    ("", "")
                 };
                 let energy_type = if quantity == Quantity::Energy {
                     flow.energy_label()
@@ -696,6 +727,12 @@ impl Evaluation {
                         &material,
                         &mismatch,
                         &provenance,
+                        utility_status,
+                        &if utility_diagnostic.is_empty() {
+                            String::new()
+                        } else {
+                            csv_text(utility_diagnostic)
+                        },
                     ],
                 );
             }
@@ -754,6 +791,8 @@ impl Evaluation {
                         "",
                         "",
                         "",
+                        "",
+                        "",
                     ],
                 );
             }
@@ -762,7 +801,7 @@ impl Evaluation {
     }
 }
 
-fn csv_row(output: &mut String, separator: &str, cells: [&str; 26]) {
+fn csv_row(output: &mut String, separator: &str, cells: [&str; 28]) {
     output.push_str(&cells.join(separator));
     output.push_str("\r\n");
 }

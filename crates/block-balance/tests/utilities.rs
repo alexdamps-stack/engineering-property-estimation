@@ -82,7 +82,9 @@ fn linked_utility_duty_is_detail_only_in_closure_chart_and_csv() {
     assert_eq!(detail.mismatch, None);
     let chart = Chart::new(&document, &evaluation, energy);
     assert!(chart.ribbons.iter().all(|ribbon| ribbon.id != duty));
-    assert!(!chart.svg().unwrap().contains("Steam duty"));
+    let svg = chart.svg().unwrap();
+    assert!(svg.contains(&format!("Steam duty (#{duty}) · Linked duty 100 kW")));
+    assert!(svg.contains("Declared duty matches material enthalpy change"));
     let csv = evaluation.csv(&document);
     let row = csv
         .lines()
@@ -90,7 +92,7 @@ fn linked_utility_duty_is_detail_only_in_closure_chart_and_csv() {
         .unwrap();
     assert_eq!(row.split(',').nth(7), Some(""));
     assert!(row.contains("Linked to material supply and return"));
-    assert!(row.ends_with(",100,100,,"));
+    assert!(row.ends_with(",100,100,,,,"));
     assert!(
         csv.lines()
             .all(|line| line.split(',').count() == csv.lines().next().unwrap().split(',').count())
@@ -131,7 +133,61 @@ fn linked_duty_mismatch_is_reported_on_the_flow_and_block_above_tolerance() {
                 mismatch.is_some()
             );
         }
+        let svg = Chart::new(&document, &evaluation, Quantity::Energy)
+            .svg()
+            .unwrap();
+        assert_eq!(
+            svg.contains("Declared duty differs from material enthalpy change by 25 kW"),
+            mismatch.is_some()
+        );
     }
+}
+
+#[test]
+fn exports_report_a_known_linked_duty_failed_utility_and_mismatch_independently() {
+    use engineering_units::{Quantity as Measure, UnitOverride};
+
+    let mut document = paired_utility();
+    let flow = &mut document.flows[2];
+    flow.spec = FlowSpec::Energy {
+        energy: Some(EnergySpec::Fixed(125_000.0)),
+    };
+    flow.utility = Some(UtilityEntry::new(UtilityService::SteamHp));
+    let duty = flow.id;
+    document
+        .display_units
+        .set_override(Measure::Duty, Some(UnitOverride::Megawatt));
+
+    let evaluation = document.evaluate();
+    assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
+    let error = evaluation
+        .properties()
+        .utility(duty)
+        .unwrap()
+        .as_ref()
+        .unwrap_err();
+    let csv = evaluation.csv(&document);
+    let header = csv.lines().next().unwrap();
+    assert!(header.ends_with(
+        "calculation_provenance_json,utility_calculation_status,utility_calculation_diagnostic"
+    ));
+    let row = csv
+        .lines()
+        .find(|line| line.starts_with(&format!("flow,{duty},")))
+        .unwrap();
+    assert!(row.contains("\"Known\""));
+    assert!(row.contains(",0.125,0.1,0.025,,Failed,"));
+    assert!(row.contains(error));
+
+    let chart = Chart::new(&document, &evaluation, Quantity::Energy);
+    assert!(chart.ribbons.iter().all(|ribbon| ribbon.id != duty));
+    let svg = chart.svg().unwrap();
+    assert!(svg.contains(&format!(
+        "Steam duty (#{duty}) · Duty 0.125 MW · Utility calculation Failed"
+    )));
+    assert!(svg.contains(&format!("Steam duty (#{duty}) · Linked duty 0.125 MW")));
+    assert!(svg.contains("Declared duty differs from material enthalpy change by 0.025 MW"));
+    assert!(svg.contains(error));
 }
 
 #[test]
