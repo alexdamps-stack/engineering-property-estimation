@@ -133,6 +133,7 @@ impl SolveJob {
             Err(TryRecvError::Disconnected) => Some(SolveOutcome::Failed(SolveFailure {
                 unit: None,
                 field: None,
+                module_target: None,
                 message:
                     "The calculation stopped unexpectedly (worker thread ended without a result)."
                         .into(),

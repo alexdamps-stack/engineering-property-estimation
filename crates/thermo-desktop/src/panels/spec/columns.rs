@@ -12,14 +12,17 @@ use flowsheet_core::units::columns::packing_data::{
 };
 use flowsheet_core::units::columns::{
     BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget, CurveBasis,
-    CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate, FractionatorBottom,
-    FractionatorTop, GapOverlap, GapProduct, MAX_COLUMN_PORTS, MAX_COLUMN_STAGES,
-    MAX_DISTILLATION_INTERNAL_STAGES, PetroleumFractionatorSpec, PumpAround, PumpAroundCooling,
-    ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom,
-    TopSpecification,
+    CutPoint, DistillationColumnSpec, DistillationCondenser, DistillationHeightBasis,
+    DistillationSizingSpec, DrawRate, FractionatorBottom, FractionatorTop, GapOverlap, GapProduct,
+    MAX_COLUMN_PORTS, MAX_COLUMN_STAGES, MAX_DISTILLATION_INTERNAL_STAGES,
+    PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
+    ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom, TopSpecification,
 };
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
+use flowsheet_core::{UnitId, UnitSpec};
 
+use crate::app::commands::{ColumnCatalogAction, CommandId};
+use crate::editor::{Editor, Selection};
 use crate::panels::inspector::{Section, Sections};
 use crate::ui_style;
 
@@ -34,6 +37,60 @@ const CUT_POINT_CHOICE: usize = 6;
 const PACKING: Section = Section::new("packing", "Packing");
 const STAGES: Section = Section::new("stages", "Stages");
 
+pub(crate) fn catalog_reason(ed: &Editor, action: ColumnCatalogAction) -> Option<&'static str> {
+    let Some(Selection::Unit(id)) = ed.selection.filter(|_| ed.selection_count() == 1) else {
+        return Some("Select a single column with an internals section first.");
+    };
+    let Some(UnitSpec::Columns(spec)) = ed.fs.unit(id).map(|unit| &unit.spec) else {
+        return Some("Select a single column with an internals section first.");
+    };
+    let internals = match spec {
+        ColumnSpec::Distillation(s) => &s.internals,
+        ColumnSpec::PetroleumFractionator(s) => &s.internals,
+        ColumnSpec::Absorber(s) => match &s.calculation {
+            PackedCalculation::Equilibrium => &s.internals,
+            PackedCalculation::RateBased(rate) => {
+                return match action {
+                    ColumnCatalogAction::Packing if rate.sieve_tray.is_some() => {
+                        Some("Choose packed internals first.")
+                    }
+                    ColumnCatalogAction::ClearPacking => {
+                        Some("Choose an equilibrium packed bed first.")
+                    }
+                    _ => None,
+                };
+            }
+        },
+        ColumnSpec::Shortcut(_) => return Some("Select a column with an internals section first."),
+    };
+    match (action, internals) {
+        (ColumnCatalogAction::Local, _) => None,
+        (ColumnCatalogAction::ClearPacking, ColumnInternals::Packed(section)) => section
+            .packing
+            .is_none()
+            .then_some("Choose a packing first."),
+        (_, ColumnInternals::Packed(_)) => None,
+        _ => Some("Choose packed internals first."),
+    }
+}
+
+fn catalog_request(id: UnitId) -> egui::Id {
+    egui::Id::unique(("column_catalog_request", id))
+}
+
+pub(crate) fn open_catalog(
+    ed: &Editor,
+    ctx: &egui::Context,
+    id: UnitId,
+    action: ColumnCatalogAction,
+) {
+    if let Some(unit) = ed.fs.unit(id) {
+        PACKING.open_for(ctx, unit.kind);
+        ctx.data_mut(|data| data.insert_temp(catalog_request(id), Some(action)));
+        ctx.request_repaint();
+    }
+}
+
 pub(in crate::panels) fn section_list(spec: &ColumnSpec) -> &'static [Section] {
     match spec {
         ColumnSpec::Distillation(_) | ColumnSpec::PetroleumFractionator(_) => &[PACKING, STAGES],
@@ -45,19 +102,32 @@ pub(in crate::panels) fn section_list(spec: &ColumnSpec) -> &'static [Section] {
 pub(in crate::panels) fn extra_form(
     ui: &mut Ui,
     sections: &Sections,
+    id: UnitId,
     spec: &mut ColumnSpec,
     units: UnitDisplay,
     components: &[String],
 ) {
     if section_list(spec).contains(&PACKING) {
         sections.show(ui, PACKING, true, |ui| {
+            let request = (!ui.is_sizing_pass())
+                .then(|| {
+                    ui.data_mut(|data| {
+                        data.remove_temp::<Option<ColumnCatalogAction>>(catalog_request(id))
+                    })
+                    .flatten()
+                })
+                .flatten();
             ui_style::inspector_grid(ui, "column_internals").show(ui, |ui| match spec {
-                ColumnSpec::Distillation(s) => internals_form(ui, &mut s.internals, units),
-                ColumnSpec::PetroleumFractionator(s) => internals_form(ui, &mut s.internals, units),
+                ColumnSpec::Distillation(s) => internals_form(ui, &mut s.internals, units, request),
+                ColumnSpec::PetroleumFractionator(s) => {
+                    internals_form(ui, &mut s.internals, units, request)
+                }
                 ColumnSpec::Absorber(s) => match &mut s.calculation {
-                    PackedCalculation::Equilibrium => internals_form(ui, &mut s.internals, units),
+                    PackedCalculation::Equilibrium => {
+                        internals_form(ui, &mut s.internals, units, request)
+                    }
                     PackedCalculation::RateBased(rate) => {
-                        rate_based_form(ui, &mut s.internals, rate, units, components);
+                        rate_based_form(ui, &mut s.internals, rate, units, components, request);
                     }
                 },
                 ColumnSpec::Shortcut(_) => {}
@@ -71,8 +141,103 @@ pub(in crate::panels) fn extra_form(
                 ColumnSpec::PetroleumFractionator(s) => petroleum_stages(ui, s, units),
                 _ => {}
             });
+            if let ColumnSpec::Distillation(s) = spec {
+                ui.collapsing("Preliminary shell sizing", |ui| {
+                    ui_style::inspector_grid(ui, "distillation_sizing")
+                        .show(ui, |ui| sizing_form(ui, s, units));
+                });
+            }
         });
     }
+}
+
+fn sizing_form(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitDisplay) {
+    let tray_basis = DistillationHeightBasis::Trays {
+        tray_spacing_m: None,
+        overall_tray_efficiency: None,
+    };
+    match choice(
+        ui,
+        "Shell sizing",
+        usize::from(s.sizing.is_some()),
+        &["Off", "FEL estimate"],
+    ) {
+        Some(0) => s.sizing = None,
+        Some(1) if s.sizing.is_none() => {
+            s.sizing = Some(Box::new(DistillationSizingSpec {
+                allowable_vapor_velocity_m_s: None,
+                capacity_fraction: None,
+                vapor_area_fraction: None,
+                non_contacting_height_m: None,
+                height_basis: match s.internals {
+                    ColumnInternals::Trays(_) => tray_basis,
+                    ColumnInternals::Packed(_) => DistillationHeightBasis::Packed,
+                },
+            }));
+        }
+        _ => {}
+    }
+    let Some(basis) = &mut s.sizing else {
+        return;
+    };
+    opt_field(
+        ui,
+        "Allowable vapour velocity",
+        &mut basis.allowable_vapor_velocity_m_s,
+        Quantity::Velocity,
+        units,
+    );
+    opt_field(
+        ui,
+        "Capacity fraction",
+        &mut basis.capacity_fraction,
+        Quantity::Fraction,
+        units,
+    );
+    opt_field(
+        ui,
+        "Vapour area / shell area",
+        &mut basis.vapor_area_fraction,
+        Quantity::Fraction,
+        units,
+    );
+    opt_field(
+        ui,
+        "Non-contacting height",
+        &mut basis.non_contacting_height_m,
+        Quantity::Length,
+        units,
+    );
+    match choice(
+        ui,
+        "Height basis",
+        usize::from(basis.height_basis == DistillationHeightBasis::Packed),
+        &["Tray count and spacing", "Resolved packed height"],
+    ) {
+        Some(0) if basis.height_basis == DistillationHeightBasis::Packed => {
+            basis.height_basis = tray_basis;
+        }
+        Some(1) => basis.height_basis = DistillationHeightBasis::Packed,
+        _ => {}
+    }
+    if let DistillationHeightBasis::Trays {
+        tray_spacing_m,
+        overall_tray_efficiency,
+    } = &mut basis.height_basis
+    {
+        opt_field(ui, "Tray spacing", tray_spacing_m, Quantity::Length, units);
+        opt_field(
+            ui,
+            "Overall tray efficiency",
+            overall_tray_efficiency,
+            Quantity::Fraction,
+            units,
+        );
+    }
+    note_row(
+        ui,
+        "Use an allowable velocity based on the selected vapour area and valid at all solved loads.",
+    );
 }
 
 /// Form of a [`ColumnSpec`]. Feeds and side draws are numbered ports; a
@@ -672,7 +837,8 @@ fn cut_point_form(
         Quantity::Temperature,
         units,
     );
-    ui.label(format!("{product} {estimate}"));
+    let label = format!("{product} {estimate}");
+    let caption = ui.label(&label);
     ui.horizontal(|ui| match &mut cut.estimate_mol_s {
         Some(v) => {
             let mut shown = units.si_to_display(Quantity::MolarFlow, *v);
@@ -684,12 +850,14 @@ fn cut_point_form(
                         .speed(units.drag_speed(Quantity::MolarFlow))
                         .suffix(format!(" {}", units.symbol(Quantity::MolarFlow))),
                 )
+                .labelled_by(caption.id)
                 .changed()
             {
                 *v = units.display_to_si(Quantity::MolarFlow, shown);
             }
             if ui
                 .small_button("×")
+                .accessible_name(super::field_action_name("Clear", &label))
                 .on_hover_text("Use the default")
                 .clicked()
             {
@@ -698,7 +866,11 @@ fn cut_point_form(
         }
         None => {
             ui.label("automatic");
-            if ui.small_button("Set").clicked() {
+            if ui
+                .small_button("Set")
+                .accessible_name(super::field_action_name("Enter", &label))
+                .clicked()
+            {
                 cut.estimate_mol_s = Some(1.0);
             }
         }
@@ -1004,7 +1176,12 @@ fn bottom_fields(
     }
 }
 
-fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: UnitDisplay) {
+fn internals_form(
+    ui: &mut Ui,
+    internals: &mut ColumnInternals,
+    units: UnitDisplay,
+    request: Option<ColumnCatalogAction>,
+) {
     let packed = matches!(*internals, ColumnInternals::Packed(_)) as usize;
     match choice(
         ui,
@@ -1020,13 +1197,22 @@ fn internals_form(ui: &mut Ui, internals: &mut ColumnInternals, units: UnitDispl
         ColumnInternals::Trays(count) => {
             count_field(ui, "Internal trays", count, 1..=MAX_COLUMN_STAGES);
         }
-        ColumnInternals::Packed(spec) => packed_form(ui, spec, units),
+        ColumnInternals::Packed(spec) => packed_form(ui, spec, units, request),
     }
-    super::column_reference_catalog::browse(ui, !matches!(internals, ColumnInternals::Packed(_)));
+    super::column_reference_catalog::browse(
+        ui,
+        !matches!(internals, ColumnInternals::Packed(_)),
+        request == Some(ColumnCatalogAction::Local),
+    );
 }
 
-fn packed_form(ui: &mut Ui, spec: &mut PackedSectionSpec, units: UnitDisplay) {
-    packing_chooser(ui, &mut spec.packing, true);
+fn packed_form(
+    ui: &mut Ui,
+    spec: &mut PackedSectionSpec,
+    units: UnitDisplay,
+    request: Option<ColumnCatalogAction>,
+) {
+    packing_chooser(ui, &mut spec.packing, true, units, request);
     opt_field(ui, "HETP", &mut spec.hetp_m, Quantity::Length, units);
     let stages = matches!(spec.basis, PackedSectionBasis::TheoreticalStages(_)) as usize;
     match choice(
@@ -1110,6 +1296,7 @@ fn rate_based_form(
     rate: &mut RateBasedSpec,
     units: UnitDisplay,
     components: &[String],
+    request: Option<ColumnCatalogAction>,
 ) {
     RateSection::Geometry.heading(ui);
     if let Some(tray) = &mut rate.sieve_tray {
@@ -1184,6 +1371,11 @@ fn rate_based_form(
         ] {
             required_positive_input(ui, label, value, quantity, units);
         }
+        super::column_reference_catalog::browse(
+            ui,
+            true,
+            request == Some(ColumnCatalogAction::Local),
+        );
         rate_transport_fields(ui, rate, units, components);
         return;
     }
@@ -1202,11 +1394,11 @@ fn rate_based_form(
         units,
     );
     let mut selected = Some(rate.packing);
-    packing_chooser(ui, &mut selected, false);
+    packing_chooser(ui, &mut selected, false, units, request);
     if let Some(packing) = selected.filter(|packing| *packing != rate.packing) {
         select_rate_packing(rate, packing);
     }
-    super::column_reference_catalog::browse(ui, false);
+    super::column_reference_catalog::browse(ui, false, request == Some(ColumnCatalogAction::Local));
     if let Some(data) = rate.packing.data() {
         note_row(
             ui,
@@ -1472,6 +1664,7 @@ fn rate_transport_fields(
 struct PackingBrowser {
     filter: Option<PackingFamily>,
     selected: &'static str,
+    entering: bool,
 }
 
 fn select_rate_packing(rate: &mut RateBasedSpec, packing: Packing) {
@@ -1547,108 +1740,69 @@ fn contact_angle_field(ui: &mut Ui, angle_deg: &mut Option<f64>) {
     ui.end_row();
 }
 
-fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool) {
+fn packing_chooser(
+    ui: &mut Ui,
+    packing: &mut Option<Packing>,
+    equilibrium: bool,
+    units: UnitDisplay,
+    request: Option<ColumnCatalogAction>,
+) {
     let id = ui.make_persistent_id(("packing catalog", equilibrium));
     let mut browser = ui.data_mut(|data| data.get_temp::<PackingBrowser>(id));
 
     ui.label("Packing");
-    ui.horizontal_wrapped(|ui| {
-        ui.label(packing.map_or("Unspecified", Packing::name));
-        if equilibrium && packing.is_some() && ui.small_button("Clear packing").clicked() {
-            *packing = None;
-        }
-        if ui.button("Browse packings").clicked() {
-            browser = Some(PackingBrowser {
-                filter: None,
-                selected: packing.map_or("", Packing::name),
-            });
-        }
-    });
+    let opener = ui
+        .horizontal_wrapped(|ui| {
+            ui.label(packing.map_or("Unspecified", Packing::name));
+            if equilibrium
+                && packing.is_some()
+                && (request == Some(ColumnCatalogAction::ClearPacking)
+                    || ui
+                        .small_button(ColumnCatalogAction::ClearPacking.label())
+                        .clicked())
+            {
+                *packing = None;
+            }
+            let command = CommandId::ColumnCatalog(ColumnCatalogAction::Packing).command();
+            let opener = command.button(ui, command.label, None);
+            if request == Some(ColumnCatalogAction::Packing) || opener.clicked() {
+                browser = Some(PackingBrowser {
+                    filter: None,
+                    selected: packing.map_or("", Packing::name),
+                    entering: true,
+                });
+            }
+            opener.id
+        })
+        .inner;
     ui.end_row();
 
     if let Some(state) = &mut browser {
-        let dialog = egui::Modal::new(id).show(ui.ctx(), |ui| {
-            ui.set_min_width(440.0);
-            ui.heading("Packing catalog");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.filter, None, "All packings");
-                ui.selectable_value(&mut state.filter, Some(PackingFamily::Random), "Random");
-                ui.selectable_value(
-                    &mut state.filter,
-                    Some(PackingFamily::Structured),
-                    "Structured",
-                );
-            });
-
-            let filter = state.filter;
-            let visible = || {
-                packing_catalog().filter(move |entry| filter.is_none_or(|f| f == entry.family))
-            };
-            if !visible().any(|entry| entry.name == state.selected)
-                && let Some(entry) = visible().next()
-            {
-                state.selected = entry.name;
-            }
-            egui::Grid::new("packing catalog entries")
-                .striped(true)
+        let dialog = crate::dialog_focus::modal(ui.ctx(), id, "Packing catalog", |ui| {
+            let (first, selection) = crate::ui_style::catalog_dialog_body(ui, "Packing catalog")
                 .show(ui, |ui| {
-                    for heading in ["Packing", "Area (m2/m3)", "Void (%)", "Use"] {
-                        ui.strong(heading);
-                    }
-                    ui.end_row();
-                    for entry in visible() {
-                        if ui.selectable_label(state.selected == entry.name, entry.name).clicked() {
-                            state.selected = entry.name;
-                        }
-                        ui.label(format!("{}", entry.specific_area_m2_m3));
-                        ui.label(format!("{:.1}", 100.0 * entry.void_fraction));
-                        ui.label(match entry.packing {
-                            None => "Reference",
-                            Some(_) if equilibrium => "HETP",
-                            Some(Packing::Mellapak250Y) => "Experimental",
-                            Some(_) => "Rate-based",
-                        });
-                        ui.end_row();
-                    }
-                });
-
-            let entry = visible().find(|entry| entry.name == state.selected);
-            ui.separator();
-            if let Some(entry) = entry {
-                ui.label(format!("{} packing, {}", entry.family.label(), entry.material));
-                if let Some(size) = entry.nominal_size_m {
-                    ui.label(format!("Nominal size: {:.0} mm", size * 1000.0));
-                }
-                if let Some(url) = entry.reference_url {
-                    ui.hyperlink_to(entry.source, url);
-                } else {
-                    ui.label(entry.source);
-                }
-                ui.label(if entry.packing.is_some() && equilibrium {
-                    "Enter the HETP for this case in the section settings."
-                } else if entry.packing == Some(Packing::Mellapak250Y) {
-                    "Experimental methods require a liquid contact angle on the sheet metal."
-                } else if entry.packing.is_some() {
-                    "Choose mass transfer, pressure drop and flooding in the section settings."
-                } else {
-                    "Reference geometry only. Rate-based methods for this packing are not qualified."
-                });
-            }
-
-            ui.horizontal(|ui| {
-                let selection = entry.and_then(|entry| entry.packing);
-                if ui.add_enabled(selection.is_some(), egui::Button::new("Use packing")).clicked()
+                    packing_catalog_contents(ui, state, equilibrium, units)
+                })
+                .inner;
+            ui.horizontal_wrapped(|ui| {
+                let use_packing =
+                    ui.add_enabled(selection.is_some(), egui::Button::new("Use packing"));
+                let cancel = ui.button("Cancel");
+                crate::dialog_focus::tab_edges(ui, &first, &cancel);
+                if use_packing.clicked()
                     && let Some(selection) = selection
                 {
                     *packing = Some(selection);
                     true
                 } else {
-                    ui.button("Cancel").clicked()
+                    cancel.clicked()
                 }
-            }).inner
+            })
+            .inner
         });
         if dialog.inner || dialog.should_close() {
             browser = None;
+            crate::dialog_focus::restore(ui.ctx(), Some(opener));
         }
     }
 
@@ -1659,6 +1813,107 @@ fn packing_chooser(ui: &mut Ui, packing: &mut Option<Packing>, equilibrium: bool
             data.remove::<PackingBrowser>(id);
         }
     });
+}
+
+fn packing_catalog_contents(
+    ui: &mut Ui,
+    state: &mut PackingBrowser,
+    equilibrium: bool,
+    units: UnitDisplay,
+) -> (egui::Response, Option<Packing>) {
+    let decimal = units.decimal();
+    let first = ui
+        .horizontal_wrapped(|ui| {
+            let all = ui.selectable_value(&mut state.filter, None, "All packings");
+            crate::dialog_focus::initial(ui, &all, &mut state.entering);
+            let random =
+                ui.selectable_value(&mut state.filter, Some(PackingFamily::Random), "Random");
+            let structured = ui.selectable_value(
+                &mut state.filter,
+                Some(PackingFamily::Structured),
+                "Structured",
+            );
+            for response in [&all, &random, &structured] {
+                if response.gained_focus() {
+                    response.scroll_to_me(None);
+                }
+            }
+            all
+        })
+        .inner;
+
+    let filter = state.filter;
+    let visible =
+        || packing_catalog().filter(move |entry| filter.is_none_or(|f| f == entry.family));
+    if !visible().any(|entry| entry.name == state.selected)
+        && let Some(entry) = visible().next()
+    {
+        state.selected = entry.name;
+    }
+    egui::Grid::new("packing catalog entries")
+        .striped(true)
+        .max_col_width((ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0)
+        .show(ui, |ui| {
+            let void_heading = format!("Void fraction ({})", units.fraction_symbol("m³/m³"));
+            for heading in ["Packing", "Area (m²/m³)", &void_heading, "Use"] {
+                ui.strong(heading);
+            }
+            ui.end_row();
+            for entry in visible() {
+                let option = ui
+                    .add(egui::Button::selectable(state.selected == entry.name, entry.name).wrap());
+                if option.gained_focus() {
+                    option.scroll_to_me(None);
+                }
+                if option.clicked() {
+                    state.selected = entry.name;
+                }
+                ui.label(decimal.format(entry.specific_area_m2_m3.to_string()));
+                ui.label(units.value(units.si_to_display(Quantity::Fraction, entry.void_fraction)));
+                ui.label(match entry.packing {
+                    None => "Reference",
+                    Some(_) if equilibrium => "HETP",
+                    Some(Packing::Mellapak250Y) => "Experimental",
+                    Some(_) => "Rate-based",
+                });
+                ui.end_row();
+            }
+        });
+
+    let entry = visible().find(|entry| entry.name == state.selected);
+    ui.separator();
+    if let Some(entry) = entry {
+        ui.label(format!(
+            "{} packing, {}",
+            entry.family.label(),
+            entry.material
+        ));
+        if let Some(size) = entry.nominal_size_m {
+            ui.label(format!(
+                "Nominal size: {} mm",
+                decimal.format((size * 1000.0).to_string())
+            ));
+        }
+        if let Some(url) = entry.reference_url {
+            let link = ui.hyperlink_to(entry.source, url);
+            if link.gained_focus() {
+                link.scroll_to_me(None);
+            }
+        } else {
+            ui.label(entry.source);
+        }
+        ui.label(if entry.packing.is_some() && equilibrium {
+            "Enter the HETP for this case in the section settings."
+        } else if entry.packing == Some(Packing::Mellapak250Y) {
+            "Experimental methods require a liquid contact angle on the sheet metal."
+        } else if entry.packing.is_some() {
+            "Choose mass transfer, pressure drop and flooding in the section settings."
+        } else {
+            "Reference geometry only. Rate-based methods for this packing are not qualified."
+        });
+    }
+
+    (first, entry.and_then(|entry| entry.packing))
 }
 
 fn key_field(ui: &mut Ui, label: &str, key: &mut Option<String>, components: &[String]) {
@@ -1742,6 +1997,38 @@ fn shortcut_form(ui: &mut Ui, s: &mut ShortcutColumnSpec, u: UnitDisplay, compon
         ShortcutReflux::Ratio(r) => opt_field(ui, "Reflux ratio L/D", r, Quantity::Factor, u),
         ShortcutReflux::TheoreticalStages(n) => {
             opt_field(ui, "Theoretical stages (> N_min)", n, Quantity::Factor, u)
+        }
+    }
+    ui.label("FEL tray sizing");
+    let mut size_trays = s.tray_sizing.is_some();
+    if ui
+        .checkbox(&mut size_trays, "Estimate tray count and height")
+        .changed()
+    {
+        s.tray_sizing = size_trays.then(Default::default);
+    }
+    ui.end_row();
+    if let Some(basis) = &mut s.tray_sizing {
+        opt_field(
+            ui,
+            "Overall tray efficiency",
+            &mut basis.overall_tray_efficiency,
+            Quantity::Fraction,
+            u,
+        );
+        for (label, value) in [
+            ("Tray spacing", &mut basis.tray_spacing_m),
+            ("Top tangent to top tray", &mut basis.top_allowance_m),
+            (
+                "Bottom tangent to bottom tray",
+                &mut basis.bottom_allowance_m,
+            ),
+            (
+                "Extra tray stack allowance",
+                &mut basis.extra_stack_allowance_m,
+            ),
+        ] {
+            opt_field(ui, label, value, Quantity::Length, u);
         }
     }
     // Keep the longer design notes from forcing the shortcut form to take

@@ -4,12 +4,20 @@ use crate::engine::{MaterialStream, empty};
 use crate::unit::{SeparatorThermal, Sign, SpecIssue, check_optional, check_value};
 use crate::units::{CalcContext, UnitOutput};
 
+mod sizing;
+
+pub use sizing::{
+    TankCylinderDimensions, TankGeometry, TankSizing, TankSizingSpec, TankSizingValues,
+};
+
 /// No-accumulation tank with an assigned pressure drop and thermal mode.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TankSpec {
     pub thermal: SeparatorThermal,
     /// Pressure loss in Pa, subtracted from the inlet absolute pressure.
     pub pressure_drop_pa: f64,
+    /// Optional FEL storage screen, independent of the thermal specification.
+    pub sizing: Option<TankSizingSpec>,
 }
 
 impl Default for TankSpec {
@@ -17,6 +25,7 @@ impl Default for TankSpec {
         Self {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         }
     }
 }
@@ -48,10 +57,14 @@ pub(super) fn calculate(
 ) -> Result<UnitOutput, String> {
     let n = inlet.molar_flow_mol_s;
     if n == 0.0 {
-        return Ok(UnitOutput::new(
-            vec![empty()],
-            0.0,
-            vec!["Zero inlet flow: the tank outlet is empty and no duty is applied.".into()],
+        return Ok(with_sizing(
+            spec,
+            ctx,
+            UnitOutput::new(
+                vec![empty()],
+                0.0,
+                vec!["Zero inlet flow: the tank outlet is empty and no duty is applied.".into()],
+            ),
         ));
     }
     let state = inlet
@@ -76,13 +89,24 @@ pub(super) fn calculate(
         }
         _ => return Err("missing tank thermal specification".into()),
     };
-    Ok(UnitOutput::new(
-        vec![MaterialStream {
-            particles: Vec::new(),
-            molar_flow_mol_s: n,
-            state: Some(outlet),
-        }],
-        duty,
-        vec![],
+    Ok(with_sizing(
+        spec,
+        ctx,
+        UnitOutput::new(
+            vec![MaterialStream {
+                particles: Vec::new(),
+                molar_flow_mol_s: n,
+                state: Some(outlet),
+            }],
+            duty,
+            vec![],
+        ),
     ))
+}
+
+fn with_sizing(spec: &TankSpec, ctx: &CalcContext, mut output: UnitOutput) -> UnitOutput {
+    output.tank_sizing = spec
+        .sizing
+        .map(|basis| sizing::estimate(basis, &output.outlets[0], ctx));
+    output
 }

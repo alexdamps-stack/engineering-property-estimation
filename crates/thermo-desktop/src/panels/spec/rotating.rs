@@ -3,7 +3,9 @@
 
 use eframe::egui::Ui;
 use flowsheet_core::units::RotatingSpec;
-use flowsheet_core::units::rotating::MAX_COMPRESSOR_STAGES;
+use flowsheet_core::units::rotating::{
+    CompressorSizingBasis, ExpanderSizingSpec, MAX_COMPRESSOR_STAGES,
+};
 use flowsheet_core::{PressureRise, PressureSpec, UnitSpec};
 
 use super::{choice, count_field, note_row, opt_field, value_field};
@@ -46,6 +48,7 @@ pub(super) fn core_form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
         UnitSpec::Expand {
             pressure,
             efficiency,
+            sizing,
         } => {
             let current = matches!(pressure, PressureSpec::PressureDrop(_)) as usize;
             match choice(ui, "Specify", current, &["Outlet p", "Pressure drop"]) {
@@ -69,6 +72,50 @@ pub(super) fn core_form(ui: &mut Ui, spec: &mut UnitSpec, u: UnitDisplay) {
                 u,
             );
             note_row(ui, EXPANSION_NOTE);
+            match choice(
+                ui,
+                "FEL sizing",
+                usize::from(sizing.is_some()),
+                &["Off", "Design point"],
+            ) {
+                Some(0) => *sizing = None,
+                Some(_) => *sizing = Some(ExpanderSizingSpec::default()),
+                None => {}
+            }
+            if let Some(sizing) = sizing {
+                opt_field(
+                    ui,
+                    "Design inlet flow",
+                    &mut sizing.design_molar_flow_mol_s,
+                    Quantity::MolarFlow,
+                    u,
+                );
+                opt_field(
+                    ui,
+                    "Flow margin factor",
+                    &mut sizing.flow_margin_factor,
+                    Quantity::Factor,
+                    u,
+                );
+                opt_field(
+                    ui,
+                    "Shaft rating margin factor",
+                    &mut sizing.shaft_margin_factor,
+                    Quantity::Factor,
+                    u,
+                );
+                opt_field(
+                    ui,
+                    "Generator efficiency",
+                    &mut sizing.generator_efficiency,
+                    Quantity::Fraction,
+                    u,
+                );
+                note_row(
+                    ui,
+                    "Uses the solved inlet state and specific shaft work at the design flow.",
+                );
+            }
         }
         _ => unreachable!("not a pump, compressor or expander specification"),
     }
@@ -106,6 +153,39 @@ pub(super) fn form(ui: &mut Ui, spec: &mut RotatingSpec, u: UnitDisplay) {
                 ui,
                 "Equal stage pressure ratio; intercoolers between stages, no aftercooler.",
             );
+            match choice(
+                ui,
+                "FEL sizing",
+                usize::from(s.sizing.is_some()),
+                &["Off", "Design point"],
+            ) {
+                Some(0) => s.sizing = None,
+                Some(_) => s.sizing = Some(CompressorSizingBasis::default()),
+                None => {}
+            }
+            if let Some(basis) = &mut s.sizing {
+                opt_field(
+                    ui,
+                    "Design train molar flow",
+                    &mut basis.design_molar_flow_mol_s,
+                    Quantity::MolarFlow,
+                    u,
+                );
+                for (label, margin) in [
+                    ("Inlet capacity margin", &mut basis.capacity_margin_fraction),
+                    ("Driver shaft margin", &mut basis.driver_margin_fraction),
+                    (
+                        "Intercooler duty margin",
+                        &mut basis.intercooler_margin_fraction,
+                    ),
+                ] {
+                    value_field(ui, label, margin, Quantity::Factor, u);
+                }
+                note_row(
+                    ui,
+                    "Uses the solved stage conditions. A margin of 0.10 adds 10%.",
+                );
+            }
         }
     }
 }

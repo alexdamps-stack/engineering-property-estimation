@@ -3,7 +3,10 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::ColumnSpec;
-use flowsheet_core::units::columns::{ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux};
+use flowsheet_core::units::columns::{
+    ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux, ShortcutTraySizing,
+    ShortcutTraySizingSpec,
+};
 use flowsheet_core::{PortRef, StreamId, UnitId, UnitKind, UnitSpec};
 use flowsheet_project::{
     CubicVariantChoice, PackageSelection, Project, ResultSet, SolveFailure, solve_project,
@@ -26,6 +29,7 @@ fn spec() -> ShortcutColumnSpec {
         pressure_pa: Some(2.0e6),
         reflux: ShortcutReflux::MinimumMultiple(Some(1.3)),
         condenser: ShortcutCondenser::Total,
+        tray_sizing: None,
     }
 }
 
@@ -112,6 +116,8 @@ fn shortcut_specification_and_estimates_survive_a_v4_round_trip() {
     assert!(saved.contains("\"shortcut_column\""));
     // A total condenser is the default and is not written.
     assert!(!saved.contains("\"condenser\""));
+    assert!(!saved.contains("\"tray_sizing\""));
+    assert!(estimate.tray_sizing.is_none());
     let reopened = Project::from_json(&saved).unwrap();
     assert_eq!(reopened.to_json().unwrap(), saved);
     assert_eq!(
@@ -126,6 +132,88 @@ fn shortcut_specification_and_estimates_survive_a_v4_round_trip() {
     line.project = reopened;
     let again = line.solve().unwrap();
     assert_eq!(again.units[&line.column], results.units[&line.column]);
+}
+
+#[test]
+fn shortcut_tray_sizing_solves_and_round_trips_without_changing_process_results() {
+    let mut line = ColumnProject::new();
+    let baseline = line.solve().unwrap();
+    let sizing = ShortcutTraySizingSpec {
+        overall_tray_efficiency: Some(0.65),
+        tray_spacing_m: Some(0.6),
+        top_allowance_m: Some(1.25),
+        bottom_allowance_m: Some(1.5),
+        extra_stack_allowance_m: Some(0.3),
+    };
+
+    for (basis, expect_available) in [
+        (sizing, true),
+        (
+            ShortcutTraySizingSpec {
+                tray_spacing_m: None,
+                overall_tray_efficiency: Some(0.0),
+                ..sizing
+            },
+            false,
+        ),
+    ] {
+        let sized_spec = ShortcutColumnSpec {
+            tray_sizing: Some(basis),
+            ..spec()
+        };
+        line.project.flowsheet.set_spec(
+            line.column,
+            UnitSpec::Columns(ColumnSpec::Shortcut(sized_spec.clone())),
+        );
+        let results = line.solve().unwrap();
+        let unit = &results.units[&line.column];
+        let estimate = unit.shortcut_column.as_ref().unwrap();
+        match (expect_available, estimate.tray_sizing.as_ref().unwrap()) {
+            (true, ShortcutTraySizing::Estimated(sizing)) => {
+                assert_eq!(sizing.actual_trays, 25);
+                assert!((sizing.tangent_to_tangent_m - 17.45).abs() < 1e-12);
+            }
+            (false, ShortcutTraySizing::Unavailable(issues)) => {
+                assert_eq!(
+                    issues,
+                    &[
+                        "Overall tray efficiency must be greater than 0 and at most 1.",
+                        "Tray spacing is missing.",
+                    ],
+                );
+            }
+            outcome => panic!("unexpected sizing outcome {outcome:?}"),
+        }
+        let original = &baseline.units[&line.column];
+        let mut process_only = unit.clone();
+        process_only.shortcut_column.as_mut().unwrap().tray_sizing = None;
+        // The stored fingerprint must change with the basis.
+        assert_ne!(process_only.fingerprint, original.fingerprint);
+        process_only.fingerprint = original.fingerprint;
+        assert_eq!(&process_only, original);
+        for (id, stream) in &results.streams {
+            let original = &baseline.streams[id];
+            let mut process_only = stream.clone();
+            process_only.fingerprint = original.fingerprint;
+            assert_eq!(&process_only, original);
+        }
+
+        line.project.results = Some(results.clone());
+        let saved = line.project.to_json().unwrap();
+        assert_eq!(
+            shortcut_record(&mut serde_json::from_str(&saved).unwrap())["tray_sizing"]["tray_spacing_m"],
+            json!(basis.tray_spacing_m),
+        );
+        line.project = Project::from_json(&saved).unwrap();
+        assert_eq!(
+            line.project.flowsheet.unit(line.column).unwrap().spec,
+            UnitSpec::Columns(ColumnSpec::Shortcut(sized_spec)),
+        );
+        assert_eq!(
+            &line.project.results.as_ref().unwrap().units[&line.column],
+            unit
+        );
+    }
 }
 
 #[test]
@@ -164,7 +252,7 @@ fn partial_condenser_and_stage_count_survive_a_v4_round_trip() {
     line.project.results = Some(results.clone());
     let saved = line.project.to_json().unwrap();
     let mut value: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(value["format_version"], 4);
+    assert_eq!(value["format_version"], 5);
     let record = shortcut_record(&mut value);
     assert_eq!(record["condenser"], "partial");
     assert_eq!(
@@ -222,7 +310,7 @@ fn shortcut_estimate_saved_before_the_distribution_loads() {
 fn legacy_empty_shortcut_record_loads_unset_and_reports_the_missing_inputs() {
     let mut line = ColumnProject::new();
     let mut value: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
-    assert_eq!(value["format_version"], 4);
+    assert_eq!(value["format_version"], 5);
     let record = &mut value["units"]
         .as_array_mut()
         .unwrap()

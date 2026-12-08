@@ -4,9 +4,9 @@ use std::ops::ControlFlow;
 
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    CalculatorSpec, CustomThermal, CustomUnitSpec, MaterialCellProperty, SetQuantity, SetSource,
-    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
-    UserUnitSpec,
+    CalculatorSpec, CustomThermal, CustomUnitSpec, EquationModelSpec, MaterialCellProperty,
+    SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell,
+    SpreadsheetSpec, UserUnitSpec,
 };
 use flowsheet_core::{
     DiagnosticKind, PortRef, SpecChangeError, StreamId, UnitId, UnitKind, UnitSpec,
@@ -146,6 +146,113 @@ fn custom_unit_flashes_mapped_states_and_reports_closed_component_and_energy_bal
             CustomThermal::Adiabatic => assert_eq!(q, 0.0),
         }
     }
+}
+
+#[test]
+fn equation_model_solves_wall_balance_and_persists_named_values() {
+    let mut project = project();
+    let source = feed(&mut project, Some(300.0), Some(2.0));
+    let unit = project.flowsheet.add_unit(UnitKind::UserUnit);
+    let energy = project.flowsheet.add_unit(UnitKind::EnergySource);
+    let inlet = connect(&mut project, source, 0, unit, 0);
+    let outlet = to_product(&mut project, unit, 1);
+    let duty = connect(&mut project, energy, 0, unit, 2);
+    let spec = EquationModelSpec {
+        source: "
+            param T_source = 650  # K
+            param rad = 3e-8
+            param UA = 120
+            unknown T_wall = 350
+            unknown Q = 5000
+            let Q_film = UA * (T_wall - T_in)
+            eq Q = rad * (T_source^4 - T_wall^4)
+            eq Q_film = Q
+            let p_out = p_in * 0.8
+        "
+        .into(),
+    };
+    project
+        .flowsheet
+        .try_set_spec(unit, mode(UserUnitSpec::EquationModel(spec)))
+        .unwrap();
+    let mut project = Project::from_json(&project.to_json().unwrap()).unwrap();
+    let solved = solve(&project).unwrap();
+    let values = solved.units[&unit].equation_values.as_ref().unwrap();
+    let wall = values["T_wall"];
+    let q = values["Q"];
+    assert!((300.0..650.0).contains(&wall));
+    assert!((q - 3e-8 * (650.0_f64.powi(4) - wall.powi(4))).abs() < 1e-5);
+    assert!((q - 120.0 * (wall - 300.0)).abs() < 1e-5);
+    let input = solved.streams[&inlet].state.as_ref().unwrap();
+    let state = solved.streams[&outlet].state.as_ref().unwrap();
+    assert_eq!(state.pressure_pa, 400_000.0);
+    assert_eq!(state.mole_fractions, input.mole_fractions);
+    assert_eq!(solved.streams[&outlet].molar_flow_mol_s, 2.0);
+    assert_eq!(solved.units[&unit].max_scaled_component_residual, Some(0.0));
+    assert_eq!(solved.energy_streams[&duty].duty_w, q);
+    assert!((2.0 * (state.enthalpy_j_mol - input.enthalpy_j_mol) - q).abs() < 1e-4);
+
+    project.results = Some(solved.clone());
+    let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert_eq!(loaded.results.as_ref(), Some(&solved));
+    assert_eq!(
+        solved.unit_currency(unit, &loaded.fingerprints()),
+        Currency::Current
+    );
+    project
+        .flowsheet
+        .set_spec(source, feed_spec(Some(310.0), Some(2.0)));
+    assert_eq!(
+        solved.unit_currency(unit, &project.fingerprints()),
+        Currency::Stale
+    );
+}
+
+#[test]
+fn equation_model_reports_invalid_or_indeterminate_models() {
+    let mut project = project();
+    let source = feed(&mut project, Some(300.0), Some(2.0));
+    let unit = project.flowsheet.add_unit(UnitKind::UserUnit);
+    connect(&mut project, source, 0, unit, 0);
+    let outlet = to_product(&mut project, unit, 1);
+    for (model, expected) in [
+        ("let T_out = T_in + T_delta", "Line 1: 'T_delta'"),
+        ("unknown T_out = 310", "0 equations and 1 unknowns"),
+        ("unknown T_out = 310\neq T_in = 300", "independently cover"),
+        (
+            "unknown T_out = 310\neq T_out = T_out",
+            "Singular equation Jacobian",
+        ),
+        ("let T_out = 310\nlet Q = 50", "either T_out or Q"),
+        ("let T_out = sqrt(-1)", "Line 1: Non-finite value"),
+        ("let p_out = 0", "outlet pressure must be positive"),
+    ] {
+        project.flowsheet.set_spec(
+            unit,
+            mode(UserUnitSpec::EquationModel(EquationModelSpec {
+                source: model.into(),
+            })),
+        );
+        let error = solve(&project).unwrap_err();
+        assert_eq!(error.unit, Some(unit));
+        assert!(error.message.contains(expected), "{error:?}");
+    }
+
+    project.flowsheet.set_spec(
+        unit,
+        mode(UserUnitSpec::EquationModel(EquationModelSpec {
+            source: "let T_out = T_in + sqrt(4) + -2^2 + 2^3^2 / 128".into(),
+        })),
+    );
+    let solved = solve(&project).unwrap();
+    assert_eq!(
+        solved.streams[&outlet]
+            .state
+            .as_ref()
+            .unwrap()
+            .temperature_k,
+        302.0
+    );
 }
 
 #[test]

@@ -1,5 +1,7 @@
 //! Energy stream results and utility service requirements.
 
+pub(super) mod cooler_sizing;
+
 use eframe::egui::{self, RichText, ScrollArea, Ui, accesskit::Role};
 use flowsheet_core::{StreamId, UtilityService};
 use flowsheet_project::{
@@ -7,7 +9,6 @@ use flowsheet_project::{
     UtilityStateResult, evaluate_utility, required_utility_package,
 };
 
-use super::presentation::duty_text;
 use super::stream::endpoint;
 use super::{finish_row, set_cell_role, status_style};
 use crate::dropdown::dropdown;
@@ -132,7 +133,7 @@ pub(super) fn utility_results(
             return;
         }
     };
-    let units = ed.display();
+    let units = ed.display().absolute_pressure();
     let mass = match result.mass_basis {
         UtilityMassBasis::TotalFluid => "kg",
         UtilityMassBasis::DryAir => "kg dry air",
@@ -172,14 +173,10 @@ pub(super) fn utility_results(
                 row(label, [&supply, &return_state]);
             };
             state_row("Temperature", &|state| {
-                format_quantity(
-                    ed.display(),
-                    Quantity::Temperature,
-                    state.temperature.value(),
-                )
+                format_quantity(units, Quantity::Temperature, state.temperature.value())
             });
             state_row(units.pressure_label(), &|state| {
-                format_quantity(ed.display(), Quantity::Pressure, state.pressure.value())
+                format_quantity(units, Quantity::Pressure, state.pressure.value())
             });
             state_row(&format!("Enthalpy (J/{mass})"), &|state| {
                 units.value(state.enthalpy.value())
@@ -279,6 +276,7 @@ struct EnergyRow {
     labels: [String; 5],
     duty: Option<f64>,
     status: ItemStatus,
+    diagnostic: Option<String>,
 }
 
 fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
@@ -288,24 +286,12 @@ fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
         .map(|stream| {
             let (_, from) = endpoint(ed, stream.from);
             let (_, to) = endpoint(ed, stream.to);
-            let status = if ed.unit_failed(stream.from.unit, &fingerprints)
-                || ed.unit_failed(stream.to.unit, &fingerprints)
-            {
-                ItemStatus::Failed
-            } else {
-                ed.stream_status(stream.id, &fingerprints)
-                    .unwrap_or(ItemStatus::Ready)
-            };
+            let result = ed.stream_presentation(stream.id, &fingerprints);
             let profile = ed
                 .utilities
                 .effective_profile(&ed.fs, stream.id)
                 .and_then(|id| ed.utilities.profile(id))
                 .map_or("—", |profile| profile.name.as_str());
-            let duty = ed
-                .result_values()
-                .and_then(|values| values.energy_streams.get(&stream.id))
-                .filter(|_| matches!(status, ItemStatus::Solved | ItemStatus::Stale))
-                .map(|result| result.duty_w);
             EnergyRow {
                 id: stream.id,
                 labels: [
@@ -315,14 +301,15 @@ fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
                     service_label(stream.utility).to_owned(),
                     profile.to_owned(),
                 ],
-                duty,
-                status,
+                duty: result.energy.map(|energy| energy.duty_w),
+                status: result.status.unwrap_or(ItemStatus::Ready),
+                diagnostic: result.diagnostic.map(str::to_owned),
             }
         })
         .collect()
 }
 
-pub(super) fn energy_streams_tsv(ed: &mut Editor) -> String {
+pub(crate) fn energy_streams_tsv(ed: &mut Editor) -> String {
     use super::stream_table::write_delimited_row;
 
     let mut out = String::new();
@@ -333,8 +320,16 @@ pub(super) fn energy_streams_tsv(ed: &mut Editor) -> String {
     );
     let mut headings = RESULT_HEADINGS;
     headings[5] = &duty_heading;
-    write_delimited_row(&mut out, '\t', headings);
-    for row in energy_rows(ed) {
+    let rows = energy_rows(ed);
+    let has_diagnostics = rows.iter().any(|row| row.diagnostic.is_some());
+    write_delimited_row(
+        &mut out,
+        '\t',
+        headings
+            .into_iter()
+            .chain(has_diagnostics.then_some("Diagnostic")),
+    );
+    for row in rows {
         let duty = row
             .duty
             .map(|duty| ed.display().si_to_display(Quantity::Duty, duty))
@@ -348,18 +343,26 @@ pub(super) fn energy_streams_tsv(ed: &mut Editor) -> String {
             row.labels
                 .iter()
                 .map(String::as_str)
-                .chain([duty.as_str(), super::status_mark(row.status).1]),
+                .chain([duty.as_str(), super::status_mark(row.status).1])
+                .chain(has_diagnostics.then_some(row.diagnostic.as_deref().unwrap_or(""))),
         );
     }
     out
 }
 
-pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
+pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: bool) {
     if ed.fs.energy_streams().next().is_none() {
         ui.weak("No energy streams yet. Use Flowsheet → Connect energy stream.");
         return;
     }
     let data = energy_rows(ed);
+    let units = ed.display();
+    let duty_decimals = units.table_decimals(
+        data.iter()
+            .filter_map(|row| row.duty)
+            .map(|duty| units.si_to_display(Quantity::Duty, duty)),
+    );
+    let duty_heading = format!("Duty ({})", units.symbol(Quantity::Duty));
     let theme = Theme::for_ui(ui);
     let mut activated = None;
     ScrollArea::both()
@@ -370,7 +373,8 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                 .striped(true)
                 .min_col_width(65.0)
                 .show(ui, |ui| {
-                    let headers = RESULT_HEADINGS;
+                    let mut headers = RESULT_HEADINGS;
+                    headers[5] = &duty_heading;
                     let headings =
                         headers.map(|heading| ui.strong(heading).accessible_name(heading));
                     for (column, cell) in headings.iter().enumerate() {
@@ -382,7 +386,11 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                         let status = stream.status;
                         let item = Selection::Stream(stream.id);
                         let [name, from, to, service, profile] = &stream.labels;
-                        let tag = ui.selectable_label(ed.selected(item), name);
+                        let selected = ed.selected(item);
+                        let tag = ui.selectable_label(selected, name);
+                        if tag.gained_focus() || reveal_selection && ed.selection == Some(item) {
+                            tag.scroll_to_me(None);
+                        }
                         if tag.clicked() {
                             activated = Some(item);
                         }
@@ -390,7 +398,8 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                         let value = stream.duty.map_or_else(
                             || RichText::new("—"),
                             |duty| {
-                                let text = duty_text(duty, ed.display());
+                                let shown = units.si_to_display(Quantity::Duty, duty);
+                                let text = units.table_value(shown, duty_decimals);
                                 if status == ItemStatus::Stale {
                                     RichText::new(format!("{text} (stale)")).italics()
                                 } else {
@@ -398,17 +407,32 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor) {
                                 }
                             },
                         );
+                        let source = ui.label(from).accessible_name(from);
+                        let destination = ui.label(to).accessible_name(to);
+                        let service = ui.label(service).accessible_name(service);
+                        let profile = ui.label(profile).accessible_name(profile);
+                        let duty = ui.label(value.clone()).accessible_name(value.text());
+                        let status_cell = ui.colored_label(color, format!("{glyph} {label}"));
+                        let status_cell = if let Some(reason) = &stream.diagnostic {
+                            let text = format!("{label}. {reason}");
+                            status_cell.accessible_name(&text).on_hover_text(text)
+                        } else {
+                            status_cell.accessible_name(label)
+                        };
                         let cells = [
                             tag,
-                            ui.label(from).accessible_name(from),
-                            ui.label(to).accessible_name(to),
-                            ui.label(service).accessible_name(service),
-                            ui.label(profile).accessible_name(profile),
-                            ui.label(value.clone()).accessible_name(value.text()),
-                            ui.colored_label(color, format!("{glyph} {label}"))
-                                .accessible_name(label),
+                            source,
+                            destination,
+                            service,
+                            profile,
+                            duty,
+                            status_cell,
                         ];
-                        for (column, cell) in cells.iter().enumerate() {
+                        set_cell_role(&cells[0], Role::RowHeader, row, 0);
+                        ui.ctx().accesskit_node_builder(cells[0].id, |node| {
+                            node.set_selected(selected)
+                        });
+                        for (column, cell) in cells.iter().enumerate().skip(1) {
                             set_cell_role(cell, Role::GridCell, row, column);
                         }
                         rows.push(finish_row(ui, row, &cells));

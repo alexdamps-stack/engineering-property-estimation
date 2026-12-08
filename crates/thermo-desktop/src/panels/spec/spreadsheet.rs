@@ -1,38 +1,127 @@
 //! Cell editor for the Spreadsheet specification.
 
-use eframe::egui::{self, Button, ComboBox, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Button, ComboBox, Response, RichText, TextEdit, Ui, vec2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
-    CellAddress, MaterialCellProperty, SPREADSHEET_COLUMNS, SPREADSHEET_ROWS, SetQuantity,
-    SetSource, SetSpec, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
+    CellAddress, MAX_EXPRESSION_NESTING, MAX_FORMULA_BYTES, MaterialCellProperty,
+    SPREADSHEET_COLUMNS, SPREADSHEET_ROWS, SetQuantity, SetSource, SetSpec, SetTarget,
+    SetTargetField, SpreadsheetCell, SpreadsheetSpec,
 };
 use flowsheet_core::{Flowsheet, PortMedium, Stream, StreamId, UnitId, UnitKind, UnitSpec};
 
+use crate::app::commands::{CommandId, WorksheetAction};
+use crate::dialog_focus;
 use crate::editor::{Editor, Selection, edit_field};
 use crate::panels::numeric_readout;
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
-use crate::units::{DecimalSeparator, format_value};
+use crate::units::UnitDisplay;
+
+fn window_id(id: UnitId) -> egui::Id {
+    egui::Id::unique(("worksheet_window", id))
+}
+
+pub(crate) fn command_reason(ed: &mut Editor, action: WorksheetAction) -> Option<String> {
+    match ed.selection.filter(|_| ed.selection_count() == 1) {
+        Some(Selection::Unit(id)) => worksheet_reason(ed, id, action),
+        _ => Some("Select a single Spreadsheet unit first.".into()),
+    }
+}
+
+fn worksheet_reason(ed: &mut Editor, id: UnitId, action: WorksheetAction) -> Option<String> {
+    let Some(spec) = ed
+        .fs
+        .unit(id)
+        .and_then(|unit| SpreadsheetSpec::of(&unit.spec))
+    else {
+        return Some("Select a single Spreadsheet unit first.".into());
+    };
+    match action {
+        WorksheetAction::Export if spec.uses_streams() => {
+            let fps = ed.fingerprints();
+            ed.current_spreadsheet_values(id, &fps)
+                .is_none()
+                .then(|| "Solve to update stream values before exporting.".into())
+        }
+        WorksheetAction::Set
+            if !spec
+                .cells
+                .iter()
+                .any(|(&cell, input)| set_source(id, cell, input).is_some()) =>
+        {
+            Some("Add a numeric cell that can be exported via Set.".into())
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn execute_command(
+    ed: &mut Editor,
+    ctx: &egui::Context,
+    id: UnitId,
+    action: WorksheetAction,
+) {
+    if worksheet_reason(ed, id, action).is_some() {
+        return;
+    }
+    let file = || rfd::FileDialog::new().add_filter("CSV", &["csv"]);
+    match action {
+        WorksheetAction::Open => {
+            ctx.data_mut(|data| {
+                if !data.get_temp::<bool>(window_id(id)).unwrap_or(false) {
+                    data.insert_temp(window_id(id), true);
+                    data.insert_temp(window_id(id).with("entering"), true);
+                }
+            });
+        }
+        WorksheetAction::Import => {
+            if let Some(path) = file().pick_file()
+                && let Err(error) = ed.import_spreadsheet_csv(id, &path)
+            {
+                ed.status = Some(error);
+            }
+        }
+        WorksheetAction::Export => {
+            if let Some(path) = file().set_file_name("spreadsheet.csv").save_file()
+                && let Err(error) = ed.export_spreadsheet_csv(id, &path)
+            {
+                ed.status = Some(error);
+            }
+        }
+        WorksheetAction::Set => {
+            ctx.data_mut(|data| data.insert_temp(window_id(id).with("set"), true));
+        }
+    }
+    ctx.request_repaint();
+}
 
 pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
-    let window_id = egui::Id::unique(("worksheet_window", id));
+    let window_id = window_id(id);
     let mut expanded = ui.data_mut(|data| data.get_temp::<bool>(window_id).unwrap_or(false));
+    let entering_id = window_id.with("entering");
+    let mut entering = ui.data(|data| data.get_temp::<bool>(entering_id).unwrap_or(false));
+    let was_expanded = expanded;
     let tag = ed.fs.unit(id).expect("sheet").name.clone();
-    if ui
-        .button(if expanded {
-            "Close worksheet window"
+    let opener = ui.button(if expanded {
+        "Close worksheet window"
+    } else {
+        WorksheetAction::Open.label()
+    });
+    if opener.clicked() {
+        if expanded {
+            expanded = false;
         } else {
-            "Open worksheet"
-        })
-        .clicked()
-    {
-        expanded = !expanded;
+            execute_command(ed, ui.ctx(), id, WorksheetAction::Open);
+            expanded = true;
+            entering = true;
+        }
     }
     if expanded {
         let view = ui.ctx().content_rect();
         let size = vec2(1300.0, 625.0).min(view.size() - vec2(32.0, 32.0));
         let mut back = false;
-        egui::Window::new(tag)
+        let popup_was_open = egui::Popup::is_any_open(ui.ctx());
+        let window = egui::Window::new(&tag)
             .id(window_id)
             .open(&mut expanded)
             .default_size(size)
@@ -40,16 +129,29 @@ pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
             .collapsible(false)
             .vscroll(true)
             .show(ui.ctx(), |ui| {
-                back = ui.button("Back to flowsheet").clicked();
+                let back_button = ui.button("Back to flowsheet");
+                dialog_focus::initial(ui, &back_button, &mut entering);
+                back = back_button.clicked();
                 worksheet_panel(ui, ed, id, true);
             });
-        if back {
-            expanded = false;
+        if let Some(window) = window {
+            dialog_focus::name_window(ui.ctx(), window.response.id, &format!("Worksheet {tag}"));
+            if back
+                || dialog_focus::window_escape(ui.ctx(), window.response.layer_id, popup_was_open)
+            {
+                expanded = false;
+            }
         }
     } else {
         worksheet_panel(ui, ed, id, false);
     }
-    ui.data_mut(|data| data.insert_temp(window_id, expanded));
+    if was_expanded && !expanded {
+        dialog_focus::restore(ui.ctx(), Some(opener.id));
+    }
+    ui.data_mut(|data| {
+        data.insert_temp(window_id, expanded);
+        data.insert_temp(entering_id, entering);
+    });
 }
 
 fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
@@ -58,49 +160,78 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
             .unwrap()
             .clone()
     };
-    let mut spec = input(ed);
     let mut export = None;
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Replace cells from CSV…").clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("CSV", &["csv"])
-                .pick_file()
-        {
-            match ed.import_spreadsheet_csv(id, &path) {
-                Ok(()) => spec = input(ed),
-                Err(error) => ed.status = Some(error),
+        for (action, help) in [
+            (
+                WorksheetAction::Import,
+                "CSV uses comma-separated fields and decimal dots.",
+            ),
+            (
+                WorksheetAction::Export,
+                "CSV exports full-precision values with decimal dots.",
+            ),
+        ] {
+            let command = CommandId::Worksheet(action).command();
+            let reason = worksheet_reason(ed, id, action);
+            if command
+                .button(ui, command.label, reason.as_deref())
+                .on_hover_text(help)
+                .clicked()
+            {
+                execute_command(ed, ui.ctx(), id, action);
             }
         }
-        let fps = ed.fingerprints();
-        let can_export = !spec.uses_streams() || ed.current_spreadsheet_values(id, &fps).is_some();
-        if ui
-            .add_enabled(can_export, egui::Button::new("Export values to CSV…"))
-            .on_disabled_hover_text("Solve to update stream values before exporting.")
-            .clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("CSV", &["csv"])
-                .set_file_name("spreadsheet.csv")
-                .save_file()
-            && let Err(error) = ed.export_spreadsheet_csv(id, &path)
-        {
-            ed.status = Some(error);
-        }
-        ComboBox::from_id_salt("export_via_set")
-            .selected_text("Export cell via Set")
-            .show_ui(ui, |ui| {
-                for (&cell, input) in &spec.cells {
-                    if let Some(source) = set_source(id, cell, input)
-                        && ui
-                            .selectable_label(false, format!("Export {cell}"))
-                            .clicked()
-                    {
-                        export = Some(source);
-                    }
+        let action = WorksheetAction::Set;
+        let reason = worksheet_reason(ed, id, action);
+        let open_request = window_id(id).with("set");
+        let mut focus_first = !ui.is_sizing_pass()
+            && ui
+                .data_mut(|data| data.remove_temp::<bool>(open_request))
+                .unwrap_or(false)
+            && reason.is_none();
+        let trigger = ui
+            .add_enabled_ui(reason.is_none(), |ui| {
+                let salt = "export_via_set";
+                let trigger_id = crate::dropdown::trigger_id(ui, salt);
+                if focus_first {
+                    egui::Popup::open_id(ui.ctx(), trigger_id.with("popup"));
                 }
+                ComboBox::from_id_salt(salt)
+                    .selected_text(action.label())
+                    .show_ui(ui, |ui| {
+                        if ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                        }) {
+                            focus_first = false;
+                            ui.close();
+                            ui.memory_mut(|mem| mem.request_focus(trigger_id));
+                            return;
+                        }
+                        for (&cell, input) in &input(ed).cells {
+                            if let Some(source) = set_source(id, cell, input) {
+                                let option = ui.selectable_label(false, format!("Export {cell}"));
+                                dialog_focus::initial(ui, &option, &mut focus_first);
+                                if option.clicked() {
+                                    export = Some(source);
+                                }
+                            }
+                        }
+                    })
+                    .response
+                    .accessible_name(action.label())
             })
-            .response
-            .accessible_name("Export cell via Set");
+            .inner;
+        if focus_first {
+            ui.data_mut(|data| data.insert_temp(open_request, true));
+        }
+        if let Some(reason) = reason {
+            ui.ctx()
+                .accesskit_node_builder(trigger.id, |node| node.set_description(&reason));
+            trigger.on_disabled_hover_text(reason);
+        }
     });
+    let mut spec = input(ed);
     let mut selected_link = None;
     for writer in ed.fs.units() {
         if let Some(SetSource::SpreadsheetCell { sheet, cell, .. }) =
@@ -189,10 +320,13 @@ fn edit_worksheet(
             cell_input(ui, active, &mut draft, &ed.fs, false, label.id);
         }
     });
+    if matches!(draft, SpreadsheetCell::Formula(_)) {
+        ui.small("Formulas use SI units and decimal points (1.5). Typed decimal commas convert to points.");
+    }
     if let Some(result) = value(active) {
         match result {
             Ok(value) => {
-                ui.small(format!("{} = {}", active, ed.display().value(value)));
+                ui.small(format!("{} = {}", active, ed.display().table_scalar(value)));
             }
             Err(error) => {
                 ui.colored_label(Theme::for_ui(ui).error, error);
@@ -202,7 +336,7 @@ fn edit_worksheet(
         ui.small("Select a cell to edit its formula or binding.");
     }
 
-    let next = worksheet_grid(ui, spec, active, value, expanded);
+    let next = worksheet_grid(ui, spec, active, value, expanded, ed.display());
     if next != active {
         ui.data_mut(|data| data.insert_temp(selection_id, next));
         ui.ctx().request_repaint();
@@ -274,13 +408,13 @@ fn worksheet_grid(
     active: CellAddress,
     value: impl Fn(CellAddress) -> Option<Result<f64, String>>,
     expanded: bool,
+    units: UnitDisplay,
 ) -> CellAddress {
     const ROW_HEADER: f32 = 30.0;
     const CELL_HEIGHT: f32 = 25.0;
     let width = ((ui.available_width() - ROW_HEADER - 16.0) / SPREADSHEET_COLUMNS as f32)
         .clamp(120.0, 180.0);
     let mut next = active;
-    let decimal = DecimalSeparator::for_context(ui.ctx());
     let theme = Theme::for_ui(ui);
     let border = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
     let header = ui.visuals().faint_bg_color;
@@ -325,9 +459,8 @@ fn worksheet_grid(
                                     let style = CellStyle::of(cell);
                                     match value(address) {
                                         Some(Ok(value)) => (
-                                            style
-                                                .text(&decimal.format(format_value(value)), &theme),
-                                            decimal.format(value.to_string()),
+                                            style.text(&units.table_scalar(value), &theme),
+                                            units.decimal().format(value.to_string()),
                                         ),
                                         Some(Err(error)) => {
                                             (style.text("#ERR", &theme).color(theme.error), error)
@@ -423,7 +556,9 @@ pub(in crate::panels) fn show_values(
                     })
                 {
                     match result {
-                        Ok(value) => numeric_readout(ui, format!("{value:.8e}"), "", false),
+                        Ok(value) => {
+                            numeric_readout(ui, ed.display().table_scalar(value), "", false)
+                        }
                         Err(error) => ui.colored_label(error_color, error),
                     };
                 } else {
@@ -434,26 +569,65 @@ pub(in crate::panels) fn show_values(
         });
 }
 
-pub(super) fn form(ui: &mut Ui, spec: &mut SpreadsheetSpec, fs: &Flowsheet, local_inlet: bool) {
-    ui.label("Use A1-style references and +, -, *, / in formulas. Process values use SI units.");
+pub(super) fn form(
+    ui: &mut Ui,
+    spec: &mut SpreadsheetSpec,
+    fs: &Flowsheet,
+    local_inlet: bool,
+    reveal: Option<CellAddress>,
+) {
+    ui.label("Use A1-style references and +, -, *, / in formulas. Formulas use SI units and decimal points (1.5). Typed decimal commas convert to points. Outlet pressure is absolute in Pa.");
+    ui.small(format!("Each formula allows up to {MAX_FORMULA_BYTES} bytes and {MAX_EXPRESSION_NESTING} nesting levels."));
+    let focus_id = ui.make_persistent_id("worksheet_cell_to_focus");
+    let focus_cell = if ui.is_sizing_pass() {
+        None
+    } else {
+        ui.data_mut(|data| data.remove_temp::<Option<CellAddress>>(focus_id).flatten())
+    };
+    if let Some(address) = reveal {
+        spec.cells
+            .entry(address)
+            .or_insert_with(|| SpreadsheetCell::Formula(String::new()));
+        // Adding a cell removes the mapping warning above the worksheet.
+        // Focus the cell after that layout change.
+        ui.data_mut(|data| data.insert_temp(focus_id, Some(address)));
+        ui.request_repaint();
+    }
     let mut remove = None;
     for (&address, cell) in &mut spec.cells {
         ui.push_id(address.to_string(), |ui| {
-            let label = ui
+            let (label, kind) = ui
                 .horizontal(|ui| {
                     let label = ui.strong(address.to_string());
-                    cell_type(ui, address, cell, local_inlet);
-                    if ui.small_button("Remove").clicked() {
+                    let kind = cell_type(ui, address, cell, local_inlet);
+                    if ui
+                        .small_button("Remove")
+                        .accessible_name(format!("Remove {address}"))
+                        .clicked()
+                    {
                         remove = Some(address);
                     }
-                    label
+                    (label, kind)
                 })
                 .inner;
-            cell_input(ui, address, cell, fs, local_inlet, label.id);
+            let field = cell_input(ui, address, cell, fs, local_inlet, label.id);
+            if let SpreadsheetCell::Formula(expression) = cell
+                && !expression.trim().is_empty()
+                && let Err(error) = SpreadsheetSpec::validate_formula(expression)
+            {
+                ui.colored_label(Theme::for_ui(ui).error, format!("Cell {address} · {error}"));
+            }
+            if focus_cell == Some(address) {
+                let focus = field.unwrap_or(kind);
+                focus.scroll_to_me(Some(egui::Align::Center));
+                focus.request_focus();
+                ui.request_repaint();
+            }
         });
     }
     if let Some(address) = remove {
         spec.cells.remove(&address);
+        ui.request_repaint();
     }
     ui.add_space(4.0);
     let mut available = CellAddress::all()
@@ -481,7 +655,12 @@ pub(super) fn form(ui: &mut Ui, spec: &mut SpreadsheetSpec, fs: &Flowsheet, loca
     }
 }
 
-fn cell_type(ui: &mut Ui, address: CellAddress, cell: &mut SpreadsheetCell, local_inlet: bool) {
+fn cell_type(
+    ui: &mut Ui,
+    address: CellAddress,
+    cell: &mut SpreadsheetCell,
+    local_inlet: bool,
+) -> Response {
     let mode = match cell {
         SpreadsheetCell::Formula(_) => 0,
         SpreadsheetCell::Number(_) => 1,
@@ -521,11 +700,12 @@ fn cell_type(ui: &mut Ui, address: CellAddress, cell: &mut SpreadsheetCell, loca
                         },
                         _ => SpreadsheetCell::Energy { stream: None },
                     };
+                    ui.request_repaint();
                 }
             }
         })
         .response
-        .accessible_name(format!("{address} input type"));
+        .accessible_name(format!("{address} input type"))
 }
 
 fn cell_input(
@@ -535,21 +715,29 @@ fn cell_input(
     fs: &Flowsheet,
     local_inlet: bool,
     label: egui::Id,
-) {
+) -> Option<Response> {
     match cell {
         SpreadsheetCell::Formula(expression) => {
-            ui.add(TextEdit::singleline(expression).hint_text("=2 * (A1 + 3)"))
+            let response = ui
+                .add(TextEdit::singleline(expression).hint_text("=2.5 * (A1 + 3)"))
                 .labelled_by(label);
+            if response.changed() && expression.contains(',') {
+                *expression = expression.replace(',', ".");
+            }
+            Some(response)
         }
-        SpreadsheetCell::Number(value) => {
+        SpreadsheetCell::Number(value) => Some(
             ui.add(crate::units::decimal_drag(ui, value))
-                .labelled_by(label);
-        }
-        SpreadsheetCell::Text(text) => {
+                .labelled_by(label),
+        ),
+        SpreadsheetCell::Text(text) => Some(
             ui.add(TextEdit::multiline(text).desired_rows(1))
-                .labelled_by(label);
+                .labelled_by(label),
+        ),
+        SpreadsheetCell::Specification(input) => {
+            input_choice(ui, address, input, fs);
+            None
         }
-        SpreadsheetCell::Specification(input) => input_choice(ui, address, input, fs),
         SpreadsheetCell::Material { stream, property } => {
             if !local_inlet {
                 let material = fs
@@ -558,7 +746,8 @@ fn cell_input(
                     .collect::<Vec<_>>();
                 stream_choice(ui, address, stream, &material);
             }
-            ComboBox::from_id_salt("property")
+            let previous = *property;
+            let response = ComboBox::from_id_salt("property")
                 .selected_text(property.label())
                 .show_ui(ui, |ui| {
                     for field in MaterialCellProperty::ALL {
@@ -567,6 +756,10 @@ fn cell_input(
                 })
                 .response
                 .accessible_name(format!("{address} material property"));
+            if *property != previous {
+                ui.request_repaint();
+            }
+            Some(response)
         }
         SpreadsheetCell::Energy { stream } => {
             let energy = fs
@@ -575,6 +768,7 @@ fn cell_input(
                 .collect::<Vec<_>>();
             stream_choice(ui, address, stream, &energy);
             ui.label("Duty (W, positive into the destination)");
+            None
         }
     }
 }

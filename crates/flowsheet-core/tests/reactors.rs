@@ -1,8 +1,12 @@
 //! A17 conversion and yield reactors against the independent Cantera
 //! reference (`validation/fixtures/reactions-v1.json`), plus failure paths.
 
+#[path = "support/reaction_setup.rs"]
+mod reaction_setup;
+
 use flowsheet_core::*;
 use property_packages::CubicPackage;
+use reaction_setup::ReactorSetup;
 use serde_json::Value;
 use thermo_data::ComponentDatabase;
 use thermo_models::{CubicModel, CubicVariant};
@@ -63,7 +67,11 @@ fn package(variant: CubicVariant) -> CubicPackage {
 }
 
 /// Feed -> unit -> product, with the given feed state.
-fn line(spec: UnitSpec, kind: UnitKind, feed: &Value) -> (Flowsheet, FeedCompositions, UnitId) {
+fn line(
+    setup: ReactorSetup,
+    kind: UnitKind,
+    feed: &Value,
+) -> (Flowsheet, FeedCompositions, UnitId) {
     let mut fs = Flowsheet::new();
     let f = fs.add_unit(UnitKind::Feed);
     fs.set_spec(
@@ -75,7 +83,7 @@ fn line(spec: UnitSpec, kind: UnitKind, feed: &Value) -> (Flowsheet, FeedComposi
         },
     );
     let r = fs.add_unit(kind);
-    assert!(fs.set_spec(r, spec));
+    setup.apply(&mut fs, r);
     let p = fs.add_unit(UnitKind::Product);
     fs.connect(PortRef::new(f, 0), PortRef::new(r, 0)).unwrap();
     fs.connect(PortRef::new(r, 1), PortRef::new(p, 0)).unwrap();
@@ -101,26 +109,21 @@ fn reaction(r: &Value) -> Reaction {
     }
 }
 
-fn case_spec(case: &Value, thermal: SeparatorThermal) -> (UnitKind, UnitSpec) {
+fn case_spec(case: &Value, thermal: SeparatorThermal) -> (UnitKind, ReactorSetup) {
     let pressure_drop_pa = case["pressure_drop_Pa"].as_f64().unwrap();
     if case["kind"] == "conversion" {
         (
             UnitKind::ConversionReactor,
-            UnitSpec::ConversionReactor {
-                reactions: case["reactions"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(reaction)
-                    .collect(),
+            conversion_setup(
+                case["reactions"].as_array().unwrap().iter().map(reaction),
                 thermal,
                 pressure_drop_pa,
-            },
+            ),
         )
     } else {
         (
             UnitKind::YieldReactor,
-            UnitSpec::YieldReactor {
+            ReactorSetup::from_spec(UnitSpec::YieldReactor {
                 mass_yields: case["mass_yields"]
                     .as_object()
                     .unwrap()
@@ -135,7 +138,8 @@ fn case_spec(case: &Value, thermal: SeparatorThermal) -> (UnitKind, UnitSpec) {
                     .collect(),
                 thermal,
                 pressure_drop_pa,
-            },
+                sizing: None,
+            }),
         )
     }
 }
@@ -328,18 +332,47 @@ fn adiabatic_combustion_beyond_the_package_domain_fails_visibly() {
     assert!(e.message.contains("reactor outlet"), "{}", e.message);
 }
 
-fn conversion(coefficients: &[(&str, f64)], extent: ReactionExtent) -> UnitSpec {
-    UnitSpec::ConversionReactor {
-        reactions: vec![Reaction {
+fn conversion_setup(
+    reactions: impl IntoIterator<Item = Reaction>,
+    thermal: SeparatorThermal,
+    pressure_drop_pa: f64,
+) -> ReactorSetup {
+    let (definitions, extents): (Vec<_>, Vec<_>) = reactions
+        .into_iter()
+        .map(|r| (ReactionDefinition::Conversion(r.coefficients), r.extent))
+        .unzip();
+    let mut setup = ReactorSetup::with_reactions(
+        UnitSpec::ConversionReactor {
+            reaction_set: None,
+            extents: Default::default(),
+            thermal,
+            pressure_drop_pa,
+            sizing: None,
+        },
+        definitions,
+    );
+    let UnitSpec::ConversionReactor {
+        extents: inputs, ..
+    } = &mut setup.spec
+    else {
+        unreachable!()
+    };
+    inputs.extend(setup.library.reactions().keys().copied().zip(extents));
+    setup
+}
+
+fn conversion(coefficients: &[(&str, f64)], extent: ReactionExtent) -> ReactorSetup {
+    conversion_setup(
+        [Reaction {
             coefficients: coefficients
                 .iter()
                 .map(|(id, v)| ((*id).to_owned(), *v))
                 .collect(),
             extent,
         }],
-        thermal: SeparatorThermal::OutletTemperature(Some(500.0)),
-        pressure_drop_pa: 0.0,
-    }
+        SeparatorThermal::OutletTemperature(Some(500.0)),
+        0.0,
+    )
 }
 
 fn key(id: &str, x: f64) -> ReactionExtent {
@@ -381,16 +414,17 @@ fn chemistry_is_checked_against_the_package_before_solving() {
             "\"hydrogen\" is not in the property package",
         ),
         (
-            UnitSpec::YieldReactor {
+            ReactorSetup::from_spec(UnitSpec::YieldReactor {
                 mass_yields: vec![("propane".into(), 1.0)],
                 inerts: vec![],
                 thermal: SeparatorThermal::Adiabatic,
                 pressure_drop_pa: 0.0,
-            },
+                sizing: None,
+            }),
             "\"propane\" is not in the property package",
         ),
     ] {
-        let kind = match spec {
+        let kind = match spec.spec {
             UnitSpec::YieldReactor { .. } => UnitKind::YieldReactor,
             _ => UnitKind::ConversionReactor,
         };
@@ -449,18 +483,28 @@ fn zero_inlet_flow_passes_through_unless_an_extent_or_duty_requires_material() {
 #[test]
 fn reactor_specifications_report_each_problem() {
     use SpecProblem::*;
-    let fields = |spec: UnitSpec| {
-        spec.issues()
+    let fields = |setup: ReactorSetup| {
+        let kind = if matches!(setup.spec, UnitSpec::YieldReactor { .. }) {
+            UnitKind::YieldReactor
+        } else {
+            UnitKind::ConversionReactor
+        };
+        setup
+            .issues(kind)
             .into_iter()
             .map(|i| (i.field, i.problem))
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        fields(UnitKind::ConversionReactor.default_spec()),
-        [("outlet temperature", Missing), ("reactions", Missing)]
+        fields(ReactorSetup::from_spec(
+            UnitKind::ConversionReactor.default_spec()
+        )),
+        [("outlet temperature", Missing), ("reaction set", Missing)]
     );
     assert_eq!(
-        fields(UnitKind::YieldReactor.default_spec()),
+        fields(ReactorSetup::from_spec(
+            UnitKind::YieldReactor.default_spec()
+        )),
         [("outlet temperature", Missing), ("mass yields", Missing)]
     );
     assert_eq!(
@@ -484,12 +528,13 @@ fn reactor_specifications_report_each_problem() {
         [("reaction", NeedsReactantAndProduct), ("extent", Negative)]
     );
     assert_eq!(
-        fields(UnitSpec::YieldReactor {
+        fields(ReactorSetup::from_spec(UnitSpec::YieldReactor {
             mass_yields: vec![("methane".into(), 0.0), ("water".into(), -0.0)],
             inerts: vec!["water".into()],
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: -1.0,
-        }),
+            sizing: None,
+        })),
         [
             ("mass yields", AllZero),
             ("inert component", Duplicate),
@@ -518,15 +563,15 @@ fn reactor_inside_a_recycle_closes_its_reacting_balance() {
     let reactor = fs.add_unit(UnitKind::ConversionReactor);
     let (_, mut spec) = case_spec(&case, SeparatorThermal::OutletTemperature(Some(450.0)));
     if let UnitSpec::ConversionReactor {
-        reactions,
+        extents,
         pressure_drop_pa,
         ..
-    } = &mut spec
+    } = &mut spec.spec
     {
-        reactions[0].extent = key("methane", 0.3);
+        *extents.values_mut().next().unwrap() = key("methane", 0.3);
         *pressure_drop_pa = 0.0;
     }
-    fs.set_spec(reactor, spec);
+    spec.apply(&mut fs, reactor);
     let split = fs.add_unit(UnitKind::Splitter);
     fs.set_spec(
         split,

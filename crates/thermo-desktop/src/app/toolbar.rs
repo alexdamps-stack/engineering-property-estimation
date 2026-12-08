@@ -1,10 +1,10 @@
 use eframe::egui::{
-    Align, Align2, Button, Color32, Key, Layout, Margin, Response, RichText, TextEdit, TextStyle,
-    TextWrapMode, Ui, accesskit::Toggled, vec2,
+    Align, Align2, Button, Color32, Key, Layout, Margin, Response, RichText, ScrollArea, TextEdit,
+    TextStyle, TextWrapMode, Ui, accesskit::Toggled, vec2,
 };
 
 use super::FlowsheetApp;
-use super::commands::{Check, CommandId, set_canvas_zoom};
+use super::commands::{Check, CommandId, active_zoom, set_canvas_zoom};
 use crate::dropdown::{standalone_dropdown, trigger_width};
 use crate::symbols::Theme as Palette;
 use crate::units::{DecimalSeparator, DisplayUnitsExt};
@@ -20,7 +20,8 @@ impl FlowsheetApp {
         if self.dialog_open() || self.editing_project_properties() {
             ui.disable();
         }
-        ui.horizontal_wrapped(|ui| {
+        let short = crate::ui_style::short_workspace(ui);
+        let contents = |ui: &mut Ui| {
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing.x *= 2.0;
             let group = |ui: &mut Ui, width, contents: &mut dyn FnMut(&mut Ui)| {
@@ -63,16 +64,20 @@ impl FlowsheetApp {
                 self.toolbar_button(ui, AutoSolve, "Auto-solve");
             });
 
-            let view_width = width(ui, &["−", "+", "Fit"])
-                + spacing.x
-                + ZOOM_TEXT_WIDTH
-                + f32::from(ZOOM_MARGIN) * 2.0;
-            group(ui, view_width, &mut |ui| {
-                self.toolbar_button(ui, ZoomOut, "−");
-                self.zoom_field(ui);
-                self.toolbar_button(ui, ZoomIn, "+");
-                self.toolbar_button(ui, Fit, "Fit");
-            });
+            let properties = short && self.workspace_tab == super::WorkspaceTab::Properties;
+            let builder = self.workspace_tab == super::WorkspaceTab::ModelBuilder;
+            if !properties {
+                let view_width = width(ui, &["−", "+", "Fit"])
+                    + spacing.x
+                    + ZOOM_TEXT_WIDTH
+                    + f32::from(ZOOM_MARGIN) * 2.0;
+                group(ui, view_width, &mut |ui| {
+                    self.toolbar_button(ui, ZoomOut, "−");
+                    self.zoom_field(ui);
+                    self.toolbar_button(ui, ZoomIn, "+");
+                    self.toolbar_button(ui, Fit, "Fit");
+                });
+            }
 
             let units_width =
                 crate::dropdown::inline_width(ui, "Units:", self.editor.units.label());
@@ -80,15 +85,22 @@ impl FlowsheetApp {
                 crate::panels::units_dropdown(ui, &mut self.editor.units);
             });
 
+            if properties {
+                return;
+            }
+            if builder {
+                ui.label("Graph panels adapt to window width");
+                return;
+            }
             let layout_width = width(ui, &["✔ Inspector", "✔ Palette", "✔ Results"])
                 + trigger_width(ui, LayoutPreset::CanvasOnly.label())
                 + spacing.x;
-            if ui.available_size_before_wrap().x < layout_width {
+            if !short && ui.available_size_before_wrap().x < layout_width {
                 ui.end_row();
             }
             // Keep the entire layout group together and aligned to the trailing edge.
             let gap = ui.available_size_before_wrap().x - layout_width;
-            if gap > 0.0 {
+            if !short && gap > 0.0 {
                 ui.add_space(gap);
             }
             group(ui, layout_width, &mut |ui| {
@@ -108,7 +120,14 @@ impl FlowsheetApp {
                 self.toolbar_button(ui, TogglePalette, "Palette");
                 self.toolbar_button(ui, ToggleResults, "Results");
             });
-        });
+        };
+        if short {
+            ScrollArea::horizontal()
+                .id_salt("short_toolbar")
+                .show(ui, |ui| ui.horizontal(contents));
+        } else {
+            ui.horizontal_wrapped(contents);
+        }
     }
 
     fn toolbar_button(&mut self, ui: &mut Ui, id: CommandId, label: &str) {
@@ -133,8 +152,14 @@ impl FlowsheetApp {
             button = Button::new(RichText::new(label).color(theme.on_accent())).fill(theme.select);
         }
         let response = ui.add_enabled(reason.is_none(), button.wrap_mode(TextWrapMode::Extend));
+        if crate::ui_style::short_workspace(ui) && response.gained_focus() {
+            response.scroll_to_me(None);
+        }
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_label(match id {
+                Fit if self.workspace_tab == super::WorkspaceTab::ModelBuilder => {
+                    "Fit module graph"
+                }
                 ZoomIn | ZoomOut | Fit | CancelSolve => command.label,
                 _ => label,
             });
@@ -151,8 +176,9 @@ impl FlowsheetApp {
         } else {
             response
         };
-        if availability(ui, response, reason.as_deref()).clicked() {
-            command.execute(self, ui.ctx(), None);
+        let response = availability(ui, response, reason.as_deref());
+        if response.clicked() {
+            command.execute(self, ui.ctx(), Some(response.id));
             ui.ctx().request_repaint();
         }
     }
@@ -161,8 +187,7 @@ impl FlowsheetApp {
         let reason = CommandId::ZoomReset.command().disabled_reason(self);
         let value = self.zoom_draft.take();
         let was_edited = value.is_some();
-        let mut text =
-            value.unwrap_or_else(|| format!("{:.0} %", self.editor.viewport.zoom * 100.0));
+        let mut text = value.unwrap_or_else(|| format!("{:.0} %", active_zoom(self) * 100.0));
         let field = ui.add_enabled(
             reason.is_none(),
             TextEdit::singleline(&mut text)
@@ -170,9 +195,17 @@ impl FlowsheetApp {
                 .margin(Margin::symmetric(ZOOM_MARGIN, 0))
                 .align(Align2::CENTER_CENTER),
         );
-        ui.ctx()
-            .accesskit_node_builder(field.id, |node| node.set_label("Zoom percentage"));
+        ui.ctx().accesskit_node_builder(field.id, |node| {
+            node.set_label(if self.workspace_tab == super::WorkspaceTab::ModelBuilder {
+                "Module graph zoom percentage"
+            } else {
+                "Zoom percentage"
+            });
+        });
         let field = availability(ui, field, reason.as_deref());
+        if crate::ui_style::short_workspace(ui) && field.gained_focus() {
+            field.scroll_to_me(None);
+        }
         if field.enabled() && (field.changed() || was_edited) {
             if ui.input(|input| input.key_pressed(Key::Escape)) {
                 field.surrender_focus();

@@ -10,6 +10,7 @@ use flowsheet_core::units::simple_logical::{
 use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId, UnitKind};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::reactor_records::LegacyReactorSpec;
 use crate::records::{CellRecord, KindRecord, SpecRecord};
 use crate::{FeedFractions, PackageSelection, PreparedPackage, Provenance};
 
@@ -263,10 +264,21 @@ fn local_inputs(
     alternate_fp: Option<Fingerprint>,
 ) -> InputNode {
     let u = fs.unit(id).expect("unit");
+    let spec = SpecRecord::from(&u.spec);
+    // Valid sets hash their ordered, resolved chemistry using the format 4
+    // spelling. Migrated current results and unrelated units keep their currency.
+    let spec_text = if let Ok(reactions) = fs.reactions().resolve(&u.spec)
+        && let Some(legacy) = LegacyReactorSpec::from_resolved(spec.clone(), reactions)
+    {
+        serde_json::to_string(&legacy)
+    } else {
+        serde_json::to_string(&spec)
+    }
+    .expect("spec");
     let mut h = Fnv::new();
     h.number(id.0)
         .field(&serde_json::to_string(&KindRecord::from(u.kind)).expect("kind"))
-        .field(&serde_json::to_string(&SpecRecord::from(&u.spec)).expect("spec"))
+        .field(&spec_text)
         .field(&serde_json::to_string(&feeds.get(&id)).expect("feed"));
     if let flowsheet_core::UnitSpec::ParticleFeed(feed) = &u.spec {
         h.field(thermo_models::SOLID_PROPERTIES_REVISION);
@@ -278,6 +290,15 @@ fn local_inputs(
                 );
             }
         }
+    }
+    // The resolved format 4 reactor spelling predates optional batch sizing.
+    if let SpecRecord::Batch {
+        sizing: Some(sizing),
+        ..
+    } = spec
+    {
+        h.field("batch-sizing-v1")
+            .field(&serde_json::to_string(&sizing).expect("batch sizing"));
     }
     if u.kind == UnitKind::StreamCutter
         && let Some(fp) = alternate_fp

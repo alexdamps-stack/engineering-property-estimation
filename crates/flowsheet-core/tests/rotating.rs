@@ -189,6 +189,7 @@ fn machine_for(case: &Value) -> Machine {
             UnitSpec::Expand {
                 pressure: PressureSpec::OutletPressure(Some(p_out)),
                 efficiency,
+                sizing: None,
             },
         ),
         "multistage_compressor" => (
@@ -199,6 +200,7 @@ fn machine_for(case: &Value) -> Machine {
                     outlet_pressure_pa: Some(p_out),
                     efficiency,
                     intercooler_temperature_k: Some(number(&case["intercooler_T"])),
+                    sizing: None,
                 },
             )),
         ),
@@ -515,6 +517,7 @@ fn inlet_phase_rules_and_pressure_direction_fail_explicitly() {
         UnitSpec::Expand {
             pressure: PressureSpec::OutletPressure(Some(3e6)),
             efficiency: 0.8,
+            sizing: None,
         },
     );
     assert!(
@@ -558,6 +561,7 @@ fn intercooler_condensation_and_single_stage_operation() {
                     outlet_pressure_pa: Some(6e6),
                     efficiency: 0.75,
                     intercooler_temperature_k: t,
+                    sizing: None,
                 },
             )),
         )

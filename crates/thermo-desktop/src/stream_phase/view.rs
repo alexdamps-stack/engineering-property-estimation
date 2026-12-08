@@ -6,6 +6,7 @@ use flowsheet_project::Fingerprints;
 use property_packages::{CubicSaturationKind, EnvelopeStop, PhaseEnvelope};
 
 use super::{BRANCHES, STEP_K, Source, StreamPhase, Traces};
+use crate::app::commands::CommandId;
 use crate::canvas::stream_tag_name;
 use crate::editor::Editor;
 use crate::panels::{accessibility_bounds, finish_row, project_section, set_cell_role};
@@ -74,10 +75,8 @@ fn show_source(
         .job
         .as_ref()
         .map(|(key, _)| key.as_ref() == Some(&source.key));
-    let run = ui.add_enabled(
-        phase.job.is_none(),
-        egui::Button::new("Calculate phase plot"),
-    );
+    let command = CommandId::CalculatePhasePlot.command();
+    let run = command.button(ui, command.label, phase.command_reason());
     if run.gained_focus() {
         run.scroll_to_me(None);
     }
@@ -272,6 +271,16 @@ fn chart(
 }
 
 fn results_table(ui: &mut Ui, branches: &[&PhaseEnvelope], units: UnitDisplay, theme: &Theme) {
+    let temperatures = branches
+        .iter()
+        .flat_map(|branch| &branch.points)
+        .map(|point| units.si_to_display(Quantity::Temperature, point.temperature_k));
+    let pressures = branches
+        .iter()
+        .flat_map(|branch| &branch.points)
+        .map(|point| units.si_to_display(Quantity::Pressure, point.pressure_pa));
+    let t_decimals = units.table_decimals(temperatures);
+    let p_decimals = units.table_decimals(pressures);
     egui::Grid::new("phase_plot_data")
         .striped(true)
         .max_col_width((ui.available_width() / 3.0 - 8.0).max(56.0))
@@ -295,10 +304,14 @@ fn results_table(ui: &mut Ui, branches: &[&PhaseEnvelope], units: UnitDisplay, t
             for branch in branches {
                 for (index, point) in branch.points.iter().enumerate() {
                     let name = format!("{} {}", branch_label(branch.kind), index + 1);
-                    let temperature = units
-                        .value(units.si_to_display(Quantity::Temperature, point.temperature_k));
-                    let pressure =
-                        units.value(units.si_to_display(Quantity::Pressure, point.pressure_pa));
+                    let temperature = units.table_value(
+                        units.si_to_display(Quantity::Temperature, point.temperature_k),
+                        t_decimals,
+                    );
+                    let pressure = units.table_value(
+                        units.si_to_display(Quantity::Pressure, point.pressure_pa),
+                        p_decimals,
+                    );
                     let heading = ui
                         .add(Label::new(&name).sense(Sense::focusable_noninteractive()))
                         .accessible_name(name);

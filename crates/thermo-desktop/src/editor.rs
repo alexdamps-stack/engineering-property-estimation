@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Id, Pos2, Rect, Vec2, pos2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::SpreadsheetSpec;
+use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    ConnectError, EditHistory, Flowsheet, PortRef, SpecChangeError, StreamId, UnitId, UnitKind,
-    UnitSpec, UnitStatus,
+    ConnectError, EditHistory, Flowsheet, PortMedium, PortRef, SpecChangeError, StreamId, UnitId,
+    UnitKind, UnitSpec, UnitStatus,
 };
 use flowsheet_project::{
-    CubicVariantChoice, Currency, EditInputs, FeedFractions, Fingerprint, Fingerprints, InputIssue,
-    InventoryControlStudy, PackageSelection, Project, ProjectClipboard, ResultSet, UtilityCatalog,
+    ControlValveSizingBasis, CubicVariantChoice, Currency, EditInputs, EnergyStreamResult,
+    FeedFractions, Fingerprint, Fingerprints, InputIssue, InventoryControlStudy, PackageSelection,
+    Project, ProjectClipboard, ResultSet, StreamResult, UnitResult, UtilityCatalog,
     export_spreadsheet_csv, read_spreadsheet_csv, write_atomically,
 };
 
@@ -74,10 +76,18 @@ pub enum ItemStatus {
     Solved,
     /// Current result with at least one warning.
     Warning,
-    /// The last solve failed at this unit and its inputs are unchanged.
+    /// The last solve failed at the relevant unit and its inputs are unchanged.
     Failed,
     /// A result exists but inputs changed since it was calculated.
     Stale,
+}
+
+#[derive(Default)]
+pub(crate) struct StreamPresentation<'a> {
+    pub(crate) status: Option<ItemStatus>,
+    pub(crate) material: Option<&'a StreamResult>,
+    pub(crate) energy: Option<&'a EnergyStreamResult>,
+    pub(crate) diagnostic: Option<&'a str>,
 }
 
 /// The most recent failed solve attempt.
@@ -87,6 +97,8 @@ pub struct Failure {
     pub unit: Option<UnitId>,
     /// Specification involved in the failure, if known.
     pub field: Option<&'static str>,
+    /// Internal User unit field involved in the failure, if known.
+    pub module_target: Option<flowsheet_core::units::simple_logical::module_assembly::ModuleTarget>,
     /// Fingerprint of that unit's inputs when it failed.
     pub unit_fingerprint: Option<Fingerprint>,
     /// User-facing cause.
@@ -107,10 +119,12 @@ struct ModifiedCache {
     package: Option<PackageSelection>,
     feeds: FeedFractions,
     layout: HashMap<UnitId, Pos2>,
+    module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     units: DisplayUnits,
     results: Option<ResultSet>,
     inventory_control: Option<InventoryControlStudy>,
     utilities: UtilityCatalog,
+    control_valve_sizing: BTreeMap<UnitId, ControlValveSizingBasis>,
     modified: bool,
 }
 
@@ -121,9 +135,11 @@ impl ModifiedCache {
             && self.package == ed.package
             && self.feeds == ed.feeds
             && self.layout == ed.layout
+            && self.module_layout == ed.module_layout
             && self.results == ed.results
             && self.inventory_control == ed.inventory_control
             && self.utilities == ed.utilities
+            && self.control_valve_sizing == ed.control_valve_sizing
     }
 }
 
@@ -165,6 +181,7 @@ pub struct Editor {
     pub(crate) inventory_control_session: InventoryControlSession,
     /// Project utility planning profiles and energy-stream overrides.
     pub utilities: UtilityCatalog,
+    pub(crate) control_valve_sizing: BTreeMap<UnitId, ControlValveSizingBasis>,
     /// Most recent failed solve, if it happened after the last success.
     pub failure: Option<Failure>,
     /// Recalculate automatically after each completed edit.
@@ -173,6 +190,8 @@ pub struct Editor {
     pub path: Option<PathBuf>,
     /// World-space centre of each unit block. Layout is GUI-only data.
     pub layout: HashMap<UnitId, Pos2>,
+    /// Internal module positions, independent of the physical flowsheet.
+    pub(crate) module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
     pub viewport: Viewport,
     /// Primary item for focus and the single-item inspector. Use `select` to replace it.
     pub selection: Option<Selection>,
@@ -218,11 +237,13 @@ impl Default for Editor {
             result_components: None,
             inventory_control: None,
             utilities: UtilityCatalog::default(),
+            control_valve_sizing: BTreeMap::new(),
             inventory_control_session: InventoryControlSession::default(),
             failure: None,
             auto_solve: false,
             path: None,
             layout: HashMap::new(),
+            module_layout: BTreeMap::new(),
             viewport: Viewport::default(),
             selection: None,
             other_selected: BTreeSet::new(),
@@ -448,8 +469,8 @@ impl Editor {
                 |unit| format!("{action} {}", unit.name),
             ),
             [Selection::Stream(id)] => self.fs.stream(*id).map_or_else(
-                || "disconnect stream".into(),
-                |stream| format!("disconnect {}", stream.name),
+                || format!("{action} stream"),
+                |stream| format!("{action} {}", stream.name),
             ),
             _ => format!("{action} selection"),
         };
@@ -459,6 +480,7 @@ impl Editor {
                     Selection::Unit(id) => {
                         inputs.flowsheet.remove_unit(id);
                         inputs.layout.remove(&id);
+                        inputs.module_layout.remove(&id);
                         inputs.feeds.remove(&id);
                     }
                     Selection::Stream(id) => {
@@ -528,9 +550,61 @@ impl Editor {
             return Ok(());
         }
         self.edit(field, |inputs| {
+            if !matches!(
+                &spec,
+                UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+                    _
+                )))
+            ) {
+                inputs.module_layout.remove(&id);
+            }
             inputs.flowsheet.try_set_spec(id, spec)?;
             let tag = &inputs.flowsheet.unit(id).expect("updated unit").name;
             Ok(((), format!("edit {tag} specification")))
+        })
+    }
+
+    pub(crate) fn module_assembly(&self, id: UnitId) -> Option<&ModuleAssemblySpec> {
+        let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
+            assembly,
+        ))) = &self.fs.unit(id)?.spec
+        else {
+            return None;
+        };
+        Some(assembly)
+    }
+
+    pub(crate) fn edit_module_assembly(
+        &mut self,
+        id: UnitId,
+        assembly: ModuleAssemblySpec,
+        positions: BTreeMap<u32, [f32; 2]>,
+        label: &str,
+        field: Option<Id>,
+    ) -> Result<(), String> {
+        assembly
+            .check_storage()
+            .map_err(|error| error.to_string())?;
+        self.edit(field, |inputs| {
+            let spec = UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(
+                UserUnitSpec::ModuleAssembly(assembly),
+            ));
+            if inputs
+                .flowsheet
+                .unit(id)
+                .is_none_or(|unit| unit.spec != spec)
+            {
+                inputs
+                    .flowsheet
+                    .try_set_spec(id, spec)
+                    .map_err(|error| error.to_string())?;
+            }
+            if positions.is_empty() {
+                inputs.module_layout.remove(&id);
+            } else {
+                inputs.module_layout.insert(id, positions);
+            }
+            Ok(((), label.to_owned()))
         })
     }
 
@@ -597,11 +671,13 @@ impl Editor {
             });
         }
         self.fs = project.flowsheet;
+        self.module_layout = project.module_layout;
         self.package = Some(project.package);
         self.feeds = project.feeds;
         self.results = project.results;
         self.inventory_control = project.inventory_control;
         self.utilities = project.utilities;
+        self.control_valve_sizing = project.control_valve_sizing;
         self.units = project.display_units;
         self.fit_requested = true;
     }
@@ -618,10 +694,12 @@ impl Editor {
                 .filter(|(id, _)| self.fs.unit(**id).is_some())
                 .map(|(id, p)| (*id, [p.x, p.y]))
                 .collect(),
+            module_layout: self.module_layout.clone(),
             display_units: self.units,
             results: self.result_values().cloned(),
             inventory_control: self.inventory_control,
             utilities: self.utilities.clone(),
+            control_valve_sizing: self.control_valve_sizing.clone(),
         })
     }
 
@@ -743,10 +821,12 @@ impl Editor {
             package: self.package.clone(),
             feeds: self.feeds.clone(),
             layout: self.layout.clone(),
+            module_layout: self.module_layout.clone(),
             units: self.units,
             results: self.results.clone(),
             inventory_control: self.inventory_control,
             utilities: self.utilities.clone(),
+            control_valve_sizing: self.control_valve_sizing.clone(),
             modified,
         });
         modified
@@ -802,6 +882,21 @@ impl Editor {
         self.results.as_ref()
     }
 
+    pub(crate) fn unit_result_values(&self, id: UnitId, status: ItemStatus) -> Option<&UnitResult> {
+        self.result_values_for_status(status)?.units.get(&id)
+    }
+
+    fn result_values_for_status(&self, status: ItemStatus) -> Option<&ResultSet> {
+        if matches!(
+            status,
+            ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale
+        ) {
+            self.result_values()
+        } else {
+            None
+        }
+    }
+
     /// Display status of a unit.
     pub fn unit_status(&self, id: UnitId, fps: &Fingerprints, issues: &[InputIssue]) -> ItemStatus {
         if self.fs.unit_status(id) != Some(UnitStatus::Ready)
@@ -835,7 +930,7 @@ impl Editor {
     }
 
     fn ready_unit_status(&self, id: UnitId, fps: &Fingerprints) -> ItemStatus {
-        if self.unit_failed(id, fps) {
+        if self.unit_failure(id, fps).is_some() {
             return ItemStatus::Failed;
         }
         let Some(results) = &self.results else {
@@ -860,8 +955,8 @@ impl Editor {
         }
     }
 
-    pub(crate) fn unit_failed(&self, id: UnitId, fps: &Fingerprints) -> bool {
-        self.failure.as_ref().is_some_and(|f| {
+    pub(crate) fn unit_failure(&self, id: UnitId, fps: &Fingerprints) -> Option<&Failure> {
+        self.failure.as_ref().filter(|f| {
             f.unit == Some(id)
                 && f.unit_fingerprint.is_some()
                 && f.unit_fingerprint == fps.units.get(&id).copied()
@@ -870,20 +965,51 @@ impl Editor {
 
     /// Display status of a stream result, or `None` if it has none.
     pub fn stream_status(&self, id: StreamId, fps: &Fingerprints) -> Option<ItemStatus> {
-        let results = self.results.as_ref()?;
-        match results.stream_currency(&self.fs, id, fps) {
-            // Energy streams carry no warnings.
+        self.stream_presentation(id, fps).status
+    }
+
+    /// Resolve validity, displayable values and the failure cause together.
+    pub(crate) fn stream_presentation(
+        &self,
+        id: StreamId,
+        fps: &Fingerprints,
+    ) -> StreamPresentation<'_> {
+        let Some(stream) = self.fs.stream(id) else {
+            return StreamPresentation::default();
+        };
+        let failure = self.unit_failure(stream.from.unit, fps).or_else(|| {
+            self.unit_failure(stream.to.unit, fps)
+                .filter(|_| self.fs.stream_medium(id) == Some(PortMedium::Energy))
+        });
+        if let Some(failure) = failure {
+            return StreamPresentation {
+                status: Some(ItemStatus::Failed),
+                diagnostic: Some(&failure.message),
+                ..Default::default()
+            };
+        }
+        let Some(results) = &self.results else {
+            return StreamPresentation::default();
+        };
+        let status = match results.stream_currency(&self.fs, id, fps) {
             Currency::Current
                 if results
                     .streams
                     .get(&id)
-                    .is_none_or(|r| r.warnings.is_empty()) =>
+                    .is_some_and(|r| !r.warnings.is_empty()) =>
             {
-                Some(ItemStatus::Solved)
+                ItemStatus::Warning
             }
-            Currency::Current => Some(ItemStatus::Warning),
-            Currency::Stale => Some(ItemStatus::Stale),
-            Currency::Missing => None,
+            Currency::Current => ItemStatus::Solved,
+            Currency::Stale => ItemStatus::Stale,
+            Currency::Missing => return StreamPresentation::default(),
+        };
+        let values = self.result_values_for_status(status);
+        StreamPresentation {
+            status: Some(status),
+            material: values.and_then(|r| r.streams.get(&id)),
+            energy: values.and_then(|r| r.energy_streams.get(&id)),
+            diagnostic: None,
         }
     }
 
@@ -1014,6 +1140,7 @@ impl Editor {
                 self.failure = Some(Failure {
                     unit: f.unit,
                     field: f.field,
+                    module_target: f.module_target,
                     unit_fingerprint: f.unit.and_then(|u| job.inputs.units.get(&u).copied()),
                     message: f.message,
                     inputs: job.inputs.combined(),
@@ -1264,6 +1391,15 @@ mod tests {
         assert_eq!(ed.unit_status(valve, &fps, &[]), ItemStatus::Failed);
         let failure = ed.failure.as_ref().unwrap();
         assert!(failure.message.contains("V-100"));
+        let inlet = ed.fs.stream_at(PortRef::new(valve, 0)).unwrap().id;
+        let outlet = ed.fs.stream_at(PortRef::new(valve, 1)).unwrap().id;
+        let presented = ed.stream_presentation(outlet, &fps);
+        assert_eq!(presented.status, Some(ItemStatus::Failed));
+        assert_eq!(presented.diagnostic, Some(failure.message.as_str()));
+        assert!(presented.material.is_none());
+        assert!(ed.results.as_ref().unwrap().streams.contains_key(&outlet));
+        assert!(ed.stream_presentation(inlet, &fps).material.is_some());
+        assert_eq!(ed.stream_status(inlet, &fps), Some(ItemStatus::Solved));
         let mixer = ed
             .fs
             .units()

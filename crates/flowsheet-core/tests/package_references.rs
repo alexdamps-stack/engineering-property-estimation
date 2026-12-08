@@ -150,6 +150,7 @@ fn machine(
             UnitSpec::Expand {
                 pressure: PressureSpec::OutletPressure(Some(p_out)),
                 efficiency,
+                sizing: None,
             },
         ),
         other => panic!("unknown machine {other}"),

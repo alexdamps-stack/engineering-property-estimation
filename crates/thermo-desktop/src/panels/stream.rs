@@ -4,9 +4,7 @@ use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::{StreamResult, format_utc};
 
-use super::presentation::{
-    StreamProperty, component_names, duty_text, fraction_text, stream_result,
-};
+use super::presentation::{StreamProperty, component_names, duty_text, fraction_text};
 use super::{result_value, result_warning, stale_notice};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
@@ -43,8 +41,12 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
             ui.end_row();
         });
     let fps = ed.fingerprints();
-    if !stream_result(ed, id, &fps)
-        .is_some_and(|(_, r)| r.state.is_none() && !r.particle_populations.is_empty())
+    let status = ed.stream_status(id, &fps);
+    if status != Some(ItemStatus::Failed)
+        && !ed
+            .stream_presentation(id, &fps)
+            .material
+            .is_some_and(|r| r.state.is_none() && !r.particle_populations.is_empty())
     {
         crate::stream_phase::show(ui, ed, id, &fps);
     }
@@ -53,11 +55,16 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let components = component_names(ed);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let stale = ed.stream_status(id, &fps) == Some(ItemStatus::Stale);
+        let stale = status == Some(ItemStatus::Stale);
         if stale {
             stale_notice(ui, ed);
         }
-        let Some((_, r)) = stream_result(ed, id, &fps) else {
+        let result = ed.stream_presentation(id, &fps);
+        if let Some(reason) = result.diagnostic {
+            ui.label(reason);
+            return;
+        }
+        let Some(r) = result.material else {
             if stale {
                 ui.label("Solve again to calculate values for the updated components.");
             } else {
@@ -109,10 +116,18 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                     ui.strong(&p.label);
                 }
                 ui.end_row();
-                ui.label("Fraction");
+                ui.label(format!(
+                    "Phase mole fraction ({})",
+                    u.fraction_symbol("mol/mol")
+                ));
                 ui.label("");
                 for p in &s.phases {
-                    result_value(ui, u.value(p.fraction), stale);
+                    let text = if p.label.eq_ignore_ascii_case("supercritical") {
+                        "Unavailable".into()
+                    } else {
+                        u.value(u.si_to_display(Quantity::Fraction, p.fraction))
+                    };
+                    result_value(ui, text, stale);
                 }
                 ui.end_row();
                 ui.label(format!("Density, {}", u.symbol(Quantity::Density)));
@@ -149,7 +164,10 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                     ui.end_row();
                 }
                 for (i, c) in components.iter().enumerate() {
-                    ui.label(format!("x {c}"));
+                    ui.label(format!(
+                        "{c} mole fraction ({})",
+                        u.fraction_symbol("mol/mol")
+                    ));
                     result_value(ui, fraction_text(&s.mole_fractions, i, u), stale);
                     for p in &s.phases {
                         result_value(ui, fraction_text(&p.mole_fractions, i, u), stale);
@@ -165,11 +183,15 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                 let p = r.provenance.as_ref().unwrap_or(&results.provenance);
                 if let Some(r) = &results.recycle {
                     ui.label(format!(
-                        "Recycle: {} iterations, max scaled residual {:.2e}",
-                        r.iterations, r.max_scaled_residual
+                        "Recycle: {} iterations, max scaled residual {}",
+                        r.iterations,
+                        u.decimal().format(format!("{:.2e}", r.max_scaled_residual))
                     ));
                     for (id, residual) in &r.tears {
-                        ui.label(format!("Tear S{id}: {residual:.2e}"));
+                        ui.label(format!(
+                            "Tear S{id}: {}",
+                            u.decimal().format(format!("{residual:.2e}"))
+                        ));
                     }
                 }
                 ui.label(format!("Model {} ({})", p.model, p.model_version));
@@ -376,7 +398,12 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
         if stale {
             stale_notice(ui, ed);
         }
-        let Some(r) = ed.result_values().and_then(|r| r.energy_streams.get(&id)) else {
+        let result = ed.stream_presentation(id, &fps);
+        if let Some(reason) = result.diagnostic {
+            ui.label(reason);
+            return;
+        }
+        let Some(r) = result.energy else {
             ui.label(RichText::new("Not solved — no values.").weak());
             return;
         };
@@ -388,15 +415,14 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
                 ui.end_row();
             });
     });
-    let current_duty = ed
-        .result_values()
-        .and_then(|results| results.energy_streams.get(&id))
-        .filter(|_| {
-            status == Some(ItemStatus::Solved)
-                && !ed.unit_failed(from_unit, &fps)
-                && !ed.unit_failed(to_unit, &fps)
-        });
-    super::energy::utility_results(ui, ed, id, &fps, current_duty);
+    let result = ed.stream_presentation(id, &fps);
+    if result.diagnostic.is_none() {
+        let current_duty = result
+            .energy
+            .filter(|_| result.status == Some(ItemStatus::Solved));
+        super::energy::utility_results(ui, ed, id, &fps, current_duty);
+    }
+    super::energy::cooler_sizing::show(ui, ed, id, &fps);
     ui.add_space(12.0);
 }
 

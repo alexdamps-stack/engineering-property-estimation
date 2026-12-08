@@ -22,10 +22,12 @@ pub mod dynamics;
 mod edit;
 mod engine;
 mod flowsheet;
+mod kinetic_units;
 pub mod liquid_volume;
 mod numerics;
 mod particles;
 mod reaction;
+mod reaction_library;
 mod reactors;
 mod recycle;
 mod unit;
@@ -34,8 +36,14 @@ mod utility;
 
 pub use edit::{EditHistory, UnitClipboard};
 pub use engine::*;
+pub use kinetic_units::KineticUnits;
 pub use particles::*;
 pub use reaction::{ReactionBalance, ReactionComponentFlow, ReactionDetail, ReactionTerms};
+pub use reaction_library::*;
+pub use reactors::{
+    BatchPeakSource, BatchSizingResult, BatchSizingSpec, BatchVolumeBasis, EquilibriumCheck,
+    KineticCheck,
+};
 pub use recycle::*;
 pub use utility::UtilityService;
 

@@ -2,8 +2,12 @@
 //! Cantera/SciPy reference (`validation/fixtures/reactors-v1.json`), plus
 //! consistency and failure tests.
 
+#[path = "support/reaction_setup.rs"]
+mod reaction_setup;
+
 use flowsheet_core::*;
 use property_packages::CubicPackage;
+use reaction_setup::ReactorSetup;
 use serde_json::Value;
 use thermo_data::ComponentDatabase;
 use thermo_models::{CubicModel, CubicVariant};
@@ -62,7 +66,11 @@ fn package(variant: CubicVariant) -> CubicPackage {
     )
 }
 
-fn line(spec: UnitSpec, kind: UnitKind, feed: &Value) -> (Flowsheet, FeedCompositions, UnitId) {
+fn line(
+    setup: ReactorSetup,
+    kind: UnitKind,
+    feed: &Value,
+) -> (Flowsheet, FeedCompositions, UnitId) {
     let mut fs = Flowsheet::new();
     let f = fs.add_unit(UnitKind::Feed);
     fs.set_spec(
@@ -74,7 +82,7 @@ fn line(spec: UnitSpec, kind: UnitKind, feed: &Value) -> (Flowsheet, FeedComposi
         },
     );
     let r = fs.add_unit(kind);
-    assert!(fs.set_spec(r, spec));
+    setup.apply(&mut fs, r);
     let p = fs.add_unit(UnitKind::Product);
     fs.connect(PortRef::new(f, 0), PortRef::new(r, 0)).unwrap();
     fs.connect(PortRef::new(r, 1), PortRef::new(p, 0)).unwrap();
@@ -100,12 +108,12 @@ fn equilibrium_spec(
     case: &Value,
     thermal: SeparatorThermal,
     fugacity: FugacityBasis,
-) -> (UnitKind, UnitSpec) {
+) -> (UnitKind, ReactorSetup) {
     let pressure_drop_pa = case["pressure_drop_Pa"].as_f64().unwrap();
     if case["kind"] == "gibbs" {
         (
             UnitKind::GibbsReactor,
-            UnitSpec::GibbsReactor {
+            ReactorSetup::from_spec(UnitSpec::GibbsReactor {
                 inerts: case["inerts"]
                     .as_array()
                     .unwrap()
@@ -115,13 +123,19 @@ fn equilibrium_spec(
                 equilibrium: ideal(fugacity, case),
                 thermal,
                 pressure_drop_pa,
-            },
+            }),
         )
     } else {
         (
             UnitKind::EquilibriumReactor,
-            UnitSpec::EquilibriumReactor {
-                reactions: case["reactions"]
+            ReactorSetup::with_reactions(
+                UnitSpec::EquilibriumReactor {
+                    reaction_set: None,
+                    equilibrium: ideal(fugacity, case),
+                    thermal,
+                    pressure_drop_pa,
+                },
+                case["reactions"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -137,11 +151,8 @@ fn equilibrium_spec(
                             }),
                         },
                     })
-                    .collect(),
-                equilibrium: ideal(fugacity, case),
-                thermal,
-                pressure_drop_pa,
-            },
+                    .map(ReactionDefinition::Equilibrium),
+            ),
         )
     }
 }
@@ -174,6 +185,7 @@ fn kinetics(case: &Value) -> Kinetics {
             .unwrap()
             .iter()
             .map(|r| KineticReaction {
+                orders_from_stoichiometry: false,
                 coefficients: pairs(&r["coefficients"]),
                 phase: ReactingPhase::Vapor,
                 basis: match r["basis"].as_str().unwrap() {
@@ -219,13 +231,18 @@ fn kinetics(case: &Value) -> Kinetics {
     }
 }
 
-fn kinetic_spec(case: &Value) -> (UnitKind, UnitSpec) {
+fn kinetic_spec(case: &Value) -> (UnitKind, ReactorSetup) {
     let k = kinetics(case);
-    match case["kind"].as_str().unwrap() {
+    let kinetics = KineticOptions {
+        catalyst_bulk_density_kg_m3: k.catalyst_bulk_density_kg_m3,
+        liquid_volume: k.liquid_volume,
+    };
+    let (kind, spec) = match case["kind"].as_str().unwrap() {
         "cstr" => (
             UnitKind::Cstr,
             UnitSpec::Cstr {
-                kinetics: k,
+                reaction_set: None,
+                kinetics,
                 volume_m3: case["volume_m3"].as_f64(),
                 thermal: SeparatorThermal::OutletTemperature(case["outlet_temperature_K"].as_f64()),
                 pressure_drop_pa: case["pressure_drop_Pa"].as_f64().unwrap(),
@@ -234,7 +251,8 @@ fn kinetic_spec(case: &Value) -> (UnitKind, UnitSpec) {
         "pfr" => (
             UnitKind::PlugFlowReactor,
             UnitSpec::PlugFlow {
-                kinetics: k,
+                reaction_set: None,
+                kinetics,
                 length_m: case["length_m"].as_f64(),
                 diameter_m: case["diameter_m"].as_f64(),
                 thermal: PlugFlowThermal::Isothermal(case["temperature_K"].as_f64()),
@@ -244,12 +262,21 @@ fn kinetic_spec(case: &Value) -> (UnitKind, UnitSpec) {
         _ => (
             UnitKind::BatchReactor,
             UnitSpec::Batch {
-                kinetics: k,
+                reaction_set: None,
+                kinetics,
                 reaction_time_s: case["reaction_time_s"].as_f64(),
                 thermal: BatchThermal::Isothermal(case["temperature_K"].as_f64()),
+                sizing: None,
             },
         ),
-    }
+    };
+    (
+        kind,
+        ReactorSetup::with_reactions(
+            spec,
+            k.reactions.into_iter().map(ReactionDefinition::Kinetic),
+        ),
+    )
 }
 
 fn outlet<'a>(fs: &Flowsheet, r: &'a Calculation, unit: UnitId) -> &'a MaterialStream {
@@ -272,7 +299,7 @@ fn residual_flow(s: &MaterialStream) -> f64 {
 
 /// Solves one fixture case and compares flows, extents, standard heat of
 /// reaction and the ideal-gas duty.
-fn check(case: &Value, kind: UnitKind, spec: UnitSpec, pkg: &CubicPackage, flow_key: &str) {
+fn check(case: &Value, kind: UnitKind, spec: ReactorSetup, pkg: &CubicPackage, flow_key: &str) {
     let fx = fixture();
     let flow_tol = fx["tolerances"][flow_key].as_f64().unwrap();
     let duty_tol = fx["tolerances"]["duty_relative"].as_f64().unwrap();
@@ -338,6 +365,84 @@ fn standard_gibbs_energies_match_cantera() {
 }
 
 #[test]
+fn equilibrium_checks_match_cantera_and_the_correlation_fixture() {
+    let fx = fixture();
+    let pkg = package(CubicVariant::PengRobinson);
+    let shift = EquilibriumReaction {
+        coefficients: pairs(&fx["equilibrium_cases"][1]["reactions"][0]["coefficients"]),
+        constant: EquilibriumConstant::GibbsEnergy,
+    };
+    for (t, key) in [(300.0, "300.0"), (450.0, "450.0"), (600.0, "600.0")] {
+        let expected_g: f64 = shift
+            .coefficients
+            .iter()
+            .map(|(id, nu)| {
+                nu * fx["standard_gibbs_energy_J_per_mol"][id][key]
+                    .as_f64()
+                    .unwrap()
+            })
+            .sum();
+        let expected_k = (-expected_g / (thermo_types::MOLAR_GAS_CONSTANT * t)).exp();
+        let check = shift.check_at(&pkg, t).unwrap();
+        assert!((check.delta_g_j_mol.unwrap() - expected_g).abs() < 4e-6);
+        assert!((check.k.unwrap() / expected_k - 1.0).abs() < 2e-9);
+    }
+    assert!(shift.check_at(&pkg, 100.0).is_err());
+    let case = &fx["equilibrium_cases"][2]["reactions"][0];
+    let correlation = EquilibriumReaction {
+        coefficients: pairs(&case["coefficients"]),
+        constant: EquilibriumConstant::Correlation(Correlation {
+            a: case["constant"]["a"].as_f64().unwrap(),
+            b: case["constant"]["b"].as_f64().unwrap(),
+            ..Default::default()
+        }),
+    };
+    let check = correlation.check_at(&pkg, 500.0).unwrap();
+    assert!((check.ln_k + 2.4).abs() < 1e-14);
+    assert!((check.k.unwrap() - 0.090_717_953_289_412_5).abs() < 1e-15);
+    assert!((check.delta_g_j_mol.unwrap() - 9_977.355_141_783_887).abs() < 1e-8);
+}
+
+#[test]
+fn kinetic_checks_use_the_fixture_rate_laws_and_report_unavailable_values() {
+    let fx = fixture();
+    let cstr = kinetics(&fx["kinetic_cases"][0]);
+    let mut law = cstr.reactions[0].rate.clone();
+    let check = law.check_at(500.0).unwrap();
+    assert_eq!(check.forward.unwrap(), 2e-11);
+    assert_eq!(check.reverse.unwrap().unwrap(), 2e-12);
+    assert!((check.ratio.unwrap().unwrap() - 10.0).abs() < 1e-14);
+    let check = law.check_at(550.0).unwrap();
+    assert!((check.forward.unwrap() - 5.968_718_372_608_707e-11).abs() < 1e-25);
+    assert!((check.reverse.unwrap().unwrap() - 1.150_248_678_203_856_6e-11).abs() < 1e-25);
+
+    let pfr = kinetics(&fx["kinetic_cases"][1]);
+    let check = pfr.reactions[1].rate.check_at(560.0).unwrap();
+    assert_eq!(check.kinetic_factor.unwrap().unwrap(), 0.001);
+    assert!((check.forward.unwrap() - 1.026_187_963_170_189e-13).abs() < 1e-27);
+    assert!(check.reverse.is_none());
+
+    let RateLaw::PowerLaw { forward, reverse } = &mut law else {
+        unreachable!();
+    };
+    forward.constant.pre_exponential = None;
+    reverse.as_mut().unwrap().constant.pre_exponential = Some(0.0);
+    let check = law.check_at(500.0).unwrap();
+    assert!(check.forward.unwrap_err().contains("k0"));
+    assert_eq!(check.reverse.unwrap().unwrap(), 0.0);
+    assert!(check.ratio.unwrap().is_err());
+    let RateLaw::PowerLaw { forward, .. } = &mut law else {
+        unreachable!();
+    };
+    forward.constant.pre_exponential = Some(2e-11);
+    assert_eq!(
+        law.check_at(500.0).unwrap().ratio.unwrap().unwrap_err(),
+        "reverse rate constant is zero"
+    );
+    assert!(law.check_at(0.0).is_err());
+}
+
+#[test]
 fn equilibrium_and_gibbs_reactors_match_the_independent_reference() {
     for variant in [
         CubicVariant::PengRobinson,
@@ -364,6 +469,50 @@ fn kinetic_reactors_match_the_independent_reference() {
         let (kind, spec) = kinetic_spec(case);
         check(case, kind, spec, &pkg, "kinetic_flow_relative");
     }
+}
+
+#[test]
+fn stoichiometric_and_explicit_orders_solve_bit_identically() {
+    let cases = fixture();
+    let case = &cases["kinetic_cases"][0];
+    let (kind, spec) = kinetic_spec(case);
+    let (mut fs, feeds, unit) = line(spec, kind, &case["feed"]);
+    let pkg = package(CubicVariant::PengRobinson);
+    let explicit = fs.solve(&pkg, &feeds).unwrap();
+
+    let mut library = fs.reactions().clone();
+    let id = *library.reactions().keys().next().unwrap();
+    let ReactionDefinition::Kinetic(r) = &mut library.reaction_mut(id).unwrap().definition else {
+        unreachable!()
+    };
+    let RateLaw::PowerLaw {
+        forward,
+        reverse: Some(reverse),
+    } = &mut r.rate
+    else {
+        unreachable!()
+    };
+    // Omit both explicit lists so a solver that ignores the flag gives a different result.
+    forward.orders.clear();
+    reverse.orders.clear();
+    r.orders_from_stoichiometry = true;
+    fs.set_reactions(library);
+    let derived = fs.solve(&pkg, &feeds).unwrap();
+
+    let bits = |calculation: &Calculation| {
+        let out = outlet(&fs, calculation, unit);
+        let reactor = &calculation.units[&unit];
+        let reaction = reactor.balance.as_ref().unwrap().reaction.as_ref().unwrap();
+        (
+            out.component_flows_mol_s(components().len())
+                .into_iter()
+                .map(f64::to_bits)
+                .collect::<Vec<_>>(),
+            reactor.duty_w.to_bits(),
+            reaction.terms.extents_mol_s[0].to_bits(),
+        )
+    };
+    assert_eq!(bits(&explicit), bits(&derived));
 }
 
 /// Package fugacities satisfy the equilibrium condition at the outlet, and
@@ -402,7 +551,7 @@ fn package_fugacity_equilibrium_satisfies_the_equilibrium_condition() {
 fn adiabatic_and_duty_specifications_close_the_energy_balance() {
     let pkg = package(CubicVariant::PengRobinson);
     let fx = fixture();
-    type SpecFor = Box<dyn Fn(SeparatorThermal) -> UnitSpec>;
+    type SpecFor = Box<dyn Fn(SeparatorThermal) -> ReactorSetup>;
     let cases: Vec<(UnitKind, SpecFor, Value)> = vec![
         {
             let c = fx["equilibrium_cases"][1].clone();
@@ -427,19 +576,13 @@ fn adiabatic_and_duty_specifications_close_the_energy_balance() {
             let cc = c.clone();
             (
                 UnitKind::Cstr,
-                Box::new(move |th| match kinetic_spec(&cc).1 {
-                    UnitSpec::Cstr {
-                        kinetics,
-                        volume_m3,
-                        pressure_drop_pa,
-                        ..
-                    } => UnitSpec::Cstr {
-                        kinetics,
-                        volume_m3,
-                        thermal: th,
-                        pressure_drop_pa,
-                    },
-                    _ => unreachable!(),
+                Box::new(move |th| {
+                    let (_, mut setup) = kinetic_spec(&cc);
+                    let UnitSpec::Cstr { thermal, .. } = &mut setup.spec else {
+                        unreachable!()
+                    };
+                    *thermal = th;
+                    setup
                 }),
                 c,
             )
@@ -493,21 +636,13 @@ fn adiabatic_and_duty_specifications_close_the_energy_balance() {
 fn plug_flow_thermal_modes_are_consistent() {
     let pkg = package(CubicVariant::PengRobinson);
     let case = fixture()["kinetic_cases"][1].clone();
-    let with = |thermal| match kinetic_spec(&case).1 {
-        UnitSpec::PlugFlow {
-            kinetics,
-            length_m,
-            diameter_m,
-            pressure_drop_pa,
-            ..
-        } => UnitSpec::PlugFlow {
-            kinetics,
-            length_m,
-            diameter_m,
-            thermal,
-            pressure_drop_pa,
-        },
-        _ => unreachable!(),
+    let with = |choice| {
+        let (_, mut setup) = kinetic_spec(&case);
+        let UnitSpec::PlugFlow { thermal, .. } = &mut setup.spec else {
+            unreachable!()
+        };
+        *thermal = choice;
+        setup
     };
     let solve = |thermal| {
         let (fs, feeds, unit) = line(with(thermal), UnitKind::PlugFlowReactor, &case["feed"]);
@@ -549,31 +684,52 @@ fn reactor_model_failures_are_reported() {
         SeparatorThermal::OutletTemperature(Some(520.0)),
         FugacityBasis::IdealGas,
     );
-    if let UnitSpec::EquilibriumReactor { reactions, .. } = &mut spec {
-        let mut double = reactions[0].clone();
-        for c in &mut double.coefficients {
-            c.1 *= 2.0;
-        }
-        reactions.push(double);
+    let (_, Some(set)) = spec.spec.reaction_set().unwrap() else {
+        unreachable!()
+    };
+    let first = spec.library.sets()[&set].reactions[0];
+    let ReactionDefinition::Equilibrium(mut double) =
+        spec.library.reactions()[&first].definition.clone()
+    else {
+        unreachable!()
+    };
+    for c in &mut double.coefficients {
+        c.1 *= 2.0;
     }
+    let id = spec
+        .library
+        .add_reaction(NamedReaction {
+            source: None,
+            name: "Dependent reaction".into(),
+            definition: ReactionDefinition::Equilibrium(double),
+        })
+        .unwrap();
+    spec.library.include(set, id);
     let (fs, feeds, _) = line(spec, kind, &case["feed"]);
     let e = fs.solve(&pkg, &feeds).unwrap_err();
     assert!(e.message.contains("linearly dependent"), "{}", e.message);
     // Catalyst-mass rates need a bulk density.
     let k = fixture()["kinetic_cases"][1].clone();
-    let (_, mut spec) = kinetic_spec(&k);
-    if let UnitSpec::PlugFlow { kinetics, .. } = &mut spec {
+    let (kind, mut spec) = kinetic_spec(&k);
+    if let UnitSpec::PlugFlow { kinetics, .. } = &mut spec.spec {
         kinetics.catalyst_bulk_density_kg_m3 = None;
     }
     assert!(
-        spec.issues()
+        spec.issues(kind)
             .iter()
             .any(|i| i.field == "catalyst bulk density" && i.problem == SpecProblem::Missing)
     );
+    let (kind, mut spec) = kinetic_spec(&fixture()["kinetic_cases"][0]);
+    if let UnitSpec::Cstr { kinetics, .. } = &mut spec.spec {
+        kinetics.catalyst_bulk_density_kg_m3 = Some(0.0);
+    }
+    assert!(spec.issues(kind).is_empty());
     // An order on a component that is not in the package.
     let (kind, mut spec) = kinetic_spec(&fixture()["kinetic_cases"][0]);
-    if let UnitSpec::Cstr { kinetics, .. } = &mut spec
-        && let RateLaw::PowerLaw { forward, .. } = &mut kinetics.reactions[0].rate
+    let first = *spec.library.reactions().keys().next().unwrap();
+    if let ReactionDefinition::Kinetic(reaction) =
+        &mut spec.library.reaction_mut(first).unwrap().definition
+        && let RateLaw::PowerLaw { forward, .. } = &mut reaction.rate
     {
         forward.orders.push(("ammonia".into(), 1.0));
     }
@@ -591,15 +747,15 @@ fn reactor_model_failures_are_reported() {
 fn defaults_list_the_required_inputs() {
     use SpecProblem::Missing;
     let fields = |kind: UnitKind| {
-        kind.default_spec()
-            .issues()
+        ReactorSetup::from_spec(kind.default_spec())
+            .issues(kind)
             .into_iter()
             .map(|i| (i.field, i.problem))
             .collect::<Vec<_>>()
     };
     assert_eq!(
         fields(UnitKind::EquilibriumReactor),
-        [("outlet temperature", Missing), ("reactions", Missing)]
+        [("outlet temperature", Missing), ("reaction set", Missing)]
     );
     assert_eq!(
         fields(UnitKind::GibbsReactor),
@@ -610,7 +766,7 @@ fn defaults_list_the_required_inputs() {
         [
             ("volume", Missing),
             ("outlet temperature", Missing),
-            ("reactions", Missing)
+            ("reaction set", Missing)
         ]
     );
     assert_eq!(
@@ -619,7 +775,7 @@ fn defaults_list_the_required_inputs() {
             ("length", Missing),
             ("diameter", Missing),
             ("temperature", Missing),
-            ("reactions", Missing)
+            ("reaction set", Missing)
         ]
     );
     assert_eq!(
@@ -627,7 +783,7 @@ fn defaults_list_the_required_inputs() {
         [
             ("reaction time", Missing),
             ("temperature", Missing),
-            ("reactions", Missing)
+            ("reaction set", Missing)
         ]
     );
 }

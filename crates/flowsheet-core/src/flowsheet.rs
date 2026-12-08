@@ -1,6 +1,6 @@
 //! Flowsheet topology: units, streams, and structural diagnostics.
 
-use crate::UtilityService;
+use crate::{ReactionLibrary, UtilityService};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
@@ -8,9 +8,10 @@ use crate::unit::{
     EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue, SpecProblem, Unit, UnitId,
     UnitKind, UnitSpec, ports_for,
 };
+use crate::units::SimpleLogicalSpec;
 use crate::units::simple_logical::{
     AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CalculatorSpec, LinkPlan, SetSource,
-    SetSpec, SpreadsheetCell, SpreadsheetSpec,
+    SetSpec, SpreadsheetCell, SpreadsheetSpec, UserUnitSpec,
 };
 
 /// Largest persisted unit or stream identifier: 2^53 − 1, the upper end of
@@ -183,6 +184,11 @@ pub enum DiagnosticKind {
     MissingSpecification(UnitId, Vec<&'static str>),
     /// A specified value is outside its admissible range.
     InvalidSpecification(UnitId, SpecIssue),
+    /// A module field caused a User unit calculation to fail.
+    ModuleAssembly(
+        UnitId,
+        crate::units::simple_logical::module_assembly::ModuleTarget,
+    ),
     /// A Balance audit reference cannot be used.
     InvalidBalanceReference(UnitId),
     /// A cycle requires the tear-stream solver rather than the acyclic API.
@@ -235,6 +241,7 @@ pub enum UnitStatus {
 /// GUI-independent flowsheet topology and specifications.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flowsheet {
+    reactions: ReactionLibrary,
     units: BTreeMap<UnitId, Unit>,
     link_unit_ids: BTreeSet<UnitId>,
     streams: BTreeMap<StreamId, Stream>,
@@ -261,11 +268,39 @@ impl Flowsheet {
         snapshot.revision = self.revision + 1;
         snapshot.next_unit = snapshot.next_unit.max(self.next_unit);
         snapshot.next_stream = snapshot.next_stream.max(self.next_stream);
+        snapshot.reactions.preserve_allocations(&self.reactions);
         for (&series, &count) in &self.tag_counters {
             let counter = snapshot.tag_counters.entry(series).or_default();
             *counter = (*counter).max(count);
         }
         *self = snapshot;
+    }
+
+    /// Project reaction library, shared by all reactor specifications.
+    pub fn reactions(&self) -> &ReactionLibrary {
+        &self.reactions
+    }
+
+    /// Replace the reaction library as one flowsheet edit.
+    pub fn set_reactions(&mut self, mut reactions: ReactionLibrary) {
+        reactions.preserve_allocations(&self.reactions);
+        for unit in self.units.values() {
+            reactions.reserve_references(&unit.spec);
+        }
+        if reactions != self.reactions {
+            self.reactions = reactions;
+            self.revision += 1;
+        }
+    }
+
+    /// Local specification issues including references to shared reactions.
+    pub fn spec_issues(&self, unit: &Unit) -> Vec<SpecIssue> {
+        let mut issues = unit.issues();
+        match self.reactions.resolve(&unit.spec) {
+            Ok(reactions) => reactions.issues(&mut issues),
+            Err(issue) => issues.push(issue),
+        }
+        issues
     }
 
     /// Units in identifier order.
@@ -335,11 +370,13 @@ impl Flowsheet {
     pub fn same_calculation_inputs(&self, other: &Flowsheet) -> bool {
         self.units.len() == other.units.len()
             && self.streams.len() == other.streams.len()
-            && self
-                .units
-                .values()
-                .zip(other.units.values())
-                .all(|(a, b)| a.id == b.id && a.kind == b.kind && a.spec == b.spec)
+            && self.units.values().zip(other.units.values()).all(|(a, b)| {
+                a.id == b.id
+                    && a.kind == b.kind
+                    && a.spec == b.spec
+                    && (a.spec.reaction_set().is_none()
+                        || self.reactions.resolve(&a.spec) == other.reactions.resolve(&b.spec))
+            })
             && self
                 .streams
                 .values()
@@ -459,6 +496,7 @@ impl Flowsheet {
                 s.from.port = index;
             }
         }
+        self.reactions.reserve_references(&spec);
         self.units.get_mut(&id).expect("unit").spec = spec;
         self.revision += 1;
         Ok(())
@@ -583,6 +621,7 @@ impl Flowsheet {
                 return Err(RestoreError::SpecKindMismatch(unit.id));
             }
             fs.next_unit = fs.next_unit.max(unit.id.0);
+            fs.reactions.reserve_references(&unit.spec);
             // A deleted stream must stay unresolved after saving and
             // reopening the project, even if new streams are connected.
             if let Some(spec) = SpreadsheetSpec::for_report(&unit.spec) {
@@ -704,8 +743,8 @@ impl Flowsheet {
             unit.ports().iter().enumerate().any(|(i, p)| {
                 unit.spec.requires_connection(p) && !connected(PortRef::new(unit.id, i))
             });
-        let invalid_spec = unit
-            .issues()
+        let invalid_spec = self
+            .spec_issues(unit)
             .iter()
             .any(|issue| !plan.supplies(unit.id, issue));
         let invalid_link = plan.invalid_units.contains(&unit.id);
@@ -832,8 +871,8 @@ impl Flowsheet {
                     });
                 }
             }
-            let (missing, invalid): (Vec<SpecIssue>, Vec<SpecIssue>) = unit
-                .issues()
+            let (missing, invalid): (Vec<SpecIssue>, Vec<SpecIssue>) = self
+                .spec_issues(unit)
                 .into_iter()
                 .filter(|issue| !plan.supplies(unit.id, issue))
                 .partition(|i| i.problem == SpecProblem::Missing);
@@ -845,8 +884,18 @@ impl Flowsheet {
                 });
             }
             for issue in invalid {
+                let message = if issue.problem == SpecProblem::IncompleteModuleAssembly
+                    && let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(
+                        UserUnitSpec::ModuleAssembly(assembly),
+                    )) = &unit.spec
+                    && let Some(diagnostic) = assembly.diagnostic()
+                {
+                    format!("{} · Module assembly: {diagnostic}.", unit.name)
+                } else {
+                    format!("{}: {} {}.", unit.name, issue.field, issue.problem)
+                };
                 out.push(Diagnostic {
-                    message: format!("{}: {} {}.", unit.name, issue.field, issue.problem),
+                    message,
                     kind: DiagnosticKind::InvalidSpecification(unit.id, issue),
                 });
             }

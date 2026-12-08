@@ -20,6 +20,7 @@
 
 use super::distillation::{self, BottomEnd, ColumnOptions};
 use super::petroleum_curves::{self, CutPoint, GapOverlap};
+use super::petroleum_sizing::{self, PetroleumSizingBasis};
 use super::side_sections::{Cooling, PumpAroundLoop, SideSections, StripperSection, Stripping};
 use super::stages::StageFeed;
 use super::{
@@ -236,6 +237,8 @@ pub struct PetroleumFractionatorSpec {
     pub pump_arounds: Vec<PumpAround>,
     /// Side strippers, at most one per side product.
     pub side_strippers: Vec<SideStripper>,
+    /// Optional post-solve FEL sizing basis. Sizing diagnostics do not affect the balance.
+    pub sizing: Option<Box<PetroleumSizingBasis>>,
 }
 
 impl Default for PetroleumFractionatorSpec {
@@ -255,6 +258,7 @@ impl Default for PetroleumFractionatorSpec {
             include_light_ends: false,
             pump_arounds: Vec::new(),
             side_strippers: Vec::new(),
+            sizing: None,
         }
     }
 }
@@ -343,6 +347,7 @@ impl PetroleumFractionatorSpec {
             vapor_side_draws: 0,
             vapor_draws: Vec::new(),
             internals: self.internals,
+            sizing: None,
             pressure_pa: self.pressure_pa,
             condenser_pressure_drop_pa: self.condenser_pressure_drop_pa,
             pressure_drop: self.pressure_drop,
@@ -646,6 +651,16 @@ pub(super) fn calculate(
     let (mut output, mut result) =
         petroleum_curves::solve(spec, inlets, ctx, &data, calculate_rates)?;
     result.product_curves = petroleum_curves::product_curves(spec, &mut output, &data);
+    if let Some(&basis) = spec.sizing.as_deref() {
+        let stages = result.sizing_stages.take();
+        result.petroleum_sizing = Some(Box::new(petroleum_sizing::screen(
+            spec,
+            basis,
+            &result,
+            stages.as_deref(),
+            ctx,
+        )));
+    }
     Ok((output, result))
 }
 
@@ -699,6 +714,7 @@ fn calculate_rates(
         bottom: spec.bottom_end(),
         seed_inlets: spec.steam().then_some(feeds),
         fixed_reflux,
+        retain_sizing_stages: spec.sizing.is_some(),
     };
     // Side-stripper steam follows the main-column inlets.
     let (main, steam) = inlets.split_at(feeds + usize::from(spec.steam()));

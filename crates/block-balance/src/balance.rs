@@ -2,11 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use property_packages::utility::UtilityRates;
+use serde::Serialize;
 
+use crate::properties::CalculationInputs;
 use crate::{
     Direction, Document, EnergyKind, EnergySpec, Flow, FlowMedium, FlowSpec, Id, MassSpec,
     PropertyResults, Role,
 };
+
+const RELATIVE_CLOSURE_TOLERANCE: f64 = 1e-6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quantity {
@@ -48,6 +52,7 @@ impl Quantity {
 pub enum Rate {
     Value(f64),
     Missing,
+    Pending,
     Unresolved,
     Invalid(&'static str),
     NotApplicable,
@@ -65,6 +70,7 @@ impl Rate {
         match self {
             Self::Value(_) => "Known",
             Self::Missing => "Missing input",
+            Self::Pending => "Calculating property state",
             Self::Unresolved => "Needs other rates",
             Self::Invalid(message) => message,
             Self::NotApplicable => "—",
@@ -112,6 +118,27 @@ pub struct Evaluation {
     mass: QuantityResult,
     energy: QuantityResult,
     properties: PropertyResults,
+    linked_utilities: BTreeMap<Id, LinkedUtilityDuty>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct CalculationProvenance<'a> {
+    #[serde(flatten)]
+    inputs: CalculationInputs<'a>,
+    model: &'a str,
+    model_version: &'a str,
+    data: &'a str,
+    data_version: &'a str,
+    caloric_reference: &'a str,
+}
+
+/// Rates on the direction of the energy link. The declared rate is retained for comparison.
+#[derive(Debug, Clone, Copy)]
+pub struct LinkedUtilityDuty {
+    pub declared: Rate,
+    pub material_rate: Option<f64>,
+    /// Declared minus material rate, present when the difference exceeds closure tolerance.
+    pub mismatch: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -169,7 +196,20 @@ impl Document {
             .iter()
             .map(|block| (block.id, block.role))
             .collect();
-        let mass = resolve(self, Quantity::Mass, &ports, &source, None, &properties);
+        let associations = if self.energy_enabled {
+            utility_associations(self, &source)
+        } else {
+            BTreeMap::new()
+        };
+        let mass = resolve(
+            self,
+            Quantity::Mass,
+            &ports,
+            &source,
+            None,
+            &properties,
+            &associations,
+        );
         let energy = resolve(
             self,
             Quantity::Energy,
@@ -177,18 +217,125 @@ impl Document {
             &source,
             Some(&mass),
             &properties,
+            &associations,
         );
+        let linked_utilities = self
+            .flows
+            .iter()
+            .filter_map(|flow| {
+                let Ok((supply, return_flow)) = associations.get(&flow.id)? else {
+                    return None;
+                };
+                let declared = match rule(self, flow, Quantity::Energy, Some(&mass), &properties) {
+                    Rule::Value(value) => checked_rate(value, Quantity::Energy),
+                    Rule::Missing => Rate::Missing,
+                    Rule::Pending => Rate::Pending,
+                    Rule::Invalid(message) => Rate::Invalid(message),
+                    _ => Rate::Invalid("Enter a fixed or utility-derived duty to compare"),
+                };
+                let sign = if source[&flow.from] == Role::Source {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let material_rate = energy.rates[supply]
+                    .value()
+                    .zip(energy.rates[return_flow].value())
+                    .map(|(supply, returned)| sign * (supply - returned))
+                    .filter(|value| value.is_finite());
+                let mismatch =
+                    declared
+                        .value()
+                        .zip(material_rate)
+                        .and_then(|(declared, material)| {
+                            let difference = declared - material;
+                            let tolerance = closure_tolerance(
+                                Quantity::Energy,
+                                declared.abs() * RELATIVE_CLOSURE_TOLERANCE,
+                                material.abs() * RELATIVE_CLOSURE_TOLERANCE,
+                            );
+                            (difference.abs() > tolerance).then_some(difference)
+                        });
+                Some((
+                    flow.id,
+                    LinkedUtilityDuty {
+                        declared,
+                        material_rate,
+                        mismatch,
+                    },
+                ))
+            })
+            .collect();
         Evaluation {
             mass,
             energy,
             properties,
+            linked_utilities,
         }
     }
 }
 
 impl Evaluation {
+    pub fn linked_utility_duty(&self, id: Id) -> Option<&LinkedUtilityDuty> {
+        self.linked_utilities.get(&id)
+    }
+
+    pub fn utility_accounting(&self, flow: &Flow) -> Option<String> {
+        flow.duty_kind()?;
+        let rate = self.rate(Quantity::Energy, flow.id);
+        if let Some(detail) = self.linked_utility_duty(flow.id) {
+            let mut description = "Linked to material supply and return".to_owned();
+            if let Some(difference) = detail.mismatch {
+                let difference = Quantity::Energy.to_display(difference);
+                let _ = write!(
+                    description,
+                    " · Declared duty differs from material enthalpy change by {difference} kW"
+                );
+            }
+            Some(description)
+        } else if rate == Rate::NotApplicable {
+            None
+        } else if flow.utility_material_pair.is_some() {
+            Some(format!("Invalid material association · {}", rate.status()))
+        } else {
+            Some("Standalone duty".into())
+        }
+    }
+
     pub fn properties(&self) -> &PropertyResults {
         &self.properties
+    }
+
+    pub(crate) fn calculation_provenance<'a>(
+        &'a self,
+        flow: &Flow,
+    ) -> Option<CalculationProvenance<'a>> {
+        if let Some(entry) = &flow.utility
+            && let Some(Ok(utility)) = self.properties.utility(flow.id)
+        {
+            return Some(CalculationProvenance {
+                inputs: self
+                    .properties
+                    .utility_inputs(flow.id, entry.mass_rate_kg_s)?,
+                model: &utility.model.identifier,
+                model_version: &utility.model.implementation_version,
+                data: &utility.data.identifier,
+                data_version: &utility.data.version,
+                caloric_reference: &utility.caloric_reference.identifier,
+            });
+        }
+        let state = self.properties.state(flow.id)?.as_ref().ok()?;
+        let metadata = self.properties.package.as_ref()?;
+        Some(CalculationProvenance {
+            inputs: self
+                .properties
+                .process_inputs(flow.id, self.rate(Quantity::Mass, flow.id).value())?,
+            model: &metadata.model,
+            model_version: &metadata.model_version,
+            data: &metadata.data,
+            data_version: &metadata.data_version,
+            caloric_reference: &state.caloric_reference,
+        })
     }
 
     pub fn infer_utility_rate(
@@ -200,7 +347,13 @@ impl Evaluation {
             return None;
         }
         let result = self.properties.utility(flow.id)?;
-        let value = self.rate(Quantity::Energy, flow.id).value()?;
+        let value = self
+            .linked_utility_duty(flow.id)
+            .map_or_else(
+                || self.rate(Quantity::Energy, flow.id),
+                |detail| detail.declared,
+            )
+            .value()?;
         Some(result.as_ref().map_err(Clone::clone).and_then(|utility| {
             let sign = utility_sign(document, flow)
                 .ok_or("Assign a utility to a boundary energy flow.")?;
@@ -223,6 +376,73 @@ impl Evaluation {
             .get(&id)
             .copied()
             .unwrap_or(Rate::NotApplicable)
+    }
+
+    pub fn rate_diagnostic(&self, quantity: Quantity, id: Id) -> String {
+        let rate = if quantity == Quantity::Energy {
+            self.linked_utility_duty(id)
+                .map_or_else(|| self.rate(quantity, id), |duty| duty.declared)
+        } else {
+            self.rate(quantity, id)
+        };
+        if quantity == Quantity::Energy && matches!(rate, Rate::Invalid(_)) {
+            if let Some(Err(error)) = self.properties.state(id) {
+                return error.clone();
+            }
+            if let Some(Err(error)) = self.properties.utility(id) {
+                return error.clone();
+            }
+            if rate == Rate::Invalid("Property package could not be prepared")
+                && let Some(error) = &self.properties.setup_error
+            {
+                return error.clone();
+            }
+        }
+        rate.status().into()
+    }
+
+    pub(crate) fn sankey_blocker(
+        &self,
+        document: &Document,
+        quantity: Quantity,
+    ) -> Option<&'static str> {
+        if quantity == Quantity::Energy && !document.energy_enabled {
+            return Some("Turn on Track energy in Block Flow.");
+        }
+        let result = self.result(quantity);
+        let mut known = false;
+        let mut nonzero = false;
+        let mut missing = false;
+        let mut unresolved = false;
+        let mut pending = false;
+        for &rate in result.rates.values() {
+            match rate {
+                Rate::Value(value) => {
+                    known = true;
+                    nonzero |= value != 0.0;
+                }
+                Rate::Missing => missing = true,
+                Rate::Unresolved => unresolved = true,
+                Rate::Pending => pending = true,
+                Rate::Invalid(_) => return Some("Correct the invalid rates listed in Balances."),
+                Rate::NotApplicable => {}
+            }
+        }
+        if pending {
+            Some("Property rates are pending. See Balances for affected flows.")
+        } else if missing || !result.missing_ports.is_empty() {
+            Some("Enter missing rates or connect the required ports in Block Flow.")
+        } else if unresolved || self.status(quantity) == Status::Incomplete {
+            Some("Set the input rates needed by the calculated flows in Balances.")
+        } else if self.status(quantity) == Status::Unbalanced {
+            Some("Resolve the unbalanced blocks or plant boundary in Balances.")
+        } else if !nonzero && known {
+            Some("All rates are zero. Enter a nonzero rate in Block Flow.")
+        } else if !nonzero {
+            Some("Add flows and set their rates in Block Flow.")
+        } else {
+            None
+        }
     }
 
     pub fn block(&self, quantity: Quantity, id: Id) -> Option<Balance> {
@@ -267,7 +487,7 @@ impl Evaluation {
             .map(|block| (block.id, block.name.as_str()))
             .collect();
         let mut csv = String::from(
-            "type,id,name,from,to,quantity,unit,value,inflow,outflow,residual,status,origin,energy_reference,model,model_version,data,data_version,energy_type\r\n",
+            "type,id,name,from,to,quantity,unit,value,inflow,outflow,residual,status,origin,energy_reference,model,model_version,data,data_version,energy_type,utility_accounting,utility_supply_flow_id,utility_return_flow_id,declared_duty_kw,material_duty_kw,duty_mismatch_kw,calculation_provenance_json\r\n",
         );
         for quantity in [Quantity::Mass, Quantity::Energy] {
             let unit = quantity.unit();
@@ -277,9 +497,13 @@ impl Evaluation {
             } else {
                 ""
             };
+            let mut duty_notes = BTreeMap::<Id, Vec<String>>::new();
             for flow in &document.flows {
                 let rate = self.rate(quantity, flow.id);
-                if rate == Rate::NotApplicable {
+                let linked = (quantity == Quantity::Energy)
+                    .then(|| self.linked_utility_duty(flow.id))
+                    .flatten();
+                if rate == Rate::NotApplicable && linked.is_none() {
                     continue;
                 }
                 let from = names.get(&flow.from).copied().unwrap_or_default();
@@ -305,6 +529,8 @@ impl Evaluation {
                         .state(flow.id)
                         .and_then(|state| state.as_ref().ok())
                         .map_or(reference, |state| &state.caloric_reference)
+                } else if flow.spec.has_manual_material_energy() && quantity == Quantity::Energy {
+                    flow.confirmed_energy_reference.as_deref().unwrap_or("")
                 } else {
                     reference
                 };
@@ -339,16 +565,51 @@ impl Evaluation {
                 {
                     error
                 } else {
-                    rate.status()
+                    linked.map_or(rate, |detail| detail.declared).status()
                 };
                 let energy_type = if quantity == Quantity::Energy {
                     flow.energy_label()
                 } else {
                     ""
                 };
+                let accounting = if quantity == Quantity::Energy {
+                    self.utility_accounting(flow)
+                } else {
+                    None
+                };
+                if let Some(accounting) = &accounting {
+                    for block in [flow.from, flow.to] {
+                        duty_notes
+                            .entry(block)
+                            .or_default()
+                            .push(format!("{}: {accounting}", flow.name));
+                    }
+                }
+                let pair = flow
+                    .utility_material_pair
+                    .filter(|_| quantity == Quantity::Energy);
+                let [supply, return_flow] = pair
+                    .map_or([None; 2], |pair| [pair.supply, pair.return_flow])
+                    .map(|id| id.map(|id| id.to_string()).unwrap_or_default());
+                let [declared, material, mismatch] = linked
+                    .map_or([None; 3], |detail| {
+                        [
+                            detail.declared.value(),
+                            detail.material_rate,
+                            detail.mismatch,
+                        ]
+                    })
+                    .map(|rate| {
+                        rate.map(|rate| quantity.to_display(rate).to_string())
+                            .unwrap_or_default()
+                    });
+                let provenance = (quantity == Quantity::Energy)
+                    .then(|| self.calculation_provenance(flow))
+                    .flatten()
+                    .map(|record| serde_json::to_string(&record).expect("serializable provenance"));
                 let _ = write!(
                     csv,
-                    "flow,{},{},{},{},{label},{unit},{value},,,,{},{},{},{},{},{},{},{}\r\n",
+                    "flow,{},{},{},{},{label},{unit},{value},,,,{},{},{},{},{},{},{},{},{},{supply},{return_flow},{declared},{material},{mismatch},{}\r\n",
                     flow.id,
                     csv_text(&flow.name),
                     csv_text(from),
@@ -360,7 +621,9 @@ impl Evaluation {
                     csv_text(model_version),
                     csv_text(data),
                     csv_text(data_version),
-                    csv_text(energy_type)
+                    csv_text(energy_type),
+                    csv_text(accounting.as_deref().unwrap_or_default()),
+                    provenance.as_deref().map(csv_text).unwrap_or_default()
                 );
             }
             let boundary = std::iter::once((0, "Plant boundary", self.boundary(quantity)));
@@ -373,6 +636,11 @@ impl Evaluation {
                 for (direction, port) in self.missing_ports(quantity, id) {
                     let _ = write!(status, " · {} {} is unconnected", direction.label(), port);
                 }
+                if let Some(notes) = duty_notes.get(&id) {
+                    for note in notes {
+                        let _ = write!(status, " · {note}");
+                    }
+                }
                 let [inlet, outlet, residual] = [balance.inlet, balance.outlet, balance.residual]
                     .map(|value| {
                         value
@@ -381,7 +649,7 @@ impl Evaluation {
                     });
                 let _ = write!(
                     csv,
-                    "balance,{id},{},,,{label},{unit},,{inlet},{outlet},{residual},{},,{},,,,,\r\n",
+                    "balance,{id},{},,,{label},{unit},,{inlet},{outlet},{residual},{},,{},,,,,,,,,,,,\r\n",
                     csv_text(name),
                     csv_text(&status),
                     csv_text(reference)
@@ -469,6 +737,17 @@ fn rule(
         FlowSpec::Material { energy, .. } => (energy, true),
         FlowSpec::Energy { energy } => (energy, false),
     };
+    if flow.spec.has_manual_material_energy() {
+        let reference = document.energy_reference.trim();
+        if reference.is_empty() {
+            return Rule::Invalid("Declare the material energy reference");
+        }
+        if flow.confirmed_energy_reference.as_deref() != Some(reference) {
+            return Rule::Invalid(
+                "Review and confirm this material energy on the current reference",
+            );
+        }
+    }
     let inlet_mass = mass
         .and_then(|result| result.blocks.get(&flow.from))
         .and_then(|balance| balance.inlet);
@@ -594,6 +873,72 @@ fn utility_duty(document: &Document, flow: &Flow, properties: &PropertyResults) 
     }
 }
 
+type UtilityAssociations = BTreeMap<Id, Result<(Id, Id), &'static str>>;
+
+fn utility_associations(document: &Document, roles: &BTreeMap<Id, Role>) -> UtilityAssociations {
+    if document
+        .flows
+        .iter()
+        .all(|flow| flow.utility_material_pair.is_none())
+    {
+        return BTreeMap::new();
+    }
+    let flows: BTreeMap<_, _> = document.flows.iter().map(|flow| (flow.id, flow)).collect();
+    let mut uses = BTreeMap::<Id, usize>::new();
+    for pair in document
+        .flows
+        .iter()
+        .filter_map(|flow| flow.utility_material_pair)
+    {
+        for id in [pair.supply, pair.return_flow].into_iter().flatten() {
+            *uses.entry(id).or_default() += 1;
+        }
+    }
+    document
+        .flows
+        .iter()
+        .filter_map(|flow| {
+            let pair = flow.utility_material_pair?;
+            let validate = || {
+                let block = match (roles.get(&flow.from), roles.get(&flow.to)) {
+                    (Some(Role::Source), Some(Role::Process)) => flow.to,
+                    (Some(Role::Process), Some(Role::Sink)) => flow.from,
+                    _ => return Err("Only a boundary thermal duty can link material flows"),
+                };
+                if !flow
+                    .duty_kind()
+                    .is_some_and(EnergyKind::allows_thermal_utility)
+                {
+                    return Err("Only a boundary thermal duty can link material flows");
+                }
+                let supply = pair
+                    .supply
+                    .and_then(|id| flows.get(&id))
+                    .filter(|supply| {
+                        supply.spec.medium() == FlowMedium::Material
+                            && supply.to == block
+                            && roles.get(&supply.from) == Some(&Role::Source)
+                    })
+                    .ok_or("Select a material supply from a source to this block")?;
+                let return_flow = pair
+                    .return_flow
+                    .and_then(|id| flows.get(&id))
+                    .filter(|returned| {
+                        returned.spec.medium() == FlowMedium::Material
+                            && returned.from == block
+                            && roles.get(&returned.to) == Some(&Role::Sink)
+                    })
+                    .ok_or("Select a material return from this block to a sink")?;
+                if uses[&supply.id] > 1 || uses[&return_flow.id] > 1 {
+                    return Err("A material flow can only be linked to one duty");
+                }
+                Ok((supply.id, return_flow.id))
+            };
+            Some((flow.id, validate()))
+        })
+        .collect()
+}
+
 fn resolve(
     document: &Document,
     quantity: Quantity,
@@ -601,12 +946,21 @@ fn resolve(
     roles: &BTreeMap<Id, Role>,
     mass: Option<&QuantityResult>,
     properties: &PropertyResults,
+    associations: &UtilityAssociations,
 ) -> QuantityResult {
     let missing_ports = unconnected_ports(document, quantity);
     let rules: Vec<_> = document
         .flows
         .iter()
         .map(|flow| {
+            if quantity == Quantity::Energy
+                && let Some(association) = associations.get(&flow.id)
+            {
+                return match association {
+                    Ok(_) => Rule::NotApplicable,
+                    Err(message) => Rule::Invalid(message),
+                };
+            }
             let energy = flow.spec.energy();
             let outlet_rule = match quantity {
                 Quantity::Mass => matches!(
@@ -644,7 +998,7 @@ fn resolve(
         .map(|(flow, rule)| match *rule {
             Rule::Value(value) => checked_rate(value, quantity),
             Rule::Missing => Rate::Missing,
-            Rule::Pending => Rate::Invalid("Calculating property state"),
+            Rule::Pending => Rate::Pending,
             Rule::Invalid(message) => Rate::Invalid(message),
             Rule::NotApplicable => Rate::NotApplicable,
             Rule::Remainder | Rule::Share(_) | Rule::MaterialShare(_)
@@ -866,14 +1220,10 @@ fn balance(quantity: Quantity, rates: &[Rate], inlet: &[usize], outlet: &[usize]
         indices
             .iter()
             .filter_map(|&index| rates[index].value())
-            .map(|value| value.abs() * 1e-6)
+            .map(|value| value.abs() * RELATIVE_CLOSURE_TOLERANCE)
             .sum::<f64>()
     };
-    let floor = match quantity {
-        Quantity::Mass => 1e-9,
-        Quantity::Energy => 1e-3,
-    };
-    let tolerance = magnitude(inlet).max(magnitude(outlet)).max(floor);
+    let tolerance = closure_tolerance(quantity, magnitude(inlet), magnitude(outlet));
     let status = match (present, residual) {
         (false, _) => Status::Empty,
         (_, None) => Status::Incomplete,
@@ -886,6 +1236,14 @@ fn balance(quantity: Quantity, rates: &[Rate], inlet: &[usize], outlet: &[usize]
         residual,
         status,
     }
+}
+
+fn closure_tolerance(quantity: Quantity, inlet: f64, outlet: f64) -> f64 {
+    let floor = match quantity {
+        Quantity::Mass => 1e-9,
+        Quantity::Energy => 1e-3,
+    };
+    inlet.max(outlet).max(floor)
 }
 
 fn total_rate(quantity: Quantity, rates: &[Rate], indexes: &[usize]) -> Option<f64> {

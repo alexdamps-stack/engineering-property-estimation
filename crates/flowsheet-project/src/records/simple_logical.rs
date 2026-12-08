@@ -8,15 +8,15 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     AdjustSpec, AuditDirection, AuditReference, AuditSource, BalanceSolveSpec, BalanceSpec,
     CalculatorSpec, CellAddress, ComponentSplitterSpec, CustomThermal, CustomUnitSpec,
-    CutterDestination, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS, MaterialCellProperty,
-    MultiplierSpec, SelectorSpec, SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget,
-    SetTargetField, SpreadsheetCell, SpreadsheetSpec, StreamCutterSpec, TankSpec, UserUnitSpec,
-    VirtualStreamSpec,
+    CutterDestination, EquationModelSpec, MAX_SELECTOR_INLETS, MAX_VIRTUAL_STREAM_PORTS,
+    MaterialCellProperty, ModuleAssemblySpec, MultiplierSpec, SelectorSpec, SetQuantity, SetSource,
+    SetSpec, SetStreamProperty, SetTarget, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
+    StreamCutterSpec, TankSizingSpec, TankSpec, UserUnitSpec, VirtualStreamSpec,
 };
-use flowsheet_core::{MAX_IDENTIFIER, SeparatorThermal, StreamId, UnitId};
+use flowsheet_core::{SeparatorThermal, StreamId, UnitId};
 use serde::{Deserialize, Serialize};
 
-use super::{ThermalRecord, count_in};
+use super::{ThermalRecord, check_identifier as check_link_id, count_in};
 
 fn default_inlets() -> u16 {
     SelectorSpec::default().inlets
@@ -31,14 +31,6 @@ fn adiabatic() -> ThermalRecord {
 pub(crate) enum CutterDestinationRecord {
     Project,
     Alternate,
-}
-
-fn check_link_id(value: u64, field: &str) -> Result<(), String> {
-    if (1..=MAX_IDENTIFIER).contains(&value) {
-        Ok(())
-    } else {
-        Err(format!("{field} {value} is outside 1..={MAX_IDENTIFIER}"))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -220,6 +212,8 @@ pub(crate) enum SimpleLogicalRecord {
         thermal: ThermalRecord,
         #[serde(default)]
         pressure_drop_pa: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<TankSizingSpec>,
     },
     Adjust {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +262,12 @@ pub(crate) enum UserUnitModeRecord {
     Calculator {
         cells: BTreeMap<String, CellRecord>,
         outputs: BTreeMap<String, SetTargetRecord>,
+    },
+    EquationModel {
+        source: String,
+    },
+    ModuleAssembly {
+        model: Box<ModuleAssemblySpec>,
     },
 }
 
@@ -492,6 +492,15 @@ impl SimpleLogicalRecord {
                         check_link_id(target.unit, "Calculator target unit")?;
                     }
                 }
+                UserUnitModeRecord::EquationModel { source } => {
+                    if source.len() > EquationModelSpec::MAX_SOURCE_BYTES {
+                        return Err(format!(
+                            "Equation model text exceeds {} bytes",
+                            EquationModelSpec::MAX_SOURCE_BYTES
+                        ));
+                    }
+                }
+                UserUnitModeRecord::ModuleAssembly { model } => model.check_storage()?,
             },
             Self::Balance {
                 mode:
@@ -568,6 +577,7 @@ impl SimpleLogicalRecord {
             Self::Tank {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => {
                 let set_value = match *thermal {
                     ThermalRecord::OutletTemperatureK(t) | ThermalRecord::DutyW(t) => t,
@@ -575,6 +585,7 @@ impl SimpleLogicalRecord {
                 };
                 std::iter::once(*pressure_drop_pa)
                     .chain(set_value)
+                    .chain(sizing.iter().flat_map(TankSizingSpec::numbers))
                     .collect()
             }
             _ => Vec::new(),
@@ -656,6 +667,7 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                     SeparatorThermal::Duty(q) => ThermalRecord::DutyW(q),
                 },
                 pressure_drop_pa: s.pressure_drop_pa,
+                sizing: s.sizing,
             },
             S::Adjust(s) => Self::Adjust {
                 measurement: s.measurement.map(Into::into),
@@ -717,6 +729,16 @@ impl From<&SimpleLogicalSpec> for SimpleLogicalRecord {
                                 .collect(),
                         }))
                     }
+                    UserUnitSpec::EquationModel(spec) => {
+                        Some(Box::new(UserUnitModeRecord::EquationModel {
+                            source: spec.source.clone(),
+                        }))
+                    }
+                    UserUnitSpec::ModuleAssembly(model) => {
+                        Some(Box::new(UserUnitModeRecord::ModuleAssembly {
+                            model: Box::new(model.clone()),
+                        }))
+                    }
                 },
             },
         }
@@ -759,6 +781,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
             R::Tank {
                 thermal,
                 pressure_drop_pa,
+                sizing,
             } => Self::Tank(TankSpec {
                 thermal: match thermal {
                     ThermalRecord::Adiabatic => SeparatorThermal::Adiabatic,
@@ -771,6 +794,7 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                     }
                 },
                 pressure_drop_pa,
+                sizing,
             }),
             R::Adjust {
                 measurement,
@@ -843,6 +867,12 @@ impl TryFrom<SimpleLogicalRecord> for SimpleLogicalSpec {
                         },
                         outputs: read_cell_map(outputs, "Calculator output")?,
                     })
+                }
+                Some(UserUnitModeRecord::EquationModel { source }) => {
+                    UserUnitSpec::EquationModel(EquationModelSpec { source })
+                }
+                Some(UserUnitModeRecord::ModuleAssembly { model }) => {
+                    UserUnitSpec::ModuleAssembly(*model)
                 }
             }),
         })

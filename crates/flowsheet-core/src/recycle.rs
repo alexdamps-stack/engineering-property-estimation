@@ -730,11 +730,17 @@ impl Flowsheet {
                 Ok(balance) => unit.balance = Some(balance),
                 Err(e) => return Ok(Some(format!("{}: {e}", u.name))),
             }
-            validate_empty_thermal_spec(report.effective_spec(u), &inputs, &outputs, package)
-                .map_err(|e| SolveError {
+            let spec = report.effective_spec(u);
+            let reactions = self
+                .reactions()
+                .resolve(spec)
+                .expect("preflight checked reactor sets");
+            validate_empty_thermal_spec(spec, &inputs, &outputs, package, &reactions).map_err(
+                |e| SolveError {
                     unit: Some(u.id),
                     ..error(format!("{}: {e}", u.name))
-                })?;
+                },
+            )?;
         }
         Ok(None)
     }

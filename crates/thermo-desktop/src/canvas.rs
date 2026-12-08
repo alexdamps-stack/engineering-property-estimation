@@ -102,8 +102,11 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
 /// flowsheet.
 pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     let (response, _) = show_revealing(ui, ed, dialog_open, None, None, false);
-    if !dialog_open && delete_requested(&response) {
-        ed.delete_selection();
+    if !dialog_open && !Popup::is_any_open(ui.ctx()) {
+        if delete_requested(&response) {
+            ed.delete_selection();
+        }
+        cancel_interaction(&response, ed, None);
     }
 }
 
@@ -170,7 +173,7 @@ pub(crate) fn show_revealing(
     }
     if !dialog_open {
         handle_view_input(ui, &response, ed, canvas);
-        handle_edit_input(ui, &response, ed, canvas, keyboard_enabled, targets);
+        handle_edit_input(ui, &response, ed, canvas, targets);
     }
     let minimap = show_minimap
         .then(|| minimap::Minimap::interact(ui, ed, canvas, keyboard_enabled))
@@ -366,6 +369,9 @@ pub(crate) fn show_revealing(
                         ui.end_row();
                     }
                 });
+            }
+            if let Some(detail) = readout.detail {
+                ui.label(detail);
             }
         });
     }
@@ -621,7 +627,7 @@ pub(crate) fn show_revealing(
     if let Some(minimap) = minimap {
         minimap.draw(ui, ed, canvas, &routes, &theme);
     }
-    describe_canvas(ui, &response, ed, &fps, &theme, dialog_open);
+    describe_canvas(ui, &response, ed, &fps, &theme, dialog_open, overlay);
     (response, menu)
 }
 
@@ -637,7 +643,7 @@ fn status_badge(
     if status == ItemStatus::Ready {
         return;
     }
-    let color = theme.status_color(status);
+    let color = crate::symbols::status_color(theme, status);
     let filled = matches!(
         status,
         ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Failed
@@ -897,7 +903,6 @@ fn handle_edit_input(
     response: &Response,
     ed: &mut Editor,
     canvas: Rect,
-    keyboard_enabled: bool,
     targets: HitTargets,
 ) {
     let press_origin = ui.input(|i| i.pointer.press_origin());
@@ -952,25 +957,39 @@ fn handle_edit_input(
             _ => {}
         }
     }
+}
 
-    if keyboard_enabled
-        && (response.has_focus() || !ui.ctx().egui_wants_keyboard_input())
-        && ui.input(|i| i.key_pressed(Key::Escape))
+pub(crate) fn cancel_interaction(
+    response: &Response,
+    ed: &mut Editor,
+    previous_focus: Option<Id>,
+) -> bool {
+    let ctx = &response.ctx;
+    let had_focus = ctx.memory(|mem| mem.had_focus_last_frame(response.id));
+    let owns_selection = response.has_focus()
+        || had_focus
+        || (previous_focus.is_none() && !ctx.egui_wants_keyboard_input());
+    if (ed.drag.is_some() || owns_selection && ed.selection.is_some())
+        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
     {
-        ed.drag = None;
-        ed.select(None);
-        ui.request_repaint();
-        if !response.has_focus() && ui.memory(|mem| mem.had_focus_last_frame(response.id)) {
+        if ed.drag.take().is_none() {
+            ed.select(None);
+        } else {
+            ctx.stop_dragging();
+        }
+        if had_focus {
             response.request_focus();
         }
+        ctx.request_repaint();
+        return true;
     }
+    false
 }
 
 /// Keep Delete scoped to the canvas. Backspace follows text editing conventions.
 pub(crate) fn delete_requested(response: &Response) -> bool {
     let ctx = &response.ctx;
-    response.hovered()
-        && (response.has_focus() || !ctx.egui_wants_keyboard_input())
+    (response.has_focus() || (response.hovered() && !ctx.egui_wants_keyboard_input()))
         && !Popup::is_any_open(ctx)
         && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete))
 }
@@ -1106,7 +1125,7 @@ pub(crate) fn nudge_group(ctx: &Context) -> Option<Id> {
     ctx.input(|input| input.key_down(key)).then_some(group)
 }
 
-fn context_menu_requested(ui: &Ui, response: &Response) -> bool {
+pub(crate) fn context_menu_requested(ui: &Ui, response: &Response) -> bool {
     let focused = response.has_focus();
     ui.input_mut(|input| {
         input.has_accesskit_action_request(response.id, Action::ShowContextMenu)
@@ -1143,8 +1162,16 @@ fn describe_canvas(
     fps: &Fingerprints,
     theme: &Theme,
     dialog_open: bool,
+    overlay: Option<&OverlayData>,
 ) {
     response.widget_info(|| WidgetInfo::labeled(Role::Pane, !dialog_open, "Flowsheet canvas"));
+    let active_reading = ed.selection.and_then(|selected| {
+        let Selection::Stream(id) = selected else {
+            return None;
+        };
+        let stream = ed.fs.stream(id)?;
+        overlay?.reading_label(&stream_tag_name(&ed.fs, stream), id, ed.display(), theme)
+    });
     if let Some(Selection::Stream(id)) = ed.selection
         && let Some(stream) = ed.fs.stream(id)
     {
@@ -1156,7 +1183,17 @@ fn describe_canvas(
             for (label, value) in readout.values {
                 description.push_str(&format!(". {label} {value}"));
             }
+            if let Some(detail) = readout.detail {
+                description.push_str(". ");
+                description.push_str(detail);
+            }
             node.set_description(description);
+        });
+    } else if overlay.is_some() {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(
+                "Press Tab to move through the flowsheet and read stream overlay values.",
+            );
         });
     }
     ui.ctx()
@@ -1171,6 +1208,9 @@ fn describe_canvas(
                         .unit(id)
                         .map(|unit| format!("{} ({})", unit.name, unit.kind.label())),
                     Some(Selection::Stream(id)) => ed.fs.stream(id).map(|stream| {
+                        if let Some(reading) = &active_reading {
+                            return reading.clone();
+                        }
                         let kind = if ed.fs.stream_medium(id) == Some(PortMedium::Energy) {
                             "Energy stream"
                         } else {
@@ -1183,6 +1223,7 @@ fn describe_canvas(
             };
             node.set_role(Role::Status);
             node.set_live(Live::Polite);
+            node.set_live_atomic();
             node.set_label(label.unwrap_or_else(|| "No canvas selection".into()));
         });
 }

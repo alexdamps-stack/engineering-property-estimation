@@ -2,12 +2,18 @@
 
 use std::{ops::ControlFlow, time::Duration};
 
-use eframe::egui::{self, Button, ScrollArea, Ui};
+use eframe::egui::{self, Button, Id, ScrollArea, Ui};
 use flowsheet_project::{
     InventoryControlRun, InventoryControlStudy, InventoryMol, InventoryPiSpec,
 };
 
+use crate::dialog_focus;
 use crate::editor::Editor;
+use crate::symbols::Theme;
+
+fn run_group() -> Id {
+    Id::unique("PI inventory run")
+}
 
 #[derive(Default)]
 pub(crate) struct InventoryControlSession {
@@ -16,28 +22,59 @@ pub(crate) struct InventoryControlSession {
     error: Option<String>,
 }
 
-pub(crate) fn show(ctx: &egui::Context, open: &mut bool, editor: &mut Editor) {
+pub(crate) fn show(
+    ctx: &egui::Context,
+    open: &mut bool,
+    entering: &mut bool,
+    opener: Option<Id>,
+    editor: &mut Editor,
+) {
     if editor.package.is_none() {
         *open = false;
+        dialog_focus::restore(ctx, opener);
         return;
     }
-    let session = &mut editor.inventory_control_session;
-    let study = &mut editor.inventory_control;
-    egui::Window::new("PI inventory study")
+    let mut session = std::mem::take(&mut editor.inventory_control_session);
+    let popup_was_open = egui::Popup::is_any_open(ctx);
+    let window = egui::Window::new("PI inventory study")
         .open(open)
         .collapsible(false)
         .default_width(440.0)
-        .show(ctx, |ui| session.contents(ui, study));
-    if !*open {
-        session.running = false;
+        .show(ctx, |ui| session.contents(ui, editor, entering));
+    if let Some(window) = window {
+        dialog_focus::name_window(ctx, window.response.id, "PI inventory study");
+        if dialog_focus::window_escape(ctx, window.response.layer_id, popup_was_open) {
+            *open = false;
+        }
     }
+    if !*open {
+        session.pause();
+        dialog_focus::restore(ctx, opener);
+    }
+    editor.inventory_control_session = session;
 }
 
 impl InventoryControlSession {
-    fn contents(&mut self, ui: &mut Ui, saved: &mut Option<InventoryControlStudy>) {
-        let Some(study) = *saved else {
-            if ui.button("Add PI inventory example").clicked() {
-                *saved = Some(InventoryControlStudy::example());
+    pub(crate) fn pause(&mut self) {
+        self.running = false;
+    }
+
+    pub(crate) fn run_edit_group(&self) -> Option<Id> {
+        self.running.then(run_group)
+    }
+
+    fn contents(&mut self, ui: &mut Ui, editor: &mut Editor, entering: &mut bool) {
+        let Some(study) = editor.inventory_control else {
+            let add = ui.button("Add PI inventory example");
+            dialog_focus::initial(ui, &add, entering);
+            if add.clicked() {
+                editor.set_inventory_control(
+                    "add PI inventory study",
+                    None,
+                    InventoryControlStudy::example(),
+                );
+                *entering = true;
+                ui.request_repaint();
             }
             return;
         };
@@ -61,14 +98,17 @@ impl InventoryControlSession {
         let mut setpoint = spec.setpoint_mol.mol();
         let scale = spec.full_scale_inventory_mol.mol();
         ui.horizontal(|ui| {
-            ui.label("Setpoint (mol)");
-            ui.add_enabled(
-                !self.running,
-                crate::units::decimal_drag(ui, &mut setpoint)
-                    .range(0.0..=scale)
-                    .speed(scale / 200.0),
-            )
-            .on_hover_text("Changing the setpoint resets the trajectory to time zero.");
+            let label = ui.label("Setpoint (mol)");
+            let field = ui
+                .add_enabled(
+                    !self.running,
+                    crate::units::decimal_drag(ui, &mut setpoint)
+                        .range(0.0..=scale)
+                        .speed(scale / 200.0),
+                )
+                .labelled_by(label.id)
+                .on_hover_text("Changing the setpoint resets the trajectory to time zero.");
+            Theme::for_ui(ui).focus_outline(ui, &field, -1.0);
         });
         if setpoint != spec.setpoint_mol.mol() {
             match InventoryMol::new(setpoint)
@@ -80,7 +120,11 @@ impl InventoryControlSession {
                     })
                 }) {
                 Ok(study) => {
-                    *saved = Some(study);
+                    editor.set_inventory_control(
+                        "change PI inventory setpoint",
+                        crate::editor::edit_field(ui.ctx()),
+                        study,
+                    );
                     self.error = None;
                     ui.ctx().request_repaint();
                     return;
@@ -92,10 +136,8 @@ impl InventoryControlSession {
         let mut single_step = false;
         let mut reset = false;
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(can_step && !self.running, Button::new("Step once"))
-                .clicked()
-            {
+            let step = ui.add_enabled(can_step && !self.running, Button::new("Step once"));
+            if step.clicked() {
                 single_step = true;
             }
             if ui
@@ -104,28 +146,39 @@ impl InventoryControlSession {
             {
                 self.running = true;
             }
-            if ui
-                .add_enabled(self.running, Button::new("Pause study"))
-                .clicked()
-            {
+            let pause = ui.add_enabled(self.running, Button::new("Pause study"));
+            if pause.clicked() {
                 self.running = false;
             }
-            reset = ui.button("Reset study").clicked();
+            let reset_button = ui.button("Reset study");
+            let initial = if step.enabled() {
+                &step
+            } else if pause.enabled() {
+                &pause
+            } else {
+                &reset_button
+            };
+            dialog_focus::initial(ui, initial, entering);
+            reset = reset_button.clicked();
         });
         if reset {
             self.running = false;
             self.error = None;
-            *saved = Some(study.reset());
+            editor.set_inventory_control("reset PI inventory study", None, study.reset());
             ui.ctx().request_repaint();
             return;
         }
         if single_step || self.running {
-            let budget = if self.running { 4 } else { 1 };
+            let (label, group, budget) = if self.running {
+                ("run PI inventory study", Some(run_group()), 4)
+            } else {
+                ("step PI inventory study", None, 1)
+            };
             self.error = run
                 .advance(budget, |_| ControlFlow::Continue(()))
                 .err()
                 .map(|e| e.to_string());
-            *saved = Some(run.checkpoint());
+            editor.set_inventory_control(label, group, run.checkpoint());
             if self.error.is_some() || run.progress().is_complete() {
                 self.running = false;
             }
@@ -141,11 +194,14 @@ impl InventoryControlSession {
             "Committed steps: {} / {}",
             progress.completed_steps, progress.total_steps
         ));
+        let units = editor.display();
+        let inlet_heading = format!("Held inlet ({})", units.fraction_symbol("fraction"));
         ui.monospace(format!(
             "{:>14} {:>14} {:>14}",
-            "Time (s)", "Inventory (mol)", "Held inlet (%)"
+            "Time (s)", "Inventory (mol)", inlet_heading
         ));
         let text_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let decimal = units.decimal();
         let history = run.history();
         ScrollArea::vertical().max_height(220.0).show_rows(
             ui,
@@ -156,12 +212,20 @@ impl InventoryControlSession {
                     let sample = history[history.len() - 1 - index];
                     let inlet = sample.inlet_command.map_or_else(
                         || "—".into(),
-                        |command| format!("{:.3}", command.fraction() * 100.0),
+                        |command| {
+                            decimal.format(format!(
+                                "{:.3}",
+                                units.si_to_display(
+                                    crate::units::Quantity::Fraction,
+                                    command.fraction()
+                                )
+                            ))
+                        },
                     );
                     ui.monospace(format!(
-                        "{:>14.6} {:>15.6} {:>14}",
-                        sample.time_s,
-                        sample.inventory.mol(),
+                        "{:>14} {:>15} {:>14}",
+                        decimal.format(format!("{:.6}", sample.time_s)),
+                        decimal.format(format!("{:.6}", sample.inventory.mol())),
                         inlet
                     ));
                 }

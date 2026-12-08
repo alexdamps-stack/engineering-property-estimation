@@ -30,7 +30,10 @@ pub mod enrtl;
 pub mod if97;
 mod local_catalog;
 pub mod mea_pressure_screen;
-pub use local_catalog::{CatalogReaction, LocalCatalog};
+pub use local_catalog::{
+    CatalogConcentrationBasis, CatalogEquilibrium, CatalogKinetics, CatalogRateBasis,
+    CatalogRateTerm, CatalogReactingPhase, CatalogReaction, LocalCatalog, LocalCatalogHealth,
+};
 
 use serde::Deserialize;
 use thermo_types::{
@@ -76,6 +79,8 @@ struct Record {
     id: String,
     cas: String,
     formula: String,
+    #[serde(default)]
+    source_name: Option<String>,
     constants: Constants,
     ideal_gas: Nasa7,
     /// Extract the record comes from.
@@ -128,6 +133,13 @@ impl Component {
     /// Molecular formula as recorded in the source extract, for example `CH3OH`.
     pub fn formula(&self) -> &str {
         &self.0.formula
+    }
+    /// Name supplied by the source catalog, when present.
+    pub fn source_name(&self) -> Option<&str> {
+        self.0
+            .source_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
     }
     /// Atoms per molecule by element symbol, in first-appearance order of the
     /// formula. The embedded formulas are checked to parse when loading.
@@ -369,19 +381,10 @@ impl ComponentDatabase {
             .clone()
     }
 
-    /// Built-in components plus the locally imported neutral compounds.
+    /// Built-in components plus any valid locally imported neutral compounds.
+    /// See `LocalCatalog::health` for the status of the optional import.
     pub fn simulation() -> Result<Self, CalculationError> {
-        static DATABASE: std::sync::OnceLock<Result<ComponentDatabase, CalculationError>> =
-            std::sync::OnceLock::new();
-        DATABASE
-            .get_or_init(|| {
-                let mut database = Self::embedded()?;
-                if let Some(catalog) = LocalCatalog::load()? {
-                    catalog.extend(&mut database)?;
-                }
-                Ok(database)
-            })
-            .clone()
+        LocalCatalog::database().map_or_else(Self::embedded, |database| Ok(database.clone()))
     }
 
     /// The header must match the expected version (`DATA_VERSION` or

@@ -49,29 +49,26 @@ impl StreamOverlay {
             .failure
             .as_ref()
             .is_some_and(|f| f.inputs == fps.combined());
-        let results = ed.result_values();
         let mut range: Option<ScalarRange> = None;
         let readings = ed
             .fs
             .material_streams()
             .map(|stream| {
                 let id = stream.id;
-                let reading = if ed.unit_failed(stream.from.unit, &fps) {
-                    Reading::Missing(Marker::Failed)
-                } else {
-                    match ed.stream_status(id, &fps) {
-                        Some(status @ (ItemStatus::Solved | ItemStatus::Warning)) => results
-                            .and_then(|r| r.streams.get(&id))
+                let result = ed.stream_presentation(id, &fps);
+                let reading = match result.status {
+                    Some(status @ (ItemStatus::Solved | ItemStatus::Warning)) => {
+                        let value = result
+                            .material
                             .and_then(|r| r.state.as_ref())
-                            .and_then(|s| self.value(s))
-                            .map_or(Reading::Missing(Marker::Unavailable), |value| {
-                                Reading::Current(value, status)
-                            }),
-                        Some(ItemStatus::Stale) => Reading::Missing(Marker::Stale),
-                        _ => Reading::Missing(Marker::Unavailable),
+                            .and_then(|s| self.value(s));
+                        Reading::Current(value, status)
                     }
+                    Some(ItemStatus::Failed) => Reading::Missing(Marker::Failed),
+                    Some(ItemStatus::Stale) => Reading::Missing(Marker::Stale),
+                    _ => Reading::Missing(Marker::Unavailable),
                 };
-                if let Reading::Current(Value::Scalar(_, value), _) = reading {
+                if let Reading::Current(Some(Value::Scalar(_, value)), _) = reading {
                     let range = range.get_or_insert(ScalarRange {
                         low: value,
                         high: value,
@@ -172,15 +169,16 @@ enum Value {
 
 #[derive(Clone, Copy)]
 enum Reading {
-    Current(Value, ItemStatus),
+    Current(Option<Value>, ItemStatus),
     Missing(Marker),
 }
 
 impl Reading {
     fn marker(self) -> Option<Marker> {
         match self {
-            Self::Current(Value::Scalar(_, _), _) => None,
-            Self::Current(Value::Phase(phase), _) => Some(Marker::Phase(phase)),
+            Self::Current(Some(Value::Scalar(_, _)), _) => None,
+            Self::Current(Some(Value::Phase(phase)), _) => Some(Marker::Phase(phase)),
+            Self::Current(None, _) => Some(Marker::Unavailable),
             Self::Missing(marker) => Some(marker),
         }
     }
@@ -189,8 +187,9 @@ impl Reading {
         match self {
             Self::Current(value, status) => {
                 let value = match value {
-                    Value::Scalar(quantity, value) => format_quantity(units, quantity, value),
-                    Value::Phase(phase) => phase.label().into(),
+                    Some(Value::Scalar(quantity, value)) => format_quantity(units, quantity, value),
+                    Some(Value::Phase(phase)) => phase.label().into(),
+                    None => Marker::Unavailable.style(theme).1.into(),
                 };
                 let (_, label, _) = status_style(status, theme);
                 format!("{value} · {label}")
@@ -280,9 +279,26 @@ pub(crate) struct OverlayData {
 }
 
 impl OverlayData {
+    pub(crate) fn reading_label(
+        &self,
+        tag: &str,
+        id: StreamId,
+        units: UnitDisplay,
+        theme: &Theme,
+    ) -> Option<String> {
+        let quantity = match self.mode {
+            StreamOverlay::Temperature => "Temperature",
+            StreamOverlay::Pressure => "Pressure",
+            StreamOverlay::Phase => "Phase",
+            StreamOverlay::Drafting => return None,
+        };
+        let reading = self.description(id, units, theme)?;
+        Some(format!("{tag}. {quantity}. {reading}"))
+    }
+
     pub(crate) fn route_ink(&self, id: StreamId, theme: &Theme) -> Option<Color32> {
         match self.readings.get(&id)? {
-            Reading::Current(Value::Scalar(quantity, value), _) => {
+            Reading::Current(Some(Value::Scalar(quantity, value)), _) => {
                 let ink = match quantity {
                     Quantity::Temperature => theme.temperature_ink,
                     Quantity::Pressure => theme.pressure_ink,
@@ -291,8 +307,8 @@ impl OverlayData {
                 self.range
                     .map(|range| scalar_color(ink, range.position(*value)))
             }
-            Reading::Current(Value::Phase(phase), _) => Some(phase.color(theme)),
-            Reading::Missing(_) => None,
+            Reading::Current(Some(Value::Phase(phase)), _) => Some(phase.color(theme)),
+            Reading::Current(None, _) | Reading::Missing(_) => None,
         }
     }
 
@@ -317,7 +333,8 @@ impl OverlayData {
                 let reset = ui
                     .add_enabled(!dialog_open, egui::Button::new("Drafting view"))
                     .clicked();
-                ui.strong(self.mode.menu_label());
+                ui.strong(self.mode.menu_label())
+                    .on_hover_text("Focus the canvas and press Tab to read each stream.");
                 match self.mode {
                     StreamOverlay::Phase => {
                         for phase in StreamPhase::ALL {
@@ -341,11 +358,7 @@ impl OverlayData {
                     StreamOverlay::Drafting => {}
                 }
                 for marker in [Marker::Stale, Marker::Failed, Marker::Unavailable] {
-                    if self
-                        .readings
-                        .values()
-                        .any(|r| matches!(r, Reading::Missing(m) if *m == marker))
-                    {
+                    if self.readings.values().any(|r| r.marker() == Some(marker)) {
                         legend_marker(ui, marker, &theme);
                     }
                 }

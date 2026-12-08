@@ -4,74 +4,78 @@ use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::UtilityService;
 use flowsheet_project::{UtilityCatalog, UtilityProfile, UtilityProfileId, UtilityState};
 
+use crate::app::commands::{CommandId, UtilityAction};
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
-use crate::units::DecimalSeparator;
+use crate::units::{DecimalSeparator, Measurement, Quantity, UnitDisplay};
 
 #[derive(Default)]
 pub(crate) struct UtilityManager {
     generation: u64,
     draft: Option<Draft>,
     error: Option<String>,
-    decimal: DecimalSeparator,
+    units: UnitDisplay,
 }
 
 impl UtilityManager {
-    pub(super) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) {
+    fn sync(&mut self, ed: &Editor) {
         if self.generation != ed.project_generation {
             *self = Self {
                 generation: ed.project_generation,
                 ..Self::default()
             };
         }
-        let decimal = ed.display().decimal();
-        if decimal != self.decimal {
+        let units = ed.display().absolute_pressure();
+        if units != self.units {
             if let Some(draft) = &mut self.draft {
-                draft.redisplay(self.decimal, decimal);
+                draft.redisplay(self.units, units);
             }
-            self.decimal = decimal;
+            self.units = units;
         }
-        ui.label("Set supply and return conditions for your site's utilities. Assign profiles in an energy stream’s inspector.");
-        ui.add_enabled_ui(self.draft.is_none(), |ui| {
-            if ui.button("New profile").clicked() {
-                self.draft = Some(Draft::new());
-                self.error = None;
+    }
+
+    pub(crate) fn command_reason(&self, ed: &Editor, action: UtilityAction) -> Option<String> {
+        use UtilityAction::*;
+        if ed.package.is_none() {
+            return Some("Create or open a project first.".into());
+        }
+        let editing = self.generation == ed.project_generation && self.draft.is_some();
+        match action {
+            New | Edit(_) | Delete(_) if editing => {
+                Some("Save or cancel the profile you are editing first.".into())
             }
-            if ed.utilities.profiles().next().is_none() {
-                ui.weak("No utility profiles configured.");
+            Save | Cancel if !editing => Some("Open a utility profile for editing first.".into()),
+            Edit(id) | Delete(id) if id.and_then(|id| ed.utilities.profile(id)).is_none() => {
+                Some("Create a utility profile first.".into())
             }
-            let mut remove = None;
-            for (id, profile) in ed.utilities.profiles() {
-                ui.push_id(id, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(&profile.name);
-                        ui.label(profile.service.label());
-                        if profile.project_default {
-                            ui.colored_label(Theme::for_ui(ui).operating_ink, "Project default");
-                        }
-                        if ui
-                            .button("Edit")
-                            .accessible_name(format!("Edit {}", profile.name))
-                            .clicked()
-                        {
-                            let mut draft = Draft::edit(id, profile);
-                            draft.redisplay(DecimalSeparator::default(), decimal);
-                            self.draft = Some(draft);
-                            self.error = None;
-                        }
-                        if ui
-                            .button("Delete")
-                            .accessible_name(format!("Delete {}", profile.name))
-                            .clicked()
-                        {
-                            remove = Some(id);
-                        }
-                    });
-                });
+            Delete(Some(id)) => ed
+                .utilities
+                .clone()
+                .remove_profile(&ed.fs, id)
+                .err()
+                .map(|error| error.to_string()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn execute(&mut self, ed: &mut Editor, action: UtilityAction) {
+        use UtilityAction::*;
+        self.sync(ed);
+        if self.command_reason(ed, action).is_some() {
+            return;
+        }
+        self.error = None;
+        match action {
+            New => self.draft = Some(Draft::new()),
+            Edit(Some(id)) => {
+                self.draft = ed
+                    .utilities
+                    .profile(id)
+                    .map(|p| Draft::edit(id, p, self.units));
             }
-            if let Some(id) = remove {
+            Delete(Some(id)) => {
                 self.error = ed
                     .edit(None, |inputs| {
                         let tag = &inputs.utilities.profile(id).expect("selected profile").name;
@@ -82,20 +86,9 @@ impl UtilityManager {
                     .err()
                     .map(|e| e.to_string());
             }
-        });
-        if let Some(draft) = &mut self.draft {
-            ui.separator();
-            draft.show(ui, &ed.utilities);
-            let (save, cancel) = ui
-                .horizontal(|ui| {
-                    (
-                        ui.button("Save profile").clicked(),
-                        ui.button("Cancel").clicked(),
-                    )
-                })
-                .inner;
-            if save {
-                match draft.profile(decimal).and_then(|profile| {
+            Save => {
+                let Some(draft) = &self.draft else { return };
+                match draft.profile(self.units.decimal()).and_then(|profile| {
                     ed.edit(None, |inputs| {
                         let label = format!("save {} utility profile", profile.name);
                         inputs.utilities.save_profile(draft.id, profile)?;
@@ -103,16 +96,60 @@ impl UtilityManager {
                     })
                     .map_err(|error| error.to_string())
                 }) {
-                    Ok(_) => {
-                        self.draft = None;
-                        self.error = None;
-                    }
+                    Ok(_) => self.draft = None,
                     Err(error) => self.error = Some(error),
                 }
-            } else if cancel {
-                self.draft = None;
-                self.error = None;
             }
+            Cancel => self.draft = None,
+            Edit(None) | Delete(None) => {}
+        }
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) {
+        use UtilityAction::*;
+        self.sync(ed);
+        ui.label("Set supply and return conditions for your site's utilities. Assign profiles in an energy stream’s inspector.");
+        let mut action = utility_button(ui, self, ed, New, "New profile")
+            .clicked()
+            .then_some(New);
+        if ed.utilities.profiles().next().is_none() {
+            ui.weak("No utility profiles configured.");
+        }
+        for (id, profile) in ed.utilities.profiles() {
+            ui.push_id(id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(&profile.name);
+                    ui.label(profile.service.label());
+                    if profile.project_default {
+                        ui.colored_label(Theme::for_ui(ui).operating_ink, "Project default");
+                    }
+                    for (candidate, label) in
+                        [(Edit(Some(id)), "Edit"), (Delete(Some(id)), "Delete")]
+                    {
+                        if utility_button(ui, self, ed, candidate, label)
+                            .accessible_name(format!("{label} {}", profile.name))
+                            .clicked()
+                        {
+                            action = Some(candidate);
+                        }
+                    }
+                });
+            });
+        }
+        if let Some(draft) = &mut self.draft {
+            ui.separator();
+            draft.show(ui, &ed.utilities, self.units);
+            ui.horizontal(|ui| {
+                for (candidate, label) in [(Save, "Save profile"), (Cancel, "Cancel")] {
+                    if utility_button(ui, self, ed, candidate, label).clicked() {
+                        action = Some(candidate);
+                    }
+                }
+            });
+        }
+        if let Some(action) = action {
+            self.execute(ed, action);
+            ui.request_repaint();
         }
         if let Some(error) = &self.error {
             ui.colored_label(Theme::for_ui(ui).error, error);
@@ -123,6 +160,20 @@ impl UtilityManager {
             super::energy::package_requirements,
         );
     }
+}
+
+fn utility_button(
+    ui: &mut Ui,
+    manager: &UtilityManager,
+    ed: &Editor,
+    action: UtilityAction,
+    label: &str,
+) -> egui::Response {
+    CommandId::Utility(action).command().button(
+        ui,
+        label,
+        manager.command_reason(ed, action).as_deref(),
+    )
 }
 
 struct Draft {
@@ -148,7 +199,7 @@ impl Draft {
         }
     }
 
-    fn edit(id: UtilityProfileId, profile: &UtilityProfile) -> Self {
+    fn edit(id: UtilityProfileId, profile: &UtilityProfile, units: UnitDisplay) -> Self {
         Self {
             id: Some(id),
             name: profile.name.clone(),
@@ -156,13 +207,15 @@ impl Draft {
             project_default: profile.project_default,
             glycol: profile
                 .glycol_mass_fraction
-                .map_or_else(String::new, |value| value.to_string()),
-            supply: StateDraft::from_state(profile.supply),
-            return_state: StateDraft::from_state(profile.return_state),
+                .map_or_else(String::new, |value| {
+                    units.decimal().format(value.to_string())
+                }),
+            supply: StateDraft::from_state(profile.supply, units),
+            return_state: StateDraft::from_state(profile.return_state, units),
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, utilities: &UtilityCatalog) {
+    fn show(&mut self, ui: &mut Ui, utilities: &UtilityCatalog, units: UnitDisplay) {
         let theme = Theme::for_ui(ui);
         section_heading(ui, RichText::new("Profile inputs").color(theme.numeric_ink));
         text_field(ui, "Profile name", &mut self.name);
@@ -209,8 +262,9 @@ impl Draft {
                 profile.name
             ));
         }
-        self.supply.show(ui, "Supply", self.service, true);
-        self.return_state.show(ui, "Return", self.service, false);
+        self.supply.show(ui, "Supply", self.service, true, units);
+        self.return_state
+            .show(ui, "Return", self.service, false, units);
     }
 
     fn uses_glycol(&self) -> bool {
@@ -220,18 +274,20 @@ impl Draft {
         )
     }
 
-    fn redisplay(&mut self, previous: DecimalSeparator, decimal: DecimalSeparator) {
-        for field in [
-            &mut self.glycol,
-            &mut self.supply.pressure,
-            &mut self.supply.temperature,
-            &mut self.supply.extra,
-            &mut self.return_state.pressure,
-            &mut self.return_state.temperature,
-            &mut self.return_state.extra,
-        ] {
-            if let Some(number) = previous.parse(field) {
-                *field = decimal.format(number.to_string());
+    fn redisplay(&mut self, previous: UnitDisplay, units: UnitDisplay) {
+        for state in [&mut self.supply, &mut self.return_state] {
+            state.pressure.redisplay(units, Quantity::Pressure);
+            state.temperature.redisplay(units, Quantity::Temperature);
+        }
+        if previous.decimal() != units.decimal() {
+            for field in [
+                &mut self.glycol,
+                &mut self.supply.extra,
+                &mut self.return_state.extra,
+            ] {
+                if let Some(number) = previous.decimal().parse(field) {
+                    *field = units.decimal().format(number.to_string());
+                }
             }
         }
     }
@@ -312,8 +368,8 @@ impl StateKind {
 
 struct StateDraft {
     kind: StateKind,
-    pressure: String,
-    temperature: String,
+    pressure: Measurement,
+    temperature: Measurement,
     extra: String,
 }
 
@@ -321,13 +377,13 @@ impl StateDraft {
     fn new(kind: StateKind) -> Self {
         Self {
             kind,
-            pressure: String::new(),
-            temperature: String::new(),
+            pressure: Measurement::default(),
+            temperature: Measurement::default(),
             extra: String::new(),
         }
     }
 
-    fn from_state(state: UtilityState) -> Self {
+    fn from_state(state: UtilityState, units: UnitDisplay) -> Self {
         use UtilityState::*;
 
         let (kind, pressure, temperature, extra) = match state {
@@ -374,19 +430,29 @@ impl StateDraft {
             ),
             HumidAirCoolingReturn { temperature_k } => {
                 let mut draft = Self::new(StateKind::HumidAirCoolingReturn);
-                draft.temperature = temperature_k.to_string();
+                draft.temperature =
+                    Measurement::from_si(Some(temperature_k), units, Quantity::Temperature);
                 return draft;
             }
         };
         Self {
             kind,
-            pressure: pressure.to_string(),
-            temperature: temperature.map_or_else(String::new, |value| value.to_string()),
-            extra: extra.map_or_else(String::new, |value| value.to_string()),
+            pressure: Measurement::from_si(Some(pressure), units, Quantity::Pressure),
+            temperature: Measurement::from_si(temperature, units, Quantity::Temperature),
+            extra: extra.map_or_else(String::new, |value| {
+                units.decimal().format(value.to_string())
+            }),
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, endpoint: &str, service: UtilityService, is_supply: bool) {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        endpoint: &str,
+        service: UtilityService,
+        is_supply: bool,
+        units: UnitDisplay,
+    ) {
         ui.push_id(endpoint, |ui| {
             ui.add_space(8.0);
             ui.label(
@@ -408,10 +474,12 @@ impl StateDraft {
                 self.kind = kind;
             }
             if self.kind != StateKind::HumidAirCoolingReturn {
-                text_field(
+                measurement_field(
                     ui,
-                    &format!("{endpoint} absolute pressure (Pa)"),
+                    &format!("{endpoint} absolute pressure"),
                     &mut self.pressure,
+                    units,
+                    Quantity::Pressure,
                 );
             }
             if self.kind.uses_temperature() {
@@ -423,23 +491,29 @@ impl StateDraft {
                 } else {
                     "temperature"
                 };
-                text_field(
+                measurement_field(
                     ui,
-                    &format!("{endpoint} {temperature} (K)"),
+                    &format!("{endpoint} {temperature}"),
                     &mut self.temperature,
+                    units,
+                    Quantity::Temperature,
                 );
             }
             match self.kind {
-                StateKind::WetSteam => text_field(
-                    ui,
-                    &format!("{endpoint} quality (kg vapor/kg steam)"),
-                    &mut self.extra,
-                ),
-                StateKind::HumidAir => text_field(
-                    ui,
-                    &format!("{endpoint} humidity ratio (kg water/kg dry air)"),
-                    &mut self.extra,
-                ),
+                StateKind::WetSteam => {
+                    text_field(
+                        ui,
+                        &format!("{endpoint} quality (kg vapor/kg steam)"),
+                        &mut self.extra,
+                    );
+                }
+                StateKind::HumidAir => {
+                    text_field(
+                        ui,
+                        &format!("{endpoint} humidity ratio (kg water/kg dry air)"),
+                        &mut self.extra,
+                    );
+                }
                 StateKind::HumidAirCoolingReturn => {
                     ui.weak(
                         "Return humidity and any condensate are calculated from the supply state.",
@@ -452,19 +526,14 @@ impl StateDraft {
 
     fn state(&self, endpoint: &str, decimal: DecimalSeparator) -> Result<UtilityState, String> {
         let pressure = || {
-            number(
-                decimal,
+            required_measurement(
                 &self.pressure,
                 &format!("{endpoint} absolute pressure"),
+                "Pa(a)",
             )
         };
-        let temperature = || {
-            number(
-                decimal,
-                &self.temperature,
-                &format!("{endpoint} temperature"),
-            )
-        };
+        let temperature =
+            || required_measurement(&self.temperature, &format!("{endpoint} temperature"), "K");
         Ok(match self.kind {
             StateKind::TemperaturePressure => UtilityState::TemperaturePressure {
                 temperature_k: temperature()?,
@@ -504,12 +573,41 @@ impl StateDraft {
     }
 }
 
-fn text_field(ui: &mut Ui, label: &str, text: &mut String) {
+fn required_measurement(value: &Measurement, field: &str, unit: &str) -> Result<f64, String> {
+    if value.text.trim().is_empty() {
+        return Err(format!("{field} is required."));
+    }
+    value.positive(field, unit)
+}
+
+fn measurement_field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Measurement,
+    units: UnitDisplay,
+    quantity: Quantity,
+) {
+    if text_field(
+        ui,
+        &format!("{label} ({})", units.symbol(quantity)),
+        &mut value.text,
+    ) {
+        value.parse(units, quantity);
+    }
+}
+
+fn text_field(ui: &mut Ui, label: &str, text: &mut String) -> bool {
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(label);
-        ui.add(egui::TextEdit::singleline(text).desired_width(120.0))
+        let response = ui
+            .add(egui::TextEdit::singleline(text).desired_width(120.0))
             .labelled_by(label.id);
-    });
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        response.changed()
+    })
+    .inner
 }
 
 fn number(decimal: DecimalSeparator, text: &str, field: &str) -> Result<f64, String> {

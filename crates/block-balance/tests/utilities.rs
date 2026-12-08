@@ -1,7 +1,164 @@
 use block_balance::{
-    Document, EnergyKind, EnergySpec, FlowSpec, Quantity, Rate, Status, UtilityEntry,
-    UtilityMassBasis, UtilityService, UtilitySpec, UtilityState,
+    Chart, Document, EnergyKind, EnergySpec, FlowSpec, MassSpec, Quantity, Rate, Role, Status,
+    UtilityEntry, UtilityMassBasis, UtilityMaterialPair, UtilityService, UtilitySpec, UtilityState,
 };
+
+fn paired_utility() -> Document {
+    let mut document = Document::default();
+    document.energy_reference = "Steam and condensate datum".into();
+    let steam = document
+        .add_block(Role::Source, "Steam".into(), [0.0; 2])
+        .unwrap();
+    let process = document
+        .add_block(Role::Process, "Process".into(), [0.0; 2])
+        .unwrap();
+    let drain = document
+        .add_block(Role::Sink, "Drain".into(), [0.0; 2])
+        .unwrap();
+    let material = |energy| FlowSpec::Material {
+        mass: Some(MassSpec::Fixed(1.0)),
+        energy: Some(energy),
+    };
+    let supply = document
+        .add_flow(
+            steam,
+            process,
+            "Supply".into(),
+            material(EnergySpec::Fixed(140_000.0)),
+        )
+        .unwrap();
+    let return_flow = document
+        .add_flow(
+            process,
+            drain,
+            "Return".into(),
+            material(EnergySpec::Remainder),
+        )
+        .unwrap();
+    document
+        .add_energy_flow(
+            steam,
+            process,
+            "Steam duty".into(),
+            EnergyKind::Heat,
+            EnergySpec::Fixed(100_000.0),
+        )
+        .unwrap();
+    document
+        .add_energy_flow(
+            process,
+            drain,
+            "Process heat loss".into(),
+            EnergyKind::Heat,
+            EnergySpec::Fixed(100_000.0),
+        )
+        .unwrap();
+    document.flows[2].utility_material_pair = Some(UtilityMaterialPair {
+        supply: Some(supply),
+        return_flow: Some(return_flow),
+    });
+    document
+}
+
+#[test]
+fn linked_utility_duty_is_detail_only_in_closure_chart_and_csv() {
+    let mut document = paired_utility();
+    let reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
+    assert_eq!(reopened, document);
+    let duty = document.flows[2].id;
+    let energy = Quantity::Energy;
+    let evaluation = document.evaluate();
+    assert_eq!(evaluation.status(energy), Status::Closed);
+    assert_eq!(evaluation.rate(energy, duty), Rate::NotApplicable);
+    assert_eq!(
+        evaluation.rate(energy, document.flows[1].id),
+        Rate::Value(40_000.0)
+    );
+    assert_eq!(evaluation.boundary(energy).inlet, Some(140_000.0));
+    assert_eq!(evaluation.boundary(Quantity::Mass).inlet, Some(1.0));
+    let detail = evaluation.linked_utility_duty(duty).unwrap();
+    assert_eq!(detail.declared, Rate::Value(100_000.0));
+    assert_eq!(detail.material_rate, Some(100_000.0));
+    assert_eq!(detail.mismatch, None);
+    let chart = Chart::new(&document, &evaluation, energy);
+    assert!(chart.ribbons.iter().all(|ribbon| ribbon.id != duty));
+    assert!(!chart.svg().unwrap().contains("Steam duty"));
+    let csv = evaluation.csv(&document);
+    let row = csv
+        .lines()
+        .find(|line| line.starts_with(&format!("flow,{duty},")))
+        .unwrap();
+    assert_eq!(row.split(',').nth(7), Some(""));
+    assert!(row.contains("Linked to material supply and return"));
+    assert!(row.ends_with(",100,100,,"));
+    assert!(
+        csv.lines()
+            .all(|line| line.split(',').count() == csv.lines().next().unwrap().split(',').count())
+    );
+
+    document.flows[2].utility_material_pair = None;
+    let standalone = document.evaluate();
+    assert!(standalone.linked_utility_duty(duty).is_none());
+    assert_eq!(standalone.rate(energy, duty), Rate::Value(100_000.0));
+    assert_eq!(standalone.boundary(energy).inlet, Some(240_000.0));
+    assert_eq!(standalone.boundary(Quantity::Mass).inlet, Some(1.0));
+}
+
+#[test]
+fn linked_duty_mismatch_is_reported_on_the_flow_and_block_above_tolerance() {
+    let mut document = paired_utility();
+    let duty = document.flows[2].id;
+    let block = document.flows[2].to;
+    for (declared, mismatch) in [(100_000.05, None), (125_000.0, Some(25_000.0))] {
+        document.flows[2].spec = FlowSpec::Energy {
+            energy: Some(EnergySpec::Fixed(declared)),
+        };
+        let evaluation = document.evaluate();
+        assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
+        assert_eq!(
+            evaluation.linked_utility_duty(duty).unwrap().mismatch,
+            mismatch
+        );
+        let csv = evaluation.csv(&document);
+        for prefix in [format!("flow,{duty},"), format!("balance,{block},")] {
+            let row = csv
+                .lines()
+                .filter(|line| line.contains(",Energy,kW,"))
+                .find(|line| line.starts_with(&prefix))
+                .unwrap();
+            assert_eq!(
+                row.contains("Declared duty differs from material enthalpy change by 25 kW"),
+                mismatch.is_some()
+            );
+        }
+    }
+}
+
+#[test]
+fn removing_or_reusing_a_linked_stream_blocks_energy_until_repaired() {
+    let mut document = paired_utility();
+    let duty = document.flows[2].id;
+    document.flows[3].utility_material_pair = document.flows[2].utility_material_pair;
+    let duplicate = document.evaluate();
+    assert_eq!(
+        duplicate.rate(Quantity::Energy, duty),
+        Rate::Invalid("A material flow can only be linked to one duty")
+    );
+    document.flows[3].utility_material_pair = None;
+    document.remove(document.flows[1].id);
+    let reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
+    let evaluation = reopened.evaluate();
+    assert_eq!(evaluation.status(Quantity::Energy), Status::Incomplete);
+    assert!(matches!(
+        evaluation.rate(Quantity::Energy, duty),
+        Rate::Invalid(_)
+    ));
+    assert!(
+        evaluation
+            .csv(&reopened)
+            .contains("Invalid material association")
+    );
+}
 
 fn temperature_pressure(temperature_k: f64, pressure_pa: f64) -> UtilityState {
     UtilityState::TemperaturePressure {
@@ -167,7 +324,230 @@ fn humid_air_reports_dry_air_and_condensate_for_a_fixed_duty() {
         )
         .unwrap()
         .unwrap();
-    assert!(rates.utility.value() > 0.0);
-    assert!(rates.condensate.unwrap().value() > 0.0);
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../validation/fixtures/utility-humid-air-v1.json"
+    ))
+    .unwrap();
+    let row = &fixture["cooling_example_3"];
+    let n = |key| row[key].as_f64().unwrap();
+    let expected_mass_rate =
+        15_000.0 * n("volume_rate_in_m3_per_s") / (n("heat_removed_W") * n("v_in"));
+    let expected_drain_rate = expected_mass_rate * (n("W_in") - n("W_out"));
+    assert!((rates.utility.value() - expected_mass_rate).abs() < 0.01 * expected_mass_rate);
+    assert!(
+        (rates.condensate.unwrap().value() - expected_drain_rate).abs()
+            < 0.02 * expected_drain_rate
+    );
     assert_eq!(evaluation.rate(Quantity::Energy, id), Rate::Value(15_000.0));
+
+    let entry = document
+        .flows
+        .iter_mut()
+        .find(|flow| flow.id == id)
+        .unwrap()
+        .utility
+        .as_mut()
+        .unwrap();
+    entry.spec.return_state = UtilityState::HumidAirCoolingReturn {
+        temperature_k: 270.0,
+    };
+    assert!(matches!(
+        document.evaluate().properties().utility(id),
+        Some(Err(_))
+    ));
+}
+
+#[test]
+fn saturated_and_wet_steam_at_the_if97_pressure_limit() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../validation/fixtures/utility-if97-v1.json"
+    ))
+    .unwrap();
+    let tables = &fixture["published_steam_tables"];
+    let row = &tables["table_2"][3];
+    let pressure_pa = row[1].as_f64().unwrap() * 100_000.0;
+    let latent_heat = (row[6].as_f64().unwrap() - row[5].as_f64().unwrap()) * 1000.0;
+    let quality = tables["wet_steam_qualification_quality"].as_f64().unwrap();
+    for service in [
+        UtilityService::SteamLp,
+        UtilityService::SteamMp,
+        UtilityService::SteamHp,
+    ] {
+        let mut document = Document::example();
+        let flow = document
+            .flows
+            .iter_mut()
+            .find(|flow| flow.name == "Utility heat")
+            .unwrap();
+        let id = flow.id;
+        flow.spec = FlowSpec::Energy {
+            energy: Some(EnergySpec::FromUtility),
+        };
+        let mut entry = UtilityEntry::new(service);
+        entry.spec.return_state = UtilityState::SaturatedCondensate { pressure_pa };
+        entry.mass_rate_kg_s = Some(2.0);
+        for (supply, expected) in [
+            (
+                UtilityState::SaturatedSteam { pressure_pa },
+                Some(2.0 * latent_heat),
+            ),
+            (
+                UtilityState::WetSteam {
+                    pressure_pa,
+                    quality_mass_fraction: quality,
+                },
+                Some(2.0 * quality * latent_heat),
+            ),
+            (
+                UtilityState::WetSteam {
+                    pressure_pa,
+                    quality_mass_fraction: 0.0,
+                },
+                None,
+            ),
+            (
+                UtilityState::SaturatedSteam {
+                    pressure_pa: pressure_pa + 1.0,
+                },
+                None,
+            ),
+        ] {
+            entry.spec.supply = supply;
+            document
+                .flows
+                .iter_mut()
+                .find(|flow| flow.id == id)
+                .unwrap()
+                .utility = Some(entry.clone());
+            let evaluation = document.evaluate();
+            let rate = evaluation.rate(Quantity::Energy, id);
+            if let Some(expected) = expected {
+                let tolerance = 4.0
+                    * fixture["tolerances"]["table_enthalpy_j_kg"]
+                        .as_f64()
+                        .unwrap();
+                assert!((rate.value().unwrap() - expected).abs() <= tolerance);
+            } else {
+                assert!(matches!(rate, Rate::Invalid(_)));
+            }
+        }
+    }
+}
+
+fn cooling_document(spec: UtilitySpec) -> (Document, block_balance::Id) {
+    let mut document = Document::example();
+    let flow = document
+        .flows
+        .iter_mut()
+        .find(|flow| flow.name == "Heat loss")
+        .unwrap();
+    flow.energy_kind = EnergyKind::Cooling;
+    flow.spec = FlowSpec::Energy {
+        energy: Some(EnergySpec::FromUtility),
+    };
+    flow.utility = Some(UtilityEntry {
+        spec,
+        mass_rate_kg_s: Some(2.0),
+    });
+    let id = flow.id;
+    (document, id)
+}
+
+fn check_cooling_duty(spec: UtilitySpec, per_kg: f64, tolerance: f64) {
+    let (document, id) = cooling_document(spec);
+    let evaluated = document.evaluate();
+    let flow = document.flows.iter().find(|flow| flow.id == id).unwrap();
+    let rate = evaluated.rate(Quantity::Energy, id).value().unwrap();
+    assert!((rate - 2.0 * per_kg).abs() <= 2.0 * tolerance);
+    assert!(
+        (evaluated
+            .infer_utility_rate(&document, flow)
+            .unwrap()
+            .unwrap()
+            .utility
+            .value()
+            - 2.0)
+            .abs()
+            < 1e-12
+    );
+}
+
+#[test]
+fn dry_air_duty_at_the_temperature_and_pressure_bounds() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../validation/fixtures/utility-dry-air-v1.json"
+    ))
+    .unwrap();
+    let rows = fixture["points"].as_array().unwrap();
+    let supply = &rows[7];
+    let returned = &rows[10];
+    let h = |row: &serde_json::Value| row[3].as_f64().unwrap();
+    let molar_mass = 0.028_958_6;
+    let mut spec = UtilitySpec {
+        service: UtilityService::DryAir,
+        supply: temperature_pressure(250.0, 1_000_000.0),
+        return_state: temperature_pressure(500.0, 1_000_000.0),
+        glycol_mass_fraction: None,
+    };
+    let tolerance = 2.0 * fixture["tolerances"]["h_J_per_mol"][0].as_f64().unwrap() / molar_mass;
+    check_cooling_duty(spec, (h(returned) - h(supply)) / molar_mass, tolerance);
+
+    spec.return_state = spec.supply;
+    let (document, id) = cooling_document(spec);
+    let evaluated = document.evaluate();
+    let flow = document.flows.iter().find(|flow| flow.id == id).unwrap();
+    assert_eq!(evaluated.rate(Quantity::Energy, id), Rate::Value(0.0));
+    assert!(
+        evaluated
+            .infer_utility_rate(&document, flow)
+            .unwrap()
+            .is_err()
+    );
+    spec.return_state = temperature_pressure(500.01, 1_000_000.0);
+    let (document, id) = cooling_document(spec);
+    assert!(matches!(
+        document.evaluate().rate(Quantity::Energy, id),
+        Rate::Invalid(_)
+    ));
+}
+
+#[test]
+fn glycol_duties_and_concentration_limits() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../validation/fixtures/aqueous-glycol-reproduction-v1.json"
+    ))
+    .unwrap();
+    for (service, name, maximum) in [
+        (UtilityService::EthyleneGlycol, "ethylene_glycol", 0.40),
+        (UtilityService::PropyleneGlycol, "propylene_glycol", 0.55),
+    ] {
+        let h = |temperature| {
+            fixture["states"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| {
+                    row["glycol"] == name
+                        && row["glycol_mass_fraction"].as_f64() == Some(maximum)
+                        && row["temperature_k"].as_f64() == Some(temperature)
+                        && row["pressure_pa"].as_f64() == Some(500_000.0)
+                })
+                .unwrap()["enthalpy_j_per_kg"]
+                .as_f64()
+                .unwrap()
+        };
+        let mut spec = UtilitySpec {
+            service,
+            supply: temperature_pressure(298.15, 500_000.0),
+            return_state: temperature_pressure(353.15, 500_000.0),
+            glycol_mass_fraction: Some(maximum),
+        };
+        check_cooling_duty(spec, h(353.15) - h(298.15), 2e-6);
+        spec.glycol_mass_fraction = Some(maximum + 0.001);
+        let (document, id) = cooling_document(spec);
+        assert!(matches!(
+            document.evaluate().rate(Quantity::Energy, id),
+            Rate::Invalid(_)
+        ));
+    }
 }

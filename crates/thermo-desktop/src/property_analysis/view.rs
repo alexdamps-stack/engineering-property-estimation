@@ -7,6 +7,7 @@ use property_packages::{AminePackage, EquilibriumState};
 use thermo_types::{Phase, ValidityStatus};
 
 use super::{Draft, MAX_SAMPLES, Measurement, PropertyAnalysis, Report};
+use crate::app::commands::{AnalysisAction, CommandId};
 use crate::dropdown::dropdown;
 use crate::panels::{
     accessibility_bounds, finish_row, interaction_source, project_section, set_cell_role,
@@ -24,6 +25,7 @@ impl PropertyAnalysis {
     ) {
         let theme = Theme::for_ui(ui);
         let mut submitted = false;
+        let run_reason = self.command_reason(AnalysisAction::Run, Some(package));
         match package {
             Ok(package)
                 if package
@@ -34,7 +36,9 @@ impl PropertyAnalysis {
                 return;
             }
             Ok(package) if package.selection().variant == PackageChoice::EosCg2021 => {
-                ui.label("EOS-CG-2021 provides gas-branch properties only. Select an equilibrium property model to run TP analysis.");
+                if let Some(reason) = &run_reason {
+                    ui.label(reason);
+                }
             }
             Ok(package) => {
                 ui.label("Calculate at fixed absolute pressure with the project's default property model. Inputs and results stay in this session.");
@@ -46,19 +50,19 @@ impl PropertyAnalysis {
                 ) {
                     self.inputs_changed();
                 }
-                if ui
-                    .add_enabled(self.job.is_none(), egui::Button::new("Run analysis"))
+                let command = CommandId::Analysis(AnalysisAction::Run).command();
+                if command
+                    .button(ui, command.label, run_reason.as_deref())
                     .clicked()
                 {
-                    self.start(package, ui.ctx());
+                    self.execute(AnalysisAction::Run, package, ui.ctx());
                     submitted = true;
                 }
             }
-            Err(error) => {
-                ui.colored_label(
-                    theme.error,
-                    format!("Review the default property model before running analysis. {error}"),
-                );
+            Err(_) => {
+                if let Some(reason) = &run_reason {
+                    ui.colored_label(theme.error, reason);
+                }
             }
         }
         if self.job.is_some() {
@@ -101,44 +105,68 @@ impl PropertyAnalysis {
         if changed {
             self.inputs_changed();
         }
-        if ui.button("Estimate CO₂ partial pressure").clicked() {
-            self.amine_result = Some(
-                self.draft
-                    .first_temperature
-                    .positive("Temperature", "K")
-                    .and_then(|temperature| {
-                        let fractions = self.draft.parse_fractions(roster)?;
-                        prepared
-                            .package()
-                            .equilibrium_co2_partial_pressure(&fractions, temperature)
-                            .map_err(|error| error.to_string())
-                    }),
-            );
+        let command = CommandId::Analysis(AnalysisAction::Estimate).command();
+        if command.button(ui, command.label, None).clicked() {
+            self.execute(AnalysisAction::Estimate, prepared, ui.ctx());
         }
-        match &self.amine_result {
-            Some(Ok(result)) => {
-                let estimate = result.estimate;
-                let factor = AminePackage::SCREENING_FACTOR;
-                ui.colored_label(theme.warning, "Experimental result");
-                ui.strong(format!(
-                    "Equilibrium CO₂ partial pressure: {:.3} kPa",
-                    estimate.pressure_pa / 1_000.0
-                ));
-                ui.label(format!(
-                    "{factor}× engineering screening bounds: {:.3}–{:.3} kPa",
-                    estimate.screening_lower_pa / 1_000.0,
-                    estimate.screening_upper_pa / 1_000.0
-                ));
-                ui.label(format!(
-                    "Unloaded MEA: {:.4} wt% · Apparent loading: {:.4} mol CO₂/mol MEA",
-                    100.0 * result.unloaded_mea_mass_fraction,
-                    result.co2_loading_mol_per_mol
-                ));
+        if let Some(error) = &self.error {
+            ui.colored_label(theme.error, error);
+        }
+        if let Some((revision, result)) = &self.amine_result {
+            let current = *revision == self.revision;
+            section_heading(
+                ui,
+                if current {
+                    "Analysis results"
+                } else {
+                    "Previous analysis results"
+                },
+            );
+            ui.colored_label(theme.warning, "Experimental result");
+            let estimate = result.estimate;
+            let factor = units
+                .decimal()
+                .format(AminePackage::SCREENING_FACTOR.to_string());
+            let pressure_units = units.absolute_pressure();
+            let pressure = |value| {
+                pressure_units.value(pressure_units.si_to_display(Quantity::Pressure, value))
+            };
+            let symbol = pressure_units.symbol(Quantity::Pressure);
+            let mea = units.fraction_symbol("kg/kg");
+            let mea = if mea == "%" { "wt%" } else { mea };
+            let readings = [
+                format!(
+                    "Equilibrium CO₂ partial pressure · {} {symbol}",
+                    pressure(estimate.pressure_pa)
+                ),
+                format!(
+                    "{factor}× engineering screening bounds · {}–{} {symbol}",
+                    pressure(estimate.screening_lower_pa),
+                    pressure(estimate.screening_upper_pa)
+                ),
+                format!(
+                    "Unloaded MEA · {} {mea} · Apparent loading · {} mol CO₂/mol MEA",
+                    units.value(
+                        units.si_to_display(Quantity::Fraction, result.unloaded_mea_mass_fraction)
+                    ),
+                    units.value(result.co2_loading_mol_per_mol)
+                ),
+            ];
+            for reading in readings {
+                let response = ui.add(
+                    Label::new(result_text(&reading, current))
+                        .sense(Sense::focusable_noninteractive()),
+                );
+                if response.gained_focus() {
+                    response.scroll_to_me(None);
+                }
+                theme.focus_outline(ui, &response, -2.0);
+                if !current {
+                    ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.set_description(PREVIOUS_RUN)
+                    });
+                }
             }
-            Some(Err(error)) => {
-                ui.colored_label(theme.error, error);
-            }
-            None => {}
         }
     }
 }
@@ -286,6 +314,12 @@ impl Report {
                 format!("Stopped at point {} of {requested} ({temperature}). {} Check the package scope, composition and conditions before retrying.", completed + 1, failure.error),
             );
         }
+        if self.failure.is_some() && requested > completed + 1 {
+            ui.label(format!(
+                "{} later points were omitted.",
+                requested - completed - 1
+            ));
+        }
         project_section(ui, "Run inputs and provenance", |ui| {
             ui.label(format!("Model · {} ({})", prov.model, prov.model_version));
             ui.label(format!("Data · {} ({})", prov.data, prov.data_version));
@@ -305,9 +339,15 @@ impl Report {
                     ));
                 }
             }
-            ui.strong("Input mole fractions (mol/mol)");
+            ui.strong(format!(
+                "Input mole fractions ({})",
+                units.fraction_symbol("mol/mol")
+            ));
             for (id, fraction) in package.components.iter().zip(&self.input.fractions) {
-                ui.label(format!("{id} · {fraction}"));
+                ui.label(format!(
+                    "{id} · {}",
+                    units.value(units.si_to_display(Quantity::Fraction, *fraction))
+                ));
             }
         });
         if self.points.is_empty() {
@@ -329,7 +369,7 @@ impl Report {
                     *plot_quantity = selected;
                 }
             });
-            chart(ui, &self.points, *plot_quantity, units, &theme);
+            chart(ui, &self.points, *plot_quantity, units, &theme, current);
         }
         if self
             .points
@@ -338,7 +378,7 @@ impl Report {
         {
             ui.label("Vapor mole fraction is unavailable for supercritical states.");
         }
-        results_table(ui, &self.points, units, &theme);
+        results_table(ui, &self.points, units, &theme, current);
     }
 
     fn diagnostics(&self, ui: &mut Ui, theme: &Theme) {
@@ -401,8 +441,7 @@ impl PlotQuantity {
     fn symbol(self, units: UnitDisplay) -> &'static str {
         match self {
             Self::Enthalpy => units.symbol(Quantity::MolarEnthalpy),
-            Self::VaporFraction if units.symbol(Quantity::Fraction) != "%" => "mol/mol",
-            Self::VaporFraction => units.symbol(Quantity::Fraction),
+            Self::VaporFraction => units.fraction_symbol("mol/mol"),
         }
     }
 
@@ -422,7 +461,11 @@ fn chart(
     quantity: PlotQuantity,
     units: UnitDisplay,
     theme: &Theme,
+    current: bool,
 ) {
+    if !current {
+        ui.strong("Previous-run chart");
+    }
     let values: Vec<_> = points
         .iter()
         .map(|point| quantity.displayed(point, units))
@@ -454,16 +497,18 @@ fn chart(
         units.value(x1),
         units.symbol(Quantity::Temperature)
     );
-    ui.label(&y_range);
+    ui.label(result_text(&y_range, current));
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 120.0), Sense::hover());
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(Role::Image);
         node.set_label(format!(
-            "{y_range} vs {x_range}. Values are in the analysis results table."
+            "{}{y_range} vs {x_range}. Values are in the analysis results table.",
+            result_status(current)
         ));
     });
     let painter = ui.painter_at(rect);
+    let ink = if current { theme.select } else { theme.muted };
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme.muted), StrokeKind::Inside);
     let interior = rect.shrink(5.0);
     let proportion = |value, min, max| {
@@ -483,20 +528,57 @@ fn chart(
         });
         if let Some(position) = position {
             if let Some(last) = previous {
-                painter.line_segment([last, position], Stroke::new(1.5, theme.select));
+                painter.line_segment([last, position], Stroke::new(1.5, ink));
             }
-            painter.circle_filled(position, 2.5, theme.select);
+            painter.circle_filled(position, 2.5, ink);
         }
         // Missing fractions break the line rather than interpolating a gap.
         previous = position;
     }
-    ui.label(x_range);
+    ui.label(result_text(&x_range, current));
 }
 
-fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: UnitDisplay, theme: &Theme) {
+const PREVIOUS_RUN: &str = "Previous run. Recalculation needed.";
+
+fn result_status(current: bool) -> &'static str {
+    if current {
+        ""
+    } else {
+        "Previous run. Recalculation needed. "
+    }
+}
+
+fn result_text(text: &str, current: bool) -> RichText {
+    let text = RichText::new(text);
+    if current { text } else { text.italics() }
+}
+
+fn results_table(
+    ui: &mut Ui,
+    points: &[EquilibriumState],
+    units: UnitDisplay,
+    theme: &Theme,
+    current: bool,
+) {
+    if !current {
+        ui.strong("Previous-run table");
+    }
     let temperature_unit = units.symbol(Quantity::Temperature);
     let vapor = PlotQuantity::VaporFraction;
     let enthalpy = PlotQuantity::Enthalpy;
+    let t =
+        |point: &EquilibriumState| units.si_to_display(Quantity::Temperature, point.temperature_k);
+    let t_decimals = units.table_decimals(points.iter().map(t));
+    let v_decimals = units.table_decimals(
+        points
+            .iter()
+            .filter_map(|point| vapor.displayed(point, units)),
+    );
+    let h_decimals = units.table_decimals(
+        points
+            .iter()
+            .filter_map(|point| enthalpy.displayed(point, units)),
+    );
     let grid = egui::Grid::new("analysis_results")
         .striped(true)
         .max_col_width((ui.available_width() / 4.0 - 8.0).max(64.0));
@@ -516,8 +598,7 @@ fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: UnitDisplay, t
         }
         let mut rows = vec![finish_row(ui, 0, &headers)];
         for (index, point) in points.iter().enumerate() {
-            let temperature =
-                units.value(units.si_to_display(Quantity::Temperature, point.temperature_k));
+            let temperature = units.table_value(t(point), t_decimals);
             let phase = point
                 .phases
                 .iter()
@@ -530,11 +611,11 @@ fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: UnitDisplay, t
                 .join(" + ");
             let fraction = vapor
                 .displayed(point, units)
-                .map_or_else(|| "Unavailable".into(), |value| units.value(value));
-            let h = units.value(units.si_to_display(Quantity::MolarEnthalpy, point.enthalpy()));
+                .map_or_else(|| "Unavailable".into(), |value| units.table_value(value, v_decimals));
+            let h = units.table_value(units.si_to_display(Quantity::MolarEnthalpy, point.enthalpy()), h_decimals);
             let heading = ui
                 .add(
-                    Label::new(RichText::new(&temperature).monospace())
+                    Label::new(result_text(&temperature, current).monospace())
                         .sense(Sense::focusable_noninteractive()),
                 )
                 .accessible_name(format!("Temperature {temperature} {temperature_unit}"));
@@ -549,15 +630,16 @@ fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: UnitDisplay, t
             };
             ui.ctx().accesskit_node_builder(heading.id, |node| {
                 node.set_description(format!(
-                    "Phase {phase}. Vapor mole fraction {fraction_readout}. Molar enthalpy {h} {}.",
+                    "{}Phase {phase}. Vapor mole fraction {fraction_readout}. Molar enthalpy {h} {}.",
+                    result_status(current),
                     enthalpy.symbol(units)
                 ));
             });
             let cells = [
                 heading,
                 ui.label(phase),
-                ui.monospace(fraction).accessible_name(fraction_readout),
-                ui.monospace(&h)
+                ui.label(result_text(&fraction, current).monospace()).accessible_name(fraction_readout),
+                ui.label(result_text(&h, current).monospace())
                     .accessible_name(format!("{h} {}", enthalpy.symbol(units))),
             ];
             let row = index + 1;
@@ -573,14 +655,15 @@ fn results_table(ui: &mut Ui, points: &[EquilibriumState], units: UnitDisplay, t
                     column,
                 );
                 ui.ctx().accesskit_node_builder(cell.id, |node| {
-                    node.set_labelled_by(vec![headers[column].id.accesskit_id()])
+                    node.set_labelled_by(vec![headers[column].id.accesskit_id()]);
+                    if !current && column != 0 { node.set_description(PREVIOUS_RUN); }
                 });
             }
             rows.push(finish_row(ui, row, &cells));
         }
         ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
             node.set_role(Role::Table);
-            node.set_label("Property analysis results");
+            node.set_label(if current { "Property analysis results" } else { "Previous property analysis results" });
             node.set_bounds(accessibility_bounds(ui.min_rect()));
             node.set_row_count(rows.len());
             node.set_column_count(headers.len());

@@ -2,7 +2,9 @@
 use crate::reaction::{self, Chemistry, ReactionBalance, ReactionComponentFlow, ReactionTerms};
 use crate::reactors;
 use crate::units::MultiphaseSpec;
-use crate::units::multiphase::MultiphaseSeparatorSpec;
+use crate::units::multiphase::{
+    DecanterSizingResult, DecanterSpec, MultiphaseSeparatorSpec, decanter,
+};
 use crate::units::simple_logical::{
     AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec,
     SpreadsheetResults, SpreadsheetSpec, audit,
@@ -10,8 +12,9 @@ use crate::units::simple_logical::{
 use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
 use crate::{
     CalculationStatus, Diagnostic, DiagnosticKind, EnergySourceDuty, ExchangerSpec, Flowsheet,
-    MixerPressure, PortDirection, PortMedium, PortRef, PressureSpec, SeparatorThermal, SpecIssue,
-    SpecProblem, Stream, StreamId, ThermalSpec, Unit, UnitId, UnitKind, UnitSpec,
+    MixerPressure, PortDirection, PortMedium, PortRef, PressureSpec, ResolvedReactions,
+    SeparatorThermal, SpecIssue, SpecProblem, Stream, StreamId, ThermalSpec, Unit, UnitId,
+    UnitKind, UnitSpec,
 };
 use property_packages::{EquilibriumState, FlowsheetPackage};
 use std::collections::{BTreeMap, BTreeSet};
@@ -183,10 +186,22 @@ pub struct UnitCalculation {
     pub liquid_extractor: Option<units::multiphase::LiquidExtractorResult>,
     /// Stage profile and decanter of a three-phase column (#188).
     pub three_phase_column: Option<units::multiphase::ThreePhaseColumnResult>,
+    /// Optional FEL sizing screen for a three-phase separator.
+    pub three_phase_separator_sizing: Option<units::multiphase::ThreePhaseSeparatorSizing>,
+    /// Optional FEL sizing report for the solved standalone decanter.
+    pub decanter_sizing: Option<DecanterSizingResult>,
     /// Stages, isentropic states and shaft power of a rotating machine.
     pub rotating: Option<units::rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<units::heat_transport::ReliefValveEstimate>,
+    /// Tank working and total storage capacity at the solved outlet.
+    pub tank_sizing: Option<units::simple_logical::TankSizing>,
+    /// Optional preliminary sizing for a duty-only fired heater.
+    pub fired_heater_sizing: Option<units::heat_transport::FiredHeaterSizingEstimate>,
+    /// Optional preliminary batch vessel sizing outcome.
+    pub batch_sizing: Option<crate::BatchSizingResult>,
+    /// Named SI values from an equation model or a module assembly.
+    pub equation_values: Option<BTreeMap<String, f64>>,
     /// Extents, flow and heat duties of the internal calcium circuit.
     pub calcium_looping: Option<units::solids::CalciumLoopingResult>,
     pub calcium_stage: Option<units::solids::CalciumStageResult>,
@@ -242,6 +257,15 @@ impl Calculation {
     /// At a cutter, this identifies the destination package.
     pub fn unit_uses_alternate_package(&self, id: UnitId) -> bool {
         self.alternate_units.contains(&id)
+    }
+
+    pub(crate) fn matches_unit_package(&self, id: UnitId, package: &dyn FlowsheetPackage) -> bool {
+        let identity = if self.unit_uses_alternate_package(id) {
+            self.alternate_package_identity.as_ref()
+        } else {
+            Some(&self.package_identity)
+        };
+        identity.is_some_and(|identity| std::sync::Arc::ptr_eq(identity, package.identity()))
     }
 
     pub(crate) fn effective_spec<'a>(&'a self, unit: &'a Unit) -> &'a UnitSpec {
@@ -302,7 +326,7 @@ pub struct SolveError {
     pub cancelled: bool,
 }
 
-/// Progress of a running solve, reported before each unit is processed.
+/// Progress of a running solve, reported before each unit and between module assembly trials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SolveProgress {
     /// Recycle pass (1-based), or zero for an acyclic solve/initialization.
@@ -311,7 +335,7 @@ pub struct SolveProgress {
     pub completed: usize,
     /// Units in the calculation order.
     pub total: usize,
-    /// The unit about to be calculated or reused.
+    /// The unit being calculated or about to be reused.
     pub unit: UnitId,
 }
 
@@ -470,7 +494,7 @@ impl Flowsheet {
     }
 
     /// [`Self::solve`] with a callback before each unit calculation. Returning
-    /// [`ControlFlow::Break`] stops the solve between units and returns a
+    /// [`ControlFlow::Break`] stops the solve between units or module assembly trials and returns a
     /// [`SolveError`] with `cancelled` set; no partial result is returned.
     /// The callback cannot interrupt a property calculation in progress.
     pub fn solve_with_progress(
@@ -630,7 +654,7 @@ impl Flowsheet {
                     .map_or_else(String::new, |n| format!(" (#{n})"));
                 return Err(fail(u.id, format!("{} {reason}{issue}", u.kind)));
             }
-            u.check_reactor_package(package)
+            self.check_reactor_package(u, package)
                 .map_err(|e| fail(u.id, e))?;
             if u.spec.requires_carrier_composition() {
                 let c = feeds
@@ -803,6 +827,18 @@ impl Flowsheet {
             };
             let package = regions.for_unit(id);
             let ctx = CalcContext::new(package, feeds.get(&id));
+            let reactions = self
+                .reactions()
+                .resolve(spec)
+                .map_err(|issue| fail(id, format!("{} {}", issue.field, issue.problem)))?;
+            let mut cancelled = false;
+            let output = calculate_unit(u.kind, spec, &inputs, &ctx, &reactions, &mut || {
+                cancelled = cancelled || progress(step).is_break();
+                cancelled
+            });
+            if cancelled {
+                return Err(SolveError::cancelled());
+            }
             let UnitOutput {
                 outlets,
                 duty_w,
@@ -814,8 +850,13 @@ impl Flowsheet {
                 absorber,
                 liquid_extractor,
                 three_phase_column,
+                three_phase_separator_sizing,
                 rotating,
                 relief_valve,
+                tank_sizing,
+                fired_heater_sizing,
+                batch_sizing,
+                equation_values,
                 calcium_looping,
                 calcium_stage,
                 solids_separation,
@@ -826,7 +867,7 @@ impl Flowsheet {
                 reaction,
                 particle_reaction,
                 energy,
-            } = calculate_unit(u.kind, spec, &inputs, &ctx).map_err(|e| {
+            } = output.map_err(|e| {
                 let mut failure = fail(id, e.message);
                 if let Some(issue) = e.issue {
                     failure.diagnostics.push(Diagnostic {
@@ -834,10 +875,16 @@ impl Flowsheet {
                         message: failure.message.clone(),
                     });
                 }
+                if let Some(target) = e.module_target {
+                    failure.diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::ModuleAssembly(id, target),
+                        message: failure.message.clone(),
+                    });
+                }
                 failure
             })?;
             if tears.is_empty() {
-                validate_empty_thermal_spec(spec, &inlets, &outlets, package)
+                validate_empty_thermal_spec(spec, &inlets, &outlets, package, &reactions)
                     .map_err(|e| fail(id, e))?;
             }
             if !duty_w.is_finite()
@@ -891,6 +938,13 @@ impl Flowsheet {
                     .map_err(|e| fail(id, e))?,
                 )
             };
+            let decanter_sizing = match spec {
+                UnitSpec::Multiphase(MultiphaseSpec::Decanter(s)) => s
+                    .sizing
+                    .as_ref()
+                    .map(|basis| decanter::size(basis, &outlets, package)),
+                _ => None,
+            };
             transfer_energy(&ports.energy, duty_w, &energy, &mut report.energy_streams)
                 .map_err(|e| fail(id, e))?;
             if let Some(cache) = reusable
@@ -914,8 +968,14 @@ impl Flowsheet {
                     absorber,
                     liquid_extractor,
                     three_phase_column,
+                    three_phase_separator_sizing,
+                    decanter_sizing,
                     rotating,
                     relief_valve,
+                    tank_sizing,
+                    fired_heater_sizing,
+                    batch_sizing,
+                    equation_values,
                     calcium_looping,
                     calcium_stage,
                     solids_separation,
@@ -1082,6 +1142,7 @@ pub(crate) fn validate_empty_thermal_spec(
     inputs: &[MaterialStream],
     outputs: &[MaterialStream],
     package: &dyn FlowsheetPackage,
+    reactions: &ResolvedReactions,
 ) -> Result<(), String> {
     let zero = |s: &MaterialStream| s.molar_flow_mol_s == 0.0;
     match *spec {
@@ -1098,8 +1159,12 @@ pub(crate) fn validate_empty_thermal_spec(
                 thermal: SeparatorThermal::Duty(Some(q)),
                 ..
             })
-            | MultiphaseSpec::Decanter(MultiphaseSeparatorSpec {
-                thermal: SeparatorThermal::Duty(Some(q)),
+            | MultiphaseSpec::Decanter(DecanterSpec {
+                vessel:
+                    MultiphaseSeparatorSpec {
+                        thermal: SeparatorThermal::Duty(Some(q)),
+                        ..
+                    },
                 ..
             }),
         )
@@ -1125,11 +1190,11 @@ pub(crate) fn validate_empty_thermal_spec(
         } if q != 0.0 && zero(&inputs[0]) => {
             return Err("a nonzero specified duty requires positive inlet flow".into());
         }
-        UnitSpec::ConversionReactor { ref reactions, .. }
+        UnitSpec::ConversionReactor { .. }
             if zero(&inputs[0])
-                && reactions.iter().any(
+                && matches!(reactions, ResolvedReactions::Conversion(reactions) if reactions.iter().any(
                     |r| matches!(r.extent, crate::ReactionExtent::MolarExtent(Some(e)) if e > 0.0),
-                ) =>
+                )) =>
         {
             return Err("a positive molar extent requires positive inlet flow".into());
         }
@@ -1185,6 +1250,7 @@ fn requires_heat(
 pub(crate) struct UnitCalculationError {
     message: String,
     issue: Option<SpecIssue>,
+    module_target: Option<crate::units::simple_logical::module_assembly::ModuleTarget>,
 }
 
 impl UnitCalculationError {
@@ -1202,6 +1268,7 @@ impl UnitCalculationError {
         Self {
             message: message.into(),
             issue: Some(issue),
+            module_target: None,
         }
     }
 }
@@ -1211,6 +1278,7 @@ impl From<String> for UnitCalculationError {
         Self {
             message,
             issue: None,
+            module_target: None,
         }
     }
 }
@@ -1221,6 +1289,18 @@ impl From<&str> for UnitCalculationError {
     }
 }
 
+impl From<crate::units::simple_logical::module_assembly::ModuleDiagnostic>
+    for UnitCalculationError
+{
+    fn from(error: crate::units::simple_logical::module_assembly::ModuleDiagnostic) -> Self {
+        Self {
+            message: error.to_string(),
+            issue: None,
+            module_target: error.target,
+        }
+    }
+}
+
 /// Calculates one unit. Core kinds are calculated here; group kinds are
 /// routed to their module in [`crate::units`].
 fn calculate_unit(
@@ -1228,6 +1308,8 @@ fn calculate_unit(
     spec: &UnitSpec,
     unit_inputs: &UnitInputs,
     ctx: &CalcContext,
+    reactions: &ResolvedReactions,
+    cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<UnitOutput, UnitCalculationError> {
     if !matches!(
         kind,
@@ -1277,7 +1359,7 @@ fn calculate_unit(
             return units::heat_transport::calculate(s, unit_inputs, ctx);
         }
         UnitSpec::SimpleLogical(s) => {
-            return Ok(units::simple_logical::calculate(kind, s, unit_inputs, ctx)?);
+            return units::simple_logical::calculate(kind, s, unit_inputs, ctx, cancelled);
         }
         UnitSpec::Columns(s) => return Ok(units::columns::calculate(kind, s, unit_inputs, ctx)?),
         UnitSpec::Multiphase(s) => return Ok(units::multiphase::calculate(s, unit_inputs, ctx)?),
@@ -1469,6 +1551,7 @@ fn calculate_unit(
         UnitSpec::Separator {
             thermal,
             pressure_drop_pa,
+            ..
         } => {
             let a = state(&inputs[0])?;
             let n = positive_flow(&inputs[0])?;
@@ -1539,6 +1622,7 @@ fn calculate_unit(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            ..
         } if zero(&inputs[0]) || zero(&inputs[1]) => {
             if matches!(
                 thermal,
@@ -1580,8 +1664,13 @@ fn calculate_unit(
                 absorber: None,
                 liquid_extractor: None,
                 three_phase_column: None,
+                three_phase_separator_sizing: None,
                 rotating: None,
                 relief_valve: None,
+                tank_sizing: None,
+                fired_heater_sizing: None,
+                batch_sizing: None,
+                equation_values: None,
                 calcium_looping: None,
                 calcium_stage: None,
                 solids_separation: None,
@@ -1600,6 +1689,7 @@ fn calculate_unit(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            ..
         } => {
             let hot = state(&inputs[0])?;
             let cold = state(&inputs[1])?;
@@ -1691,8 +1781,13 @@ fn calculate_unit(
                 absorber: None,
                 liquid_extractor: None,
                 three_phase_column: None,
+                three_phase_separator_sizing: None,
                 rotating: None,
                 relief_valve: None,
+                tank_sizing: None,
+                fired_heater_sizing: None,
+                batch_sizing: None,
+                equation_values: None,
                 calcium_looping: None,
                 calcium_stage: None,
                 solids_separation: None,
@@ -1709,10 +1804,13 @@ fn calculate_unit(
             Ok(pass_through(1))
         }
         UnitSpec::ConversionReactor {
-            ref reactions,
             thermal,
             pressure_drop_pa,
+            ..
         } => {
+            let ResolvedReactions::Conversion(reactions) = reactions else {
+                unreachable!("resolved conversion set")
+            };
             let chemistry = Chemistry::of(pkg).map_err(|e| e.to_string())?;
             let a = state(&inputs[0])?;
             let inlet = inputs[0].component_flows_mol_s(a.mole_fractions.len());
@@ -1732,6 +1830,7 @@ fn calculate_unit(
             ref inerts,
             thermal,
             pressure_drop_pa,
+            ..
         } => {
             let chemistry = Chemistry::of(pkg).map_err(|e| e.to_string())?;
             let a = state(&inputs[0])?;
@@ -1749,16 +1848,21 @@ fn calculate_unit(
             )?)
         }
         UnitSpec::EquilibriumReactor {
-            ref reactions,
             equilibrium,
             thermal,
             pressure_drop_pa,
-        } => Ok(reactors::equilibrium_reactor(
-            &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
-            reactions,
-            equilibrium,
-            thermal,
-        )?),
+            ..
+        } => {
+            let ResolvedReactions::Equilibrium(reactions) = reactions else {
+                unreachable!("resolved equilibrium set")
+            };
+            Ok(reactors::equilibrium_reactor(
+                &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
+                reactions,
+                equilibrium,
+                thermal,
+            )?)
+        }
         UnitSpec::GibbsReactor {
             ref inerts,
             equilibrium,
@@ -1771,23 +1875,31 @@ fn calculate_unit(
             thermal,
         )?),
         UnitSpec::Cstr {
-            ref kinetics,
             volume_m3: Some(volume),
             thermal,
             pressure_drop_pa,
-        } => Ok(reactors::cstr(
-            &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
-            kinetics,
-            volume,
-            thermal,
-        )?),
+            ..
+        } => {
+            let ResolvedReactions::Kinetic(kinetics) = reactions else {
+                unreachable!("resolved kinetic set")
+            };
+            Ok(reactors::cstr(
+                &reactor_feed(&inputs[0], pkg, pressure_drop_pa)?,
+                kinetics,
+                volume,
+                thermal,
+            )?)
+        }
         UnitSpec::PlugFlow {
-            ref kinetics,
             length_m: Some(length),
             diameter_m: Some(diameter),
             thermal,
             pressure_drop_pa,
+            ..
         } => {
+            let ResolvedReactions::Kinetic(kinetics) = reactions else {
+                unreachable!("resolved kinetic set")
+            };
             let feed = reactor_feed(&inputs[0], pkg, 0.0)?;
             pressure(feed.pressure, pressure_drop_pa)?;
             Ok(reactors::plug_flow(
@@ -1800,15 +1912,22 @@ fn calculate_unit(
             )?)
         }
         UnitSpec::Batch {
-            ref kinetics,
             reaction_time_s: Some(time),
             thermal,
-        } => Ok(reactors::batch(
-            &reactor_feed(&inputs[0], pkg, 0.0)?,
-            kinetics,
-            time,
-            thermal,
-        )?),
+            sizing,
+            ..
+        } => {
+            let ResolvedReactions::Kinetic(kinetics) = reactions else {
+                unreachable!("resolved kinetic set")
+            };
+            Ok(reactors::batch(
+                &reactor_feed(&inputs[0], pkg, 0.0)?,
+                kinetics,
+                time,
+                thermal,
+                sizing,
+            )?)
+        }
         _ => Err("unsupported or incomplete unit specification".into()),
     }
 }
@@ -1849,11 +1968,19 @@ fn reactor_feed<'a>(
     })
 }
 
-impl Unit {
-    /// Validate reactor chemistry and the package's formation basis without a solve.
-    pub fn check_reactor_package(&self, package: &dyn FlowsheetPackage) -> Result<(), String> {
-        if self.kind.group() == crate::UnitGroup::Reactors {
-            check_chemistry(&self.spec, package)?;
+impl Flowsheet {
+    /// Validate reactor chemistry and the package formation basis without a solve.
+    pub fn check_reactor_package(
+        &self,
+        unit: &Unit,
+        package: &dyn FlowsheetPackage,
+    ) -> Result<(), String> {
+        if unit.kind.group() != crate::UnitGroup::Reactors {
+            return Ok(());
+        }
+        // Missing and invalid references are reported by the specification checks.
+        if let Ok(reactions) = self.reactions().resolve(&unit.spec) {
+            check_chemistry(&unit.spec, &reactions, package)?;
         }
         Ok(())
     }
@@ -1861,7 +1988,11 @@ impl Unit {
 
 /// Preflight of reactor chemistry against the package: every named component
 /// must exist and every conversion-reactor reaction must conserve elements.
-fn check_chemistry(spec: &UnitSpec, package: &dyn FlowsheetPackage) -> Result<(), String> {
+fn check_chemistry(
+    spec: &UnitSpec,
+    reactions: &ResolvedReactions,
+    package: &dyn FlowsheetPackage,
+) -> Result<(), String> {
     // Pseudo-components (#229) have no formula and no formation properties.
     let components = package.formation_components().map_err(|e| e.to_string())?;
     if let Some(c) = components.iter().find(|c| c.is_pseudo()) {
@@ -1870,8 +2001,8 @@ fn check_chemistry(spec: &UnitSpec, package: &dyn FlowsheetPackage) -> Result<()
             c.id()
         ));
     }
-    match spec {
-        UnitSpec::ConversionReactor { reactions, .. } => {
+    match (reactions, spec) {
+        (ResolvedReactions::Conversion(reactions), _) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             for (k, r) in reactions.iter().enumerate() {
                 chemistry.stoichiometry(k + 1, &r.coefficients)?;
@@ -1882,17 +2013,20 @@ fn check_chemistry(spec: &UnitSpec, package: &dyn FlowsheetPackage) -> Result<()
                 }
             }
         }
-        UnitSpec::YieldReactor {
-            mass_yields,
-            inerts,
-            ..
-        } => {
+        (
+            _,
+            UnitSpec::YieldReactor {
+                mass_yields,
+                inerts,
+                ..
+            },
+        ) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             for id in mass_yields.iter().map(|(id, _)| id).chain(inerts) {
                 chemistry.index(id)?;
             }
         }
-        UnitSpec::EquilibriumReactor { reactions, .. } => {
+        (ResolvedReactions::Equilibrium(reactions), _) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             let nu = reactions
                 .iter()
@@ -1906,45 +2040,77 @@ fn check_chemistry(spec: &UnitSpec, package: &dyn FlowsheetPackage) -> Result<()
                 );
             }
         }
-        UnitSpec::GibbsReactor { inerts, .. } => {
+        (_, UnitSpec::GibbsReactor { inerts, .. }) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             for id in inerts {
                 chemistry.index(id)?;
             }
         }
-        UnitSpec::Cstr { kinetics, .. }
-        | UnitSpec::PlugFlow { kinetics, .. }
-        | UnitSpec::Batch { kinetics, .. } => {
+        (ResolvedReactions::Kinetic(kinetics), _) => {
             let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
             for (k, r) in kinetics.reactions.iter().enumerate() {
                 chemistry.stoichiometry(k + 1, &r.coefficients)?;
-                let orders: Vec<&(String, f64)> = match &r.rate {
-                    crate::RateLaw::PowerLaw { forward, reverse } => forward
-                        .orders
-                        .iter()
-                        .chain(reverse.iter().flat_map(|t| &t.orders))
-                        .collect(),
-                    crate::RateLaw::Lhhw {
-                        driving_forward,
-                        driving_reverse,
-                        adsorption,
-                        ..
-                    } => std::iter::once(driving_forward)
-                        .chain(driving_reverse)
-                        .chain(adsorption)
-                        .flat_map(|t| &t.orders)
-                        .collect(),
-                };
-                for (id, _) in orders {
-                    chemistry
-                        .index(id)
-                        .map_err(|e| format!("reaction {} rate: {e}", k + 1))?;
-                }
+                check_kinetic_components(&chemistry, k + 1, r)?;
             }
         }
         _ => {}
     }
     Ok(())
+}
+
+fn check_kinetic_components(
+    chemistry: &Chemistry,
+    number: usize,
+    r: &crate::KineticReaction,
+) -> Result<(), String> {
+    let orders: Vec<&(String, f64)> = match &r.rate {
+        crate::RateLaw::PowerLaw { forward, reverse } => {
+            if r.orders_from_stoichiometry {
+                Vec::new()
+            } else {
+                forward
+                    .orders
+                    .iter()
+                    .chain(reverse.iter().flat_map(|t| &t.orders))
+                    .collect()
+            }
+        }
+        crate::RateLaw::Lhhw {
+            driving_forward,
+            driving_reverse,
+            adsorption,
+            ..
+        } => {
+            let driving = std::iter::once(driving_forward).chain(driving_reverse);
+            driving
+                .filter(|_| !r.orders_from_stoichiometry)
+                .chain(adsorption)
+                .flat_map(|t| &t.orders)
+                .collect()
+        }
+    };
+    for (id, _) in orders {
+        chemistry
+            .index(id)
+            .map_err(|e| format!("reaction {number} rate: {e}"))?;
+    }
+    Ok(())
+}
+
+impl crate::ReactionDefinition {
+    /// Check the shared equation and rate components against the property package.
+    pub fn check_package(
+        &self,
+        package: &dyn FlowsheetPackage,
+        number: usize,
+    ) -> Result<(), String> {
+        let chemistry = Chemistry::of(package).map_err(|e| e.to_string())?;
+        chemistry.stoichiometry(number, self.coefficients())?;
+        if let Self::Kinetic(reaction) = self {
+            check_kinetic_components(&chemistry, number, reaction)?;
+        }
+        Ok(())
+    }
 }
 
 /// Outlet state of a reactor from its outlet component flows, on the
@@ -1998,7 +2164,6 @@ pub(crate) fn react(
 /// Unit balance. A reactor passes its reacting terms and the package
 /// chemistry: generation enters the component residuals and the standard heat
 /// of reaction the energy residual, and mass must close.
-#[cfg(test)]
 pub(crate) fn balance(
     inputs: &[MaterialStream],
     outputs: &[MaterialStream],

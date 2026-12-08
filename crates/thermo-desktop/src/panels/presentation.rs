@@ -1,13 +1,11 @@
 //! Shared formatting and table data for the stream and reactor results and
 //! their tab-separated exports.
 
-use flowsheet_core::{PortMedium, Stream, StreamId};
+use flowsheet_core::{Stream, StreamId};
 use flowsheet_project::{Fingerprints, ReactionResult, StreamResult};
 
-use crate::editor::{Editor, ItemStatus};
-use crate::units::{
-    Quantity, UnitDisplay, format_quantity, format_residual, format_table_value, table_decimals,
-};
+use crate::editor::{Editor, ItemStatus, StreamPresentation};
+use crate::units::{Quantity, UnitDisplay, format_quantity, format_residual};
 
 /// A scalar stream property shown in the properties panel and the stream table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -55,29 +53,32 @@ impl StreamProperty {
             StreamProperty::Pressure => "Pressure",
             StreamProperty::MolarFlow => "Molar flow",
             StreamProperty::MassFlow => "Mass flow",
-            StreamProperty::VaporFraction => "Vapor fraction",
+            StreamProperty::VaporFraction => "Vapor mole fraction",
             StreamProperty::MolarEnthalpy => "Molar enthalpy",
             StreamProperty::MolarEntropy => "Molar entropy",
         }
     }
 
-    /// Quantity that sets the display unit; `None` for dimensionless values
-    /// shown as stored.
-    pub(super) fn quantity(self) -> Option<Quantity> {
+    /// Quantity that sets the display unit.
+    pub(super) fn quantity(self) -> Quantity {
         match self {
-            StreamProperty::Temperature => Some(Quantity::Temperature),
-            StreamProperty::Pressure => Some(Quantity::Pressure),
-            StreamProperty::MolarFlow => Some(Quantity::MolarFlow),
-            StreamProperty::MassFlow => Some(Quantity::MassFlow),
-            StreamProperty::VaporFraction => None,
-            StreamProperty::MolarEnthalpy => Some(Quantity::MolarEnthalpy),
-            StreamProperty::MolarEntropy => Some(Quantity::MolarEntropy),
+            StreamProperty::Temperature => Quantity::Temperature,
+            StreamProperty::Pressure => Quantity::Pressure,
+            StreamProperty::MolarFlow => Quantity::MolarFlow,
+            StreamProperty::MassFlow => Quantity::MassFlow,
+            StreamProperty::VaporFraction => Quantity::Fraction,
+            StreamProperty::MolarEnthalpy => Quantity::MolarEnthalpy,
+            StreamProperty::MolarEntropy => Quantity::MolarEntropy,
         }
     }
 
-    /// Unit symbol in the display set, or `–` for dimensionless values.
+    /// Unit symbol in the display set, including the mole-fraction basis.
     pub(super) fn unit_symbol(self, u: UnitDisplay) -> &'static str {
-        self.quantity().map_or("–", |q| u.symbol(q))
+        if self == Self::VaporFraction {
+            u.fraction_symbol("mol/mol")
+        } else {
+            u.symbol(self.quantity())
+        }
     }
 
     /// Stored SI value, if the result has one.
@@ -97,29 +98,17 @@ impl StreamProperty {
     /// Value converted to the display set, without a unit.
     pub(super) fn display_value(self, r: &StreamResult, u: UnitDisplay) -> Option<f64> {
         self.si_value(r)
-            .map(|v| self.quantity().map_or(v, |q| u.si_to_display(q, v)))
+            .map(|v| u.si_to_display(self.quantity(), v))
     }
 
     /// Value with its unit as shown in the stream properties panel.
     pub(super) fn panel_text(self, r: &StreamResult, u: UnitDisplay) -> String {
-        match (self.si_value(r), self.quantity()) {
-            (Some(v), Some(q)) => format_quantity(u, q, v),
-            (Some(v), None) => u.value(v),
-            (None, _) if self == StreamProperty::VaporFraction => "— (supercritical)".into(),
-            (None, _) => "—".into(),
+        match self.display_value(r, u) {
+            Some(v) => format!("{} {}", u.value(v), self.unit_symbol(u)),
+            None if self == StreamProperty::VaporFraction => "— (supercritical)".into(),
+            None => "—".into(),
         }
     }
-}
-
-/// The stored result and its display status for the current inputs.
-pub(super) fn stream_result<'a>(
-    ed: &'a Editor,
-    id: StreamId,
-    fps: &Fingerprints,
-) -> Option<(ItemStatus, &'a StreamResult)> {
-    let status = ed.stream_status(id, fps)?;
-    let result = ed.result_values()?.streams.get(&id)?;
-    Some((status, result))
 }
 
 pub(super) fn duty_text(duty_w: f64, units: UnitDisplay) -> String {
@@ -128,56 +117,57 @@ pub(super) fn duty_text(duty_w: f64, units: UnitDisplay) -> String {
 
 /// The canvas only presents values that are current. A missing status means
 /// there are no available results for this readout.
-pub(crate) struct StreamReadout {
+pub(crate) struct StreamReadout<'a> {
     pub(crate) status: Option<ItemStatus>,
     pub(crate) values: Vec<(&'static str, String)>,
+    pub(crate) detail: Option<&'a str>,
 }
 
-pub(crate) fn stream_readout(ed: &Editor, stream: &Stream, fps: &Fingerprints) -> StreamReadout {
-    let id = stream.id;
-    let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
-    let status = if ed.unit_failed(stream.from.unit, fps)
-        || (energy && ed.unit_failed(stream.to.unit, fps))
-    {
-        Some(ItemStatus::Failed)
-    } else {
-        ed.stream_status(id, fps)
+pub(crate) fn stream_readout<'a>(
+    ed: &'a Editor,
+    stream: &Stream,
+    fps: &Fingerprints,
+) -> StreamReadout<'a> {
+    let result = ed.stream_presentation(stream.id, fps);
+    let mut readout = StreamReadout {
+        status: result.status,
+        values: Vec::new(),
+        detail: result.diagnostic,
     };
-    let Some(current @ (ItemStatus::Solved | ItemStatus::Warning)) = status else {
-        return StreamReadout {
-            status,
-            values: Vec::new(),
-        };
-    };
-    let values = if energy {
-        ed.result_values()
-            .and_then(|values| values.energy_streams.get(&id))
-            .map(|result| vec![("Duty", duty_text(result.duty_w, ed.display()))])
-    } else {
-        ed.result_values()
-            .and_then(|values| values.streams.get(&id))
-            .filter(|result| result.state.is_some())
-            .map(|result| {
-                [
+    if matches!(
+        result.status,
+        Some(ItemStatus::Solved | ItemStatus::Warning)
+    ) {
+        if let Some(energy) = result.energy {
+            readout
+                .values
+                .push(("Duty", duty_text(energy.duty_w, ed.display())));
+        } else if let Some(material) = result.material {
+            let properties: &[StreamProperty] = if material.state.is_some() {
+                &[
                     StreamProperty::Temperature,
                     StreamProperty::Pressure,
                     StreamProperty::MolarFlow,
                 ]
-                .map(|property| (property.label(), property.panel_text(result, ed.display())))
-                .into()
-            })
-    };
-    StreamReadout {
-        status: values.as_ref().map(|_| current),
-        values: values.unwrap_or_default(),
+            } else {
+                readout.detail = Some("Absent phase. Temperature and pressure are unavailable.");
+                &StreamProperty::PANEL_FLOWS
+            };
+            readout.values.extend(properties.iter().map(|property| {
+                (
+                    property.label(),
+                    property.panel_text(material, ed.display()),
+                )
+            }));
+        }
     }
+    readout
 }
 
 /// One stream of the stream table.
 pub(super) struct StreamColumn<'a> {
     pub(super) name: &'a str,
-    pub(super) status: Option<ItemStatus>,
-    pub(super) result: Option<&'a StreamResult>,
+    pub(super) result: StreamPresentation<'a>,
 }
 
 /// Every material stream in flowsheet order with its status and, when it has a
@@ -193,8 +183,7 @@ pub(super) fn stream_columns<'a>(
                 stream.id,
                 StreamColumn {
                     name: &stream.name,
-                    status: ed.stream_status(stream.id, fps),
-                    result: ed.result_values().and_then(|r| r.streams.get(&stream.id)),
+                    result: ed.stream_presentation(stream.id, fps),
                 },
             )
         })
@@ -210,13 +199,15 @@ pub(super) fn component_names(ed: &Editor) -> Vec<String> {
 }
 
 /// Mole fraction `i`, if present in the stored result.
-pub(super) fn fraction_value(fractions: &[f64], i: usize) -> Option<f64> {
-    fractions.get(i).copied()
+pub(super) fn fraction_value(fractions: &[f64], i: usize, units: UnitDisplay) -> Option<f64> {
+    fractions
+        .get(i)
+        .map(|&v| units.si_to_display(Quantity::Fraction, v))
 }
 
 /// Mole fraction `i` as display text, with a dash for a missing entry.
 pub(super) fn fraction_text(fractions: &[f64], i: usize, units: UnitDisplay) -> String {
-    fraction_value(fractions, i).map_or_else(|| "—".to_string(), |v| units.value(v))
+    fraction_value(fractions, i, units).map_or_else(|| "—".to_string(), |v| units.value(v))
 }
 
 pub(super) struct ReactorTable {
@@ -231,6 +222,7 @@ pub(super) struct ReactorColumn {
     pub(super) export_heading: &'static str,
     pub(super) unit: &'static str,
     pub(super) values: Vec<String>,
+    export_values: Vec<String>,
     pub(super) keys: Option<Vec<String>>,
 }
 
@@ -240,25 +232,29 @@ impl ReactorColumn {
         export_heading: &'static str,
         q: Quantity,
         u: UnitDisplay,
-        significant_figures: u8,
         values: impl Iterator<Item = Option<f64>>,
     ) -> Self {
         let values = values
             .map(|si| si.map(|si| u.si_to_display(q, si)))
             .collect::<Vec<_>>();
-        let decimals = table_decimals(values.iter().flatten().copied(), significant_figures);
+        let decimals = u.table_decimals(values.iter().flatten().copied());
         Self {
             heading,
             export_heading,
-            unit: u.symbol(q),
+            unit: if q == Quantity::Fraction {
+                u.fraction_symbol("mol/mol")
+            } else {
+                u.symbol(q)
+            },
+            export_values: values
+                .iter()
+                .map(|value| {
+                    value.map_or_else(|| "—".into(), |v| u.decimal().format(v.to_string()))
+                })
+                .collect(),
             values: values
                 .into_iter()
-                .map(|value| {
-                    value.map_or_else(
-                        || "—".into(),
-                        |v| u.decimal().format(format_table_value(v, decimals)),
-                    )
-                })
+                .map(|value| value.map_or_else(|| "—".into(), |v| u.table_value(v, decimals)))
                 .collect(),
             keys: None,
         }
@@ -272,9 +268,7 @@ pub(super) struct ReactorTables {
 }
 
 impl ReactorTables {
-    pub(super) fn new(r: &ReactionResult, u: UnitDisplay) -> Self {
-        const REACTION_FIGURES: u8 = 4;
-        const COMPONENT_FIGURES: u8 = 5;
+    pub(super) fn new(r: &ReactionResult, u: UnitDisplay, current_names: &[String]) -> Self {
         let reactions = r.details.as_ref().map(|d| d.reactions.as_slice());
         let extents = || r.extents_mol_s.iter().copied();
         let details = || (0..r.extents_mol_s.len()).map(|i| reactions.and_then(|rows| rows.get(i)));
@@ -284,7 +278,6 @@ impl ReactorTables {
             "Extent",
             Quantity::MolarFlow,
             u,
-            REACTION_FIGURES,
             extents().map(Some),
         )];
         if details().flatten().any(|row| row.key_reactant.is_some()) {
@@ -293,7 +286,6 @@ impl ReactorTables {
                 "Key conversion",
                 Quantity::Fraction,
                 u,
-                REACTION_FIGURES,
                 details().map(|row| row.and_then(|row| row.key_conversion)),
             );
             conversion.keys = Some(
@@ -307,20 +299,12 @@ impl ReactorTables {
             reaction_columns.push(conversion);
         }
         reaction_columns.extend([
-            ReactorColumn::new(
-                "ΔH°",
-                "ΔH° per extent",
-                Quantity::MolarEnthalpy,
-                u,
-                REACTION_FIGURES,
-                heat(),
-            ),
+            ReactorColumn::new("ΔH°", "ΔH° per extent", Quantity::MolarEnthalpy, u, heat()),
             ReactorColumn::new(
                 "Total",
                 "ΔH° total",
                 Quantity::Duty,
                 u,
-                REACTION_FIGURES,
                 heat()
                     .zip(extents())
                     .map(|(h, extent)| h.map(|h| h * extent)),
@@ -331,8 +315,14 @@ impl ReactorTables {
             reactions: ReactorTable {
                 title: "Reaction results",
                 name_header: "Reaction",
-                names: (1..=r.extents_mol_s.len())
-                    .map(|i| format!("Reaction {i}"))
+                names: (0..r.extents_mol_s.len())
+                    .map(|i| {
+                        current_names
+                            .get(i)
+                            .or_else(|| r.reaction_names.get(i))
+                            .cloned()
+                            .unwrap_or_else(|| format!("Reaction {}", i + 1))
+                    })
                     .collect(),
                 columns: reaction_columns,
             },
@@ -346,7 +336,6 @@ impl ReactorTables {
                         "In",
                         Quantity::MolarFlow,
                         u,
-                        COMPONENT_FIGURES,
                         components().map(|f| Some(f.inlet_mol_s)),
                     ),
                     ReactorColumn::new(
@@ -354,7 +343,6 @@ impl ReactorTables {
                         "Out",
                         Quantity::MolarFlow,
                         u,
-                        COMPONENT_FIGURES,
                         components().map(|f| Some(f.outlet_mol_s)),
                     ),
                     ReactorColumn::new(
@@ -362,7 +350,6 @@ impl ReactorTables {
                         "Generated",
                         Quantity::MolarFlow,
                         u,
-                        COMPONENT_FIGURES,
                         r.generation_mol_s.iter().copied().map(Some),
                     ),
                 ],
@@ -397,7 +384,7 @@ impl ReactorTables {
                         text.push_str(&keys[i]);
                     }
                     text.push('\t');
-                    text.push_str(&column.values[i]);
+                    text.push_str(&column.export_values[i]);
                 }
                 text.push('\n');
             }
@@ -416,7 +403,10 @@ mod tests {
     #[test]
     fn out_of_range_mole_fractions_render_as_a_dash() {
         let units = UnitDisplay::default();
-        assert_eq!(fraction_text(&[0.25, 0.75], 1, units), units.value(0.75));
+        assert_eq!(
+            fraction_text(&[0.25, 0.75], 1, units),
+            units.value(units.si_to_display(Quantity::Fraction, 0.75))
+        );
         assert_eq!(fraction_text(&[0.25], 3, units), "—");
     }
 

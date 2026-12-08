@@ -7,6 +7,8 @@ use crate::engine::{MaterialStream, empty};
 use crate::unit::{SeparatorThermal, Sign, SpecIssue, check_optional, check_value};
 use crate::units::{CalcContext, UnitOutput};
 
+use super::ThreePhaseSeparatorSizingSpec;
+
 /// Thermal mode and pressure loss of a multiphase flash vessel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MultiphaseSeparatorSpec {
@@ -14,6 +16,8 @@ pub struct MultiphaseSeparatorSpec {
     pub thermal: SeparatorThermal,
     /// Pressure loss in Pa, subtracted from the inlet absolute pressure.
     pub pressure_drop_pa: f64,
+    /// Optional post-flash FEL basis for the three-phase separator.
+    pub sizing: Option<ThreePhaseSeparatorSizingSpec>,
 }
 
 impl Default for MultiphaseSeparatorSpec {
@@ -21,6 +25,7 @@ impl Default for MultiphaseSeparatorSpec {
         Self {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         }
     }
 }

@@ -130,6 +130,7 @@ fn eligibility_explains_unsolved_stale_failed_and_unsupported_states() {
     ed.failure = Some(Failure {
         unit: Some(feed),
         field: None,
+        module_target: None,
         unit_fingerprint: fps.units.get(&feed).copied(),
         inputs: fps.combined(),
         message: "Failed test solve".into(),

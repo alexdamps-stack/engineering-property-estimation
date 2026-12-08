@@ -11,11 +11,12 @@ use std::sync::{
 };
 
 use eframe::egui::Context;
-use flowsheet_project::{PackageSelection, PreparedPackage};
+use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage};
 use property_packages::{EquilibriumCo2PartialPressure, EquilibriumState};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
-use crate::units::{Quantity, UnitDisplay};
+use crate::app::commands::AnalysisAction;
+use crate::units::{Measurement, Quantity, UnitDisplay};
 
 const MAX_SAMPLES: usize = 41;
 
@@ -28,11 +29,72 @@ pub(crate) struct PropertyAnalysis {
     plot_quantity: view::PlotQuantity,
     job: Option<Job>,
     result: Option<Report>,
-    amine_result: Option<Result<EquilibriumCo2PartialPressure, String>>,
+    amine_result: Option<(u64, EquilibriumCo2PartialPressure)>,
     error: Option<String>,
 }
 
 impl PropertyAnalysis {
+    pub(crate) fn command_reason(
+        &self,
+        action: AnalysisAction,
+        package: Option<&Result<PreparedPackage, String>>,
+    ) -> Option<String> {
+        let package = match package {
+            None => return Some("Create or open a project first.".into()),
+            Some(Err(error)) => {
+                return Some(format!(
+                    "Review the default property model before running analysis. {error}"
+                ));
+            }
+            Some(Ok(package)) => package,
+        };
+        let amine = package
+            .package()
+            .supports_equilibrium_co2_partial_pressure();
+        match action {
+            AnalysisAction::Run if amine => Some("Use Estimate CO₂ partial pressure for this model.".into()),
+            AnalysisAction::Run if package.selection().variant == PackageChoice::EosCg2021 => {
+                Some("EOS-CG-2021 provides gas-branch properties only. Select an equilibrium property model to run TP analysis.".into())
+            }
+            AnalysisAction::Run if self.job.is_some() => Some("A property analysis is running.".into()),
+            AnalysisAction::Estimate if !amine => Some("Select the Amine property model first.".into()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn execute(
+        &mut self,
+        action: AnalysisAction,
+        package: &PreparedPackage,
+        ctx: &Context,
+    ) {
+        match action {
+            AnalysisAction::Run => self.start(package, ctx),
+            AnalysisAction::Estimate => {
+                let result = self
+                    .draft
+                    .first_temperature
+                    .positive("Temperature", "K")
+                    .and_then(|temperature| {
+                        let fractions = self
+                            .draft
+                            .parse_fractions(&package.selection().components)?;
+                        package
+                            .package()
+                            .equilibrium_co2_partial_pressure(&fractions, temperature)
+                            .map_err(|error| error.to_string())
+                    });
+                self.error = match result {
+                    Ok(result) => {
+                        self.amine_result = Some((self.revision, result));
+                        None
+                    }
+                    Err(error) => Some(error),
+                };
+            }
+        }
+    }
+
     pub(crate) fn sync_project(&mut self, generation: u64, selection: Option<&PackageSelection>) {
         if self.project_generation != generation {
             *self = Self {
@@ -54,7 +116,6 @@ impl PropertyAnalysis {
     fn inputs_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.error = None;
-        self.amine_result = None;
     }
 
     fn start(&mut self, package: &PreparedPackage, ctx: &Context) {
@@ -88,37 +149,6 @@ impl PropertyAnalysis {
 
     fn is_current(&self, report: &Report) -> bool {
         report.revision == self.revision && self.job.is_none()
-    }
-}
-
-/// Keep the SI value from the last edit so formatting on a display-unit
-/// switch cannot change the physical input. Invalid text remains invalid.
-#[derive(Default)]
-struct Measurement {
-    text: String,
-    si: Option<f64>,
-}
-
-impl Measurement {
-    fn parse(&mut self, units: UnitDisplay, quantity: Quantity) {
-        self.si = units
-            .parse_quantity(quantity, &self.text)
-            .map(|value| units.display_to_si(quantity, value))
-            .filter(|value| value.is_finite());
-    }
-
-    fn redisplay(&mut self, units: UnitDisplay, quantity: Quantity) {
-        if let Some(value) = self.si {
-            self.text = units
-                .decimal()
-                .format(units.si_to_display(quantity, value).to_string());
-        }
-    }
-
-    fn positive(&self, field: &str, unit: &str) -> Result<f64, String> {
-        self.si
-            .filter(|&value| value > 0.0)
-            .ok_or_else(|| format!("{field} must be finite and above 0 {unit}."))
     }
 }
 

@@ -15,8 +15,8 @@ fn executable_saves_reopens_and_exports_the_example_without_a_desktop_session() 
         String::from_utf8_lossy(&process.stderr)
     );
     for (file, title, product) in [
-        ("mass.svg", "Mass Sankey (kg/h)", "950.000000 kg/h"),
-        ("energy.svg", "Energy Sankey (kW)", "107.500000 kW"),
+        ("mass.svg", "Mass Sankey (kg/h)", "950 kg/h"),
+        ("energy.svg", "Energy Sankey (kW)", "107.5 kW"),
     ] {
         let text = std::fs::read_to_string(output.path().join(file)).unwrap();
         let svg = roxmltree::Document::parse(&text).unwrap();
@@ -35,8 +35,35 @@ fn executable_saves_reopens_and_exports_the_example_without_a_desktop_session() 
     assert!(property_csv.contains("Utility flow and enthalpy change"));
     let property_svg =
         std::fs::read_to_string(output.path().join("properties-energy.svg")).unwrap();
-    assert!(roxmltree::Document::parse(&property_svg).is_ok());
-    assert!(property_svg.contains("iapws"));
+    let svg = roxmltree::Document::parse(&property_svg).unwrap();
+    let provenance = svg
+        .root_element()
+        .children()
+        .find(|node| {
+            node.has_tag_name("metadata") && node.attribute("id") == Some("calculation-provenance")
+        })
+        .unwrap()
+        .text()
+        .unwrap();
+    for field in [
+        r#""temperature_k":350.0"#,
+        r#""mole_fractions":{"methane":1.0}"#,
+        r#""kij":[[0.0]]"#,
+        r#""interaction_source":"Explicit zero interaction approximation selected in Block Flow & Sankey""#,
+        r#""service":"steam_lp""#,
+        r#""condition":"saturated_steam""#,
+        r#""condition":"saturated_condensate""#,
+        r#""mass_rate_kg_s":0.005"#,
+        r#""caloric_reference":"iapws-if97-native-mass-v1""#,
+        r#""model_version":"#,
+        r#""data_version":"#,
+    ] {
+        assert!(provenance.contains(field), "{field}\n{provenance}");
+        assert!(
+            property_csv.contains(&field.replace('"', "\"\"")),
+            "{field}"
+        );
+    }
     let examples = output.path().join("unit-examples");
     assert!(examples.join("mixer.balance.json").is_file());
     assert!(examples.join("cooler-energy.svg").is_file());

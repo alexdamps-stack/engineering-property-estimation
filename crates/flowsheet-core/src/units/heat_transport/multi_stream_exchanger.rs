@@ -7,7 +7,12 @@ use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional, check_value};
 use crate::units::{CalcContext, UnitOutput};
 
 mod allocation;
+mod sizing;
 mod zones;
+pub use sizing::{
+    MultiStreamExchangerSizing, MultiStreamExchangerSizingBasis, MultiStreamExchangerSizingError,
+    MultiStreamExchangerZoneSizing,
+};
 pub use zones::ExchangerZonePinch;
 
 /// Largest number of passes of a multi-stream exchanger.

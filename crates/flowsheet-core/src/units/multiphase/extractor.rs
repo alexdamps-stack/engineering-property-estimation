@@ -37,6 +37,10 @@ use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional};
 use crate::units::columns::packing::{PackedSectionSpec, PackedStages};
 use crate::units::{CalcContext, UnitOutput};
 
+#[path = "extractor_sizing.rs"]
+mod sizing;
+pub use sizing::{ExtractorSizingEstimate, ExtractorSizingSpec, ExtractorStageLoad};
+
 /// Largest number of ideal stages of one extractor.
 pub const MAX_EXTRACTOR_STAGES: u16 = 50;
 
@@ -158,6 +162,8 @@ pub struct LiquidExtractorSpec {
     pub thermal: ExtractorThermal,
     /// Feed phase and orientation.
     pub feed_phase: FeedPhase,
+    /// Optional preliminary sizing basis, evaluated after the equilibrium solve.
+    pub sizing: Option<ExtractorSizingSpec>,
 }
 
 impl LiquidExtractorSpec {
@@ -201,6 +207,8 @@ pub struct LiquidExtractorResult {
     pub packed_height_m: Option<f64>,
     /// Accepted Newton iterations.
     pub iterations: usize,
+    /// Preliminary sizing, when requested and available. Unit warnings explain failures.
+    pub sizing: Option<ExtractorSizingEstimate>,
 }
 
 /// One inlet as component flows.
@@ -875,6 +883,16 @@ pub(super) fn calculate(
         }
         None => 0.0,
     };
+    let packed_height_m = bed.map(|b| b.packed_height_m);
+    let sizing = spec.sizing.and_then(|basis| {
+        match sizing::estimate(basis, &flows, &props, packed_height_m, &mut warnings) {
+            Ok(estimate) => Some(estimate),
+            Err(warning) => {
+                warnings.push(warning);
+                None
+            }
+        }
+    });
     let result = LiquidExtractorResult {
         stage_temperatures_k: flows.iter().map(|s| s.t).collect(),
         extract_flows_mol_s: flows.iter().map(StageFlows::extract_total).collect(),
@@ -883,8 +901,9 @@ pub(super) fn calculate(
         raffinate_compositions: flows.iter().map(|s| normalized(&s.r)).collect(),
         feed_is_heavy,
         duty_w,
-        packed_height_m: bed.map(|b| b.packed_height_m),
+        packed_height_m,
         iterations,
+        sizing,
     };
     Ok((UnitOutput::new(outlets, duty_w, warnings), result))
 }
@@ -961,6 +980,7 @@ mod tests {
             pressure_pa: Some(1e5),
             thermal: ExtractorThermal::Adiabatic,
             feed_phase: FeedPhase::Heavy,
+            sizing: None,
         };
         assert_eq!(spec.issues()[0].problem, SpecProblem::CountOutOfRange);
         let packed = ExtractorInternals::Packed(PackedSectionSpec {

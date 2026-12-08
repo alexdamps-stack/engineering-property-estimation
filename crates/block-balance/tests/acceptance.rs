@@ -36,7 +36,7 @@ fn example_balances_exports_and_updates_from_one_document() {
                 chart
                     .svg()
                     .unwrap()
-                    .contains(&format!("{expected:.6} {}", quantity.unit()))
+                    .contains(&quantity.format_rate(quantity.from_display(expected)))
             );
             if quantity == Quantity::Mass {
                 let width = |id| {
@@ -71,21 +71,9 @@ fn documents_reopen_and_reject_invalid_data() {
     let text = document.to_json().unwrap();
     assert_eq!(Document::from_json(&text).unwrap(), document);
     assert!(
-        Document::from_json(&text.replace("\"format_version\": 5", "\"format_version\": 6"))
+        Document::from_json(&text.replace("\"format_version\": 6", "\"format_version\": 7"))
             .is_err()
     );
-    let mut unclassified = document.clone();
-    for flow in &mut unclassified.flows {
-        flow.energy_kind = EnergyKind::Unspecified;
-    }
-    let unclassified_json = unclassified.to_json().unwrap();
-    for version in [1, 2, 3, 4] {
-        let legacy = unclassified_json.replace(
-            "\"format_version\": 5",
-            &format!("\"format_version\": {version}"),
-        );
-        assert_eq!(Document::from_json(&legacy).unwrap(), unclassified);
-    }
     let mut invalid = document;
     invalid.flows[0].to = u64::MAX;
     assert!(invalid.to_json().is_err());
@@ -94,6 +82,76 @@ fn documents_reopen_and_reject_invalid_data() {
     Document::default().save(&path).unwrap();
     assert!(invalid.save(&path).is_err());
     assert_eq!(Document::open(&path).unwrap(), Document::default());
+}
+
+#[test]
+fn legacy_energy_projects_keep_their_rates_and_save_as_version_six() {
+    let example = Document::example();
+    let expected = example.evaluate();
+    let saved = example.to_json().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for version in 1..=5 {
+        let mut legacy: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        legacy["format_version"] = version.into();
+        for flow in legacy["flows"].as_array_mut().unwrap() {
+            let flow = flow.as_object_mut().unwrap();
+            flow.remove("confirmed_energy_reference");
+            if version < 5 {
+                flow.remove("energy_kind");
+            }
+        }
+        let path = dir.path().join(format!("legacy-v{version}.balance.json"));
+        std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+        let loaded = Document::open(&path).unwrap();
+        let evaluation = loaded.evaluate();
+        assert_eq!(evaluation.status(Quantity::Energy), Status::Closed);
+        for flow in &loaded.flows {
+            assert_eq!(
+                evaluation.rate(Quantity::Energy, flow.id),
+                expected.rate(Quantity::Energy, flow.id)
+            );
+            assert!(flow.utility_material_pair.is_none());
+            if flow.duty_kind().is_some() && version < 5 {
+                assert_eq!(flow.energy_kind, EnergyKind::Unspecified);
+            }
+        }
+        loaded.save(&path).unwrap();
+        let v6: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v6["format_version"], 6);
+        assert_eq!(Document::open(&path).unwrap(), loaded);
+    }
+}
+
+#[test]
+fn pending_manual_energy_confirmation_survives_reopen() {
+    let mut document = Document::example();
+    document.energy_reference = "New material energy basis".into();
+    let document = Document::from_json(&document.to_json().unwrap()).unwrap();
+    let evaluation = document.evaluate();
+    assert_eq!(evaluation.status(Quantity::Energy), Status::Incomplete);
+    assert_eq!(evaluation.status(Quantity::Mass), Status::Closed);
+    assert_eq!(
+        evaluation.rate(Quantity::Energy, document.flows[1].id),
+        Rate::Value(15_000.0)
+    );
+    assert!(
+        Chart::new(&document, &evaluation, Quantity::Energy)
+            .svg()
+            .is_err()
+    );
+    let mut document = document;
+    for flow in &mut document.flows {
+        if flow.spec.has_manual_material_energy() {
+            assert!(matches!(
+                evaluation.rate(Quantity::Energy, flow.id),
+                Rate::Invalid(_)
+            ));
+            flow.confirm_material_energy(&document.energy_reference);
+        }
+    }
+    let reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
+    assert_eq!(reopened.evaluate().status(Quantity::Energy), Status::Closed);
 }
 
 #[test]
@@ -223,5 +281,173 @@ fn negative_material_enthalpy_reverses_only_the_energy_ribbon() {
         let ribbon = chart.ribbons.iter().find(|ribbon| ribbon.id == id).unwrap();
         assert_eq!((ribbon.from, ribbon.to), (from, to));
         assert_eq!(ribbon.points[0][0], source.x + source.width);
+    }
+}
+
+#[test]
+fn display_distinguishes_tiny_rates_and_csv_round_trips() {
+    let mut document = Document::example();
+    let feed = &mut document.flows[0];
+    let id = feed.id;
+    let tiny = 1.234_567_89e-7;
+    let quantity = Quantity::Mass;
+    feed.spec = FlowSpec::Material {
+        mass: Some(MassSpec::Fixed(quantity.from_display(tiny))),
+        energy: None,
+    };
+    let evaluation = document.evaluate();
+    let actual = evaluation.rate(quantity, id).value().unwrap();
+    assert_eq!(quantity.format_value(0.0), "0");
+    assert_eq!(
+        quantity.format_value(actual).parse::<f64>().unwrap(),
+        quantity.to_display(actual)
+    );
+    let csv = evaluation.csv(&document);
+    let row = csv
+        .lines()
+        .find(|line| line.starts_with(&format!("flow,{id},")))
+        .unwrap();
+    assert_eq!(
+        row.split(',').nth(7).unwrap().parse::<f64>().unwrap(),
+        quantity.to_display(actual)
+    );
+    assert_ne!(Quantity::Energy.format_value(f64::from_bits(1)), "0");
+}
+
+#[test]
+fn energy_residual_readout_distinguishes_both_sides_of_closure_tolerance() {
+    let mut document = Document::default();
+    document.energy_enabled = true;
+    document.energy_reference = "Test material reference".into();
+    let source = document
+        .add_block(Role::Source, "Feed".into(), [0.0; 2])
+        .unwrap();
+    let process = document
+        .add_block(Role::Process, "Process".into(), [0.0; 2])
+        .unwrap();
+    let sink = document
+        .add_block(Role::Sink, "Product".into(), [0.0; 2])
+        .unwrap();
+    let material = |watts| FlowSpec::Material {
+        mass: Some(MassSpec::Fixed(1.0)),
+        energy: Some(EnergySpec::Fixed(watts)),
+    };
+    document
+        .add_flow(source, process, "Feed".into(), material(115_000.0))
+        .unwrap();
+    document
+        .add_flow(
+            process,
+            sink,
+            "Product".into(),
+            material(115_000.0 - 0.114_99),
+        )
+        .unwrap();
+    let quantity = Quantity::Energy;
+    // The plant boundary closes at 1 ppm of its 115 kW inlet.
+    let closed = document.evaluate();
+    document.flows[1].spec = material(115_000.0 - 0.115_01);
+    let open = document.evaluate();
+    for (evaluation, expected) in [(closed, Status::Closed), (open, Status::Unbalanced)] {
+        let boundary = evaluation.boundary(quantity);
+        assert_eq!(boundary.status, expected);
+        let shown_rate = quantity.format_residual(boundary.residual.unwrap());
+        let shown: f64 = shown_rate
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(shown <= 0.000_115, expected == Status::Closed);
+    }
+    assert_eq!(quantity.format_residual(1.150_01), "0.00115001 kW");
+}
+#[test]
+fn sankey_export_reasons_distinguish_disabled_zero_missing_invalid_and_pending_rates() {
+    let mut document = Document::example();
+    let reason = |document: &Document| {
+        let evaluation = document.evaluate_with_properties(None);
+        let chart = Chart::new(document, &evaluation, Quantity::Energy);
+        let reason = chart.export_blocker().unwrap();
+        assert_eq!(chart.svg().unwrap_err(), reason);
+        reason
+    };
+    document.energy_enabled = false;
+    assert!(reason(&document).contains("Track energy"));
+    document.energy_enabled = true;
+    for flow in &mut document.flows {
+        flow.spec = match flow.spec.medium() {
+            block_balance::FlowMedium::Material => FlowSpec::Material {
+                mass: Some(MassSpec::Fixed(1.0)),
+                energy: Some(EnergySpec::Fixed(0.0)),
+            },
+            block_balance::FlowMedium::Energy => FlowSpec::Energy {
+                energy: Some(EnergySpec::Fixed(0.0)),
+            },
+        };
+        flow.confirm_material_energy(&document.energy_reference);
+    }
+    assert!(reason(&document).contains("All rates are zero"));
+    for (energy, expected) in [
+        (None, "missing rates"),
+        (Some(EnergySpec::FromState), "pending"),
+        (Some(EnergySpec::FollowMassSplit), "invalid rates"),
+    ] {
+        document.flows[0].spec = FlowSpec::Material {
+            mass: Some(MassSpec::Fixed(1.0)),
+            energy,
+        };
+        assert!(reason(&document).contains(expected));
+    }
+}
+
+#[test]
+fn wide_parallel_returns_reserve_stroke_clearance_and_keep_full_block_records() {
+    let mut document = Document::default();
+    let mut ids = Vec::new();
+    for (role, name) in [
+        (Role::Source, "Long feed name for a dense chart"),
+        (Role::Process, "Long first process stage name"),
+        (Role::Process, "Long second process stage name"),
+        (Role::Sink, "Long product name for a dense chart"),
+    ] {
+        ids.push(document.add_block(role, name.into(), [0.0; 2]).unwrap());
+    }
+    let [feed, first, second, product] = ids[..] else {
+        panic!("Expected four blocks")
+    };
+    for (from, to, name, rate) in [
+        (feed, first, "Feed", 10.0),
+        (first, second, "Forward", 30.0),
+        (second, first, "Return one", 10.0),
+        (second, first, "Return two", 10.0),
+        (second, product, "Product", 10.0),
+    ] {
+        document
+            .add_flow(
+                from,
+                to,
+                name.into(),
+                FlowSpec::Material {
+                    mass: Some(MassSpec::Fixed(rate)),
+                    energy: None,
+                },
+            )
+            .unwrap();
+    }
+    let chart = Chart::new(&document, &document.evaluate(), Quantity::Mass);
+    let returns: Vec<_> = chart
+        .ribbons
+        .iter()
+        .filter(|ribbon| ribbon.is_return)
+        .collect();
+    assert_eq!(returns.len(), 2);
+    let [a, b] = [returns[0], returns[1]];
+    let clearance = b.points[2][1] - a.points[2][1] - (a.width + b.width) * 0.5;
+    assert!(clearance >= 9.0, "Return clearance {clearance}");
+    let svg = chart.svg().unwrap();
+    for block in &chart.blocks {
+        assert!(block.label.is_some(), "Missing label for {}", block.name);
+        assert!(svg.contains(&format!("{} (#{}) · In", block.name, block.id)));
     }
 }

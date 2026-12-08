@@ -16,12 +16,13 @@ use crate::{menu_bar, ui_style};
 pub(super) fn header(
     ui: &mut Ui,
     ed: &mut Editor,
-    selection: Selection,
     mut name: String,
     kind: &str,
     status: ItemStatus,
     items: &[(Command, Option<String>)],
+    focus: bool,
 ) -> Option<ProjectAction> {
+    let selection = ed.selection?;
     let theme = Theme::for_ui(ui);
     let action = ui
         .push_id(("inspector_header", selection), |ui| {
@@ -41,8 +42,11 @@ pub(super) fn header(
                 if tag.changed() {
                     ed.rename(selection, name.clone(), Some(tag.id));
                 }
+                if ui_style::short_workspace(ui) && tag.gained_focus() {
+                    tag.scroll_to_me(None);
+                }
                 tag.on_hover_text(&name);
-                actions_menu(ui, items, &theme)
+                actions_menu(ui, items, &theme, focus)
             })
             .inner
         })
@@ -67,8 +71,15 @@ fn actions_menu(
     ui: &mut Ui,
     items: &[(Command, Option<String>)],
     theme: &Theme,
+    focus: bool,
 ) -> Option<ProjectAction> {
     let trigger = ui.button("···").accessible_name("Inspector actions");
+    if focus {
+        trigger.request_focus();
+    }
+    if ui_style::short_workspace(ui) && (focus || trigger.gained_focus()) {
+        trigger.scroll_to_me(None);
+    }
     theme.focus_outline(ui, &trigger, -1.0);
     let popup = Popup::menu(&trigger)
         .accessible_name("Inspector actions menu")
@@ -112,6 +123,10 @@ impl Section {
     pub(super) fn open(ui: &Ui, id: Id) {
         ui.data_mut(|data| data.insert_persisted(id, true));
     }
+
+    pub(super) fn open_for(self, ctx: &egui::Context, kind: UnitKind) {
+        ctx.data_mut(|data| data.insert_persisted(self.state_id(kind), true));
+    }
 }
 
 pub(super) struct Sections {
@@ -131,6 +146,9 @@ impl Sections {
                         .button(RichText::new(section.title).small())
                         .accessible_name(format!("Jump to {}", section.title));
                     theme.focus_outline(ui, &chip, -1.0);
+                    if ui_style::short_workspace(ui) && chip.gained_focus() {
+                        chip.scroll_to_me(None);
+                    }
                     if chip.clicked() {
                         jump = Some(section);
                     }
@@ -168,9 +186,7 @@ impl Sections {
         if jump || header.changed() {
             ui.data_mut(|data| data.insert_persisted(id, open));
         }
-        if jump {
-            header.scroll_to_me_animation(Some(egui::Align::TOP), ScrollAnimation::none());
-        } else if header.gained_focus() {
+        if !jump && header.gained_focus() {
             header.scroll_to_me(None);
         }
         let lookup = editable && FieldLookup::enter_section(ui, id, !open);
@@ -179,6 +195,14 @@ impl Sections {
         }
         if lookup {
             FieldLookup::leave_section(ui);
+        }
+        if jump {
+            header.scroll_to_me_animation(Some(egui::Align::TOP), ScrollAnimation::none());
+            if !ui.is_sizing_pass() {
+                header.request_focus();
+                Theme::for_ui(ui).focus_outline(ui, &header, -1.0);
+                ui.request_repaint();
+            }
         }
     }
 }

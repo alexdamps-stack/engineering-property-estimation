@@ -4,7 +4,8 @@ use std::ops::ControlFlow;
 
 use flowsheet_core::units::ColumnSpec;
 use flowsheet_core::units::columns::{
-    BottomSpecification, ColumnInternals, DistillationColumnSpec, LiquidSideDraw, TopSpecification,
+    BottomSpecification, ColumnInternals, DistillationColumnSpec, DistillationSizingResult,
+    LiquidSideDraw, TopSpecification,
     packing::{PackedSectionBasis, PackedSectionSpec, StageRounding},
 };
 use flowsheet_core::{EnergySourceDuty, PortRef, StreamId, UnitId, UnitKind, UnitSpec};
@@ -17,6 +18,111 @@ const FIXTURE: &str = include_str!("../../../validation/columns/distillation-v1.
 
 fn number(value: &Value) -> f64 {
     value.as_f64().unwrap()
+}
+
+#[test]
+fn project_solves_and_round_trips_tray_and_packed_sizing_without_changing_mesh_results() {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let mut rig = ColumnCase::new(case);
+        rig.project.results = Some(rig.solve().unwrap());
+        let legacy = rig.project.to_json().unwrap();
+        assert!(!legacy.contains("\"sizing\""));
+        let mut original = Project::from_json(&legacy).unwrap().results.unwrap();
+        let mut input: Value = serde_json::from_str(&legacy).unwrap();
+        let saved_column = input["units"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|unit| unit["kind"] == "distillation_column")
+            .unwrap();
+        saved_column["spec"]["unit"]["sizing"] = json!({
+            "allowable_vapor_velocity_m_s": 1.5,
+            "capacity_fraction": 0.8,
+            "vapor_area_fraction": 0.9,
+            "non_contacting_height_m": 2.0,
+            "height_basis": if case["packed_height_m"].is_null() {
+                json!({"kind": "trays", "tray_spacing_m": 0.6, "overall_tray_efficiency": 0.5})
+            } else {
+                json!({"kind": "packed"})
+            },
+        });
+        rig.project = Project::from_json(&input.to_string()).unwrap();
+        let mut sized = rig.solve().unwrap();
+        // A sizing edit changes the input fingerprints, including downstream
+        // results. The actual solved streams and unit balances are identical.
+        for (id, stream) in &mut original.streams {
+            stream.fingerprint = sized.streams[id].fingerprint;
+        }
+        for (id, stream) in &mut original.energy_streams {
+            stream.fingerprint = sized.energy_streams[id].fingerprint;
+        }
+        assert_eq!(sized.streams, original.streams);
+        assert_eq!(sized.energy_streams, original.energy_streams);
+        let sized_unit = sized.units.get_mut(&rig.column).unwrap();
+        let original_unit = original.units.get_mut(&rig.column).unwrap();
+        assert_ne!(sized_unit.fingerprint, original_unit.fingerprint);
+        original_unit.fingerprint = sized_unit.fingerprint;
+        let result = sized_unit.distillation_column.as_mut().unwrap();
+        let Some(DistillationSizingResult::Estimated { estimate }) = result.sizing.take() else {
+            panic!("expected preliminary shell dimensions");
+        };
+        assert!((2..=result.stage_temperatures_k.len()).contains(&estimate.controlling_stage));
+        assert!(estimate.shell_inside_diameter_m > 0.0);
+        assert_eq!(sized_unit, original_unit);
+        let result = sized_unit.distillation_column.as_mut().unwrap();
+        if let Some(height) = result.packed_height_m {
+            assert_eq!(estimate.contacting_height_m, height);
+            assert_eq!(estimate.actual_trays, None);
+        } else {
+            let trays = 2 * u32::from(count(&case["internal_stages"]));
+            assert_eq!(estimate.actual_trays, Some(trays));
+            assert_eq!(estimate.contacting_height_m, f64::from(trays) * 0.6);
+        }
+        assert_eq!(
+            estimate.shell_straight_height_m,
+            estimate.contacting_height_m + 2.0
+        );
+        result.sizing = Some(DistillationSizingResult::Estimated { estimate });
+        rig.project.results = Some(sized);
+        let saved = rig.project.to_json().unwrap();
+        assert_eq!(
+            Project::from_json(&saved).unwrap().to_json().unwrap(),
+            saved
+        );
+    }
+}
+
+#[test]
+fn project_preserves_the_column_solve_with_an_invalid_sizing_basis() {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    let mut rig = ColumnCase::new(&fixture["cases"][0]);
+    let mut baseline = rig.solve().unwrap();
+    let mut input: Value = serde_json::from_str(&rig.project.to_json().unwrap()).unwrap();
+    let saved_column = input["units"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|unit| unit["kind"] == "distillation_column")
+        .unwrap();
+    saved_column["spec"]["unit"]["sizing"] = json!({
+        "allowable_vapor_velocity_m_s": 1.5,
+        "capacity_fraction": 1.01,
+        "vapor_area_fraction": 0.9,
+        "non_contacting_height_m": 2.0,
+        "height_basis": {"kind": "packed"}
+    });
+    rig.project = Project::from_json(&input.to_string()).unwrap();
+    let mut solved = rig.solve().unwrap();
+    let unit = solved.units.get_mut(&rig.column).unwrap();
+    let result = unit.distillation_column.as_mut().unwrap();
+    assert!(matches!(
+        result.sizing.take(),
+        Some(DistillationSizingResult::InvalidBasis { message }) if message.contains("capacity_fraction")
+    ));
+    let baseline = baseline.units.get_mut(&rig.column).unwrap();
+    baseline.fingerprint = unit.fingerprint;
+    assert_eq!(unit, baseline);
 }
 
 fn count(value: &Value) -> u16 {

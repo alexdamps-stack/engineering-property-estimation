@@ -13,11 +13,12 @@ use flowsheet_core::units::columns::packing_data::{
 use flowsheet_core::units::columns::sieve_tray::{SieveTrayGeometry, SieveTraySpec};
 use flowsheet_core::units::columns::{
     AbsorberSpec, BottomSpecification, ColumnInternals, ColumnPressureDrop, ComponentTarget,
-    CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DrawRate,
-    FractionatorBottom, FractionatorTop, GapOverlap, GapProduct, LiquidSideDraw, MAX_COLUMN_PORTS,
-    PetroleumFractionatorSpec, PumpAround, PumpAroundCooling, ShortcutColumnSpec,
-    ShortcutCondenser, ShortcutReflux, SideProduct, SideStripper, SideStripperBottom,
-    TopSpecification, VaporSideDraw,
+    CurveBasis, CutPoint, DistillationColumnSpec, DistillationCondenser, DistillationSizingSpec,
+    DrawRate, FractionatorBottom, FractionatorTop, GapOverlap, GapProduct, LiquidSideDraw,
+    MAX_COLUMN_PORTS, PetroleumFractionatorSpec, PetroleumSizingBasis, PumpAround,
+    PumpAroundCooling, ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux,
+    ShortcutTraySizingSpec, SideProduct, SideStripper, SideStripperBottom, TopSpecification,
+    VaporSideDraw,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1195,6 +1196,8 @@ pub(crate) enum ColumnRecord {
         reflux: ShortcutRefluxRecord,
         #[serde(default, skip_serializing_if = "ShortcutCondenserRecord::is_total")]
         condenser: ShortcutCondenserRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tray_sizing: Option<ShortcutTraySizingSpec>,
     },
     DistillationColumn {
         #[serde(default = "one")]
@@ -1230,6 +1233,8 @@ pub(crate) enum ColumnRecord {
         vapor_side_draws: u16,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         vapor_draws: Vec<LiquidDrawRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<Box<DistillationSizingSpec>>,
     },
     Absorber {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1287,6 +1292,8 @@ pub(crate) enum ColumnRecord {
         /// Side strippers; added like `pump_arounds`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         side_strippers: Vec<SideStripperRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sizing: Option<Box<PetroleumSizingBasis>>,
     },
 }
 
@@ -1299,6 +1306,7 @@ impl ColumnRecord {
                 heavy_key_recovery,
                 pressure_pa,
                 reflux,
+                tray_sizing,
                 ..
             } => {
                 let reflux = match reflux {
@@ -1314,6 +1322,7 @@ impl ColumnRecord {
                 ]
                 .into_iter()
                 .flatten()
+                .chain(tray_sizing.iter().flat_map(ShortcutTraySizingSpec::numbers))
                 .collect()
             }
             Self::DistillationColumn {
@@ -1328,6 +1337,7 @@ impl ColumnRecord {
                 condenser_pressure_drop_pa,
                 pressure_drop,
                 vapor_draws,
+                sizing,
                 ..
             } => {
                 let liquid_distillate = match condenser {
@@ -1354,6 +1364,7 @@ impl ColumnRecord {
                 values.extend(liquid_draws.iter().filter_map(|draw| draw.molar_flow_mol_s));
                 values.extend(vapor_draws.iter().filter_map(|draw| draw.molar_flow_mol_s));
                 values.extend(internals.iter().flat_map(|i| i.numbers()));
+                values.extend(sizing.iter().flat_map(|s| s.numbers()));
                 values
             }
             Self::Absorber {
@@ -1381,6 +1392,7 @@ impl ColumnRecord {
                 bottoms_cut_point,
                 pump_arounds,
                 side_strippers,
+                sizing,
                 ..
             } => {
                 let mut values: Vec<f64> = [
@@ -1406,6 +1418,13 @@ impl ColumnRecord {
                 values.extend(internals.iter().flat_map(|i| i.numbers()));
                 values.extend(pump_arounds.iter().flat_map(PumpAroundRecord::numbers));
                 values.extend(side_strippers.iter().filter_map(SideStripperRecord::number));
+                values.extend(
+                    sizing
+                        .as_deref()
+                        .copied()
+                        .into_iter()
+                        .flat_map(PetroleumSizingBasis::numbers),
+                );
                 values
             }
         }
@@ -1423,6 +1442,7 @@ impl From<&ColumnSpec> for ColumnRecord {
                 pressure_pa: x.pressure_pa,
                 reflux: x.reflux.into(),
                 condenser: x.condenser.into(),
+                tray_sizing: x.tray_sizing,
             },
             ColumnSpec::Distillation(x) => {
                 let (reflux_ratio, top_specification) = top_record(&x.top);
@@ -1458,6 +1478,7 @@ impl From<&ColumnSpec> for ColumnRecord {
                         ColumnPressureDrop::Column(v) => PressureDropRecord::ColumnPa(v),
                     },
                     vapor_side_draws: x.vapor_side_draws,
+                    sizing: x.sizing.clone(),
                     vapor_draws: draw_records(
                         x.vapor_draws.iter().map(|d| (d.stage, d.molar_flow_mol_s)),
                     ),
@@ -1509,6 +1530,7 @@ impl From<&ColumnSpec> for ColumnRecord {
                     stripping_steam: x.steam(),
                     pump_arounds: x.pump_arounds.iter().map(|&p| p.into()).collect(),
                     side_strippers: x.side_strippers.iter().map(|&s| s.into()).collect(),
+                    sizing: x.sizing.clone(),
                 }
             }
         }
@@ -1528,6 +1550,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 pressure_pa,
                 reflux,
                 condenser,
+                tray_sizing,
             } => Self::Shortcut(ShortcutColumnSpec {
                 light_key,
                 heavy_key,
@@ -1536,6 +1559,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 pressure_pa,
                 reflux: reflux.into(),
                 condenser: condenser.into(),
+                tray_sizing,
             }),
             ColumnRecord::DistillationColumn {
                 feeds,
@@ -1553,6 +1577,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 pressure_drop,
                 vapor_side_draws,
                 vapor_draws,
+                sizing,
             } => {
                 if feed_stages.len() > usize::from(feeds)
                     || liquid_draws.len() > usize::from(side_draws)
@@ -1561,6 +1586,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                     return Err("column has more feed or draw specifications than ports".into());
                 }
                 Self::Distillation(DistillationColumnSpec {
+                    sizing,
                     feeds: count_in(feeds, "feeds", 1..=MAX_COLUMN_PORTS)?,
                     side_draws: count_in(side_draws, "side_draws", 0..=MAX_COLUMN_PORTS)?,
                     feed_stages,
@@ -1637,6 +1663,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                 stripping_steam,
                 pump_arounds,
                 side_strippers,
+                sizing,
             } => {
                 if feed_stages.len() > usize::from(feeds)
                     || products.len() > usize::from(side_draws)
@@ -1695,6 +1722,7 @@ impl TryFrom<ColumnRecord> for ColumnSpec {
                     bottom,
                     pump_arounds: pump_arounds.into_iter().map(Into::into).collect(),
                     side_strippers: side_strippers.into_iter().map(Into::into).collect(),
+                    sizing,
                 })
             }
         })

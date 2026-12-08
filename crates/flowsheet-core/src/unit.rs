@@ -9,8 +9,12 @@
 //! `docs/a17-architecture.md`. This file holds the shared registry (the
 //! [`UnitKind`] enum, the [`UnitSpec`] dispatch) and the core kinds.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::{KineticOptions, ReactionId, ReactionKind, ReactionSetId, ResolvedReactions};
+
+use crate::units::heat_transport::HeatExchangerSizingBasis;
 use crate::units::{
     self, ColumnSpec, GroupSpec, HeatTransportSpec, MultiphaseSpec, RotatingSpec,
     SimpleLogicalSpec, SolidsSpec,
@@ -396,7 +400,7 @@ pub enum UnitKind {
     RecycleBlock,
     /// Control blocks: PID, ratio, surge, transfer function (#217).
     ControlBlock,
-    /// Native Custom Unit or Calculator (#218).
+    /// Native Custom Unit, Equation Model or Calculator (#218).
     UserUnit,
 }
 
@@ -642,6 +646,7 @@ impl UnitKind {
                 UnitKind::Expander => UnitSpec::Expand {
                     pressure: PressureSpec::OutletPressure(None),
                     efficiency: DEFAULT_EFFICIENCY,
+                    sizing: None,
                 },
                 _ => UnitSpec::Rotating(units::rotating::default_spec(self)),
             },
@@ -655,18 +660,21 @@ impl UnitKind {
                 // Reactors have no adiabatic default: an adiabatic exothermic reaction
                 // readily leaves the package temperature domain, so the user chooses.
                 UnitKind::ConversionReactor => UnitSpec::ConversionReactor {
-                    reactions: Vec::new(),
+                    reaction_set: None,
+                    extents: BTreeMap::new(),
                     thermal: SeparatorThermal::OutletTemperature(None),
                     pressure_drop_pa: 0.0,
+                    sizing: None,
                 },
                 UnitKind::YieldReactor => UnitSpec::YieldReactor {
                     mass_yields: Vec::new(),
                     inerts: Vec::new(),
                     thermal: SeparatorThermal::OutletTemperature(None),
                     pressure_drop_pa: 0.0,
+                    sizing: None,
                 },
                 UnitKind::EquilibriumReactor => UnitSpec::EquilibriumReactor {
-                    reactions: Vec::new(),
+                    reaction_set: None,
                     equilibrium: EquilibriumOptions::default(),
                     thermal: SeparatorThermal::OutletTemperature(None),
                     pressure_drop_pa: 0.0,
@@ -678,22 +686,26 @@ impl UnitKind {
                     pressure_drop_pa: 0.0,
                 },
                 UnitKind::Cstr => UnitSpec::Cstr {
-                    kinetics: Kinetics::default(),
+                    reaction_set: None,
+                    kinetics: KineticOptions::default(),
                     volume_m3: None,
                     thermal: SeparatorThermal::OutletTemperature(None),
                     pressure_drop_pa: 0.0,
                 },
                 UnitKind::PlugFlowReactor => UnitSpec::PlugFlow {
-                    kinetics: Kinetics::default(),
+                    reaction_set: None,
+                    kinetics: KineticOptions::default(),
                     length_m: None,
                     diameter_m: None,
                     thermal: PlugFlowThermal::Isothermal(None),
                     pressure_drop_pa: 0.0,
                 },
                 UnitKind::BatchReactor => UnitSpec::Batch {
-                    kinetics: Kinetics::default(),
+                    reaction_set: None,
+                    kinetics: KineticOptions::default(),
                     reaction_time_s: None,
                     thermal: BatchThermal::Isothermal(None),
+                    sizing: None,
                 },
                 _ => unreachable!("not a reactor kind"),
             },
@@ -785,6 +797,7 @@ fn core_default_spec(kind: UnitKind) -> UnitSpec {
         UnitKind::Separator => UnitSpec::Separator {
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
         UnitKind::Splitter => UnitSpec::Splitter {
             fraction_to_first: None,
@@ -793,6 +806,7 @@ fn core_default_spec(kind: UnitKind) -> UnitSpec {
             thermal: ExchangerSpec::HotOutletTemperature(None),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: 0.0,
+            sizing: None,
         },
         _ => unreachable!("{kind:?} is not a core kind"),
     }
@@ -948,6 +962,8 @@ pub enum UnitSpec {
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional FEL sizing basis evaluated on solved project outlets.
+        sizing: Option<crate::units::separator_sizing::SeparatorSizingSpec>,
     },
     /// Splitter with two outlets (n − 1 = 1 split fraction).
     Splitter {
@@ -962,6 +978,8 @@ pub enum UnitSpec {
         hot_pressure_drop_pa: f64,
         /// Cold-side pressure drop in Pa.
         cold_pressure_drop_pa: f64,
+        /// Optional FEL sizing basis evaluated after the project solve.
+        sizing: Option<HeatExchangerSizingBasis>,
     },
     /// Pump or compressor (calculation owned by the rotating group).
     Pressurize {
@@ -976,6 +994,8 @@ pub enum UnitSpec {
         pressure: PressureSpec,
         /// Isentropic efficiency, greater than 0 and at most 1.
         efficiency: f64,
+        /// Optional FEL sizing basis evaluated after the process calculation.
+        sizing: Option<units::rotating::ExpanderSizingSpec>,
     },
     /// Rotating group kinds other than pump, compressor and expander.
     Rotating(RotatingSpec),
@@ -991,13 +1011,15 @@ pub enum UnitSpec {
     Solids(SolidsSpec),
     /// Stoichiometric (conversion) reactor with one outlet.
     ConversionReactor {
-        /// Reactions, applied in order; each step sees the outlet of the
-        /// previous one.
-        reactions: Vec<Reaction>,
+        reaction_set: Option<ReactionSetId>,
+        /// Vessel-specific extents keyed by reaction, independent of set order.
+        extents: BTreeMap<ReactionId, ReactionExtent>,
         /// Adiabatic, outlet temperature, or duty.
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional post-solve hydraulic volume estimate.
+        sizing: Option<units::reactors::conversion_sizing::ConversionReactorSizing>,
     },
     /// Yield reactor with one outlet.
     YieldReactor {
@@ -1011,11 +1033,12 @@ pub enum UnitSpec {
         thermal: SeparatorThermal,
         /// Pressure drop in Pa.
         pressure_drop_pa: f64,
+        /// Optional independent sizing inputs, evaluated after the stream solve.
+        sizing: Option<crate::units::reactors::yield_sizing::YieldReactorSizing>,
     },
     /// Equilibrium reactor: the listed reactions reach chemical equilibrium.
     EquilibriumReactor {
-        /// Independent reactions with their equilibrium constants.
-        reactions: Vec<EquilibriumReaction>,
+        reaction_set: Option<ReactionSetId>,
         /// Fugacity basis and temperature approach.
         equilibrium: EquilibriumOptions,
         /// Adiabatic, outlet temperature, or duty.
@@ -1038,8 +1061,8 @@ pub enum UnitSpec {
     /// Continuous stirred-tank reactor: perfectly mixed contents at outlet
     /// conditions.
     Cstr {
-        /// Kinetic reactions and catalyst loading.
-        kinetics: Kinetics,
+        reaction_set: Option<ReactionSetId>,
+        kinetics: KineticOptions,
         /// Reactor volume in m³.
         volume_m3: Option<f64>,
         /// Adiabatic, outlet temperature, or duty.
@@ -1049,8 +1072,8 @@ pub enum UnitSpec {
     },
     /// Plug-flow reactor: kinetic reactions integrated along a tube.
     PlugFlow {
-        /// Kinetic reactions and catalyst loading.
-        kinetics: Kinetics,
+        reaction_set: Option<ReactionSetId>,
+        kinetics: KineticOptions,
         /// Tube length in m.
         length_m: Option<f64>,
         /// Inner tube diameter in m.
@@ -1064,12 +1087,14 @@ pub enum UnitSpec {
     /// reaction time; the outlet is the time-averaged product, so outlet flow
     /// equals the inlet mass flow.
     Batch {
-        /// Kinetic reactions and catalyst loading.
-        kinetics: Kinetics,
+        reaction_set: Option<ReactionSetId>,
+        kinetics: KineticOptions,
         /// Reaction time per batch in s.
         reaction_time_s: Option<f64>,
         /// Isothermal or adiabatic.
         thermal: BatchThermal,
+        /// Preliminary vessel sizing, evaluated after the reaction calculation.
+        sizing: Option<crate::BatchSizingSpec>,
     },
 }
 
@@ -1180,8 +1205,69 @@ pub struct KineticReaction {
     pub basis: ConcentrationBasis,
     /// Whether the rate is per reactor volume or per catalyst mass.
     pub rate_basis: RateBasis,
+    /// Use the absolute reactant coefficients as forward orders and the
+    /// product coefficients as reverse orders. LHHW adsorption orders are
+    /// always explicit.
+    pub orders_from_stoichiometry: bool,
     /// The rate expression.
     pub rate: RateLaw,
+}
+
+impl KineticReaction {
+    /// Orders used by a forward or reverse rate term. The supplied explicit
+    /// orders apply when stoichiometric orders are disabled.
+    pub fn effective_orders<'a>(
+        &'a self,
+        explicit: &'a [(String, f64)],
+        reverse: bool,
+    ) -> impl Iterator<Item = (&'a str, f64)> {
+        let entries = if self.orders_from_stoichiometry {
+            &self.coefficients
+        } else {
+            explicit
+        };
+        entries.iter().filter_map(move |(id, value)| {
+            let order = if self.orders_from_stoichiometry && !reverse {
+                -*value
+            } else {
+                *value
+            };
+            (!self.orders_from_stoichiometry || order > 0.0).then_some((id.as_str(), order))
+        })
+    }
+
+    /// Start explicit editing from the currently effective forward and reverse orders.
+    pub fn make_orders_explicit(&mut self) {
+        if !self.orders_from_stoichiometry {
+            return;
+        }
+        let orders = |reverse| {
+            self.effective_orders(&[], reverse)
+                .map(|(id, value)| (id.to_owned(), value))
+                .collect()
+        };
+        let forward_orders = orders(false);
+        let reverse_orders = orders(true);
+        match &mut self.rate {
+            RateLaw::PowerLaw { forward, reverse } => {
+                forward.orders = forward_orders;
+                if let Some(term) = reverse {
+                    term.orders = reverse_orders;
+                }
+            }
+            RateLaw::Lhhw {
+                driving_forward,
+                driving_reverse,
+                ..
+            } => {
+                driving_forward.orders = forward_orders;
+                if let Some(term) = driving_reverse {
+                    term.orders = reverse_orders;
+                }
+            }
+        }
+        self.orders_from_stoichiometry = false;
+    }
 }
 
 /// Reacting phase of a kinetic reaction. A single supercritical phase
@@ -1258,7 +1344,7 @@ impl Arrhenius {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RateTerm {
     pub constant: Arrhenius,
-    /// Exponents of the basis quantities; unlisted components have order 0.
+    /// Explicit exponents of the basis quantities. Unlisted components have order 0.
     pub orders: Vec<(String, f64)>,
 }
 
@@ -1266,7 +1352,15 @@ pub struct RateTerm {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LhhwTerm {
     pub constant: Correlation,
+    /// Explicit exponents of the basis quantities.
     pub orders: Vec<(String, f64)>,
+}
+
+impl LhhwTerm {
+    /// Temperature-dependent coefficient at `t` K.
+    pub(crate) fn factor(&self, t: f64) -> f64 {
+        self.constant.ln_value(t).exp()
+    }
 }
 
 /// Rate expression of one kinetic reaction.
@@ -1351,6 +1445,10 @@ pub enum ReactionExtent {
 pub enum SpecProblem {
     /// The field is required but unset.
     Missing,
+    /// A reaction set has no members.
+    Empty,
+    /// A set or member has a different type from the one required.
+    WrongReactionType,
     /// The value is NaN or infinite.
     NotFinite,
     /// The value must be strictly positive (temperature, absolute pressure).
@@ -1382,12 +1480,16 @@ pub enum SpecProblem {
     /// A value lies outside a model-specific admissible range (for example a
     /// key recovery of exactly 1 or a multiple of minimum reflux of 1 or less).
     OutOfRange,
+    /// The module graph cannot be compiled for calculation.
+    IncompleteModuleAssembly,
 }
 
 impl fmt::Display for SpecProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             SpecProblem::Missing => "is missing",
+            SpecProblem::Empty => "is empty",
+            SpecProblem::WrongReactionType => "has the wrong type",
             SpecProblem::NotFinite => "is not a finite number",
             SpecProblem::NotPositive => "must be positive",
             SpecProblem::Negative => "must not be negative",
@@ -1406,6 +1508,7 @@ impl fmt::Display for SpecProblem {
             SpecProblem::NotAvailableForKind => "is not available for this unit kind",
             SpecProblem::CountOutOfRange => "is outside the admissible range",
             SpecProblem::OutOfRange => "is outside the admissible range",
+            SpecProblem::IncompleteModuleAssembly => "is incomplete or invalid",
         })
     }
 }
@@ -1443,6 +1546,33 @@ impl UnitSpec {
         }
     }
 
+    /// The kind and selected set of a reactor that consumes reactions.
+    pub fn reaction_set(&self) -> Option<(ReactionKind, Option<ReactionSetId>)> {
+        Some(match *self {
+            Self::ConversionReactor { reaction_set, .. } => {
+                (ReactionKind::Conversion, reaction_set)
+            }
+            Self::EquilibriumReactor { reaction_set, .. } => {
+                (ReactionKind::Equilibrium, reaction_set)
+            }
+            Self::Cstr { reaction_set, .. }
+            | Self::PlugFlow { reaction_set, .. }
+            | Self::Batch { reaction_set, .. } => (ReactionKind::Kinetic, reaction_set),
+            _ => return None,
+        })
+    }
+
+    pub fn set_reaction_set(&mut self, id: Option<ReactionSetId>) {
+        match self {
+            Self::ConversionReactor { reaction_set, .. }
+            | Self::EquilibriumReactor { reaction_set, .. }
+            | Self::Cstr { reaction_set, .. }
+            | Self::PlugFlow { reaction_set, .. }
+            | Self::Batch { reaction_set, .. } => *reaction_set = id,
+            _ => {}
+        }
+    }
+
     /// Missing and invalid fields. Checks that need calculated inlet states
     /// (for example a valve outlet pressure above its inlet pressure) belong
     /// to the flowsheet engine (A8).
@@ -1458,39 +1588,17 @@ impl UnitSpec {
         let mut fixed = Vec::new();
         let mut chemistry = Vec::new();
         match *self {
-            UnitSpec::ConversionReactor { ref reactions, .. } => {
-                reaction_issues(&mut chemistry, reactions);
-            }
             UnitSpec::YieldReactor {
                 ref mass_yields,
                 ref inerts,
                 ..
             } => yield_issues(&mut chemistry, mass_yields, inerts),
-            UnitSpec::EquilibriumReactor { ref reactions, .. } => {
-                if reactions.is_empty() {
-                    chemistry.push(SpecIssue {
-                        field: "reactions",
-                        problem: SpecProblem::Missing,
-                    });
-                }
-                for r in reactions {
-                    coefficient_issues(&mut chemistry, &r.coefficients);
-                    if let EquilibriumConstant::Correlation(c) = r.constant {
-                        for v in [c.a, c.b, c.c, c.d] {
-                            check_value(&mut chemistry, "equilibrium constant", v, Sign::Any);
-                        }
-                    }
-                }
-            }
             UnitSpec::GibbsReactor { ref inerts, .. } => {
                 let mut seen = Vec::new();
                 for id in inerts {
                     component_issue(&mut chemistry, &mut seen, "inert component", id);
                 }
             }
-            UnitSpec::Cstr { ref kinetics, .. }
-            | UnitSpec::PlugFlow { ref kinetics, .. }
-            | UnitSpec::Batch { ref kinetics, .. } => kinetics_issues(&mut chemistry, kinetics),
             _ => {}
         }
         match *self {
@@ -1825,7 +1933,7 @@ fn order_issues(out: &mut Vec<SpecIssue>, orders: &[(String, f64)]) {
     }
 }
 
-fn arrhenius_issues(out: &mut Vec<SpecIssue>, k: &Arrhenius) {
+pub(crate) fn arrhenius_issues(out: &mut Vec<SpecIssue>, k: &Arrhenius) {
     match k.pre_exponential {
         None => out.push(SpecIssue {
             field: "pre-exponential factor",
@@ -1850,12 +1958,80 @@ fn arrhenius_issues(out: &mut Vec<SpecIssue>, k: &Arrhenius) {
     }
 }
 
-fn lhhw_issues(out: &mut Vec<SpecIssue>, term: &LhhwTerm) {
+fn lhhw_issues(out: &mut Vec<SpecIssue>, term: &LhhwTerm, explicit_orders: bool) {
     let c = term.constant;
     for v in [c.a, c.b, c.c, c.d] {
         check_value(out, "LHHW constant", v, Sign::Any);
     }
-    order_issues(out, &term.orders);
+    if explicit_orders {
+        order_issues(out, &term.orders);
+    }
+}
+
+impl ResolvedReactions {
+    pub(crate) fn issues(&self, out: &mut Vec<SpecIssue>) {
+        match self {
+            Self::None => {}
+            Self::Conversion(reactions) => reaction_issues(out, reactions),
+            Self::Kinetic(kinetics) => kinetics_issues(out, kinetics),
+            Self::Equilibrium(reactions) => {
+                for r in reactions {
+                    equilibrium_reaction_issues(out, r);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn equilibrium_reaction_issues(out: &mut Vec<SpecIssue>, r: &EquilibriumReaction) {
+    coefficient_issues(out, &r.coefficients);
+    if let EquilibriumConstant::Correlation(c) = r.constant {
+        for v in [c.a, c.b, c.c, c.d] {
+            check_value(out, "equilibrium constant", v, Sign::Any);
+        }
+    }
+}
+
+fn kinetic_reaction_issues(out: &mut Vec<SpecIssue>, r: &KineticReaction) {
+    coefficient_issues(out, &r.coefficients);
+    match &r.rate {
+        RateLaw::PowerLaw { forward, reverse } => {
+            for term in std::iter::once(forward).chain(reverse) {
+                arrhenius_issues(out, &term.constant);
+                if !r.orders_from_stoichiometry {
+                    order_issues(out, &term.orders);
+                }
+            }
+        }
+        RateLaw::Lhhw {
+            kinetic,
+            driving_forward,
+            driving_reverse,
+            adsorption,
+            exponent,
+        } => {
+            arrhenius_issues(out, kinetic);
+            for term in std::iter::once(driving_forward).chain(driving_reverse) {
+                lhhw_issues(out, term, !r.orders_from_stoichiometry);
+            }
+            for term in adsorption {
+                lhhw_issues(out, term, true);
+            }
+            check_value(out, "adsorption exponent", *exponent, Sign::NonNegative);
+        }
+    }
+}
+
+impl crate::ReactionDefinition {
+    pub fn issues(&self) -> Vec<SpecIssue> {
+        let mut out = Vec::new();
+        match self {
+            Self::Conversion(coefficients) => coefficient_issues(&mut out, coefficients),
+            Self::Equilibrium(reaction) => equilibrium_reaction_issues(&mut out, reaction),
+            Self::Kinetic(reaction) => kinetic_reaction_issues(&mut out, reaction),
+        }
+        out
+    }
 }
 
 fn kinetics_issues(out: &mut Vec<SpecIssue>, kinetics: &Kinetics) {
@@ -1866,31 +2042,7 @@ fn kinetics_issues(out: &mut Vec<SpecIssue>, kinetics: &Kinetics) {
         });
     }
     for r in &kinetics.reactions {
-        coefficient_issues(out, &r.coefficients);
-        match &r.rate {
-            RateLaw::PowerLaw { forward, reverse } => {
-                for term in std::iter::once(forward).chain(reverse) {
-                    arrhenius_issues(out, &term.constant);
-                    order_issues(out, &term.orders);
-                }
-            }
-            RateLaw::Lhhw {
-                kinetic,
-                driving_forward,
-                driving_reverse,
-                adsorption,
-                exponent,
-            } => {
-                arrhenius_issues(out, kinetic);
-                for term in std::iter::once(driving_forward)
-                    .chain(driving_reverse)
-                    .chain(adsorption)
-                {
-                    lhhw_issues(out, term);
-                }
-                check_value(out, "adsorption exponent", *exponent, Sign::NonNegative);
-            }
-        }
+        kinetic_reaction_issues(out, r);
     }
     let catalytic = kinetics
         .reactions
@@ -1901,8 +2053,8 @@ fn kinetics_issues(out: &mut Vec<SpecIssue>, kinetics: &Kinetics) {
             field: "catalyst bulk density",
             problem: SpecProblem::Missing,
         }),
-        Some(rho) => check_value(out, "catalyst bulk density", rho, Sign::Positive),
-        None => {}
+        Some(rho) if catalytic => check_value(out, "catalyst bulk density", rho, Sign::Positive),
+        _ => {}
     }
 }
 
@@ -2267,6 +2419,7 @@ mod tests {
             thermal: ExchangerSpec::Duty(Some(-1.0)),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: -5.0,
+            sizing: None,
         };
         assert_eq!(
             fields(hx),

@@ -10,7 +10,9 @@ description = "Streams, unit operations, balances, and calculation order."
 workspace = true
 
 [dependencies]
+edit-history = { path = "../edit-history" }
 property-packages = { path = "../property-packages" }
+serde = { version = "1", features = ["derive"] }
 thermo-data = { path = "../thermo-data" }
 thermo-models = { path = "../thermo-models" }
 thermo-solvers = { path = "../thermo-solvers" }

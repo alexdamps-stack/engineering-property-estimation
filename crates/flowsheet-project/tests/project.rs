@@ -4,6 +4,7 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
+use flowsheet_core::units::heat_transport::{HeatExchangerSizingBasis, HeatExchangerSizingIssue};
 use flowsheet_core::{
     ExchangerSpec, MAX_IDENTIFIER, PortRef, PressureSpec, StreamId, UnitId, UnitKind, UnitSpec,
 };
@@ -286,15 +287,15 @@ fn malformed_and_foreign_files_are_rejected() {
         Project::from_json(&text.replacen(from, to, 1))
     };
     assert_eq!(
-        edit("\"format_version\": 4", "\"format_version\": 5").unwrap_err(),
-        ProjectError::UnsupportedVersion(Some(5))
+        edit("\"format_version\": 5", "\"format_version\": 6").unwrap_err(),
+        ProjectError::UnsupportedVersion(Some(6))
     );
     assert_eq!(
-        edit("\"format_version\": 4", "\"format_version\": 0").unwrap_err(),
+        edit("\"format_version\": 5", "\"format_version\": 0").unwrap_err(),
         ProjectError::UnsupportedVersion(Some(0))
     );
     assert_eq!(
-        edit("\"format_version\": 4", "\"format\": 4").unwrap_err(),
+        edit("\"format_version\": 5", "\"format\": 4").unwrap_err(),
         ProjectError::UnsupportedVersion(None)
     );
     assert!(matches!(
@@ -462,18 +463,18 @@ fn reloaded_projects_continue_identifiers_and_tags() {
 }
 
 #[test]
-fn version_4_is_written_and_version_1_to_3_files_still_load() {
-    assert_eq!(flowsheet_project::FORMAT_VERSION, 4);
+fn version_5_is_written_and_version_1_to_4_files_still_load() {
+    assert_eq!(flowsheet_project::FORMAT_VERSION, 5);
     let mut project = demonstration(CubicVariantChoice::PengRobinson);
     project.results = Some(solve(&project));
     let text = project.to_json().unwrap();
-    assert!(text.contains("\"format_version\": 4"));
+    assert!(text.contains("\"format_version\": 5"));
 
     // Versions 1 to 3 have neither reactor nor energy records. A compatible
-    // project is written back as version 4.
-    for old in [1, 2, 3] {
+    // project is written back as version 5.
+    for old in [1, 2, 3, 4] {
         let older = text.replacen(
-            "\"format_version\": 4",
+            "\"format_version\": 5",
             &format!("\"format_version\": {old}"),
             1,
         );
@@ -486,7 +487,7 @@ fn version_4_is_written_and_version_1_to_3_files_still_load() {
     let example = include_str!("../../../examples/recycle.flowsheet.json");
     assert!(example.contains("\"format_version\": 1"));
     let loaded = Project::from_json(example).unwrap();
-    assert!(loaded.to_json().unwrap().contains("\"format_version\": 4"));
+    assert!(loaded.to_json().unwrap().contains("\"format_version\": 5"));
 }
 
 /// The demonstration feeds routed through a heat exchanger that moves 1 kW
@@ -516,6 +517,7 @@ fn exchanger_project() -> (Project, UnitId) {
             thermal: ExchangerSpec::Duty(Some(1000.0)),
             hot_pressure_drop_pa: 0.0,
             cold_pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
     fs.connect(PortRef::new(b, 0), PortRef::new(ex, 0)).unwrap();
@@ -536,6 +538,7 @@ fn exchanger_transferred_duty_is_stored_saved_and_reloaded() {
     let r = &results.units[&ex];
     assert_eq!(r.duty_w, 0.0);
     assert_eq!(r.transferred_duty_w, Some(1000.0));
+    assert_eq!(r.heat_exchanger_sizing, None);
     for (id, u) in &results.units {
         if *id != ex {
             assert_eq!(u.transferred_duty_w, None, "unit {id}");
@@ -543,7 +546,7 @@ fn exchanger_transferred_duty_is_stored_saved_and_reloaded() {
     }
     project.results = Some(results);
     let text = project.to_json().unwrap();
-    assert!(text.contains("\"format_version\": 4"));
+    assert!(text.contains("\"format_version\": 5"));
     assert_eq!(text.matches("\"transferred_duty_w\": 1000.0").count(), 1);
     let loaded = Project::from_json(&text).unwrap();
     assert_eq!(loaded.results, project.results);
@@ -556,14 +559,15 @@ fn exchanger_transferred_duty_is_stored_saved_and_reloaded() {
     // A version-2 file has no transferred duty: it loads without one and is
     // written back as version 4, still without one until recalculated.
     let v2 = text
-        .replacen("\"format_version\": 4", "\"format_version\": 2", 1)
+        .replacen("\"format_version\": 5", "\"format_version\": 2", 1)
         .replace("\"transferred_duty_w\": 1000.0,", "");
     assert!(!v2.contains("transferred_duty_w"));
     let loaded = Project::from_json(&v2).unwrap();
     let stored = &loaded.results.as_ref().unwrap().units[&ex];
     assert_eq!((stored.duty_w, stored.transferred_duty_w), (0.0, None));
+    assert_eq!(stored.heat_exchanger_sizing, None);
     let resaved = loaded.to_json().unwrap();
-    assert!(resaved.contains("\"format_version\": 4"));
+    assert!(resaved.contains("\"format_version\": 5"));
     assert!(!resaved.contains("transferred_duty_w"));
 
     // Non-finite values cannot be saved.
@@ -576,6 +580,172 @@ fn exchanger_transferred_duty_is_stored_saved_and_reloaded() {
         .unwrap()
         .transferred_duty_w = Some(f64::INFINITY);
     assert!(matches!(project.to_json(), Err(ProjectError::Invalid(_))));
+}
+
+fn set_sizing(project: &mut Project, ex: UnitId, basis: HeatExchangerSizingBasis) {
+    let mut spec = project.flowsheet.unit(ex).unwrap().spec.clone();
+    let UnitSpec::HeatExchanger { sizing, .. } = &mut spec else {
+        unreachable!()
+    };
+    *sizing = Some(basis);
+    project.flowsheet.set_spec(ex, spec);
+}
+
+fn sizing_basis() -> HeatExchangerSizingBasis {
+    HeatExchangerSizingBasis {
+        overall_u_w_m2_k: Some(200.0),
+        correction_factor: Some(0.8),
+        minimum_approach_k: Some(5.0),
+        maximum_profile_deviation_k: Some(1.0),
+        area_margin_fraction: Some(0.20),
+    }
+}
+
+#[test]
+fn opt_in_sizing_uses_normal_project_solve_and_keeps_material_results() {
+    let (mut project, ex) = exchanger_project();
+    for (id, temperature, flow) in [
+        (
+            project
+                .flowsheet
+                .stream_at(PortRef::new(ex, 0))
+                .unwrap()
+                .from
+                .unit,
+            350.0,
+            20.0,
+        ),
+        (
+            project
+                .flowsheet
+                .stream_at(PortRef::new(ex, 1))
+                .unwrap()
+                .from
+                .unit,
+            330.0,
+            100.0,
+        ),
+    ] {
+        project.flowsheet.set_spec(
+            id,
+            UnitSpec::Feed {
+                temperature_k: Some(temperature),
+                pressure_pa: Some(200_000.0),
+                molar_flow_mol_s: Some(flow),
+            },
+        );
+    }
+    let ordinary = solve(&project);
+    let basis = sizing_basis();
+    set_sizing(&mut project, ex, basis);
+    let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert_eq!(
+        loaded.flowsheet.unit(ex).unwrap().spec,
+        project.flowsheet.unit(ex).unwrap().spec
+    );
+    let sized = solve(&loaded);
+    let result = &sized.units[&ex];
+    let estimate = result
+        .heat_exchanger_sizing
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert!(estimate.minimum_sampled_approach_k >= 5.0);
+    assert!((estimate.required_ua_w_k * estimate.corrected_lmtd_k - 1000.0).abs() < 1e-9);
+    assert_eq!(
+        estimate.calculated_area_m2 * 1.2,
+        estimate.area_with_margin_m2
+    );
+    assert_eq!(result.duty_w, 0.0);
+    assert_eq!(
+        result.scaled_energy_residual,
+        ordinary.units[&ex].scaled_energy_residual
+    );
+    for (id, stream) in &sized.streams {
+        assert_eq!(stream.state, ordinary.streams[id].state);
+        assert_eq!(
+            stream.molar_flow_mol_s,
+            ordinary.streams[id].molar_flow_mol_s
+        );
+    }
+    project.results = Some(sized);
+    let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+    assert_eq!(loaded.results, project.results);
+    assert_eq!(
+        loaded
+            .results
+            .as_ref()
+            .unwrap()
+            .unit_currency(ex, &loaded.fingerprints()),
+        Currency::Current
+    );
+    set_sizing(
+        &mut project,
+        ex,
+        HeatExchangerSizingBasis {
+            correction_factor: None,
+            ..basis
+        },
+    );
+    assert_eq!(
+        project
+            .results
+            .as_ref()
+            .unwrap()
+            .unit_currency(ex, &project.fingerprints()),
+        Currency::Stale
+    );
+    let missing = solve(&project);
+    let result = &missing.units[&ex];
+    assert!(matches!(
+        &result.heat_exchanger_sizing,
+        Some(Err(HeatExchangerSizingIssue::MissingData { .. }))
+    ));
+    assert_eq!(result.transferred_duty_w, Some(1000.0));
+}
+
+#[test]
+fn solved_condensing_exchanger_is_outside_sensible_sizing_domain() {
+    let (mut project, ex) = exchanger_project();
+    project.package = flowsheet_project::PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["propane".into()],
+        "Pure propane test",
+    );
+    project.package.ph_minimum_temperature_k = 200.0;
+    project.package.ph_maximum_temperature_k = 400.0;
+    for (port, temperature, flow) in [(0, 350.0, 1.0), (1, 225.0, 100.0)] {
+        let feed = project
+            .flowsheet
+            .stream_at(PortRef::new(ex, port))
+            .unwrap()
+            .from
+            .unit;
+        project.feeds.insert(feed, vec![1.0]);
+        project.flowsheet.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(temperature),
+                pressure_pa: Some(1_000_000.0),
+                molar_flow_mol_s: Some(flow),
+            },
+        );
+    }
+    project.flowsheet.set_spec(
+        ex,
+        UnitSpec::HeatExchanger {
+            thermal: ExchangerSpec::HotOutletTemperature(Some(275.0)),
+            hot_pressure_drop_pa: 0.0,
+            cold_pressure_drop_pa: 0.0,
+            sizing: Some(sizing_basis()),
+        },
+    );
+    let result = solve(&project);
+    let result = &result.units[&ex];
+    assert!(result.transferred_duty_w.unwrap() > 0.0);
+    assert!(matches!(&result.heat_exchanger_sizing,
+        Some(Err(HeatExchangerSizingIssue::OutsideDomain { message })) if message.contains("changes phase")));
 }
 
 fn directory_entries(dir: &std::path::Path) -> Vec<String> {

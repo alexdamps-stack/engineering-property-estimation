@@ -1,8 +1,8 @@
 //! Adapter between desktop state and the GUI-independent edit history.
 
 use eframe::egui::{Id, Pos2, Rect, Vec2, pos2};
-use flowsheet_core::UnitId;
-use flowsheet_project::{EditInputs, ProjectClipboard};
+use flowsheet_core::{ReactionLibrary, UnitId};
+use flowsheet_project::{EditInputs, InventoryControlStudy, ProjectClipboard};
 
 use super::{Editor, Selection};
 use crate::view::{snap, unit_block_rect};
@@ -96,7 +96,9 @@ impl Editor {
                 .iter()
                 .map(|(&id, p)| (id, [p.x, p.y]))
                 .collect(),
+            module_layout: self.module_layout.clone(),
             utilities: self.utilities.clone(),
+            inventory_control: self.inventory_control,
         }
     }
 
@@ -120,6 +122,13 @@ impl Editor {
             .map(|(id, [x, y])| (id, pos2(x, y)))
             .collect();
         self.utilities = inputs.utilities;
+        self.module_layout = inputs.module_layout;
+        self.inventory_control = inputs.inventory_control;
+        if from_history {
+            self.inventory_control_session = Default::default();
+        } else {
+            self.inventory_control_session.pause();
+        }
         self.fingerprint_cache = None;
         self.modified_cache.get_mut().take();
     }
@@ -147,6 +156,28 @@ impl Editor {
             Ok(((), label))
         })
         .expect("infallible edit");
+    }
+
+    pub(crate) fn set_inventory_control(
+        &mut self,
+        label: &str,
+        group: Option<Id>,
+        study: InventoryControlStudy,
+    ) {
+        self.edit_infallible(label.into(), group, |inputs| {
+            inputs.inventory_control = Some(study);
+        });
+    }
+
+    pub(crate) fn replace_reactions(
+        &mut self,
+        reactions: ReactionLibrary,
+        label: &str,
+        field: Option<Id>,
+    ) {
+        self.edit_infallible(label.into(), field, |inputs| {
+            inputs.flowsheet.set_reactions(reactions)
+        });
     }
 
     pub fn can_undo(&self) -> bool {

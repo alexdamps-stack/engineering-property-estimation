@@ -8,13 +8,20 @@ inventory study uses both to run an isolated single-component material balance.
 ## Run and save the study
 
 Open a project or the [demonstration example](../examples/demonstration.flowsheet.json).
-Choose **Flowsheet → PI inventory
-study…**, then **Add PI inventory example**. **Step once** commits one sample.
+Choose **Tools → PI inventory study…**, then **Add PI inventory example**.
+**Step once** commits one sample.
 **Run study** advances in batches of up to four steps. **Pause study** or closing
 the study window stops advancement at a committed boundary. The table shows
 time, inventory and the percentage of full inlet flow held over the interval
 ending at that time. Changing the setpoint or choosing **Reset study** starts
 the trajectory again at time zero.
+
+The study shares the flowsheet's undo history. Adding the study, changing its
+setpoint, resetting it, and stepping once are separate edits. Each uninterrupted
+**Run study** is one edit across all its batches. Pausing, closing the window,
+finishing the run, or making another project edit ends that entry. Undo and redo
+restore the recorded checkpoint with the study paused. Select **Run study** to
+resume from that point.
 
 Save the project normally to keep the study configuration and the committed
 step count. Reopen the study window after loading the project to view the

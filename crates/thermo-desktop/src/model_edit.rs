@@ -123,7 +123,7 @@ impl ModelChange {
                 self.prerequisites
                     .push(format!("{}: {} {reason}", unit.name, unit.kind));
             }
-            if let Err(error) = unit.check_reactor_package(package) {
+            if let Err(error) = ed.fs.check_reactor_package(unit, package) {
                 self.prerequisites.push(format!("{}: {error}", unit.name));
             }
             if matches!(

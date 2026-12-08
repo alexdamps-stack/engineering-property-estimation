@@ -179,6 +179,67 @@ impl PropertyResults {
     pub(crate) fn is_current(&self, request: &PropertyRequest) -> bool {
         self.request.as_ref() == Some(request)
     }
+
+    pub(crate) fn process_inputs(
+        &self,
+        id: Id,
+        mass_rate_kg_s: Option<f64>,
+    ) -> Option<CalculationInputs<'_>> {
+        let request = self.request.as_ref()?;
+        let package = request.package.as_ref()?;
+        let state = request
+            .states
+            .iter()
+            .find(|(flow, _)| *flow == id)?
+            .1
+            .as_ref()?;
+        Some(CalculationInputs::Process {
+            state,
+            components: &package.components,
+            kij: &package.kij,
+            interaction_source: if package.model.uses_kij() {
+                &package.interaction_source
+            } else {
+                "Embedded package interactions"
+            },
+            mass_rate_kg_s,
+        })
+    }
+
+    pub(crate) fn utility_inputs(
+        &self,
+        id: Id,
+        mass_rate_kg_s: Option<f64>,
+    ) -> Option<CalculationInputs<'_>> {
+        let (_, spec) = self
+            .request
+            .as_ref()?
+            .utilities
+            .iter()
+            .find(|(flow, _)| *flow == id)?;
+        Some(CalculationInputs::Utility {
+            spec,
+            interaction_source: "Embedded utility formulation",
+            mass_rate_kg_s,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub(crate) enum CalculationInputs<'a> {
+    Process {
+        state: &'a StreamState,
+        components: &'a [String],
+        kij: &'a [Vec<f64>],
+        interaction_source: &'a str,
+        mass_rate_kg_s: Option<f64>,
+    },
+    Utility {
+        spec: &'a UtilitySpec,
+        interaction_source: &'static str,
+        mass_rate_kg_s: Option<f64>,
+    },
 }
 
 impl Document {

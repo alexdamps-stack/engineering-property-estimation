@@ -9,6 +9,7 @@ use eframe::egui::{
     Align, Color32, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder,
     accesskit::Action, vec2,
 };
+use flowsheet_core::units::separator_sizing::{SeparatorSizingSpec, VaporVelocityBasis};
 use flowsheet_core::{
     CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
     SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
@@ -21,6 +22,7 @@ use crate::units::{Quantity, UnitDisplay, starting_value};
 
 mod column_reference_catalog;
 pub(super) mod columns;
+mod heat_exchanger_sizing;
 mod heat_transport;
 mod multiphase;
 pub(super) mod particles;
@@ -81,7 +83,7 @@ impl FieldLookup {
         });
     }
 
-    fn record(ui: &Ui, label: &str, response: &Response) {
+    pub(super) fn record(ui: &Ui, label: &str, response: &Response) {
         if !response.enabled() {
             return;
         }
@@ -245,7 +247,11 @@ pub(super) fn spec_form(
         UnitSpec::Separator {
             thermal,
             pressure_drop_pa,
-        } => vessel_thermal_fields(ui, thermal, pressure_drop_pa, u),
+            sizing,
+        } => {
+            vessel_thermal_fields(ui, thermal, pressure_drop_pa, u);
+            separator_sizing_fields(ui, sizing, u);
+        }
         UnitSpec::Splitter { fraction_to_first } => {
             opt_field(
                 ui,
@@ -260,6 +266,7 @@ pub(super) fn spec_form(
             thermal,
             hot_pressure_drop_pa,
             cold_pressure_drop_pa,
+            sizing,
         } => {
             let current = match thermal {
                 ExchangerSpec::HotOutletTemperature(_) => 0,
@@ -330,6 +337,7 @@ pub(super) fn spec_form(
                 Quantity::PressureDrop,
                 u,
             );
+            heat_exchanger_sizing::form(ui, sizing, u);
         }
         UnitSpec::Pressurize { .. } | UnitSpec::Expand { .. } => rotating::core_form(ui, spec, u),
     }
@@ -472,7 +480,13 @@ fn spec_input(ui: &mut Ui, input: DragValue<'_>, label: Id) -> (Response, bool) 
 
 /// Edit the same SI quantity in either display set. Keep its unit outside the
 /// text edit so that it stays visible while typing.
-fn quantity_input(ui: &mut Ui, label: Id, si: &mut f64, q: Quantity, u: UnitDisplay) -> Response {
+pub(super) fn quantity_input(
+    ui: &mut Ui,
+    label: Id,
+    si: &mut f64,
+    q: Quantity,
+    u: UnitDisplay,
+) -> Response {
     let original = u.si_to_display(q, *si);
     let mut shown = original;
     let symbol = u.symbol(q);
@@ -513,6 +527,60 @@ pub(super) fn opt_field(
     optional_field(ui, label, value, q, u, true);
 }
 
+fn separator_sizing_fields(
+    ui: &mut Ui,
+    sizing: &mut Option<SeparatorSizingSpec>,
+    units: UnitDisplay,
+) {
+    let active = usize::from(sizing.is_some());
+    match choice(ui, "FEL sizing", active, &["Off", "Vertical gravity"]) {
+        Some(0) => *sizing = None,
+        Some(_) if sizing.is_none() => *sizing = Some(SeparatorSizingSpec::default()),
+        _ => {}
+    }
+    let Some(basis) = sizing else { return };
+    let current = usize::from(matches!(
+        basis.vapor_velocity,
+        VaporVelocityBasis::SoudersBrownKMps(_)
+    ));
+    if let Some(selected) = choice(
+        ui,
+        "Vapor basis",
+        current,
+        &["Allowable velocity", "Souders–Brown K"],
+    ) && selected != current
+    {
+        basis.vapor_velocity = if selected == 0 {
+            VaporVelocityBasis::AllowableVelocityMps(None)
+        } else {
+            VaporVelocityBasis::SoudersBrownKMps(None)
+        };
+    }
+    let (label, value) = match &mut basis.vapor_velocity {
+        VaporVelocityBasis::AllowableVelocityMps(value) => ("Allowable vapor velocity", value),
+        VaporVelocityBasis::SoudersBrownKMps(value) => ("Design K", value),
+    };
+    optional_field_from(ui, label, value, Quantity::Velocity, units, true, Some(0.0));
+    optional_field_from(
+        ui,
+        "Liquid holdup time",
+        &mut basis.liquid_holdup_s,
+        Quantity::Time,
+        units,
+        true,
+        Some(0.0),
+    );
+    optional_field_from(
+        ui,
+        "Liquid operating fraction",
+        &mut basis.liquid_operating_fraction,
+        Quantity::Fraction,
+        units,
+        true,
+        Some(0.0),
+    );
+}
+
 pub(super) fn optional_field(
     ui: &mut Ui,
     label: &str,
@@ -521,35 +589,89 @@ pub(super) fn optional_field(
     u: UnitDisplay,
     required: bool,
 ) {
+    optional_field_from(ui, label, value, q, u, required, None);
+}
+
+fn optional_field_from(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Option<f64>,
+    q: Quantity,
+    u: UnitDisplay,
+    required: bool,
+    initial_si: Option<f64>,
+) {
     let caption = ui.label(label);
     ui.horizontal(|ui| match value {
         Some(si) => {
             let response = quantity_input(ui, caption.id, si, q, u);
             FieldLookup::record(ui, label, &response);
-            if ui.small_button("×").on_hover_text("Clear").clicked() {
+            if ui
+                .small_button("×")
+                .accessible_name(field_action_name("Clear", label))
+                .on_hover_text("Clear")
+                .clicked()
+            {
                 *value = None;
             }
         }
         None => {
-            ui.label(RichText::new(u.symbol(q)).weak());
-            if required {
-                let warning = Theme::for_ui(ui).warning;
-                ui.label(RichText::new("required").italics().color(warning));
-            }
-            let enter = ui
-                .button("Enter value")
-                .on_hover_text("Enter a value (starts from standard conditions)");
-            FieldLookup::record(ui, label, &enter);
-            if enter.clicked() {
-                *value = Some(starting_value(q));
+            let hint = |ui: &mut Ui| {
+                ui.label(RichText::new(u.symbol(q)).weak());
+                if required {
+                    let warning = Theme::for_ui(ui).warning;
+                    ui.label(RichText::new("required").italics().color(warning));
+                }
+            };
+            let button = |ui: &mut Ui| {
+                let enter = ui
+                    .button("Enter value")
+                    .accessible_name(field_action_name("Enter", label));
+                let enter = if initial_si.is_some() {
+                    enter.on_hover_text("Enter a value")
+                } else {
+                    enter.on_hover_text("Enter a value (starts from standard conditions)")
+                };
+                FieldLookup::record(ui, label, &enter);
+                if enter.gained_focus() {
+                    enter.scroll_to_me(None);
+                }
+                enter.clicked()
+            };
+            let clicked = if crate::ui_style::short_workspace(ui) {
+                ui.vertical(|ui| {
+                    let clicked = button(ui);
+                    ui.horizontal(hint);
+                    clicked
+                })
+                .inner
+            } else {
+                hint(ui);
+                button(ui)
+            };
+            if clicked {
+                *value = Some(initial_si.unwrap_or_else(|| starting_value(q)));
             }
         }
     });
     ui.end_row();
 }
 
+fn field_action_name(action: &str, label: &str) -> String {
+    let first_word = label.split_whitespace().next().unwrap_or("");
+    if first_word.chars().all(|ch| !ch.is_lowercase()) {
+        format!("{action} {label}")
+    } else {
+        format!(
+            "{action} {}{}",
+            first_word.to_lowercase(),
+            &label[first_word.len()..]
+        )
+    }
+}
+
 /// A value that always has a default (for example a pressure drop of zero).
-fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: UnitDisplay) {
+pub(super) fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: UnitDisplay) {
     let caption = ui.label(label);
     ui.horizontal(|ui| {
         let response = quantity_input(ui, caption.id, si, q, u);

@@ -72,6 +72,50 @@ packed height and Newton iterations. A version-4 record written while the kind
 was drawn only (`{"kind": "liquid_extractor"}`) opens with the default
 specification (5 ideal stages, isothermal, unset pressure and temperature).
 
+## Preliminary contact-section sizing
+
+In the extractor specification, enable **Preliminary sizing → Combined liquid
+loading** and enter a permissible combined superficial liquid velocity (m/s)
+and a dimensionless liquid load factor of at least 1. The input velocity is
+the sum of the magnitudes of the extract and raffinate superficial velocities,
+each defined on the gross internal shell area. Use a project-specific
+allowable value that covers the fluids, phase flow ratios, continuous and
+dispersed phase assignment, and proposed internals across the contact section.
+The experimental study below shows how flooding capacity varies with flow
+ratio, interfacial tension, packing and pulsation. It supplies context for
+choosing a basis independently. The screen implements the area definition
+directly. [Asadollahzadeh et al., 2011](https://doi.org/10.1590/S0104-66322011000400009)
+
+For each equilibrium stage, multiply the outgoing extract and raffinate molar
+rates by their respective package liquid molar volumes at the stage temperature,
+column pressure and liquid compositions. This gives actual volume rates
+`Q_E,j` and `Q_R,j` in m³/s. Use their sum as the stage-local approximation
+of countercurrent contacting load. For load factor `F` and permissible
+velocity `u`, the required area is `F × max_j(Q_E,j + Q_R,j) / u`. The
+equivalent circular inside diameter is `2 × sqrt(area / π)`, and the earliest
+stage with peak load is reported counting from the feed end. If HETP resolved
+a packed height, its product with the area gives the gross volume of the
+packed section. For ideal stages the screen gives area and diameter only.
+
+This FEL-1/FEL-2 screen applies to two distinct stable liquid phases and uses
+the solved contact-stage outlet states as load samples. Separately check
+interstage peaks, feed and solvent injection, phase disengagement zones,
+distribution, holdup, flooding and pressure drop for equipment design.
+The model has no hydraulic phase assignment and the density-based orientation
+does not determine which phase is continuous.
+
+The optional `sizing` object is part of the extractor's project specification
+and stores `permissible_combined_velocity_m_s` and `liquid_load_factor`. A
+successful estimate is saved at `results.units[*].liquid_extractor.sizing`
+with the applied basis, per-stage liquid volume rates, controlling stage and
+dimensions. Missing or invalid inputs, unavailable properties, extrapolated
+properties, equal liquid densities and non-finite dimensions suppress the
+estimate and generate an `LLX-SIZING-…` unit warning. Unassessed package
+validity is reported alongside the estimate. The equilibrium solve supplies
+the stage profile, outlet streams and balances before this optional sizing
+step. For example, the NRTL-IG reference cases below can solve the extractor
+while reporting extrapolated stage properties for sizing.
+
 ## Validation
 
 `validation/multiphase/generate-extractor-references.py` (Python standard
@@ -108,8 +152,8 @@ Regenerate (WSL): `python3 validation/multiphase/generate-extractor-references.p
 - NRTL-IG is limited to the components with complete NRTL pairs; the desktop
   component list for NRTL-IG still offers methanol and water only, so a
   water/methanol/1-butanol project must be created programmatically or by file.
-- One pressure, no pressure profile; ideal stages only (no Murphree or overall
-  efficiency, no rate-based packing, no hydraulics or flooding).
+- One pressure, no pressure profile, ideal stages only. Hydraulics are limited
+  to the specified loading screen above.
 - No side feeds or draws, no stage heaters; adiabatic or isothermal only.
 - The adiabatic reference is the VLLE PH flash for one stage and balance
   closure for several; no independent multi-stage adiabatic reference.

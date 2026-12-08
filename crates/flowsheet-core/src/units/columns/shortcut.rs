@@ -46,6 +46,8 @@ use crate::engine::MaterialStream;
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional};
 use crate::units::{CalcContext, UnitOutput};
 
+use super::{ShortcutTraySizing, ShortcutTraySizingSpec};
+
 /// Operating specification of a shortcut column: the reflux, or the stage
 /// count from which Gilliland gives the reflux (mutually exclusive).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -94,6 +96,8 @@ pub struct ShortcutColumnSpec {
     pub reflux: ShortcutReflux,
     /// Total (liquid distillate) or partial (vapour distillate) condenser.
     pub condenser: ShortcutCondenser,
+    /// Optional post-solve geometry screen for a trayed column.
+    pub tray_sizing: Option<ShortcutTraySizingSpec>,
 }
 
 /// Design estimates of a solved shortcut column.
@@ -131,6 +135,8 @@ pub struct ShortcutColumnResult {
     /// distillate (key and non-key distribution); `None` for a component
     /// absent from the feed.
     pub distillate_recoveries: Vec<Option<f64>>,
+    /// Geometry estimate or sizing diagnostics, when requested.
+    pub tray_sizing: Option<ShortcutTraySizing>,
 }
 
 impl ShortcutColumnResult {
@@ -140,7 +146,7 @@ impl ShortcutColumnResult {
         self.rectifying_stages + 1.0
     }
 
-    /// Every scalar value, for finiteness checks of stored results.
+    /// Scalar FUG results, for finiteness checks.
     pub fn numbers(&self) -> [f64; 13] {
         [
             self.relative_volatility,
@@ -632,6 +638,10 @@ pub(super) fn calculate(
             .zip(&split.distillate)
             .map(|(f, d)| (*f > 0.0).then(|| d / f))
             .collect(),
+        tray_sizing: spec
+            .tray_sizing
+            .as_ref()
+            .map(|basis| basis.estimate(stages, spec.condenser)),
     };
     let outlets = vec![
         MaterialStream {
@@ -689,6 +699,7 @@ mod tests {
             pressure_pa: Some(2.0e6),
             reflux,
             condenser: ShortcutCondenser::Total,
+            tray_sizing: None,
         }
     }
 

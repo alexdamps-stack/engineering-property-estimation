@@ -114,6 +114,8 @@ model and component roster. Then choose **From stream state** on a material
 flow and enter temperature, absolute pressure, and mole composition. Use the
 calculated enthalpy reference for that document's material energy balance.
 The app also accepts entered rates and specific enthalpies.
+See the [Block Flow property qualification matrix](docs/block-flow-property-qualification.md)
+for supported operations, validation evidence, and export provenance.
 
 On a boundary energy flow, select a **Utility** service and enter its supply
 and return states. The app can infer utility flow from a known duty or calculate

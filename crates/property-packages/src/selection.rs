@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thermo_data::{
-    ChemsepLiquidDensityDatabase, ComponentDatabase, CostaldDatabase, LiquidDatabase,
+    ChemsepLiquidDensityDatabase, ComponentDatabase, CostaldDatabase, LiquidDatabase, LocalCatalog,
     PseudoComponentInput,
 };
 use thermo_models::{
@@ -168,6 +168,28 @@ impl PackageInput<'_> {
         let package = |e: &dyn std::fmt::Display| PackageBuildError(e.to_string());
         if self.components.is_empty() {
             return Err(PackageBuildError("select at least one component".into()));
+        }
+        let local_database = self
+            .components
+            .iter()
+            .any(|id| id.starts_with("aspen:"))
+            .then(ComponentDatabase::simulation)
+            .transpose()
+            .map_err(|error| package(&error))?;
+        if let Some(db) = &local_database {
+            let missing: Vec<_> = self
+                .components
+                .iter()
+                .filter(|id| id.starts_with("aspen:") && db.get(id).is_err())
+                .map(String::as_str)
+                .collect();
+            if !missing.is_empty() {
+                return Err(PackageBuildError(format!(
+                    "Unavailable local components: {}. {}",
+                    missing.join(", "),
+                    LocalCatalog::health()
+                )));
+            }
         }
         if !self.pseudo_components.is_empty() && !self.variant.supports_pseudo_components() {
             return Err(PackageBuildError(format!(
@@ -335,12 +357,9 @@ impl PackageInput<'_> {
             let provenance = provenance_of(cubic.model(), data);
             return Ok((Arc::new(cubic), provenance));
         }
-        let db = if self.components.iter().any(|id| id.starts_with("aspen:")) {
-            ComponentDatabase::simulation()
-        } else {
-            ComponentDatabase::embedded()
-        }
-        .map_err(|e| package(&e))?;
+        let db = local_database
+            .map_or_else(ComponentDatabase::embedded, Ok)
+            .map_err(|e| package(&e))?;
         let model = CubicModel::new(
             &db,
             &composition,

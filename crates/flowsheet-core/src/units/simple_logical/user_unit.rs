@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use crate::{MaterialStream, SpecIssue, SpecProblem, UnitSpec};
 
 use super::{
-    CellAddress, SetQuantity, SetTarget, SimpleLogicalSpec, SpreadsheetCell, SpreadsheetSpec,
+    CellAddress, EquationModelSpec, ModuleAssemblySpec, SetQuantity, SetTarget, SimpleLogicalSpec,
+    SpreadsheetCell, SpreadsheetSpec,
 };
 use crate::units::{CalcContext, UnitOutput};
 
@@ -16,6 +17,8 @@ pub enum UserUnitSpec {
     Unconfigured,
     Custom(CustomUnitSpec),
     Calculator(CalculatorSpec),
+    EquationModel(EquationModelSpec),
+    ModuleAssembly(ModuleAssemblySpec),
 }
 
 impl UserUnitSpec {
@@ -31,6 +34,18 @@ impl UserUnitSpec {
             },
             Self::Calculator(spec) if spec.outputs.is_empty() => "calculator output mapping",
             Self::Calculator(_) => return vec![],
+            Self::EquationModel(spec) if spec.source.trim().is_empty() => "equation model",
+            Self::EquationModel(_) => return vec![],
+            Self::ModuleAssembly(spec) => {
+                return spec
+                    .diagnostic()
+                    .map(|_| SpecIssue {
+                        field: "module assembly",
+                        problem: SpecProblem::IncompleteModuleAssembly,
+                    })
+                    .into_iter()
+                    .collect();
+            }
         };
         vec![SpecIssue {
             field: missing,
@@ -62,6 +77,34 @@ pub struct CustomUnitSpec {
 }
 
 impl CustomUnitSpec {
+    /// Validate the stored address and known quantity of a mapped output.
+    /// Numbers and formulas use the mapping's units. Their values are evaluated at solve time.
+    pub fn validate_output_cell(
+        sheet: &SpreadsheetSpec,
+        address: CellAddress,
+        quantity: SetQuantity,
+    ) -> Result<(), String> {
+        match sheet.cells.get(&address) {
+            None => Err(format!("{address} is missing.")),
+            Some(SpreadsheetCell::Formula(_) | SpreadsheetCell::Number(_)) => Ok(()),
+            Some(cell @ SpreadsheetCell::Material { stream: None, .. }) => {
+                let actual = cell.quantity().expect("inlet value has a quantity");
+                if actual == quantity {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{address}: expected {}, found {}",
+                        quantity.label(),
+                        actual.label()
+                    ))
+                }
+            }
+            Some(_) => Err(format!(
+                "{address} needs a number, formula or compatible inlet value."
+            )),
+        }
+    }
+
     pub(super) fn calculate(
         &self,
         inlet: &MaterialStream,
@@ -82,87 +125,82 @@ impl CustomUnitSpec {
         }
         let values = self.sheet.evaluate_inlet(inlet);
         let output = |address: CellAddress, quantity: SetQuantity| {
-            if let Some(actual) = self
-                .sheet
-                .cells
-                .get(&address)
-                .and_then(SpreadsheetCell::quantity)
-                && actual != quantity
-            {
-                return Err(format!(
-                    "{address}: expected {}, found {}",
-                    quantity.label(),
-                    actual.label()
-                ));
-            }
-            values
+            let value = values
                 .get(&address)
                 .copied()
-                .ok_or_else(|| format!("{address}: expected a numeric cell"))?
-                .map_err(|error| format!("{address}: {error}"))
+                .ok_or_else(|| format!("{address}: expected a numeric cell"))?;
+            Self::validate_output_cell(&self.sheet, address, quantity)?;
+            value.map_err(|error| format!("{address}: {error}"))
         };
         let pressure = self
             .outlet_pressure
             .map(|address| output(address, SetQuantity::Pressure))
             .transpose()?;
-        if pressure.is_some_and(|p| p <= 0.0) {
-            return Err("outlet pressure must be positive".into());
-        }
         let temperature = match self.thermal {
-            CustomThermal::OutletTemperature(address) => {
-                let temperature = output(
-                    address.ok_or("choose an outlet temperature cell")?,
-                    SetQuantity::Temperature,
-                )?;
-                if temperature <= 0.0 {
-                    return Err("outlet temperature must be positive".into());
-                }
-                Some(temperature)
-            }
+            CustomThermal::OutletTemperature(address) => Some(output(
+                address.ok_or("choose an outlet temperature cell")?,
+                SetQuantity::Temperature,
+            )?),
             _ => None,
         };
-        let mut duty_w = match self.thermal {
+        let duty_w = match self.thermal {
             CustomThermal::Duty(address) => {
                 output(address.ok_or("choose a duty cell")?, SetQuantity::Power)?
             }
             _ => 0.0,
         };
-        let flow = inlet.molar_flow_mol_s;
-        if flow == 0.0 {
-            if duty_w != 0.0 {
-                return Err("a zero-flow inlet cannot take nonzero duty".into());
-            }
-            return Ok(UnitOutput::new(
-                vec![crate::engine::empty()],
-                0.0,
-                vec!["Zero material flow. No outlet state was calculated.".into()],
-            ));
-        }
-        let state = inlet
-            .state
-            .as_ref()
-            .ok_or("flowing inlet has no thermodynamic state")?;
-        let pressure = pressure.unwrap_or(state.pressure_pa);
-        let fractions = &state.mole_fractions;
-        let outlet = if let Some(temperature) = temperature {
-            let outlet = ctx.tp(fractions, temperature, pressure)?;
-            duty_w = flow * (outlet.enthalpy() - state.enthalpy());
-            outlet
-        } else if duty_w == 0.0 && pressure == state.pressure_pa {
-            state.clone()
-        } else {
-            ctx.ph(fractions, pressure, state.enthalpy() + duty_w / flow)?
-        };
-        Ok(UnitOutput::new(
-            vec![MaterialStream {
-                particles: Vec::new(),
-                molar_flow_mol_s: flow,
-                state: Some(outlet),
-            }],
-            duty_w,
-            vec![],
-        ))
+        calculate_outlet(inlet, ctx, pressure, temperature, duty_w)
     }
+}
+
+pub(super) fn calculate_outlet(
+    inlet: &MaterialStream,
+    ctx: &CalcContext<'_>,
+    pressure: Option<f64>,
+    temperature: Option<f64>,
+    mut duty_w: f64,
+) -> Result<UnitOutput, String> {
+    if pressure.is_some_and(|p| p <= 0.0) {
+        return Err("outlet pressure must be positive".into());
+    }
+    if temperature.is_some_and(|t| t <= 0.0) {
+        return Err("outlet temperature must be positive".into());
+    }
+    let flow = inlet.molar_flow_mol_s;
+    if flow == 0.0 {
+        if duty_w != 0.0 {
+            return Err("a zero-flow inlet cannot take nonzero duty".into());
+        }
+        return Ok(UnitOutput::new(
+            vec![crate::engine::empty()],
+            0.0,
+            vec!["Zero material flow. No outlet state was calculated.".into()],
+        ));
+    }
+    let state = inlet
+        .state
+        .as_ref()
+        .ok_or("flowing inlet has no thermodynamic state")?;
+    let pressure = pressure.unwrap_or(state.pressure_pa);
+    let fractions = &state.mole_fractions;
+    let outlet = if let Some(temperature) = temperature {
+        let outlet = ctx.tp(fractions, temperature, pressure)?;
+        duty_w = flow * (outlet.enthalpy() - state.enthalpy());
+        outlet
+    } else if duty_w == 0.0 && pressure == state.pressure_pa {
+        state.clone()
+    } else {
+        ctx.ph(fractions, pressure, state.enthalpy() + duty_w / flow)?
+    };
+    Ok(UnitOutput::new(
+        vec![MaterialStream {
+            particles: Vec::new(),
+            molar_flow_mol_s: flow,
+            state: Some(outlet),
+        }],
+        duty_w,
+        vec![],
+    ))
 }
 
 /// Portless Calculator. Formula outputs own the selected writable specs for

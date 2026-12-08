@@ -2,8 +2,8 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::units::heat_transport::{
-    AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal, FiredHeaterSpec,
-    PipeFlowModel, PipeSegmentSpec,
+    AirCoolerAirSide, AirCoolerFanRating, AirCoolerSpec, AirCoolerThermal, FiredHeaterSizingSpec,
+    FiredHeaterSpec, FuelHeatingValueBasis, PipeFlowModel, PipeSegmentSpec,
 };
 use flowsheet_core::units::simple_logical::{
     AuditDirection::{In, Out},
@@ -162,7 +162,7 @@ fn air_cooler_rated_fan_round_trips_and_reports_shaft_work() {
     assert!((fan_power - 2_214.195_991_780_71).abs() < 1e-8);
 
     let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
-    assert_eq!(saved["format_version"], 4);
+    assert_eq!(saved["format_version"], 5);
     let unit = saved["units"]
         .as_array_mut()
         .unwrap()
@@ -412,11 +412,12 @@ fn legacy_exchanger_fixed_approaches_round_trip_and_close_both_passes() {
                 thermal,
                 hot_pressure_drop_pa: 20_000.0,
                 cold_pressure_drop_pa: 15_000.0,
+                sizing: None,
             },
         );
         let json = project.to_json().unwrap();
         let record: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(record["format_version"], 4);
+        assert_eq!(record["format_version"], 5);
         project = Project::from_json(&json).unwrap();
         assert_eq!(project.to_json().unwrap(), json);
         let result = solve_project(
@@ -518,6 +519,7 @@ fn fired_heater_reverses_independent_cooling_reference() {
             line.set(HeatTransportSpec::FiredHeater(FiredHeaterSpec {
                 thermal,
                 pressure_drop_pa: 0.0,
+                sizing: None,
             }));
             if thermal == ThermalSpec::EnergyStream {
                 // The connection is retained when switching its determining end.
@@ -527,6 +529,7 @@ fn fired_heater_reverses_independent_cooling_reference() {
             line.reopen();
             let result = line.solve().unwrap();
             line.check_balances(&result);
+            assert!(result.units[&line.unit].fired_heater_sizing.is_none());
             let duty = result.units[&line.unit].duty_w;
             assert!((duty - expected_duty).abs() / n <= 4e-5);
             assert_eq!(duty, result.energy_streams[&line.energy].duty_w);
@@ -536,6 +539,78 @@ fn fired_heater_reverses_independent_cooling_reference() {
             assert!((outlet.enthalpy_j_mol - expected_h).abs() <= 2e-5 + 2e-9 * expected_h.abs());
         }
     }
+}
+
+#[test]
+fn fired_heater_fel_sizing_round_trips_and_preserves_the_process_solution() {
+    let package = ProcessLine::air(25.0).project.package;
+    let mut line = ProcessLine::new(UnitKind::FiredHeater, package, vec![1.0], 360.0, 2e6, 25.0);
+    let duty = 12_000.0;
+    let mut heater = FiredHeaterSpec {
+        thermal: ThermalSpec::EnergyStream,
+        pressure_drop_pa: 1e4,
+        sizing: None,
+    };
+    line.source(EnergySourceDuty::Specified(Some(duty)));
+    line.set(HeatTransportSpec::FiredHeater(heater.clone()));
+    line.reopen();
+    let legacy = line.solve().unwrap();
+    assert!(legacy.units[&line.unit].fired_heater_sizing.is_none());
+
+    heater.sizing = Some(FiredHeaterSizingSpec::default());
+    line.set(HeatTransportSpec::FiredHeater(heater.clone()));
+    let draft = line.solve().unwrap();
+    assert!(draft.units[&line.unit].fired_heater_sizing.is_none());
+    assert!(
+        draft.units[&line.unit]
+            .warnings
+            .iter()
+            .any(|w| w.contains("efficiency is missing"))
+    );
+    assert_eq!(
+        draft.streams[&line.outlet].state,
+        legacy.streams[&line.outlet].state
+    );
+
+    heater.sizing = Some(FiredHeaterSizingSpec {
+        thermal_efficiency: Some(0.75),
+        efficiency_basis: Some(FuelHeatingValueBasis::Hhv),
+        allowable_absorbed_flux_w_m2: Some(30_000.0),
+        absorbed_duty_margin: Some(0.25),
+        fuel_heating_value_j_kg: Some(50_000_000.0),
+        fuel_heating_value_basis: Some(FuelHeatingValueBasis::Hhv),
+    });
+    line.set(HeatTransportSpec::FiredHeater(heater.clone()));
+    line.reopen();
+    assert_eq!(
+        line.project.flowsheet.unit(line.unit).unwrap().spec,
+        UnitSpec::HeatTransport(HeatTransportSpec::FiredHeater(heater))
+    );
+    let rated = line.solve().unwrap();
+    let unit = &rated.units[&line.unit];
+    let sizing = unit.fired_heater_sizing.unwrap();
+    assert_eq!(sizing.design_absorbed_duty_w, 15_000.0);
+    assert_eq!(sizing.fired_input_w, 20_000.0);
+    assert_eq!(sizing.exposed_surface_m2, 0.5);
+    assert_eq!(sizing.fuel_mass_flow_kg_s, Some(0.0004));
+    assert_eq!(sizing.efficiency_basis, FuelHeatingValueBasis::Hhv);
+    assert_eq!(
+        rated.streams[&line.outlet].state,
+        legacy.streams[&line.outlet].state
+    );
+    assert_eq!(
+        rated.energy_streams[&line.energy].duty_w,
+        legacy.energy_streams[&line.energy].duty_w
+    );
+    assert_eq!(unit.duty_w, duty);
+    assert_ne!(unit.fingerprint, legacy.units[&line.unit].fingerprint);
+    line.check_balances(&rated);
+    line.project.results = Some(rated);
+    line.reopen();
+    assert_eq!(
+        line.project.results.as_ref().unwrap().units[&line.unit].fired_heater_sizing,
+        Some(sizing)
+    );
 }
 
 #[test]
@@ -550,7 +625,7 @@ fn legacy_v4_heat_transport_records_load_with_inputs_unset() {
             line = ProcessLine::new(kind, line.project.package, vec![1.0], 360.0, 2e6, 25.0);
         }
         let mut saved: Value = serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
-        assert_eq!(saved["format_version"], 4);
+        assert_eq!(saved["format_version"], 5);
         let unit = saved["units"]
             .as_array_mut()
             .unwrap()

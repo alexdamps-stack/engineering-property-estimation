@@ -30,6 +30,7 @@ pub mod heat_transport;
 pub mod multiphase;
 pub mod reactors;
 pub mod rotating;
+pub mod separator_sizing;
 pub mod simple_logical;
 pub mod solids;
 mod transport;
@@ -101,10 +102,20 @@ pub struct UnitOutput {
     pub liquid_extractor: Option<multiphase::LiquidExtractorResult>,
     /// Stage profile and decanter of a three-phase column (#188).
     pub three_phase_column: Option<multiphase::ThreePhaseColumnResult>,
+    /// Optional FEL sizing screen for a three-phase separator.
+    pub three_phase_separator_sizing: Option<multiphase::ThreePhaseSeparatorSizing>,
     /// Stages, isentropic states and power of a rotating machine.
     pub rotating: Option<rotating::RotatingResult>,
     /// Ideal gas nozzle estimate for a prescribed relief case (#184).
     pub relief_valve: Option<heat_transport::ReliefValveEstimate>,
+    /// Tank working and total storage capacity at the solved outlet.
+    pub tank_sizing: Option<simple_logical::TankSizing>,
+    /// Optional preliminary sizing for a duty-only fired heater.
+    pub fired_heater_sizing: Option<heat_transport::FiredHeaterSizingEstimate>,
+    /// Optional preliminary batch vessel sizing outcome.
+    pub batch_sizing: Option<crate::BatchSizingResult>,
+    /// Named SI values from an equation model or a module assembly.
+    pub equation_values: Option<std::collections::BTreeMap<String, f64>>,
     /// Extents, flow and heat duties of the internal calcium circuit.
     pub calcium_looping: Option<solids::CalciumLoopingResult>,
     /// Extents and duties of a connectable carbonator or calciner.
@@ -143,8 +154,13 @@ impl UnitOutput {
             absorber: None,
             liquid_extractor: None,
             three_phase_column: None,
+            three_phase_separator_sizing: None,
             rotating: None,
             relief_valve: None,
+            tank_sizing: None,
+            fired_heater_sizing: None,
+            batch_sizing: None,
+            equation_values: None,
             calcium_looping: None,
             calcium_stage: None,
             solids_separation: None,

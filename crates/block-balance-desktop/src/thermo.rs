@@ -1,3 +1,4 @@
+use engineering_desktop_style::dialog::{DialogFocus, escape_window, name_dialog};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use block_balance::{
@@ -6,32 +7,57 @@ use block_balance::{
 };
 use eframe::egui::{self, ComboBox, DragValue, ScrollArea, Ui};
 
+const QUALIFICATION_URL: &str = "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/block-flow-property-qualification.md";
+
 #[derive(Default)]
 pub struct PropertyWorker {
     request: Option<PropertyRequest>,
-    active: Option<Receiver<(PropertyRequest, PropertyResults)>>,
+    active: Option<PropertyJob>,
     result: Option<PropertyResults>,
     error: Option<String>,
+    stale: bool,
+}
+
+struct PropertyJob {
+    results: Receiver<PropertyResults>,
+    superseded: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PropertyStatus {
+    Idle,
+    Calculating,
+    Stale,
+    Current,
+    Failed,
 }
 
 impl PropertyWorker {
     pub fn update(&mut self, document: &Document, ctx: &egui::Context) {
         let request = document.property_request();
         if self.request.as_ref() != Some(&request) {
+            self.stale = !request.is_empty()
+                && (self.stale || self.result.is_some() || self.active.is_some());
+            if let Some(job) = &mut self.active {
+                job.superseded = true;
+            }
             self.request = Some(request.clone());
             self.result = None;
             self.error = None;
         }
         if let Some(job) = &self.active {
-            match job.try_recv() {
-                Ok((completed, result)) => {
-                    if completed == request {
+            match job.results.try_recv() {
+                Ok(result) => {
+                    if !job.superseded {
                         self.result = Some(result);
+                        self.stale = false;
                     }
                     self.active = None;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.error = Some("The property worker stopped unexpectedly.".into());
+                    if !job.superseded {
+                        self.error = Some("The property worker stopped unexpectedly.".into());
+                    }
                     self.active = None;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -49,11 +75,16 @@ impl PropertyWorker {
         match std::thread::Builder::new()
             .name("block-properties".into())
             .spawn(move || {
-                let result = request.clone().calculate();
-                let _ = sender.send((request, result));
+                let result = request.calculate();
+                let _ = sender.send(result);
                 ctx.request_repaint();
             }) {
-            Ok(_) => self.active = Some(receiver),
+            Ok(_) => {
+                self.active = Some(PropertyJob {
+                    results: receiver,
+                    superseded: false,
+                });
+            }
             Err(error) => {
                 self.error = Some(format!("Could not start the property worker: {error}"))
             }
@@ -67,83 +98,191 @@ impl PropertyWorker {
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
+
+    pub fn status(&self) -> PropertyStatus {
+        if self.error.is_some() {
+            PropertyStatus::Failed
+        } else if self.result.is_some() {
+            PropertyStatus::Current
+        } else if self.stale {
+            PropertyStatus::Stale
+        } else if self
+            .request
+            .as_ref()
+            .is_some_and(|request| !request.is_empty())
+        {
+            PropertyStatus::Calculating
+        } else {
+            PropertyStatus::Idle
+        }
+    }
+
+    pub fn retry(&mut self, ctx: &egui::Context) {
+        self.error = None;
+        ctx.request_repaint();
+    }
 }
 
-pub fn package_window(ctx: &egui::Context, open: &mut bool, document: &mut Document) {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PropertySection {
+    #[default]
+    Package,
+    Components,
+    Interactions,
+}
+
+pub fn package_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    focus: &mut DialogFocus,
+    fallback: Option<egui::Id>,
+    document: &mut Document,
+) {
+    let title = "Process properties";
+    let id = egui::Id::unique(title);
     if !*open {
         return;
     }
+    if escape_window(ctx, id) {
+        *open = false;
+        focus.restore(ctx, fallback);
+        return;
+    }
     let before = document.process_package.clone();
-    egui::Window::new("Process properties")
+    let section_id = id.with("section");
+    let mut section = ctx
+        .data(|data| data.get_temp::<PropertySection>(section_id))
+        .unwrap_or_default();
+    egui::Window::new(title)
+        .id(id)
+        .collapsible(false)
         .open(open)
         .default_width(430.0)
         .show(ctx, |ui| {
-            ScrollArea::vertical().max_height(490.0).show(ui, |ui| {
-                let Some(package) = &mut document.process_package else {
-                    if ui.button("Select a process package").clicked() {
-                        document.process_package = Some(ProcessPackage::default());
+            if document.process_package.is_none() {
+                section = PropertySection::Package;
+            }
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    for (candidate, label) in [
+                        (PropertySection::Package, "Package"),
+                        (PropertySection::Components, "Components"),
+                        (PropertySection::Interactions, "Interactions"),
+                    ] {
+                        let enabled = candidate == PropertySection::Package
+                            || document.process_package.is_some();
+                        let item = ui.add_enabled(
+                            enabled,
+                            egui::Button::selectable(section == candidate, label),
+                        );
+                        if candidate == section && candidate != PropertySection::Package {
+                            focus.initial(ui, &item);
+                        }
+                        if item.clicked() {
+                            section = candidate;
+                        }
                     }
-                    return;
-                };
-                ui.label("Use one process package for the material energy balance.");
-                let previous = package.model;
-                ComboBox::from_label("Model")
-                    .selected_text(package.model.label())
-                    .show_ui(ui, |ui| {
-                        for model in PROCESS_MODELS {
-                            ui.selectable_value(&mut package.model, model, model.label());
+                });
+                ui.separator();
+                ScrollArea::vertical()
+                    .id_salt(section as u8)
+                    .max_height(490.0)
+                    .show(ui, |ui| {
+                        let Some(package) = &mut document.process_package else {
+                            let select = ui.button("Select a process package");
+                            focus.initial(ui, &select);
+                            if select.clicked() {
+                                document.process_package = Some(ProcessPackage::default());
+                            }
+                            return;
+                        };
+                        match section {
+                            PropertySection::Package => {
+                                ui.hyperlink_to("Process model qualification", QUALIFICATION_URL);
+                                ui.label(
+                                    "Use one process package for the material energy balance.",
+                                );
+                                let previous = package.model;
+                                let model = ComboBox::from_label("Model")
+                                    .selected_text(package.model.label())
+                                    .show_ui(ui, |ui| {
+                                        for model in PROCESS_MODELS {
+                                            ui.selectable_value(
+                                                &mut package.model,
+                                                model,
+                                                model.label(),
+                                            );
+                                        }
+                                    });
+                                focus.initial(ui, &model.response);
+                                if previous != package.model {
+                                    package.clear_interactions();
+                                }
+                                if ui.button("Clear property package").clicked() {
+                                    document.process_package = None;
+                                }
+                            }
+                            PropertySection::Components => package_components(ui, package),
+                            PropertySection::Interactions => {
+                                if !package.model.uses_kij() {
+                                    ui.label("This package has no editable interactions.");
+                                } else if package.components.is_empty() {
+                                    ui.label("Select components to edit interactions.");
+                                } else {
+                                    cubic_interactions(ui, package);
+                                }
+                            }
                         }
                     });
-                if previous != package.model {
-                    package.clear_interactions();
-                }
-                let available = match available_components_for(package.model) {
-                    Ok(available) => available,
-                    Err(error) => {
-                        ui.label(error.to_string());
-                        return;
-                    }
-                };
-                ui.separator();
-                ui.strong("Components");
-                let mut selected = package.components.clone();
-                for id in &available {
-                    let mut present = selected.contains(id);
-                    if ui.checkbox(&mut present, id).changed() {
-                        if present {
-                            selected.push(id.clone());
-                        } else {
-                            selected.retain(|component| component != id);
-                        }
-                    }
-                }
-                for id in package
-                    .components
-                    .iter()
-                    .filter(|id| !available.contains(id))
-                {
-                    if ui
-                        .button(format!("Remove unsupported component {id}"))
-                        .clicked()
-                    {
-                        selected.retain(|component| component != id);
-                    }
-                }
-                if selected != package.components {
-                    package.components = selected;
-                    package.clear_interactions();
-                }
-                if package.model.uses_kij() && !package.components.is_empty() {
-                    cubic_interactions(ui, package);
-                }
-                ui.separator();
-                if ui.button("Clear property package").clicked() {
-                    document.process_package = None;
-                }
             });
+            if ui.button("Close").clicked() {
+                ui.close();
+            }
         });
+    ctx.data_mut(|data| data.insert_temp(section_id, section));
+    name_dialog(ctx, id, title, false);
+    if !*open {
+        focus.restore(ctx, fallback);
+    }
     if document.process_package != before {
         ctx.request_repaint();
+    }
+}
+
+fn package_components(ui: &mut Ui, package: &mut ProcessPackage) {
+    let available = match available_components_for(package.model) {
+        Ok(available) => available,
+        Err(error) => {
+            ui.label(error.to_string());
+            return;
+        }
+    };
+    let mut selected = package.components.clone();
+    for id in &available {
+        let mut present = selected.contains(id);
+        if ui.checkbox(&mut present, id).changed() {
+            if present {
+                selected.push(id.clone());
+            } else {
+                selected.retain(|component| component != id);
+            }
+        }
+    }
+    for id in package
+        .components
+        .iter()
+        .filter(|id| !available.contains(id))
+    {
+        if ui
+            .button(format!("Remove unsupported component {id}"))
+            .clicked()
+        {
+            selected.retain(|component| component != id);
+        }
+    }
+    if selected != package.components {
+        package.components = selected;
+        package.clear_interactions();
     }
 }
 
@@ -275,6 +414,10 @@ pub fn utility_editor(ui: &mut Ui, entry: &mut Option<UtilityEntry>, from_rate: 
         *utility = UtilityEntry::new(service);
     }
     ui.label(required_utility_package(service));
+    ui.hyperlink_to(
+        "Utility operating limits",
+        concat!("https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/block-flow-property-qualification.md", "#utility-services"),
+    );
     if matches!(
         service,
         UtilityService::EthyleneGlycol | UtilityService::PropyleneGlycol
@@ -483,4 +626,40 @@ pub(crate) fn named_number(
         .changed()
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_superseded_job_cannot_become_current_even_if_the_inputs_return() {
+        use block_balance::{EnergySpec, FlowSpec};
+
+        let mut first = Document::example();
+        first.flows[0].spec = FlowSpec::Material {
+            mass: None,
+            energy: Some(EnergySpec::FromState),
+        };
+        let request = first.property_request();
+        assert!(!request.is_empty());
+        let (sender, results) = mpsc::channel();
+        let mut worker = PropertyWorker {
+            request: Some(request.clone()),
+            active: Some(PropertyJob {
+                results,
+                superseded: false,
+            }),
+            ..PropertyWorker::default()
+        };
+        let ctx = egui::Context::default();
+        let mut second = first.clone();
+        second.process_package = Some(ProcessPackage::default());
+        worker.update(&second, &ctx);
+        assert!(worker.status() == PropertyStatus::Stale);
+        sender.send(request.calculate()).unwrap();
+        worker.update(&first, &ctx);
+        assert!(worker.result().is_none());
+        assert!(worker.status() == PropertyStatus::Stale);
+    }
 }

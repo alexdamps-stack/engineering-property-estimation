@@ -1,4 +1,6 @@
-use eframe::egui::{self, ComboBox, PopupCloseBehavior, ScrollArea, Ui};
+use eframe::egui::{
+    self, ComboBox, Context, Id, Key, Modifiers, Popup, PopupCloseBehavior, ScrollArea, Ui,
+};
 use serde::{Deserialize, Serialize};
 
 use super::presentation::{StreamProperty, component_names};
@@ -78,12 +80,33 @@ impl StreamTableRows {
     }
 }
 
+pub(crate) fn open_stream_rows(ctx: &Context) {
+    ctx.data_mut(|data| data.insert_temp(Id::unique("open_stream_rows"), true));
+    ctx.request_repaint();
+}
+
 pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
-    ComboBox::from_id_salt("stream_rows_menu")
+    let open_request = Id::unique("open_stream_rows");
+    let mut focus_first = !ui.is_sizing_pass()
+        && ui
+            .data_mut(|data| data.remove_temp::<bool>(open_request))
+            .unwrap_or(false);
+    let id = "stream_rows_menu";
+    let trigger_id = crate::dropdown::trigger_id(ui, id);
+    if focus_first {
+        Popup::open_id(ui.ctx(), trigger_id.with("popup"));
+    }
+    let combo = ComboBox::from_id_salt(id)
         .selected_text("Rows")
         .width(52.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                focus_first = false;
+                ui.close();
+                ui.memory_mut(|mem| mem.request_focus(trigger_id));
+                return;
+            }
             let components = component_names(ed);
             let preferences = &mut ed.stream_table_rows;
             for key in StreamTableRows::defaults(&components) {
@@ -99,33 +122,140 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
                 .map(|(index, _)| index)
                 .collect::<Vec<_>>();
             let mut swap = None;
-            ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                egui::Grid::new("stream_rows").show(ui, |ui| {
-                    for (position, &index) in positions.iter().enumerate() {
-                        let row = &mut preferences.0[index];
-                        let label = row.key.label();
-                        ui.checkbox(&mut row.visible, &label);
-                        for (button, direction, neighbor) in [
-                            ("Up", "up", position.checked_sub(1)),
-                            ("Down", "down", Some(position + 1)),
-                        ] {
-                            let neighbor = neighbor.and_then(|position| positions.get(position));
-                            if ui
-                                .add_enabled(neighbor.is_some(), egui::Button::new(button))
-                                .accessible_name(format!("Move {label} {direction}"))
-                                .clicked()
-                            {
-                                swap = neighbor.map(|other| (index, *other));
+            let popup_height = (ui.ctx().content_rect().height() * 0.6).min(280.0);
+            ScrollArea::vertical()
+                .max_height(popup_height)
+                .show(ui, |ui| {
+                    egui::Grid::new("stream_rows").show(ui, |ui| {
+                        for (position, &index) in positions.iter().enumerate() {
+                            let row = &mut preferences.0[index];
+                            let label = row.key.label();
+                            let checkbox = ui.checkbox(&mut row.visible, &label);
+                            crate::dialog_focus::initial(ui, &checkbox, &mut focus_first);
+                            for (button, direction, neighbor) in [
+                                ("Up", "up", position.checked_sub(1)),
+                                ("Down", "down", Some(position + 1)),
+                            ] {
+                                let neighbor =
+                                    neighbor.and_then(|position| positions.get(position));
+                                if ui
+                                    .add_enabled(neighbor.is_some(), egui::Button::new(button))
+                                    .accessible_name(format!("Move {label} {direction}"))
+                                    .clicked()
+                                {
+                                    swap = neighbor.map(|other| (index, *other));
+                                }
                             }
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
-            });
             if let Some((index, neighbor)) = swap {
                 preferences.0.swap(index, neighbor);
             }
-        })
-        .response
-        .accessible_name("Rows");
+        });
+    if focus_first {
+        ui.data_mut(|data| data.insert_temp(open_request, true));
+    }
+    let trigger = combo.response.accessible_name("Rows");
+    ui.ctx().accesskit_node_builder(trigger.id, |node| {
+        node.set_has_popup(egui::accesskit::HasPopup::Listbox);
+        node.set_expanded(combo.inner.is_some());
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use flowsheet_core::{PortRef, PressureSpec, UnitKind, UnitSpec};
+
+    use super::*;
+    use crate::panels::stream_table_export;
+    use crate::units::{DecimalPreference, DisplayUnits};
+
+    #[test]
+    fn csv_preserves_validity_precision_and_visible_order_with_status_hidden() {
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        ed.units = DisplayUnits::Si;
+        ed.display_options.decimal = DecimalPreference::Comma.resolve();
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        let valve = ed
+            .fs
+            .units()
+            .find(|unit| unit.kind == UnitKind::Valve)
+            .unwrap()
+            .id;
+        ed.fs.set_spec(
+            valve,
+            UnitSpec::Valve {
+                pressure: PressureSpec::OutletPressure(Some(2.0e6)),
+            },
+        );
+        let feed = ed.fs.add_unit(UnitKind::Feed);
+        let product = ed.fs.add_unit(UnitKind::Product);
+        let unsolved = ed
+            .fs
+            .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+        ed.fs.rename_stream(unsolved, "Unsolved");
+        let mut values = ed.results.as_mut().unwrap().streams.values_mut();
+        values.next().unwrap().state.as_mut().unwrap().temperature_k = 321.123_456_789_012_3;
+        ed.stream_table_rows = StreamTableRows(vec![
+            RowChoice {
+                key: StreamRowKey::Status,
+                visible: false,
+            },
+            RowChoice {
+                key: StreamRowKey::Property(StreamProperty::Pressure),
+                visible: true,
+            },
+            RowChoice {
+                key: StreamRowKey::Property(StreamProperty::Temperature),
+                visible: true,
+            },
+        ]);
+        let separator = ed.display().decimal().csv_separator();
+        assert_eq!(separator, ';');
+        let csv = stream_table_export(&mut ed, separator);
+        let rows: Vec<_> = csv
+            .lines()
+            .map(|line| line.split(separator).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            rows[0],
+            [
+                "Quantity",
+                "Units",
+                "A",
+                "B",
+                "mix",
+                "cool",
+                "expand",
+                "separator_vapor",
+                "separator_liquid",
+                "Unsolved"
+            ]
+        );
+        assert_eq!(
+            rows[1],
+            [
+                "Status",
+                "",
+                "Solved",
+                "Solved",
+                "Solved",
+                "Solved",
+                "Stale (recalculate)",
+                "Stale (recalculate)",
+                "Stale (recalculate)",
+                "Unavailable"
+            ]
+        );
+        assert_eq!(rows[2][0], "Pressure");
+        assert_eq!(rows[3][0], "Temperature");
+        assert_eq!(rows[3][2], "321,1234567890123");
+        assert!(rows[3][6].replace(',', ".").parse::<f64>().is_ok());
+        assert_eq!(rows[3][9], "");
+    }
 }

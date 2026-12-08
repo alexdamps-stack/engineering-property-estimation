@@ -1,9 +1,9 @@
-use eframe::egui::{self, Key, Modifiers, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Id, Key, Modifiers, RichText, ScrollArea, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
 use property_packages::{AminePackage, KclBrinePackage};
 
 use crate::app::DIALOG_INTERACTIONS;
-use crate::component_picker::{ComponentPicker, component_database};
+use crate::component_picker::{ComponentPicker, unsupported_reason};
 use crate::symbols::Theme;
 
 /// Draft settings for a new flowsheet.
@@ -20,8 +20,8 @@ pub(crate) struct ProjectSetup {
 
 impl ProjectSetup {
     pub(crate) fn open() -> Self {
-        let (picker, error) = match component_database() {
-            Ok(database) => (ComponentPicker::new(database, Vec::new()), None),
+        let (picker, error) = match ComponentPicker::new(Vec::new()) {
+            Ok(picker) => (picker, None),
             Err(error) => (ComponentPicker::default(), Some(error.to_string())),
         };
         Self {
@@ -35,7 +35,9 @@ impl ProjectSetup {
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui) -> (Option<PackageSelection>, bool) {
+    pub(crate) fn show(&mut self, ui: &mut Ui) -> (Option<(PackageSelection, Id)>, bool) {
+        crate::dialog_focus::name_window(ui.ctx(), ui.unique_id(), "New project");
+        let popup_was_open = egui::Popup::is_any_open(ui.ctx());
         ui.heading("New project");
         let entering =
             ui.is_enabled() && !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
@@ -68,11 +70,17 @@ impl ProjectSetup {
             create,
             cancel
                 || ui.is_enabled()
+                    && !popup_was_open
+                    && !egui::Popup::is_any_open(ui.ctx())
                     && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)),
         )
     }
 
-    fn choose_model(&mut self, ui: &mut Ui, entering: bool) -> (Option<PackageSelection>, bool) {
+    fn choose_model(
+        &mut self,
+        ui: &mut Ui,
+        entering: bool,
+    ) -> (Option<(PackageSelection, Id)>, bool) {
         ui.strong("Property model");
         let mut model = self.model;
         ui.horizontal_wrapped(|ui| {
@@ -118,6 +126,9 @@ impl ProjectSetup {
                 }
             });
         if has_unsupported {
+            if let Some(model) = self.model {
+                ui.label(unsupported_reason(model));
+            }
             ui.label("Choose a different model or edit the mixture.");
         }
         let is_amine = self.model == Some(PackageChoice::Amine);
@@ -187,15 +198,14 @@ impl ProjectSetup {
                     self.error = None;
                     ui.request_repaint();
                 }
-                if ui
-                    .add_enabled(
-                        self.supported.is_some()
-                            && !has_unsupported
-                            && !incomplete_amine_roster
-                            && !incomplete_brine_roster,
-                        egui::Button::new("Create"),
-                    )
-                    .clicked()
+                let submit = ui.add_enabled(
+                    self.supported.is_some()
+                        && !has_unsupported
+                        && !incomplete_amine_roster
+                        && !incomplete_brine_roster,
+                    egui::Button::new("Create"),
+                );
+                if submit.clicked()
                     && let Some(model) = self.model
                 {
                     let mut selection = PackageSelection::default_for(
@@ -208,7 +218,7 @@ impl ProjectSetup {
                         selection.ph_maximum_temperature_k,
                     ] = self.ph_interval;
                     match selection.build() {
-                        Ok(_) => create = Some(selection),
+                        Ok(_) => create = Some((selection, submit.id)),
                         Err(error) => self.error = Some(error.to_string()),
                     }
                 }

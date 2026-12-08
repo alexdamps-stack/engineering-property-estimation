@@ -124,6 +124,7 @@ fn gerg_compressor_and_expander_use_the_gerg_ps_flash() {
             UnitSpec::Expand {
                 pressure: PressureSpec::OutletPressure(Some(3e6)),
                 efficiency: 0.8,
+                sizing: None,
             },
             (340.0, 6e6, 10.0),
             3e6,
@@ -199,6 +200,7 @@ fn nrtl_expander_of_vapor_partially_condenses_on_the_gamma_phi_isentrope() {
         UnitSpec::Expand {
             pressure: PressureSpec::OutletPressure(Some(101_325.0)),
             efficiency: 0.8,
+            sizing: None,
         },
     );
     let calc = fs.solve(&package, &feeds).unwrap();
@@ -255,6 +257,7 @@ fn shortcut(
                     pressure_pa: Some(p),
                     reflux: units::columns::ShortcutReflux::Ratio(Some(1.1)),
                     condenser: Default::default(),
+                    tray_sizing: None,
                 },
             )),
         )
@@ -345,20 +348,35 @@ fn shortcut_column_rejects_a_three_phase_bubble_point() {
 #[test]
 fn reactors_fail_explicitly_without_a_formation_basis() {
     let package = gerg(&NG, &NG_Z);
-    let (fs, feeds, unit, _) = line(
+    let mut library = ReactionLibrary::default();
+    let set = library
+        .add_set("Test set".into(), ReactionKind::Conversion)
+        .unwrap();
+    let reaction = library
+        .add_reaction(NamedReaction {
+            source: None,
+            name: "Test reaction".into(),
+            definition: ReactionDefinition::Conversion(vec![
+                ("ethane".into(), -1.0),
+                ("methane".into(), 2.0),
+            ]),
+        })
+        .unwrap();
+    library.include(set, reaction);
+    let (mut fs, feeds, unit, _) = line(
         &NG,
         &NG_Z,
         (300.0, 2e6, 1.0),
         UnitKind::ConversionReactor,
         UnitSpec::ConversionReactor {
-            reactions: vec![Reaction {
-                coefficients: vec![("ethane".into(), -1.0), ("methane".into(), 2.0)],
-                extent: ReactionExtent::MolarExtent(Some(0.0)),
-            }],
+            reaction_set: Some(set),
+            extents: [(reaction, ReactionExtent::MolarExtent(Some(0.0)))].into(),
             thermal: SeparatorThermal::Adiabatic,
             pressure_drop_pa: 0.0,
+            sizing: None,
         },
     );
+    fs.set_reactions(library);
     let e = fs.solve(&package, &feeds).unwrap_err();
     assert_eq!(e.unit, Some(unit));
     assert!(e.message.contains("formation basis"), "{}", e.message);

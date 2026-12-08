@@ -12,7 +12,9 @@ use super::status_style;
 use super::stream_rows::StreamRowKey;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
-use crate::units::{UnitDisplay, format_table_value, table_decimals};
+use crate::units::UnitDisplay;
+#[cfg(test)]
+use crate::units::{format_table_value, table_decimals};
 
 const HEADINGS: [&str; 2] = ["Quantity", "Units"];
 
@@ -33,16 +35,23 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
         separator,
         HEADINGS.into_iter().chain(cols.iter().map(|(_, c)| c.name)),
     );
-    for row in ed.stream_table_rows.visible(&components) {
+    let mut rows: Vec<_> = ed.stream_table_rows.visible(&components).collect();
+    if !rows.contains(&StreamRowKey::Status) {
+        rows.insert(0, StreamRowKey::Status);
+    }
+    let has_diagnostics = cols.iter().any(|(_, c)| c.result.diagnostic.is_some());
+    for row in rows {
         let quantity = row.label();
         let unit = row.unit(units);
         let values = cols
             .iter()
             .map(|(id, c)| match row {
                 StreamRowKey::From | StreamRowKey::To => row.endpoint(ed, *id).to_owned(),
-                StreamRowKey::Status => c.status.map_or_else(String::new, |status| {
-                    super::status_mark(status).1.to_owned()
-                }),
+                StreamRowKey::Status => c
+                    .result
+                    .status
+                    .map_or("Unavailable", |status| super::status_mark(status).1)
+                    .to_owned(),
                 _ => row
                     .number(c, units, &components)
                     .map_or_else(String::new, |value| {
@@ -57,6 +66,15 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
                 .into_iter()
                 .chain(values.iter().map(String::as_str)),
         );
+        if row == StreamRowKey::Status && has_diagnostics {
+            write_delimited_row(
+                &mut out,
+                separator,
+                ["Diagnostic", ""]
+                    .into_iter()
+                    .chain(cols.iter().map(|(_, c)| c.result.diagnostic.unwrap_or(""))),
+            );
+        }
     }
     out
 }
@@ -88,7 +106,7 @@ pub(super) fn write_delimited_row<'a>(
 }
 
 /// Streams as columns, properties as rows (proposal section 4.2).
-pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
+pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor, reveal_selection: bool) {
     let fps = ed.fingerprints();
     let theme = Theme::for_ui(ui);
     let solve_failed = ed
@@ -127,7 +145,7 @@ pub(super) fn stream_table(ui: &mut Ui, ed: &mut Editor) {
     let selection_id = ui.make_persistent_id("stream_table_selection");
     let previous = ui.data_mut(|d| d.get_temp::<(u64, Option<Selection>)>(selection_id));
     let current = (ed.project_generation, ed.selection);
-    let reveal_col = (previous != Some(current))
+    let reveal_col = (reveal_selection || previous != Some(current))
         .then(|| selected.iter().position(|&selected| selected))
         .flatten();
     ui.data_mut(|d| d.insert_temp(selection_id, current));
@@ -219,10 +237,7 @@ impl TableRow {
             .iter()
             .map(|(_, col)| key.number(col, units, components))
             .collect::<Vec<_>>();
-        let decimals = table_decimals(
-            numbers.iter().flatten().copied(),
-            units.options.table_figures,
-        );
+        let decimals = units.table_decimals(numbers.iter().flatten().copied());
         let values = cols
             .iter()
             .zip(numbers)
@@ -236,7 +251,7 @@ impl TableRow {
                         text
                     }
                 }
-                StreamRowKey::Status => c.status.map_or_else(
+                StreamRowKey::Status => c.result.status.map_or_else(
                     || missing_value(selected, theme),
                     |status| {
                         let (glyph, label, color) = status_style(status, theme);
@@ -249,9 +264,9 @@ impl TableRow {
                 ),
                 _ => match number {
                     Some(number) => {
-                        let text = units.decimal().format(format_table_value(number, decimals));
+                        let text = units.table_value(number, decimals);
                         let mut text = RichText::new(text).monospace();
-                        if c.status == Some(ItemStatus::Stale) {
+                        if c.result.status == Some(ItemStatus::Stale) {
                             text = text.italics().color(theme.stale);
                         }
                         if selected {
@@ -530,6 +545,13 @@ impl ValueColumns<'_> {
                     label = label.sense(Sense::focusable_noninteractive());
                 }
                 let cell = cell_ui.add(label);
+                let cell = if let Some(reason) = column.result.diagnostic
+                    && !matches!(row.key, StreamRowKey::From | StreamRowKey::To)
+                {
+                    cell.on_hover_text(format!("Failed. {reason}"))
+                } else {
+                    cell
+                };
                 move_cell_to_grid(&cell_ui);
                 if focus_requested {
                     cell.request_focus();
@@ -576,7 +598,7 @@ impl StreamRowKey {
         match self {
             Self::From | Self::To | Self::Status => "",
             Self::Property(p) => p.unit_symbol(units),
-            Self::Fraction(_) => "mol/mol",
+            Self::Fraction(_) => units.fraction_symbol("mol/mol"),
         }
     }
 
@@ -600,13 +622,13 @@ impl StreamRowKey {
         units: UnitDisplay,
         components: &[String],
     ) -> Option<f64> {
-        let result = col.result?;
+        let result = col.result.material?;
         match self {
             Self::Property(p) => p.display_value(result, units),
             Self::Fraction(name) => {
                 let index = components.iter().position(|component| component == name)?;
                 let state = result.state.as_ref()?;
-                fraction_value(&state.mole_fractions, index)
+                fraction_value(&state.mole_fractions, index, units)
             }
             _ => None,
         }
@@ -621,18 +643,24 @@ impl StreamRowKey {
         value: &str,
         solve_failed: bool,
     ) -> String {
-        let status = match c.status {
+        let status = match c.result.status {
             Some(ItemStatus::Solved) => "Current result",
             Some(ItemStatus::Warning) => "Current result with warning",
             Some(ItemStatus::Stale) => "Stale result. Recalculation needed",
+            Some(ItemStatus::Failed) => "Failed",
             _ => "No result",
         };
-        let failure = if solve_failed
-            && !matches!(c.status, Some(ItemStatus::Solved | ItemStatus::Warning))
+        let failure = if let Some(reason) = c.result.diagnostic {
+            format!(". {reason}")
+        } else if solve_failed
+            && !matches!(
+                c.result.status,
+                Some(ItemStatus::Solved | ItemStatus::Warning)
+            )
         {
-            ". Latest flowsheet solve failed"
+            ". Latest flowsheet solve failed".into()
         } else {
-            ""
+            String::new()
         };
         let stream = c.name;
         match self {
@@ -818,17 +846,79 @@ mod tests {
     }
 
     #[test]
+    fn fraction_export_values_follow_the_unit_override() {
+        use crate::units::{
+            DecimalPreference, DisplayOptions, DisplayUnits, Quantity, UnitOverride,
+        };
+        use std::collections::BTreeMap;
+
+        let mut ed = Editor::default();
+        ed.load_demonstration();
+        ed.units = DisplayUnits::Si;
+        ed.start_solve(None);
+        ed.wait_for_solve();
+        let id = ed.fs.streams().next().unwrap().id;
+        let name = ed.fs.stream(id).unwrap().name.clone();
+        let state = ed
+            .results
+            .as_mut()
+            .unwrap()
+            .streams
+            .get_mut(&id)
+            .unwrap()
+            .state
+            .as_mut()
+            .unwrap();
+        state.vapor_fraction = Some(0.425);
+        state.mole_fractions[0] = 0.425;
+        for (choice, symbol, value) in [
+            (UnitOverride::ProcessMetric, "%", "42,5"),
+            (UnitOverride::Si, "mol/mol", "0,425"),
+        ] {
+            ed.display_options = DisplayOptions::new(
+                &BTreeMap::from([(Quantity::Fraction, choice)]),
+                101_325.0,
+                DecimalPreference::Comma.resolve(),
+                3,
+            );
+            for separator in [';', '\t'] {
+                let export = stream_table_export(&mut ed, separator);
+                let column = export
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split(separator)
+                    .position(|field| field == name)
+                    .unwrap();
+                for label in ["Vapor mole fraction", "x methane"] {
+                    let row = export
+                        .lines()
+                        .find(|line| line.split(separator).next() == Some(label))
+                        .unwrap();
+                    let fields = row.split(separator).collect::<Vec<_>>();
+                    assert_eq!(fields[1], symbol);
+                    assert_eq!(fields[column], value);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stream_table_rows_share_precision_with_exponent_exceptions() {
         let row = [9.376_291, -123.456_789, 0.000_123_456_789, 0.0, f64::NAN];
         let decimals = table_decimals(row.into_iter(), crate::units::DEFAULT_TABLE_FIGURES);
         assert_eq!(decimals, 2);
         assert_eq!(
-            row.map(|value| format_table_value(value, decimals)),
+            row.map(|value| format_table_value(
+                value,
+                decimals,
+                crate::units::DEFAULT_TABLE_FIGURES
+            )),
             ["9.38", "-123.46", "1.2346e-4", "0.00", "—",]
         );
         assert_eq!(
             table_decimals([1e-10].into_iter(), crate::units::DEFAULT_TABLE_FIGURES),
-            6
+            0
         );
         assert_eq!(
             table_decimals([1e10].into_iter(), crate::units::DEFAULT_TABLE_FIGURES),
@@ -853,6 +943,10 @@ mod tests {
         // hand-edited file whose results were left in place.
         ed.package.as_mut().unwrap().components.push("extra".into());
         let tsv = stream_table_tsv(&mut ed);
-        assert!(tsv.contains("\nx extra\tmol/mol"), "{tsv}");
+        let extra = tsv
+            .lines()
+            .find_map(|line| line.strip_prefix("x extra\t%\t"))
+            .unwrap();
+        assert!(extra.split('\t').all(str::is_empty), "{tsv}");
     }
 }

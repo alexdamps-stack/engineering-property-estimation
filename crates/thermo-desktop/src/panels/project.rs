@@ -13,6 +13,7 @@ use thermo_data::{ComponentDatabase, LiquidDatabase};
 use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
 
 use super::ProjectAction;
+use crate::app::commands::CommandId;
 use crate::component_picker::component_database;
 use crate::dropdown::dropdown;
 use crate::editor::Editor;
@@ -26,15 +27,17 @@ pub(crate) enum PropertiesSection {
     #[default]
     Components,
     PropertyModel,
+    Reactions,
     Utilities,
     ReferenceData,
     PropertyAnalysis,
 }
 
 impl PropertiesSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Components,
         Self::PropertyModel,
+        Self::Reactions,
         Self::Utilities,
         Self::ReferenceData,
         Self::PropertyAnalysis,
@@ -44,6 +47,7 @@ impl PropertiesSection {
         match self {
             Self::Components => "Components",
             Self::PropertyModel => "Property model",
+            Self::Reactions => "Reactions",
             Self::Utilities => "Utilities",
             Self::ReferenceData => "Reference data",
             Self::PropertyAnalysis => "Property analysis",
@@ -66,7 +70,7 @@ pub(crate) fn property_sections(ui: &mut Ui, current: &mut PropertiesSection, re
         }
         ui.add_sized(
             vec2(ui.available_width(), ui.spacing().interact_size.y),
-            Button::selectable(selected, label),
+            Button::selectable(selected, label).right_text(()),
         )
     });
     let target = if reveal {
@@ -113,24 +117,29 @@ pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectActio
         ui.label(
             "Choose components and a property package in New project, or open a flowsheet file.",
         );
-        return ui
-            .button("New project…")
-            .clicked()
-            .then_some(ProjectAction::New);
+        let opener = ui.button("New project…");
+        return opener.clicked().then_some(ProjectAction::New(opener.id));
     };
     ui.label("Select a unit or stream to inspect it.");
     ui.separator();
     ui.strong(format!("Default model · {}", package.variant.label()));
     if package.variant == PackageChoice::Amine {
-        ui.label("Pressure screening only. Open Property analysis from the Properties menu.");
+        ui.label("Pressure screening only. Open Property analysis from the Tools menu.");
     }
-    let change = ui.button("Change model");
-    let edit = ui.button("Edit components");
+    let change = CommandId::ChangeModel.command();
+    let edit = CommandId::EditComponents.command();
+    let change = change.button(ui, change.label, None);
+    let edit = edit.button(ui, edit.label, None);
     if change.clicked() {
-        Some(ProjectAction::ChangeModel(change.id))
+        Some(ProjectAction::SelectionCommand(
+            CommandId::ChangeModel,
+            change,
+        ))
     } else {
-        edit.clicked()
-            .then_some(ProjectAction::EditComponents(edit.id))
+        edit.clicked().then_some(ProjectAction::SelectionCommand(
+            CommandId::EditComponents,
+            edit,
+        ))
     }
 }
 
@@ -139,6 +148,7 @@ pub(crate) fn project_properties(
     ed: &mut Editor,
     analysis: &mut PropertyAnalysis,
     utilities: &mut super::UtilityManager,
+    reactions: &mut super::ReactionEditor,
     selected: Option<PropertiesSection>,
     reveal: Option<PropertiesSection>,
 ) -> Option<ProjectAction> {
@@ -151,6 +161,7 @@ pub(crate) fn project_properties(
         ReferenceData,
         PropertyAnalysis,
         Utilities,
+        Reactions,
     ];
     let sections = selected
         .as_ref()
@@ -171,12 +182,16 @@ pub(crate) fn project_properties(
                 let edit = ui
                     .horizontal_wrapped(|ui| {
                         ui.add(egui::Label::new(package.components.join(", ")).wrap());
-                        ui.button("Edit components")
+                        let command = CommandId::EditComponents.command();
+                        command.button(ui, command.label, None)
                     })
                     .inner;
                 reveal_control(&edit, reveal);
                 if edit.clicked() {
-                    action = Some(ProjectAction::EditComponents(edit.id));
+                    action = Some(ProjectAction::SelectionCommand(
+                        CommandId::EditComponents,
+                        edit,
+                    ));
                 }
             }
             PropertyModel => {
@@ -184,6 +199,12 @@ pub(crate) fn project_properties(
                     section_heading(ui, "Default property model");
                 }
                 action = property_model(ui, ed, reveal).or(action);
+            }
+            Reactions => {
+                if selected.is_none() {
+                    section_heading(ui, section.label());
+                }
+                action = reactions.show(ui, ed, reveal).or(action);
             }
             ReferenceData => {
                 if selected.is_none() {
@@ -223,7 +244,8 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
     let change = ui
         .horizontal(|ui| {
             ui.strong(package.variant.label());
-            ui.button("Change model")
+            let command = CommandId::ChangeModel.command();
+            command.button(ui, command.label, None)
         })
         .inner;
     reveal_control(&change, reveal);
@@ -262,20 +284,24 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
     }
 
     if change.clicked() {
-        Some(ProjectAction::ChangeModel(change.id))
+        Some(ProjectAction::SelectionCommand(
+            CommandId::ChangeModel,
+            change,
+        ))
     } else {
         cutter.map(ProjectAction::ShowCutter)
     }
 }
 
 fn reference_data(ui: &mut Ui, ed: &mut Editor) {
+    let units = ed.display();
     let Some(package) = ed.package.as_ref() else {
         return;
     };
     let cached = ed.package_cache.get(package);
     if package.variant != PackageChoice::Amine {
         project_section(ui, "Binary interactions", |ui| {
-            binary_interactions(ui, package)
+            binary_interactions(ui, units, package)
         });
     }
     let identity_label = if package.variant == PackageChoice::Amine {
@@ -284,7 +310,7 @@ fn reference_data(ui: &mut Ui, ed: &mut Editor) {
         "PH bounds, model and data identity"
     };
     project_section(ui, identity_label, |ui| {
-        package_identity(ui, package, cached.provenance.as_ref());
+        package_identity(ui, units, package, cached.provenance.as_ref());
     });
     project_section(ui, "Pure-component database", |ui| {
         pure_components(ui, package, ed.display())
@@ -415,7 +441,7 @@ pub(crate) fn interaction_source(package: &PackageSelection) -> &str {
     }
 }
 
-fn binary_interactions(ui: &mut Ui, package: &PackageSelection) {
+fn binary_interactions(ui: &mut Ui, units: UnitDisplay, package: &PackageSelection) {
     ui.label(format!("Source · {}", interaction_source(package)));
     if !package.variant.uses_kij() {
         ui.label("This model uses embedded coefficients. A cubic kij matrix is unavailable.");
@@ -449,9 +475,10 @@ fn binary_interactions(ui: &mut Ui, package: &PackageSelection) {
                     for j in group * columns..group * columns + components.len() {
                         let value = package.kij.get(i).and_then(|row| row.get(j));
                         let label = ui.add(
-                            egui::Label::new(
-                                value.map_or_else(|| "Missing".into(), f64::to_string),
-                            )
+                            egui::Label::new(value.map_or_else(
+                                || "Missing".into(),
+                                |value| units.decimal().format(value.to_string()),
+                            ))
                             .wrap(),
                         );
                         ui.ctx().accesskit_node_builder(label.id, |node| {
@@ -486,11 +513,23 @@ fn nrtl_sources(ui: &mut Ui, components: &[String]) {
     }
 }
 
-fn package_identity(ui: &mut Ui, package: &PackageSelection, provenance: Option<&Provenance>) {
+fn package_identity(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    package: &PackageSelection,
+    provenance: Option<&Provenance>,
+) {
     if package.variant != PackageChoice::Amine {
         ui.label(format!(
-            "PH temperature search bounds · {}–{} K",
-            package.ph_minimum_temperature_k, package.ph_maximum_temperature_k
+            "PH temperature search bounds · {} to {}",
+            units.value(
+                units.si_to_display(Quantity::Temperature, package.ph_minimum_temperature_k)
+            ),
+            format_quantity(
+                units,
+                Quantity::Temperature,
+                package.ph_maximum_temperature_k
+            )
         ));
     }
     if let Some(prov) = provenance {
@@ -571,7 +610,9 @@ fn pure_components(ui: &mut Ui, package: &PackageSelection, units: UnitDisplay) 
     ));
     ui.label(format!(
         "Molar mass · {} g/mol",
-        component.molar_mass().value() * 1e3
+        units
+            .decimal()
+            .format((component.molar_mass().value() * 1e3).to_string())
     ));
     ui.label(format!(
         "Critical temperature · {}",
@@ -585,7 +626,12 @@ fn pure_components(ui: &mut Ui, package: &PackageSelection, units: UnitDisplay) 
         "Critical pressure · {}",
         format_quantity(units, Quantity::Pressure, component.critical_pressure())
     ));
-    ui.label(format!("Acentric factor · {}", component.acentric_factor()));
+    ui.label(format!(
+        "Acentric factor · {}",
+        units
+            .decimal()
+            .format(component.acentric_factor().to_string())
+    ));
     let metadata = db.metadata_for([id.as_str()]);
     ui.label(format!(
         "Dataset · {} ({})",
@@ -649,11 +695,14 @@ fn pseudo_components(ui: &mut Ui, units: UnitDisplay, package: &PackageSelection
                 ));
                 ui.end_row();
                 ui.label("Specific gravity 60/60 °F");
-                ui.label(format!("{:.4}", p.specific_gravity));
+                ui.label(units.decimal().format(format!("{:.4}", p.specific_gravity)));
                 ui.end_row();
                 ui.label("Molar mass");
                 ui.label(match p.molar_mass_kg_per_mol {
-                    Some(m) => format!("{:.2} g/mol (measured)", m * 1e3),
+                    Some(m) => format!(
+                        "{} g/mol (measured)",
+                        units.decimal().format(format!("{:.2}", m * 1e3))
+                    ),
                     None => "Riazi–Daubert (1987) correlation".into(),
                 });
                 ui.end_row();
@@ -665,14 +714,14 @@ fn pseudo_components(ui: &mut Ui, units: UnitDisplay, package: &PackageSelection
                     Some(c) => {
                         ui.add(
                             egui::Label::new(format!(
-                                "Tc {}, Pc {}, ω {:.4} (specified)",
+                                "Tc {}, Pc {}, ω {} (specified)",
                                 format_quantity(
                                     units,
                                     Quantity::Temperature,
                                     c.critical_temperature_k
                                 ),
                                 format_quantity(units, Quantity::Pressure, c.critical_pressure_pa),
-                                c.acentric_factor
+                                units.decimal().format(format!("{:.4}", c.acentric_factor))
                             ))
                             .wrap(),
                         );

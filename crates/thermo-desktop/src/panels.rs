@@ -8,7 +8,7 @@ use eframe::egui::{
     Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, accesskit::Role,
 };
 
-use crate::app::commands::{Command, CommandId, CsvSeparator, solve_disabled_reason};
+use crate::app::commands::{Check, Command, CommandId, CsvSeparator, solve_disabled_reason};
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
 use crate::symbols::Theme;
 use crate::ui_style;
@@ -18,6 +18,7 @@ mod inspector;
 mod messages;
 pub(crate) mod presentation;
 mod project;
+mod pump_sizing;
 mod reaction;
 mod spec;
 mod stream;
@@ -26,15 +27,25 @@ mod stream_table;
 mod unit;
 mod utilities;
 
+pub(crate) use energy::energy_streams_tsv;
 use messages::messages;
+pub(crate) use messages::messages_tsv;
 pub(crate) use messages::{Message, MessageCounts, MessageFilter, MessageSeverity, messages_of};
 use project::project_shortcuts;
 pub(crate) use project::{
     PropertiesSection, interaction_source, project_properties, project_section, property_sections,
     units_dropdown,
 };
+pub(crate) use reaction::ReactionEditor;
+pub(crate) use spec::columns::{
+    catalog_reason as column_catalog_reason, open_catalog as open_column_catalog,
+};
+pub(crate) use spec::spreadsheet::{
+    command_reason as worksheet_command_reason, execute_command as execute_worksheet_command,
+};
 use stream::stream_properties;
 pub(crate) use stream_rows::StreamTableRows;
+pub(crate) use stream_rows::open_stream_rows;
 use stream_table::stream_table;
 pub(crate) use stream_table::stream_table_export;
 pub use stream_table::stream_table_tsv;
@@ -59,7 +70,7 @@ pub(crate) enum BottomPanelAction {
 /// Glyph, label and colour of a status.
 pub fn status_style(status: ItemStatus, theme: &Theme) -> (&'static str, &'static str, Color32) {
     let (glyph, label) = status_mark(status);
-    (glyph, label, theme.status_color(status))
+    (glyph, label, crate::symbols::status_color(theme, status))
 }
 
 fn status_mark(status: ItemStatus) -> (&'static str, &'static str) {
@@ -74,7 +85,7 @@ fn status_mark(status: ItemStatus) -> (&'static str, &'static str) {
 }
 
 /// A result value; stale values stay at normal text contrast and are marked.
-fn result_value(ui: &mut Ui, text: impl Into<RichText>, stale: bool) -> Response {
+pub(crate) fn result_value(ui: &mut Ui, text: impl Into<RichText>, stale: bool) -> Response {
     let text = text.into();
     let response = ui.label(if stale { text.italics() } else { text });
     if stale {
@@ -151,10 +162,16 @@ fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {
 
 pub(crate) enum ProjectAction {
     SelectionCommand(crate::app::commands::CommandId, Response),
-    New,
+    New(egui::Id),
     EditComponents(egui::Id),
+    OpenReaction(flowsheet_core::ReactionSetId, flowsheet_core::ReactionId),
     ChangeModel(egui::Id),
     ShowCutter(flowsheet_core::UnitId),
+    OpenModelBuilder(
+        flowsheet_core::UnitId,
+        egui::Id,
+        Option<flowsheet_core::units::simple_logical::module_assembly::ModuleTarget>,
+    ),
     ConnectEnergy(
         egui::Id,
         flowsheet_core::PortRef,
@@ -170,90 +187,104 @@ pub(crate) fn properties(
     activated: Option<&Message>,
     notice: &mut Option<Message>,
     items: &[(Command, Option<String>)],
+    focus_inspector: bool,
 ) -> Option<ProjectAction> {
     use flowsheet_core::PortMedium;
 
     let mut action = None;
     let mut selected_unit = None;
-    if ed.selection_count() == 1
-        && let Some(selection) = ed.selection
-    {
-        ui.add_space(ui_style::PANEL_TOP_SPACE);
-        match selection {
-            Selection::Unit(id) => {
-                if let Some(unit) = ed.fs.unit(id).cloned() {
-                    let fps = ed.fingerprints();
-                    let status = ed.unit_status(id, &fps, &ed.input_issues());
-                    action = inspector::header(
-                        ui,
-                        ed,
-                        selection,
-                        unit.name.clone(),
-                        unit.kind.label(),
-                        status,
-                        items,
-                    );
-                    let list = unit::section_list(&unit.spec);
-                    let sections = inspector::Sections::navigation(ui, unit.kind, &list);
-                    selected_unit = Some(unit::UnitInspector {
-                        unit,
-                        status,
-                        fingerprints: fps,
-                        sections,
-                    });
-                    ui.separator();
+    let header_in_scroll = ui_style::short_workspace(ui);
+    let roster_focus_id = ui.make_persistent_id("selection_roster_focus");
+    let roster_focus = if ui.is_sizing_pass() {
+        None
+    } else {
+        ui.data_mut(|data| data.remove_temp::<Option<Selection>>(roster_focus_id))
+            .flatten()
+    };
+    let focus_inspector =
+        focus_inspector || roster_focus.is_some_and(|item| ed.selection == Some(item));
+    let selected_header = |ui: &mut Ui, ed: &mut Editor| {
+        let mut action = None;
+        let mut selected_unit = None;
+        if ed.selection_count() == 1
+            && let Some(selection) = ed.selection
+        {
+            ui.add_space(ui_style::PANEL_TOP_SPACE);
+            match selection {
+                Selection::Unit(id) => {
+                    if let Some(unit) = ed.fs.unit(id).cloned() {
+                        let fps = ed.fingerprints();
+                        let status = ed.unit_status(id, &fps, &ed.input_issues());
+                        action = inspector::header(
+                            ui,
+                            ed,
+                            unit.name.clone(),
+                            unit.kind.label(),
+                            status,
+                            items,
+                            focus_inspector,
+                        );
+                        let list = unit::section_list(&unit.spec);
+                        let sections = inspector::Sections::navigation(ui, unit.kind, &list);
+                        selected_unit = Some(unit::UnitInspector {
+                            unit,
+                            status,
+                            fingerprints: fps,
+                            sections,
+                        });
+                        ui.separator();
+                    }
                 }
-            }
-            Selection::Stream(id) => {
-                if let Some(stream) = ed.fs.stream(id).cloned() {
-                    let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
-                    let kind = if energy {
-                        "Energy stream"
-                    } else {
-                        "Material stream"
-                    };
-                    let fps = ed.fingerprints();
-                    let status = if ed.unit_failed(stream.from.unit, &fps)
-                        || (energy && ed.unit_failed(stream.to.unit, &fps))
-                    {
-                        ItemStatus::Failed
-                    } else {
-                        ed.stream_status(id, &fps).unwrap_or(ItemStatus::Ready)
-                    };
-                    action = inspector::header(ui, ed, selection, stream.name, kind, status, items);
-                    ui.separator();
+                Selection::Stream(id) => {
+                    if let Some(stream) = ed.fs.stream(id).cloned() {
+                        let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
+                        let kind = if energy {
+                            "Energy stream"
+                        } else {
+                            "Material stream"
+                        };
+                        let fps = ed.fingerprints();
+                        let status = ed.stream_status(id, &fps).unwrap_or(ItemStatus::Ready);
+                        action = inspector::header(
+                            ui,
+                            ed,
+                            stream.name,
+                            kind,
+                            status,
+                            items,
+                            focus_inspector,
+                        );
+                        ui.separator();
+                    }
                 }
             }
         }
+        (action, selected_unit)
+    };
+    if !header_in_scroll {
+        (action, selected_unit) = selected_header(ui, ed);
     }
     // Let the inspector grow to fit a wide form up to the panel's limit.
     // Forms that exceed the limit can still scroll horizontally.
     ScrollArea::new([width_limited, true])
+        .min_scrolled_height(0.0)
         .auto_shrink([!width_limited, true])
         .show(ui, |ui| {
+            if header_in_scroll {
+                (action, selected_unit) = selected_header(ui, ed);
+            }
             if ed.selection_count() != 1 {
                 ui.add_space(ui_style::PANEL_TOP_SPACE);
             }
             let count = ed.selection_count();
             if count > 1 {
-                use crate::app::commands::CommandId::{Copy, Cut, Delete, Duplicate};
                 ui.heading(format!("{count} items selected"));
                 for (kind, count) in ed.selection_kinds() {
                     ui.label(format!("{kind} ({count})"));
                 }
+                action = group_actions(ui, items);
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    for command in [Cut, Copy, Duplicate, Delete] {
-                        let enabled = command == Delete || ed.can_copy();
-                        let label = command.command().label;
-                        let button = ui
-                            .add_enabled(enabled, egui::Button::new(label))
-                            .accessible_name(format!("{label} selection"));
-                        if button.clicked() {
-                            action = Some(ProjectAction::SelectionCommand(command, button));
-                        }
-                    }
-                });
+                selection_roster(ui, ed, roster_focus_id, roster_focus, focus_inspector);
                 return;
             }
             if let Some(inspector) = selected_unit {
@@ -271,6 +302,120 @@ pub(crate) fn properties(
     action
 }
 
+fn selection_roster(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    focus_id: egui::Id,
+    focus_target: Option<Selection>,
+    focus_first: bool,
+) {
+    let mut roster: Vec<_> = ed
+        .selected_items()
+        .filter_map(|item| {
+            let tag = match item {
+                Selection::Unit(id) => ed.fs.unit(id)?.name.clone(),
+                Selection::Stream(id) => {
+                    let stream = ed.fs.stream(id)?;
+                    let tag = crate::canvas::stream_tag_name(&ed.fs, stream);
+                    if tag == stream.name {
+                        tag
+                    } else {
+                        format!("{tag} ({})", stream.name)
+                    }
+                }
+            };
+            Some((item, tag))
+        })
+        .collect();
+    roster.sort_unstable_by_key(|&(item, _)| item);
+
+    let mut removal = None;
+    for (index, (item, tag)) in roster.iter().enumerate() {
+        let item = *item;
+        let button = ui
+            .push_id(item, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tag);
+                    ui.small_button("Remove")
+                        .accessible_name(format!("Remove {tag} from selection"))
+                })
+                .inner
+            })
+            .inner;
+        if focus_target == Some(item) || focus_target.is_none() && focus_first && index == 0 {
+            button.request_focus();
+        }
+        if button.has_focus() {
+            button.scroll_to_me(None);
+        }
+        if button.clicked() {
+            let next = if index + 1 < roster.len() {
+                index + 1
+            } else {
+                index - 1
+            };
+            removal = Some((item, roster[next].0));
+        }
+    }
+    if let Some((item, next)) = removal {
+        ed.toggle_selection(item);
+        ui.data_mut(|data| data.insert_temp(focus_id, Some(next)));
+        ui.request_repaint();
+    }
+}
+
+fn group_actions(ui: &mut Ui, items: &[(Command, Option<String>)]) -> Option<ProjectAction> {
+    let (edits, arrangements) = items.split_at(
+        items.partition_point(|(command, _)| !matches!(command.id, CommandId::Arrange(_))),
+    );
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        for (command, disabled) in edits {
+            let button = ui
+                .add_enabled(disabled.is_none(), egui::Button::new(command.label))
+                .accessible_name(format!("{} selection", command.label));
+            if let Some(reason) = disabled {
+                ui.ctx()
+                    .accesskit_node_builder(button.id, |node| node.set_description(reason));
+                button.on_disabled_hover_text(reason);
+            } else if button.clicked() {
+                action = Some(ProjectAction::SelectionCommand(command.id, button));
+            }
+        }
+        let trigger = ui.button("Arrange");
+        let mut enter = trigger.clicked() && !trigger.clicked_by(egui::PointerButton::Primary);
+        let popup = egui::Popup::menu(&trigger)
+            .accessible_name("Arrange selection menu")
+            .style(ui_style::menu)
+            .show(|ui| {
+                if !ui.is_sizing_pass() && std::mem::take(&mut enter) {
+                    ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::Down));
+                }
+                for (command, disabled) in arrangements {
+                    if crate::menu_bar::command(
+                        ui,
+                        command,
+                        command.label,
+                        disabled.as_deref(),
+                        Check::None,
+                    ) {
+                        action = Some(ProjectAction::SelectionCommand(command.id, trigger.clone()));
+                    }
+                }
+            });
+        ui.ctx().accesskit_node_builder(trigger.id, |node| {
+            node.set_has_popup(egui::accesskit::HasPopup::Menu);
+            node.set_expanded(popup.is_some());
+        });
+        if popup.is_some_and(|popup| popup.response.should_close())
+            && !ui.input(|input| input.pointer.any_click())
+        {
+            trigger.request_focus();
+        }
+    });
+    action
+}
+
 /// Bottom panel with messages and the stream table.
 pub(crate) fn bottom_panel(
     ui: &mut Ui,
@@ -278,31 +423,50 @@ pub(crate) fn bottom_panel(
     tab: &mut BottomTab,
     items: &[Message],
     filter: &mut MessageFilter,
-    focus_messages: bool,
+    focus_results: Option<BottomTab>,
 ) -> Option<BottomPanelAction> {
     let counts = MessageCounts::of(items);
     let (messages_tab, command) = ui
         .horizontal(|ui| {
+            let caption = if ui_style::short_workspace(ui) {
+                egui::WidgetText::from("Messages")
+            } else {
+                counts.tab_text(ui).into()
+            };
             let messages_tab = ui
-                .selectable_value(tab, BottomTab::Messages, counts.tab_text(ui))
+                .selectable_value(tab, BottomTab::Messages, caption)
                 .accessible_name(counts.tab_name());
             ui.ctx().accesskit_node_builder(messages_tab.id, |node| {
                 node.set_role(Role::Tab);
                 node.set_selected(*tab == BottomTab::Messages);
             });
-            ui.selectable_value(tab, BottomTab::StreamTable, "Stream table");
-            if *tab == BottomTab::EnergyStreams || ed.fs.energy_streams().next().is_some() {
-                ui.selectable_value(tab, BottomTab::EnergyStreams, "Energy streams");
+            let show_energy =
+                *tab == BottomTab::EnergyStreams || ed.fs.energy_streams().next().is_some();
+            for (target, label) in [
+                (BottomTab::StreamTable, "Stream table"),
+                (BottomTab::EnergyStreams, "Energy streams"),
+            ] {
+                if target == BottomTab::EnergyStreams && !show_energy {
+                    continue;
+                }
+                let response = ui.selectable_value(tab, target, label);
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_role(Role::Tab);
+                    node.set_selected(*tab == target);
+                });
+                if focus_results == Some(target) {
+                    response.request_focus();
+                }
             }
             let command = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    table_tools(ui, ed, *tab, items, *filter)
+                    table_tools(ui, ed, *tab)
                 })
                 .inner;
             (messages_tab, command)
         })
         .inner;
-    if focus_messages {
+    if focus_results == Some(BottomTab::Messages) {
         messages_tab.request_focus();
     }
     if let Some(status) = &ed.status
@@ -323,27 +487,40 @@ pub(crate) fn bottom_panel(
     if *tab != BottomTab::Messages
         && let Some(SolveBlocker::Prerequisite(reason)) = ed.solve_blocker()
     {
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                Theme::for_ui(ui).warning,
-                format!("Solve unavailable. {reason}"),
-            );
-            if ui.link("Show Messages").clicked() {
-                *tab = BottomTab::Messages;
-                *filter = MessageFilter::default();
-                messages_tab.request_focus();
-            }
-        });
+        let warning =
+            RichText::new(format!("Solve unavailable. {reason}")).color(Theme::for_ui(ui).warning);
+        let show_messages = if ui_style::short_workspace(ui) {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let clicked = ui.link("Show Messages").clicked();
+                    ui.add(Label::new(warning).truncate());
+                    clicked
+                })
+                .inner
+            })
+            .inner
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(warning);
+                ui.link("Show Messages").clicked()
+            })
+            .inner
+        };
+        if show_messages {
+            *tab = BottomTab::Messages;
+            *filter = MessageFilter::default();
+            messages_tab.request_focus();
+        }
     }
     ui.separator();
     let message = match tab {
         BottomTab::Messages => messages(ui, items, filter),
         BottomTab::StreamTable => {
-            stream_table(ui, ed);
+            stream_table(ui, ed, focus_results == Some(BottomTab::StreamTable));
             None
         }
         BottomTab::EnergyStreams => {
-            energy::energy_streams(ui, ed);
+            energy::energy_streams(ui, ed, focus_results == Some(BottomTab::EnergyStreams));
             None
         }
     };
@@ -352,31 +529,20 @@ pub(crate) fn bottom_panel(
         .or_else(|| message.map(BottomPanelAction::Message))
 }
 
-fn table_tools(
-    ui: &mut Ui,
-    ed: &mut Editor,
-    tab: BottomTab,
-    items: &[Message],
-    filter: MessageFilter,
-) -> Option<CommandId> {
+fn table_tools(ui: &mut Ui, ed: &mut Editor, tab: BottomTab) -> Option<CommandId> {
     let mut command = None;
-    if ui
-        .button("Copy")
+    let copy = match tab {
+        BottomTab::Messages => CommandId::CopyMessages,
+        BottomTab::StreamTable => CommandId::CopyTable,
+        BottomTab::EnergyStreams => CommandId::CopyEnergyStreams,
+    };
+    if copy
+        .command()
+        .button(ui, "Copy", copy.result_reason(ed))
         .on_hover_text("Copy the table as tab-separated text for spreadsheets")
         .clicked()
     {
-        let table = match tab {
-            BottomTab::Messages => Some((messages::messages_tsv(items, filter), "Messages")),
-            BottomTab::StreamTable => {
-                command = Some(CommandId::CopyTable);
-                None
-            }
-            BottomTab::EnergyStreams => Some((energy::energy_streams_tsv(ed), "Energy streams")),
-        };
-        if let Some((table, name)) = table {
-            ui.ctx().copy_text(table);
-            ed.status = Some(format!("{name} copied as tab-separated text."));
-        }
+        command = Some(copy);
     }
     if tab == BottomTab::StreamTable {
         egui::ComboBox::from_id_salt("stream_csv_separator")

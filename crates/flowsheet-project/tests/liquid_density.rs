@@ -4,11 +4,14 @@
 use std::ops::ControlFlow;
 
 use flowsheet_core::{
-    Arrhenius, ConcentrationBasis, EnergySourceDuty, KineticReaction, Kinetics, LiquidVolumeBasis,
-    PortRef, PressureRise, RateBasis, RateLaw, RateTerm, ReactingPhase, SeparatorThermal, StreamId,
+    Arrhenius, ConcentrationBasis, EnergySourceDuty, KineticOptions, KineticReaction,
+    LiquidVolumeBasis, NamedReaction, PortRef, PressureRise, RateBasis, RateLaw, RateTerm,
+    ReactingPhase, ReactionDefinition, ReactionKind, ReactionLibrary, SeparatorThermal, StreamId,
     UnitId, UnitKind, UnitSpec,
 };
-use flowsheet_project::{CubicVariantChoice, PackageSelection, Project, ResultSet, solve_project};
+use flowsheet_project::{
+    CubicVariantChoice, PackageSelection, Project, PumpSizingBasis, ResultSet, solve_project,
+};
 use property_packages::SaturationKind;
 use thermo_models::CostaldLiquidDensity;
 
@@ -146,6 +149,81 @@ fn liquid_pump_reports_engineering_density_volume_flow_and_hydraulic_power() {
 }
 
 #[test]
+fn pump_sizing_uses_current_project_results_and_legacy_projects_can_solve() {
+    let mut line = pump_line(&["ethane", "propane"], vec![0.3, 0.7], 260.0, 3e6, 6e6);
+    // Both project inputs and the ordinary saved solve have no sizing fields.
+    let text = line.project.to_json().unwrap();
+    line.project = Project::from_json(&text).unwrap();
+    let results = solve(&line.project);
+    let fps = line.project.fingerprints();
+    let unit = &results.units[&line.pump];
+    let duty = unit.rotating.as_ref().unwrap();
+    let basis = PumpSizingBasis {
+        pump_efficiency: 0.8,
+        driver_service_margin: 0.2,
+        vendor_npsh_required_m: None,
+    };
+    let size = |basis| results.size_pump(&line.project.flowsheet, &fps, line.pump, basis);
+    let estimate = size(basis).unwrap();
+    assert_eq!(estimate.npsh_margin_m, None);
+    let inlet = &results.streams[&line.inlet];
+    let flow = inlet.engineering_liquid_volume_flow_m3_s.unwrap();
+    let expected_rating_w = flow * 3e6 / 0.8 * 1.2;
+    assert!((estimate.driver_rating_w / expected_rating_w - 1.0).abs() < 1e-12);
+    let available = estimate.npsh_available_m.unwrap();
+    let with_vendor = size(PumpSizingBasis {
+        vendor_npsh_required_m: Some(available / 2.0),
+        ..basis
+    })
+    .unwrap();
+    assert_eq!(with_vendor.npsh_margin_m, Some(available / 2.0));
+    assert!((unit.duty_w - duty.power_w()).abs() <= 1e-9 * unit.duty_w.abs());
+
+    line.project.results = Some(results.clone());
+    let mut snapshot: serde_json::Value =
+        serde_json::from_str(&line.project.to_json().unwrap()).unwrap();
+    let saved_pump = &mut snapshot["results"]["units"][line.pump.0.to_string()]["rotating"];
+    saved_pump
+        .as_object_mut()
+        .unwrap()
+        .remove("pump_hydraulics");
+    let legacy = Project::from_json(&snapshot.to_string()).unwrap();
+    assert!(
+        legacy
+            .results
+            .as_ref()
+            .unwrap()
+            .size_pump(&legacy.flowsheet, &fps, line.pump, basis)
+            .unwrap_err()
+            .contains("hydraulics are unavailable")
+    );
+    assert!(
+        solve(&legacy)
+            .size_pump(&legacy.flowsheet, &fps, line.pump, basis)
+            .is_ok()
+    );
+
+    line.project.flowsheet.set_spec(
+        line.pump,
+        UnitSpec::Pressurize {
+            pressure: PressureRise::OutletPressure(Some(5e6)),
+            efficiency: 0.75,
+        },
+    );
+    assert!(
+        results
+            .size_pump(
+                &line.project.flowsheet,
+                &line.project.fingerprints(),
+                line.pump,
+                basis
+            )
+            .unwrap_err()
+            .contains("Solve the current flowsheet")
+    );
+}
+
+#[test]
 fn water_and_methanol_pumps_use_the_chemsep_liquid_density() {
     // Pure water: ChemSep DIPPR 106, qualified (about 996.5 kg/m³ at 300 K).
     let line = pump_line(&["water"], vec![1.0], 300.0, 2e5, 5e5);
@@ -267,32 +345,46 @@ fn liquid_cstr(basis: LiquidVolumeBasis, t: f64, z: Vec<f64>) -> (Project, UnitI
     );
     project.feeds.insert(feed, z);
     let reactor = fs.add_unit(UnitKind::Cstr);
+    let mut library = ReactionLibrary::default();
+    let set = library
+        .add_set("Liquid kinetics".into(), ReactionKind::Kinetic)
+        .unwrap();
+    let reaction = library
+        .add_reaction(NamedReaction {
+            source: None,
+            name: "Reaction 1".into(),
+            definition: ReactionDefinition::Kinetic(KineticReaction {
+                orders_from_stoichiometry: false,
+                coefficients: vec![
+                    ("ethane".into(), -2.0),
+                    ("methane".into(), 1.0),
+                    ("propane".into(), 1.0),
+                ],
+                phase: ReactingPhase::Liquid,
+                basis: ConcentrationBasis::MolarConcentration,
+                rate_basis: RateBasis::ReactorVolume,
+                rate: RateLaw::PowerLaw {
+                    forward: RateTerm {
+                        constant: Arrhenius {
+                            pre_exponential: Some(1e-4),
+                            ..Default::default()
+                        },
+                        orders: vec![("ethane".into(), 1.0)],
+                    },
+                    reverse: None,
+                },
+            }),
+        })
+        .unwrap();
+    assert!(library.include(set, reaction));
+    fs.set_reactions(library);
     fs.set_spec(
         reactor,
         UnitSpec::Cstr {
-            kinetics: Kinetics {
-                reactions: vec![KineticReaction {
-                    coefficients: vec![
-                        ("ethane".into(), -2.0),
-                        ("methane".into(), 1.0),
-                        ("propane".into(), 1.0),
-                    ],
-                    phase: ReactingPhase::Liquid,
-                    basis: ConcentrationBasis::MolarConcentration,
-                    rate_basis: RateBasis::ReactorVolume,
-                    rate: RateLaw::PowerLaw {
-                        forward: RateTerm {
-                            constant: Arrhenius {
-                                pre_exponential: Some(1e-4),
-                                ..Default::default()
-                            },
-                            orders: vec![("ethane".into(), 1.0)],
-                        },
-                        reverse: None,
-                    },
-                }],
-                catalyst_bulk_density_kg_m3: None,
+            reaction_set: Some(set),
+            kinetics: KineticOptions {
                 liquid_volume: basis,
+                ..Default::default()
             },
             volume_m3: Some(0.05),
             thermal: SeparatorThermal::OutletTemperature(Some(t)),

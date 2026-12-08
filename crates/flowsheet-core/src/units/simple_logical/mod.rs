@@ -9,9 +9,13 @@
 //! ports; the variable links they need are part of this group's design.
 
 mod adjust;
+mod arithmetic;
+pub use arithmetic::MAX_NESTING as MAX_EXPRESSION_NESTING;
 mod balance;
 mod balance_solve;
 mod component_splitter;
+mod equation_model;
+pub mod module_assembly;
 mod set;
 mod spreadsheet;
 mod stream_cutter;
@@ -24,12 +28,16 @@ pub(crate) use balance::audit;
 pub use balance::{AuditDirection, AuditReference, AuditSource, BalanceSpec};
 pub use balance_solve::{BalanceSolveResult, BalanceSolveSpec};
 pub use component_splitter::ComponentSplitterSpec;
+pub use equation_model::EquationModelSpec;
+pub use module_assembly::ModuleAssemblySpec;
 pub(crate) use set::LinkPlan;
 pub use set::{SetQuantity, SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField};
 pub use spreadsheet::*;
 pub(crate) use stream_cutter::PackageRegions;
 pub use stream_cutter::{CutterDestination, StreamCutterSpec};
-pub use tank::TankSpec;
+pub use tank::{
+    TankCylinderDimensions, TankGeometry, TankSizing, TankSizingSpec, TankSizingValues, TankSpec,
+};
 pub use user_unit::{CalculatorSpec, CustomThermal, CustomUnitSpec, UserUnitSpec};
 pub use virtual_stream::{MAX_VIRTUAL_STREAM_PORTS, VirtualStreamSpec};
 
@@ -126,7 +134,7 @@ pub enum SimpleLogicalSpec {
     RecycleBlock(RecycleBlockSpec),
     /// Control block (#217).
     ControlBlock(ControlBlockSpec),
-    /// Custom Unit or Calculator (#218).
+    /// Custom Unit, Equation Model, Module Assembly or Calculator.
     UserUnit(UserUnitSpec),
 }
 
@@ -277,13 +285,22 @@ pub(crate) fn calculate(
     spec: &SimpleLogicalSpec,
     inputs: &UnitInputs,
     ctx: &CalcContext,
-) -> Result<UnitOutput, String> {
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<UnitOutput, crate::engine::UnitCalculationError> {
+    if let SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(assembly)) = spec {
+        return assembly
+            .calculate(&inputs.material[0], ctx, cancelled)
+            .map_err(Into::into);
+    }
     match spec {
         SimpleLogicalSpec::ComponentSplitter(s) => {
             component_splitter::calculate(s, &inputs.material[0], ctx)
         }
         SimpleLogicalSpec::Tank(s) => tank::calculate(s, &inputs.material[0], ctx),
         SimpleLogicalSpec::UserUnit(UserUnitSpec::Custom(s)) => {
+            s.calculate(&inputs.material[0], ctx)
+        }
+        SimpleLogicalSpec::UserUnit(UserUnitSpec::EquationModel(s)) => {
             s.calculate(&inputs.material[0], ctx)
         }
         SimpleLogicalSpec::UserUnit(UserUnitSpec::Calculator(_)) => {
@@ -343,6 +360,7 @@ pub(crate) fn calculate(
         )),
         _ => Err(super::not_implemented(kind)),
     }
+    .map_err(Into::into)
 }
 
 /// Accounts for each boundary stream at its own phase state.
