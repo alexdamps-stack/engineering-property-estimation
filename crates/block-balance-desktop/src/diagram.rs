@@ -284,7 +284,7 @@ pub fn draw_bfd(
         let flows: Vec<_> = routes(&document.flows, &blocks)
             .into_iter()
             .map(|(flow, route)| {
-                let label = flow_label(flow, evaluation);
+                let label = flow_label(ui, flow, evaluation);
                 let galley = ui.painter().layout_no_wrap(
                     label,
                     FontId::proportional(f32::from(engineering_desktop_style::MIN_TEXT_SIZE)),
@@ -345,7 +345,7 @@ pub fn draw_bfd(
                 id: flow.id,
                 name: format!(
                     "{} · {} flow · #{}",
-                    flow_label(flow, evaluation),
+                    flow_label(ui, flow, evaluation),
                     flow.duty_kind().map_or("Material", EnergyKind::label),
                     flow.id
                 ),
@@ -396,7 +396,7 @@ pub fn draw_bfd(
                     galley.clone()
                 } else {
                     painter.layout_no_wrap(
-                        flow_label(flow, evaluation),
+                        flow_label(ui, flow, evaluation),
                         FontId::proportional(
                             (11.0 * zoom).max(f32::from(engineering_desktop_style::MIN_TEXT_SIZE)),
                         ),
@@ -673,11 +673,18 @@ fn draw_ports(
     action
 }
 
-fn flow_label(flow: &Flow, evaluation: &Evaluation) -> String {
+fn flow_label(ui: &Ui, flow: &Flow, evaluation: &Evaluation) -> String {
     let tag = flow.duty_kind().map_or("M", EnergyKind::tag);
+    let units = crate::numbers::project_units(ui);
+    let decimal = crate::numbers::decimal(ui);
     let values = [Quantity::Mass, Quantity::Energy]
         .into_iter()
-        .filter_map(|quantity| label_rate(evaluation, quantity, flow.id))
+        .filter_map(|quantity| {
+            evaluation
+                .rate(quantity, flow.id)
+                .value()
+                .map(|value| units.format_rate(quantity, value, decimal))
+        })
         .collect::<Vec<_>>()
         .join(" · ");
     if values.is_empty() {
@@ -685,13 +692,6 @@ fn flow_label(flow: &Flow, evaluation: &Evaluation) -> String {
     } else {
         format!("[{tag}] {} · {values}", flow.name)
     }
-}
-
-fn label_rate(evaluation: &Evaluation, quantity: Quantity, id: Id) -> Option<String> {
-    evaluation
-        .rate(quantity, id)
-        .value()
-        .map(|value| quantity.format_rate(value))
 }
 
 fn short_label(text: &str) -> String {

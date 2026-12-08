@@ -3,6 +3,7 @@
 mod app;
 mod canvas;
 mod diagram;
+mod numbers;
 mod preferences;
 mod sankey;
 mod sankey_appearance;

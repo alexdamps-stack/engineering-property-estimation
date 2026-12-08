@@ -5,7 +5,11 @@ use block_balance::{
     Document, PROCESS_MODELS, ProcessPackage, PropertyRequest, PropertyResults, StreamState,
     UtilityEntry, UtilityService, UtilityState, available_components_for, required_utility_package,
 };
-use eframe::egui::{self, ComboBox, DragValue, ScrollArea, Ui};
+use eframe::egui::{self, ComboBox, ScrollArea, Ui};
+use engineering_desktop_style::numbers::decimal_drag;
+use engineering_units::{Quantity as Measure, UnitOverride};
+
+use crate::numbers::{decimal, field_with_unit, quantity_field};
 
 const QUALIFICATION_URL: &str = "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/block-flow-property-qualification.md";
 
@@ -341,17 +345,17 @@ pub fn stream_editor(
         ui,
         "Temperature",
         &mut inputs.temperature_k,
-        1.0,
-        " K",
+        Measure::Temperature,
         298.15,
+        0.0..=1e8,
     );
     optional_number(
         ui,
         "Absolute pressure",
         &mut inputs.pressure_pa,
-        1e5,
-        " bar(a)",
-        1.0,
+        Measure::Pressure,
+        100_000.0,
+        0.0..=1e13,
     );
     if let Some(package) = package {
         ui.strong("Mole composition");
@@ -363,13 +367,23 @@ pub fn stream_editor(
         }
         let mut total = 0.0;
         for id in &package.components {
-            let mut percent = inputs.mole_fractions.get(id).copied().unwrap_or(0.0) * 100.0;
-            if named_number(ui, id, &mut percent, " %", 0.0..=100.0) {
-                inputs.mole_fractions.insert(id.clone(), percent / 100.0);
+            let mut fraction = inputs.mole_fractions.get(id).copied().unwrap_or(0.0);
+            if field_with_unit(
+                ui,
+                id,
+                &mut fraction,
+                Measure::Fraction,
+                UnitOverride::ProcessMetric,
+                0.0..=1.0,
+            ) {
+                inputs.mole_fractions.insert(id.clone(), fraction);
             }
-            total += percent;
+            total += fraction * 100.0;
         }
-        ui.label(format!("Total: {total:.8}%"));
+        ui.label(format!(
+            "Total: {}%",
+            decimal(ui).format(format!("{total:.8}"))
+        ));
         let obsolete = inputs
             .mole_fractions
             .keys()
@@ -422,9 +436,16 @@ pub fn utility_editor(ui: &mut Ui, entry: &mut Option<UtilityEntry>, from_rate: 
         service,
         UtilityService::EthyleneGlycol | UtilityService::PropyleneGlycol
     ) {
-        let mut percent = utility.spec.glycol_mass_fraction.unwrap_or(0.0) * 100.0;
-        if named_number(ui, "Glycol mass fraction", &mut percent, " %", 0.0..=100.0) {
-            utility.spec.glycol_mass_fraction = Some(percent / 100.0);
+        let mut fraction = utility.spec.glycol_mass_fraction.unwrap_or(0.0);
+        if field_with_unit(
+            ui,
+            "Glycol mass fraction",
+            &mut fraction,
+            Measure::Fraction,
+            UnitOverride::ProcessMetric,
+            0.0..=1.0,
+        ) {
+            utility.spec.glycol_mass_fraction = Some(fraction);
         }
     }
     for (supply, title, state) in [
@@ -443,9 +464,9 @@ pub fn utility_editor(ui: &mut Ui, entry: &mut Option<UtilityEntry>, from_rate: 
             ui,
             label,
             &mut utility.mass_rate_kg_s,
-            1.0 / 3600.0,
-            " kg/h",
+            Measure::MassFlow,
             0.0,
+            0.0..=1e8 / 3600.0,
         );
     }
     if ui.button("Clear utility service").clicked() {
@@ -537,7 +558,13 @@ fn utility_state(ui: &mut Ui, service: UtilityService, supply: bool, state: &mut
             temperature_k,
             pressure_pa,
         } => {
-            named_number(ui, "Temperature", temperature_k, " K", 0.0..=3000.0);
+            quantity_field(
+                ui,
+                "Temperature",
+                temperature_k,
+                Measure::Temperature,
+                0.0..=3000.0,
+            );
             pressure_field(ui, pressure_pa);
         }
         SaturatedSteam { pressure_pa } | SaturatedCondensate { pressure_pa } => {
@@ -548,11 +575,12 @@ fn utility_state(ui: &mut Ui, service: UtilityService, supply: bool, state: &mut
             quality_mass_fraction,
         } => {
             pressure_field(ui, pressure_pa);
-            named_number(
+            field_with_unit(
                 ui,
                 "Vapor mass fraction",
                 quality_mass_fraction,
-                "",
+                Measure::Fraction,
+                UnitOverride::Si,
                 0.0..=1.0,
             );
         }
@@ -561,7 +589,13 @@ fn utility_state(ui: &mut Ui, service: UtilityService, supply: bool, state: &mut
             pressure_pa,
             humidity_ratio_kg_kg_dry_air,
         } => {
-            named_number(ui, "Temperature", temperature_k, " K", 0.0..=3000.0);
+            quantity_field(
+                ui,
+                "Temperature",
+                temperature_k,
+                Measure::Temperature,
+                0.0..=3000.0,
+            );
             pressure_field(ui, pressure_pa);
             named_number(
                 ui,
@@ -572,36 +606,36 @@ fn utility_state(ui: &mut Ui, service: UtilityService, supply: bool, state: &mut
             );
         }
         HumidAirCoolingReturn { temperature_k } => {
-            named_number(ui, "Return temperature", temperature_k, " K", 0.0..=3000.0);
+            quantity_field(
+                ui,
+                "Return temperature",
+                temperature_k,
+                Measure::Temperature,
+                0.0..=3000.0,
+            );
         }
     }
 }
 
 fn pressure_field(ui: &mut Ui, pressure_pa: &mut f64) {
-    let mut bar = *pressure_pa / 1e5;
-    if named_number(ui, "Pressure", &mut bar, " bar(a)", 0.0..=1e5) {
-        *pressure_pa = bar * 1e5;
-    }
+    quantity_field(ui, "Pressure", pressure_pa, Measure::Pressure, 0.0..=1e10);
 }
 
 fn optional_number(
     ui: &mut Ui,
     name: &str,
     value: &mut Option<f64>,
-    scale: f64,
-    unit: &str,
+    quantity: Measure,
     initial: f64,
+    range: std::ops::RangeInclusive<f64>,
 ) {
-    match *value {
+    match value {
         Some(number) => {
-            let mut displayed = number / scale;
-            if named_number(ui, name, &mut displayed, unit, 0.0..=1e8) {
-                *value = Some(displayed * scale);
-            }
+            quantity_field(ui, name, number, quantity, range);
         }
         None => {
             if ui.button(format!("Set {}", name.to_lowercase())).clicked() {
-                *value = Some(initial * scale);
+                *value = Some(initial);
             }
         }
     }
@@ -617,7 +651,7 @@ pub(crate) fn named_number(
     ui.horizontal(|ui| {
         let label = ui.label(label);
         ui.add(
-            DragValue::new(value)
+            decimal_drag(ui, value)
                 .suffix(suffix)
                 .range(range)
                 .max_decimals(8),

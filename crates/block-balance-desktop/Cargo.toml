@@ -10,6 +10,7 @@ description = "Standalone block flow and Sankey desktop application."
 workspace = true
 
 [dependencies]
+engineering-units = { path = "../engineering-units" }
 edit-history = { path = "../edit-history" }
 block-balance = { path = "../block-balance" }
 eframe = { version = "0.37.0", features = ["persistence"] }
