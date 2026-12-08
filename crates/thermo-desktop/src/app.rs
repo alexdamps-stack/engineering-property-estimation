@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Ui, ViewportCommand, accesskit::Role,
+    self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Ui, ViewportCommand,
+    accesskit::{Live, Role},
     vec2,
 };
 use flowsheet_core::units::SimpleLogicalSpec;
@@ -19,7 +20,7 @@ use crate::canvas;
 use crate::canvas_dialog::{CanvasDialog, CanvasDialogOutcome};
 use crate::component_editor::ComponentEditor;
 use crate::dialog_focus;
-use crate::editor::{Arrangement, Editor, Selection};
+use crate::editor::{Arrangement, Editor, Selection, SolveActivity};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::model_builder::ModelBuilder;
@@ -91,6 +92,7 @@ pub struct FlowsheetApp {
     message_filter: panels::MessageFilter,
     diagnostic_notice: Option<panels::Message>,
     project_feedback: Option<ProjectFeedback>,
+    announcement: Option<StatusAnnouncement>,
     reveal_target: Option<Selection>,
     workspace_tab: WorkspaceTab,
     project_setup: Option<ProjectSetup>,
@@ -131,6 +133,11 @@ pub struct FlowsheetApp {
 struct ProjectFeedback {
     message: String,
     is_error: bool,
+}
+
+enum StatusAnnouncement {
+    Feedback,
+    Solve(SolveActivity),
 }
 
 impl FlowsheetApp {
@@ -222,6 +229,7 @@ impl FlowsheetApp {
         match action {
             Pending::CreateProject(package) => {
                 self.project_feedback = None;
+                self.announcement = None;
                 self.reaction_editor = panels::ReactionEditor::default();
                 self.editor.new_project(package);
                 self.editor.units = self.preferences.units.default_set;
@@ -247,10 +255,9 @@ impl FlowsheetApp {
     fn open_project_path(&mut self, path: &Path) {
         match self.editor.open_path(path) {
             Ok(()) => {
-                self.project_feedback = self.editor.status.take().map(|message| ProjectFeedback {
-                    message,
-                    is_error: false,
-                });
+                self.project_feedback = None;
+                self.announcement = None;
+                self.collect_editor_feedback();
                 self.reaction_editor = panels::ReactionEditor::default();
                 self.project_setup = None;
                 self.component_editor = None;
@@ -263,9 +270,60 @@ impl FlowsheetApp {
     }
 
     fn show_project_error(&mut self, message: String) {
-        self.project_feedback = Some(ProjectFeedback {
-            message,
-            is_error: true,
+        self.set_project_feedback(message, true);
+    }
+
+    fn set_project_feedback(&mut self, message: String, is_error: bool) {
+        self.project_feedback = Some(ProjectFeedback { message, is_error });
+        self.announcement = Some(StatusAnnouncement::Feedback);
+    }
+
+    fn collect_editor_feedback(&mut self) {
+        if let Some(message) = self.editor.status.take() {
+            self.set_project_feedback(message, false);
+        }
+        if let Some(activity) = self.editor.solve_activity.take() {
+            self.announcement = Some(StatusAnnouncement::Solve(activity));
+        }
+    }
+
+    fn announce_status(&self, ui: &Ui) {
+        let label = match self.announcement {
+            Some(StatusAnnouncement::Feedback) => self
+                .project_feedback
+                .as_ref()
+                .map_or("", |feedback| feedback.message.as_str()),
+            Some(StatusAnnouncement::Solve(activity)) => match activity {
+                SolveActivity::Started => "Solving flowsheet.",
+                SolveActivity::Solved => "Flowsheet solved.",
+                SolveActivity::Cancelled => "Solve cancelled.",
+                SolveActivity::Failed => "Solve failed. See Messages for details.",
+                SolveActivity::FailedAfterUnitRemoval => "Solve failed on a unit that was removed.",
+            },
+            None => "",
+        };
+        let live = if matches!(self.announcement, Some(StatusAnnouncement::Feedback))
+            && self
+                .project_feedback
+                .as_ref()
+                .is_some_and(|feedback| feedback.is_error)
+        {
+            Live::Assertive
+        } else {
+            Live::Polite
+        };
+        // Keep one live node across workspaces. Progress and recycle iterations
+        // can update the visual status bar without generating live events.
+        let id = ui.make_persistent_id("application_status");
+        ui.interact(
+            egui::Rect::from_min_size(ui.max_rect().left_bottom(), egui::Vec2::ZERO),
+            id,
+            egui::Sense::hover(),
+        );
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_role(Role::Status);
+            node.set_live(live);
+            node.set_label(label);
         });
     }
 
@@ -296,10 +354,7 @@ impl FlowsheetApp {
                 if has_source_draft {
                     message.push_str("\nIn the model builder, choose Save to module library to save the source draft, then save the project again.");
                 }
-                self.project_feedback = Some(ProjectFeedback {
-                    message,
-                    is_error: false,
-                });
+                self.set_project_feedback(message, false);
                 true
             }
             Err(error) => {
@@ -457,6 +512,7 @@ impl eframe::App for FlowsheetApp {
             palette::focus_filter(&ctx);
         }
         Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        self.collect_editor_feedback();
         if let Some(feedback) = &self.project_feedback {
             let dismiss = Panel::bottom("project_feedback")
                 .show(ui, |ui| project_feedback(ui, feedback))
@@ -605,6 +661,11 @@ impl eframe::App for FlowsheetApp {
         {
             self.editor.auto_solve_if_due(Some(ctx.clone()));
         }
+        if self.editor.status.is_some() {
+            ctx.request_repaint();
+        }
+        self.collect_editor_feedback();
+        self.announce_status(ui);
         if self.editor.is_solving() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -807,7 +868,14 @@ impl FlowsheetApp {
         const CONTENT_PANE_MIN_WIDTH: f32 = 740.0;
         let wide = ui.available_width() >= SECTION_LIST_WIDTH + CONTENT_PANE_MIN_WIDTH;
         let reveal = !ui.is_sizing_pass() && std::mem::take(&mut self.reveal_properties_section);
-        let mut scroll = ScrollArea::vertical();
+        let reveal_contents = !wide
+            && reveal
+            && matches!(
+                self.properties_section,
+                PropertiesSection::Components
+                    | PropertiesSection::PropertyModel
+                    | PropertiesSection::Reactions
+            );
         if wide {
             Panel::left("property_sections")
                 .exact_size(SECTION_LIST_WIDTH)
@@ -820,33 +888,36 @@ impl FlowsheetApp {
                         panels::property_sections(ui, &mut self.properties_section, reveal);
                     });
                 });
-            scroll = scroll.id_salt(self.properties_section.label());
         } else {
             ui.set_width(ui.available_width().min(CONTENT_PANE_MIN_WIDTH));
+            panels::property_section_picker(
+                ui,
+                &mut self.properties_section,
+                reveal && !reveal_contents,
+            );
         }
-        let selected = wide.then_some(self.properties_section);
+        let section = self.properties_section;
         let action = egui::Frame::NONE
             .inner_margin(egui::Margin {
                 left: if wide { 12 } else { 0 },
                 ..Default::default()
             })
             .show(ui, |ui| {
-                scroll
+                ScrollArea::vertical()
+                    .id_salt(section.label())
                     .show(ui, |ui| {
-                        if let Some(section) = selected {
-                            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                                node.set_role(Role::TabPanel);
-                                node.set_label(section.label());
-                            });
-                        }
+                        ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                            node.set_role(Role::TabPanel);
+                            node.set_label(section.label());
+                        });
                         panels::project_properties(
                             ui,
                             &mut self.editor,
                             &mut self.property_analysis,
                             &mut self.utility_manager,
                             &mut self.reaction_editor,
-                            selected,
-                            (!wide && reveal).then_some(self.properties_section),
+                            section,
+                            reveal_contents,
                         )
                     })
                     .inner
@@ -1388,14 +1459,6 @@ fn project_feedback(ui: &mut Ui, feedback: &ProjectFeedback) -> bool {
                 if pages != 0.0 {
                     ui.scroll_with_delta(vec2(0.0, pages * viewport.height() * 0.8));
                 }
-            }
-            if feedback.is_error {
-                ui.ctx().accesskit_node_builder(message.id, |node| {
-                    node.set_role(Role::Alert);
-                    node.set_label(feedback.message.as_str());
-                    node.clear_value();
-                    node.set_live(egui::accesskit::Live::Assertive);
-                });
             }
         });
     dismiss

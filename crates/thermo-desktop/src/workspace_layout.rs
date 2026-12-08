@@ -1,6 +1,8 @@
 //! Panel preferences shared across projects and desktop sessions.
 
-use eframe::egui::{Panel, Pos2, Rangef, Rect, Ui, UiBuilder, panel::PanelState};
+use eframe::egui::{
+    EventFilter, Key, Modifiers, Panel, Pos2, Rangef, Rect, Ui, UiBuilder, panel::PanelState,
+};
 use serde::{Deserialize, Serialize};
 
 const STORAGE_KEY: &str = "workspace_layout_v2";
@@ -8,22 +10,57 @@ const LEGACY_STORAGE_KEY: &str = "workspace_layout_v1";
 
 const MIN_CANVAS_WIDTH: f32 = 290.0;
 const MIN_CANVAS_HEIGHT: f32 = 225.0;
-const PALETTE: PanelSizing = PanelSizing::new(0, 150.0, 190.0);
-const INSPECTOR: PanelSizing = PanelSizing::new(0, 240.0, 320.0);
-const RESULTS: PanelSizing = PanelSizing::new(1, 110.0, 180.0);
+const RESIZE_STEP: f32 = 24.0;
+const PALETTE: PanelSizing = PanelSizing::new(
+    0,
+    150.0,
+    190.0,
+    "Palette width",
+    Key::ArrowRight,
+    Key::ArrowLeft,
+);
+const INSPECTOR: PanelSizing = PanelSizing::new(
+    0,
+    240.0,
+    320.0,
+    "Inspector width",
+    Key::ArrowLeft,
+    Key::ArrowRight,
+);
+const RESULTS: PanelSizing = PanelSizing::new(
+    1,
+    110.0,
+    180.0,
+    "Results height",
+    Key::ArrowUp,
+    Key::ArrowDown,
+);
 
 struct PanelSizing {
     axis: usize,
     minimum: f32,
     initial: f32,
+    name: &'static str,
+    grow: Key,
+    shrink: Key,
 }
 
 impl PanelSizing {
-    const fn new(axis: usize, minimum: f32, initial: f32) -> Self {
+    const fn new(
+        axis: usize,
+        minimum: f32,
+        initial: f32,
+        name: &'static str,
+        grow: Key,
+        shrink: Key,
+    ) -> Self {
         Self {
             axis,
             minimum,
             initial,
+            name,
+            grow,
+            shrink,
         }
     }
 }
@@ -192,7 +229,10 @@ impl WorkspaceLayout {
             ui,
             "palette",
             Panel::left("palette"),
-            PanelSizing::new(0, PALETTE.minimum * minimum_scale, PALETTE.initial),
+            PanelSizing {
+                minimum: PALETTE.minimum * minimum_scale,
+                ..PALETTE
+            },
             maximum,
             |ui, _| {
                 if short {
@@ -217,7 +257,10 @@ impl WorkspaceLayout {
             ui,
             "properties",
             Panel::right("properties"),
-            PanelSizing::new(0, INSPECTOR.minimum * minimum_scale, INSPECTOR.initial),
+            PanelSizing {
+                minimum: INSPECTOR.minimum * minimum_scale,
+                ..INSPECTOR
+            },
             maximum,
             |ui, width_limited| {
                 if short {
@@ -295,7 +338,9 @@ impl PanelPreference {
         let axis = sizing.axis;
         let minimum = sizing.minimum.min(maximum);
         let id = ui.make_persistent_id(id);
-        let size = self
+        // egui 0.37 uses this ID for the built-in pointer and AccessKit splitter.
+        let splitter_id = id.with("__resize");
+        let mut size = self
             .preferred_size
             .unwrap_or_else(|| {
                 PanelState::load(ui.ctx(), id).map_or(sizing.initial, |state| {
@@ -303,6 +348,31 @@ impl PanelPreference {
                 })
             })
             .clamp(minimum, maximum);
+        if ui.memory(|mem| mem.has_focus(splitter_id)) {
+            ui.memory_mut(|mem| {
+                mem.set_focus_lock_filter(
+                    splitter_id,
+                    EventFilter {
+                        horizontal_arrows: axis == 0,
+                        vertical_arrows: axis == 1,
+                        ..Default::default()
+                    },
+                );
+            });
+            let steps = ui.input_mut(|input| {
+                input.count_and_consume_key(Modifiers::NONE, sizing.grow) as f32
+                    - input.count_and_consume_key(Modifiers::NONE, sizing.shrink) as f32
+            });
+            if steps != 0.0 {
+                ui.memory_mut(|mem| mem.move_focus(eframe::egui::FocusDirection::None));
+            }
+            let resized = (size + steps * RESIZE_STEP).clamp(minimum, maximum);
+            if resized != size {
+                size = resized;
+                self.preferred_size = Some(size);
+                ui.request_repaint();
+            }
+        }
 
         // Supply the current clamped size to egui's built-in resize handle.
         // Window and neighboring panel changes must never replace our preference.
@@ -332,5 +402,16 @@ impl PanelPreference {
                     self.preferred_size.is_some() || allocated >= maximum - 1.0,
                 );
             });
+        if let Some(splitter) = ui.ctx().read_response(splitter_id) {
+            ui.ctx().accesskit_node_builder(splitter_id, |node| {
+                node.set_label(sizing.name);
+                node.set_description(if axis == 0 {
+                    "Use the left and right arrow keys to resize."
+                } else {
+                    "Use the up and down arrow keys to resize."
+                });
+            });
+            crate::symbols::Theme::for_ui(ui).focus_outline(ui, &splitter, 0.0);
+        }
     }
 }

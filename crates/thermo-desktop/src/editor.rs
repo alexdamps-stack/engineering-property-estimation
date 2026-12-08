@@ -109,6 +109,15 @@ pub struct Failure {
     pub completed_at_unix_s: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SolveActivity {
+    Started,
+    Solved,
+    Cancelled,
+    Failed,
+    FailedAfterUnitRemoval,
+}
+
 /// Inputs the modified state depends on besides the saved text, so the
 /// project is serialized only when one of them changed rather than every
 /// frame. The flowsheet is represented by [`Flowsheet::revision`], which
@@ -210,6 +219,7 @@ pub struct Editor {
     /// convert drawing coordinates to pointer positions).
     pub canvas_rect: Rect,
     pub(crate) job: Option<SolveJob>,
+    pub(crate) solve_activity: Option<SolveActivity>,
     pub(crate) package_cache: PackageCache,
     /// Combined input fingerprint of the last solve attempt (any outcome).
     pub(crate) last_attempt: Option<Fingerprint>,
@@ -256,6 +266,7 @@ impl Default for Editor {
             status: None,
             canvas_rect: Rect::NOTHING,
             job: None,
+            solve_activity: None,
             package_cache: PackageCache::default(),
             last_attempt: None,
             saved: None,
@@ -1134,6 +1145,7 @@ impl Editor {
         let inputs = self.fingerprints();
         self.last_attempt = Some(inputs.combined());
         self.job = Some(SolveJob::spawn(project, package, inputs, repaint));
+        self.solve_activity = Some(SolveActivity::Started);
         self.status = None;
     }
 
@@ -1147,6 +1159,7 @@ impl Editor {
     pub fn cancel_solve(&mut self) {
         if let Some(job) = self.job.take() {
             job.cancel();
+            self.solve_activity = Some(SolveActivity::Cancelled);
             self.status = Some(
                 "Calculation cancelled; no results were changed. Press F5 to solve again.".into(),
             );
@@ -1171,6 +1184,7 @@ impl Editor {
         let job = self.job.take().expect("job present");
         match outcome {
             SolveOutcome::Solved(results) => {
+                self.solve_activity = Some(SolveActivity::Solved);
                 self.results = Some(*results);
                 self.result_revision = self.result_revision.wrapping_add(1);
                 self.result_components = None;
@@ -1178,12 +1192,16 @@ impl Editor {
                 self.status = None;
             }
             SolveOutcome::Failed(f, _) if f.cancelled => {
+                self.solve_activity = Some(SolveActivity::Cancelled);
                 self.status = Some(f.message);
             }
             // The worker solved a snapshot. A deleted unit has no place in
             // the current project to report its failure.
-            SolveOutcome::Failed(f, _) if f.unit.is_some_and(|id| self.fs.unit(id).is_none()) => {}
+            SolveOutcome::Failed(f, _) if f.unit.is_some_and(|id| self.fs.unit(id).is_none()) => {
+                self.solve_activity = Some(SolveActivity::FailedAfterUnitRemoval);
+            }
             SolveOutcome::Failed(f, completed_at_unix_s) => {
+                self.solve_activity = Some(SolveActivity::Failed);
                 self.status = None;
                 self.failure = Some(Failure {
                     unit: f.unit,

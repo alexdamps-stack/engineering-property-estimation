@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Vec2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{By, Queryable};
 use flowsheet_core::{
     PaletteCategory, PortRef, PressureSpec, StreamId, UnitId, UnitKind, UnitSpec,
 };
@@ -939,14 +939,7 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     h.get_by_label("Copy").focus();
     h.run();
     key(&mut h, Key::Enter);
-    assert!(
-        h.state()
-            .editor()
-            .status
-            .as_deref()
-            .unwrap()
-            .starts_with("Energy streams copied")
-    );
+    feedback_text(&h, "Energy streams copied");
 
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
@@ -2427,7 +2420,7 @@ fn canvas_connections_share_the_medium_check_in_both_drag_directions() {
     }));
     press(&mut h, end, false);
     h.run();
-    h.get_by_label_contains(mismatch);
+    feedback_text(&h, mismatch);
     assert_eq!(h.state().editor().fs.streams().count(), 0);
     h.get_by_role_and_label(Role::Button, "Dismiss project feedback")
         .click();
@@ -2463,14 +2456,14 @@ fn file_failures_stay_readable_across_workspaces_and_failed_save_keeps_project_d
         for layout in ["Draw", "Canvas only"] {
             choose_layout(&mut h, layout);
             key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
-            h.get_by_label_contains("Saving failed:");
-            h.get_by_label_contains(path.to_str().unwrap());
+            feedback_text(&h, "Saving failed:");
+            feedback_text(&h, path.to_str().unwrap());
         }
         h.get_by_role_and_label(Role::Tab, "Properties").click();
         h.run();
-        h.get_by_label_contains(path.to_str().unwrap());
+        feedback_text(&h, path.to_str().unwrap());
         key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
-        h.get_by_label_contains("Saving failed:");
+        feedback_text(&h, "Saving failed:");
         let ed = h.state().editor();
         assert_eq!(ed.path.as_ref(), Some(&path));
         assert!(ed.is_modified());
@@ -2492,15 +2485,23 @@ fn file_failures_stay_readable_across_workspaces_and_failed_save_keeps_project_d
         );
         for layout in ["Draw", "Canvas only"] {
             choose_layout(&mut bad, layout);
-            bad.get_by_label_contains("Cannot open: file access failed");
-            bad.get_by_label_contains(path.to_str().unwrap());
+            feedback_text(&bad, "Cannot open: file access failed");
+            feedback_text(&bad, path.to_str().unwrap());
         }
         bad.get_by_role_and_label(Role::Tab, "Properties").click();
         bad.run();
-        bad.get_by_label_contains(path.to_str().unwrap());
+        feedback_text(&bad, path.to_str().unwrap());
     }
 
     std::fs::remove_dir(path).unwrap();
+}
+
+fn feedback_text(h: &Harness<FlowsheetApp>, text: &str) {
+    h.get(
+        By::new()
+            .role(egui::accesskit::Role::Label)
+            .label_contains(text),
+    );
 }
 
 #[test]
@@ -2513,7 +2514,7 @@ fn snapshot_project_feedback_at_compact_scale() {
     );
     choose_layout(&mut h, "Canvas only");
     key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
-    h.get_by_label("Choose a property package in Properties before saving.");
+    feedback_text(&h, "Choose a property package in Properties before saving.");
     h.event(Event::PointerGone);
     h.run();
     check_snapshot(&mut h, "project_feedback_compact_dark");
@@ -2900,6 +2901,92 @@ fn layout_presets_set_panel_visibility_and_sizes() {
 }
 
 #[test]
+fn keyboard_resizes_the_workspace_panels_and_persists_a_custom_layout() {
+    use egui::accesskit::Role;
+
+    let mut storage = LayoutStorage::default();
+    let open = |storage: &LayoutStorage| {
+        harness(
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(storage)),
+            egui::Theme::Light,
+        )
+    };
+    let mut h = open(&storage);
+    for (name, grow, shrink, axis) in [
+        ("Palette width", Key::ArrowRight, Key::ArrowLeft, 0),
+        ("Inspector width", Key::ArrowLeft, Key::ArrowRight, 0),
+        ("Results height", Key::ArrowUp, Key::ArrowDown, 1),
+    ] {
+        for _ in 0..150 {
+            if h.get_by_role_and_label(Role::Splitter, name).is_focused() {
+                break;
+            }
+            key(&mut h, Key::Tab);
+        }
+        assert!(
+            h.get_by_role_and_label(Role::Splitter, name).is_focused(),
+            "{name}"
+        );
+        let before = h.state().editor().canvas_rect.size()[axis];
+        key(&mut h, grow);
+        assert_eq!(h.state().editor().canvas_rect.size()[axis], before - 24.0);
+        key(&mut h, shrink);
+        assert_eq!(h.state().editor().canvas_rect.size()[axis], before);
+        key(&mut h, grow);
+        assert!(h.get_by_role_and_label(Role::Splitter, name).is_focused());
+    }
+    let resized = h.state().editor().canvas_rect;
+    assert_eq!(layout_name(&h), "Custom");
+    eframe::App::save(h.state_mut(), &mut storage);
+    let mut h = open(&storage);
+    assert_eq!(layout_name(&h), "Custom");
+    assert_eq!(h.state().editor().canvas_rect, resized);
+    for (name, grow) in [
+        ("Palette width", Key::ArrowRight),
+        ("Inspector width", Key::ArrowLeft),
+        ("Results height", Key::ArrowUp),
+    ] {
+        h.get_by_role_and_label(Role::Splitter, name).focus();
+        h.run();
+        for _ in 0..40 {
+            key(&mut h, grow);
+        }
+        let canvas = h.state().editor().canvas_rect;
+        assert!(
+            canvas.width() >= 290.0 && canvas.height() >= 225.0,
+            "{canvas:?}"
+        );
+        assert!(h.get_by_role_and_label(Role::Splitter, name).is_focused());
+    }
+}
+
+#[test]
+fn keyboard_splitter_focus_is_visible_in_each_theme() {
+    use egui::{Shape, accesskit::Role};
+    use engineering_desktop_style::theme::ThemePreset;
+
+    for theme in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{theme:?}"),
+        )]));
+        let mut h = harness(
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+            theme.base(),
+        );
+        let splitter = h.get_by_role_and_label(Role::Splitter, "Palette width");
+        splitter.focus();
+        h.run();
+        let rect = h
+            .get_by_role_and_label(Role::Splitter, "Palette width")
+            .rect();
+        assert!(h.output().shapes.iter().any(|entry| {
+            matches!(&entry.shape, Shape::Rect(shape) if shape.rect == rect && shape.stroke.width > 0.0)
+        }), "{theme:?}");
+    }
+}
+
+#[test]
 fn layout_custom_reset_and_canvas_only_shortcut_restore() {
     use egui::accesskit::Role;
 
@@ -3152,13 +3239,7 @@ fn menu_commands_activate_and_escape_restores_the_trigger() {
             .is_focused()
     );
     key(&mut h, Key::Space);
-    assert!(
-        h.state()
-            .editor()
-            .status
-            .as_deref()
-            .is_some_and(|status| status.contains("Stream table copied"))
-    );
+    feedback_text(&h, "Stream table copied");
     assert!(h.get_by_role_and_label(Role::MenuItem, "View").is_focused());
     assert!(h.query_by_role(Role::Menu).is_none());
 
@@ -3722,13 +3803,7 @@ fn specialist_actions_use_search_and_selected_target_menus() {
     open_command_search(&mut h);
     search_for(&mut h, "copy messages");
     key(&mut h, Key::Enter);
-    assert!(
-        h.state()
-            .editor()
-            .status
-            .as_deref()
-            .is_some_and(|text| text.starts_with("Messages copied"))
-    );
+    feedback_text(&h, "Messages copied");
     open_command_search(&mut h);
     search_for(&mut h, "choose stream table rows");
     key(&mut h, Key::Enter);
@@ -4295,7 +4370,17 @@ fn property_section<'a>(h: &'a Harness<FlowsheetApp>, label: &'a str) -> egui_ki
 }
 
 fn select_property_section(h: &mut Harness<FlowsheetApp>, label: &str) {
-    property_section(h, label).click();
+    use egui::accesskit::Role;
+
+    if h.query_by_role_and_label(Role::TabList, "Property sections")
+        .is_some()
+    {
+        property_section(h, label).click();
+    } else {
+        dropdown_trigger(h, "Property sections").click();
+        h.run();
+        h.get_by_role_and_label(Role::ListBoxOption, label).click();
+    }
     h.run();
 }
 
@@ -4385,7 +4470,13 @@ fn tools_deep_links_open_sections_in_wide_and_narrow_properties() {
                 );
             } else {
                 assert!(properties.query_by_role(Role::TabList).is_none());
-                assert!(properties.get_by_label(control).is_focused(), "{section}");
+                properties.get_by_role_and_label(Role::TabPanel, section);
+                let focus = if matches!(section, "Components" | "Property model") {
+                    properties.get_by_label(control)
+                } else {
+                    dropdown_trigger(&h, "Property sections")
+                };
+                assert!(focus.is_focused(), "{section}");
             }
             if matches!(section, "Components" | "Property model") {
                 h.get_by_label(control).focus();
@@ -4407,6 +4498,73 @@ fn tools_deep_links_open_sections_in_wide_and_narrow_properties() {
             .is_selected(),
         Some(true)
     );
+}
+
+#[test]
+fn compact_property_picker_reaches_every_section_at_high_scale() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let storage = LayoutStorage(BTreeMap::from([(
+        "desktop_appearance_v1".into(),
+        "(density: Comfortable)".into(),
+    )]));
+    let mut h = harness_at_scale(
+        FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Dark,
+        vec2(800.0, 500.0),
+        2.0,
+    );
+    h.get_by_role_and_label(Role::Tab, "Properties").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    tab_to_dropdown(&mut h, "Property sections");
+
+    for (section, direction) in [
+        ("Property model", Modifiers::NONE),
+        ("Reactions", Modifiers::NONE),
+        ("Utilities", Modifiers::NONE),
+        ("Reference data", Modifiers::NONE),
+        ("Property analysis", Modifiers::NONE),
+        ("Reference data", Modifiers::SHIFT),
+        ("Utilities", Modifiers::SHIFT),
+        ("Reactions", Modifiers::SHIFT),
+        ("Property model", Modifiers::SHIFT),
+        ("Components", Modifiers::SHIFT),
+    ] {
+        key(&mut h, Key::Enter);
+        key_with_modifiers(&mut h, Key::Tab, direction);
+        assert!(
+            h.get_by_role_and_label(Role::ListBoxOption, section)
+                .is_focused(),
+            "{section}"
+        );
+        key(&mut h, Key::Enter);
+        assert!(dropdown_trigger(&h, "Property sections").is_focused());
+        h.get_by_role_and_label(Role::TabPanel, section)
+            .get_by_role_and_label(Role::Label, section);
+    }
+
+    for section in [
+        "Property model",
+        "Reactions",
+        "Utilities",
+        "Property analysis",
+        "Components",
+        "Reference data",
+    ] {
+        select_property_section(&mut h, section);
+        h.get_by_role_and_label(Role::TabPanel, section);
+    }
+    h.set_size(vec2(1100.0, 450.0)).run();
+    assert_eq!(
+        property_section(&h, "Reference data")
+            .accesskit_node()
+            .is_selected(),
+        Some(true)
+    );
+    h.set_size(vec2(400.0, 250.0)).run();
+    h.get_by_role_and_label(Role::TabPanel, "Reference data");
 }
 
 fn dropdown_has_focus(h: &Harness<FlowsheetApp>, label: &str) -> bool {
@@ -6447,8 +6605,13 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     let invalid_source = "else => unknown_value";
     replace_source(&mut h, invalid_source);
     key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
-    h.get_by_label_contains("Project saved to");
-    h.get_by_label_contains("choose Save to module library to save the source draft");
+    feedback_text(&h, "Project saved to");
+    feedback_text(&h, "choose Save to module library to save the source draft");
+    h.get(
+        By::new()
+            .role(Role::Status)
+            .label_contains("Project saved to"),
+    );
     for (role, label) in [
         (Role::Tab, "Properties"),
         (Role::Button, "Back to flowsheet"),
@@ -6469,7 +6632,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     h.get_by_role_and_label(Role::Tab, "Flowsheet");
     h.get_by_role_and_label(Role::Tab, "Model builder").click();
     h.run();
-    h.get_by_label_contains("choose Save to module library to save the source draft");
+    feedback_text(&h, "choose Save to module library to save the source draft");
     key_with_modifiers(&mut h, Key::O, Modifiers::COMMAND);
     h.get_by_role_and_label(Role::Dialog, "Unsaved module source");
     h.get_by_label("Keep editing").click();
@@ -8738,14 +8901,7 @@ fn canvas_escape_gives_popup_drag_and_selection_priority_over_solve() {
     assert!(h.state().editor().is_solving());
     key(&mut h, Key::Escape);
     assert!(!h.state().editor().is_solving());
-    assert!(
-        h.state()
-            .editor()
-            .status
-            .as_deref()
-            .unwrap()
-            .contains("cancelled")
-    );
+    h.get_by_role_and_label(Role::Status, "Solve cancelled.");
 }
 
 #[test]
@@ -9658,9 +9814,7 @@ fn model_review_preserves_pr_inputs_and_resolves_both_cutter_destinations() {
 }
 
 fn review_model(h: &mut Harness<FlowsheetApp>, proposed: &str) {
-    if h.query_by_role_and_label(egui::accesskit::Role::TabList, "Property sections")
-        .is_some()
-    {
+    if h.query_by_label("Change model").is_none() {
         select_property_section(h, "Property model");
     }
     h.get_by_label("Change model").click();
@@ -11239,7 +11393,7 @@ fn reactor_reaction_link_opens_the_corresponding_definition() {
     ed.fs.set_reactions(library);
     ed.select(Some(Selection::Unit(reactor)));
 
-    let mut h = harness(app, egui::Theme::Light);
+    let mut h = harness_at_size(app, egui::Theme::Light, vec2(800.0, 500.0));
     h.get_by_role_and_label(Role::Button, "Jump to Reactions")
         .click_accesskit();
     h.run();
@@ -11247,13 +11401,16 @@ fn reactor_reaction_link_opens_the_corresponding_definition() {
         .click_accesskit();
     h.run();
     let panel = h.get_by_role_and_label(Role::TabPanel, "Reactions");
-    for label in [
-        "Combustion · Conversion",
-        "Second combustion reaction, CH₄ + 2 O₂ → CO₂ + 2 H₂O, ✔ Balanced",
-    ] {
+    let reaction = "Second combustion reaction, CH₄ + 2 O₂ → CO₂ + 2 H₂O, ✔ Balanced";
+    for label in ["Combustion · Conversion", reaction] {
         let button = panel.get_by_role_and_label(Role::Button, label);
         assert_eq!(button.accesskit_node().data().is_expanded(), Some(true));
     }
+    assert!(
+        panel
+            .get_by_role_and_label(Role::Button, reaction)
+            .is_focused()
+    );
     panel.get_by_role_and_label(Role::TextInput, "Equation");
 }
 
@@ -14631,6 +14788,7 @@ fn exchanger_sizing_is_opt_in_and_displays_missing_basis_after_solve() {
 
 #[test]
 fn cancel_stops_a_running_solve_without_changing_results() {
+    use egui::accesskit::{Live, Role};
     use egui_kittest::kittest::NodeT;
 
     // Keep the solve running across the two UI frames needed to click Cancel.
@@ -14641,6 +14799,11 @@ fn cancel_stops_a_running_solve_without_changing_results() {
     h.state_mut().editor_mut().start_solve(None);
     h.step();
     assert!(h.state().editor().is_solving());
+    let status = h
+        .get_by_role_and_label(Role::Status, "Solving flowsheet.")
+        .accesskit_node();
+    assert_eq!(status.data().live(), Some(Live::Polite));
+    let status_id = status.locate().1;
     assert!(h.query_by_label("Solve (F5)").is_none());
     assert!(
         h.get_by_label("Cancel")
@@ -14655,10 +14818,62 @@ fn cancel_stops_a_running_solve_without_changing_results() {
     let ed = h.state().editor();
     assert!(!ed.is_solving());
     assert!(ed.results.is_none());
-    assert!(ed.status.as_deref().unwrap().contains("cancelled"));
+    let cancelled = h.get_by_role_and_label(Role::Status, "Solve cancelled.");
+    assert_eq!(cancelled.accesskit_node().locate().1, status_id);
     h.run();
     assert!(h.query_by_label("Cancel").is_none());
     h.get_by_label("Solve (F5)");
+}
+
+#[test]
+fn shared_live_status_announces_solve_and_feedback_without_taking_focus() {
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    choose_layout(&mut h, "Canvas only");
+    let focus = h.get_by_role_and_label(Role::Tab, "Flowsheet");
+    focus.focus();
+    h.run();
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    let status_id = h
+        .get_by_role_and_label(Role::Status, "Flowsheet solved.")
+        .accesskit_node()
+        .locate()
+        .1;
+    let check = |h: &Harness<FlowsheetApp>, message, workspace| {
+        let status = h
+            .get_by_role_and_label(Role::Status, message)
+            .accesskit_node();
+        assert_eq!(status.locate().1, status_id);
+        assert_eq!(status.data().live(), Some(Live::Polite));
+        assert!(h.get_by_role_and_label(Role::Tab, workspace).is_focused());
+    };
+    check(&h, "Flowsheet solved.", "Flowsheet");
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    h.state_mut().editor_mut().fs.set_spec(
+        valve,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(Some(6.0e6)),
+        },
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    for _ in 0..3 {
+        h.step();
+        check(&h, "Solve failed. See Messages for details.", "Flowsheet");
+    }
+    let properties = h.get_by_role_and_label(Role::Tab, "Properties");
+    properties.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    check(&h, "Solve failed. See Messages for details.", "Properties");
+
+    h.state_mut().editor_mut().status = Some("Project components updated.".into());
+    h.run();
+    check(&h, "Project components updated.", "Properties");
+    h.get_by_role_and_label(Role::Button, "Dismiss project feedback");
 }
 
 #[test]
@@ -15403,6 +15618,10 @@ fn model_change_reviews_and_cancels_from_the_keyboard() {
     h.get_by_role_and_label(Role::Tab, "Properties").focus();
     h.run();
     key(&mut h, Key::Enter);
+    tab_to_dropdown(&mut h, "Property sections");
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Enter);
     for _ in 0..20 {
         if h.get_by_label("Change model").is_focused() {
             break;
@@ -15558,27 +15777,14 @@ fn properties_exposes_read_only_data_at_compact_and_wide_sizes() {
                 .query_by_label("Select a unit or stream to inspect it.")
                 .is_none()
         );
-        if size == WINDOW {
-            assert!(panel.query_by_label("Change model").is_none());
-            select_property_section(&mut h, "Property model");
-            h.get_by_label_contains("Interaction data · Source recorded");
-            select_property_section(&mut h, "Reference data");
-        } else {
-            panel.get_by_label_contains("Interaction data · Source recorded");
-            assert!(
-                panel.get_by_label("Edit components").rect().top()
-                    < panel.get_by_label("Change model").rect().top()
-            );
-            panel.get_by_label("Change model").focus();
-            h.run();
-            key(&mut h, Key::Tab);
-        }
+        assert!(panel.query_by_label("Change model").is_none());
+        select_property_section(&mut h, "Property model");
+        h.get_by_label_contains("Interaction data · Source recorded");
+        select_property_section(&mut h, "Reference data");
         assert!(h.query_by_label("0.02").is_none());
         let matrix = h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions");
-        if size == WINDOW {
-            matrix.focus();
-            h.run();
-        }
+        matrix.focus();
+        h.run();
         assert!(
             h.get_by_role_and_label(Role::DisclosureTriangle, "Binary interactions")
                 .is_focused()
@@ -16188,7 +16394,7 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
     h.get_by_label("Solve (F5)").click();
     h.step();
     finish_solve(&mut h);
-    h.get_by_label_contains("Solve failed");
+    h.get(By::new().role(Role::Label).label_contains("Solve failed"));
     h.get_by_label_contains("Last attempt (this session)");
     h.get_by_label("Show 1 error").focus();
     h.run();
@@ -16276,14 +16482,7 @@ fn pseudo_components_survive_a_cubic_switch_and_reload_and_block_other_packages(
         ]
     );
     assert!(switched.build().is_ok());
-    assert!(
-        h.state()
-            .editor()
-            .status
-            .as_deref()
-            .unwrap()
-            .contains("2 pseudo-component(s) kept")
-    );
+    feedback_text(&h, "2 pseudo-component(s) kept");
     select_property_section(&mut h, "Reference data");
     h.get_by_label("Pseudo-components (2)");
 
@@ -16435,13 +16634,7 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
     h.get_by_label("Copy").focus();
     h.run();
     key(&mut h, Key::Enter);
-    assert!(
-        h.state()
-            .editor()
-            .status
-            .as_deref()
-            .is_some_and(|s| s.contains("Stream table copied"))
-    );
+    feedback_text(&h, "Stream table copied");
     h.get_by_role_and_label(Role::ColumnHeader, "B").focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -16626,14 +16819,7 @@ fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
     assert!(h.query_by_label("Rows").is_none());
     h.get_by_label("Copy").click();
     h.run();
-    assert!(
-        h.state()
-            .editor()
-            .status
-            .as_deref()
-            .unwrap()
-            .starts_with("Messages copied")
-    );
+    feedback_text(&h, "Messages copied");
 
     h.get_by_label("Stream table").click();
     h.run();
@@ -16879,6 +17065,7 @@ fn result_tables_keep_small_nonzero_readings_visible_across_units() {
         matches!(command, egui::OutputCommand::CopyText(text)
             if text.contains("Molar flow\tkmol/h\t12345\t1,2\t0\t") && text.contains("Status\t\tSolved"))
     }));
+    h.run();
 
     h.get_by_label("Energy streams").click();
     h.run();
