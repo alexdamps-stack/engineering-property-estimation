@@ -17,6 +17,53 @@ impl Item {
     }
 }
 
+pub(crate) struct MenuRequest {
+    pub anchor: Pos2,
+    pub keyboard: bool,
+}
+
+pub(crate) fn context_menu(
+    ui: &Ui,
+    response: &Response,
+    items: &[Item],
+    selected: &mut Option<Id>,
+) -> Option<MenuRequest> {
+    let ctx = ui.ctx();
+    for id in std::iter::once(response.id).chain(items.iter().map(|item| item.widget(response.id)))
+    {
+        ctx.accesskit_node_builder(id, |node| {
+            node.set_has_popup(egui::accesskit::HasPopup::Menu);
+            node.add_action(Action::ShowContextMenu);
+        });
+    }
+    if !keyboard_available(ui) {
+        return None;
+    }
+    let focused = response.has_focus();
+    if let Some(item) = items.iter().find(|item| {
+        ui.input(|input| {
+            input.has_accesskit_action_request(item.widget(response.id), Action::ShowContextMenu)
+        })
+    }) {
+        *selected = Some(item.id);
+    } else if !ui.input_mut(|input| {
+        input.has_accesskit_action_request(response.id, Action::ShowContextMenu)
+            || (focused
+                && (input.consume_key(Modifiers::SHIFT, Key::F10)
+                    || input.consume_key(Modifiers::NONE, Key::Menu)))
+    }) {
+        return None;
+    }
+    let visible = response.rect.intersect(ui.clip_rect()).shrink(4.0);
+    Some(MenuRequest {
+        anchor: items
+            .iter()
+            .find(|item| Some(item.id) == *selected)
+            .map_or_else(|| visible.center(), |item| visible.clamp(item.point)),
+        keyboard: true,
+    })
+}
+
 pub(crate) fn keyboard_available(ui: &Ui) -> bool {
     !egui::Popup::is_any_open(ui.ctx()) && ui.memory(|mem| mem.is_above_modal_layer(ui.layer_id()))
 }

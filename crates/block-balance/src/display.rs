@@ -97,6 +97,33 @@ impl ProjectUnits {
         self.format_rate_value(quantity, si, decimal, Some(DISPLAY_DECIMALS))
     }
 
+    /// Gets the decimal count for comparable readings supplied in SI units.
+    pub fn grid_decimals(
+        &self,
+        quantity: Quantity,
+        values: impl Iterator<Item = f64>,
+        figures: u8,
+    ) -> i32 {
+        engineering_units::table_decimals(
+            values.map(|si| self.display_value(quantity.measure(), si)),
+            figures,
+        )
+    }
+
+    /// Formats a grid value with the decimal count for its group of comparable readings.
+    pub fn format_grid_value(
+        &self,
+        quantity: Quantity,
+        si: f64,
+        decimal: DecimalSeparator,
+        decimals: i32,
+        figures: u8,
+    ) -> String {
+        decimal.format(self.rate_number(quantity, si, |shown| {
+            engineering_units::format_table_value(shown, decimals, figures)
+        }))
+    }
+
     pub fn format_rate(&self, quantity: Quantity, si: f64, decimal: DecimalSeparator) -> String {
         format!(
             "{} {}",
@@ -194,5 +221,31 @@ impl Quantity {
 
     pub fn format_residual(self, value: f64) -> String {
         ProjectUnits::default().format_residual(self, value, DecimalSeparator::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engineering_units::DecimalPreference;
+
+    #[test]
+    fn balance_grid_uses_display_units_and_keeps_nonzero_rates_visible() {
+        let mut units = ProjectUnits::default();
+        units.set_override(Measure::Duty, Some(UnitOverride::Megawatt));
+        let rates = [1_234_567.89, 8.75, 0.0];
+        let quantity = Quantity::Energy;
+        let decimal = DecimalPreference::Comma.resolve();
+        let places = units.grid_decimals(quantity, rates.into_iter(), 3);
+        assert_eq!(
+            rates.map(|rate| units.format_grid_value(quantity, rate, decimal, places, 3)),
+            ["1,23", "8,75e-6", "0,00"]
+        );
+        assert_eq!(units.csv_value(quantity, rates[0], decimal), "1,23456789");
+        assert_eq!(units.format_residual(quantity, 0.001, decimal), "1e-9 MW");
+        assert_ne!(
+            units.format_grid_value(quantity, f64::from_bits(1), decimal, places, 3),
+            "0,00"
+        );
     }
 }

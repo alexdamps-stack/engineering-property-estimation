@@ -1,9 +1,11 @@
 //! Engineering display quantities and localized numbers. Calculations use SI.
 
 mod decimal;
+mod result_grid;
 
 pub use DisplayUnitSet as DisplayUnits;
 pub use decimal::{DecimalPreference, DecimalSeparator};
+pub use result_grid::{DEFAULT_TABLE_FIGURES, format_table_value, format_value, table_decimals};
 use serde::{Deserialize, Serialize};
 
 /// Display unit set stored with the project. Calculations are always SI.

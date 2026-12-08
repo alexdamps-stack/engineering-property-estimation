@@ -11,9 +11,9 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn open_from(&mut self, opener: egui::Id) {
+    pub fn open_from(&mut self, opener: Option<egui::Id>) {
         self.open = true;
-        self.focus = DialogFocus::new(Some(opener));
+        self.focus = DialogFocus::new(opener);
     }
 
     pub fn show(&mut self, ui: &Ui, appearance: &mut SankeyAppearance) -> bool {

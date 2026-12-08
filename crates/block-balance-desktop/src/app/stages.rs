@@ -165,7 +165,7 @@ impl App {
         let mut inspect = None;
         for quantity in [Quantity::Mass, Quantity::Energy] {
             if let Some(balance) = evaluation.stage(quantity, id) {
-                show_balance(ui, quantity, balance);
+                show_balance(ui, quantity, balance, None);
             }
         }
         ui.separator();
@@ -182,7 +182,7 @@ impl App {
                     .map_or(Status::Empty, |balance| balance.status)
                     .label()
             };
-            if ui.link(format!("{} · #{}", block.name, block.id)).clicked() {
+            if stage_link(ui, format!("{} · #{}", block.name, block.id)) {
                 inspect = Some(block.id);
             }
             ui.label(format!(
@@ -217,7 +217,7 @@ impl App {
             if unresolved.is_empty() {
                 continue;
             }
-            if ui.link(format!("{} · #{}", flow.name, flow.id)).clicked() {
+            if stage_link(ui, format!("{} · #{}", flow.name, flow.id)) {
                 inspect = Some(flow.id);
             }
             for quantity in unresolved {
@@ -229,10 +229,22 @@ impl App {
             }
         }
         ui.separator();
-        self.command_button(ui, toggle, false);
-        self.command_button(ui, Command::UngroupStage, false);
+        for command in [toggle, Command::UngroupStage] {
+            let response = self.command_button(ui, command, false);
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+            }
+        }
         if let Some(item) = inspect {
             self.reveal_item(item);
         }
     }
+}
+
+fn stage_link(ui: &mut Ui, label: String) -> bool {
+    let response = ui.link(label);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response.clicked()
 }

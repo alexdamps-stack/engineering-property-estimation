@@ -9,7 +9,8 @@ use eframe::egui::{
     Vec2, vec2,
 };
 
-use crate::canvas::{self, Item};
+use crate::app::commands::Command;
+use crate::canvas::{self, Item, MenuRequest};
 
 const BLOCK_SIZE: Vec2 = vec2(140.0, 52.0);
 const LANE_SPACING: f32 = 24.0;
@@ -54,7 +55,11 @@ impl DiagramView {
         self.reveal = true;
     }
 
-    fn zoom_by(&mut self, factor: f32) {
+    pub fn fit(&mut self) {
+        self.fit = true;
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
         self.fit = false;
         self.zoom = (self.zoom * factor).clamp(0.01, 4.0);
     }
@@ -236,14 +241,14 @@ pub fn draw_bfd(
     evaluation: &Evaluation,
     selected: &mut Option<Id>,
     view: &mut DiagramView,
-) -> (egui::Response, Option<Action>) {
+) -> (egui::Response, Option<Action>, Option<MenuRequest>) {
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Fit diagram").clicked() {
-            view.fit = true;
+        if ui.button(Command::Fit.label()).clicked() {
+            view.fit();
         }
-        for (label, factor) in [("Zoom out", 0.8), ("Zoom in", 1.25)] {
-            if ui.button(label).clicked() {
+        for (command, factor) in [(Command::ZoomOut, 0.8), (Command::ZoomIn, 1.25)] {
+            if ui.button(command.label()).clicked() {
                 view.zoom_by(factor);
             }
         }
@@ -373,6 +378,24 @@ pub fn draw_bfd(
                 },
                 point: screen(blocks[&block.id].rect.center()),
             })
+            .chain(
+                document
+                    .stages()
+                    .iter()
+                    .filter(|stage| !stage.collapsed)
+                    .map(|stage| {
+                        let bounds = stage
+                            .members
+                            .iter()
+                            .filter_map(|id| blocks.get(id))
+                            .fold(Rect::NOTHING, |bounds, member| bounds.union(member.rect));
+                        Item {
+                            id: stage.id,
+                            name: format!("{} · Stage · Expanded · #{}", stage.name, stage.id),
+                            point: screen(bounds.center()),
+                        }
+                    }),
+            )
             .chain(flows.iter().map(|(flow, route, _, _)| Item {
                 id: flow.id,
                 name: format!(
@@ -464,7 +487,10 @@ pub fn draw_bfd(
                 );
             }
         }
-        let mut menu_anchor = response.clone();
+        let mut pointer_menu = response
+            .secondary_clicked()
+            .then(|| response.interact_pointer_pos())
+            .flatten();
         for block in &visible {
             let is_stage = document.stage(block.id).is_some();
             let layout = &blocks[&block.id];
@@ -478,8 +504,8 @@ pub fn draw_bfd(
                     Sense::click_and_drag()
                 },
             );
-            if control.secondary_clicked() || control.context_menu_opened() {
-                menu_anchor = control.clone();
+            if control.secondary_clicked() {
+                pointer_menu = control.interact_pointer_pos();
             }
             if control.clicked() || control.secondary_clicked() || control.dragged() {
                 *selected = Some(block.id);
@@ -559,20 +585,30 @@ pub fn draw_bfd(
         if let Some(connection) = draw_ports(ui, document, &blocks, &painter, screen, view) {
             action = Some(connection);
         }
-        if reveal && let Some(item) = items.iter().find(|item| Some(item.id) == *selected) {
+        canvas::describe(ui, &response, "Block Flow canvas", &items, *selected);
+        let menu = canvas::context_menu(ui, &response, &items, selected);
+        if (reveal || menu.is_some())
+            && let Some(item) = items.iter().find(|item| Some(item.id) == *selected)
+        {
             let target = Rect::from_center_size(item.point + delta * zoom, BLOCK_SIZE * zoom);
             ui.scroll_to_rect(target, None);
         }
         ui.data_mut(|data| data.insert_temp(response.id.with("selection"), *selected));
-        canvas::describe(ui, &response, "Block Flow canvas", &items, *selected);
-        menu_anchor
+        let menu = pointer_menu
+            .map(|anchor| MenuRequest {
+                anchor,
+                keyboard: false,
+            })
+            .or(menu);
+        (response, menu)
     });
     if let Some((id, position)) = moved
         && let Some(block) = document.blocks.iter_mut().find(|block| block.id == id)
     {
         block.position = position;
     }
-    (content.inner, action)
+    let (response, menu) = content.inner;
+    (response, action, menu)
 }
 
 fn port_marker(painter: &egui::Painter, center: Pos2, medium: FlowMedium, color: Color32) {

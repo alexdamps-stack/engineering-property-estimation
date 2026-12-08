@@ -1,8 +1,9 @@
 use block_balance::{Chart, Direction, Endpoint, FlowMedium, Id, ProcessExample, Quantity, Role};
-use eframe::egui::{self, Context, Key, KeyboardShortcut, Modifiers, Response, Ui};
+use eframe::egui::{self, Context, Key, KeyboardShortcut, Modifiers, Popup, Response, Ui};
 use engineering_desktop_style::commands::{command_button, shortcuts_available};
 
-use super::{Action, App, View, block_position};
+use super::{Action, App, Layout, View, block_position};
+use crate::{canvas::MenuRequest, diagram::Placement};
 use Command::*;
 use engineering_desktop_style::dialog::DialogFocus;
 
@@ -28,6 +29,19 @@ pub(crate) enum Command {
     AddProcess,
     AddSource,
     AddSink,
+    PlaceProcess,
+    PlaceSource,
+    PlaceSink,
+    Fit,
+    ZoomOut,
+    ZoomIn,
+    SankeyAppearance,
+    Returns,
+    Draw,
+    Review,
+    CanvasOnly,
+    ShowPalette,
+    ShowInspector,
     MaterialFlow,
     EnergyFlow,
     Library,
@@ -46,7 +60,19 @@ const MENUS: &[(&str, &[Command])] = &[
     ("Edit", &[Undo, Redo, Delete, GroupStage, UngroupStage]),
     (
         "View",
-        &[Diagram, Mass, Energy, Table, CollapseStage, ExpandStage],
+        &[
+            Diagram,
+            Mass,
+            Energy,
+            Table,
+            Fit,
+            ZoomOut,
+            ZoomIn,
+            Returns,
+            SankeyAppearance,
+            CollapseStage,
+            ExpandStage,
+        ],
     ),
     (
         "Insert",
@@ -54,6 +80,9 @@ const MENUS: &[(&str, &[Command])] = &[
             AddProcess,
             AddSource,
             AddSink,
+            PlaceProcess,
+            PlaceSource,
+            PlaceSink,
             MaterialFlow,
             EnergyFlow,
             Library,
@@ -62,6 +91,8 @@ const MENUS: &[(&str, &[Command])] = &[
     ("Tools", &[Properties]),
     ("Help", &[Search]),
 ];
+
+const LAYOUT_COMMANDS: &[Command] = &[Draw, Review, CanvasOnly, ShowPalette, ShowInspector];
 
 impl Command {
     pub(crate) fn label(self) -> &'static str {
@@ -86,6 +117,19 @@ impl Command {
             AddProcess => "Add process block",
             AddSource => "Add source",
             AddSink => "Add sink",
+            PlaceProcess => "Place process block",
+            PlaceSource => "Place source",
+            PlaceSink => "Place sink",
+            Fit => "Fit diagram",
+            ZoomOut => "Zoom out",
+            ZoomIn => "Zoom in",
+            SankeyAppearance => "Appearance…",
+            Returns => "Returns",
+            Draw => "Draw",
+            Review => "Review",
+            CanvasOnly => "Canvas only",
+            ShowPalette => "Show palette",
+            ShowInspector => "Show inspector",
             MaterialFlow => "Add material flow",
             EnergyFlow => "Add energy flow",
             Library => "Block library…",
@@ -134,6 +178,32 @@ impl Command {
 
     fn disabled(self, app: &App) -> Option<&'static str> {
         match self {
+            Fit | ZoomIn | ZoomOut if app.view == View::Table => {
+                Some("Open Block Flow or a Sankey to adjust the view.")
+            }
+            Fit | ZoomIn | ZoomOut | Returns if app.sankey_quantity().is_some() => {
+                let evaluation = app
+                    .document
+                    .evaluate_with_properties(app.property_worker.result());
+                let chart = Chart::new(&app.document, &evaluation, app.sankey_quantity().unwrap());
+                if chart.blocks.is_empty() {
+                    Some("There is no chart to navigate.")
+                } else if matches!(self, Returns)
+                    && !chart.ribbons.iter().any(|ribbon| ribbon.is_return)
+                {
+                    Some("This chart has no return flows.")
+                } else {
+                    None
+                }
+            }
+            SankeyAppearance | Returns if app.sankey_quantity().is_none() => {
+                Some("Open a Mass or Energy Sankey.")
+            }
+            Draw | Review | CanvasOnly | ShowPalette | ShowInspector
+                if app.sankey_quantity().is_some() =>
+            {
+                Some("Open Block Flow or the Balance Table to change the workspace layout.")
+            }
             Undo if app.history.undo_label().is_none() => Some("Nothing to undo."),
             Redo if app.history.redo_label().is_none() => Some("Nothing to redo."),
             Delete if app.selected.is_none() => Some("Select a block or flow to delete."),
@@ -193,6 +263,7 @@ fn all() -> impl Iterator<Item = Command> {
     MENUS
         .iter()
         .flat_map(|(_, commands)| commands.iter().copied())
+        .chain(LAYOUT_COMMANDS.iter().copied())
         .chain(examples())
 }
 
@@ -206,7 +277,7 @@ fn examples() -> impl Iterator<Item = Command> {
 }
 
 impl App {
-    fn sankey_quantity(&self) -> Option<Quantity> {
+    pub(super) fn sankey_quantity(&self) -> Option<Quantity> {
         match self.view {
             View::Mass => Some(Quantity::Mass),
             View::Energy => Some(Quantity::Energy),
@@ -253,19 +324,22 @@ impl App {
     }
 
     pub(super) fn command_menus(&mut self, ui: &mut Ui) {
+        let height = ui.ctx().content_rect().height();
         egui::MenuBar::new().ui(ui, |ui| {
             for &(label, commands) in MENUS {
                 let menu = ui.menu_button(label, |ui| {
-                    let selected = self.menu_selection(ui, commands.iter().copied());
-                    if label == "File" {
-                        selected.or(self.examples_selection(ui).inner.flatten())
+                    if height < 340.0 {
+                        egui::ScrollArea::vertical()
+                            .max_height((height - 56.0).max(56.0))
+                            .show(ui, |ui| self.menu_contents(ui, label, commands))
+                            .inner
                     } else {
-                        if label == "View" {
-                            self.layout_menu(ui);
-                        }
-                        selected
+                        self.menu_contents(ui, label, commands)
                     }
                 });
+                if label == "View" {
+                    self.fallback_focus = Some(menu.response.id);
+                }
                 if let Some(command) = menu.inner.flatten() {
                     self.execute(
                         command,
@@ -276,6 +350,22 @@ impl App {
                 }
             }
         });
+    }
+
+    fn menu_contents(&mut self, ui: &mut Ui, label: &str, commands: &[Command]) -> Option<Command> {
+        let selected = self.menu_selection(ui, commands.iter().copied());
+        match label {
+            "File" => selected.or(self.examples_selection(ui).inner.flatten()),
+            "View" => {
+                ui.separator();
+                let layout = ui.menu_button("Workspace layout", |ui| {
+                    self.menu_selection(ui, LAYOUT_COMMANDS.iter().copied())
+                });
+                self.stages_menu(ui);
+                selected.or(layout.inner.flatten())
+            }
+            _ => selected,
+        }
     }
 
     fn menu_selection(
@@ -306,14 +396,26 @@ impl App {
     }
 
     fn command_row(&self, ui: &mut Ui, command: Command, menu: bool) -> Response {
-        command_button(
+        let response = command_button(
             ui,
             command.label(),
             command.shortcut(),
             command.disabled(self),
             menu,
-            command.view() == Some(self.view),
-        )
+            match command {
+                Draw => self.layout == Layout::DRAW,
+                Review => self.layout == Layout::REVIEW,
+                CanvasOnly => self.layout == Layout::CANVAS_ONLY,
+                ShowPalette => self.layout.palette,
+                ShowInspector => self.layout.inspector,
+                Returns => self.sankey.show_returns(),
+                _ => command.view() == Some(self.view),
+            },
+        );
+        if menu && response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        response
     }
 
     pub(super) fn command_button(&mut self, ui: &mut Ui, command: Command, menu: bool) -> Response {
@@ -324,36 +426,78 @@ impl App {
         response
     }
 
-    pub(super) fn diagram_menu(&mut self, response: &Response) {
-        response.context_menu(|ui| {
-            let commands: &[Command] =
-                if let Some(stage) = self.selected.and_then(|id| self.document.stage(id)) {
-                    let toggle = if stage.collapsed {
-                        ExpandStage
+    pub(super) fn diagram_menu(&mut self, response: &Response, request: Option<MenuRequest>) {
+        let ctx = &response.ctx;
+        let id = Popup::default_response_id(response);
+        if self.dialog_open() {
+            Popup::close_id(ctx, id);
+            return;
+        }
+        if let Some(request) = request {
+            ctx.data_mut(|data| data.insert_temp(id, (request.anchor, request.keyboard)));
+            Popup::open_id(ctx, id);
+        }
+        if !Popup::is_id_open(ctx, id) {
+            return;
+        }
+        let Some((anchor, keyboard)) = ctx.data(|data| data.get_temp::<(egui::Pos2, bool)>(id))
+        else {
+            return;
+        };
+        let name = match self.selected {
+            Some(id) if self.document.stage(id).is_some() => "Stage context menu",
+            Some(id) if self.document.flows.iter().any(|flow| flow.id == id) => "Flow context menu",
+            Some(_) => "Block context menu",
+            None => "Canvas context menu",
+        };
+        let popup = Popup::menu(response)
+            .open_memory(None)
+            .at_position(anchor)
+            .accessible_name(name)
+            .show(|ui| {
+                if keyboard && !ui.is_sizing_pass() {
+                    response.request_focus();
+                    ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::Down));
+                    ui.data_mut(|data| data.insert_temp(id, (anchor, false)));
+                }
+                let commands: &[Command] =
+                    if let Some(stage) = self.selected.and_then(|id| self.document.stage(id)) {
+                        let toggle = if stage.collapsed {
+                            ExpandStage
+                        } else {
+                            CollapseStage
+                        };
+                        &[toggle, UngroupStage, Search]
+                    } else if self.selected.is_some() {
+                        &[Delete, GroupStage, Search]
                     } else {
-                        CollapseStage
+                        &[AddProcess, AddSource, AddSink, GroupStage, Search]
                     };
-                    &[toggle, UngroupStage, Search]
-                } else if self.selected.is_some() {
-                    &[Delete, GroupStage, Search]
-                } else {
-                    &[AddProcess, AddSource, AddSink, GroupStage, Search]
-                };
-            if let Some(command) = self.menu_selection(ui, commands.iter().copied()) {
-                self.execute(command, ui.ctx(), Some(response.id), ui.visuals().dark_mode);
-            }
-        });
+                if let Some(command) = self.menu_selection(ui, commands.iter().copied()) {
+                    self.execute(command, ui.ctx(), Some(response.id), ui.visuals().dark_mode);
+                }
+            });
+        if popup.is_some_and(|popup| popup.response.should_close())
+            && !ctx.input(|input| input.pointer.any_click())
+        {
+            ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+            response.request_focus();
+            ctx.request_repaint();
+        }
     }
 
-    pub(super) fn shortcuts(&mut self, ctx: &Context) {
-        if self.pending.is_some()
+    pub(super) fn dialog_open(&self) -> bool {
+        self.pending.is_some()
             || self.search.is_some()
             || self.properties_open
             || self.preferences_focus.is_some()
             || self.library.open
             || self.stage_dialog.is_some()
             || (self.sankey_quantity().is_some() && self.sankey.dialog_open())
-        {
+    }
+
+    pub(super) fn shortcuts(&mut self, ctx: &Context) {
+        if self.dialog_open() {
             return;
         }
         if !egui::Popup::is_any_open(ctx) && Preferences.take_shortcut(ctx) {
@@ -461,6 +605,39 @@ impl App {
                 }
                 self.view = View::Diagram;
             }
+            PlaceProcess | PlaceSource | PlaceSink => {
+                let role = match command {
+                    PlaceProcess => Role::Process,
+                    PlaceSource => Role::Source,
+                    _ => Role::Sink,
+                };
+                self.diagram.place(Placement::Block(role));
+                self.view = View::Diagram;
+            }
+            Fit => match self.view {
+                View::Diagram => self.diagram.fit(),
+                View::Mass | View::Energy => self.sankey.fit(),
+                View::Table => {}
+            },
+            ZoomOut | ZoomIn => {
+                let factor = if matches!(command, ZoomOut) {
+                    0.8
+                } else {
+                    1.25
+                };
+                match self.view {
+                    View::Diagram => self.diagram.zoom_by(factor),
+                    View::Mass | View::Energy => self.sankey.zoom_by(factor),
+                    View::Table => {}
+                }
+            }
+            SankeyAppearance => self.sankey.open_appearance(opener),
+            Returns => self.sankey.toggle_returns(),
+            Draw => self.layout = Layout::DRAW,
+            Review => self.layout = Layout::REVIEW,
+            CanvasOnly => self.layout = Layout::CANVAS_ONLY,
+            ShowPalette => self.layout.palette = !self.layout.palette,
+            ShowInspector => self.layout.inspector = !self.layout.inspector,
             MaterialFlow | EnergyFlow => {
                 if let Some((from, to)) = self.connection() {
                     match self.document.connect_ports(from, to, command.medium()) {
@@ -520,6 +697,7 @@ impl App {
                     let query = query.to_lowercase();
                     all()
                         .filter(|&command| !matches!(command, Search))
+                        .filter(|command| command.label().to_lowercase().contains(&query))
                         .map(|command| SearchResult {
                             target: Target::Command(command),
                             label: command.label().into(),
