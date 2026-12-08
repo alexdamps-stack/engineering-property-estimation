@@ -443,6 +443,7 @@ fn recycle_trial_requires_inner_closure_and_recovers_analytical_split() {
     let guesses = BTreeMap::from([(
         recycle,
         MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: 0.0,
             state: None,
         },

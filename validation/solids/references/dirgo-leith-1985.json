@@ -1,0 +1,55 @@
+{
+  "citation": "J. Dirgo and D. Leith (1985), Cyclone Collection Efficiency: Comparison of Experimental Results with Theoretical Predictions, Aerosol Science and Technology 4(4), 401-415",
+  "doi": "10.1080/02786828508959066",
+  "source_pdf": "https://www.tandfonline.com/doi/pdf/10.1080/02786828508959066",
+  "apparatus": {
+    "source": "Table 1 and Experiments, pp. 402, 406-408",
+    "type": "Pilot-scale reverse-flow Stairmand high-efficiency cyclone, tangential rectangular inlet",
+    "geometry_m": {
+      "D": 0.305,
+      "De": 0.152,
+      "a": 0.152,
+      "b": 0.061,
+      "S": 0.152,
+      "H": 1.22,
+      "h": 0.457,
+      "B": 0.114
+    },
+    "gas": "Filtered room air at ambient temperature and pressure",
+    "particle": "Spherical mineral-oil aerosol droplets",
+    "particle_density_kg_m3": 860,
+    "published_design_gas_volume_flow_m3_s": 0.139,
+    "highest_loading_scale_kg_m3": 0.00005,
+    "loading_note": "The paper describes its highest concentrations as in the range of 50 mg/m3 (p. 411). It gives no run-specific loading or inlet mass PSD for the selected grade curve."
+  },
+  "pressure_drop": {
+    "source": "Table 2, p. 409",
+    "basis": "Static pressure loss (positive upstream minus downstream) between equal duct areas, downstream of cyclone and before flow straightener",
+    "data_status": "Published table values",
+    "rows": [
+      {"inlet_velocity_m_s": 5.1, "pressure_drop_pa": 87},
+      {"inlet_velocity_m_s": 10.0, "pressure_drop_pa": 336},
+      {"inlet_velocity_m_s": 15.0, "pressure_drop_pa": 785},
+      {"inlet_velocity_m_s": 20.0, "pressure_drop_pa": 1407},
+      {"inlet_velocity_m_s": 25.0, "pressure_drop_pa": 2205}
+    ]
+  },
+  "grade_efficiency": {
+    "source": "Fig. 6 experimental markers, p. 410, cross-checked against the 15 m/s series in Fig. 5 and Fig. 9",
+    "data_status": "Approximate published plot extraction, with nominal class midpoints inferred from the 1 micrometre threshold and 0.75 micrometre interval width given on p. 408",
+    "basis": "Optical particle count efficiency within each measured diameter interval, mean of three experiments",
+    "inlet_velocity_m_s": 15.0,
+    "inlet_aerosol_mass_loading_kg_m3": null,
+    "inlet_aerosol_mass_distribution": null,
+    "outlet_aerosol_mass_flow_kg_s": null,
+    "estimated_plot_reading_resolution_fraction": 0.02,
+    "rows": [
+      {"nominal_midpoint_um": 1.375, "efficiency_fraction": 0.04},
+      {"nominal_midpoint_um": 2.125, "efficiency_fraction": 0.23},
+      {"nominal_midpoint_um": 2.875, "efficiency_fraction": 0.25},
+      {"nominal_midpoint_um": 3.625, "efficiency_fraction": 0.78},
+      {"nominal_midpoint_um": 4.375, "efficiency_fraction": 0.86},
+      {"nominal_midpoint_um": 5.125, "efficiency_fraction": 0.97}
+    ]
+  }
+}

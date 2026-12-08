@@ -622,6 +622,7 @@ fn product(
         RootSelection::SmallestVolume,
     )?;
     Ok(MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: flows.iter().sum(),
         state: Some(EquilibriumState {
             temperature_k,

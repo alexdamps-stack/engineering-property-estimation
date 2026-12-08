@@ -17,7 +17,7 @@ use thermo_types::{ComponentId, Composition, CompositionBasis, DataMetadata, Nor
 
 use crate::{
     AminePackage, CostaldLiquidDensity, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage,
-    NrtlPackage,
+    KclBrinePackage, NrtlPackage,
 };
 
 /// Property model available to the Engineering Tools applications.
@@ -39,13 +39,15 @@ pub enum PackageChoice {
     NrtlIdealGas,
     #[serde(rename = "Aqueous-Henry-IG")]
     AqueousHenryIdealGas,
+    #[serde(rename = "KCl-Brine")]
+    KclBrine,
     /// Experimental aqueous MEA equilibrium CO₂ partial-pressure estimate.
     #[serde(rename = "Amine")]
     Amine,
 }
 
 impl PackageChoice {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::PengRobinsonBostonMathias,
         Self::PengRobinson,
         Self::SoaveRedlichKwong,
@@ -53,6 +55,7 @@ impl PackageChoice {
         Self::EosCg2021,
         Self::NrtlIdealGas,
         Self::AqueousHenryIdealGas,
+        Self::KclBrine,
         Self::Amine,
     ];
 
@@ -65,6 +68,7 @@ impl PackageChoice {
             Self::EosCg2021 => "EOS-CG-2021",
             Self::NrtlIdealGas => "NRTL-IG",
             Self::AqueousHenryIdealGas => "Aqueous-Henry-IG",
+            Self::KclBrine => KclBrinePackage::LABEL,
             Self::Amine => AminePackage::LABEL,
         }
     }
@@ -75,6 +79,7 @@ impl PackageChoice {
             Self::EosCg2021 => EosCgPackage::TEMPERATURE_RANGE_K,
             Self::NrtlIdealGas => NrtlPackage::TEMPERATURE_RANGE_K,
             Self::AqueousHenryIdealGas => HENRY_TEMPERATURE_RANGE_K,
+            Self::KclBrine => KclBrinePackage::TEMPERATURE_RANGE_K,
             Self::Amine => AminePackage::TEMPERATURE_RANGE_K,
             _ => CUBIC_TEMPERATURE_RANGE_K,
         }
@@ -89,6 +94,7 @@ impl PackageChoice {
             | Self::EosCg2021
             | Self::NrtlIdealGas
             | Self::AqueousHenryIdealGas
+            | Self::KclBrine
             | Self::Amine => None,
         }
     }
@@ -119,6 +125,7 @@ pub fn available_components_for(variant: PackageChoice) -> Result<Vec<String>, P
         PackageChoice::AqueousHenryIdealGas => NrtlPackage::aqueous_henry_components()
             .map_err(|error| PackageBuildError(error.to_string())),
         PackageChoice::Amine => Ok(AminePackage::COMPONENTS.map(String::from).to_vec()),
+        PackageChoice::KclBrine => Ok(KclBrinePackage::COMPONENTS.map(String::from).to_vec()),
         _ => available_components(),
     }
 }
@@ -201,6 +208,28 @@ impl PackageInput<'_> {
             return Err(PackageBuildError(format!(
                 "PH search interval must be ordered and within {t_lo}..{t_hi} K"
             )));
+        }
+        if self.variant == PackageChoice::KclBrine {
+            if !self.kij.is_empty() || !self.interaction_source.is_empty() {
+                return Err(PackageBuildError(
+                    "KCl-Brine uses embedded binary data. Clear the cubic matrix and source."
+                        .into(),
+                ));
+            }
+            let brine = KclBrinePackage::new(self.components.to_vec(), [lo, hi])
+                .map_err(|e| package(&e))?;
+            let model = KclBrinePackage::model_metadata();
+            let data = KclBrinePackage::data_metadata();
+            return Ok((
+                Arc::new(brine),
+                PackageMetadata {
+                    model: model.identifier,
+                    model_version: model.implementation_version,
+                    data: data.identifier,
+                    data_version: data.version,
+                    caloric_reference: Some(KclBrinePackage::REFERENCE.into()),
+                },
+            ));
         }
         let entries = self
             .components

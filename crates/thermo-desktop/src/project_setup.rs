@@ -1,6 +1,6 @@
 use eframe::egui::{self, Key, Modifiers, RichText, ScrollArea, Ui};
 use flowsheet_project::{PackageChoice, PackageSelection};
-use property_packages::AminePackage;
+use property_packages::{AminePackage, KclBrinePackage};
 
 use crate::app::DIALOG_INTERACTIONS;
 use crate::component_picker::{ComponentPicker, component_database};
@@ -126,6 +126,11 @@ impl ProjectSetup {
         if incomplete_amine_roster {
             ui.colored_label(Theme::for_ui(ui).error, AminePackage::ROSTER_REQUIREMENT);
         }
+        let incomplete_brine_roster = self.model == Some(PackageChoice::KclBrine)
+            && !KclBrinePackage::accepts_roster(&self.picker.selected);
+        if incomplete_brine_roster {
+            ui.colored_label(Theme::for_ui(ui).error, KclBrinePackage::ROSTER_REQUIREMENT);
+        }
         if let Some(model) = self.model {
             let interactions = match model {
                 PackageChoice::Gerg2008 => {
@@ -141,6 +146,9 @@ impl ProjectSetup {
                     "Requires water. Molecular solubility in dilute water, 300–320 K and 1–120 kPa. No reaction chemistry."
                 }
                 PackageChoice::Amine => AminePackage::SOLVE_LIMITATION,
+                PackageChoice::KclBrine => {
+                    "Binary liquid TP and PH, 4.5–5.0 mol KCl/kg water and 95–105 kPa absolute. Crystal formation is a separate unit operation."
+                }
                 _ => "Binary interactions: all kij = 0, recorded as a synthetic approximation.",
             };
             ui.label(RichText::new(interactions).small());
@@ -181,7 +189,10 @@ impl ProjectSetup {
                 }
                 if ui
                     .add_enabled(
-                        self.supported.is_some() && !has_unsupported && !incomplete_amine_roster,
+                        self.supported.is_some()
+                            && !has_unsupported
+                            && !incomplete_amine_roster
+                            && !incomplete_brine_roster,
                         egui::Button::new("Create"),
                     )
                     .clicked()

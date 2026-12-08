@@ -1,0 +1,459 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR",
+    "components": [
+      "carbon-dioxide",
+      "hydrogen",
+      "methane",
+      "water",
+      "nitrogen"
+    ],
+    "kij": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "interaction_source": "Explicit zero-interaction screening assumption for terminal dispatch and carbon utilization.",
+    "ph_minimum_temperature_k": 200.0,
+    "ph_maximum_temperature_k": 600.0
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Regasified LNG",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 120,
+        "temperature_k": 310,
+        "pressure_pa": 3000000.0
+      }
+    },
+    {
+      "id": 6,
+      "kind": "feed",
+      "tag": "Captured CO2",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 1.5,
+        "temperature_k": 320,
+        "pressure_pa": 3000000.0
+      }
+    },
+    {
+      "id": 8,
+      "kind": "feed",
+      "tag": "Hydrogen supply",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 6,
+        "temperature_k": 380,
+        "pressure_pa": 3000000.0
+      }
+    },
+    {
+      "id": 10,
+      "kind": "mixer",
+      "tag": "Makeup mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 11,
+      "kind": "mixer",
+      "tag": "Recycle mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 12,
+      "kind": "conversion_reactor",
+      "tag": "Methanator",
+      "spec": {
+        "type": "conversion_reactor",
+        "thermal": {
+          "outlet_temperature_k": 555
+        },
+        "pressure_drop_pa": 0,
+        "reactions": [
+          {
+            "coefficients": [
+              {
+                "component": "carbon-dioxide",
+                "coefficient": -1
+              },
+              {
+                "component": "hydrogen",
+                "coefficient": -4
+              },
+              {
+                "component": "methane",
+                "coefficient": 1
+              },
+              {
+                "component": "water",
+                "coefficient": 2
+              }
+            ],
+            "extent": {
+              "conversion": {
+                "key": "carbon-dioxide",
+                "fraction": 0.78
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "kind": "component_splitter",
+      "tag": "Gas recovery",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "component_splitter",
+          "overhead_recovery": {
+            "carbon-dioxide": 0.015,
+            "hydrogen": 0.02,
+            "methane": 0.98,
+            "water": 0.0002,
+            "nitrogen": 0.7
+          }
+        }
+      }
+    },
+    {
+      "id": 16,
+      "kind": "mixer",
+      "tag": "Sendout blender",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 20,
+      "kind": "pipe_segment",
+      "tag": "Sendout main",
+      "spec": {
+        "type": "heat_transport",
+        "unit": {
+          "kind": "pipe_segment",
+          "length_m": 2000,
+          "inside_diameter_m": 0.3,
+          "darcy_friction_factor": 0.022,
+          "elevation_change_m": 0,
+          "flow_model": "low_mach_gas"
+        }
+      }
+    },
+    {
+      "id": 21,
+      "kind": "product",
+      "tag": "Grid delivery",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 14,
+      "kind": "splitter",
+      "tag": "Reject divider",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.4
+      }
+    },
+    {
+      "id": 15,
+      "kind": "product",
+      "tag": "Purge",
+      "spec": {
+        "type": "product"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "CO2 feed",
+      "from": {
+        "unit": 6,
+        "port": 0
+      },
+      "to": {
+        "unit": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "Warm LNG feed",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 16,
+        "port": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "Line inlet",
+      "from": {
+        "unit": 16,
+        "port": 2
+      },
+      "to": {
+        "unit": 20,
+        "port": 0
+      }
+    },
+    {
+      "id": 4,
+      "name": "Pipeline delivery",
+      "from": {
+        "unit": 20,
+        "port": 1
+      },
+      "to": {
+        "unit": 21,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "H2 feed",
+      "from": {
+        "unit": 8,
+        "port": 0
+      },
+      "to": {
+        "unit": 10,
+        "port": 1
+      }
+    },
+    {
+      "id": 6,
+      "name": "Fresh charge",
+      "from": {
+        "unit": 10,
+        "port": 2
+      },
+      "to": {
+        "unit": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "Reactor charge",
+      "from": {
+        "unit": 11,
+        "port": 2
+      },
+      "to": {
+        "unit": 12,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "name": "Reactor effluent",
+      "from": {
+        "unit": 12,
+        "port": 1
+      },
+      "to": {
+        "unit": 13,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "Purified product",
+      "from": {
+        "unit": 13,
+        "port": 1
+      },
+      "to": {
+        "unit": 16,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "name": "Reject",
+      "from": {
+        "unit": 13,
+        "port": 2
+      },
+      "to": {
+        "unit": 14,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "name": "Recycle",
+      "from": {
+        "unit": 14,
+        "port": 1
+      },
+      "to": {
+        "unit": 11,
+        "port": 1
+      }
+    },
+    {
+      "id": 12,
+      "name": "Purge",
+      "from": {
+        "unit": 14,
+        "port": 2
+      },
+      "to": {
+        "unit": 15,
+        "port": 0
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        0,
+        0,
+        0.965,
+        0,
+        0.035
+      ]
+    },
+    {
+      "unit": 6,
+      "mole_fractions": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "unit": 8,
+      "mole_fractions": [
+        0,
+        1,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": 1000,
+      "y": -220
+    },
+    {
+      "unit": 6,
+      "x": 580,
+      "y": 110
+    },
+    {
+      "unit": 8,
+      "x": 810,
+      "y": 280
+    },
+    {
+      "unit": 10,
+      "x": 980,
+      "y": 100
+    },
+    {
+      "unit": 11,
+      "x": 1180,
+      "y": 100
+    },
+    {
+      "unit": 12,
+      "x": 1380,
+      "y": 100
+    },
+    {
+      "unit": 13,
+      "x": 1580,
+      "y": 100
+    },
+    {
+      "unit": 16,
+      "x": 1830,
+      "y": -120
+    },
+    {
+      "unit": 20,
+      "x": 2050,
+      "y": -120
+    },
+    {
+      "unit": 21,
+      "x": 2270,
+      "y": -120
+    },
+    {
+      "unit": 14,
+      "x": 1640,
+      "y": 290
+    },
+    {
+      "unit": 15,
+      "x": 1870,
+      "y": 290
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

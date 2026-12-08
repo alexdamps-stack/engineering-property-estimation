@@ -7,7 +7,7 @@ use flowsheet_core::{Flowsheet, UnitId, UnitSpec};
 use flowsheet_project::{PackageChoice, PackageSelection, PreparedPackage, Provenance};
 use property_packages::{
     AminePackage, CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K, EosCgPackage, GergPackage,
-    NrtlPackage,
+    KclBrinePackage, NrtlPackage,
 };
 use thermo_data::{ComponentDatabase, LiquidDatabase};
 use thermo_models::{ACTIVITY_PRESSURE_RANGE_PA, CubicModel};
@@ -369,6 +369,11 @@ fn model_scope(ui: &mut Ui, package: &PackageSelection) {
             thermo_models::HENRY_PRESSURE_RANGE_PA,
             "Water required. Ideal-gas vapor and molecular solubility in liquid with at least 99 mol% water. Reaction and dissociation are excluded.",
         ),
+        PackageChoice::KclBrine => (
+            KclBrinePackage::TEMPERATURE_RANGE_K,
+            KclBrinePackage::PRESSURE_RANGE_PA,
+            "Single liquid with 4.5–5.0 mol KCl/kg water. Supersaturated feed is treated as metastable.",
+        ),
         _ => {
             let [t_lo, t_hi] = CUBIC_TEMPERATURE_RANGE_K;
             let [p_lo, p_hi] = CUBIC_PRESSURE_RANGE_PA;
@@ -503,6 +508,9 @@ fn package_identity(ui: &mut Ui, package: &PackageSelection, provenance: Option<
             ui.label(reference.definition);
         } else if let Some(reference) = &prov.caloric_reference {
             ui.label(format!("Caloric reference · {reference}"));
+            if package.variant == PackageChoice::KclBrine {
+                ui.label(KclBrinePackage::caloric_reference().definition);
+            }
         } else {
             ui.label("Caloric reference unavailable.");
         }
@@ -543,6 +551,14 @@ fn pure_components(ui: &mut Ui, package: &PackageSelection, units: UnitDisplay) 
     let id = &ids[choice.unwrap_or(selected)];
     if choice.is_some() {
         ui.data_mut(|data| data.insert_temp(key, id.clone()));
+    }
+    if id == thermo_data::kcl_water::KCL_COMPONENT_ID {
+        ui.label("Formula · KCl    CAS · 7447-40-7");
+        ui.label(format!(
+            "Molar mass · {} g/mol (apparent KCl formula units)",
+            1e3 * thermo_data::kcl_water::KCL_MOLAR_MASS_KG_MOL,
+        ));
+        return;
     }
     let Ok(component) = db.get(id) else {
         ui.label("No constants or ideal-gas caloric record for this ID in the shared pure-component database. Package-specific coefficients are separate.");

@@ -380,6 +380,10 @@ pub enum UnitKind {
     Granulator,
     /// Solids washer / counter-current decantation (#211).
     SolidsWasher,
+    /// Carbonator and calciner with a steady-state calcium solids recycle.
+    CalciumLooping,
+    Carbonator,
+    Calciner,
     /// Adjust / design specification (#212).
     Adjust,
     /// Set (linked variable) (#213).
@@ -398,7 +402,7 @@ pub enum UnitKind {
 
 impl UnitKind {
     /// All kinds, in palette order (grouped by [`PaletteCategory`]).
-    pub const ALL: [UnitKind; 62] = [
+    pub const ALL: [UnitKind; 65] = [
         // Streams
         UnitKind::Feed,
         UnitKind::Product,
@@ -462,6 +466,9 @@ impl UnitKind {
         UnitKind::Dryer,
         UnitKind::Granulator,
         UnitKind::SolidsWasher,
+        UnitKind::CalciumLooping,
+        UnitKind::Carbonator,
+        UnitKind::Calciner,
         // Logical
         UnitKind::Adjust,
         UnitKind::Set,
@@ -508,7 +515,10 @@ impl UnitKind {
             | Screen
             | Dryer
             | Granulator
-            | SolidsWasher => UnitGroup::Solids,
+            | SolidsWasher
+            | CalciumLooping
+            | Carbonator
+            | Calciner => UnitGroup::Solids,
         }
     }
 
@@ -904,6 +914,8 @@ pub enum UnitSpec {
         /// Total molar flow in mol/s.
         molar_flow_mol_s: Option<f64>,
     },
+    /// Free carrier and an independent mass-based particle inventory.
+    ParticleFeed(crate::ParticleFeedSpec),
     /// Product boundary; no specification.
     Product,
     /// Energy stream source boundary.
@@ -1423,6 +1435,14 @@ pub enum Sign {
 }
 
 impl UnitSpec {
+    pub fn requires_carrier_composition(&self) -> bool {
+        match self {
+            Self::Feed { .. } => true,
+            Self::ParticleFeed(feed) => feed.carrier_molar_flow_mol_s > 0.0,
+            _ => false,
+        }
+    }
+
     /// Missing and invalid fields. Checks that need calculated inlet states
     /// (for example a valve outlet pressure above its inlet pressure) belong
     /// to the flowsheet engine (A8).
@@ -1550,6 +1570,7 @@ impl UnitSpec {
                 opt("pressure", pressure_pa, Sign::Positive);
                 opt("molar flow", molar_flow_mol_s, Sign::NonNegative);
             }
+            UnitSpec::ParticleFeed(ref feed) => return feed.issues(),
             UnitSpec::Mixer {
                 outlet_pressure: MixerPressure::Specified(p),
             } => opt("outlet pressure", p, Sign::Positive),
@@ -1680,7 +1701,7 @@ impl UnitSpec {
     pub fn fits(&self, kind: UnitKind) -> bool {
         use UnitKind as K;
         match self {
-            UnitSpec::Feed { .. } => kind == K::Feed,
+            UnitSpec::Feed { .. } | UnitSpec::ParticleFeed(_) => kind == K::Feed,
             UnitSpec::Product => kind == K::Product,
             UnitSpec::EnergySource { .. } => kind == K::EnergySource,
             UnitSpec::EnergySink => kind == K::EnergySink,
@@ -2130,14 +2151,17 @@ mod tests {
             assert!(!info.tag_series.is_empty());
             assert!(kind.default_spec().fits(kind), "{kind}");
             assert!(kind.category().kinds().any(|k| k == kind));
-            let existing = matches!(
+            let outside_a17 = matches!(
                 kind,
                 UnitKind::Pump
                     | UnitKind::Compressor
                     | UnitKind::Expander
                     | UnitKind::VirtualStream
+                    | UnitKind::CalciumLooping
+                    | UnitKind::Carbonator
+                    | UnitKind::Calciner
             );
-            if kind.group() != UnitGroup::Core && !existing {
+            if kind.group() != UnitGroup::Core && !outside_a17 {
                 issues.push(kind.issue().expect("A17 kinds name their issue"));
             }
         }

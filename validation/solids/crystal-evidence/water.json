@@ -1,0 +1,37 @@
+{
+  "source": "https://webbook.nist.gov/cgi/fluid.cgi?Action=Data&Wide=on&ID=C7732185&Type=IsoBar&Digits=8&P=0.1&TLow=283.15&THigh=353.15&TInc=5&RefState=DEF&TUnit=K&PUnit=MPa&DUnit=kg%2Fm3&HUnit=kJ%2Fkg",
+  "basis": "Liquid pure water at 0.1 MPa, published NIST WebBook equation-of-state outputs. T/K, H/(kJ/kg), Cp/(J/(g K)).",
+  "rows": [
+    [283.15, 42.117603, 4.1951639],
+    [
+      288.15,
+      63.075562,
+      4.1884652
+    ],
+    [
+      298.15,
+      104.91889,
+      4.1813188
+    ],
+    [
+      313.15,
+      167.61511,
+      4.1794181
+    ],
+    [
+      323.15,
+      209.41735,
+      4.1813454
+    ],
+    [
+      348.15,
+      314.07948,
+      4.1932063
+    ],
+    [
+      353.15,
+      335.05421,
+      4.1967562
+    ]
+  ]
+}

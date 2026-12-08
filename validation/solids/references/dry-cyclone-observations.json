@@ -1,0 +1,87 @@
+{
+  "hurricane_mk_pilot": {
+    "citation": "Alves, Paiva and Salcedo (2015), Cyclone optimization including particle clustering, Powder Technology 272, 14-22",
+    "source": "https://doi.org/10.1016/j.powtec.2014.11.016",
+    "public_author_copy": "https://sigarra.up.pt/faup/en/pub_geral.show_file?pi_doc_id=109383",
+    "apparatus_locator": "Section 3 and Fig. 3",
+    "type": "Hurricane_MK tangential reverse-flow pilot cyclone, purpose-designed for particle clustering",
+    "known_body_inside_diameter_m": 0.46,
+    "remaining_geometry_as_built": null,
+    "geometry_note": "Section 3 withholds the pilot dimensions other than body diameter. US20160368004A1 Table 1 discloses family intervals and its 460 mm example uses a different reported operating point. Neither identifies the exact dimensions of these test runs.",
+    "ambient_air_volume_flow_m3_h": 311,
+    "gas_temperature_range_c": [15, 30],
+    "run_specific_gas_state": null,
+    "published_campaign_pressure_drop_kpa": 1.95,
+    "published_campaign_pressure_drop_plus_minus_kpa": 0.15,
+    "run_specific_pressure_drop_pa": null,
+    "concentration_method": "Simultaneous inlet and outlet isokinetic samples using constant-volume samplers and glass fiber filters; laser diffraction for PSD",
+    "observations_locator": "Table 1 (density and porosity), Table 2 (concentrations and observed bulk recovery), Sections 3.1-3.2 and Figs. 4-11 (PSDs, grade and author's fitted exponents)",
+    "samples": {
+      "A": {
+        "true_particle_density_kg_m3": 2379,
+        "apparent_particle_density_kg_m3": 906,
+        "particle_porosity_fraction": 0.62,
+        "feed_volume_median_diameter_um_approx": 2.5,
+        "feed_volume_fraction_below_1_um_approx": 0.32,
+        "outlet_volume_median_diameter_um_approx": 0.4,
+        "outlet_volume_fraction_below_1_um_approx": 0.9,
+        "outlet_psd_run_ids": [2, 3],
+        "grade_curve_locator": "Fig. 5, experimental markers for all three run concentrations",
+        "author_fitted_smolik_exponent": 0.163,
+        "runs": [
+          {"run_id": 1, "inlet_mg_m3": 84, "outlet_fines_mg_m3": 8, "observed_bulk_collection_fraction": 0.905},
+          {"run_id": 2, "inlet_mg_m3": 450, "outlet_fines_mg_m3": 33, "observed_bulk_collection_fraction": 0.927},
+          {"run_id": 3, "inlet_mg_m3": 584, "outlet_fines_mg_m3": 40, "observed_bulk_collection_fraction": 0.932}
+        ]
+      },
+      "B": {
+        "description": "Wood-waste biomass boiler ash from upstream mechanical collection",
+        "true_particle_density_kg_m3": 2443,
+        "apparent_particle_density_kg_m3": 1014,
+        "particle_porosity_fraction": 0.59,
+        "feed_volume_median_diameter_um_approx": 5,
+        "feed_volume_fraction_below_1_um_approx": 0.098,
+        "outlet_volume_median_diameter_um_approx": 2.7,
+        "outlet_volume_fraction_below_1_um_approx": 0.15,
+        "outlet_psd_run_ids": [2, 3],
+        "grade_curve_locator": "Fig. 9, experimental markers for all three run concentrations",
+        "author_fitted_smolik_exponent": 0.141,
+        "runs": [
+          {"run_id": 1, "inlet_mg_m3": 121, "outlet_fines_mg_m3": 6, "observed_bulk_collection_fraction": 0.951},
+          {"run_id": 2, "inlet_mg_m3": 363, "outlet_fines_mg_m3": 15, "observed_bulk_collection_fraction": 0.958},
+          {"run_id": 3, "inlet_mg_m3": 1231, "outlet_fines_mg_m3": 43, "observed_bulk_collection_fraction": 0.965}
+        ]
+      }
+    }
+  },
+  "stairmand_fly_ash": {
+    "citation": "Karadeniz and Demir (2021), Experimental Investigation of the Effects of Helical Roof on the Performance of Stairmand High Efficiency Cyclone, International Journal of Chemical Engineering, 7207994",
+    "source": "https://doi.org/10.1155/2021/7207994",
+    "type": "Standard-roof tangential reverse-flow Stairmand high-efficiency cyclone",
+    "geometry_locator": "Table 1, Fig. 1(a) and Section 2.1",
+    "geometry_note": "The reported inlet lengths (58 and 145 mm) are ordered by the ratios given in Table 1: a/D = 0.5 and b/D = 0.2. Their product in the pressure coefficient is independent of that ordering.",
+    "geometry_m": {
+      "body_diameter": 0.290,
+      "inlet_height": 0.145,
+      "inlet_width": 0.058,
+      "vortex_finder_diameter": 0.145,
+      "vortex_finder_immersion": 0.145,
+      "cyclone_height": 1.160,
+      "barrel_height": 0.435,
+      "spigot_diameter": 0.109
+    },
+    "feed_locator": "Section 2.2",
+    "dust": "Combustion fly ash; particle density and full inlet PSD are unavailable",
+    "feed_injected_psd_median_diameter_um": 15.22,
+    "nominal_average_inlet_loading_kg_m3": 0.010,
+    "observation_locator": "Section 3.1 prose and Fig. 3; endpoints of the standard-roof series, each averaged over five replicates",
+    "pressure_method": "Inlet-to-outlet differential manometer",
+    "collection_method": "Gravimetric ratio of dust-bin catch to injected mass",
+    "measured_outlet_fines_kg_s": null,
+    "grade_efficiency": null,
+    "rows": [
+      {"velocity_m_s": 10, "measured_pressure_drop_pa": 440, "observed_bulk_collection_fraction": 0.94},
+      {"velocity_m_s": 17, "measured_pressure_drop_pa": 1180, "observed_bulk_collection_fraction": 0.952}
+    ]
+  }
+}

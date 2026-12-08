@@ -268,6 +268,17 @@ fn local_inputs(
         .field(&serde_json::to_string(&KindRecord::from(u.kind)).expect("kind"))
         .field(&serde_json::to_string(&SpecRecord::from(&u.spec)).expect("spec"))
         .field(&serde_json::to_string(&feeds.get(&id)).expect("feed"));
+    if let flowsheet_core::UnitSpec::ParticleFeed(feed) = &u.spec {
+        h.field(thermo_models::SOLID_PROPERTIES_REVISION);
+        for dry in feed.populations.iter().flat_map(|p| &p.dry_constituents) {
+            if dry.properties.is_none() {
+                h.field(
+                    thermo_data::solid_shomate(&dry.component)
+                        .map_or("missing", |data| data.version),
+                );
+            }
+        }
+    }
     if u.kind == UnitKind::StreamCutter
         && let Some(fp) = alternate_fp
     {

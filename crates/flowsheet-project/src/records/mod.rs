@@ -22,6 +22,7 @@ use crate::reactor_records::{
 mod columns;
 mod heat_transport;
 mod multiphase;
+pub(crate) mod particles;
 mod reactors;
 mod rotating;
 mod simple_logical;
@@ -73,7 +74,7 @@ kind_records! {
     ThreePhaseColumn, LiquidExtractor, PetroleumFractionator, ConversionReactor, YieldReactor,
     EquilibriumReactor, GibbsReactor, Cstr, PlugFlowReactor, BatchReactor, Cyclone, Hydrocyclone,
     Baghouse, RotaryFilter, SolidsSeparator, Crystallizer, Centrifuge, ElectrostaticPrecipitator,
-    VenturiScrubber, Crusher, Screen, Dryer, Granulator, SolidsWasher, Adjust, Set, Spreadsheet,
+    VenturiScrubber, Crusher, Screen, Dryer, Granulator, SolidsWasher, CalciumLooping, Carbonator, Calciner, Adjust, Set, Spreadsheet,
     Balance, RecycleBlock, ControlBlock, UserUnit,
 }
 
@@ -185,6 +186,9 @@ pub(crate) enum SpecRecord {
         temperature_k: Option<f64>,
         pressure_pa: Option<f64>,
         molar_flow_mol_s: Option<f64>,
+    },
+    ParticleFeed {
+        feed: particles::ParticleFeedRecord,
     },
     Product,
     Mixer {
@@ -304,6 +308,7 @@ impl SpecRecord {
                 pressure_pa,
                 molar_flow_mol_s,
             } => vec![*temperature_k, *pressure_pa, *molar_flow_mol_s],
+            SpecRecord::ParticleFeed { feed } => return feed.numbers().collect(),
             SpecRecord::Product | SpecRecord::EnergySink => vec![],
             SpecRecord::EnergySource { duty } => match duty {
                 EnergyDutyRecord::Calculated => vec![],
@@ -479,6 +484,7 @@ impl From<&UnitSpec> for SpecRecord {
                 pressure_pa,
                 molar_flow_mol_s,
             },
+            UnitSpec::ParticleFeed(ref feed) => SpecRecord::ParticleFeed { feed: feed.into() },
             UnitSpec::Product => SpecRecord::Product,
             UnitSpec::EnergySource { duty } => SpecRecord::EnergySource {
                 duty: match duty {
@@ -690,6 +696,7 @@ impl TryFrom<SpecRecord> for UnitSpec {
                 pressure_pa,
                 molar_flow_mol_s,
             },
+            SpecRecord::ParticleFeed { feed } => UnitSpec::ParticleFeed(feed.into()),
             SpecRecord::Product => UnitSpec::Product,
             SpecRecord::EnergySource { duty } => UnitSpec::EnergySource {
                 duty: match duty {

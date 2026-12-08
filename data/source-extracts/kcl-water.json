@@ -1,0 +1,59 @@
+{
+  "schema": "kcl-water-experimental-extract-v1",
+  "system": {
+    "solute_cas": "7447-40-7",
+    "solvent_cas": "7732-18-5",
+    "solid": "anhydrous potassium chloride"
+  },
+  "solubility": {
+    "units": ["degrees C", "mass percent KCl in solution"],
+    "sources": {
+      "sds47": "https://srdata.nist.gov/solubility/IUPAC/SDS-47/SDS-47.pdf",
+      "potter_clynne_1978": "https://pubs.usgs.gov/publication/70162702"
+    },
+    "sds47_table_2_reference_7": [[25.0, 26.46]],
+    "potter_clynne_1978_table_1_experimental": [
+      [30.06, 27.03],
+      [39.94, 28.50],
+      [50.49, 30.00],
+      [61.28, 31.40],
+      [72.44, 32.71],
+      [83.18, 33.91]
+    ],
+    "sds47_table_2_reference_3_holdout": [[40.0, 28.60], [60.0, 31.30]]
+  },
+  "calorimetry": {
+    "temperature_k": 298.15,
+    "relative_apparent_molar_enthalpy": {
+      "source": "https://doi.org/10.6028/NBS.NSRDS.2",
+      "table": "XV A",
+      "units": ["mol KCl per kg water", "thermochemical cal per mol KCl"],
+      "rows": [[4.5, -440], [4.6255, -450], [5.0, -480]]
+    },
+    "infinite_dilution": {
+      "source": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6756264/",
+      "solution_enthalpy_j_mol": 17241
+    },
+    "concentrated_solution_heat_capacity": {
+      "source": "https://doi.org/10.1063/1.556034",
+      "location": "Archer (1999), equation 23, table 4, b4,1 through b4,3",
+      "molality_mol_per_kg_water": 5,
+      "table_values": [0.392752231164169, 0.238245380035212, -0.332010848757757]
+    }
+  },
+  "density": {
+    "source": "https://doi.org/10.1021/je8008123",
+    "location": "Laliberte (2009), supplementary KCl row, coefficients c0 through c4",
+    "coefficient_transcription": "https://github.com/CalebBell/chemicals/blob/e79047588b30cfabc564c79fb26d760c746877d7/chemicals/Electrolytes/Laliberte2009.tsv",
+    "maximum_fitted_salt_mass_fraction": 0.264280379722009,
+    "coefficients": [-0.855928945959145, 6.04073571306402, 2.81787416217166, 0.0253924645877338, 2681.61723465886]
+  },
+  "dry_crystal": {
+    "shomate_source": "https://webbook.nist.gov/cgi/cbook.cgi?ID=C7447407&Mask=2",
+    "shomate_location": "NIST Chemistry WebBook SRD 69, Chase (1998), 298–900 K solid phase, A through E",
+    "shomate_coefficients": [35.41597, 70.03472, -91.38233, 52.52426, 0.153460],
+    "formation_enthalpy_j_mol": -436684.1,
+    "volume_source": "https://pubs.usgs.gov/tei/0821/report.pdf#page=24",
+    "molar_volume_cm3_per_mol": 37.532
+  }
+}

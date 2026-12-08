@@ -1,0 +1,585 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR",
+    "components": [
+      "carbon-dioxide",
+      "hydrogen",
+      "methane",
+      "water",
+      "nitrogen",
+      "oxygen",
+      "carbon-monoxide",
+      "sulfur-dioxide"
+    ],
+    "kij": [
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "interaction_source": "Explicit zero-interaction screening assumption for dilute SO2 flue gas and reverse water-gas shift.",
+    "ph_minimum_temperature_k": 300,
+    "ph_maximum_temperature_k": 600
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Sulfur-bearing wet flue gas",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 100,
+        "temperature_k": 410,
+        "pressure_pa": 112000
+      }
+    },
+    {
+      "id": 2,
+      "kind": "cooler",
+      "tag": "Recovered CO₂ cooler",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 410
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 5,
+      "kind": "calcium_looping",
+      "tag": "Carbonator–calciner",
+      "spec": {
+        "type": "solids",
+        "unit": {
+          "kind": "calcium_looping",
+          "carbonator_temperature_k": 850,
+          "calciner_temperature_k": 1230,
+          "calcium_to_co2_ratio": 5.2,
+          "oxide_utilization": 0.24,
+          "sulfate_removal": 0.92,
+          "calcination": 0.995,
+          "purge_fraction": 0.07,
+          "nitrogen_carryover": 0.00065
+        }
+      }
+    },
+    {
+      "id": 7,
+      "kind": "product",
+      "tag": "Treated stack gas",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 8,
+      "kind": "feed",
+      "tag": "Hydrogen supply",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 18,
+        "temperature_k": 380,
+        "pressure_pa": 112000
+      }
+    },
+    {
+      "id": 10,
+      "kind": "mixer",
+      "tag": "Makeup mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 11,
+      "kind": "mixer",
+      "tag": "Recycle mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 12,
+      "kind": "conversion_reactor",
+      "tag": "Reverse shift",
+      "spec": {
+        "type": "conversion_reactor",
+        "thermal": {
+          "outlet_temperature_k": 590
+        },
+        "pressure_drop_pa": 0,
+        "reactions": [
+          {
+            "coefficients": [
+              {
+                "component": "carbon-dioxide",
+                "coefficient": -1
+              },
+              {
+                "component": "hydrogen",
+                "coefficient": -1
+              },
+              {
+                "component": "carbon-monoxide",
+                "coefficient": 1
+              },
+              {
+                "component": "water",
+                "coefficient": 1
+              }
+            ],
+            "extent": {
+              "conversion": {
+                "key": "carbon-dioxide",
+                "fraction": 0.12
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "kind": "component_splitter",
+      "tag": "CO polishing",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "component_splitter",
+          "overhead_recovery": {
+            "carbon-dioxide": 0.000315,
+            "hydrogen": 0.00045000000000000004,
+            "methane": 0,
+            "water": 0.000045,
+            "nitrogen": 0.00045000000000000004,
+            "oxygen": 0.00045000000000000004,
+            "carbon-monoxide": 0.94,
+            "sulfur-dioxide": 0
+          }
+        }
+      }
+    },
+    {
+      "id": 16,
+      "kind": "product",
+      "tag": "CO product",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 14,
+      "kind": "splitter",
+      "tag": "Reject divider",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.4
+      }
+    },
+    {
+      "id": 15,
+      "kind": "product",
+      "tag": "Purge",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 17,
+      "kind": "energy_source",
+      "tag": "Calciner heat supply",
+      "spec": {
+        "type": "energy_source",
+        "duty": "calculated"
+      }
+    },
+    {
+      "id": 18,
+      "kind": "energy_sink",
+      "tag": "Carbonator heat exchange",
+      "spec": {
+        "type": "energy_sink"
+      }
+    },
+    {
+      "id": 19,
+      "kind": "energy_sink",
+      "tag": "Gas cooling heat removal",
+      "spec": {
+        "type": "energy_sink"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "Wet flue gas",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "Recovered CO₂ at 500 K",
+      "from": {
+        "unit": 5,
+        "port": 2
+      },
+      "to": {
+        "unit": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Treated stack gas",
+      "from": {
+        "unit": 5,
+        "port": 1
+      },
+      "to": {
+        "unit": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "name": "Utilization CO₂ feed",
+      "from": {
+        "unit": 2,
+        "port": 1
+      },
+      "to": {
+        "unit": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "H2 feed",
+      "from": {
+        "unit": 8,
+        "port": 0
+      },
+      "to": {
+        "unit": 10,
+        "port": 1
+      }
+    },
+    {
+      "id": 8,
+      "name": "Fresh charge",
+      "from": {
+        "unit": 10,
+        "port": 2
+      },
+      "to": {
+        "unit": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "Reactor charge",
+      "from": {
+        "unit": 11,
+        "port": 2
+      },
+      "to": {
+        "unit": 12,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "name": "Reactor effluent",
+      "from": {
+        "unit": 12,
+        "port": 1
+      },
+      "to": {
+        "unit": 13,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "name": "Purified product",
+      "from": {
+        "unit": 13,
+        "port": 1
+      },
+      "to": {
+        "unit": 16,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "name": "Reject",
+      "from": {
+        "unit": 13,
+        "port": 2
+      },
+      "to": {
+        "unit": 14,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "name": "Recycle",
+      "from": {
+        "unit": 14,
+        "port": 1
+      },
+      "to": {
+        "unit": 11,
+        "port": 1
+      }
+    },
+    {
+      "id": 14,
+      "name": "Purge",
+      "from": {
+        "unit": 14,
+        "port": 2
+      },
+      "to": {
+        "unit": 15,
+        "port": 0
+      }
+    },
+    {
+      "id": 15,
+      "name": "Calciner heat",
+      "from": {
+        "unit": 17,
+        "port": 0
+      },
+      "to": {
+        "unit": 5,
+        "port": 4
+      }
+    },
+    {
+      "id": 16,
+      "name": "Carbonator heat",
+      "from": {
+        "unit": 5,
+        "port": 3
+      },
+      "to": {
+        "unit": 18,
+        "port": 0
+      }
+    },
+    {
+      "id": 17,
+      "name": "Gas cooling heat",
+      "from": {
+        "unit": 5,
+        "port": 5
+      },
+      "to": {
+        "unit": 19,
+        "port": 0
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        0.18,
+        0,
+        0,
+        0.06,
+        0.7295,
+        0.03,
+        0,
+        0.0005
+      ]
+    },
+    {
+      "unit": 8,
+      "mole_fractions": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "unit": 5,
+      "x": 250,
+      "y": 0
+    },
+    {
+      "unit": 7,
+      "x": 490,
+      "y": -180
+    },
+    {
+      "unit": 2,
+      "x": 490,
+      "y": 75
+    },
+    {
+      "unit": 8,
+      "x": 510,
+      "y": 280
+    },
+    {
+      "unit": 10,
+      "x": 720,
+      "y": 75
+    },
+    {
+      "unit": 11,
+      "x": 920,
+      "y": 75
+    },
+    {
+      "unit": 12,
+      "x": 1120,
+      "y": 75
+    },
+    {
+      "unit": 13,
+      "x": 1320,
+      "y": 75
+    },
+    {
+      "unit": 16,
+      "x": 1550,
+      "y": -70
+    },
+    {
+      "unit": 14,
+      "x": 1390,
+      "y": 285
+    },
+    {
+      "unit": 15,
+      "x": 1600,
+      "y": 285
+    },
+    {
+      "unit": 17,
+      "x": 60,
+      "y": -185
+    },
+    {
+      "unit": 18,
+      "x": 145,
+      "y": 235
+    },
+    {
+      "unit": 19,
+      "x": 390,
+      "y": 320
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

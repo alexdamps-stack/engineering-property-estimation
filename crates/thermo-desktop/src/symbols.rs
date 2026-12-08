@@ -294,7 +294,7 @@ macro_rules! traced {
 /// Reference symbol of each unit kind that has one. Feed, product, the
 /// energy boundaries, the splitter and the logical blocks have none and
 /// keep project drawings ([`fallback_code`]).
-pub const TRACED: [TracedSymbol; 48] = [
+pub const TRACED: [TracedSymbol; 51] = [
     traced!(Mixer, "s4-x2673-in-line-static-mixer",
         pipes: ["path3552", "path3554"], stubs: []),
     // Heater and cooler: the process line crosses the exchanger; the
@@ -398,6 +398,11 @@ pub const TRACED: [TracedSymbol; 48] = [
     traced!(Dryer, "s4-c0046-drier-general"),
     traced!(Granulator, "s4-x8057-pelletizing-disc"),
     traced!(SolidsWasher, "s3-x8124-separator-scrubber-wet-type"),
+    traced!(CalciumLooping, "s1-x8014-column-with-fluidized-bed",
+        pipes: ["path4392", "path4394", "path4406", "path4408"], stubs: []),
+    traced!(Carbonator, "s1-x8014-column-with-fluidized-bed",
+        pipes: ["path4392", "path4394", "path4406", "path4408"], stubs: []),
+    traced!(Calciner, "s2-2533-furnace", pipes: ["path2130"], stubs: []),
 ];
 
 /// Short code drawn in the box of a kind without a reference symbol:

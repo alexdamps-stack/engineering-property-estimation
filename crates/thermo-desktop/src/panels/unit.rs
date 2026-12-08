@@ -135,6 +135,9 @@ pub(super) fn unit_properties(
                         }
                     }
                 });
+                if let UnitSpec::ParticleFeed(feed) = &mut spec {
+                    super::spec::particles::populations(ui, feed, u, components);
+                }
             }
         });
     }
@@ -193,7 +196,11 @@ pub(super) fn unit_properties(
             );
         }
     }
-    if unit.kind == UnitKind::Feed {
+    if ed
+        .fs
+        .unit(id)
+        .is_some_and(|unit| unit.spec.requires_carrier_composition())
+    {
         feed_composition(ui, ed, id);
     }
 
@@ -251,7 +258,23 @@ pub(super) fn unit_properties(
         spreadsheet::show_values(ui, ed, id, &calculator.sheet);
     } else {
         sections.show(ui, RESULTS, false, |ui| {
-            unit_results(ui, ed, id, *status, fingerprints)
+            unit_results(ui, ed, id, *status, fingerprints);
+            if unit.kind == UnitKind::Product
+                && let Some(inlet) = ed.fs.stream_at(PortRef::new(id, 0))
+                && let Some((status, result)) =
+                    super::presentation::stream_result(ed, inlet.id, fingerprints)
+                && !result.particle_populations.is_empty()
+            {
+                let stale = status == ItemStatus::Stale;
+                let u = ed.display();
+                ui.label("Product mass flow");
+                result_value(
+                    ui,
+                    format_quantity(u, Quantity::MassFlow, result.mass_flow_kg_s),
+                    stale,
+                );
+                super::stream::particle_results(ui, result, u, stale);
+            }
         });
     }
     ui.add_space(12.0);
@@ -414,6 +437,146 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         if let Some(p) = &r.provenance {
             result_value(ui, format!("Model {} ({})", p.model, p.model_version), stale);
         }
+        if let Some(looping) = r.calcium_looping {
+            inspector_grid(ui, ("calcium_looping_results", id)).show(ui, |ui| {
+                for (label, value, quantity) in [
+                    ("Carbonation extent", looping.carbonation_mol_s, Quantity::MolarFlow),
+                    ("Calcination extent", looping.regeneration_mol_s, Quantity::MolarFlow),
+                    ("Sulfation extent", looping.sulfation_mol_s, Quantity::MolarFlow),
+                    ("Fresh CaO", looping.makeup_cao_mol_s, Quantity::MolarFlow),
+                    ("Recycle CaO", looping.recycle_mol_s[0], Quantity::MolarFlow),
+                    ("Recycle CaCO₃", looping.recycle_mol_s[1], Quantity::MolarFlow),
+                    ("Recycle CaSO₄", looping.recycle_mol_s[2], Quantity::MolarFlow),
+                    ("Purge CaO", looping.purge_mol_s[0], Quantity::MolarFlow),
+                    ("Purge CaCO₃", looping.purge_mol_s[1], Quantity::MolarFlow),
+                    ("Purge CaSO₄", looping.purge_mol_s[2], Quantity::MolarFlow),
+                    ("Carbonator duty", looping.carbonator_duty_w, Quantity::Duty),
+                    ("Calciner duty", looping.calciner_duty_w, Quantity::Duty),
+                    ("Gas cooling duty", looping.gas_cooling_duty_w, Quantity::Duty),
+                ] {
+                    ui.label(label);
+                    quantity_readout(ui, u, quantity, value, stale);
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some(separation) = &r.solids_separation {
+            let wet = separation.wet_collection.as_ref();
+            if let Some(collection) = wet.map(|r| &r.gas).or(separation.dry_collection.as_ref()) {
+                ui.strong(if wet.is_some() { "Wet gas collection" } else { "Dry gas collection" });
+                inspector_grid(ui, ("dry_collection", id)).show(ui, |ui| {
+                    for (label, value, quantity) in [
+                        ("Gas pressure drop", Some(collection.pressure_drop_pa), Quantity::PressureDrop),
+                        ("Inlet gas velocity", collection.inlet_velocity_m_s, Quantity::Velocity),
+                        ("Inlet dust concentration", Some(collection.inlet_dust_kg_m3), Quantity::DustConcentration),
+                        ("Outlet fines flow", Some(collection.outlet_fines_kg_s), Quantity::MassFlow),
+                        ("Outlet fines concentration", Some(collection.outlet_fines_kg_m3), Quantity::DustConcentration),
+                    ] {
+                        if let Some(value) = value {
+                            ui.label(label);
+                            quantity_readout(ui, u, quantity, value, stale);
+                            ui.end_row();
+                        }
+                    }
+                    if let Some(wet) = wet {
+                        for (label, flow) in [
+                            ("Water evaporated", wet.water_evaporated_kg_s),
+                            ("Stack liquor mist", wet.liquor_mist_kg_s),
+                            ("Slurry liquor", wet.slurry_liquor_kg_s),
+                        ] {
+                            ui.label(label);
+                            quantity_readout(ui, u, Quantity::MassFlow, flow, stale);
+                            ui.end_row();
+                        }
+                    }
+                    for (population, by_constituent) in &collection.capture_by_bin {
+                        for (constituent, grades) in by_constituent {
+                            for (bin, &fraction) in grades.iter().enumerate() {
+                                ui.label(format!("{population} · {constituent} · bin {} capture", bin + 1));
+                                quantity_readout(ui, u, Quantity::Fraction, fraction, stale);
+                                ui.end_row();
+                            }
+                        }
+                    }
+                });
+            }
+            let recovered = match kind {
+                Some(UnitKind::Screen) => "oversize",
+                Some(UnitKind::Hydrocyclone) => "underflow",
+                Some(UnitKind::RotaryFilter) => "cake",
+                Some(UnitKind::VenturiScrubber) => "slurry",
+                _ => "solids outlet",
+            };
+            ui.label(format!("Dry mass recovery to {recovered}"));
+            inspector_grid(ui, ("solids_recovery", id)).show(ui, |ui| {
+                for (label, fraction) in [("Overall", separation.dry_recovery_fraction)]
+                    .into_iter()
+                    .chain(
+                        separation
+                            .constituent_recovery_fractions
+                            .iter()
+                            .map(|(name, fraction)| (name.as_str(), *fraction)),
+                    )
+                {
+                    ui.label(label);
+                    if let Some(fraction) = fraction {
+                        quantity_readout(ui, u, Quantity::Fraction, fraction, stale);
+                    } else {
+                        result_value(ui, "Undefined at zero feed dry mass", stale);
+                    }
+                    ui.end_row();
+                }
+            });
+            let labels: &[(usize, &str)] = match kind {
+                Some(UnitKind::Screen) => &[(0, "Feed"), (1, "Oversize"), (2, "Undersize")],
+                Some(UnitKind::Hydrocyclone) => &[(0, "Feed"), (1, "Overflow"), (2, "Underflow")],
+                Some(UnitKind::RotaryFilter) => &[(0, "Feed"), (1, "Filtrate"), (2, "Cake")],
+                Some(UnitKind::Centrifuge) => &[(0, "Feed"), (1, "Centrate"), (2, "Solids outlet")],
+                Some(UnitKind::VenturiScrubber) => &[(0, "Gas inlet"), (2, "Gas outlet"), (3, "Slurry")],
+                _ if separation.dry_collection.is_some() => &[(0, "Feed"), (1, "Gas outlet"), (2, "Solids outlet")],
+                _ => &[(0, "Feed"), (1, "Fluid outlet"), (2, "Solids outlet")],
+            };
+            for &(port, label) in labels {
+                if let Some(stream) = ed.fs.stream_at(PortRef::new(id, port))
+                    && let Some(result) = ed.result_values().and_then(|r| r.streams.get(&stream.id))
+                {
+                    ui.push_id(("solids_distribution", port), |ui| {
+                        ui.strong(label);
+                        if result.particle_populations.is_empty() {
+                            result_value(ui, "No particle populations", stale);
+                        } else {
+                            super::stream::particle_results(ui, result, u, stale);
+                        }
+                    });
+                }
+            }
+        }
+        if let Some(stage) = r.calcium_stage {
+            inspector_grid(ui, ("calcium_stage_results", id)).show(ui, |ui| {
+                if kind == Some(UnitKind::Carbonator) {
+                    for (label, value) in [
+                        ("Carbonation extent", stage.carbonation_mol_s),
+                        ("Sulfation extent", stage.sulfation_mol_s),
+                    ] {
+                        ui.label(label);
+                        quantity_readout(ui, u, Quantity::MolarFlow, value, stale);
+                        ui.end_row();
+                    }
+                } else {
+                    ui.label("Calcination extent");
+                    quantity_readout(ui, u, Quantity::MolarFlow, stage.regeneration_mol_s, stale);
+                    ui.end_row();
+                }
+                for (label, value) in [
+                    ("Vessel duty", stage.vessel_duty_w),
+                    ("Gas conditioning duty", stage.gas_conditioning_duty_w),
+                ] {
+                    ui.label(label);
+                    quantity_readout(ui, u, Quantity::Duty, value, stale);
+                    ui.end_row();
+                }
+            });
+        }
         if let Some(solution) = r.balance_solve {
             inspector_grid(ui, ("balance_solve_results", id)).show(ui, |ui| {
                 for (label, value) in [
@@ -484,6 +647,10 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             | UnitKind::Tank
                             | UnitKind::AirCooler
                             | UnitKind::FiredHeater
+                            | UnitKind::CalciumLooping
+                            | UnitKind::Carbonator
+                            | UnitKind::Calciner
+                            | UnitKind::Dryer
                     )
                 ) {
                     ui.label(if kind == Some(UnitKind::AirCooler) {
@@ -907,7 +1074,70 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     );
                     ui.end_row();
                 }
+                if let Some(balance) = &r.particle_balance {
+                    ui.label("Scaled particle balance residual");
+                    result_value(
+                        ui,
+                        RichText::new(u.decimal().format(format_residual(balance.max_scaled_residual))).small(),
+                        stale,
+                    );
+                    ui.end_row();
+                    if r.audit_residuals.is_some() && !stale {
+                        for population in &balance.populations {
+                            ui.label(&population.name);
+                            ui.label("Mass residuals (out minus in)");
+                            ui.end_row();
+                            for (id, masses) in &population.dry_kg_s {
+                                for (index, &mass) in masses.iter().enumerate() {
+                                    let label = if population.mesh_edges_m.is_empty() {
+                                        format!("{id} dry bulk")
+                                    } else {
+                                        format!("{id} dry class {}", index + 1)
+                                    };
+                                    ui.label(label);
+                                    quantity_readout(ui, u, Quantity::MassFlow, mass, false);
+                                    ui.end_row();
+                                }
+                            }
+                            for (id, &mass) in &population.retained_liquid_kg_s {
+                                ui.label(format!("{id} retained liquid"));
+                                quantity_readout(ui, u, Quantity::MassFlow, mass, false);
+                                ui.end_row();
+                            }
+                        }
+                    }
+                }
             });
+        if let Some(c) = r.crystallization {
+            egui::Grid::new("crystallization_performance").show(ui, |ui| {
+                ui.label("New dry KCl crystals");
+                quantity_readout(ui, u, Quantity::MassFlow, c.new_crystals_kg_s, stale);
+                ui.end_row();
+                ui.label("Dry KCl seed feed");
+                quantity_readout(ui, u, Quantity::MassFlow, c.dry_seed_feed_kg_s, stale);
+                ui.end_row();
+                if let Some(w) = c.mother_liquor_kcl_mass_fraction {
+                    ui.label("Mother liquor KCl mass fraction");
+                    quantity_readout(ui, u, Quantity::Fraction, w, stale);
+                    ui.end_row();
+                }
+                if let Some(d) = c.seed_diameter_growth_m {
+                    ui.label("Seed diameter increase");
+                    quantity_readout(ui, u, Quantity::ParticleDiameter, d, stale);
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some(granulation) = r.granulation {
+            egui::Grid::new("granulation_performance").show(ui, |ui| {
+                ui.label("Rated granulation residence time");
+                quantity_readout(ui, u, Quantity::Time, granulation.residence_s, stale);
+                ui.end_row();
+                ui.label("Outlet/inlet particle count");
+                quantity_readout(ui, u, Quantity::Fraction, granulation.count_ratio, stale);
+                ui.end_row();
+            });
+        }
         if let Some(reaction) = &r.reaction {
             reactor_tables(ui, reaction, u, status);
         }

@@ -1166,6 +1166,7 @@ fn product(
         }],
     };
     Ok(MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: flow,
         state: Some(EquilibriumState {
             temperature_k,

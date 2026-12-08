@@ -1,6 +1,7 @@
 //! Explicit tear streams and bounded direct substitution for cyclic networks.
 use crate::engine::{
-    PassInputs, RecyclePassCache, empty, molar_thermal_scale, validate_empty_thermal_spec,
+    BalanceReaction, PassInputs, RecyclePassCache, empty, molar_thermal_scale,
+    validate_empty_thermal_spec,
 };
 use crate::units::simple_logical::PackageRegions;
 use crate::{
@@ -19,7 +20,7 @@ type SeedInputs = BTreeMap<UnitId, Vec<(UnitId, Option<StreamId>)>>;
 #[derive(Debug, Clone, Copy)]
 pub struct RecycleOptions {
     pub maximum_iterations: usize,
-    /// Maximum scaled mismatch in component flows, energy flow, T, p, h and x.
+    /// Maximum scaled mismatch in component flows, particle inventories, energy flow, T, p, h and x.
     /// Denominators are max(|old|, |new|, 1 SI unit); energy flow and h also
     /// use the larger thermal scale n·cp·T (cp·T) as a floor, so the target
     /// does not depend on the caloric reference point. x uses absolute error.
@@ -234,7 +235,10 @@ impl Flowsheet {
         let mut seed_feeds = BTreeMap::new();
         for &id in &ids {
             let stream = self.stream(id).expect("tear stream");
-            if self.unit(stream.to.unit).expect("tear inlet unit").kind == UnitKind::Mixer {
+            let destination = self.unit(stream.to.unit).expect("tear inlet unit");
+            if destination.kind == UnitKind::Mixer
+                || (destination.kind == UnitKind::Carbonator && stream.to.port == 1)
+            {
                 guesses.insert(id, empty());
                 continue;
             }
@@ -264,7 +268,7 @@ impl Flowsheet {
             let guess = self.initial_tear_guess(
                 stream,
                 &feed_unit.spec,
-                &feeds[&feed],
+                feeds.get(&feed),
                 package,
                 &mut progress,
             )?;
@@ -293,7 +297,7 @@ impl Flowsheet {
                     let guess = self.initial_tear_guess(
                         stream,
                         initial.effective_spec(feed_unit),
-                        &feeds[&feed],
+                        feeds.get(&feed),
                         package,
                         &mut progress,
                     )?;
@@ -315,17 +319,25 @@ impl Flowsheet {
         &self,
         stream: &Stream,
         spec: &UnitSpec,
-        composition: &thermo_types::Composition,
+        composition: Option<&thermo_types::Composition>,
         package: &dyn FlowsheetPackage,
         progress: &mut impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<MaterialStream, SolveError> {
         let id = stream.id;
-        let UnitSpec::Feed {
-            temperature_k: Some(t),
-            pressure_pa: Some(p),
-            molar_flow_mol_s: Some(n),
-        } = *spec
-        else {
+        if let UnitSpec::ParticleFeed(feed) = spec {
+            return feed
+                .solve(package, composition)
+                .map_err(|e| error(format!("{id}: recycle initialization: {e}")));
+        }
+        let inputs = match spec {
+            UnitSpec::Feed {
+                temperature_k,
+                pressure_pa,
+                molar_flow_mol_s,
+            } => temperature_k.zip(*pressure_pa).zip(*molar_flow_mol_s),
+            _ => None,
+        };
+        let Some(((t, p), n)) = inputs else {
             return Err(error(format!(
                 "{id}: automatic recycle initialization needs temperature, pressure and flow on the upstream feed; supply explicit tear states"
             )));
@@ -359,6 +371,8 @@ impl Flowsheet {
             } if stream.from.port == 3 => t,
             _ => t,
         };
+        let composition =
+            composition.ok_or_else(|| error(format!("{id}: missing upstream feed composition")))?;
         let z: Vec<_> = composition.entries().iter().map(|(_, x)| *x).collect();
         if progress(SolveProgress {
             iteration: 0,
@@ -374,6 +388,7 @@ impl Flowsheet {
             .tp(&z, t, p)
             .map_err(|e| error(format!("{id}: recycle initialization: {e}")))?;
         Ok(MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: n,
             state: Some(state),
         })
@@ -463,18 +478,59 @@ impl Flowsheet {
                     "{id}: tear flow must be finite and nonnegative"
                 )));
             }
+            let check_reference = guess.has_flowing_particles() && guess.molar_flow_mol_s > 0.0;
+            let validate_reference =
+                |carrier: &property_packages::EquilibriumState| -> Result<(), SolveError> {
+                    if check_reference {
+                        crate::particles::require_particle_carrier_reference(carrier).map_err(
+                            |e| error(format!("{id}: invalid tear starting state: {e}")),
+                        )?;
+                    }
+                    Ok(())
+                };
             let state = match &guess.state {
-                Some(s) => Some(
-                    package
+                Some(s) => {
+                    validate_reference(s)?;
+                    let state = package
                         .ph(&s.mole_fractions, s.pressure_pa, s.enthalpy())
-                        .map_err(|e| error(format!("{id}: invalid tear starting state: {e}")))?,
-                ),
+                        .map_err(|e| error(format!("{id}: invalid tear starting state: {e}")))?;
+                    validate_reference(&state)?;
+                    Some(state)
+                }
                 None if guess.molar_flow_mol_s == 0.0 => None,
                 None => return Err(error(format!("{id}: positive tear flow requires a state"))),
             };
+            let mut names = BTreeSet::new();
+            let particles = guess
+                .particles
+                .iter()
+                .map(|population| {
+                    let spec = &population.specification;
+                    if spec.name.trim().is_empty()
+                        || !names.insert(spec.name.trim())
+                        || !spec.is_valid()
+                    {
+                        return Err(error(format!(
+                            "{id}: invalid particle inventory in tear starting state"
+                        )));
+                    }
+                    let pressure = population
+                        .retained_state
+                        .as_ref()
+                        .or(state.as_ref())
+                        .map(|s| s.pressure_pa);
+                    spec.solve(package, pressure).map_err(|e| {
+                        error(format!(
+                            "{id}: invalid tear starting state: {}: {e}",
+                            spec.name
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?;
             tears.insert(
                 id,
                 MaterialStream {
+                    particles,
                     molar_flow_mol_s: guess.molar_flow_mol_s,
                     state,
                 },
@@ -649,7 +705,7 @@ impl Flowsheet {
                 .map(|_| crate::reaction::Chemistry::of(package))
                 .transpose()
                 .map_err(|e| error(format!("{}: {e}", u.name)))?;
-            let balance = crate::engine::balance(
+            let balance = crate::engine::balance_on_basis(
                 &inputs,
                 &outputs,
                 unit.duty_w,
@@ -658,7 +714,17 @@ impl Flowsheet {
                     .map_or(0.0, |b| b.potential_energy_change_w),
                 unit.material_exchange.as_ref(),
                 package.component_ids().len(),
-                terms.as_ref().zip(chemistry.as_ref()),
+                terms
+                    .as_ref()
+                    .zip(chemistry.as_ref())
+                    .map(|(terms, chemistry)| BalanceReaction::Fluid(terms, chemistry))
+                    .or_else(|| {
+                        unit.balance
+                            .as_ref()
+                            .and_then(|b| b.particle_reaction.as_ref())
+                            .map(BalanceReaction::Particles)
+                    }),
+                crate::engine::BalanceBasis::for_unit(u.kind, package),
             );
             match balance {
                 Ok(balance) => unit.balance = Some(balance),
@@ -697,6 +763,45 @@ fn mismatch(a: &MaterialStream, b: &MaterialStream, count: usize) -> f64 {
     {
         r = r.max(scaled(x, y));
     }
+    if a.has_flowing_particles() || b.has_flowing_particles() {
+        let mut particles = crate::particles::ParticleBalance::default();
+        let inventory = particles
+            .add(a, false)
+            .and_then(|_| particles.add(b, true))
+            .and_then(|_| particles.finish());
+        let Ok((_, mass_residual)) = inventory else {
+            return f64::INFINITY;
+        };
+        r = r.max(mass_residual);
+        for old in a.particles.iter().filter(|p| p.has_flow()) {
+            let Some(new) = b
+                .particles
+                .iter()
+                .find(|p| p.specification.name == old.specification.name && p.has_flow())
+            else {
+                continue;
+            };
+            let thermal_floor = old.thermal_scale_w().max(new.thermal_scale_w());
+            r = r
+                .max(scaled(
+                    old.specification.temperature_k,
+                    new.specification.temperature_k,
+                ))
+                .max(scaled_by(
+                    old.dry_enthalpy_flow_w,
+                    new.dry_enthalpy_flow_w,
+                    thermal_floor,
+                ))
+                .max(scaled_by(
+                    old.retained_enthalpy_flow_w,
+                    new.retained_enthalpy_flow_w,
+                    thermal_floor,
+                ));
+            if let (Some(old), Some(new)) = (&old.retained_state, &new.retained_state) {
+                r = r.max(scaled(old.pressure_pa, new.pressure_pa));
+            }
+        }
+    }
     if a.molar_flow_mol_s == 0.0 && b.molar_flow_mol_s == 0.0 {
         return r;
     }
@@ -716,5 +821,41 @@ fn mismatch(a: &MaterialStream, b: &MaterialStream, count: usize) -> f64 {
             r
         }
         _ => f64::INFINITY,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DryConstituentSpec, ParticlePopulation, ParticlePopulationSpec};
+
+    #[test]
+    fn equal_bulk_mass_and_energy_do_not_hide_exchanged_classes() {
+        let stream = |class_mass_kg_s| MaterialStream {
+            particles: vec![ParticlePopulation {
+                specification: ParticlePopulationSpec {
+                    name: "solids".into(),
+                    temperature_k: 298.15,
+                    mesh_edges_m: vec![0.0, 0.001, 0.002],
+                    dry_constituents: vec![DryConstituentSpec {
+                        component: "mineral".into(),
+                        class_mass_kg_s,
+                        properties: None,
+                    }],
+                    retained_liquid_kg_s: BTreeMap::new(),
+                },
+                dry_properties: BTreeMap::new(),
+                dry_enthalpy_flow_w: 0.0,
+                retained_enthalpy_flow_w: 0.0,
+                retained_state: None,
+            }],
+            ..empty()
+        };
+        let old = stream(vec![0.75, 0.25]);
+        let new = stream(vec![0.25, 0.75]);
+        assert_eq!(old.mass_flow_kg_s(), new.mass_flow_kg_s());
+        assert_eq!(old.enthalpy_flow_w(), new.enthalpy_flow_w());
+        assert!((mismatch(&old, &new, 0) - 2.0 / 3.0).abs() < 1e-14);
+        assert_eq!(mismatch(&old, &old, 0), 0.0);
     }
 }

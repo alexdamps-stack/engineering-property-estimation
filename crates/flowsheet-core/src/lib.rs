@@ -24,6 +24,7 @@ mod engine;
 mod flowsheet;
 pub mod liquid_volume;
 mod numerics;
+mod particles;
 mod reaction;
 mod reactors;
 mod recycle;
@@ -33,6 +34,7 @@ mod utility;
 
 pub use edit::{EditHistory, UnitClipboard};
 pub use engine::*;
+pub use particles::*;
 pub use reaction::{ReactionBalance, ReactionComponentFlow, ReactionDetail, ReactionTerms};
 pub use recycle::*;
 pub use utility::UtilityService;

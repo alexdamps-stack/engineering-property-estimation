@@ -23,6 +23,7 @@ mod column_reference_catalog;
 pub(super) mod columns;
 mod heat_transport;
 mod multiphase;
+pub(super) mod particles;
 mod reactors;
 mod rotating;
 mod simple_logical;
@@ -129,6 +130,37 @@ pub(super) fn spec_form(
     fs: &Flowsheet,
 ) {
     let components = package.map_or(&[][..], |p| p.components.as_slice());
+    if kind == UnitKind::Feed {
+        let current = usize::from(matches!(spec, UnitSpec::ParticleFeed(_)));
+        match (
+            choice(ui, "Feed material", current, &["Fluid", "Particles"]),
+            &*spec,
+        ) {
+            (
+                Some(1),
+                UnitSpec::Feed {
+                    temperature_k,
+                    pressure_pa,
+                    molar_flow_mol_s,
+                },
+            ) => {
+                *spec = UnitSpec::ParticleFeed(flowsheet_core::ParticleFeedSpec {
+                    carrier_temperature_k: *temperature_k,
+                    pressure_pa: *pressure_pa,
+                    carrier_molar_flow_mol_s: molar_flow_mol_s.unwrap_or_default(),
+                    populations: vec![particles::new_population("Particles 1".into())],
+                });
+            }
+            (Some(0), UnitSpec::ParticleFeed(feed)) => {
+                *spec = UnitSpec::Feed {
+                    temperature_k: feed.carrier_temperature_k,
+                    pressure_pa: feed.pressure_pa,
+                    molar_flow_mol_s: Some(feed.carrier_molar_flow_mol_s),
+                };
+            }
+            _ => {}
+        }
+    }
     match spec {
         UnitSpec::Product | UnitSpec::EnergySink => {}
         UnitSpec::EnergySource { duty } => {
@@ -162,6 +194,7 @@ pub(super) fn spec_form(
         UnitSpec::Columns(s) => columns::form(ui, s, u, components),
         UnitSpec::Multiphase(s) => multiphase::form(ui, s, u),
         UnitSpec::Solids(s) => solids::form(ui, s, u),
+        UnitSpec::ParticleFeed(feed) => particles::carrier_fields(ui, feed, u),
         UnitSpec::Feed {
             temperature_k,
             pressure_pa,

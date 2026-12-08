@@ -1,0 +1,71 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "KCl-Brine",
+    "components": ["water", "potassium_chloride"],
+    "kij": [],
+    "ph_minimum_temperature_k": 298.15,
+    "ph_maximum_temperature_k": 308.15
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Pre-cooled brine and KCl seeds",
+      "spec": {
+        "type": "particle_feed",
+        "feed": {
+          "carrier_temperature_k": 298.15,
+          "pressure_pa": 100000,
+          "carrier_molar_flow_mol_s": 60.50847203605297,
+          "populations": [
+            {
+              "name": "KCl seeds",
+              "temperature_k": 298.15,
+              "mesh_edges_m": [0.0001, 0.0002, 0.0003],
+              "dry_constituents": [
+                {"component": "potassium_chloride", "class_mass_kg_s": [0.06, 0.04]}
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "kind": "crystallizer",
+      "tag": "Isothermal KCl crystallizer",
+      "spec": {
+        "type": "solids",
+        "unit": {"kind": "crystallizer", "outlet_temperature_k": 298.15, "grow_sized_seeds": true}
+      }
+    },
+    {"id": 3, "kind": "product", "tag": "Vapor port", "spec": {"type": "product"}},
+    {"id": 4, "kind": "product", "tag": "KCl slurry", "spec": {"type": "product"}},
+    {
+      "id": 5,
+      "kind": "energy_source",
+      "tag": "Calculated heat exchange",
+      "spec": {"type": "energy_source", "duty": "calculated"}
+    }
+  ],
+  "streams": [
+    {"id": 1, "name": "Seeded brine", "from": {"unit": 1, "port": 0}, "to": {"unit": 2, "port": 0}},
+    {"id": 2, "name": "Absent vapor", "from": {"unit": 2, "port": 1}, "to": {"unit": 3, "port": 0}},
+    {"id": 3, "name": "Crystallizer slurry", "from": {"unit": 2, "port": 2}, "to": {"unit": 4, "port": 0}},
+    {"id": 4, "name": "Signed crystallization duty", "from": {"unit": 5, "port": 0}, "to": {"unit": 2, "port": 3}}
+  ],
+  "feeds": [
+    {"unit": 1, "mole_fractions": [0.9173669433096768, 0.08263305669032318]}
+  ],
+  "layout": [
+    {"unit": 1, "x": 0, "y": 0},
+    {"unit": 2, "x": 290, "y": 0},
+    {"unit": 3, "x": 560, "y": -115},
+    {"unit": 4, "x": 560, "y": 95},
+    {"unit": 5, "x": 290, "y": 195}
+  ],
+  "display": {"unit_set": "process_metric"},
+  "results": null
+}

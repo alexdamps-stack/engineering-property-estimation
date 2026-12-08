@@ -347,6 +347,7 @@ fn coupled_fractionators_match_the_simultaneous_reference_and_once_through_case(
                     &[(
                         tear,
                         MaterialStream {
+                            particles: Vec::new(),
                             molar_flow_mol_s: 0.0,
                             state: None,
                         },

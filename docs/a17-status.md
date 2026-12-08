@@ -900,6 +900,30 @@ Clapeyron generator.
 
 ## Solids
 
-Solids handling (#198–#211) is deferred. The desktop add palette omits the
-Solids category and its 14 units. Projects containing those units still
-load, display and save with their existing kinds, ports and specifications.
+All 14 kinds are available in the Solids palette. Saved drawn-only records
+retain their kinds and ports and require calculation inputs before solving.
+The [implementation plan](solids-implementation-plan.md#acceptance-status)
+records the acceptance evidence and outstanding qualification.
+
+| Kind | Issue | Calculation available |
+|---|---|---|
+| Cyclone | #198 | Geometry-based screening grade and pressure loss. [Dry collection](dry-particulate-collection.md) |
+| Hydrocyclone | #199 | Specified dry solids and liquor recovery. [Slurry treatment](slurry-purge-treatment.md) |
+| Baghouse | #200 | Specified grade and pressure loss. [Dry collection](dry-particulate-collection.md) |
+| Rotary vacuum filter | #201 | Specified dry recovery and retained cake liquor. [Slurry treatment](slurry-purge-treatment.md) |
+| Solids separator | #202 | Specified bulk dry recovery. [Particle material streams](particle-material-streams.md#specified-solids-separator-and-screen) |
+| Crystallizer | #203 | Isothermal binary KCl precipitation with bulk product or geometric seed growth. [KCl limits and evidence](solids-size-change.md#binary-kcl-and-water) |
+| Centrifuge | #204 | Specified dry recovery and retained cake liquor. [Slurry treatment](slurry-purge-treatment.md) |
+| Electrostatic precipitator | #205 | Specified grade and pressure loss. [Dry collection](dry-particulate-collection.md) |
+| Venturi scrubber | #206 | Specified particulate capture, pressure loss, water evaporation and liquor mist carryover. [Wet collection](wet-particulate-collection.md) |
+| Crusher | #207 | Specified conservative breakage matrix or calibrated dolomite jaw-gradation interpolation. [Size-change evidence](../validation/solids/size-change-evidence/README.md) |
+| Screen | #208 | Specified oversize recovery by size class. [Particle material streams](particle-material-streams.md#specified-solids-separator-and-screen) |
+| Dryer | #209 | Specified water evaporation into the carrier gas with duty. [Slurry treatment](slurry-purge-treatment.md) |
+| Granulator | #210 | Constant-kernel contact-time calculation and re-rating for a specified count ratio. The glass-bead benchmark rejected the model for physical prediction. [Size-change evidence](../validation/solids/size-change-evidence/README.md) |
+| Solids washer | #211 | Complete-mix wash with specified retained cake liquor. [Slurry treatment](slurry-purge-treatment.md) |
+
+The [calcium-looping screening unit](../examples/stress-tests/calcium-looping.md)
+tracks CaO, CaCO₃ and CaSO₄ internally and exposes gas and energy ports. The
+connectable carbonator and calciner expose the dry bulk sorbent circuit, including
+fresh makeup, recycle and purge. The wet train also uses a specified mist
+separator.

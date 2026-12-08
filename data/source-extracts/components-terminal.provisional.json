@@ -1,0 +1,358 @@
+{
+  "schema": "a2-source-extract-provisional-v1",
+  "version": "2026-12-07.1",
+  "status": "Molecular data for cubic screening. No mixture or experimental qualification.",
+  "sources": [
+    {
+      "id": "chemsep",
+      "url": "https://raw.githubusercontent.com/DanWBR/dwsim/1abf72d1b6b41d3e9a8cc770d3cc4e8fc76e5766/DWSIM.Thermodynamics/Assets/Databases/chemsep1.xml",
+      "sha256": "31e72c40b2b3b084161314c3262e227fcdd773c0bf2070bacbae9c5da203533f",
+      "notice": "ChemSep v8.3 via DWSIM, Artistic-2.0 (ChemSep-LICENSE.txt)"
+    },
+    {
+      "id": "psrk",
+      "url": "https://raw.githubusercontent.com/CalebBell/chemicals/7fca9acf7708e2a646bc04d2b6f6996d0325e77d/chemicals/Critical%20Properties/Appendix%20to%20PSRK%20Revision%204.tsv",
+      "sha256": "8193e7c2279326784e0acb9454d79173961f1d69c09ee5291f7742e774058db7",
+      "notice": "PSRK Revision 4 appendix via chemicals 1.5.2 (chemicals-LICENSE.txt)"
+    },
+    {
+      "id": "poling",
+      "url": "https://raw.githubusercontent.com/CalebBell/chemicals/7fca9acf7708e2a646bc04d2b6f6996d0325e77d/chemicals/Heat%20Capacity/PolingDatabank.tsv",
+      "sha256": "9c707a81eb8896afc32cae53222b5596dabf98f318f6f26d97193016fe8f436b",
+      "notice": "Poling et al., The Properties of Gases and Liquids, 5th ed., via chemicals 1.5.2 (chemicals-LICENSE.txt)"
+    },
+    {
+      "id": "yaws",
+      "url": "https://raw.githubusercontent.com/CalebBell/chemicals/7fca9acf7708e2a646bc04d2b6f6996d0325e77d/chemicals/Reactions/Yaws%20Hf%20S0%20(g).tsv",
+      "sha256": "712cf834fc9676eacb00c7079510369ecbbf9cd39258b1fade0014ba3b89b2d7",
+      "notice": "Yaws, Thermophysical Properties of Chemicals and Hydrocarbons, 2nd ed., via chemicals 1.5.2 (chemicals-LICENSE.txt)"
+    }
+  ],
+  "components": [
+    {
+      "id": "ammonia",
+      "cas": "7664-41-7",
+      "formula": "NH3",
+      "source_name": "Ammonia",
+      "constants": {
+        "source": "chemsep",
+        "chemsep_library_index": 1911,
+        "critical_temperature_K": 405.4,
+        "critical_pressure_Pa": 11353000.0,
+        "acentric_factor": 0.256,
+        "molar_mass_kg_per_mol": 0.01703052
+      },
+      "ideal_gas": {
+        "source": "poling",
+        "species": "Ammonia",
+        "correlation": "NASA7",
+        "temperature_breaks_K": [
+          200.0,
+          1000.0,
+          1000.0
+        ],
+        "coefficients": [
+          [
+            4.238,
+            -0.004215,
+            2.041e-05,
+            -2.126e-08,
+            7.61e-12,
+            -6738.617032783116,
+            -0.43797704039536
+          ],
+          [
+            4.238,
+            -0.004215,
+            2.041e-05,
+            -2.126e-08,
+            7.61e-12,
+            -6738.617032783116,
+            -0.43797704039536
+          ]
+        ],
+        "source_correlation": {
+          "name": "Poling polynomial cp/R",
+          "temperature_range_K": [
+            50.0,
+            1000.0
+          ],
+          "coefficients": [
+            4.238,
+            -0.004215,
+            2.041e-05,
+            -2.126e-08,
+            7.61e-12
+          ]
+        },
+        "formation": {
+          "source": "yaws",
+          "temperature_K": 298.15,
+          "pressure_Pa": 100000.0,
+          "enthalpy_J_per_mol": -45900.0,
+          "absolute_entropy_J_per_mol_K": 192.78
+        }
+      }
+    },
+    {
+      "id": "methylcyclohexane",
+      "cas": "108-87-2",
+      "formula": "C7H14",
+      "source_name": "Methylcyclohexane",
+      "constants": {
+        "source": "chemsep",
+        "chemsep_library_index": 138,
+        "critical_temperature_K": 572.19,
+        "critical_pressure_Pa": 3471000.0,
+        "acentric_factor": 0.235,
+        "molar_mass_kg_per_mol": 0.09818607
+      },
+      "ideal_gas": {
+        "source": "poling",
+        "species": "Methylcyclohexane",
+        "correlation": "NASA7",
+        "temperature_breaks_K": [
+          200.0,
+          1000.0,
+          1000.0
+        ],
+        "coefficients": [
+          [
+            3.148,
+            0.018438,
+            0.00013624,
+            -1.8793e-07,
+            7.364e-11,
+            -21231.275073938104,
+            13.339605504579342
+          ],
+          [
+            3.148,
+            0.018438,
+            0.00013624,
+            -1.8793e-07,
+            7.364e-11,
+            -21231.275073938104,
+            13.339605504579342
+          ]
+        ],
+        "source_correlation": {
+          "name": "Poling polynomial cp/R",
+          "temperature_range_K": [
+            50.0,
+            1000.0
+          ],
+          "coefficients": [
+            3.148,
+            0.018438,
+            0.00013624,
+            -1.8793e-07,
+            7.364e-11
+          ]
+        },
+        "formation": {
+          "source": "yaws",
+          "temperature_K": 298.15,
+          "pressure_Pa": 100000.0,
+          "enthalpy_J_per_mol": -154700.0,
+          "absolute_entropy_J_per_mol_K": 343.5
+        }
+      }
+    },
+    {
+      "id": "toluene",
+      "cas": "108-88-3",
+      "formula": "C7H8",
+      "source_name": "Toluene",
+      "constants": {
+        "source": "chemsep",
+        "chemsep_library_index": 502,
+        "critical_temperature_K": 591.75,
+        "critical_pressure_Pa": 4108000.0,
+        "acentric_factor": 0.264,
+        "molar_mass_kg_per_mol": 0.09213843
+      },
+      "ideal_gas": {
+        "source": "poling",
+        "species": "Toluene",
+        "correlation": "NASA7",
+        "temperature_breaks_K": [
+          200.0,
+          1000.0,
+          1000.0
+        ],
+        "coefficients": [
+          [
+            3.866,
+            0.003558,
+            0.00013356,
+            -1.8659e-07,
+            7.69e-11,
+            3879.3190724684073,
+            11.089535622816456
+          ],
+          [
+            3.866,
+            0.003558,
+            0.00013356,
+            -1.8659e-07,
+            7.69e-11,
+            3879.3190724684073,
+            11.089535622816456
+          ]
+        ],
+        "source_correlation": {
+          "name": "Poling polynomial cp/R",
+          "temperature_range_K": [
+            50.0,
+            1000.0
+          ],
+          "coefficients": [
+            3.866,
+            0.003558,
+            0.00013356,
+            -1.8659e-07,
+            7.69e-11
+          ]
+        },
+        "formation": {
+          "source": "yaws",
+          "temperature_K": 298.15,
+          "pressure_Pa": 100000.0,
+          "enthalpy_J_per_mol": 50200.0,
+          "absolute_entropy_J_per_mol_K": 321.08
+        }
+      }
+    },
+    {
+      "id": "1-dodecene",
+      "cas": "112-41-4",
+      "formula": "C12H24",
+      "source_name": "1-Dodecene",
+      "constants": {
+        "source": "psrk",
+        "critical_temperature_K": 657.0,
+        "critical_pressure_Pa": 1854247.0,
+        "acentric_factor": 0.5192,
+        "molar_mass_kg_per_mol": 0.168319,
+        "molar_mass_source": "https://webbook.nist.gov/cgi/cbook.cgi?ID=C112414"
+      },
+      "ideal_gas": {
+        "source": "poling",
+        "species": "1-Dodecene",
+        "correlation": "NASA7",
+        "temperature_breaks_K": [
+          200.0,
+          1000.0,
+          1000.0
+        ],
+        "coefficients": [
+          [
+            13.617,
+            0.015108,
+            0.00024747,
+            -3.4111e-07,
+            1.3669e-10,
+            -26201.278683389824,
+            -15.561395171875517
+          ],
+          [
+            13.617,
+            0.015108,
+            0.00024747,
+            -3.4111e-07,
+            1.3669e-10,
+            -26201.278683389824,
+            -15.561395171875517
+          ]
+        ],
+        "source_correlation": {
+          "name": "Poling polynomial cp/R",
+          "temperature_range_K": [
+            200.0,
+            1000.0
+          ],
+          "coefficients": [
+            13.617,
+            0.015108,
+            0.00024747,
+            -3.4111e-07,
+            1.3669e-10
+          ]
+        },
+        "formation": {
+          "source": "yaws",
+          "temperature_K": 298.15,
+          "pressure_Pa": 100000.0,
+          "enthalpy_J_per_mol": -165400.0,
+          "absolute_entropy_J_per_mol_K": 621.78
+        }
+      }
+    },
+    {
+      "id": "n-dodecane",
+      "cas": "112-40-3",
+      "formula": "C12H26",
+      "source_name": "N-dodecane",
+      "constants": {
+        "source": "chemsep",
+        "chemsep_library_index": 64,
+        "critical_temperature_K": 658.0,
+        "critical_pressure_Pa": 1820000.0,
+        "acentric_factor": 0.571,
+        "molar_mass_kg_per_mol": 0.1703348
+      },
+      "ideal_gas": {
+        "source": "poling",
+        "species": "N-dodecane",
+        "correlation": "NASA7",
+        "temperature_breaks_K": [
+          200.0,
+          1000.0,
+          1000.0
+        ],
+        "coefficients": [
+          [
+            17.229,
+            -0.007242,
+            0.00031922,
+            -4.2322e-07,
+            1.7022e-10,
+            -41858.041276870674,
+            -31.594815399781922
+          ],
+          [
+            17.229,
+            -0.007242,
+            0.00031922,
+            -4.2322e-07,
+            1.7022e-10,
+            -41858.041276870674,
+            -31.594815399781922
+          ]
+        ],
+        "source_correlation": {
+          "name": "Poling polynomial cp/R",
+          "temperature_range_K": [
+            200.0,
+            1000.0
+          ],
+          "coefficients": [
+            17.229,
+            -0.007242,
+            0.00031922,
+            -4.2322e-07,
+            1.7022e-10
+          ]
+        },
+        "formation": {
+          "source": "yaws",
+          "temperature_K": 298.15,
+          "pressure_Pa": 100000.0,
+          "enthalpy_J_per_mol": -290830.0,
+          "absolute_entropy_J_per_mol_K": 625.21
+        }
+      }
+    }
+  ]
+}

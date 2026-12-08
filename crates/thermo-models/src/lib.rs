@@ -16,6 +16,7 @@ pub use humid_air::{
     HumidAirProperties, MoistureSpec, rp1485_condensate_enthalpy, rp1485_humid_air,
 };
 pub mod if97;
+pub mod kcl_water;
 pub mod mea_pressure_screen;
 mod nrtl;
 pub use activity::*;
@@ -42,3 +43,7 @@ mod transport;
 pub use transport::*;
 mod diffusivity;
 pub use diffusivity::*;
+mod solid;
+pub use solid::{
+    SOLID_ENTHALPY_REFERENCE, SOLID_PROPERTIES_REVISION, SolidProperties, solid_properties,
+};

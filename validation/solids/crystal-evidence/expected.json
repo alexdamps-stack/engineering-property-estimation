@@ -1,0 +1,151 @@
+{
+  "cooling_cases": {
+    "short_cooling": {
+      "duty_j_per_kg_water": -67339.34582388491,
+      "new_crystals_kg_per_kg_water": 0.03541172499999998,
+      "solid_sensible_j_per_kg_water": 0.0
+    },
+    "intermediate_cooling": {
+      "duty_j_per_kg_water": -45674.792380071936,
+      "new_crystals_kg_per_kg_water": 0.02758387000000001,
+      "solid_sensible_j_per_kg_water": 234.87034999999935
+    },
+    "large_cooling": {
+      "duty_j_per_kg_water": -229058.09661981408,
+      "new_crystals_kg_per_kg_water": 0.128600475,
+      "solid_sensible_j_per_kg_water": -519.6120000000001
+    },
+    "sensible_only": {
+      "duty_j_per_kg_water": -101408.82834901365,
+      "new_crystals_kg_per_kg_water": 0.0,
+      "solid_sensible_j_per_kg_water": 0.0
+    },
+    "isothermal_precipitation": {
+      "duty_j_per_kg_water": -2403.167212348577,
+      "new_crystals_kg_per_kg_water": 0.013046424999999988,
+      "solid_sensible_j_per_kg_water": 0.0
+    }
+  },
+  "growth_cases": [
+    {
+      "temperature_k": 303,
+      "saturated_mol_kg_water": 4.97,
+      "bulk_mol_kg_water": 4.974369967128151,
+      "activity_log_ratio": 0.001,
+      "minutes": 5,
+      "mass_rate_kg_m2_s": 2.97e-06,
+      "size_increment_um": 3.002867203219316,
+      "final_to_initial_mass_ratio": 1.0174582365010445
+    },
+    {
+      "temperature_k": 303,
+      "saturated_mol_kg_water": 4.97,
+      "bulk_mol_kg_water": 4.996264633168465,
+      "activity_log_ratio": 0.006,
+      "minutes": 5,
+      "mass_rate_kg_m2_s": 1.782e-05,
+      "size_increment_um": 18.017203219315896,
+      "final_to_initial_mass_ratio": 1.1078029614227047
+    },
+    {
+      "temperature_k": 303,
+      "saturated_mol_kg_water": 4.97,
+      "bulk_mol_kg_water": 4.974369967128151,
+      "activity_log_ratio": 0.001,
+      "minutes": 20,
+      "mass_rate_kg_m2_s": 1.3e-06,
+      "size_increment_um": 5.2575452716297795,
+      "final_to_initial_mass_ratio": 1.030699334165082
+    },
+    {
+      "temperature_k": 303,
+      "saturated_mol_kg_water": 4.97,
+      "bulk_mol_kg_water": 4.996264633168465,
+      "activity_log_ratio": 0.006,
+      "minutes": 20,
+      "mass_rate_kg_m2_s": 7.8e-06,
+      "size_increment_um": 31.54527162977867,
+      "final_to_initial_mass_ratio": 1.1936500967514423
+    },
+    {
+      "temperature_k": 308,
+      "saturated_mol_kg_water": 5.16,
+      "bulk_mol_kg_water": 5.164491387424059,
+      "activity_log_ratio": 0.001,
+      "minutes": 5,
+      "mass_rate_kg_m2_s": 3.6900000000000002e-06,
+      "size_increment_um": 3.7308350100603627,
+      "final_to_initial_mass_ratio": 1.0217209156412401
+    },
+    {
+      "temperature_k": 308,
+      "saturated_mol_kg_water": 5.16,
+      "bulk_mol_kg_water": 5.186994887110778,
+      "activity_log_ratio": 0.006,
+      "minutes": 5,
+      "mass_rate_kg_m2_s": 2.214e-05,
+      "size_increment_um": 22.385010060362173,
+      "final_to_initial_mass_ratio": 1.135054217819891
+    },
+    {
+      "temperature_k": 308,
+      "saturated_mol_kg_water": 5.16,
+      "bulk_mol_kg_water": 5.164491387424059,
+      "activity_log_ratio": 0.001,
+      "minutes": 20,
+      "mass_rate_kg_m2_s": 1.68e-06,
+      "size_increment_um": 6.794366197183099,
+      "final_to_initial_mass_ratio": 1.0397901802506984
+    },
+    {
+      "temperature_k": 308,
+      "saturated_mol_kg_water": 5.16,
+      "bulk_mol_kg_water": 5.186994887110778,
+      "activity_log_ratio": 0.006,
+      "minutes": 20,
+      "mass_rate_kg_m2_s": 1.008e-05,
+      "size_increment_um": 40.76619718309859,
+      "final_to_initial_mass_ratio": 1.2546365449982908
+    },
+    {
+      "temperature_k": 313,
+      "saturated_mol_kg_water": 5.36,
+      "bulk_mol_kg_water": 5.364623903683386,
+      "activity_log_ratio": 0.001,
+      "minutes": 5,
+      "mass_rate_kg_m2_s": 4.15e-06,
+      "size_increment_um": 4.19592555331992,
+      "final_to_initial_mass_ratio": 1.024450517323079
+    },
+    {
+      "temperature_k": 313,
+      "saturated_mol_kg_water": 5.36,
+      "bulk_mol_kg_water": 5.387791982074267,
+      "activity_log_ratio": 0.006,
+      "minutes": 5,
+      "mass_rate_kg_m2_s": 2.4900000000000002e-05,
+      "size_increment_um": 25.17555331991952,
+      "final_to_initial_mass_ratio": 1.152696591694739
+    },
+    {
+      "temperature_k": 313,
+      "saturated_mol_kg_water": 5.36,
+      "bulk_mol_kg_water": 5.364623903683386,
+      "activity_log_ratio": 0.001,
+      "minutes": 20,
+      "mass_rate_kg_m2_s": 2.2e-06,
+      "size_increment_um": 8.89738430583501,
+      "final_to_initial_mass_ratio": 1.052316685901603
+    },
+    {
+      "temperature_k": 313,
+      "saturated_mol_kg_water": 5.36,
+      "bulk_mol_kg_water": 5.387791982074267,
+      "activity_log_ratio": 0.006,
+      "minutes": 20,
+      "mass_rate_kg_m2_s": 1.32e-05,
+      "size_increment_um": 53.38430583501006,
+      "final_to_initial_mass_ratio": 1.3414085758720324
+    }
+  ]
+}

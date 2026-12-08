@@ -1,0 +1,12 @@
+time_s,mean_role,mean_marker_y_px,stddev_marker_y_px
+0,initial,408,553
+150,holdout,378,407
+300,holdout,345,325
+450,holdout,321,301
+600,holdout,297,330
+750,calibration,290,231
+900,holdout,264,302
+1050,holdout,255,332
+1200,holdout,242,310
+1350,holdout,236,307
+1500,holdout,213,245

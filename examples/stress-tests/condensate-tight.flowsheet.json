@@ -1,0 +1,668 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR-BM",
+    "components": [
+      "methane",
+      "ethane",
+      "propane",
+      "nitrogen",
+      "carbon-dioxide",
+      "hydrogen"
+    ],
+    "kij": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "interaction_source": "Synthetic zero binary interactions for a reacting recycle screening case.",
+    "ph_minimum_temperature_k": 200.0,
+    "ph_maximum_temperature_k": 600.0
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Lean gas",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 100,
+        "temperature_k": 330,
+        "pressure_pa": 5000000.0
+      }
+    },
+    {
+      "id": 2,
+      "kind": "feed",
+      "tag": "Rich gas",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 20,
+        "temperature_k": 350,
+        "pressure_pa": 5000000.0
+      }
+    },
+    {
+      "id": 3,
+      "kind": "mixer",
+      "tag": "Feed mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 4,
+      "kind": "cooler",
+      "tag": "Cold box",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 231
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 5,
+      "kind": "valve",
+      "tag": "JT valve",
+      "spec": {
+        "type": "valve",
+        "pressure": {
+          "outlet_pressure_pa": 1500000.0
+        }
+      }
+    },
+    {
+      "id": 6,
+      "kind": "separator",
+      "tag": "Cold separator",
+      "spec": {
+        "type": "separator",
+        "thermal": "adiabatic",
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 7,
+      "kind": "valve",
+      "tag": "Liquid letdown",
+      "spec": {
+        "type": "valve",
+        "pressure": {
+          "outlet_pressure_pa": 600000.0
+        }
+      }
+    },
+    {
+      "id": 8,
+      "kind": "heater",
+      "tag": "Stabilizer trim",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 235
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 9,
+      "kind": "separator",
+      "tag": "LP flash drum",
+      "spec": {
+        "type": "separator",
+        "thermal": "adiabatic",
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 10,
+      "kind": "product",
+      "tag": "Stabilized liquid",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 11,
+      "kind": "compressor",
+      "tag": "Flash gas booster",
+      "spec": {
+        "type": "pressurize",
+        "pressure": {
+          "outlet_pressure_pa": 1500000.0
+        },
+        "efficiency": 0.76
+      }
+    },
+    {
+      "id": 12,
+      "kind": "mixer",
+      "tag": "Export mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 13,
+      "kind": "product",
+      "tag": "Sales gas",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 14,
+      "kind": "feed",
+      "tag": "Makeup hydrogen",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 0.65,
+        "temperature_k": 310,
+        "pressure_pa": 1500000.0
+      }
+    },
+    {
+      "id": 15,
+      "kind": "mixer",
+      "tag": "Hydrogen addition",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 16,
+      "kind": "mixer",
+      "tag": "Reactor inlet",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 17,
+      "kind": "conversion_reactor",
+      "tag": "Ethane hydrogenolysis",
+      "spec": {
+        "type": "conversion_reactor",
+        "thermal": {
+          "outlet_temperature_k": 550
+        },
+        "pressure_drop_pa": 0,
+        "reactions": [
+          {
+            "coefficients": [
+              {
+                "component": "ethane",
+                "coefficient": -1
+              },
+              {
+                "component": "hydrogen",
+                "coefficient": -1
+              },
+              {
+                "component": "methane",
+                "coefficient": 2
+              }
+            ],
+            "extent": {
+              "conversion": {
+                "key": "ethane",
+                "fraction": 0.35
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 18,
+      "kind": "cooler",
+      "tag": "Gas aftercooler",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 315
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 19,
+      "kind": "splitter",
+      "tag": "Return divider",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.2
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "Lean feed",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "Rich feed",
+      "from": {
+        "unit": 2,
+        "port": 0
+      },
+      "to": {
+        "unit": 3,
+        "port": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "Blended gas",
+      "from": {
+        "unit": 3,
+        "port": 2
+      },
+      "to": {
+        "unit": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 4,
+      "name": "Chilled gas",
+      "from": {
+        "unit": 4,
+        "port": 1
+      },
+      "to": {
+        "unit": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Expanded feed",
+      "from": {
+        "unit": 5,
+        "port": 1
+      },
+      "to": {
+        "unit": 6,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "name": "HP vapor",
+      "from": {
+        "unit": 6,
+        "port": 1
+      },
+      "to": {
+        "unit": 12,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "Cold liquid",
+      "from": {
+        "unit": 6,
+        "port": 2
+      },
+      "to": {
+        "unit": 8,
+        "port": 0
+      }
+    },
+    {
+      "id": 8,
+      "name": "Warmed liquid",
+      "from": {
+        "unit": 8,
+        "port": 1
+      },
+      "to": {
+        "unit": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "LP feed",
+      "from": {
+        "unit": 7,
+        "port": 1
+      },
+      "to": {
+        "unit": 9,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "name": "Flash gas",
+      "from": {
+        "unit": 9,
+        "port": 1
+      },
+      "to": {
+        "unit": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "name": "Stabilized condensate",
+      "from": {
+        "unit": 9,
+        "port": 2
+      },
+      "to": {
+        "unit": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "name": "Recovered gas",
+      "from": {
+        "unit": 11,
+        "port": 1
+      },
+      "to": {
+        "unit": 15,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "name": "Residue gas",
+      "from": {
+        "unit": 12,
+        "port": 2
+      },
+      "to": {
+        "unit": 13,
+        "port": 0
+      }
+    },
+    {
+      "id": 14,
+      "name": "Makeup H2",
+      "from": {
+        "unit": 14,
+        "port": 0
+      },
+      "to": {
+        "unit": 15,
+        "port": 1
+      }
+    },
+    {
+      "id": 15,
+      "name": "Hydrogen and flash gas",
+      "from": {
+        "unit": 15,
+        "port": 2
+      },
+      "to": {
+        "unit": 16,
+        "port": 0
+      }
+    },
+    {
+      "id": 16,
+      "name": "Reactor charge",
+      "from": {
+        "unit": 16,
+        "port": 2
+      },
+      "to": {
+        "unit": 17,
+        "port": 0
+      }
+    },
+    {
+      "id": 17,
+      "name": "Reacted gas",
+      "from": {
+        "unit": 17,
+        "port": 1
+      },
+      "to": {
+        "unit": 18,
+        "port": 0
+      }
+    },
+    {
+      "id": 18,
+      "name": "Cooled effluent",
+      "from": {
+        "unit": 18,
+        "port": 1
+      },
+      "to": {
+        "unit": 19,
+        "port": 0
+      }
+    },
+    {
+      "id": 19,
+      "name": "Recycle",
+      "from": {
+        "unit": 19,
+        "port": 1
+      },
+      "to": {
+        "unit": 16,
+        "port": 1
+      }
+    },
+    {
+      "id": 20,
+      "name": "Upgraded flash gas",
+      "from": {
+        "unit": 19,
+        "port": 2
+      },
+      "to": {
+        "unit": 12,
+        "port": 1
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        0.88,
+        0.06,
+        0.03,
+        0.02,
+        0.01,
+        0.0
+      ]
+    },
+    {
+      "unit": 2,
+      "mole_fractions": [
+        0.7,
+        0.15,
+        0.13,
+        0.01,
+        0.01,
+        0.0
+      ]
+    },
+    {
+      "unit": 14,
+      "mole_fractions": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "unit": 2,
+      "x": 0,
+      "y": 150
+    },
+    {
+      "unit": 3,
+      "x": 180,
+      "y": 60
+    },
+    {
+      "unit": 4,
+      "x": 360,
+      "y": 60
+    },
+    {
+      "unit": 5,
+      "x": 540,
+      "y": 60
+    },
+    {
+      "unit": 6,
+      "x": 720,
+      "y": 60
+    },
+    {
+      "unit": 7,
+      "x": 1080,
+      "y": 190
+    },
+    {
+      "unit": 8,
+      "x": 900,
+      "y": 190
+    },
+    {
+      "unit": 9,
+      "x": 1260,
+      "y": 190
+    },
+    {
+      "unit": 10,
+      "x": 1480,
+      "y": 310
+    },
+    {
+      "unit": 11,
+      "x": 1460,
+      "y": 60
+    },
+    {
+      "unit": 12,
+      "x": 2670,
+      "y": -90
+    },
+    {
+      "unit": 13,
+      "x": 2850,
+      "y": -90
+    },
+    {
+      "unit": 14,
+      "x": 1430,
+      "y": 380
+    },
+    {
+      "unit": 15,
+      "x": 1650,
+      "y": 180
+    },
+    {
+      "unit": 16,
+      "x": 1850,
+      "y": 180
+    },
+    {
+      "unit": 17,
+      "x": 2060,
+      "y": 180
+    },
+    {
+      "unit": 18,
+      "x": 2270,
+      "y": 180
+    },
+    {
+      "unit": 19,
+      "x": 2470,
+      "y": 180
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

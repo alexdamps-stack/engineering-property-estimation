@@ -635,10 +635,12 @@ pub(super) fn calculate(
     };
     let outlets = vec![
         MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: d,
             state: Some(distillate_state),
         },
         MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: b,
             state: Some(bottoms_state),
         },
@@ -692,6 +694,7 @@ mod tests {
 
     fn feed(ctx: &CalcContext, z: &[f64], t: f64, p: f64) -> MaterialStream {
         MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: 10.0,
             state: Some(ctx.tp(z, t, p).unwrap()),
         }
@@ -792,6 +795,7 @@ mod tests {
         assert!(fail(&unknown, &inlet).contains("not a package component"));
         let ok = spec(ShortcutReflux::MinimumMultiple(Some(1.3)));
         let empty = MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: 0.0,
             state: None,
         };

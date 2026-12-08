@@ -183,6 +183,9 @@ pub fn unit_port_exit(unit: &Unit, index: usize) -> Vec2 {
 fn port_exit_in(kind: UnitKind, ports: &[PortSpec], index: usize) -> Vec2 {
     let port = ports.get(index);
     match (kind, port.map(|p| (p.medium, p.direction))) {
+        (UnitKind::Carbonator, Some((PortMedium::Energy, PortDirection::Outlet))) if index == 5 => {
+            vec2(0.0, -1.0)
+        }
         (_, Some((PortMedium::Energy, PortDirection::Inlet))) => vec2(0.0, -1.0),
         (_, Some((PortMedium::Energy, PortDirection::Outlet))) => vec2(0.0, 1.0),
         (UnitKind::Separator, Some((_, PortDirection::Outlet))) if index == 1 => vec2(0.0, -1.0),
@@ -590,9 +593,11 @@ mod tests {
                     continue;
                 }
                 let p = port_pos(kind, Pos2::ZERO, i);
-                let expected_y = match port.direction {
-                    PortDirection::Inlet => rect.top(),
-                    PortDirection::Outlet => rect.bottom(),
+                let expected_y = match (kind, port.direction, port.name) {
+                    // The carbonator exposes vessel heat and gas conditioning on opposite ends.
+                    (UnitKind::Carbonator, PortDirection::Outlet, "vessel heat")
+                    | (_, PortDirection::Inlet, _) => rect.top(),
+                    (_, PortDirection::Outlet, _) => rect.bottom(),
                 };
                 assert_eq!(p.y, expected_y, "{kind} energy port {i}");
                 assert!(

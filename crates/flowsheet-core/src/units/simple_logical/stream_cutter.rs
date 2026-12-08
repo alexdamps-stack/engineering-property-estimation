@@ -174,6 +174,7 @@ pub(super) fn calculate(inlet: &MaterialStream, ctx: &CalcContext) -> Result<Uni
         return Err("stream cutter destination flash did not preserve inlet pressure".into());
     }
     let outlet = MaterialStream {
+        particles: Vec::new(),
         molar_flow_mol_s: inlet.molar_flow_mol_s,
         state: Some(converted),
     };

@@ -189,6 +189,7 @@ pub(super) fn calculate(
 
     let mut output = UnitOutput::new(
         vec![MaterialStream {
+            particles: Vec::new(),
             molar_flow_mol_s: flow,
             state: Some(outlet),
         }],

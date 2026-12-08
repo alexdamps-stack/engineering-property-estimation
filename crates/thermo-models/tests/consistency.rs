@@ -285,15 +285,28 @@ fn invalid_missing_and_singular_requests_fail_explicitly() {
     for c in db.components() {
         assert!(c.ideal_gas(Temperature::new(199.).unwrap()).is_err());
         assert!(c.ideal_gas(Temperature::new(6001.).unwrap()).is_err());
+        let [minimum, maximum] = c.ideal_gas_temperature_range();
+        for endpoint in [minimum, maximum] {
+            c.ideal_gas(Temperature::new(endpoint).unwrap()).unwrap();
+        }
+        for outside in [minimum - 1e-6, maximum + 1e-6] {
+            assert!(
+                matches!(
+                    c.ideal_gas(Temperature::new(outside).unwrap()),
+                    Err(CalculationError::OutsideValidityDomain(_))
+                ),
+                "{} at {outside} K",
+                c.id()
+            );
+        }
+        // Check the 1000 K join, or approach the endpoint when there is no upper interval.
+        let join_or_limit = maximum.min(1000.);
         let lo = c
-            .ideal_gas(Temperature::new(1000. - 1e-6).unwrap())
+            .ideal_gas(Temperature::new(join_or_limit - 1e-6).unwrap())
             .unwrap();
-        let hi = match c.ideal_gas(Temperature::new(1000. + 1e-6).unwrap()) {
-            Ok(hi) => hi,
-            // The #224 ChemSep RPP polynomial ends at 1000 K: no upper interval.
-            Err(CalculationError::OutsideValidityDomain(_)) if c.id() == "1-butanol" => continue,
-            Err(e) => panic!("{}: {e}", c.id()),
-        };
+        let hi = c
+            .ideal_gas(Temperature::new((join_or_limit + 1e-6).min(maximum)).unwrap())
+            .unwrap();
         close(lo.enthalpy, hi.enthalpy, 1e-3, 0.);
         close(lo.entropy, hi.entropy, 1e-6, 0.);
     }

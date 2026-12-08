@@ -1,0 +1,541 @@
+{
+  "format_version": 4,
+  "generator": "thermo-desktop 0.0.0",
+  "package": {
+    "variant": "PR",
+    "components": [
+      "carbon-dioxide",
+      "hydrogen",
+      "methane",
+      "water",
+      "nitrogen",
+      "oxygen",
+      "carbon-monoxide"
+    ],
+    "kij": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "interaction_source": "Explicit zero-interaction screening assumption for terminal dispatch and carbon utilization.",
+    "ph_minimum_temperature_k": 200.0,
+    "ph_maximum_temperature_k": 600.0
+  },
+  "units": [
+    {
+      "id": 1,
+      "kind": "feed",
+      "tag": "Wet flue gas",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 100,
+        "temperature_k": 410,
+        "pressure_pa": 112000
+      }
+    },
+    {
+      "id": 2,
+      "kind": "cooler",
+      "tag": "Gas cooler",
+      "spec": {
+        "type": "heat_exchange",
+        "thermal": {
+          "outlet_temperature_k": 305
+        },
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 3,
+      "kind": "separator",
+      "tag": "Water knockout",
+      "spec": {
+        "type": "separator",
+        "thermal": "adiabatic",
+        "pressure_drop_pa": 0
+      }
+    },
+    {
+      "id": 4,
+      "kind": "product",
+      "tag": "Knockout liquid",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 5,
+      "kind": "component_splitter",
+      "tag": "CO2 capture",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "component_splitter",
+          "overhead_recovery": {
+            "carbon-dioxide": 0.9,
+            "hydrogen": 0,
+            "methane": 0,
+            "water": 0.01,
+            "nitrogen": 0.001,
+            "oxygen": 0.0001,
+            "carbon-monoxide": 0
+          }
+        }
+      }
+    },
+    {
+      "id": 7,
+      "kind": "product",
+      "tag": "Treated stack gas",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 8,
+      "kind": "feed",
+      "tag": "Hydrogen supply",
+      "spec": {
+        "type": "feed",
+        "molar_flow_mol_s": 18,
+        "temperature_k": 380,
+        "pressure_pa": 112000
+      }
+    },
+    {
+      "id": 10,
+      "kind": "mixer",
+      "tag": "Makeup mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 11,
+      "kind": "mixer",
+      "tag": "Recycle mixer",
+      "spec": {
+        "type": "mixer",
+        "outlet_pressure": "lowest_inlet"
+      }
+    },
+    {
+      "id": 12,
+      "kind": "conversion_reactor",
+      "tag": "Reverse shift",
+      "spec": {
+        "type": "conversion_reactor",
+        "thermal": {
+          "outlet_temperature_k": 590
+        },
+        "pressure_drop_pa": 0,
+        "reactions": [
+          {
+            "coefficients": [
+              {
+                "component": "carbon-dioxide",
+                "coefficient": -1
+              },
+              {
+                "component": "hydrogen",
+                "coefficient": -1
+              },
+              {
+                "component": "carbon-monoxide",
+                "coefficient": 1
+              },
+              {
+                "component": "water",
+                "coefficient": 1
+              }
+            ],
+            "extent": {
+              "conversion": {
+                "key": "carbon-dioxide",
+                "fraction": 0.12
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "kind": "component_splitter",
+      "tag": "CO polishing",
+      "spec": {
+        "type": "simple_logical",
+        "unit": {
+          "kind": "component_splitter",
+          "overhead_recovery": {
+            "carbon-dioxide": 0.000315,
+            "hydrogen": 0.00045000000000000004,
+            "methane": 0.0,
+            "water": 4.5e-05,
+            "nitrogen": 0.00045000000000000004,
+            "oxygen": 0.00045000000000000004,
+            "carbon-monoxide": 0.94
+          }
+        }
+      }
+    },
+    {
+      "id": 16,
+      "kind": "product",
+      "tag": "CO product",
+      "spec": {
+        "type": "product"
+      }
+    },
+    {
+      "id": 14,
+      "kind": "splitter",
+      "tag": "Reject divider",
+      "spec": {
+        "type": "splitter",
+        "fraction_to_first": 0.4
+      }
+    },
+    {
+      "id": 15,
+      "kind": "product",
+      "tag": "Purge",
+      "spec": {
+        "type": "product"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": 1,
+      "name": "Wet feed",
+      "from": {
+        "unit": 1,
+        "port": 0
+      },
+      "to": {
+        "unit": 2,
+        "port": 0
+      }
+    },
+    {
+      "id": 2,
+      "name": "Chilled gas",
+      "from": {
+        "unit": 2,
+        "port": 1
+      },
+      "to": {
+        "unit": 3,
+        "port": 0
+      }
+    },
+    {
+      "id": 3,
+      "name": "KO liquid",
+      "from": {
+        "unit": 3,
+        "port": 2
+      },
+      "to": {
+        "unit": 4,
+        "port": 0
+      }
+    },
+    {
+      "id": 4,
+      "name": "Conditioned flue gas",
+      "from": {
+        "unit": 3,
+        "port": 1
+      },
+      "to": {
+        "unit": 5,
+        "port": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Stack",
+      "from": {
+        "unit": 5,
+        "port": 2
+      },
+      "to": {
+        "unit": 7,
+        "port": 0
+      }
+    },
+    {
+      "id": 6,
+      "name": "CO2 feed",
+      "from": {
+        "unit": 5,
+        "port": 1
+      },
+      "to": {
+        "unit": 10,
+        "port": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "H2 feed",
+      "from": {
+        "unit": 8,
+        "port": 0
+      },
+      "to": {
+        "unit": 10,
+        "port": 1
+      }
+    },
+    {
+      "id": 8,
+      "name": "Fresh charge",
+      "from": {
+        "unit": 10,
+        "port": 2
+      },
+      "to": {
+        "unit": 11,
+        "port": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "Reactor charge",
+      "from": {
+        "unit": 11,
+        "port": 2
+      },
+      "to": {
+        "unit": 12,
+        "port": 0
+      }
+    },
+    {
+      "id": 10,
+      "name": "Reactor effluent",
+      "from": {
+        "unit": 12,
+        "port": 1
+      },
+      "to": {
+        "unit": 13,
+        "port": 0
+      }
+    },
+    {
+      "id": 11,
+      "name": "Purified product",
+      "from": {
+        "unit": 13,
+        "port": 1
+      },
+      "to": {
+        "unit": 16,
+        "port": 0
+      }
+    },
+    {
+      "id": 12,
+      "name": "Reject",
+      "from": {
+        "unit": 13,
+        "port": 2
+      },
+      "to": {
+        "unit": 14,
+        "port": 0
+      }
+    },
+    {
+      "id": 13,
+      "name": "Recycle",
+      "from": {
+        "unit": 14,
+        "port": 1
+      },
+      "to": {
+        "unit": 11,
+        "port": 1
+      }
+    },
+    {
+      "id": 14,
+      "name": "Purge",
+      "from": {
+        "unit": 14,
+        "port": 2
+      },
+      "to": {
+        "unit": 15,
+        "port": 0
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "unit": 1,
+      "mole_fractions": [
+        0.18,
+        0,
+        0,
+        0.06,
+        0.73,
+        0.03,
+        0
+      ]
+    },
+    {
+      "unit": 8,
+      "mole_fractions": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "unit": 1,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "unit": 2,
+      "x": 200,
+      "y": 0
+    },
+    {
+      "unit": 3,
+      "x": 400,
+      "y": 0
+    },
+    {
+      "unit": 4,
+      "x": 400,
+      "y": 170
+    },
+    {
+      "unit": 5,
+      "x": 600,
+      "y": 0
+    },
+    {
+      "unit": 7,
+      "x": 800,
+      "y": -150
+    },
+    {
+      "unit": 8,
+      "x": 810,
+      "y": 280
+    },
+    {
+      "unit": 10,
+      "x": 980,
+      "y": 100
+    },
+    {
+      "unit": 11,
+      "x": 1180,
+      "y": 100
+    },
+    {
+      "unit": 12,
+      "x": 1380,
+      "y": 100
+    },
+    {
+      "unit": 13,
+      "x": 1580,
+      "y": 100
+    },
+    {
+      "unit": 16,
+      "x": 1820,
+      "y": -50
+    },
+    {
+      "unit": 14,
+      "x": 1640,
+      "y": 290
+    },
+    {
+      "unit": 15,
+      "x": 1870,
+      "y": 290
+    }
+  ],
+  "display": {
+    "unit_set": "process_metric"
+  },
+  "results": null
+}

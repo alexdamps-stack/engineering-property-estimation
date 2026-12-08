@@ -58,16 +58,20 @@ pub use project::{
     MAX_UNITS, OLDEST_READABLE_FORMAT_VERSION, Project, SolveFailure, input_issues, solve_project,
     write_atomically,
 };
+pub use records::particles::{DryConstituentRecord, ParticlePopulationRecord};
 pub use results::{
-    AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, Currency,
-    DistillationColumnEstimate, EnergyStreamResult, EngineeringDensityResult,
-    ExchangerZonePinchResult, LiquidExtractorProfile, MaterialExchangeResult, PhaseResult,
-    ProductCurveEstimate, PumpHydraulicsResult, RateBasedSegmentsProfile, ReactionComponentFlow,
-    ReactionDetail, ReactionResult, ReactorDetails, RecycleResult, ReliefNozzleEstimate, ResultSet,
-    RotatingPerformance, RotatingStageResult, ShortcutColumnEstimate, SideStripperResult,
+    AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, CalciumLoopingPerformance,
+    CalciumStagePerformance, CrystallizationPerformance, Currency, DistillationColumnEstimate,
+    DryCollectionPerformance, EnergyStreamResult, EngineeringDensityResult,
+    ExchangerZonePinchResult, GranulationPerformance, LiquidExtractorProfile,
+    MaterialExchangeResult, PhaseResult, ProductCurveEstimate, PumpHydraulicsResult,
+    RateBasedSegmentsProfile, ReactionComponentFlow, ReactionDetail, ReactionResult,
+    ReactorDetails, RecycleResult, ReliefNozzleEstimate, ResultSet, RotatingPerformance,
+    RotatingStageResult, ShortcutColumnEstimate, SideStripperResult, SolidsSeparationPerformance,
     StageLiquidSplitProfile, StateResult, StreamResult, ThreePhaseColumnProfile, TransportResult,
-    UnitResult,
+    UnitResult, WetCollectionPerformance,
 };
+pub use results::{DrySolidPropertyResult, ParticlePopulationResult, RetainedLiquidStateResult};
 pub use spreadsheet_csv::{export_spreadsheet_csv, parse_spreadsheet_csv, read_spreadsheet_csv};
 pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
 pub use time::format_utc;

@@ -622,7 +622,7 @@ pub fn input_issues(
 ) -> Vec<InputIssue> {
     let n = package.components.len();
     let mut out = Vec::new();
-    for u in fs.units().filter(|u| u.kind == UnitKind::Feed) {
+    for u in fs.units().filter(|u| u.spec.requires_carrier_composition()) {
         let issue = |message: String| InputIssue {
             unit: u.id,
             message: format!("{}: {message}", u.name),
@@ -671,7 +671,7 @@ pub(crate) fn feed_compositions(
         return Err(issues);
     }
     let mut out = FeedCompositions::new();
-    for u in fs.units().filter(|u| u.kind == UnitKind::Feed) {
+    for u in fs.units().filter(|u| u.spec.requires_carrier_composition()) {
         let fail = |e: &dyn std::fmt::Display| {
             vec![InputIssue {
                 unit: u.id,

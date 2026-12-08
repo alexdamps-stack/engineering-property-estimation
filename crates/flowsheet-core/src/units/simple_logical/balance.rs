@@ -132,10 +132,13 @@ pub(crate) fn audit(
     count: usize,
 ) -> Result<UnitCalculation, String> {
     let mut components = vec![0.0; count];
+    let mut particles = crate::particles::ParticleBalance::default();
     let mut energy = 0.0;
     let mut flow_scale = 0.0;
     let mut energy_scale = 0.0;
     let mut thermal_scale = 0.0;
+    let mut incompatible_reference = None;
+    let mut flowing_particles = false;
     for r in references {
         let sign = r.direction.sign();
         let (flows, enthalpy) = match r.source {
@@ -144,6 +147,14 @@ pub(crate) fn audit(
                     .streams
                     .get(&id)
                     .ok_or_else(|| format!("missing result for {id}"))?;
+                particles.add(s, r.direction == AuditDirection::Out)?;
+                flowing_particles |= s.has_flowing_particles();
+                if s.molar_flow_mol_s > 0.0
+                    && let Some(state) = &s.state
+                    && let Err(e) = crate::particles::require_particle_carrier_reference(state)
+                {
+                    incompatible_reference = Some(format!("{id}: {e}"));
+                }
                 thermal_scale += s.thermal_scale_w();
                 (s.component_flows_mol_s(count), s.enthalpy_flow_w())
             }
@@ -200,11 +211,15 @@ pub(crate) fn audit(
         energy += sign * enthalpy;
         energy_scale += enthalpy.abs();
     }
+    if flowing_particles && let Some(message) = incompatible_reference {
+        return Err(message);
+    }
     let max_scaled = components
         .iter()
         .map(|n| n.abs() / flow_scale.max(f64::MIN_POSITIVE))
         .fold(0.0_f64, f64::max);
     let scaled_energy = energy / energy_scale.max(thermal_scale).max(1.0);
+    let (particle_residuals, max_scaled_particle_residual) = particles.finish()?;
     if components.iter().any(|n| !n.is_finite())
         || [energy, energy_scale, thermal_scale, flow_scale]
             .iter()
@@ -217,10 +232,19 @@ pub(crate) fn audit(
         warnings
             .push("Balance audit failed to close within component and energy tolerances.".into());
     }
+    if max_scaled_particle_residual > COMPONENT_TOLERANCE {
+        warnings.push(
+            "Balance audit failed to close dry class or retained-liquid mass within tolerance."
+                .into(),
+        );
+    }
     Ok(UnitCalculation {
         balance: Some(Balance {
+            particle_reaction: None,
             component_residuals_mol_s: components,
             max_scaled_component_residual: max_scaled,
+            particle_residuals,
+            max_scaled_particle_residual,
             energy_residual_w: energy,
             scaled_energy_residual: scaled_energy,
             potential_energy_change_w: 0.0,

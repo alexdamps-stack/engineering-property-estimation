@@ -1,0 +1,47 @@
+# Sulfur-bearing flue gas to carbon monoxide
+
+Open [Standard](calcium-looping-standard.flowsheet.json) or [Tight](calcium-looping-tight.flowsheet.json) in the desktop simulator and press **F5**. Select **Carbonator–calciner → Results** for three reaction extents, fresh CaO, recycle and purge by solid species, and the three heat duties. The flowsheet shows the gas and energy connections. The solid streams circulate inside the calcium unit and are reported in mol/s of formula units. Use **File → Save as** and reopen the saved copy to retain the results.
+
+The wet flue gas enters at 410 K and 1.12 bar absolute. Both runs set water to 6 mol%, O₂ to 3 mol%, and N₂ to the balance. Recovered CO₂ leaves the unit at 500 K with a small amount of N₂ crossover. Cool the recovered gas to 410 K, mix it with fresh H₂ and recycle gas, and convert 12% of the inlet CO₂ at 590 K by reverse water-gas shift, CO₂ + H₂ → CO + H₂O. Polish the CO using specified component recoveries. Return 25% of the reject in Standard or 40% in Tight and purge the remaining gas.
+
+## Explicit solids circuit
+
+Open [Explicit Standard](calcium-looping-explicit-standard.flowsheet.json) or [Explicit Tight](calcium-looping-explicit-tight.flowsheet.json) in a desktop build from this workspace and press **F5**. The carbonator receives fresh flue gas, a dry CaO makeup feed and the solids return. Carbonated solids and N₂ crossover go to the calciner. Recovered CO₂ goes to the same utilization train. **Sorbent recovery** returns 96% of the calciner's dry solids in Standard and 93% in Tight. Its other outlet goes to **Sorbent purge**. The nominal results below apply to these projects as well.
+
+Select **Carbonator** and **Calciner** to inspect the extents and signed duties. Select **Sorbent return** or **Sorbent purge** to inspect the CaO, CaCO₃ and CaSO₄ bulk masses. When changing feed, set fresh H₂ to the inlet flue CO₂ molar rate. For a matched comparison, set **Fresh CaO** in kg/s to inlet CO₂ in mol/s × circulation ratio × purge fraction × 0.056077 kg/mol. The circulation ratios are 4.2 (Standard) and 5.2 (Tight), and the purge fraction is one minus solids recovery. Save a solved copy with **File → Save as**, reopen it and press **F5** to recalculate.
+
+The stages use one named dry, bulk population and preserve that name along the loop. The reactions convert formula-unit flows into bulk masses of the three species. Gas and solids can share a material stream at separate temperatures. The crossover is represented at 500 K on the material connection. Carbonator gas conditioning includes cooling that crossover, and calciner gas conditioning includes reheating it to the sorbent inlet temperature. The two crossover corrections cancel across the pair. Each stage audit accounts for signed gas and solid generation and standard reaction heat. The makeup and purge enthalpies enter through their material ports.
+
+The **Carbonator** uses ISO 10628-2 X8014 and the **Calciner** uses 2533. Both retain the traced geometry by Steven Baltakatei Sandoval under CC BY-SA 4.0.
+
+## Results at 100 mol/s wet feed
+
+| Saved mode | Inlet CO₂ / SO₂ | Carbonator capture | Flue CO₂ delivered to utilization | Dry CO₂ feed purity | CO product purity | CO in product, mol/s |
+|---|---|---:|---:|---:|---:|---:|
+| Standard | 5 mol% / 50 ppm | 95.102% | 95.044% | 95.672% | 98.611% | 0.698 |
+| Tight | 18 mol% / 500 ppm | 99.410% | 99.375% | 99.736% | 99.410% | 3.190 |
+
+| Saved mode | Fresh CaO, mol/s | CaO / CaCO₃ / CaSO₄ recycle, mol/s | Sulfate purge, mol/s | Carbonator / calciner / gas cooling, MW |
+|---|---:|---|---:|---|
+| Standard | 0.840 | 19.980 / 0.0695 / 0.1104 | 0.0046 | +0.348 / +1.255 / −1.292 |
+| Tight | 6.552 | 86.353 / 0.0836 / 0.6111 | 0.0460 | −3.071 / +5.219 / −1.573 |
+
+Duties in the table are signed positive into the unit. Carbonation releases heat, and heating the incoming gas and makeup CaO requires more than this release in the dilute case. Stack SO₂ is 4.21 ppm in Standard and 48.79 ppm in the richer Tight case, on a wet basis.
+
+Cross 50/100/150 mol/s of wet flue gas with 5/18 mol% CO₂, 50/500 ppm molar SO₂ and both saved recipes. Set fresh H₂ flow in mol/s to the incoming flue-gas CO₂ mol/s. Check both pairs of targets, 85/95% carbonator capture and 95/98 mol% dry utilization feed, plus 98/99 mol% CO in the polished gas. At all three rates the Standard recipe meets the lower targets. At 5 mol% CO₂ and 500 ppm SO₂ its capture falls to 94.947%, and at 5 mol% CO₂ it misses 98% dry CO₂ purity at either sulfur level. Tight meets both sets of targets across the matrix. At 100 mol/s and 5 mol% CO₂, raising sulfur from 50 to 500 ppm in Standard raises the recycled sulfate flow from 0.1104 to 1.104 mol/s and lowers usable oxide. With no O₂, the model predicts full SO₂ breakthrough.
+
+## Calcium model and heat balance
+
+The project’s Google Drive report *Solid handling in process simulators.md* (7 December 2026), section “Implementation reference for a property-estimating flowsheet,” distinguishes bulk species balances from particle-size balances. In this example, check CaO, CaCO₃ and CaSO₄ separately around the recycle and purge. Total circulating calcium can stay constant while sulfate accumulates and the amount of reactive CaO falls. The model tracks bulk species. Particle-size distributions, attrition and size-selective entrainment would require additional state and checks for each size class. The calcium-specific thermochemical sources and model assumptions are given below.
+
+- The carbonator consumes one CaO per CO₂ captured and one CaO plus ½ O₂ per SO₂ fixed as anhydrite, CaSO₄. The calciner converts a specified fraction of CaCO₃ back to CaO and gaseous CO₂. CaSO₄ passes through the calciner and displaces active calcium until purge removes it. The model fixes total circulation as feed CO₂ times the specified calcium ratio. It purges the same fraction of each solid from the calciner discharge and replaces the total purged calcium with pure CaO at 298.15 K.
+- Let `p` be the purge fraction, `k` the calcination fraction and `X` the utilization of available CaO. Sulfation is the minimum of the SO₂ removal target, twice the O₂ feed and the CaO makeup. At steady state the circulating sulfate in the calciner discharge is sulfation divided by `p`. If carbonation extent is `c`, carbonator outlet CaCO₃ is `c / [p + (1 − p)k]`. The carbonator limits `c` by available CaO times `X` after accounting for sulfation and recycled carbonate. With ideal gas partial pressures, the stack cannot carbonate below the CaCO₃ decomposition pressure. The model uses `4.137 × 10⁷ exp(−20474/T)` atm and rejects calciner conditions where the specified release would exceed the equilibrium partial pressure. The same-pressure model covers 0.8–2 bar absolute. N₂ crossover is a specified fraction of the flue-gas nitrogen and dilutes the calciner product. [Lo Conte et al.](https://pubs.acs.org/iecred/article/62/41/16647/984729/Calcium-Looping-for-Thermochemical-Storage) · [Experimental carbonator study](https://doi.org/10.1016/J.FUPROC.2020.106557) · [Experimental sulfation study](https://pubs.acs.org/doi/10.1021/acs.iecr.2c00124)
+- Gas inside the hot vessels uses ideal sensible enthalpy from the embedded NASA7 data. Both gas streams are cooled internally to 500 K, where the model hands them to PR with explicit zero binary interactions. The package also handles the 410 K inlet and the reverse-shift train. Solid formation enthalpies at 298.15 K are −635.09, −1206.87 and −1434.10 kJ/mol for CaO, calcite and anhydrite. The corresponding 50, 110 and 115 J/(mol K) heat capacities are rounded screening values. The reported carbonator and calciner duties include solid sensible heat and reaction heat, and the gas-cooling duty reconciles the ideal hot-vessel gas enthalpies with the 500 K package states. The gas balance audit uses the net CO₂, SO₂ and O₂ equivalent taken up by the solid purge. [NIST CaO](https://webbook.nist.gov/cgi/cbook.cgi?ID=C1305788&Mask=2) · [NBS calcite formation data](https://srd.nist.gov/NSRDS/NSRDS-NBS301.pdf#page=18) · [USGS calcite heat capacity](https://pubs.usgs.gov/bul/1452/report.pdf#page=309) · [USGS anhydrite formation and heat capacity](https://pubs.usgs.gov/bul/1794/report.pdf#page=120)
+
+The model is a steady-state screening calculation for oxidizing, vapor flue gas. Its fixed utilization and sulfur-removal inputs stand in for contact time, pore structure and reaction kinetics. It omits cycling age, attrition, pressure drop, heat losses, combustion gas and sulfur species other than SO₂ and CaSO₄. Heat duties describe the given temperatures and flows, with the calciner modeled as indirectly heated. The icon uses the traced ISO 10628-2 X8014 fluidized-bed column, credited to Steven Baltakatei Sandoval under CC BY-SA 4.0.
+
+```sh
+cargo test --locked -p flowsheet-project --test calcium_looping_cases -- --nocapture
+```
+
+The tests compare both representations at all 24 matrix points for extents, recycle closure, dry species return and purge, vessel and total conditioning duties, dry CO₂ feed purity and CO product purity. They check both recycles and close the explicit calcium envelope including the solid purge and reaction heat. The integrated cases also cover oxygen starvation, a condensing feed, an infeasible calciner temperature and the required nonzero purge. All four nominal cases are saved, reopened and recalculated.

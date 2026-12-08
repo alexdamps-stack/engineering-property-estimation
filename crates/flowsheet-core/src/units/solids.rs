@@ -4,11 +4,49 @@
 //! solids washer.
 //!
 //! Owned by the solids work package (`docs/a17-architecture.md`). Every kind
-//! needs a solids substream / particle-size-distribution model, which this
-//! group designs; `MaterialStream` carries no solids yet.
+//! needs a solids substream / particle-size-distribution model.
+//! Calcium looping solves a closed solid circuit within one native unit.
 
-use super::{CalcContext, DRAWN_ONLY, GroupSpec, UnitInputs, UnitOutput, kind_info};
+use super::{CalcContext, GroupSpec, UnitInputs, UnitOutput, kind_info};
 use crate::unit::{CalculationStatus, KindInfo, PaletteCategory, PortSpec, SpecIssue, UnitKind};
+
+mod calcium_looping;
+mod calcium_stages;
+mod crystallizer;
+mod dry_collection;
+mod jaw_crusher;
+mod separation;
+mod size_change;
+mod slurry;
+mod venturi;
+pub use calcium_looping::{CalciumLoopingResult, CalciumLoopingSpec};
+pub use calcium_stages::{CalcinerSpec, CalciumStageResult, CarbonatorSpec, calcium_sorbent};
+pub use crystallizer::{CrystallizationResult, CrystallizerSpec};
+pub use dry_collection::{CycloneSpec, DryCollectionResult, SpecifiedDryCollectorSpec};
+pub use jaw_crusher::JawCrusherRatingSpec;
+pub use separation::{ScreenSpec, SolidsSeparationResult, SolidsSeparatorSpec};
+pub use size_change::{CrusherSpec, GranulationResult, GranulatorSpec};
+pub use slurry::{CakeSeparationSpec, DryerSpec, HydrocycloneSpec, SolidsWasherSpec};
+pub use venturi::{VenturiScrubberSpec, WetCollectionResult};
+
+/// Specified rotary vacuum filtration (#201).
+pub type RotaryFilterSpec = CakeSeparationSpec;
+
+/// Specified centrifugation (#204).
+pub type CentrifugeSpec = CakeSeparationSpec;
+
+/// Slurry units can move components between retained liquid and free carrier.
+pub(crate) fn transfers_liquor(kind: UnitKind) -> bool {
+    matches!(
+        kind,
+        UnitKind::Hydrocyclone
+            | UnitKind::RotaryFilter
+            | UnitKind::Centrifuge
+            | UnitKind::SolidsWasher
+            | UnitKind::Dryer
+            | UnitKind::VenturiScrubber
+    )
+}
 
 const fn split(a: &'static str, b: &'static str) -> [PortSpec; 3] {
     [
@@ -47,6 +85,28 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
     const WASHER: [PortSpec; 4] = contact("solids in", "wash in", "solids out", "wash out");
     const DUTY: [PortSpec; 1] = [PortSpec::energy_inlet("duty")];
     const POWER: [PortSpec; 1] = [PortSpec::energy_inlet("power")];
+    const LOOP_GASES: [PortSpec; 3] = split("stack gas", "recovered CO₂");
+    const LOOP_HEAT: [PortSpec; 3] = [
+        PortSpec::energy_outlet("carbonator heat"),
+        PortSpec::energy_inlet("calciner heat"),
+        PortSpec::energy_outlet("gas cooling heat"),
+    ];
+    const CARBONATOR: [PortSpec; 5] = [
+        PortSpec::inlet("flue gas"),
+        PortSpec::inlet("solids return"),
+        PortSpec::inlet("CaO makeup"),
+        PortSpec::outlet("stack gas"),
+        PortSpec::outlet("carbonated solids and crossover"),
+    ];
+    const CARBONATOR_HEAT: [PortSpec; 2] = [
+        PortSpec::energy_outlet("vessel heat"),
+        PortSpec::energy_outlet("gas conditioning"),
+    ];
+    const CALCINER: [PortSpec; 3] = split("recovered CO₂", "regenerated solids");
+    const CALCINER_HEAT: [PortSpec; 2] = [
+        PortSpec::energy_inlet("vessel heat"),
+        PortSpec::energy_outlet("gas conditioning"),
+    ];
     let solids = |label, tag, ports, energy, issue| {
         kind_info(label, tag, PaletteCategory::Solids, ports, energy, issue)
     };
@@ -65,19 +125,43 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
             &POWER,
             205,
         ),
-        UnitKind::VenturiScrubber => solids("Venturi scrubber", "VS", &VENTURI, &[], 206),
+        UnitKind::VenturiScrubber => solids("Venturi scrubber", "VS", &VENTURI, &DUTY, 206),
         UnitKind::Crusher => solids("Crusher", "CRU", &SINGLE, &POWER, 207),
         UnitKind::Screen => solids("Screen", "SCR", &SCREEN, &[], 208),
         UnitKind::Dryer => solids("Dryer", "DR", &DRYER, &DUTY, 209),
         UnitKind::Granulator => solids("Granulator", "GR", &SINGLE, &[], 210),
         UnitKind::SolidsWasher => solids("Solids washer", "SW", &WASHER, &[], 211),
+        UnitKind::CalciumLooping => KindInfo {
+            label: "Calcium looping",
+            tag_series: "CAL",
+            category: PaletteCategory::Solids,
+            ports: &LOOP_GASES,
+            energy_ports: &LOOP_HEAT,
+            issue: None,
+        },
+        UnitKind::Carbonator => KindInfo {
+            label: "Carbonator",
+            tag_series: "CBR",
+            category: PaletteCategory::Solids,
+            ports: &CARBONATOR,
+            energy_ports: &CARBONATOR_HEAT,
+            issue: None,
+        },
+        UnitKind::Calciner => KindInfo {
+            label: "Calciner",
+            tag_series: "CLC",
+            category: PaletteCategory::Solids,
+            ports: &CALCINER,
+            energy_ports: &CALCINER_HEAT,
+            issue: None,
+        },
         _ => unreachable!("{kind:?} is not a solids kind"),
     }
 }
 
 /// Calculation status of a solids kind.
 pub(crate) fn status(_kind: UnitKind) -> CalculationStatus {
-    DRAWN_ONLY
+    CalculationStatus::Calculated
 }
 
 /// Specifications of the solids kinds.
@@ -88,7 +172,7 @@ pub enum SolidsSpec {
     /// Hydrocyclone (#199).
     Hydrocyclone(HydrocycloneSpec),
     /// Baghouse / fabric filter (#200).
-    Baghouse(BaghouseSpec),
+    Baghouse(SpecifiedDryCollectorSpec),
     /// Rotary vacuum / cake filter (#201).
     RotaryFilter(RotaryFilterSpec),
     /// Simple solids separator (#202).
@@ -98,7 +182,7 @@ pub enum SolidsSpec {
     /// Centrifuge (#204).
     Centrifuge(CentrifugeSpec),
     /// Electrostatic precipitator (#205).
-    ElectrostaticPrecipitator(ElectrostaticPrecipitatorSpec),
+    ElectrostaticPrecipitator(SpecifiedDryCollectorSpec),
     /// Venturi scrubber (#206).
     VenturiScrubber(VenturiScrubberSpec),
     /// Crusher (#207).
@@ -111,33 +195,10 @@ pub enum SolidsSpec {
     Granulator(GranulatorSpec),
     /// Solids washer / CCD (#211).
     SolidsWasher(SolidsWasherSpec),
-}
-
-macro_rules! empty_specs {
-    ($($name:ident: $doc:literal),* $(,)?) => {
-        $(
-            #[doc = $doc]
-            #[derive(Debug, Clone, Default, PartialEq)]
-            pub struct $name {}
-        )*
-    };
-}
-
-empty_specs! {
-    CycloneSpec: "Cyclone specification (#198).",
-    HydrocycloneSpec: "Hydrocyclone specification (#199).",
-    BaghouseSpec: "Baghouse specification (#200).",
-    RotaryFilterSpec: "Rotary filter specification (#201).",
-    SolidsSeparatorSpec: "Simple solids separator specification (#202).",
-    CrystallizerSpec: "Crystallizer specification (#203).",
-    CentrifugeSpec: "Centrifuge specification (#204).",
-    ElectrostaticPrecipitatorSpec: "Electrostatic precipitator specification (#205).",
-    VenturiScrubberSpec: "Venturi scrubber specification (#206).",
-    CrusherSpec: "Crusher specification (#207).",
-    ScreenSpec: "Screen / classifier specification (#208).",
-    DryerSpec: "Dryer specification (#209).",
-    GranulatorSpec: "Granulator specification (#210).",
-    SolidsWasherSpec: "Solids washer specification (#211).",
+    /// Integrated CaO/CaCO₃/CaSO₄ loop.
+    CalciumLooping(CalciumLoopingSpec),
+    Carbonator(CarbonatorSpec),
+    Calciner(CalcinerSpec),
 }
 
 /// Default specification of a solids kind.
@@ -158,6 +219,9 @@ pub(crate) fn default_spec(kind: UnitKind) -> SolidsSpec {
         UnitKind::Dryer => S::Dryer(Default::default()),
         UnitKind::Granulator => S::Granulator(Default::default()),
         UnitKind::SolidsWasher => S::SolidsWasher(Default::default()),
+        UnitKind::CalciumLooping => S::CalciumLooping(Default::default()),
+        UnitKind::Carbonator => S::Carbonator(Default::default()),
+        UnitKind::Calciner => S::Calciner(Default::default()),
         _ => unreachable!("{kind:?} has no SolidsSpec"),
     }
 }
@@ -180,22 +244,77 @@ impl GroupSpec for SolidsSpec {
             S::Dryer(_) => UnitKind::Dryer,
             S::Granulator(_) => UnitKind::Granulator,
             S::SolidsWasher(_) => UnitKind::SolidsWasher,
+            S::CalciumLooping(_) => UnitKind::CalciumLooping,
+            S::Carbonator(_) => UnitKind::Carbonator,
+            S::Calciner(_) => UnitKind::Calciner,
         }
     }
 
     fn issues(&self) -> Vec<SpecIssue> {
-        Vec::new()
+        match self {
+            Self::CalciumLooping(spec) => spec.issues(),
+            Self::Carbonator(spec) => spec.issues(),
+            Self::Calciner(spec) => spec.issues(),
+            Self::SolidsSeparator(spec) => spec.issues(),
+            Self::Screen(spec) => spec.issues(),
+            Self::Cyclone(spec) => spec.issues(),
+            Self::Baghouse(spec) | Self::ElectrostaticPrecipitator(spec) => spec.issues(),
+            Self::Hydrocyclone(spec) => spec.issues(),
+            Self::RotaryFilter(spec) | Self::Centrifuge(spec) => spec.issues(),
+            Self::SolidsWasher(spec) => spec.issues(),
+            Self::Dryer(spec) => spec.issues(),
+            Self::VenturiScrubber(spec) => spec.issues(),
+            Self::Crusher(spec) => spec.issues(),
+            Self::Granulator(spec) => spec.issues(),
+            Self::Crystallizer(spec) => spec.issues(),
+        }
     }
 }
 
 /// Calculates a solids unit.
 pub(crate) fn calculate(
-    kind: UnitKind,
-    _spec: &SolidsSpec,
-    _inputs: &UnitInputs,
-    _ctx: &CalcContext,
+    _kind: UnitKind,
+    spec: &SolidsSpec,
+    inputs: &UnitInputs,
+    ctx: &CalcContext,
 ) -> Result<UnitOutput, String> {
-    Err(super::not_implemented(kind))
+    match spec {
+        SolidsSpec::CalciumLooping(spec) => spec.calculate(&inputs.material[0], ctx),
+        SolidsSpec::Carbonator(spec) => spec.calculate(
+            &inputs.material[0],
+            &inputs.material[1],
+            &inputs.material[2],
+            ctx,
+        ),
+        SolidsSpec::Calciner(spec) => spec.calculate(&inputs.material[0], ctx),
+        SolidsSpec::SolidsSeparator(spec) => spec.calculate(&inputs.material[0]),
+        SolidsSpec::Screen(spec) => spec.calculate(&inputs.material[0]),
+        SolidsSpec::Crusher(spec) => spec.calculate(&inputs.material[0]),
+        SolidsSpec::Granulator(spec) => spec.calculate(&inputs.material[0]),
+        SolidsSpec::Crystallizer(spec) => spec.calculate(&inputs.material[0], ctx),
+        SolidsSpec::Cyclone(spec) => spec.calculate(&inputs.material[0], ctx),
+        SolidsSpec::Hydrocyclone(spec) => spec.calculate(&inputs.material[0], ctx),
+        SolidsSpec::RotaryFilter(spec) | SolidsSpec::Centrifuge(spec) => {
+            spec.calculate(&inputs.material[0], ctx)
+        }
+        SolidsSpec::SolidsWasher(spec) => {
+            spec.calculate(&inputs.material[0], &inputs.material[1], ctx)
+        }
+        SolidsSpec::Dryer(spec) => spec.calculate(&inputs.material[0], &inputs.material[1], ctx),
+        SolidsSpec::VenturiScrubber(spec) => {
+            spec.calculate(&inputs.material[0], &inputs.material[1], ctx)
+        }
+        SolidsSpec::Baghouse(spec) => spec.calculate(
+            &inputs.material[0],
+            ctx,
+            "Baghouse uses specified grade and pressure loss at the entered operating point.",
+        ),
+        SolidsSpec::ElectrostaticPrecipitator(spec) => spec.calculate(
+            &inputs.material[0],
+            ctx,
+            "ESP uses specified grade and pressure loss at the entered operating point.",
+        ),
+    }
 }
 
 #[cfg(test)]

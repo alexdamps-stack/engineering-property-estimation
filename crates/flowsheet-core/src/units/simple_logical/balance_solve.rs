@@ -200,11 +200,16 @@ impl Flowsheet {
                 let AuditSource::Material(id) = reference.source else {
                     unreachable!("checked material reference");
                 };
-                let flow = report
+                let stream = report
                     .streams
                     .get(&id)
-                    .ok_or_else(|| fail(format!("{label}: material stream {id} is unavailable")))?
-                    .molar_flow_mol_s;
+                    .ok_or_else(|| fail(format!("{label}: material stream {id} is unavailable")))?;
+                if stream.has_flowing_particles() {
+                    return Err(fail(format!(
+                        "{label}: unsupported particle input in material stream {id}"
+                    )));
+                }
+                let flow = stream.molar_flow_mol_s;
                 match reference.direction {
                     AuditDirection::In => inflow += flow,
                     AuditDirection::Out => outflow += flow,

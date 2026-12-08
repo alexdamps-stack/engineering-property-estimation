@@ -1,0 +1,356 @@
+{
+  "split": {
+    "report": {
+      "feed_kg_s": [
+        0.005555555555555556,
+        0.009722222222222222,
+        0.0125
+      ],
+      "coarse_kg_s": [
+        0.0005555555555555556,
+        0.004861111111111111,
+        0.01125
+      ],
+      "fines_kg_s": [
+        0.005,
+        0.004861111111111111,
+        0.00125
+      ],
+      "coarse_total_kg_s": 0.016666666666666666,
+      "fines_total_kg_s": 0.011111111111111112,
+      "coarse_recovery_fraction": 0.6,
+      "coarse_psd_mass_fraction": [
+        0.03333333333333333,
+        0.2916666666666667,
+        0.675
+      ],
+      "fines_psd_mass_fraction": [
+        0.45,
+        0.4375,
+        0.1125
+      ]
+    },
+    "changed_feed": {
+      "feed_kg_s": [
+        0.0125,
+        0.009722222222222222,
+        0.005555555555555556
+      ],
+      "coarse_kg_s": [
+        0.00125,
+        0.004861111111111111,
+        0.005
+      ],
+      "fines_kg_s": [
+        0.01125,
+        0.004861111111111111,
+        0.0005555555555555556
+      ],
+      "coarse_total_kg_s": 0.011111111111111112,
+      "fines_total_kg_s": 0.016666666666666666,
+      "coarse_recovery_fraction": 0.4,
+      "coarse_psd_mass_fraction": [
+        0.1125,
+        0.4375,
+        0.45
+      ],
+      "fines_psd_mass_fraction": [
+        0.675,
+        0.2916666666666667,
+        0.03333333333333333
+      ]
+    },
+    "zero_coarse": {
+      "feed_kg_s": [
+        0.005555555555555556,
+        0.009722222222222222,
+        0.0125
+      ],
+      "coarse_kg_s": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fines_kg_s": [
+        0.005555555555555556,
+        0.009722222222222222,
+        0.0125
+      ],
+      "coarse_total_kg_s": 0.0,
+      "fines_total_kg_s": 0.027777777777777776,
+      "coarse_recovery_fraction": 0.0,
+      "coarse_psd_mass_fraction": null,
+      "fines_psd_mass_fraction": [
+        0.2,
+        0.35,
+        0.45
+      ]
+    }
+  },
+  "recycle": {
+    "equal_total_different_bins": {
+      "previous_kg_s": [
+        0.005555555555555556,
+        0.009722222222222222,
+        0.0125
+      ],
+      "candidate_kg_s": [
+        0.0125,
+        0.009722222222222222,
+        0.005555555555555556
+      ],
+      "previous_total_kg_s": 0.027777777777777776,
+      "candidate_total_kg_s": 0.027777777777777776,
+      "signed_bulk_residual_kg_s": 0.0,
+      "signed_bin_residuals_kg_s": [
+        0.006944444444444444,
+        0.0,
+        -0.006944444444444444
+      ],
+      "max_absolute_bin_residual_kg_s": 0.006944444444444444,
+      "bulk_only_would_converge": true,
+      "size_resolved_converged": false
+    },
+    "mixer_bulk_splitter_fixed_point": {
+      "fresh_kg_s": [
+        0.005555555555555556,
+        0.009722222222222222,
+        0.0125
+      ],
+      "mixed_kg_s": [
+        0.011111111111111112,
+        0.019444444444444445,
+        0.025
+      ],
+      "recycled_kg_s": [
+        0.005555555555555556,
+        0.009722222222222222,
+        0.0125
+      ],
+      "product_kg_s": [
+        0.005555555555555556,
+        0.009722222222222222,
+        0.0125
+      ],
+      "tear_bin_residuals_kg_s": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "external_bin_balance_kg_s": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "cyclone": {
+    "inlet_area_m2": 0.009271999999999999,
+    "natural_vortex_length_m": 0.7540153303620778,
+    "effective_vortex_length_m": 0.7540153303620778,
+    "cone_diameter_at_vortex_end_m": 0.19259904574160303,
+    "leith_licht_geometry_factor": 55.37543415524288,
+    "vortex_exponent": 0.5627860445867118,
+    "lapple_cut_diameter_at_15_m_s_m": 4.95518515922861e-06,
+    "shepherd_lapple_pressure_heads": 6.421052631578947,
+    "grade_comparison": [
+      {
+        "diameter_m": 1.375e-06,
+        "leith_licht_fraction": 0.4418918943968422,
+        "leith_licht_minus_observed": 0.4018918943968422,
+        "lapple_fraction": 0.07149411314683028,
+        "lapple_minus_observed": 0.03149411314683028
+      },
+      {
+        "diameter_m": 2.125e-06,
+        "leith_licht_fraction": 0.5372353360692521,
+        "leith_licht_minus_observed": 0.30723533606925213,
+        "lapple_fraction": 0.15533900947559562,
+        "lapple_minus_observed": -0.07466099052440439
+      },
+      {
+        "diameter_m": 2.875e-06,
+        "leith_licht_fraction": 0.6074012963379353,
+        "leith_licht_minus_observed": 0.35740129633793527,
+        "lapple_fraction": 0.25185114908140804,
+        "lapple_minus_observed": 0.0018511490814080434
+      },
+      {
+        "diameter_m": 3.625e-06,
+        "leith_licht_fraction": 0.6619156932431671,
+        "leith_licht_minus_observed": -0.1180843067568329,
+        "lapple_fraction": 0.3486086893921923,
+        "lapple_minus_observed": -0.4313913106078077
+      },
+      {
+        "diameter_m": 4.375e-06,
+        "leith_licht_fraction": 0.7056926052955326,
+        "leith_licht_minus_observed": -0.15430739470446742,
+        "lapple_fraction": 0.438055855711338,
+        "lapple_minus_observed": -0.421944144288662
+      },
+      {
+        "diameter_m": 5.125e-06,
+        "leith_licht_fraction": 0.741653099746645,
+        "leith_licht_minus_observed": -0.22834690025335502,
+        "lapple_fraction": 0.5168416212701924,
+        "lapple_minus_observed": -0.4531583787298076
+      }
+    ],
+    "pressure_comparison": [
+      {
+        "velocity_m_s": 5.1,
+        "gas_volume_flow_m3_s": 0.047287199999999995,
+        "shepherd_lapple_pa": 100.54097052631576,
+        "predicted_minus_observed_pa": 13.54097052631576,
+        "relative_error": 0.15564333938293978
+      },
+      {
+        "velocity_m_s": 10.0,
+        "gas_volume_flow_m3_s": 0.09272,
+        "shepherd_lapple_pa": 386.54736842105257,
+        "predicted_minus_observed_pa": 50.54736842105257,
+        "relative_error": 0.15043859649122787
+      },
+      {
+        "velocity_m_s": 15.0,
+        "gas_volume_flow_m3_s": 0.13907999999999998,
+        "shepherd_lapple_pa": 869.7315789473682,
+        "predicted_minus_observed_pa": 84.73157894736823,
+        "relative_error": 0.1079383171304054
+      },
+      {
+        "velocity_m_s": 20.0,
+        "gas_volume_flow_m3_s": 0.18544,
+        "shepherd_lapple_pa": 1546.1894736842103,
+        "predicted_minus_observed_pa": 139.18947368421027,
+        "relative_error": 0.09892642052893409
+      },
+      {
+        "velocity_m_s": 25.0,
+        "gas_volume_flow_m3_s": 0.23179999999999998,
+        "shepherd_lapple_pa": 2415.9210526315787,
+        "predicted_minus_observed_pa": 210.92105263157873,
+        "relative_error": 0.09565580618212187
+      }
+    ],
+    "experimental_screen": {
+      "leith_licht_max_absolute_grade_error_fraction": 0.4018918943968422,
+      "leith_licht_pass": false,
+      "lapple_max_absolute_grade_error_fraction": 0.4531583787298076,
+      "lapple_pass": false,
+      "shepherd_lapple_max_absolute_relative_pressure_error": 0.15564333938293978,
+      "shepherd_lapple_pass": false
+    },
+    "synthetic_gas_rate_and_psd_sweep": {
+      "low_rate": {
+        "gas_volume_flow_m3_s": 0.09272,
+        "pressure_drop_pa": 386.54736842105257,
+        "grade_fraction": [
+          0.4008530235359804,
+          0.5601036931884769,
+          0.695409432605045
+        ],
+        "particle_feed_kg_s": [
+          4.6360000000000005e-07,
+          8.113e-07,
+          1.0431e-06
+        ],
+        "captured_kg_s": [
+          1.8583546171128054e-07,
+          4.5441212628381124e-07,
+          7.253815791503224e-07
+        ],
+        "outlet_fines_kg_s": [
+          2.777645382887195e-07,
+          3.568878737161887e-07,
+          3.1771842084967765e-07
+        ],
+        "outlet_fines_total_kg_s": 9.523708328545859e-07,
+        "outlet_fines_concentration_kg_m3": 1.0271471450114171e-05,
+        "overall_mass_collection_fraction": 0.5891411419954331
+      },
+      "design_rate": {
+        "gas_volume_flow_m3_s": 0.13907999999999998,
+        "pressure_drop_pa": 869.7315789473682,
+        "grade_fraction": [
+          0.4418918943968422,
+          0.6074012963379353,
+          0.741653099746645
+        ],
+        "particle_feed_kg_s": [
+          6.954e-07,
+          1.2169499999999998e-06,
+          1.56465e-06
+        ],
+        "captured_kg_s": [
+          3.0729162336356407e-07,
+          7.391770075784502e-07,
+          1.160427522518588e-06
+        ],
+        "outlet_fines_kg_s": [
+          3.88108376636436e-07,
+          4.777729924215496e-07,
+          4.04222477481412e-07
+        ],
+        "outlet_fines_total_kg_s": 1.2701038465393977e-06,
+        "outlet_fines_concentration_kg_m3": 9.132181812909102e-06,
+        "overall_mass_collection_fraction": 0.6347127274836359
+      },
+      "high_rate": {
+        "gas_volume_flow_m3_s": 0.18544,
+        "pressure_drop_pa": 1546.1894736842103,
+        "grade_fraction": [
+          0.47240656039127965,
+          0.6412421780189155,
+          0.7732571310504406
+        ],
+        "particle_feed_kg_s": [
+          9.272000000000001e-07,
+          1.6226e-06,
+          2.0862e-06
+        ],
+        "captured_kg_s": [
+          4.3801536279479453e-07,
+          1.0404795580534922e-06,
+          1.6131690267974292e-06
+        ],
+        "outlet_fines_kg_s": [
+          4.891846372052056e-07,
+          5.821204419465077e-07,
+          4.7303097320257087e-07
+        ],
+        "outlet_fines_total_kg_s": 1.5443360523542841e-06,
+        "outlet_fines_concentration_kg_m3": 8.327955416060635e-06,
+        "overall_mass_collection_fraction": 0.6668817833575745
+      },
+      "design_rate_finer_feed": {
+        "gas_volume_flow_m3_s": 0.13907999999999998,
+        "pressure_drop_pa": 869.7315789473682,
+        "grade_fraction": [
+          0.4418918943968422,
+          0.6074012963379353,
+          0.741653099746645
+        ],
+        "particle_feed_kg_s": [
+          1.56465e-06,
+          1.2169499999999998e-06,
+          6.954e-07
+        ],
+        "captured_kg_s": [
+          6.914061525680191e-07,
+          7.391770075784502e-07,
+          5.157455655638169e-07
+        ],
+        "outlet_fines_kg_s": [
+          8.732438474319809e-07,
+          4.777729924215496e-07,
+          1.7965443443618315e-07
+        ],
+        "outlet_fines_total_kg_s": 1.5306712742897136e-06,
+        "outlet_fines_concentration_kg_m3": 1.1005689346345369e-05,
+        "overall_mass_collection_fraction": 0.5597724261461853
+      }
+    }
+  }
+}

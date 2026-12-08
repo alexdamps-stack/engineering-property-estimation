@@ -20,6 +20,9 @@ mod distillation_curves;
 pub use distillation_curves::*;
 mod pseudo;
 pub use pseudo::*;
+pub mod kcl_water;
+mod solid;
+pub use solid::{SolidPropertyInput, SolidShomate, solid_shomate};
 
 mod petroleum_light_ends;
 pub use petroleum_light_ends::{PetroleumLightEnd, petroleum_light_end};
@@ -45,6 +48,8 @@ pub const REACTING_DATA_VERSION: &str = "2026-11-23.1";
 /// (`components-chemsep.provisional.json`: 1-butanol).
 pub const CHEMSEP_COMPONENT_DATA_VERSION: &str = "2026-11-27.1";
 pub const FLUE_GAS_COMPONENT_DATA_VERSION: &str = "2026-12-02.1";
+/// Version of the molecular components used in the reacting terminal examples.
+pub const TERMINAL_COMPONENT_DATA_VERSION: &str = "2026-12-07.1";
 const COMPONENT_SCHEMA: &str = "a2-source-extract-provisional-v1";
 pub const REFERENCE_TEMPERATURE: f64 = 298.15;
 pub const REFERENCE_PRESSURE: f64 = 100_000.0;
@@ -95,6 +100,8 @@ enum Extension {
     Chemsep,
     /// PSRK critical constants and Cantera NASA7 for flue-gas species.
     FlueGas,
+    /// ChemSep and PSRK constants with Poling heat capacity and Yaws formation data.
+    Terminal,
     Local,
 }
 
@@ -339,6 +346,13 @@ impl ComponentDatabase {
                     FLUE_GAS_COMPONENT_DATA_VERSION,
                     Extension::FlueGas,
                 )?);
+                components.extend(Self::from_extract(
+                    include_str!(
+                        "../../../data/source-extracts/components-terminal.provisional.json"
+                    ),
+                    TERMINAL_COMPONENT_DATA_VERSION,
+                    Extension::Terminal,
+                )?);
                 for (i, c) in components.iter().enumerate() {
                     if components[..i].iter().any(|o| o.id() == c.id()) {
                         return Err(CalculationError::MissingParameter(format!(
@@ -378,8 +392,8 @@ impl ComponentDatabase {
         version: &str,
         extension: Extension,
     ) -> Result<Vec<Component>, CalculationError> {
-        // ChemSep RPP polynomials end at 1000 K: their upper interval is empty.
-        let breaks = if extension == Extension::Chemsep {
+        // The ChemSep and terminal polynomials end at 1000 K.
+        let breaks = if matches!(extension, Extension::Chemsep | Extension::Terminal) {
             [200.0, 1000.0, 1000.0]
         } else {
             [200.0, 1000.0, 6000.0]
@@ -467,10 +481,7 @@ impl ComponentDatabase {
             source: "data/source-extracts/components.provisional.json; upstream URLs, hashes and notices retained".into() }
     }
 
-    /// Metadata of the data a component selection uses: the base metadata
-    /// unless a selected component comes from the reacting extension, in
-    /// which case version and source name both extracts. Selections of base
-    /// components keep their provenance unchanged.
+    /// Metadata of the base extract and the extensions used by the selection.
     pub fn metadata_for<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> DataMetadata {
         let selected: Vec<&Component> =
             ids.into_iter().filter_map(|id| self.get(id).ok()).collect();
@@ -502,6 +513,16 @@ impl ComponentDatabase {
                 data.version
             );
             data.source.push_str("; components-flue-gas.provisional.json (PSRK Revision 4 via chemicals and Cantera NASA7)");
+        }
+        if selected
+            .iter()
+            .any(|c| c.0.extension == Extension::Terminal)
+        {
+            data.version = format!(
+                "{}+terminal-{TERMINAL_COMPONENT_DATA_VERSION}",
+                data.version
+            );
+            data.source.push_str("; components-terminal.provisional.json (ChemSep v8.3, PSRK Revision 4, Poling and Yaws)");
         }
         if pseudo {
             // The characterisation inputs themselves are stored with the

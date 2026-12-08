@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
-use flowsheet_project::format_utc;
+use flowsheet_project::{StreamResult, format_utc};
 
 use super::presentation::{
     StreamProperty, component_names, duty_text, fraction_text, stream_result,
@@ -11,7 +11,7 @@ use super::{result_value, result_warning, stale_notice};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
-use crate::units::Quantity;
+use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
     let Some(stream) = ed.fs.stream(id).cloned() else {
@@ -43,7 +43,11 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
             ui.end_row();
         });
     let fps = ed.fingerprints();
-    crate::stream_phase::show(ui, ed, id, &fps);
+    if !stream_result(ed, id, &fps)
+        .is_some_and(|(_, r)| r.state.is_none() && !r.particle_populations.is_empty())
+    {
+        crate::stream_phase::show(ui, ed, id, &fps);
+    }
     section_heading(ui, "Results");
     let u = ed.display();
     let components = component_names(ed);
@@ -70,7 +74,14 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
             .num_columns(2)
             .show(ui, |ui| {
                 for property in StreamProperty::PANEL_FLOWS {
-                    row(ui, property.label(), property.panel_text(r, u));
+                    let label = if r.particle_populations.is_empty() {
+                        property.label()
+                    } else if property == StreamProperty::MolarFlow {
+                        "Carrier molar flow"
+                    } else {
+                        "Total mass flow"
+                    };
+                    row(ui, label, property.panel_text(r, u));
                 }
                 if r.state.is_some() {
                     for property in StreamProperty::PANEL_STATE {
@@ -78,8 +89,13 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
                     }
                 }
             });
+        particle_results(ui, r, u, stale);
         let Some(s) = &r.state else {
-            ui.label(RichText::new("Absent phase: zero flow and no thermodynamic state.").weak());
+            if r.particle_populations.is_empty() {
+                ui.label(
+                    RichText::new("Absent phase: zero flow and no thermodynamic state.").weak(),
+                );
+            }
             return;
         };
         ui.add_space(6.0);
@@ -193,6 +209,141 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
         });
     });
     ui.add_space(12.0);
+}
+
+pub(super) fn particle_results(ui: &mut Ui, r: &StreamResult, u: UnitDisplay, stale: bool) {
+    if r.particle_populations.is_empty() {
+        return;
+    }
+    if let Some(h) = r.enthalpy_flow_w {
+        ui.label("Total enthalpy flow");
+        result_value(ui, format_quantity(u, Quantity::Duty, h), stale);
+    }
+    for (i, p) in r.particle_populations.iter().enumerate() {
+        let inventory = &p.inventory;
+        ui.push_id(("particle_result", i), |ui| {
+            ui.collapsing(&inventory.name, |ui| {
+                let row = |ui: &mut Ui, label: &str, value: String| {
+                    ui.label(label);
+                    result_value(ui, value, stale);
+                    ui.end_row();
+                };
+                egui::Grid::new("inventory").num_columns(2).show(ui, |ui| {
+                    for (label, quantity, value) in [
+                        (
+                            "Particle temperature",
+                            Quantity::Temperature,
+                            inventory.temperature_k,
+                        ),
+                        ("Dry mass flow", Quantity::MassFlow, p.dry_mass_flow_kg_s),
+                        (
+                            "Retained liquid flow",
+                            Quantity::MassFlow,
+                            p.retained_mass_flow_kg_s,
+                        ),
+                        ("Dry enthalpy flow", Quantity::Duty, p.dry_enthalpy_flow_w),
+                        (
+                            "Retained enthalpy flow",
+                            Quantity::Duty,
+                            p.retained_enthalpy_flow_w,
+                        ),
+                    ] {
+                        row(ui, label, format_quantity(u, quantity, value));
+                    }
+                    for (id, mass) in &inventory.retained_liquid_kg_s {
+                        row(
+                            ui,
+                            &format!("Retained {id}"),
+                            format_quantity(u, Quantity::MassFlow, *mass),
+                        );
+                    }
+                    if let Some(fractions) = &p.bin_mass_fractions {
+                        for (i, (&fraction, edge)) in fractions
+                            .iter()
+                            .zip(inventory.mesh_edges_m.windows(2))
+                            .enumerate()
+                        {
+                            let bounds = format!(
+                                "{}–{}",
+                                u.value(edge[0]),
+                                format_quantity(u, Quantity::Length, edge[1])
+                            );
+                            row(
+                                ui,
+                                &format!("Bin {} ({bounds})", i + 1),
+                                format!("{}%", u.value(100.0 * fraction)),
+                            );
+                        }
+                    } else {
+                        let description = if p.dry_mass_flow_kg_s == 0.0 {
+                            "Undefined at zero dry mass"
+                        } else {
+                            "Bulk, size unknown"
+                        };
+                        row(ui, "Size distribution", description.into());
+                    }
+                    for constituent in &inventory.dry_constituents {
+                        for (i, mass) in constituent.class_mass_kg_s.iter().enumerate() {
+                            let label = if inventory.mesh_edges_m.is_empty() {
+                                constituent.component.clone()
+                            } else {
+                                format!("{} bin {}", constituent.component, i + 1)
+                            };
+                            row(ui, &label, format_quantity(u, Quantity::MassFlow, *mass));
+                        }
+                    }
+                });
+                ui.collapsing("Particle properties and provenance", |ui| {
+                    ui.label(&p.dry_enthalpy_reference);
+                    if let Some(liquid) = &p.retained_liquid_state {
+                        ui.label(format!(
+                            "Retained liquid enthalpy reference {}",
+                            liquid.caloric_reference
+                        ));
+                        ui.label(format!(
+                            "{} ({}) · {} ({})",
+                            liquid.model, liquid.model_version, liquid.data, liquid.data_version
+                        ));
+                        ui.label(format!("Retained liquid validity {}", liquid.validity));
+                        if liquid.inferred_regression_interval {
+                            ui.label("The interaction regression interval is inferred.");
+                        }
+                        result_value(
+                            ui,
+                            format_quantity(u, Quantity::Pressure, liquid.pressure_pa),
+                            stale,
+                        );
+                    }
+                    for (id, data) in &p.dry_properties {
+                        ui.strong(id);
+                        ui.label(format!(
+                            "{} · {} ({})",
+                            data.method, data.source, data.data_version
+                        ));
+                        ui.label(format!(
+                            "Temperature validity {}–{} K",
+                            data.temperature_range_k[0], data.temperature_range_k[1]
+                        ));
+                        result_value(ui, format!("Cp {} J/kg K", u.value(data.cp_j_kg_k)), stale);
+                        let density = data.density_kg_m3.map_or_else(
+                            || "Unavailable".into(),
+                            |rho| format_quantity(u, Quantity::Density, rho),
+                        );
+                        result_value(ui, format!("Solid density {density}"), stale);
+                        let formation = data.formation_enthalpy_j_kg.map_or_else(
+                            || "Unavailable".into(),
+                            |h| format!("{} J/kg", u.value(h)),
+                        );
+                        result_value(
+                            ui,
+                            format!("Standard formation enthalpy {formation}"),
+                            stale,
+                        );
+                    }
+                });
+            });
+        });
+    }
 }
 
 /// Connections and duty of an energy stream (#171).
