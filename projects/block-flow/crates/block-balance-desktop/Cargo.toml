@@ -10,11 +10,11 @@ description = "Standalone block flow and Sankey desktop application."
 workspace = true
 
 [dependencies]
-engineering-units = { path = "../engineering-units" }
-edit-history = { path = "../edit-history" }
+engineering-units = { path = "../../../../crates/engineering-units" }
+edit-history = { path = "../../../../crates/edit-history" }
 block-balance = { path = "../block-balance" }
 eframe = { version = "0.37.0", features = ["persistence"] }
-engineering-desktop-style = { path = "../engineering-desktop-style" }
+engineering-desktop-style = { path = "../../../../crates/engineering-desktop-style" }
 rfd = "0.18"
 
 [dev-dependencies]

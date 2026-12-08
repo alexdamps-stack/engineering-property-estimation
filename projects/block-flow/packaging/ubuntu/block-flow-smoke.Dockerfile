@@ -6,6 +6,6 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     mesa-vulkan-drivers openbox python3-pyatspi xauth xdg-desktop-portal-gtk \
     xdotool xvfb && rm -rf /var/lib/apt/lists/*
 
-COPY block-flow/smoke-ui.py /smoke-ui.py
+COPY smoke-ui.py /smoke-ui.py
 COPY ubuntu/smoke-block-flow.sh /smoke-block-flow.sh
 ENTRYPOINT ["bash", "/smoke-block-flow.sh"]

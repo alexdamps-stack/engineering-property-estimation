@@ -1,0 +1,301 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 27,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 Inferred liquid make-up",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "M-641 Receipt transfer line",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "TK-641 Liquid H₂ storage",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "P-641 Liquid H₂ pump",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "E-641 Vaporizer and warm-up",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "M-642 Gaseous H₂ header",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "OUT-01 H₂ gas delivery",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 8,
+      "name": "OUT-02 Unrecovered vapor",
+      "role": "sink",
+      "position": [
+        230,
+        195
+      ]
+    },
+    {
+      "id": 9,
+      "name": "VH-641 BOG header and split",
+      "role": "process",
+      "position": [
+        430,
+        195
+      ]
+    },
+    {
+      "id": 10,
+      "name": "K-642 BOG recovery block",
+      "role": "process",
+      "position": [
+        630,
+        195
+      ]
+    },
+    {
+      "id": 11,
+      "name": "FM-642 Recovered-gas meter",
+      "role": "process",
+      "position": [
+        1030,
+        195
+      ]
+    },
+    {
+      "id": 12,
+      "name": "U-641 Tank heat leak",
+      "role": "source",
+      "position": [
+        430,
+        345
+      ]
+    },
+    {
+      "id": 13,
+      "name": "U-642 Heating utility",
+      "role": "source",
+      "position": [
+        830,
+        345
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 14,
+      "name": "01 Steady liquid make-up",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.866965620328849
+        },
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "02 Liquid to storage",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "03 Liquid withdrawal",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.8333333333333334
+        },
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "04 Pressurized cryogenic liquid",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "05 Vaporized and warmed H₂",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 4000000
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "06 Total hydrogen gas delivery",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": "remainder"
+      }
+    },
+    {
+      "id": 20,
+      "name": "07 Heat-driven H₂ BOG",
+      "from": 3,
+      "to": 9,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 446000
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "08 Unrecovered vapor",
+      "from": 9,
+      "to": 8,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 446000
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "09 Recovered vapor",
+      "from": 9,
+      "to": 10,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "share": 0.8
+        },
+        "energy": {
+          "specific_enthalpy": 446000
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "10 Conditioned gas",
+      "from": 10,
+      "to": 11,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 446000
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "11 Recovered gas to header",
+      "from": 11,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "specific_enthalpy": 446000
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "12 Storage heat input",
+      "from": 12,
+      "to": 3,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 15000
+        }
+      },
+      "energy_kind": "heat"
+    },
+    {
+      "id": 26,
+      "name": "13 Vaporizer and warm-up heat",
+      "from": 13,
+      "to": 5,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 3333333.333333333
+        }
+      },
+      "energy_kind": "heat"
+    }
+  ],
+  "energy_enabled": true,
+  "energy_reference": "Energy is measured from the stored-liquid reference. The benchmark supplies the latent and vaporizer enthalpy rises. Pump and recovery compression work are outside the two-duty balance."
+}

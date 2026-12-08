@@ -11,7 +11,7 @@ use engineering_units::{Quantity as Measure, UnitOverride};
 
 use crate::numbers::{decimal, field_with_unit, quantity_field};
 
-const QUALIFICATION_URL: &str = "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/block-flow-property-qualification.md";
+const QUALIFICATION_URL: &str = "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/projects/block-flow/docs/block-flow-property-qualification.md";
 
 #[derive(Default)]
 pub struct PropertyWorker {
@@ -436,7 +436,7 @@ pub fn utility_editor(ui: &mut Ui, entry: &mut Option<UtilityEntry>, from_rate: 
     ui.label(required_utility_package(service));
     ui.hyperlink_to(
         "Utility operating limits",
-        concat!("https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/block-flow-property-qualification.md", "#utility-services"),
+        concat!("https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/projects/block-flow/docs/block-flow-property-qualification.md", "#utility-services"),
     );
     if matches!(
         service,

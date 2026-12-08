@@ -1,0 +1,164 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 16,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 Methanol receipt",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "M-621 Receipt manifold",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "SP-621 Receipt quality point",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "TK-621 Tank, 14 h event average",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "P-621 Loading pump",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "FM-621 Loading meter",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "OUT-01 Methanol sent to ship",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 8,
+      "name": "INV-621 End inventory gain",
+      "role": "sink",
+      "position": [
+        630,
+        195
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 9,
+      "name": "01 Incoming methanol",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 35.714285714285715
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 10,
+      "name": "02 Receipt to quality point",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 11,
+      "name": "03 Net tank receipt",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 12,
+      "name": "04 Tank liquid to pump",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 19.047619047619047
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 13,
+      "name": "05 Pumped transfer-line flow",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 14,
+      "name": "06 Metered ship loading",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 15,
+      "name": "Net 840 t increase averaged over 14 h",
+      "from": 4,
+      "to": 8,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    }
+  ],
+  "energy_enabled": false,
+  "energy_reference": ""
+}

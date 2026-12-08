@@ -1,0 +1,272 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 26,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 NH₃ carrier",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "M-611 Unloading manifold",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "V-611 Inlet flash boundary",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "TK-611 Refrigerated NH₃ tank",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "P-611 Withdrawal pump",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "FM-611 Product meter",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "OUT-01 NH₃ dispatch",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 8,
+      "name": "OUT-02 Net vapor export",
+      "role": "sink",
+      "position": [
+        30,
+        195
+      ]
+    },
+    {
+      "id": 9,
+      "name": "SP-611 Vapor split",
+      "role": "process",
+      "position": [
+        430,
+        195
+      ]
+    },
+    {
+      "id": 10,
+      "name": "VH-611 Vapor header",
+      "role": "process",
+      "position": [
+        630,
+        195
+      ]
+    },
+    {
+      "id": 11,
+      "name": "E-611 Recondenser",
+      "role": "process",
+      "position": [
+        830,
+        195
+      ]
+    },
+    {
+      "id": 12,
+      "name": "INV-611 Liquid inventory gain",
+      "role": "sink",
+      "position": [
+        630,
+        345
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 13,
+      "name": "01 Liquid NH₃ from carrier",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 208.33333333333334
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 14,
+      "name": "02 Receipt before flash",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 15,
+      "name": "03 Liquid after imposed flash",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 16,
+      "name": "04 Liquid tank draw",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 22.22222222222222
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 17,
+      "name": "05 Pressurized liquid",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 18,
+      "name": "06 Liquid to dispatch",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 19,
+      "name": "07 Inlet flash vapor",
+      "from": 3,
+      "to": 10,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.041666666666666664
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 20,
+      "name": "08 Tank boil-off",
+      "from": 4,
+      "to": 10,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.022222222222222223
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 21,
+      "name": "09 Combined vapor load",
+      "from": 10,
+      "to": 9,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 22,
+      "name": "10 Net vapor export",
+      "from": 9,
+      "to": 8,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 23,
+      "name": "11 Vapor sent for recondensing",
+      "from": 9,
+      "to": 11,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "share": 0.75
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 24,
+      "name": "12 Recondensed liquid return",
+      "from": 11,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 25,
+      "name": "Net liquid accumulation during unloading",
+      "from": 4,
+      "to": 12,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    }
+  ],
+  "energy_enabled": false,
+  "energy_reference": ""
+}

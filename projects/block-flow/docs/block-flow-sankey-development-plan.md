@@ -273,10 +273,10 @@ execution from the distributed artifacts.
 
 ## Repository references
 
-- [Shared engine and runtime boundary](architecture.md)
-- [Flowsheet usability and status conventions](flowsheet-and-ui.md)
-- [Process symbol reference](design-reference/iso-10628/README.md)
-- [Property model requirements](property-model-requirements.md)
-- [Utility property models and duty conventions](utility-stream-requirements.md)
-- [Testing strategy](testing-strategy.md)
-- [Locked Clapeyron verification](../validation/clapeyron-checks.md)
+- [Shared engine and runtime boundary](../../../docs/architecture.md)
+- [Flowsheet usability and status conventions](../../../docs/flowsheet-and-ui.md)
+- [Process symbol reference](../../../docs/design-reference/iso-10628/README.md)
+- [Property model requirements](../../../docs/property-model-requirements.md)
+- [Utility property models and duty conventions](../../../docs/utility-stream-requirements.md)
+- [Testing strategy](../../../docs/testing-strategy.md)
+- [Locked Clapeyron verification](../../../validation/clapeyron-checks.md)

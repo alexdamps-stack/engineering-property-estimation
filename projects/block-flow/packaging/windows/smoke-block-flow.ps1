@@ -50,7 +50,7 @@ try {
     Get-Content -LiteralPath "$report\performance.txt" -Encoding utf8
     # Match Python's stdout and stderr encoding when PowerShell captures the UI log.
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    & $python -X utf8 (Join-Path $PSScriptRoot '..\block-flow\smoke-ui.py') $exe $report
+    & $python -X utf8 (Join-Path $PSScriptRoot '..\smoke-ui.py') $exe $report
     if ($LASTEXITCODE -ne 0) { throw 'The installed app failed the desktop smoke test' }
     $passed = $true
 } finally {

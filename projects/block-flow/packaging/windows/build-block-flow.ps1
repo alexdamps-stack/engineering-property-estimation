@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path
 if (-not $OutDir) { $OutDir = Join-Path $root 'target\block-flow-windows' }
 $OutDir = [IO.Path]::GetFullPath($OutDir)
 $target = 'x86_64-pc-windows-msvc'
@@ -23,7 +23,7 @@ try {
 $stage = Join-Path $OutDir 'stage'
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item -LiteralPath (Join-Path $root "target\$target\dist\block-balance-desktop.exe") -Destination $stage
-python (Join-Path $PSScriptRoot '..\block-flow\stage.py') $stage $target
+python (Join-Path $PSScriptRoot '..\stage.py') $stage $target
 if ($LASTEXITCODE -ne 0) { throw 'Could not stage Block Flow package files' }
 
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source

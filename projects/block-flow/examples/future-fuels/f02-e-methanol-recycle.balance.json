@@ -1,0 +1,241 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 23,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 CO₂ and H₂ feeds",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "M-201 Feed mixer",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "R-201 Fixed-conversion reactor",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "E-201 Effluent cooler",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "V-201 High-pressure separator",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "C-201 MeOH-water column",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "OUT-01 Methanol product",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 8,
+      "name": "K-201 Recycle circulator",
+      "role": "process",
+      "position": [
+        230,
+        195
+      ]
+    },
+    {
+      "id": 9,
+      "name": "SP-201 Vapor split",
+      "role": "process",
+      "position": [
+        830,
+        195
+      ]
+    },
+    {
+      "id": 10,
+      "name": "OUT-02 Gas purge",
+      "role": "sink",
+      "position": [
+        1030,
+        195
+      ]
+    },
+    {
+      "id": 11,
+      "name": "OUT-03 Water-rich outlet",
+      "role": "sink",
+      "position": [
+        1230,
+        195
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 12,
+      "name": "01 Fresh CO₂ and H₂",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 1.390472222222222
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 13,
+      "name": "02 Combined reactor feed",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 14,
+      "name": "03 Reactor effluent",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 15,
+      "name": "04 Cooled two-phase feed",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 16,
+      "name": "05 Crude methanol and water",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 1.3117662473794551
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 17,
+      "name": "06 Methanol product",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 0.8396750524109016
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 18,
+      "name": "07 Unreacted separator vapor",
+      "from": 5,
+      "to": 9,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 19,
+      "name": "08 Recycle gas to circulator",
+      "from": 9,
+      "to": 8,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    },
+    {
+      "id": 20,
+      "name": "09 Recycle gas to mixer",
+      "from": 8,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 3.8565927672955977
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 21,
+      "name": "10 Gas purge",
+      "from": 9,
+      "to": 10,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "share": 0.02
+        },
+        "energy": null
+      }
+    },
+    {
+      "id": 22,
+      "name": "11 Water-rich bottoms",
+      "from": 6,
+      "to": 11,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": null
+      }
+    }
+  ],
+  "energy_enabled": false,
+  "energy_reference": ""
+}

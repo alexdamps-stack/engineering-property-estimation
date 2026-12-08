@@ -10,8 +10,8 @@ description = "Steady-state block flow balances and Sankey projection."
 workspace = true
 
 [dependencies]
-engineering-units = { path = "../engineering-units" }
-property-packages = { path = "../property-packages" }
+engineering-units = { path = "../../../../crates/engineering-units" }
+property-packages = { path = "../../../../crates/property-packages" }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 tempfile = "3"

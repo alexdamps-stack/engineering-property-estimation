@@ -1,0 +1,225 @@
+{
+  "document_type": "block_balance",
+  "format_version": 5,
+  "next_id": 21,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "IN-01 T02 storage tank",
+      "role": "source",
+      "position": [
+        30,
+        45
+      ]
+    },
+    {
+      "id": 2,
+      "name": "PI-741 Pump suction datum",
+      "role": "process",
+      "position": [
+        230,
+        45
+      ]
+    },
+    {
+      "id": 3,
+      "name": "P-741 Transfer pump",
+      "role": "process",
+      "position": [
+        430,
+        45
+      ]
+    },
+    {
+      "id": 4,
+      "name": "LN-741 Liquid transfer line",
+      "role": "process",
+      "position": [
+        630,
+        45
+      ]
+    },
+    {
+      "id": 5,
+      "name": "LN-742 Fittings and elevation",
+      "role": "process",
+      "position": [
+        830,
+        45
+      ]
+    },
+    {
+      "id": 6,
+      "name": "BL-742 Receiving manifold",
+      "role": "process",
+      "position": [
+        1030,
+        45
+      ]
+    },
+    {
+      "id": 7,
+      "name": "OUT-01 Ship receiver",
+      "role": "sink",
+      "position": [
+        1230,
+        45
+      ]
+    },
+    {
+      "id": 8,
+      "name": "U-741 Pump shaft work",
+      "role": "source",
+      "position": [
+        230,
+        195
+      ]
+    },
+    {
+      "id": 9,
+      "name": "OUT-02 Pump losses",
+      "role": "sink",
+      "position": [
+        430,
+        195
+      ]
+    },
+    {
+      "id": 10,
+      "name": "OUT-03 Line dissipation",
+      "role": "sink",
+      "position": [
+        760.0,
+        195
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": 11,
+      "name": "01 Liquid methanol at inlet datum",
+      "from": 1,
+      "to": 2,
+      "spec": {
+        "kind": "material",
+        "mass": {
+          "fixed": 33.333333333333336
+        },
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "02 Pump inlet liquid",
+      "from": 2,
+      "to": 3,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": {
+          "fixed": 0
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "03 Pressurized liquid methanol",
+      "from": 3,
+      "to": 4,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": "remainder"
+      }
+    },
+    {
+      "id": 14,
+      "name": "04 Transfer flow after major losses",
+      "from": 4,
+      "to": 5,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": "remainder"
+      }
+    },
+    {
+      "id": 15,
+      "name": "05 Liquid at receiving manifold",
+      "from": 5,
+      "to": 6,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": "remainder"
+      }
+    },
+    {
+      "id": 16,
+      "name": "06 Metered loading flow",
+      "from": 6,
+      "to": 7,
+      "spec": {
+        "kind": "material",
+        "mass": "remainder",
+        "energy": "remainder"
+      }
+    },
+    {
+      "id": 17,
+      "name": "Pump shaft input",
+      "from": 8,
+      "to": 3,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 26169.43632615253
+        }
+      },
+      "energy_kind": "shaft_work"
+    },
+    {
+      "id": 18,
+      "name": "Pump hydraulic inefficiency",
+      "from": 3,
+      "to": 9,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 7327.442171322709
+        }
+      },
+      "energy_kind": "unspecified"
+    },
+    {
+      "id": 19,
+      "name": "Major pipe friction",
+      "from": 4,
+      "to": 10,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 7104.274694621822
+        }
+      },
+      "energy_kind": "unspecified"
+    },
+    {
+      "id": 20,
+      "name": "Fitting loss",
+      "from": 5,
+      "to": 10,
+      "spec": {
+        "kind": "energy",
+        "energy": {
+          "fixed": 239.30188445041927
+        }
+      },
+      "energy_kind": "unspecified"
+    }
+  ],
+  "energy_enabled": true,
+  "energy_reference": "Mechanical energy above the tank reference at equal velocity-head datums. Shaft input is split into pump loss, pipe and fitting dissipation, and mechanical energy at the receiving boundary."
+}

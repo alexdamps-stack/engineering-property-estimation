@@ -11,13 +11,14 @@ def main():
     parser.add_argument("stage", type=Path)
     parser.add_argument("target")
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[2]
+    packaging = Path(__file__).resolve().parent
+    root = packaging.parents[2]
     notices = args.stage / "notices"
     notices.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(root / "packaging/block-flow/README.md", args.stage / "README.md")
+    shutil.copyfile(packaging / "README.md", args.stage / "README.md")
     for source, name in [
         ("LICENSE", "LICENSE"),
-        ("packaging/block-flow/NOTICE.txt", "NOTICE.txt"),
+        (packaging / "NOTICE.txt", "NOTICE.txt"),
         ("data/source-extracts/CoolProp-LICENSE.txt", "CoolProp-LICENSE.txt"),
         ("data/source-extracts/Cantera-License.txt", "Cantera-License.txt"),
         ("data/source-extracts/thermo-LICENSE.txt", "thermo-LICENSE.txt"),
