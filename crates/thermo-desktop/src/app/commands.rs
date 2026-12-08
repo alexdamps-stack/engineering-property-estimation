@@ -1316,7 +1316,7 @@ pub(super) fn canvas_menu(
                 }
                 Some(Selection::Stream(id)) => {
                     let table = stream_table_command(&app.editor, id);
-                    rows(app, ui, &[OpenInspector, table, Delete])
+                    rows(app, ui, &[OpenInspector, Rename, table, Delete])
                 }
                 None => {
                     menu_bar::submenu(ui, "Add unit here", |ui| {

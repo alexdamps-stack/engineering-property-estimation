@@ -193,17 +193,20 @@ fn rename(
         field.state.store(ui.ctx(), field.response.id);
     }
     let enter = field.response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-    ui.horizontal(|ui| {
-        let tag = name.trim();
-        let save = ui.add_enabled(!tag.is_empty(), egui::Button::new("Rename"));
-        if !tag.is_empty() && (save.clicked() || enter) {
-            ed.rename(target, tag.to_owned(), None);
-            true
-        } else {
-            ui.button("Cancel").clicked()
+    let validation = Editor::validated_tag(name);
+    if let Err(message) = validation {
+        crate::panels::tag_error(ui, field.response.id, message);
+        if enter {
+            field.response.request_focus();
         }
-    })
-    .inner
+    }
+    let (save, cancel) = ui
+        .horizontal(|ui| {
+            let save = ui.add_enabled(validation.is_ok(), egui::Button::new("Rename"));
+            (save.clicked(), ui.button("Cancel").clicked())
+        })
+        .inner;
+    cancel || ((save || enter) && ed.rename(target, name).is_ok())
 }
 
 fn about(ui: &mut Ui, ed: &mut Editor) {

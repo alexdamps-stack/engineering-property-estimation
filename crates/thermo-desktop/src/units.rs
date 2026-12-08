@@ -212,6 +212,43 @@ impl UnitDisplay {
         shown.is_finite().then_some(shown)
     }
 
+    pub(crate) fn validate_quantity(self, quantity: Quantity, text: &str) -> Result<f64, String> {
+        let symbol = self.symbol(quantity);
+        let expected = match quantity {
+            Quantity::Fraction | Quantity::FiredHeaterEfficiency | Quantity::DutyMargin => {
+                "Enter a fraction or percentage.".to_owned()
+            }
+            _ if symbol == "–" => "Enter a number without a unit.".to_owned(),
+            _ => format!("Enter a number in {symbol} or a compatible unit."),
+        };
+        let si = self.parse_quantity_si(quantity, text).ok_or(expected)?;
+        let shown = self.si_to_display(quantity, si);
+        if !shown.is_finite() {
+            return Err("Enter a smaller value.".into());
+        }
+        let min = self.display_min(quantity);
+        let max = self.display_max(quantity);
+        let bound = |value: f64| {
+            let value = self.decimal().format(value.to_string());
+            if symbol == "–" {
+                value
+            } else {
+                format!("{value} {symbol}")
+            }
+        };
+        if max.is_finite() && !(min..=max).contains(&shown) {
+            return Err(format!(
+                "Enter a value from {} to {}.",
+                bound(min),
+                bound(max)
+            ));
+        }
+        if shown < min {
+            return Err(format!("Enter {} or more.", bound(min)));
+        }
+        Ok(si)
+    }
+
     fn parse_quantity_si(self, quantity: Quantity, text: &str) -> Option<f64> {
         self.unit(quantity).parse_si(
             quantity,
@@ -246,9 +283,7 @@ impl UnitDisplay {
     }
 }
 
-/// Initial SI value when the user chooses to specify a previously unset
-/// field: 298.15 K, 101 325 Pa, 1 mol/s, and zero for differences and duty.
-/// These are editing starting points, not defaults applied to calculations.
+/// Suggested starting value for an unset field, expressed in SI.
 pub fn starting_value(q: Quantity) -> f64 {
     match q {
         Quantity::Temperature => 298.15,
@@ -433,6 +468,31 @@ mod tests {
         assert_eq!(metric.parse_quantity(q, "-45000 J/mol"), Some(-45.0));
         assert_eq!(si.parse_quantity(q, "-45 kJ/mol"), Some(-45_000.0));
         assert_eq!(metric.display_min(q), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn quantity_drafts_validate_the_range_after_converting_suffixes() {
+        let metric = UnitDisplay::from(DisplayUnits::ProcessMetric);
+        let mut si = UnitDisplay::from(DisplayUnits::Si);
+        assert!(
+            metric
+                .validate_quantity(Quantity::Fraction, "120%")
+                .is_err()
+        );
+        assert!(si.validate_quantity(Quantity::Fraction, "1.2").is_err());
+        assert_eq!(
+            si.validate_quantity(Quantity::Fraction, "23 Pa"),
+            Err("Enter a fraction or percentage.".into())
+        );
+        si.options.decimal = DecimalPreference::Comma.resolve();
+        assert_eq!(
+            si.validate_quantity(Quantity::Fraction, "62,5 %"),
+            Ok(0.625)
+        );
+        assert_eq!(
+            si.validate_quantity(Quantity::Pressure, "101,325 kPa"),
+            Ok(101_325.0)
+        );
     }
 
     #[test]

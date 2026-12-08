@@ -522,15 +522,24 @@ impl Editor {
         });
     }
 
-    pub(crate) fn rename(&mut self, target: Selection, name: String, field: Option<Id>) {
+    pub(crate) fn validated_tag(name: &str) -> Result<&str, &'static str> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a tag.");
+        }
+        Ok(name)
+    }
+
+    pub(crate) fn rename(&mut self, target: Selection, name: &str) -> Result<(), &'static str> {
+        let name = Self::validated_tag(name)?;
         let tag = match target {
             Selection::Unit(id) => self.fs.unit(id).map(|unit| &unit.name),
             Selection::Stream(id) => self.fs.stream(id).map(|stream| &stream.name),
         };
-        let Some(tag) = tag.filter(|tag| **tag != name) else {
-            return;
+        let Some(tag) = tag.filter(|tag| tag.as_str() != name) else {
+            return Ok(());
         };
-        self.edit_infallible(format!("rename {tag}"), field, |inputs| match target {
+        self.edit_infallible(format!("rename {tag}"), None, |inputs| match target {
             Selection::Unit(id) => {
                 inputs.flowsheet.rename_unit(id, name);
             }
@@ -538,6 +547,7 @@ impl Editor {
                 inputs.flowsheet.rename_stream(id, name);
             }
         });
+        Ok(())
     }
 
     pub(crate) fn set_spec(

@@ -2673,6 +2673,11 @@ fn key(h: &mut Harness<FlowsheetApp>, key: Key) {
     key_with_modifiers(h, key, Modifiers::default());
 }
 
+fn type_and_accept(h: &mut Harness<FlowsheetApp>, text: &str) {
+    h.event(Event::Text(text.into()));
+    key(h, Key::Enter);
+}
+
 fn key_with_modifiers(h: &mut Harness<FlowsheetApp>, key: Key, modifiers: Modifiers) {
     for pressed in [true, false] {
         h.event(Event::Key {
@@ -2931,7 +2936,7 @@ fn edit_menu_exposes_shortcuts_and_uses_the_same_rename_action_as_f2() {
             .get_by_role_and_label(Role::TextInput, "Tag")
             .is_focused()
     );
-    h.event(Event::Text("Feed renamed".into()));
+    h.event(Event::Text("   Feed renamed  ".into()));
     h.run();
     key(&mut h, Key::Enter);
     assert_eq!(
@@ -2942,6 +2947,14 @@ fn edit_menu_exposes_shortcuts_and_uses_the_same_rename_action_as_f2() {
     assert!(h.get_by_role_and_label(Role::MenuItem, "Edit").is_focused());
     key(&mut h, Key::F2);
     h.get_by_role_and_label(Role::Dialog, "Rename tag");
+    key(&mut h, Key::Backspace);
+    type_and_accept(&mut h, "   ");
+    h.get_by_role_and_label(Role::Dialog, "Rename tag")
+        .get_by_label("Enter a tag.");
+    assert_eq!(
+        h.state().editor().fs.unit(feed).unwrap().name,
+        "Feed renamed"
+    );
     key(&mut h, Key::Escape);
     open_menu_path(&mut h, &["Edit"]);
     h.get_by_role_and_label(Role::MenuItem, &undo);
@@ -7055,12 +7068,15 @@ fn canvas_history_coalesces_tag_typing_and_routes_clipboard_shortcuts() {
     assert_eq!(h.state().editor().fs.units().count(), count);
     h.event(Event::Paste(" A".into()));
     h.run();
+    assert_eq!(
+        h.state().editor().fs.unit(feed).unwrap().name,
+        original.name
+    );
+    key(&mut h, Key::Enter);
     let ed = h.state().editor();
     assert_eq!(ed.fs.unit(feed).unwrap().name, "Fresh feed A");
     assert_eq!(ed.fs.units().count(), count);
     assert_eq!(ed.undo_label(), format!("Undo rename {}", original.name));
-    key(&mut h, Key::Enter);
-
     key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
     let ed = h.state().editor();
     assert_eq!(ed.fs.unit(feed).unwrap().name, original.name);
@@ -7660,6 +7676,13 @@ fn canvas_context_menus_select_objects_and_run_shared_commands() {
         Some(Selection::Stream(stream))
     );
     let menu = h.get_by_role_and_label(Role::Menu, "Stream context menu");
+    menu.get_by_role_and_label(Role::MenuItem, "Rename tag…")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, "Rename tag");
+    key(&mut h, Key::Escape);
+    right_click_at(&mut h, on_line);
+    let menu = h.get_by_role_and_label(Role::Menu, "Stream context menu");
     menu.get_by_role_and_label(Role::MenuItem, "Open inspector")
         .click();
     h.run();
@@ -8124,6 +8147,8 @@ fn a_package_without_components_does_not_offer_a_composition() {
 
 #[test]
 fn valve_specification_is_edited_from_the_properties_panel() {
+    use egui::accesskit::Role;
+
     let mut app = FlowsheetApp::default();
     let valve = app
         .editor_mut()
@@ -8133,6 +8158,17 @@ fn valve_specification_is_edited_from_the_properties_panel() {
     h.get_by_label("Enter outlet pressure").focus();
     h.run();
     key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+            .is_focused()
+    );
+    assert_eq!(
+        h.state().editor().fs.unit(valve).unwrap().spec,
+        UnitSpec::Valve {
+            pressure: PressureSpec::OutletPressure(None)
+        }
+    );
+    type_and_accept(&mut h, "101325 Pa");
     assert_eq!(
         h.state().editor().fs.unit(valve).unwrap().spec,
         UnitSpec::Valve {
@@ -8152,6 +8188,265 @@ fn valve_specification_is_edited_from_the_properties_panel() {
             pressure: PressureSpec::PressureDrop(None)
         }
     );
+}
+
+#[test]
+fn splitter_rejects_bad_drafts_and_commits_a_localized_fraction_once() {
+    use egui::accesskit::Role;
+    use flowsheet_project::DisplayUnitSet;
+
+    for (basis, invalid, range, theme, preset) in [
+        (
+            DisplayUnitSet::ProcessMetric,
+            "120%",
+            "0 % to 100 %",
+            egui::Theme::Light,
+            "LightClassic",
+        ),
+        (
+            DisplayUnitSet::Si,
+            "1,2",
+            "0 to 1",
+            egui::Theme::Dark,
+            "DarkClassic",
+        ),
+        (
+            DisplayUnitSet::ProcessMetric,
+            "120%",
+            "0 % to 100 %",
+            egui::Theme::Dark,
+            "Blueprint",
+        ),
+        (
+            DisplayUnitSet::Si,
+            "1,2",
+            "0 to 1",
+            egui::Theme::Light,
+            "DraftingPaper",
+        ),
+        (
+            DisplayUnitSet::ProcessMetric,
+            "120%",
+            "0 % to 100 %",
+            egui::Theme::Dark,
+            "HighContrast",
+        ),
+    ] {
+        let mut app = FlowsheetApp::default();
+        let ed = app.editor_mut();
+        ed.units = basis;
+        let splitter = ed.add_unit_at(UnitKind::Splitter, Pos2::ZERO);
+        let original = UnitSpec::Splitter {
+            fraction_to_first: Some(0.25),
+        };
+        assert!(ed.fs.set_spec(splitter, original.clone()));
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), preset.into())]));
+        let mut h = harness(app.with_saved_workspace_layout(Some(&storage)), theme);
+        open_units_preferences(&mut h);
+        choose_preference(&mut h, "Decimal separator", "Comma (,)");
+        key(&mut h, Key::Escape);
+
+        h.get_by_role_and_label(Role::SpinButton, "Fraction to out 1")
+            .focus();
+        h.run();
+        for (text, error) in [
+            (invalid, format!("Enter a value from {range}.")),
+            ("40 kPa", "Enter a fraction or percentage.".into()),
+        ] {
+            key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+            type_and_accept(&mut h, text);
+            h.get_by_label(&error);
+            assert_eq!(h.state().editor().fs.unit(splitter).unwrap().spec, original);
+        }
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text("62,5 %".into()));
+        h.run();
+        assert_eq!(h.state().editor().fs.unit(splitter).unwrap().spec, original);
+        key(&mut h, Key::Enter);
+        assert_eq!(
+            h.state().editor().fs.unit(splitter).unwrap().spec,
+            UnitSpec::Splitter {
+                fraction_to_first: Some(0.625)
+            }
+        );
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.state().editor().fs.unit(splitter).unwrap().spec, original);
+    }
+}
+
+#[test]
+fn valve_draft_leaves_auto_solve_blocked_until_acceptance() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let valve = ed
+        .fs
+        .units()
+        .find(|unit| unit.kind == UnitKind::Valve)
+        .unwrap();
+    let id = valve.id;
+    let UnitSpec::Valve {
+        pressure: PressureSpec::OutletPressure(Some(pressure)),
+    } = valve.spec
+    else {
+        panic!("expected outlet pressure")
+    };
+    let unset = UnitSpec::Valve {
+        pressure: PressureSpec::OutletPressure(None),
+    };
+    assert!(ed.fs.set_spec(id, unset.clone()));
+    ed.select(Some(Selection::Unit(id)));
+    ed.auto_solve = true;
+    let mut h = harness(app, egui::Theme::Dark);
+    let original_revision = h.state().editor().fs.revision();
+
+    for leave in [Key::Escape, Key::Tab, Key::Enter] {
+        h.get_by_role_and_label(Role::Button, "Enter outlet pressure")
+            .click_accesskit();
+        h.run();
+        assert!(
+            h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+                .is_focused()
+        );
+        assert_eq!(h.state().editor().fs.revision(), original_revision);
+        assert!(!h.state().editor().is_solving());
+        assert!(h.state().editor().results.is_none());
+        key(&mut h, leave);
+        h.get_by_role_and_label(Role::Button, "Enter outlet pressure");
+        assert_eq!(h.state().editor().fs.unit(id).unwrap().spec, unset);
+    }
+    h.get_by_role_and_label(Role::Button, "Enter outlet pressure")
+        .click_accesskit();
+    h.run();
+    h.event(Event::Text(format!("{pressure} Pa")));
+    h.run();
+    assert_eq!(h.state().editor().fs.revision(), original_revision);
+    assert!(!h.state().editor().is_solving());
+    key(&mut h, Key::Enter);
+    finish_solve(&mut h);
+    assert!(h.state().editor().results.is_some());
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().fs.unit(id).unwrap().spec, unset);
+    assert!(!h.state().editor().can_undo());
+}
+
+#[test]
+fn inspector_renames_trim_tags_and_reject_blank_equipment_and_energy_names() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let source = ed.add_unit_at(UnitKind::EnergySource, Pos2::ZERO);
+    let sink = ed.add_unit_at(UnitKind::EnergySink, egui::pos2(150.0, 0.0));
+    let energy = ed
+        .fs
+        .connect(PortRef::new(source, 0), PortRef::new(sink, 0))
+        .unwrap();
+    let mut h = harness(app, egui::Theme::Light);
+    for (selection, label) in [
+        (Selection::Unit(source), "Tag"),
+        (Selection::Stream(energy), "Stream"),
+    ] {
+        h.state_mut().editor_mut().select(Some(selection));
+        h.run();
+        let name = |h: &Harness<FlowsheetApp>| {
+            let fs = &h.state().editor().fs;
+            match selection {
+                Selection::Unit(id) => fs.unit(id).unwrap().name.clone(),
+                Selection::Stream(id) => fs.stream(id).unwrap().name.clone(),
+            }
+        };
+        let original = name(&h);
+        for blank in ["", "   "] {
+            h.get_by_role_and_label(Role::TextInput, label).focus();
+            h.run();
+            key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+            key(&mut h, Key::Backspace);
+            if !blank.is_empty() {
+                h.event(Event::Text(blank.into()));
+                h.run();
+            }
+            key(&mut h, Key::Tab);
+            h.get_by_label("Enter a tag.");
+            assert_eq!(name(&h), original);
+        }
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.run();
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        type_and_accept(&mut h, "   Supply A   ");
+        assert_eq!(name(&h), "Supply A");
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(name(&h), original);
+    }
+}
+
+#[test]
+fn rejected_port_counts_link_to_the_connected_stream_with_results_hidden() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::columns::DistillationColumnSpec;
+    use flowsheet_core::units::heat_transport::MultiStreamExchangerSpec;
+    use flowsheet_core::units::{ColumnSpec, HeatTransportSpec};
+
+    for (kind, label, port_label, smaller, larger) in [
+        (UnitKind::DistillationColumn, "Feeds", "feed 2", 1.0, 3.0),
+        (UnitKind::MultiStreamExchanger, "Passes", "in 3", 2.0, 4.0),
+    ] {
+        let mut app = FlowsheetApp::default();
+        let ed = app.editor_mut();
+        let feed = ed.add_unit_at(UnitKind::Feed, Pos2::ZERO);
+        let id = ed.add_unit_at(kind, egui::pos2(180.0, 0.0));
+        let original = if kind == UnitKind::DistillationColumn {
+            UnitSpec::Columns(ColumnSpec::Distillation(DistillationColumnSpec {
+                feeds: 2,
+                ..Default::default()
+            }))
+        } else {
+            let mut spec = MultiStreamExchangerSpec::default();
+            spec.passes.resize(3, spec.passes[0]);
+            UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(spec))
+        };
+        assert!(ed.fs.set_spec(id, original.clone()));
+        let port = ed
+            .fs
+            .unit(id)
+            .unwrap()
+            .ports()
+            .iter()
+            .position(|p| p.label() == port_label)
+            .unwrap();
+        let endpoint = PortRef::new(id, port);
+        let stream = ed.fs.connect(PortRef::new(feed, 0), endpoint).unwrap();
+        ed.fs.rename_stream(stream, "Connected feed");
+        let mut h = harness(app, egui::Theme::Dark);
+        choose_layout(&mut h, "Draw");
+        assert!(h.query_by_label("Messages").is_none());
+        h.get_by_role_and_label(Role::SpinButton, label)
+            .set_value_accesskit(smaller);
+        h.run();
+        let error = format!("Port {port_label} is connected to Connected feed.");
+        h.get_by_label(&error);
+        assert_eq!(h.state().editor().fs.unit(id).unwrap().spec, original);
+        assert_eq!(h.state().editor().fs.stream(stream).unwrap().to, endpoint);
+        h.get_by_role_and_label(Role::Link, "Open stream Connected feed")
+            .focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        assert_eq!(
+            h.state().editor().selection,
+            Some(Selection::Stream(stream))
+        );
+        h.state_mut().editor_mut().select(Some(Selection::Unit(id)));
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, label)
+            .set_value_accesskit(larger);
+        h.run();
+        assert!(h.query_by_label(&error).is_none());
+        assert_ne!(h.state().editor().fs.unit(id).unwrap().spec, original);
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.state().editor().fs.unit(id).unwrap().spec, original);
+        assert_eq!(h.state().editor().fs.stream(stream).unwrap().to, endpoint);
+    }
 }
 
 #[test]
@@ -8291,6 +8586,7 @@ fn component_splitter_recovery_is_edited_from_the_properties_panel() {
     h.get_by_label("methane");
     h.get_by_label("Enter methane").click();
     h.run();
+    type_and_accept(&mut h, "50 %");
     assert_eq!(
         h.state().editor().fs.unit(splitter).unwrap().spec,
         UnitSpec::SimpleLogical(SimpleLogicalSpec::ComponentSplitter(
@@ -8346,6 +8642,7 @@ fn logical_stream_specs_and_exchange_use_the_properties_panel() {
     let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Enter flow factor").click();
     h.run();
+    type_and_accept(&mut h, "1");
     assert_eq!(
         h.state().editor().fs.unit(scale).unwrap().spec,
         UnitSpec::SimpleLogical(SimpleLogicalSpec::Multiplier(MultiplierSpec {
@@ -11224,6 +11521,7 @@ fn conversion_inspector_keeps_both_extent_variants() {
     h.get_by_role_and_label(Role::Button, "Enter extent")
         .click_accesskit();
     h.run();
+    type_and_accept(&mut h, "1 mol/s");
     assert_eq!(extent(&h), ReactionExtent::MolarExtent(Some(1.0)));
     h.get_by_role_and_label(Role::RadioButton, "Conversion")
         .click_accesskit();
@@ -12302,6 +12600,7 @@ fn tank_thermal_mode_is_editable_and_duty_is_reported() {
     h.run();
     h.get_by_label("Enter outlet temperature").click();
     h.run();
+    type_and_accept(&mut h, "25 C");
     assert_eq!(
         h.state().editor().fs.unit(tank).unwrap().spec,
         UnitSpec::SimpleLogical(SimpleLogicalSpec::Tank(TankSpec {
@@ -12388,6 +12687,7 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
         h.run();
         h.get_by_label("Enter outlet temperature").click();
         h.run();
+        type_and_accept(&mut h, "25 C");
         let spec = match &h.state().editor().fs.unit(vessel).unwrap().spec {
             UnitSpec::Multiphase(MultiphaseSpec::ThreePhaseSeparator(spec)) => spec,
             UnitSpec::Multiphase(MultiphaseSpec::Decanter(spec)) => &spec.vessel,
@@ -12575,6 +12875,7 @@ fn heat_transport_forms_solve_and_report_process_duty_and_fan_power() {
     h.get_by_label("Fan power (≥ 0)");
     h.get_by_label("Enter outlet temperature").click();
     h.run();
+    type_and_accept(&mut h, "25 C");
     key(&mut h, Key::F5);
     finish_solve(&mut h);
     h.get_by_label("Process duty (+ into fluid)");
@@ -12834,6 +13135,7 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.get_by_label("Hot inlet − cold outlet");
     h.get_by_label("Enter hot inlet − cold outlet").click();
     h.run();
+    type_and_accept(&mut h, "0");
     assert!(matches!(
         h.state().editor().fs.unit(exchanger).unwrap().spec,
         UnitSpec::HeatExchanger {
@@ -12850,6 +13152,7 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.get_by_label("Enter process outlet − ambient air inlet")
         .click();
     h.run();
+    type_and_accept(&mut h, "0");
     air_spec.thermal = AirCoolerThermal::ColdEndApproach(Some(0.0));
     assert_eq!(
         h.state().editor().fs.unit(cooler).unwrap().spec,
@@ -12890,6 +13193,7 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
     h.get_by_label("Effective UA");
     h.get_by_label("Enter effective UA").click();
     h.run();
+    type_and_accept(&mut h, "1000 W/K");
     assert!(matches!(
         h.state().editor().fs.unit(cooler).unwrap().spec,
         UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(AirCoolerSpec {
@@ -12995,6 +13299,7 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_prope
     h.get_by_label("Hot inlet − cold outlet");
     h.get_by_label("Enter hot inlet − cold outlet").click();
     h.run();
+    type_and_accept(&mut h, "0");
     spec.passes[1].thermal = ExchangerPassThermal::TerminalApproach {
         reference_pass: 1,
         approach_k: Some(0.0),
@@ -16213,7 +16518,7 @@ fn structural_messages_preserve_unit_and_field_context() {
     assert!(bounds.bottom() <= h.state().editor().canvas_rect.bottom());
 
     // A single missing field opens its own row. Space must not also invoke
-    // that row's Enter value button and insert a default.
+    // that row's Enter value button and open a draft.
     h.get_by_label_contains("missing outlet pressure").focus();
     h.run();
     key(&mut h, Key::Space);

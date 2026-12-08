@@ -35,7 +35,7 @@ use super::presentation::{ReactorTable, ReactorTables, StreamProperty};
 use super::reaction::{Chemistry, extent_form, inerts_form, set_picker, yields_form};
 use super::spec::{
     FieldLookup, adjustable_quantity, columns, difference_quantity, measurement_quantity,
-    opt_field, spec_form, spreadsheet, user_unit,
+    opt_field, port_counts, spec_form, spreadsheet, user_unit,
 };
 use super::{
     ProjectAction, numeric_readout, result_value, result_warning, stale_notice, status_style,
@@ -111,6 +111,7 @@ pub(super) fn unit_properties(
     let mut selected_link = None;
     let mut action = None;
     let u = ed.display();
+    port_counts::begin(ui, ed, unit);
     let pending = ui.make_persistent_id(("inspector_diagnostic_field", id));
     let follow_up = ui.data_mut(|data| data.remove_temp::<&'static str>(pending));
     let field = follow_up.or_else(|| activated.and_then(|message| message.field));
@@ -145,10 +146,11 @@ pub(super) fn unit_properties(
                     }
                 });
             } else {
+                let grid_id = ("spec", ed.project_generation, id);
                 let grid = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
-                    inspector_grid(ui, ("spec", id))
+                    inspector_grid(ui, grid_id)
                 } else {
-                    egui::Grid::new(("spec", id)).num_columns(2)
+                    egui::Grid::new(grid_id).num_columns(2)
                 };
                 grid.show(ui, |ui| {
                     spec_form(ui, unit.kind, &mut spec, u, ed.package.as_ref(), &ed.fs);
@@ -230,8 +232,11 @@ pub(super) fn unit_properties(
     {
         ui.colored_label(theme.error, message);
     }
-    if let Err(e) = ed.set_spec(id, spec, edit_field(ui.ctx())) {
-        // For example fewer column feeds while the last one is connected.
+    let result = ed.set_spec(id, spec, edit_field(ui.ctx()));
+    if let Some(stream) = port_counts::finish(ui, ed, unit, result) {
+        selected_link = Some(Selection::Stream(stream));
+    }
+    if let Err(e) = result {
         ed.status = Some(format!("Specification not changed: {e}."));
     }
     let updated = ed.fs.unit(id).unwrap_or(unit);

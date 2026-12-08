@@ -28,7 +28,7 @@ use crate::ui_style;
 
 use super::{
     FieldLookup, choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
-    quantity_input, section_row, value_field,
+    port_counts, quantity_input, section_row, value_field,
 };
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay};
@@ -342,10 +342,10 @@ fn distillation_form(
     units: UnitDisplay,
     components: &[String],
 ) {
-    if count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS) {
+    if port_counts::field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS) {
         s.feed_stages.truncate(usize::from(s.feeds));
     }
-    if count_field(
+    if port_counts::field(
         ui,
         "Liquid side draws",
         &mut s.side_draws,
@@ -354,7 +354,7 @@ fn distillation_form(
         s.liquid_draws.truncate(usize::from(s.side_draws));
     }
 
-    if count_field(
+    if port_counts::field(
         ui,
         "Vapor side draws",
         &mut s.vapor_side_draws,
@@ -453,10 +453,10 @@ fn petroleum_form(
     units: UnitDisplay,
     components: &[String],
 ) {
-    if count_field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS) {
+    if port_counts::field(ui, "Feeds", &mut s.feeds, 1..=MAX_COLUMN_PORTS) {
         s.feed_stages.truncate(usize::from(s.feeds));
     }
-    if count_field(ui, "Side products", &mut s.side_draws, 0..=MAX_COLUMN_PORTS) {
+    if port_counts::field(ui, "Side products", &mut s.side_draws, 0..=MAX_COLUMN_PORTS) {
         s.products.truncate(usize::from(s.side_draws));
         s.side_strippers.truncate(usize::from(s.side_draws));
     }
@@ -649,7 +649,7 @@ fn pump_around_form(
     stage_range: std::ops::RangeInclusive<u16>,
 ) {
     let mut count = u16::try_from(s.pump_arounds.len()).unwrap_or(MAX_COLUMN_PORTS);
-    if count_field(ui, "Pump-arounds", &mut count, 0..=MAX_COLUMN_PORTS) {
+    if port_counts::field(ui, "Pump-arounds", &mut count, 0..=MAX_COLUMN_PORTS) {
         s.pump_arounds
             .resize(usize::from(count), PumpAround::default());
     }
@@ -717,7 +717,7 @@ fn side_stripper_form(
     stage_range: std::ops::RangeInclusive<u16>,
 ) {
     let mut count = u16::try_from(s.side_strippers.len()).unwrap_or(MAX_COLUMN_PORTS);
-    if count_field(ui, "Side strippers", &mut count, 0..=s.side_draws) {
+    if port_counts::field(ui, "Side strippers", &mut count, 0..=s.side_draws) {
         let next = s.side_strippers.len();
         s.side_strippers
             .resize(usize::from(count), SideStripper::default());
