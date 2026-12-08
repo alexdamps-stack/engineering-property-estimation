@@ -1427,9 +1427,12 @@ fn solved_separator_diamonds_keep_full_names_available() {
     h.run();
     let fit = h.state().editor().viewport.zoom;
     assert!(fit < 1.0);
-    for tag in ["S6", "S7"] {
+    for tag in ["A", "B", "mix", "cool", "S5", "S6", "S7"] {
         diamond(&h, tag);
         assert!(canvas_text_size(&h, tag).is_some_and(|size| size >= 12.0));
+    }
+    for unit in h.state().editor().fs.units() {
+        assert!(canvas_text_size(&h, &unit.name).is_some_and(|size| size >= 12.0));
     }
 
     zoom_to_separator(&mut h);

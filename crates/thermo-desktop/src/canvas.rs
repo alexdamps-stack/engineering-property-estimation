@@ -266,7 +266,7 @@ pub(crate) fn show_revealing(
                 && let Some(at) = place_tag(
                     route,
                     marker.half_size(),
-                    2.0,
+                    &[2.0],
                     16.0 * scale,
                     &taken,
                     &lines,
@@ -301,7 +301,15 @@ pub(crate) fn show_revealing(
         let galley =
             painter.layout_no_wrap(names[id].clone(), label_font.clone(), Color32::PLACEHOLDER);
         let half = tag_half_size(galley.size());
-        if let Some(at) = place_tag(route, half, 3.0, 16.0 * scale, &taken, &lines, canvas) {
+        if let Some(at) = place_tag(
+            route,
+            half,
+            &[3.0, 9.0, 15.0],
+            16.0 * scale,
+            &taken,
+            &lines,
+            canvas,
+        ) {
             tags.push(StreamTag {
                 id: *id,
                 at,
