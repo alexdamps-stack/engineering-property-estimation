@@ -1,5 +1,9 @@
 # Guidance for AI contributors
 
+Internal projects live in `projects/<name>/` and share this Cargo workspace,
+its toolchain and its quality gates. For work in a project, also follow that
+project's `AGENTS.md`. Block Flow & Sankey is in `projects/block-flow/`.
+
 Reserve installed Flowsheet Simulator rebuilds for dedicated update workspaces
 or explicit requests. Run the relevant code checks for routine changes.
 For a requested update in the local Windows/Ubuntu environment, run

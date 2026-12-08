@@ -4,12 +4,10 @@ on:
   pull_request:
     paths: &inputs
       - '.github/workflows/block-flow-distribution.yml'
-      - 'packaging/block-flow/**'
-      - 'packaging/ubuntu/**'
-      - 'packaging/windows/*block-flow*'
-      - 'crates/block-balance*/**'
+      - 'projects/block-flow/**'
       - 'crates/edit-history/**'
       - 'crates/engineering-desktop-style/**'
+      - 'crates/engineering-units/**'
       - 'crates/property-packages/**'
       - 'crates/thermo-data/**'
       - 'crates/thermo-models/**'
@@ -56,10 +54,10 @@ jobs:
           python -m pip install uiautomation==2.0.29
       - name: Build Block Flow installer
         shell: pwsh
-        run: ./packaging/windows/build-block-flow.ps1
+        run: ./projects/block-flow/packaging/windows/build-block-flow.ps1
       - name: Install, exercise the offline desktop and uninstall
         shell: pwsh
-        run: ./packaging/windows/smoke-block-flow.ps1 -Setup target\block-flow-windows\BlockFlow-0.0.0-x64-setup.exe
+        run: ./projects/block-flow/packaging/windows/smoke-block-flow.ps1 -Setup target\block-flow-windows\BlockFlow-0.0.0-x64-setup.exe
       - name: Upload installer and smoke evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -81,9 +79,9 @@ jobs:
           key: block-flow-ubuntu
           cache-on-failure: true
       - name: Build Block Flow archive
-        run: bash packaging/ubuntu/build-block-flow.sh
+        run: bash projects/block-flow/packaging/ubuntu/build-block-flow.sh
       - name: Build clean Ubuntu desktop test environment
-        run: docker build -f packaging/ubuntu/block-flow-smoke.Dockerfile -t block-flow-smoke packaging
+        run: docker build -f projects/block-flow/packaging/ubuntu/block-flow-smoke.Dockerfile -t block-flow-smoke projects/block-flow/packaging
       - name: Exercise extracted archive without network access
         run: |
           docker run --rm --network none \

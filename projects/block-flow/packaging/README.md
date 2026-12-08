@@ -40,8 +40,9 @@ The app's built-in examples and bundled property data are available offline.
 The [Block Flow distribution workflow](https://github.com/alexdamps-stack/engineering-property-estimation/actions/workflows/block-flow-distribution.yml)
 uploads its installer, archive and smoke reports as GitHub Actions artifacts.
 Each run builds the standalone binary with the locked `dist` profile.
-On the build platform, use `./packaging/windows/build-block-flow.ps1` with
-Inno Setup 6, or `bash packaging/ubuntu/build-block-flow.sh` with Python 3.
+From the repository root on the build platform, use
+`./projects/block-flow/packaging/windows/build-block-flow.ps1` with Inno Setup 6,
+or `bash projects/block-flow/packaging/ubuntu/build-block-flow.sh` with Python 3.
 
 Windows CI installs for the current user, validates the launcher and
 document association, blocks outbound access for the installed executable,

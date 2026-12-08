@@ -249,7 +249,7 @@ fn steam_duty_reuses_the_if97_reference_and_does_not_add_process_mass() {
     let id = flow.id;
     let evaluation = document.evaluate();
     let reference: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../validation/fixtures/utility-if97-v1.json"
+        "../../../../../validation/fixtures/utility-if97-v1.json"
     ))
     .unwrap();
     let expected = reference["published_steam_tables"]["duties_from_table_3"][0][3]
@@ -414,7 +414,7 @@ fn humid_air_reports_dry_air_and_condensate_for_a_fixed_duty() {
         .unwrap()
         .unwrap();
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../validation/fixtures/utility-humid-air-v1.json"
+        "../../../../../validation/fixtures/utility-humid-air-v1.json"
     ))
     .unwrap();
     let row = &fixture["cooling_example_3"];
@@ -449,7 +449,7 @@ fn humid_air_reports_dry_air_and_condensate_for_a_fixed_duty() {
 #[test]
 fn saturated_and_wet_steam_at_the_if97_pressure_limit() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../validation/fixtures/utility-if97-v1.json"
+        "../../../../../validation/fixtures/utility-if97-v1.json"
     ))
     .unwrap();
     let tables = &fixture["published_steam_tables"];
@@ -564,7 +564,7 @@ fn check_cooling_duty(spec: UtilitySpec, per_kg: f64, tolerance: f64) {
 #[test]
 fn dry_air_duty_at_the_temperature_and_pressure_bounds() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../validation/fixtures/utility-dry-air-v1.json"
+        "../../../../../validation/fixtures/utility-dry-air-v1.json"
     ))
     .unwrap();
     let rows = fixture["points"].as_array().unwrap();
@@ -603,7 +603,7 @@ fn dry_air_duty_at_the_temperature_and_pressure_bounds() {
 #[test]
 fn glycol_duties_and_concentration_limits() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../validation/fixtures/aqueous-glycol-reproduction-v1.json"
+        "../../../../../validation/fixtures/aqueous-glycol-reproduction-v1.json"
     ))
     .unwrap();
     for (service, name, maximum) in [

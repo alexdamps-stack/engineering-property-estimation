@@ -158,7 +158,7 @@ fn check_reference(actual: f64, expected: &Value, fixture: &Value) {
 #[test]
 fn cubic_adapter_matches_the_frozen_clapeyron_enthalpy_reference() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../validation/fixtures/clapeyron-v1.json"
+        "../../../../../validation/fixtures/clapeyron-v1.json"
     ))
     .unwrap();
     for (model, label) in [
@@ -189,7 +189,7 @@ fn cubic_adapter_matches_the_frozen_clapeyron_enthalpy_reference() {
 #[test]
 fn gerg_and_nrtl_reuse_their_independent_equilibrium_references() {
     let gerg: Value = serde_json::from_str(include_str!(
-        "../../../validation/fixtures/gerg-equilibrium-v1.json"
+        "../../../../../validation/fixtures/gerg-equilibrium-v1.json"
     ))
     .unwrap();
     let row = &gerg["tp"][0];
@@ -197,8 +197,10 @@ fn gerg_and_nrtl_reuse_their_independent_equilibrium_references() {
     assert_eq!(result.phases, row["phases"].as_u64().unwrap() as usize);
     check_reference(result.molar_enthalpy_j_mol, &row["enthalpy"], &gerg);
 
-    let nrtl: Value =
-        serde_json::from_str(include_str!("../../../validation/fixtures/nrtl-v1.json")).unwrap();
+    let nrtl: Value = serde_json::from_str(include_str!(
+        "../../../../../validation/fixtures/nrtl-v1.json"
+    ))
+    .unwrap();
     for row in nrtl["tp"].as_array().unwrap() {
         let fractions = row["z"]
             .as_array()
@@ -220,7 +222,7 @@ fn gerg_and_nrtl_reuse_their_independent_equilibrium_references() {
 #[test]
 fn eos_cg_preserves_the_independent_enthalpy_difference() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../validation/fixtures/package-operations-v1.json"
+        "../../../../../validation/fixtures/package-operations-v1.json"
     ))
     .unwrap();
     let row = &fixture["eoscg_units"][0];
@@ -261,7 +263,7 @@ const GAS_CONSTANT: f64 = 8.314_462_618_153_24;
 #[test]
 fn srk_matches_an_independent_pure_gas_volume_and_departure_calculation() {
     let data: Value = serde_json::from_str(include_str!(
-        "../../../data/source-extracts/components.provisional.json"
+        "../../../../../data/source-extracts/components.provisional.json"
     ))
     .unwrap();
     let methane = data["components"]
@@ -320,7 +322,7 @@ fn srk_matches_an_independent_pure_gas_volume_and_departure_calculation() {
 #[test]
 fn dilute_henry_enthalpy_matches_the_water_standard_and_sander_slope() {
     let data: Value = serde_json::from_str(include_str!(
-        "../../../data/source-extracts/components.provisional.json"
+        "../../../../../data/source-extracts/components.provisional.json"
     ))
     .unwrap();
     let nitrogen = data["components"]
@@ -330,7 +332,7 @@ fn dilute_henry_enthalpy_matches_the_water_standard_and_sander_slope() {
         .find(|row| row["id"] == "nitrogen")
         .unwrap();
     let henry: Value = serde_json::from_str(include_str!(
-        "../../../data/source-extracts/aqueous-henry-flue-gas-v1.json"
+        "../../../../../data/source-extracts/aqueous-henry-flue-gas-v1.json"
     ))
     .unwrap();
     let slope = henry["records"]
@@ -341,8 +343,10 @@ fn dilute_henry_enthalpy_matches_the_water_standard_and_sander_slope() {
         .unwrap()["slope_K"]
         .as_f64()
         .unwrap();
-    let nrtl: Value =
-        serde_json::from_str(include_str!("../../../validation/fixtures/nrtl-v1.json")).unwrap();
+    let nrtl: Value = serde_json::from_str(include_str!(
+        "../../../../../validation/fixtures/nrtl-v1.json"
+    ))
+    .unwrap();
     let temperature = 300.0_f64;
     let water = nrtl["pure"]
         .as_array()

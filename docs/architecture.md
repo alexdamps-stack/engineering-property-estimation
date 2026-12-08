@@ -1,7 +1,9 @@
 # Architecture
 
 The workspace (`crates/*`) contains the shared calculation libraries, the
-`thermo-cli` command, and two native desktop applications.
+`thermo-cli` command, and the native flowsheet editor. Internal projects in
+`projects/*/` add their own crates to the same workspace (`projects/*/crates/*`).
+[Block Flow & Sankey](../projects/block-flow/README.md) is the first such project.
 
 - `thermo-types`, `thermo-data` and `thermo-models` provide validated inputs,
   embedded component data and native homogeneous calculations: PR/PR-BM
@@ -62,12 +64,12 @@ The workspace (`crates/*`) contains the shared calculation libraries, the
   `thermo-types`. egui is the selected GUI framework (see the
   [flowsheet and interface proposal](flowsheet-and-ui.md), section 4.7).
   Canvas layout, zoom, and selection stay in the desktop crate.
-- `block-balance` owns block diagrams, balance equations, and Sankey
+- `block-balance` (in `projects/block-flow/crates/`) owns block diagrams, balance equations, and Sankey
   projections. Its independent desktop app, `block-balance-desktop`, opens
   `.balance.json` documents and exports charts and balance tables.
   Both desktop apps use the same package construction and utility evaluation
   routines in `property-packages`. The balance app's dependency tree reaches
-  those libraries directly. [Block Flow & Sankey development plan](block-flow-sankey-development-plan.md)
+  those libraries directly. [Block Flow & Sankey development plan](../projects/block-flow/docs/block-flow-sankey-development-plan.md)
 
 ## Fundamental engine constraint
 
