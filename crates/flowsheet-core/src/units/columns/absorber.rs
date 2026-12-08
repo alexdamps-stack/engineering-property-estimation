@@ -3,10 +3,12 @@
 use thermo_types::Phase;
 
 use super::ColumnInternals;
-use super::mesh::{self, BalanceScale, TEMPERATURE_SCALE};
+use super::mesh::{self, TEMPERATURE_SCALE};
 use super::packing::{PackedCalculation, PackedSectionBasis, PackedSectionSpec};
 use super::rate_based::{RateBasedProfile, RateColumn, RateInputs};
-use super::stages::{ColumnEnds, PlacedPackedSection, Stage, StageCascade, StageFeed};
+use super::stages::{
+    ColumnEnds, PlacedPackedSection, Stage, StageCascade, StageFeed, StageProperties,
+};
 use crate::MaterialStream;
 use crate::unit::{Sign, SpecIssue, check_optional};
 use crate::units::{CalcContext, UnitOutput};
@@ -146,17 +148,30 @@ impl Absorber<'_, '_> {
         }
     }
 
-    fn residual(&self, values: &[f64], scale: BalanceScale) -> Result<Vec<f64>, String> {
-        let cascade = self.decode(values);
-        let properties =
-            mesh::properties(self.ctx, &cascade, ColumnEnds::NONE, self.temperature_range)?;
-        mesh::residuals(
-            &cascade,
-            &properties,
-            ColumnEnds::NONE,
-            &self.active,
-            self.total_flow,
-            scale,
+    fn solve(&self, initial: Vec<f64>) -> Result<(Vec<f64>, usize), String> {
+        mesh::solve(
+            initial,
+            |values, baseline: Option<&(StageCascade, Vec<StageProperties>)>| {
+                let cascade = self.decode(values);
+                let properties = mesh::properties(
+                    self.ctx,
+                    &cascade,
+                    ColumnEnds::NONE,
+                    self.temperature_range,
+                    baseline.map(|(cascade, properties)| (cascade, properties.as_slice())),
+                )?;
+                Ok((cascade, properties))
+            },
+            |(cascade, properties), scale| {
+                mesh::residuals(
+                    cascade,
+                    properties,
+                    ColumnEnds::NONE,
+                    &self.active,
+                    self.total_flow,
+                    scale,
+                )
+            },
         )
     }
 
@@ -299,8 +314,7 @@ pub(super) fn calculate(
             .pressure_pa;
         return rate_based(spec, rate, column, blend_t, gas_inlet_pressure_pa);
     }
-    let (solved, iterations) =
-        mesh::solve(column.initial()?, |v, scale| column.residual(v, scale))?;
+    let (solved, iterations) = column.solve(column.initial()?)?;
     let cascade = column.decode(&solved);
     let warnings = mesh::check_liquid_liquid(ctx, &cascade)?;
     mesh::verify_phases(ctx, &cascade)?;
@@ -345,7 +359,7 @@ fn rate_based(
     let solve = |start: Option<f64>| {
         column
             .initial_at(start)
-            .and_then(|initial| mesh::solve(initial, |v, scale| column.residual(v, scale)))
+            .and_then(|initial| column.solve(initial))
     };
     let (solved, _) = solve(None)
         .or_else(|_| solve(Some(blend_temperature_k)))

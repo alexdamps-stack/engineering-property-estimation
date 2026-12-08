@@ -54,16 +54,22 @@ impl PumpAroundLoop {
         ctx: &CalcContext<'_>,
         cascade: &StageCascade,
         properties: &[StageProperties],
+        baseline: Option<(&StageCascade, usize)>,
     ) -> Result<f64, String> {
         match self.cooling {
-            Cooling::ReturnTemperature(t) => Ok(ctx
-                .homogeneous(
-                    &cascade.stages[self.draw].x,
-                    t,
-                    cascade.stages[self.ret].pressure_pa,
-                    RootSelection::SmallestVolume,
-                )?
-                .enthalpy),
+            Cooling::ReturnTemperature(t) => {
+                let x = &cascade.stages[self.draw].x;
+                let p = cascade.stages[self.ret].pressure_pa;
+                if let Some((previous, feed_index)) = baseline
+                    && *x == previous.stages[self.draw].x
+                    && p == previous.stages[self.ret].pressure_pa
+                {
+                    return Ok(previous.feeds[feed_index].molar_enthalpy_j_mol);
+                }
+                Ok(ctx
+                    .homogeneous(x, t, p, RootSelection::SmallestVolume)?
+                    .enthalpy)
+            }
             Cooling::Duty(q) => Ok(properties[self.draw].liquid_enthalpy_j_mol - q / self.flow),
         }
     }

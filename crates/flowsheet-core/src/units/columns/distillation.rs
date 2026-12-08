@@ -883,27 +883,45 @@ impl Column<'_, '_> {
     /// its side strippers, setting the enthalpy of every coupling feed: a
     /// side stripper's liquid feed at its draw-stage liquid, its vapor return
     /// at its top-stage vapor and a pump-around return from its cooling.
-    fn evaluate(&self, values: &[f64]) -> Result<Evaluated, String> {
+    fn evaluate(&self, values: &[f64], baseline: Option<&Evaluated>) -> Result<Evaluated, String> {
         let mut decoded = self.decode(values)?;
         let properties = mesh::properties(
             self.ctx,
             &decoded.cascade,
             self.ends(),
             self.temperature_range,
+            baseline.map(|previous| (&previous.decoded.cascade, previous.properties.as_slice())),
         )?;
         let mut stripper_properties = Vec::with_capacity(decoded.strippers.len());
-        for (stripper, cascade) in self.sections.strippers.iter().zip(&mut decoded.strippers) {
+        for (index, (stripper, cascade)) in self
+            .sections
+            .strippers
+            .iter()
+            .zip(&mut decoded.strippers)
+            .enumerate()
+        {
             cascade.feeds[0].molar_enthalpy_j_mol = properties[stripper.draw].liquid_enthalpy_j_mol;
             stripper_properties.push(mesh::properties(
                 self.ctx,
                 cascade,
                 stripper.ends(),
                 self.temperature_range,
+                baseline.map(|previous| {
+                    (
+                        &previous.decoded.strippers[index],
+                        previous.stripper_properties[index].as_slice(),
+                    )
+                }),
             )?);
         }
         let external = self.feeds.len();
         for (k, pump) in self.sections.pump_arounds.iter().enumerate() {
-            let h = pump.return_enthalpy(self.ctx, &decoded.cascade, &properties)?;
+            let h = pump.return_enthalpy(
+                self.ctx,
+                &decoded.cascade,
+                &properties,
+                baseline.map(|previous| (&previous.decoded.cascade, external + k)),
+            )?;
             decoded.cascade.feeds[external + k].molar_enthalpy_j_mol = h;
         }
         let returns = external + self.sections.pump_arounds.len();
@@ -927,17 +945,17 @@ impl Column<'_, '_> {
         }
     }
 
-    fn residual(&self, values: &[f64], scale: BalanceScale) -> Result<Vec<f64>, String> {
+    fn residual(&self, evaluated: &Evaluated, scale: BalanceScale) -> Result<Vec<f64>, String> {
         let Evaluated {
             decoded,
             properties,
             stripper_properties,
-        } = self.evaluate(values)?;
+        } = evaluated;
         let cascade = &decoded.cascade;
         let ends = self.ends();
         let mut out = mesh::residuals(
             cascade,
-            &properties,
+            properties,
             ends,
             &self.active_components,
             self.flow,
@@ -948,7 +966,7 @@ impl Column<'_, '_> {
             .strippers
             .iter()
             .zip(&decoded.strippers)
-            .zip(&stripper_properties)
+            .zip(stripper_properties)
         {
             out.extend(stripper.residuals(
                 own,
@@ -961,7 +979,7 @@ impl Column<'_, '_> {
         if self.equations.is_empty() {
             return Ok(out);
         }
-        let balances = cascade.residuals(&properties)?;
+        let balances = cascade.residuals(properties)?;
         let n = cascade.len();
         let (f, b) = (self.flow, decoded.bottoms);
         for equation in &self.equations {
@@ -973,9 +991,9 @@ impl Column<'_, '_> {
                     (-balances[n - 1].energy_w - q) / f / ENTHALPY_SCALE
                 }
                 SpecEquation::BoilupRatio(r) => (cascade.stages[n - 1].vapor_mol_s - r * b) / f,
-                SpecEquation::DistillatePurity(i, v) => self.distillate_fraction(&decoded, i) - v,
+                SpecEquation::DistillatePurity(i, v) => self.distillate_fraction(decoded, i) - v,
                 SpecEquation::DistillateRecovery(i, v) => {
-                    (decoded.distillate * self.distillate_fraction(&decoded, i)
+                    (decoded.distillate * self.distillate_fraction(decoded, i)
                         - v * self.feed_components[i])
                         / f
                 }
@@ -995,8 +1013,16 @@ impl Column<'_, '_> {
     fn spec_residuals(&self, profile: &[f64], flows: &[f64]) -> Result<Vec<f64>, String> {
         let values: Vec<f64> = profile.iter().chain(flows).copied().collect();
         // The specification rows do not depend on the balance scaling.
-        let r = self.residual(&values, BalanceScale::Feed)?;
+        let r = self.residual(&self.evaluate(&values, None)?, BalanceScale::Feed)?;
         Ok(r[r.len() - self.equations.len()..].to_vec())
+    }
+
+    fn solve(&self, start: Vec<f64>) -> Result<(Vec<f64>, usize), String> {
+        mesh::solve(
+            start,
+            |values, baseline| self.evaluate(values, baseline),
+            |evaluated, scale| self.residual(evaluated, scale),
+        )
     }
 
     /// Solves the profile at the flows of `flows`, starting from `profile`.
@@ -1004,67 +1030,89 @@ impl Column<'_, '_> {
         let (distillate, reflux) = self.flows(flows);
         let fixed = self.with_fixed_flows(distillate, reflux);
         fixed.decode(profile)?;
-        Ok(mesh::solve(profile.to_vec(), |v, scale| fixed.residual(v, scale))?.0)
+        Ok(fixed.solve(profile.to_vec())?.0)
     }
 
-    /// Outer Newton iteration on the free flows: every evaluation solves the
-    /// profile at fixed flows, so the specification residuals become a
-    /// function of the one or two free flows alone. It supplies the start of
-    /// the simultaneous Newton solve.
+    /// Nested fallback from an already converged fixed-flow profile. Each
+    /// residual evaluation closes the MESH equations at its trial flows.
     fn converge_flows(
         &self,
         mut profile: Vec<f64>,
         mut flows: Vec<f64>,
     ) -> Result<(Vec<f64>, Vec<f64>), String> {
         let norm = |r: &[f64]| r.iter().map(|v| v.abs()).fold(0.0, f64::max);
-        profile = self.solve_profile(&profile, &flows)?;
         let mut g = self.spec_residuals(&profile, &flows)?;
+        let mut jacobian = Vec::new();
+        let mut remaining_updates = 0;
         for _ in 0..OUTER_ITERATIONS {
             let error = norm(&g);
             if error <= OUTER_TOLERANCE {
                 return Ok((profile, flows));
             }
             thermo_types::performance::Work::ColumnNewtonIteration.record();
-            thermo_types::performance::Work::ColumnJacobianBuild.record();
-            let k = flows.len();
-            let mut jacobian = vec![vec![0.0; k]; k];
-            for col in 0..k {
-                let mut shifted = flows.clone();
-                let h = 1e-5 * flows[col].abs().max(1.0);
-                shifted[col] += h;
-                let solved = self.solve_profile(&profile, &shifted)?;
-                let gs = self.spec_residuals(&solved, &shifted)?;
-                for (row, (new, old)) in jacobian.iter_mut().zip(gs.iter().zip(&g)) {
-                    row[col] = (new - old) / h;
-                }
-            }
-            let step = solve_dense(jacobian, g.iter().map(|v| -v).collect())
-                .ok_or("the specifications do not change with the free flows")?;
-            let mut accepted = None;
-            for backtrack in 0..20 {
+            let search = |jacobian: &[Vec<f64>], trials| {
+                let step = solve_dense(jacobian.to_vec(), g.iter().map(|v| -v).collect())
+                    .ok_or("the specifications do not change with the free flows")?;
                 // Limit each step to a factor e in the free flows.
-                let scale = 0.5_f64.powi(backtrack)
-                    * (1.0 / step.iter().map(|s| s.abs()).fold(0.0, f64::max)).min(1.0);
-                let trial: Vec<f64> = flows
-                    .iter()
-                    .zip(&step)
-                    .map(|(f, s)| f + scale * s)
-                    .collect();
-                let Ok(solved) = self.solve_profile(&profile, &trial) else {
-                    continue;
-                };
-                if let Ok(gt) = self.spec_residuals(&solved, &trial)
-                    && norm(&gt) < error
-                {
-                    accepted = Some((solved, trial, gt));
-                    break;
+                let cap = (1.0 / norm(&step)).min(1.0);
+                Ok::<_, &str>((0..trials).find_map(|backtrack| {
+                    let scale = 0.5_f64.powi(backtrack) * cap;
+                    let trial: Vec<f64> = flows
+                        .iter()
+                        .zip(&step)
+                        .map(|(f, s)| f + scale * s)
+                        .collect();
+                    let solved = self.solve_profile(&profile, &trial).ok()?;
+                    let gt = self.spec_residuals(&solved, &trial).ok()?;
+                    (norm(&gt) < error).then_some((solved, trial, gt))
+                }))
+            };
+            // A rejected secant step gets a fresh finite-difference Jacobian
+            // and the full backtracking search at the same iterate.
+            let reused = if remaining_updates > 0 {
+                search(&jacobian, 1).ok().flatten()
+            } else {
+                None
+            };
+            let accepted = if reused.is_some() {
+                reused
+            } else {
+                thermo_types::performance::Work::ColumnJacobianBuild.record();
+                let k = flows.len();
+                jacobian = vec![vec![0.0; k]; k];
+                for col in 0..k {
+                    let mut shifted = flows.clone();
+                    let h = 1e-5 * flows[col].abs().max(1.0);
+                    shifted[col] += h;
+                    let solved = self.solve_profile(&profile, &shifted)?;
+                    let gs = self.spec_residuals(&solved, &shifted)?;
+                    for (row, (new, old)) in jacobian.iter_mut().zip(gs.iter().zip(&g)) {
+                        row[col] = (new - old) / h;
+                    }
                 }
-            }
+                remaining_updates = 3;
+                search(&jacobian, 20)?
+            };
             let Some((solved, trial, gt)) = accepted else {
                 return Err(format!(
                     "no column profile approaches the specifications (scaled residual {error:.3e})"
                 ));
             };
+            let delta: Vec<_> = trial.iter().zip(&flows).map(|(a, b)| a - b).collect();
+            let length_squared = delta.iter().map(|d| d * d).sum::<f64>();
+            if norm(&gt) <= 0.5 * error && length_squared > f64::EPSILON {
+                // Broyden secant update using the accepted, damped step.
+                for (row, (new, old)) in jacobian.iter_mut().zip(gt.iter().zip(&g)) {
+                    let predicted: f64 = row.iter().zip(&delta).map(|(j, d)| j * d).sum();
+                    let correction = (new - old - predicted) / length_squared;
+                    for (j, d) in row.iter_mut().zip(&delta) {
+                        *j += correction * d;
+                    }
+                }
+                remaining_updates -= 1;
+            } else {
+                remaining_updates = 0;
+            }
             profile = solved;
             flows = trial;
             g = gt;
@@ -1458,7 +1506,7 @@ pub(super) fn calculate_sections(
                 .copied()
                 .chain(column.flow_variables(d_start, l_start))
                 .collect();
-            mesh::solve(start, |values, scale| column.residual(values, scale)).ok()
+            column.solve(start).ok()
         })
         .flatten();
     let (solved, iterations) = match warm_solve {
@@ -1469,7 +1517,7 @@ pub(super) fn calculate_sections(
         decoded,
         properties,
         stripper_properties,
-    } = column.evaluate(&solved)?;
+    } = column.evaluate(&solved, None)?;
     let ends = column.ends();
     let mut cascade = decoded.cascade;
     let mut warnings = mesh::check_liquid_liquid(ctx, &cascade)?;
@@ -1644,9 +1692,8 @@ pub(super) fn calculate_sections(
     ))
 }
 
-/// Solves `column` from the profile `initial` and the starting distillate
-/// and reflux: directly, or with free flows by the outer flow iteration
-/// followed by the simultaneous Newton solve.
+/// Solve fixed-flow columns directly. For product specifications, first try
+/// the simultaneous equations from a converged fixed-flow profile.
 fn column_solve(
     column: &Column<'_, '_>,
     initial: Vec<f64>,
@@ -1654,15 +1701,18 @@ fn column_solve(
     reflux: f64,
 ) -> Result<(Vec<f64>, usize), String> {
     if column.equations.is_empty() {
-        return mesh::solve(initial, |values, scale| column.residual(values, scale));
+        return column.solve(initial);
     }
     let flows = column.flow_variables(distillate, reflux);
-    let (profile, flows) = column
-        .converge_flows(initial, flows)
-        .map_err(|e| format!("column specifications cannot be met: {e}"))?;
+    let spec_error = |e| format!("column specifications cannot be met: {e}");
+    let profile = column.solve_profile(&initial, &flows).map_err(spec_error)?;
+    let start = profile.iter().chain(&flows).copied().collect();
+    if let Ok(solved) = column.solve(start) {
+        return Ok(solved);
+    }
+    let (profile, flows) = column.converge_flows(profile, flows).map_err(spec_error)?;
     let start: Vec<f64> = profile.into_iter().chain(flows).collect();
-    mesh::solve(start, |values, scale| column.residual(values, scale))
-        .map_err(|e| format!("column specifications cannot be met: {e}"))
+    column.solve(start).map_err(spec_error)
 }
 
 /// Saturation failures caused by a liquid that splits into two liquids: a

@@ -57,7 +57,7 @@ use thermo_types::{CalculationError, Phase};
 
 use super::extractor::thomas;
 use crate::MaterialStream;
-use crate::numerics::block_tridiagonal_solve;
+use crate::numerics::{BlockTridiagonalFactor, NewtonReuse};
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional};
 use crate::units::columns::stages::StageFeed;
 use crate::units::columns::{ColumnInternals, MAX_COLUMN_STAGES, packing::PackedStages};
@@ -703,6 +703,7 @@ impl Column<'_, '_> {
             .all_properties(&v)
             .map_err(|e| failed(format!("three-phase column initialization: {e}")))?;
         let mut r = self.residual(&v, &props);
+        let mut reuse = NewtonReuse::new();
         for iteration in 0..=MAX_NEWTON {
             let error = max_abs(&r);
             if !error.is_finite() {
@@ -716,40 +717,46 @@ impl Column<'_, '_> {
             if iteration == MAX_NEWTON {
                 break;
             }
-            let (lower, diag, upper) = self.jacobian(&v, &props, &r).map_err(failed)?;
             let rhs: Vec<_> = r.iter().map(|x| -x).collect();
-            let step = block_tridiagonal_solve(&lower, &diag, &upper, &rhs, None)
-                .ok_or_else(|| failed("three-phase column stage Jacobian is singular (vanishing phase or decanter plait point)".into()))?;
-            let mut limit = 1.0_f64;
-            for (index, d) in step.iter().enumerate() {
-                let cap = match (index / w, index % w) {
-                    (_, k) if k < 3 * m => MAX_LN_STEP,
-                    (0, _) => f64::INFINITY,
-                    _ => MAX_T_STEP,
-                };
-                if d.abs() > cap {
-                    limit = limit.min(cap / d.abs());
-                }
-            }
             let merit = sum_squares(&r);
-            let mut accepted = None;
-            let mut lambda = limit;
-            for _ in 0..30 {
-                let trial: Vec<f64> = v.iter().zip(&step).map(|(a, d)| a + lambda * d).collect();
-                if let Ok(p) = self.all_properties(&trial) {
-                    let rt = self.residual(&trial, &p);
-                    if sum_squares(&rt) < merit {
-                        accepted = Some((trial, p, rt));
-                        break;
+            let search = |step: &[f64], target, trials| {
+                let mut limit = 1.0_f64;
+                for (index, d) in step.iter().enumerate() {
+                    let cap = match (index / w, index % w) {
+                        (_, k) if k < 3 * m => MAX_LN_STEP,
+                        (0, _) => f64::INFINITY,
+                        _ => MAX_T_STEP,
+                    };
+                    if d.abs() > cap {
+                        limit = limit.min(cap / d.abs());
                     }
                 }
-                lambda *= 0.5;
-            }
-            let Some((trial, p, rt)) = accepted else {
-                return Err(failed(format!(
-                    "three-phase column stage equations stalled (scaled residual {error:.3e}); change the reflux or bottoms specification"
-                )));
+                let mut lambda = limit;
+                for _ in 0..trials {
+                    let trial: Vec<f64> = v.iter().zip(step).map(|(a, d)| a + lambda * d).collect();
+                    if let Ok(p) = self.all_properties(&trial) {
+                        let rt = self.residual(&trial, &p);
+                        if sum_squares(&rt) < target {
+                            return Some((trial, p, rt));
+                        }
+                    }
+                    lambda *= 0.5;
+                }
+                None
             };
+            let (trial, p, rt) = reuse.try_step(
+                |factor: &BlockTridiagonalFactor| search(&factor.solve(&rhs)?, 0.25 * merit, 1),
+                || {
+                    let (lower, diag, upper) = self.jacobian(&v, &props, &r).map_err(failed)?;
+                    let singular = || failed("three-phase column stage Jacobian is singular (vanishing phase or decanter plait point)".into());
+                    let factor = BlockTridiagonalFactor::new(lower, diag, &upper, None)
+                        .ok_or_else(singular)?;
+                    let step = factor.solve(&rhs).ok_or_else(singular)?;
+                    let next = search(&step, merit, 30).ok_or_else(|| failed(format!("three-phase column stage equations stalled (scaled residual {error:.3e}); change the reflux or bottoms specification")))?;
+                    Ok((factor, next))
+                },
+            )?;
+            reuse.update(merit.sqrt(), sum_squares(&rt).sqrt());
             v = trial;
             props = p;
             r = rt;

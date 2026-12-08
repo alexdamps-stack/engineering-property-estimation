@@ -32,7 +32,7 @@ use property_packages::{
 use thermo_types::Phase;
 
 use crate::MaterialStream;
-use crate::numerics::{Block, block_tridiagonal_solve};
+use crate::numerics::{Block, BlockTridiagonalFactor, NewtonReuse};
 use crate::unit::{Sign, SpecIssue, SpecProblem, check_optional};
 use crate::units::columns::packing::{PackedSectionSpec, PackedStages};
 use crate::units::{CalcContext, UnitOutput};
@@ -519,6 +519,7 @@ impl Cascade<'_, '_> {
             .all_properties(&v)
             .map_err(|e| format!("liquid-liquid extractor initialization: {e}"))?;
         let mut r = self.residual(&v, &props);
+        let mut reuse = NewtonReuse::new();
         for iteration in 0..=MAX_NEWTON {
             let error = max_abs(&r);
             if !error.is_finite() {
@@ -530,40 +531,46 @@ impl Cascade<'_, '_> {
             if iteration == MAX_NEWTON {
                 break;
             }
-            let (lower, diag, upper) = self.jacobian(&v, &props, &r)?;
             let rhs: Vec<_> = r.iter().map(|x| -x).collect();
-            let step = block_tridiagonal_solve(&lower, &diag, &upper, &rhs, None)
-                .ok_or("liquid-liquid extractor stage Jacobian is singular (plait point or vanishing phase)")?;
-            let mut limit = 1.0_f64;
-            for (index, d) in step.iter().enumerate() {
-                let cap = if index % w < 2 * m {
-                    MAX_LN_STEP
-                } else {
-                    MAX_T_STEP
-                };
-                if d.abs() > cap {
-                    limit = limit.min(cap / d.abs());
-                }
-            }
             let merit = sum_squares(&r);
-            let mut accepted = None;
-            let mut lambda = limit;
-            for _ in 0..30 {
-                let trial: Vec<f64> = v.iter().zip(&step).map(|(a, d)| a + lambda * d).collect();
-                if let Ok(p) = self.all_properties(&trial) {
-                    let rt = self.residual(&trial, &p);
-                    if sum_squares(&rt) < merit {
-                        accepted = Some((trial, p, rt));
-                        break;
+            let search = |step: &[f64], target, trials| {
+                let mut limit = 1.0_f64;
+                for (index, d) in step.iter().enumerate() {
+                    let cap = if index % w < 2 * m {
+                        MAX_LN_STEP
+                    } else {
+                        MAX_T_STEP
+                    };
+                    if d.abs() > cap {
+                        limit = limit.min(cap / d.abs());
                     }
                 }
-                lambda *= 0.5;
-            }
-            let Some((trial, p, rt)) = accepted else {
-                return Err(format!(
-                    "liquid-liquid extractor stage equations stalled (scaled residual {error:.3e}); the column may approach a plait point or lose its two-liquid region"
-                ));
+                let mut lambda = limit;
+                for _ in 0..trials {
+                    let trial: Vec<f64> = v.iter().zip(step).map(|(a, d)| a + lambda * d).collect();
+                    if let Ok(p) = self.all_properties(&trial) {
+                        let rt = self.residual(&trial, &p);
+                        if sum_squares(&rt) < target {
+                            return Some((trial, p, rt));
+                        }
+                    }
+                    lambda *= 0.5;
+                }
+                None
             };
+            let (trial, p, rt) = reuse.try_step(
+                |factor: &BlockTridiagonalFactor| search(&factor.solve(&rhs)?, 0.25 * merit, 1),
+                || {
+                    let (lower, diag, upper) = self.jacobian(&v, &props, &r)?;
+                    let singular = || "liquid-liquid extractor stage Jacobian is singular (plait point or vanishing phase)".to_owned();
+                    let factor = BlockTridiagonalFactor::new(lower, diag, &upper, None)
+                        .ok_or_else(singular)?;
+                    let step = factor.solve(&rhs).ok_or_else(singular)?;
+                    let next = search(&step, merit, 30).ok_or_else(|| format!("liquid-liquid extractor stage equations stalled (scaled residual {error:.3e}); the column may approach a plait point or lose its two-liquid region"))?;
+                    Ok::<_, String>((factor, next))
+                },
+            )?;
+            reuse.update(merit.sqrt(), sum_squares(&rt).sqrt());
             v = trial;
             props = p;
             r = rt;
@@ -946,7 +953,10 @@ mod tests {
             }
         }
         let expected = crate::numerics::solve_dense(dense, rhs.clone()).unwrap();
-        let x = block_tridiagonal_solve(&lower, &diag, &upper, &rhs, None).unwrap();
+        let x = BlockTridiagonalFactor::new(lower, diag, &upper, None)
+            .unwrap()
+            .solve(&rhs)
+            .unwrap();
         for (a, b) in x.iter().zip(expected) {
             assert!((a - b).abs() < 1e-13);
         }

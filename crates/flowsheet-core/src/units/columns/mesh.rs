@@ -7,7 +7,7 @@ use thermo_types::{CalculationError, Phase};
 
 use super::stages::{ColumnEnds, Condenser, Stage, StageCascade, StageProperties};
 use crate::MaterialStream;
-use crate::numerics::solve_dense;
+use crate::numerics::{DenseFactor, NewtonReuse};
 use crate::units::CalcContext;
 
 pub(super) const TEMPERATURE_SCALE: f64 = 100.0;
@@ -121,11 +121,15 @@ pub(super) fn fractions(log_ratios: &[f64], active: &[usize], count: usize) -> V
     result
 }
 
+/// Stage properties from an evaluation of the same cascade and column ends.
+pub(super) type PropertyBaseline<'a> = (&'a StageCascade, &'a [StageProperties]);
+
 pub(super) fn properties(
     ctx: &CalcContext<'_>,
     cascade: &StageCascade,
     ends: ColumnEnds,
     [lo, hi]: [f64; 2],
+    baseline: Option<PropertyBaseline<'_>>,
 ) -> Result<Vec<StageProperties>, String> {
     cascade.validate(ctx.component_count())?;
     cascade
@@ -147,6 +151,18 @@ pub(super) fn properties(
                     "stage {} has no internal liquid or vapor flow",
                     j + 1
                 ));
+            }
+            // A total condenser inherits x from the tray below. A flow
+            // variable can change flows alone.
+            if let Some((previous, properties)) = baseline {
+                let previous = &previous.stages[j];
+                if t == previous.temperature_k
+                    && p == previous.pressure_pa
+                    && stage.x == previous.x
+                    && stage.y == previous.y
+                {
+                    return Ok(properties[j].clone());
+                }
             }
             let liquid = ctx.homogeneous(&stage.x, t, p, RootSelection::SmallestVolume)?;
             let vapor = ctx.homogeneous(&stage.y, t, p, RootSelection::LargestVolume)?;
@@ -402,43 +418,61 @@ fn jacobian(
     Ok(jacobian)
 }
 
-/// Newton step `−J⁻¹ r`. With `equilibrate` every row is first divided by
-/// its largest entry, so that the singularity test of the elimination is
-/// relative to each equation rather than to the largest entry of the matrix.
-fn newton_step(mut jacobian: Vec<Vec<f64>>, r: &[f64], equilibrate: bool) -> Option<Vec<f64>> {
-    let mut rhs: Vec<f64> = r.iter().map(|v| -v).collect();
-    if equilibrate {
-        for (row, b) in jacobian.iter_mut().zip(&mut rhs) {
-            let scale = row.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-            if !(scale.is_finite() && scale > 0.0) {
-                return None;
-            }
-            row.iter_mut().for_each(|v| *v /= scale);
-            *b /= scale;
-        }
-    }
-    solve_dense(jacobian, rhs)
+/// Equilibrating rows in the refined solve makes the pivot floor relative
+/// to each equation rather than to the largest entry in the matrix.
+struct MeshFactor {
+    lu: DenseFactor,
+    scales: Vec<f64>,
 }
 
-/// Backtracking line search along `step`: the first trial with a smaller
-/// max-norm residual than `error`.
-fn line_search(
+impl MeshFactor {
+    fn new(mut jacobian: Vec<Vec<f64>>, equilibrate: bool) -> Option<Self> {
+        let mut scales = Vec::new();
+        if equilibrate {
+            for row in &mut jacobian {
+                let scale = row.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                if !(scale.is_finite() && scale > 0.0) {
+                    return None;
+                }
+                row.iter_mut().for_each(|v| *v /= scale);
+                scales.push(scale);
+            }
+        }
+        let lu = DenseFactor::new(jacobian)?;
+        Some(Self { lu, scales })
+    }
+
+    fn step(&self, residual: &[f64]) -> Option<Vec<f64>> {
+        let mut rhs: Vec<f64> = residual.iter().map(|r| -r).collect();
+        for (r, scale) in rhs.iter_mut().zip(&self.scales) {
+            *r /= scale;
+        }
+        self.lu.solve(rhs)
+    }
+}
+
+type Evaluation<E> = (E, Vec<f64>);
+type Accepted<E> = (Vec<f64>, Evaluation<E>);
+
+/// Backtracking line search along the Newton step.
+fn line_search<E>(
     variables: &[f64],
     step: &[f64],
     error: f64,
-    residual: &impl Fn(&[f64]) -> Result<Vec<f64>, String>,
-) -> Option<(Vec<f64>, Vec<f64>)> {
-    (0..24).find_map(|backtrack| {
+    trials: i32,
+    evaluate: impl Fn(&[f64]) -> Result<Evaluation<E>, String>,
+) -> Option<Accepted<E>> {
+    (0..trials).find_map(|backtrack| {
         let scale = 0.5_f64.powi(backtrack);
         let trial: Vec<f64> = variables
             .iter()
             .zip(step)
             .map(|(value, delta)| value + scale * delta)
             .collect();
-        residual(&trial)
+        evaluate(&trial)
             .ok()
-            .filter(|rt| norm(rt) < error)
-            .map(|rt| (trial, rt))
+            .filter(|(_, rt)| norm(rt) < error)
+            .map(|next| (trial, next))
     })
 }
 
@@ -452,15 +486,14 @@ struct Stopped {
 }
 
 /// Damped Newton iteration from `variables`, where the residual is `r`, to
-/// [`RESIDUAL_TOLERANCE`] in the max norm. Each iteration uses a
-/// forward-difference Jacobian; when it is singular or its step finds no
-/// decrease, the iteration is repeated once with a central-difference
-/// Jacobian (second-order truncation error) and equilibrated rows before the
-/// iteration stops (#276). `label` names the residual in messages.
-fn newton(
+/// [`RESIDUAL_TOLERANCE`] in the max norm. Rebuilds use forward differences.
+/// On a singular matrix or a step that cannot reduce the residual, retry
+/// with central differences and equilibrated rows before stopping (#276).
+/// `label` names the residual in messages.
+fn newton<E>(
     mut variables: Vec<f64>,
-    mut r: Vec<f64>,
-    residual: &impl Fn(&[f64]) -> Result<Vec<f64>, String>,
+    mut evaluation: Evaluation<E>,
+    evaluate: &impl Fn(&[f64], Option<&E>) -> Result<Evaluation<E>, String>,
     label: &str,
 ) -> Result<(Vec<f64>, usize), Box<Stopped>> {
     let stop = |message: String, variables: Vec<f64>, error: f64, iterations: usize| {
@@ -471,8 +504,10 @@ fn newton(
             iterations,
         })
     };
+    let mut reuse = NewtonReuse::new();
     for iteration in 0..=MAX_ITERATIONS {
-        let error = norm(&r);
+        let (baseline, r) = &evaluation;
+        let error = norm(r);
         if error <= RESIDUAL_TOLERANCE {
             return Ok((variables, iteration));
         }
@@ -480,30 +515,75 @@ fn newton(
             break;
         }
         thermo_types::performance::Work::ColumnNewtonIteration.record();
-        let mut failure = String::new();
-        let mut accepted = None;
-        for refined in [false, true] {
-            let jacobian = match jacobian(&variables, &r, residual, refined) {
-                Ok(jacobian) => jacobian,
-                Err(e) => return Err(stop(e, variables, error, iteration)),
-            };
-            let Some(step) = newton_step(jacobian, &r, refined) else {
-                failure = "column MESH Jacobian is singular".into();
-                continue;
-            };
-            accepted = line_search(&variables, &step, error, residual);
-            if accepted.is_some() {
-                break;
+        let probe = |values: &[f64]| {
+            let cached = evaluate(values, Some(baseline)).map(|(_, r)| r);
+            #[cfg(debug_assertions)]
+            {
+                // Check the cache with the same perturbation and balance scale.
+                // The absorber, column specification and petroleum side-section
+                // reference tests exercise this path.
+                let fresh = thermo_types::performance::without_work(|| {
+                    evaluate(values, None).map(|(_, r)| r)
+                });
+                match (&cached, &fresh) {
+                    (Ok(cached), Ok(fresh)) => {
+                        assert_eq!(cached.len(), fresh.len(), "MESH probe row count ({label})");
+                        for (row, (cached, fresh)) in cached.iter().zip(fresh).enumerate() {
+                            assert_eq!(
+                                cached.to_bits(),
+                                fresh.to_bits(),
+                                "cached MESH probe differs at row {row} ({label}, iteration {iteration}): {cached:?} vs {fresh:?}"
+                            );
+                        }
+                    }
+                    _ => assert_eq!(
+                        cached.as_ref().err(),
+                        fresh.as_ref().err(),
+                        "cached MESH probe error differs ({label}, iteration {iteration})"
+                    ),
+                }
             }
-            failure = format!("column MESH line search stalled ({label} {error:.3e})");
-        }
-        let Some((trial, next)) = accepted else {
-            return Err(stop(failure, variables, error, iteration));
+            cached
         };
+        let search = |factor: &MeshFactor, limit, trials| {
+            let step = factor.step(r)?;
+            line_search(&variables, &step, limit, trials, |values| {
+                evaluate(values, None)
+            })
+        };
+        let next = reuse.try_step(
+            |factor| search(factor, 0.5 * error, 1),
+            || {
+                let mut failure = String::new();
+                for refined in [false, true] {
+                    let jacobian = jacobian(&variables, r, &probe, refined)?;
+                    let Some(factor) = MeshFactor::new(jacobian, refined) else {
+                        failure = "column MESH Jacobian is singular".into();
+                        continue;
+                    };
+                    let Some(step) = factor.step(r) else {
+                        failure = "column MESH Jacobian is singular".into();
+                        continue;
+                    };
+                    if let Some(next) = line_search(&variables, &step, error, 24, |values| {
+                        evaluate(values, None)
+                    }) {
+                        return Ok((factor, next));
+                    }
+                    failure = format!("column MESH line search stalled ({label} {error:.3e})");
+                }
+                Err(failure)
+            },
+        );
+        let (trial, next) = match next {
+            Ok(next) => next,
+            Err(e) => return Err(stop(e, variables, error, iteration)),
+        };
+        reuse.update(error, norm(&next.1));
         variables = trial;
-        r = next;
+        evaluation = next;
     }
-    let error = norm(&r);
+    let error = norm(&evaluation.1);
     Err(stop(
         format!(
             "column MESH did not converge in {MAX_ITERATIONS} iterations ({label} {error:.3e})"
@@ -514,8 +594,9 @@ fn newton(
     ))
 }
 
-/// Newton solve of the MESH residuals, `residual(values, scale)`, in two
-/// phases (#276).
+/// Newton solve of the MESH residuals in two phases (#276).
+/// The accepted evaluation supplies thermodynamic properties to every
+/// finite-difference probe at that iterate.
 ///
 /// The first phase solves with [`BalanceScale::Feed`] component balances,
 /// where trace components are negligible in the merit function and the
@@ -527,20 +608,28 @@ fn newton(
 /// [`FINISH_START`] hands its iterate to the second phase, since the
 /// feed-scaled merit cannot resolve trace rows there. The iteration count is
 /// the total of both phases.
-pub(super) fn solve(
+pub(super) fn solve<E>(
     variables: Vec<f64>,
-    residual: impl Fn(&[f64], BalanceScale) -> Result<Vec<f64>, String>,
+    evaluate: impl Fn(&[f64], Option<&E>) -> Result<E, String>,
+    residual: impl Fn(&E, BalanceScale) -> Result<Vec<f64>, String>,
 ) -> Result<(Vec<f64>, usize), String> {
-    let feed = |values: &[f64]| residual(values, BalanceScale::Feed);
-    let r = feed(&variables).map_err(|e| format!("column initialization: {e}"))?;
-    let (start, first) = match newton(variables, r, &feed, "scaled residual") {
+    let at_scale = |values: &[f64], baseline: Option<&E>, scale| {
+        let state = evaluate(values, baseline)?;
+        let r = residual(&state, scale)?;
+        Ok((state, r))
+    };
+    let feed =
+        |values: &[f64], baseline: Option<&E>| at_scale(values, baseline, BalanceScale::Feed);
+    let initial = feed(&variables, None).map_err(|e| format!("column initialization: {e}"))?;
+    let (start, first) = match newton(variables, initial, &feed, "scaled residual") {
         Ok(solved) => solved,
         Err(stopped) if stopped.error <= FINISH_START => (stopped.variables, stopped.iterations),
         Err(stopped) => return Err(stopped.message),
     };
-    let component = |values: &[f64]| residual(values, BalanceScale::Component);
-    let r = component(&start)?;
-    newton(start, r, &component, "component-scaled residual")
+    let component =
+        |values: &[f64], baseline: Option<&E>| at_scale(values, baseline, BalanceScale::Component);
+    let initial = component(&start, None)?;
+    newton(start, initial, &component, "component-scaled residual")
         .map(|(solved, second)| (solved, first + second))
         .map_err(|stopped| stopped.message)
 }
