@@ -352,7 +352,7 @@ pub(crate) fn energy_streams_tsv(ed: &mut Editor) -> String {
 
 pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: bool) {
     if ed.fs.energy_streams().next().is_none() {
-        ui.weak("No energy streams yet. Use Flowsheet → Connect energy stream.");
+        ui.weak("No energy streams yet. Use Insert → Connect energy stream…");
         return;
     }
     let data = energy_rows(ed);

@@ -2,7 +2,7 @@
 
 ## Available workflow
 
-Place an **Energy source** or **Energy sink** from the Streams palette. Select a unit's energy port in its Connections inspector or use **Flowsheet → Connect energy stream**. Connect compatible energy ports and check that one end supplies the duty. The **Energy streams** results tab lists the endpoints, service, duty and result status.
+Place an **Energy source** or **Energy sink** from the Streams palette. Select a unit's energy port in its Connections inspector or use **Insert → Connect energy stream…**. Connect compatible energy ports and check that one end supplies the duty. The **Energy streams** results tab lists the endpoints, service, duty and result status.
 
 Open **Properties → Utilities** to create and edit named project profiles. Enter the site's supply and return conditions in K and absolute Pa. Steam profiles offer saturated vapor, wet steam and superheated steam, plus saturated or temperature-specified liquid condensate on return. LP, MP and HP share the same selection of states. Water and condensate profiles accept liquid temperature and pressure or a saturated-liquid pressure. Aqueous ethylene and propylene glycol use one solution mass fraction for both states. Dry air uses Lemmon standard-air composition. Humid air uses dry-bulb temperature and kg water per kg dry air. Choose **Equilibrium cooling at supply pressure** to specify a humid-air return temperature and calculate humidity and drainage. New profile fields start empty.
 
