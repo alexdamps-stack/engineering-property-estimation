@@ -106,7 +106,9 @@ impl PropertyAnalysis {
             let previous = self.selection.as_ref().map(|package| &package.components);
             let roster = selection.map(|package| &package.components);
             if previous != roster {
-                self.draft.fractions = vec![String::new(); roster.map_or(0, Vec::len)];
+                self.draft.fractions = (0..roster.map_or(0, Vec::len))
+                    .map(|_| Measurement::default())
+                    .collect();
             }
             self.selection = selection.cloned();
             self.inputs_changed();
@@ -153,7 +155,7 @@ impl PropertyAnalysis {
 }
 
 struct Draft {
-    fractions: Vec<String>,
+    fractions: Vec<Measurement>,
     pressure: Measurement,
     first_temperature: Measurement,
     last_temperature: Measurement,
@@ -179,12 +181,11 @@ impl Default for Draft {
 impl Draft {
     fn set_units(&mut self, units: UnitDisplay) {
         if units != self.units {
-            let old_decimal = self.units.decimal();
-            if old_decimal != units.decimal() {
+            if self.units.decimal() != units.decimal()
+                || self.units.mole_fraction_symbol() != units.mole_fraction_symbol()
+            {
                 for fraction in &mut self.fractions {
-                    if let Some(value) = old_decimal.parse(fraction) {
-                        *fraction = units.decimal().format(value.to_string());
-                    }
+                    fraction.redisplay(units, Quantity::Fraction);
                 }
             }
             self.pressure.redisplay(units, Quantity::Pressure);
@@ -203,18 +204,20 @@ impl Draft {
         let fractions = roster
             .iter()
             .zip(&self.fractions)
-            .map(|(component, text)| {
-                self.units
-                    .decimal()
-                    .parse(text)
-                    .filter(|value| (0.0..=1.0).contains(value))
-                    .ok_or_else(|| format!("Enter a mole fraction from 0 to 1 for {component}."))
+            .map(|(component, value)| {
+                value.si.ok_or_else(|| {
+                    let max = self.units.si_to_display(Quantity::Fraction, 1.0);
+                    let symbol = self.units.mole_fraction_symbol();
+                    format!("Enter a mole fraction from 0 to {max} {symbol} for {component}.")
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let total: f64 = fractions.iter().sum();
         if (total - 1.0).abs() > COMPOSITION_SUM_TOLERANCE {
             return Err(format!(
-                "Mole fractions must add up to 1. Entered total: {total}."
+                "Mole fractions must add up to {}. Sum {}.",
+                self.units.mole_fraction_value(Some(1.0)),
+                self.units.mole_fraction_value(Some(total)),
             ));
         }
 

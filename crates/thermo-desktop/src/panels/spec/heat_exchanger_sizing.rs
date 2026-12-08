@@ -3,7 +3,7 @@
 use eframe::egui::Ui;
 use flowsheet_core::units::heat_transport::HeatExchangerSizingBasis;
 
-use super::{note_row, quantity_input};
+use super::{field_action_name, note_row, quantity_input};
 use crate::units::{Quantity, UnitDisplay};
 
 pub(super) fn form(ui: &mut Ui, sizing: &mut Option<HeatExchangerSizingBasis>, units: UnitDisplay) {
@@ -45,7 +45,12 @@ pub(super) fn form(ui: &mut Ui, sizing: &mut Option<HeatExchangerSizingBasis>, u
         ui.horizontal(|ui| {
             if let Some(si) = value {
                 quantity_input(ui, caption.id, si, quantity, units);
-                if ui.small_button("×").on_hover_text("Clear").clicked() {
+                if ui
+                    .small_button("×")
+                    .accessible_name(field_action_name("Clear", label))
+                    .on_hover_text("Clear")
+                    .clicked()
+                {
                     *value = None;
                 }
             } else {
@@ -54,7 +59,7 @@ pub(super) fn form(ui: &mut Ui, sizing: &mut Option<HeatExchangerSizingBasis>, u
                 if si != 0.0
                     || ui
                         .small_button("Set")
-                        .labelled_by(caption.id)
+                        .accessible_name(field_action_name("Set", label))
                         .on_hover_text("Use the displayed value")
                         .clicked()
                 {

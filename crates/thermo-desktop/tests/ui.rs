@@ -1736,9 +1736,9 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     assert!(h.query_by_label("Experimental result").is_none());
     for (field, value) in [
         ("Temperature (°C)", "80"),
-        ("water mole fraction", "0,854234703366011"),
-        ("monoethanolamine mole fraction", "0,107974293802955"),
-        ("carbon-dioxide mole fraction", "0,037791002831034"),
+        ("water mole fraction (mol%)", "85,4234703366011"),
+        ("monoethanolamine mole fraction (mol%)", "10,7974293802955"),
+        ("carbon-dioxide mole fraction (mol%)", "3,7791002831034"),
     ] {
         fill(&mut h, field, value);
     }
@@ -3663,7 +3663,7 @@ fn specialist_actions_use_search_and_selected_target_menus() {
     open_command_search(&mut h);
     search_for(&mut h, "run analysis");
     key(&mut h, Key::Enter);
-    h.get_by_label_contains("Enter a mole fraction from 0 to 1 for");
+    h.get_by_label_contains("Enter a mole fraction from 0 to 100 mol% for");
 }
 
 #[test]
@@ -13837,6 +13837,7 @@ fn two_stream_exchanger_and_air_cooler_solve_fixed_approaches_from_properties() 
 
 #[test]
 fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_properties() {
+    use egui::accesskit::Role;
     use flowsheet_core::units::HeatTransportSpec;
     use flowsheet_core::units::heat_transport::{ExchangerPassThermal, MultiStreamExchangerSpec};
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
@@ -13889,10 +13890,13 @@ fn multi_stream_exchanger_solves_a_fixed_terminal_approach_with_zones_from_prope
     h.get_by_label("Pass setup");
     h.get_by_label("Approach limits");
     h.get_by_label("Pass specifications");
-    h.get_all_by_label("Fixed approach").nth(1).unwrap().click();
+    h.get_by_role_and_label(Role::RadioGroup, "Pass 2 specification")
+        .get_by_role_and_label(Role::RadioButton, "Fixed approach")
+        .click();
     h.run();
     h.get_by_label("Hot inlet − cold outlet");
-    h.get_by_label("Enter hot inlet − cold outlet").click();
+    h.get_by_label("Enter pass 2 fixed terminal approach")
+        .click();
     h.run();
     type_and_accept(&mut h, "0");
     spec.passes[1].thermal = ExchangerPassThermal::TerminalApproach {
@@ -14404,6 +14408,15 @@ fn exchanger_sizing_is_opt_in_and_displays_missing_basis_after_solve() {
     h.run();
     h.get_by_role_and_label(Role::SpinButton, "Design U");
     h.get_by_role_and_label(Role::SpinButton, "LMTD correction factor");
+    h.get_by_role_and_label(Role::Button, "Set design U")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Clear design U")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Set design U");
     solve_now(h.state_mut());
     h.run();
     h.get_by_label("FEL sizing unavailable");
@@ -15415,7 +15428,7 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     h.get_by_label("Run analysis").focus();
     h.run();
     key(&mut h, Key::Enter);
-    h.get_by_label("Enter a mole fraction from 0 to 1 for methane.");
+    h.get_by_label("Enter a mole fraction from 0 to 100 mol% for methane.");
 
     let fill = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
         h.get_by_role_and_label(Role::TextInput, label).focus();
@@ -15432,11 +15445,16 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
         ("Start temperature (°C)", "-23.15"),
         ("End temperature (°C)", "-3.15"),
         ("Samples (2–41)", "3"),
-        ("methane mole fraction", "0.5"),
-        ("propane mole fraction", "0.5"),
+        ("methane mole fraction (mol%)", "40 mol%"),
+        ("propane mole fraction (mol%)", "40"),
     ] {
         fill(&mut h, label, value);
     }
+    h.get_by_label("! Sum 80 mol%");
+    h.get_by_label("Normalize composition to 100 mol%").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Sum 100 mol%");
 
     h.get_by_label("Run analysis").focus();
     h.step();
@@ -15487,6 +15505,7 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     h.step();
     h.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (J/mol)");
     h.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (mol/mol)");
+    h.get_by_label("Sum 1 mol/mol");
     h.get_by_role_and_label(Role::Cell, "0.38997 mol/mol");
     h.get_by_role_and_label(Role::RowHeader, "Temperature 250.00 K");
     h.get_by_label("Analysis results");
@@ -17210,7 +17229,7 @@ fn valve_failure_message_reveals_and_focuses_the_editable_pressure() {
 
 #[test]
 fn structural_messages_preserve_unit_and_field_context() {
-    use egui::accesskit::Role;
+    use egui::accesskit::{Live, Role};
     use egui_kittest::kittest::NodeT;
 
     let mut app = FlowsheetApp::default();
@@ -17241,7 +17260,13 @@ fn structural_messages_preserve_unit_and_field_context() {
     key(&mut h, Key::Space);
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
     h.get_by_label("Specifications");
-    let bounds = h.get_by_label(&notice).rect();
+    let announcement = h.get_by_label(&notice);
+    assert!(announcement.is_focused());
+    assert_eq!(
+        announcement.accesskit_node().data().live(),
+        Some(Live::Polite)
+    );
+    let bounds = announcement.rect();
     assert!(h.state().editor().canvas_rect.right() <= bounds.left());
     assert!(bounds.bottom() <= h.state().editor().canvas_rect.bottom());
 
@@ -17281,6 +17306,195 @@ fn structural_messages_preserve_unit_and_field_context() {
         h.state().editor().fs.unit(valve).unwrap().spec,
         invalid_spec
     );
+}
+
+#[test]
+fn repeated_specification_diagnostics_focus_the_exact_control() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::heat_transport::{ExchangerPassThermal, MultiStreamExchangerSpec};
+    use flowsheet_core::units::{
+        ColumnSpec, HeatTransportSpec,
+        columns::{ComponentTarget, DistillationColumnSpec, TopSpecification},
+    };
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let exchanger = ed.add_unit_at(UnitKind::MultiStreamExchanger, Pos2::ZERO);
+    let mut passes = MultiStreamExchangerSpec::with_pass_count(5);
+    passes.passes[1].thermal = ExchangerPassThermal::TerminalApproach {
+        reference_pass: 3,
+        approach_k: Some(5.0),
+    };
+    ed.fs.set_spec(
+        exchanger,
+        UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(passes)),
+    );
+
+    let column = ed.add_unit_at(UnitKind::DistillationColumn, Pos2::ZERO);
+    ed.fs.set_spec(
+        column,
+        UnitSpec::Columns(ColumnSpec::Distillation(DistillationColumnSpec {
+            feeds: 2,
+            feed_stages: vec![2, 200],
+            top: TopSpecification::DistillatePurity(ComponentTarget {
+                component: None,
+                value: None,
+            }),
+            ..Default::default()
+        })),
+    );
+    ed.selection = None;
+    let mut h = harness(app, egui::Theme::Dark);
+    for (diagnostic, role, control) in [
+        (
+            "missing pass 4 outlet temperature",
+            Role::Button,
+            "Enter pass 4 outlet temperature",
+        ),
+        (
+            "missing pass 2 valid opposite-direction reference inlet",
+            Role::ComboBox,
+            "Pass 2 reference inlet",
+        ),
+    ] {
+        h.get_by_label_contains(diagnostic).focus();
+        h.run();
+        assert!(h.get_by_label_contains(diagnostic).is_focused());
+        key(&mut h, Key::Enter);
+        h.run();
+        assert_eq!(
+            h.state().editor().selection,
+            Some(Selection::Unit(exchanger))
+        );
+        assert!(
+            h.get_by_role_and_label(role, control).is_focused(),
+            "{control}"
+        );
+    }
+    let group = h.get_by_role_and_label(Role::RadioGroup, "Pass 4 specification");
+    group.get_by_role_and_label(Role::RadioButton, "Outlet T");
+    h.get_by_role_and_label(Role::RadioGroup, "Pass 4 direction")
+        .get_by_role_and_label(Role::RadioButton, "Cold");
+
+    h.get_by_label_contains("feed 2 stage is outside").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, "Feed 2 stage")
+            .is_focused()
+    );
+    h.get_by_label("Specifications").focus();
+    h.run();
+    key(&mut h, Key::Space);
+    h.run();
+    assert!(
+        h.query_by_label("Distillate mole fraction component")
+            .is_none()
+    );
+    h.get_by_label_contains("missing distillate mole fraction component")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.run();
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(column)));
+    assert!(
+        h.get_by_role_and_label(Role::ComboBox, "Distillate mole fraction component")
+            .is_focused()
+    );
+}
+
+#[test]
+fn specification_radio_groups_keep_their_context_in_each_theme() {
+    use egui::accesskit::Role;
+
+    for (theme, preset) in [
+        (egui::Theme::Light, "LightClassic"),
+        (egui::Theme::Dark, "DarkClassic"),
+        (egui::Theme::Dark, "Blueprint"),
+        (egui::Theme::Light, "DraftingPaper"),
+        (egui::Theme::Dark, "HighContrast"),
+    ] {
+        let mut app = FlowsheetApp::with_demonstration();
+        let separator = app
+            .editor_mut()
+            .add_unit_at(UnitKind::Separator, Pos2::ZERO);
+        app.editor_mut().select(Some(Selection::Unit(separator)));
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), preset.into())]));
+        let mut h = harness(app.with_saved_workspace_layout(Some(&storage)), theme);
+        h.get_by_role_and_label(Role::RadioGroup, "Thermal")
+            .get_by_role_and_label(Role::RadioButton, "Duty")
+            .focus();
+        h.run();
+        key(&mut h, Key::Space);
+        h.get_by_label("Enter duty (+ into unit)");
+        h.get_by_role_and_label(Role::RadioGroup, "FEL sizing")
+            .get_by_role_and_label(Role::RadioButton, "Vertical gravity")
+            .click();
+        h.run();
+        h.get_by_label("Enter allowable vapor velocity");
+    }
+}
+
+#[test]
+fn feed_composition_diagnostics_and_edits_follow_the_display_basis() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use thermo_desktop::units::DisplayUnits;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let feed = app.editor_mut().add_unit_at(UnitKind::Feed, Pos2::ZERO);
+    app.editor_mut().selection = None;
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label_contains("missing composition").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.run();
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(feed)));
+    assert!(h.get_by_label("Enter composition").is_focused());
+    assert!(!h.state().editor().feeds.contains_key(&feed));
+    key(&mut h, Key::Enter);
+    h.run();
+    h.get_by_label("Sum 100 mol%");
+
+    let component = h.state().editor().package.as_ref().unwrap().components[0].clone();
+    h.get_by_role_and_label(Role::SpinButton, &component)
+        .focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    type_and_accept(&mut h, "40 mol%");
+    h.run();
+    assert_eq!(h.state().editor().feeds[&feed][0], 0.4);
+    h.get_by_label_contains("mole fractions sum to").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, &component)
+            .is_focused()
+    );
+
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("30".into()));
+    h.step();
+    h.state_mut().editor_mut().units = DisplayUnits::Si;
+    h.run();
+    assert_eq!(h.state().editor().feeds[&feed][0], 0.4);
+    assert_eq!(
+        h.get_by_role_and_label(Role::SpinButton, &component)
+            .accesskit_node()
+            .data()
+            .value(),
+        Some("0.3")
+    );
+    key(&mut h, Key::Enter);
+    h.run();
+    assert_eq!(h.state().editor().feeds[&feed][0], 0.3);
+    h.get_by_label("Normalize composition to 1 mol/mol").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.run();
+    h.get_by_label("Sum 1 mol/mol");
 }
 
 #[test]
@@ -18912,6 +19126,13 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Onda (1968)").click_accesskit();
     h.run();
     h.get_by_label("Packing critical surface tension (N/m)");
+    h.get_by_label("Clear packing critical surface tension")
+        .click_accesskit();
+    h.run();
+    h.get_by_label("Enter packing critical surface tension");
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    h.run();
+    h.get_by_label("Clear packing critical surface tension");
     h.get_by_label("Stichlmair (1989)").click_accesskit();
     h.run();
     h.get_by_label("Stichlmair flood point (1989)")

@@ -1436,7 +1436,8 @@ fn rate_based_form(
         |method| method.supports(rate.packing),
     );
     if rate.correlation == MassTransferCorrelation::Onda1968 {
-        let label = ui.label("Packing critical surface tension (N/m)");
+        let name = "Packing critical surface tension";
+        let label = ui.label(format!("{name} (N/m)"));
         ui.horizontal(|ui| match &mut rate.critical_surface_tension_n_m {
             Some(value) => {
                 ui.add(
@@ -1446,13 +1447,22 @@ fn rate_based_form(
                         .clamp_existing_to_range(false),
                 )
                 .labelled_by(label.id);
-                if ui.small_button("×").on_hover_text("Clear").clicked() {
+                if ui
+                    .small_button("×")
+                    .accessible_name(super::field_action_name("Clear", name))
+                    .on_hover_text("Clear")
+                    .clicked()
+                {
                     rate.critical_surface_tension_n_m = None;
                 }
             }
             None => {
                 ui.label("required (σc of the packing material, Onda 1968)");
-                if ui.small_button("Enter value").clicked() {
+                if ui
+                    .small_button("Enter value")
+                    .accessible_name(super::field_action_name("Enter", name))
+                    .clicked()
+                {
                     rate.critical_surface_tension_n_m = Some(0.05);
                 }
             }
@@ -1923,7 +1933,7 @@ fn key_field(ui: &mut Ui, label: &str, key: &mut Option<String>, components: &[S
         Some(id) if components.iter().any(|c| c == id) => id.to_owned(),
         Some(id) => format!("{id} (outside package)"),
     };
-    ComboBox::from_id_salt(label)
+    let response = ComboBox::from_id_salt(label)
         .selected_text(shown)
         .show_ui(ui, |ui| {
             ui.selectable_value(key, None, "Choose a component");
@@ -1933,6 +1943,7 @@ fn key_field(ui: &mut Ui, label: &str, key: &mut Option<String>, components: &[S
         })
         .response
         .labelled_by(text.id);
+    FieldLookup::record(ui, label, &response);
     ui.end_row();
 }
 

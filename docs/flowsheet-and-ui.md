@@ -169,9 +169,10 @@ requires TP and PH, which this pressure screen cannot provide.
    | D-100 · vapor | Vapor · in |
    | D-100 · liquid | Liquid · in |
 
-3. Enter the feed conditions and mole fractions in the inspector. The
-   fractions follow the component order from step 1. Use **Messages** to find
-   missing inputs and jump to their settings.
+3. Enter the feed conditions and composition in the inspector, in component
+   order from step 1. The table gives mole fractions in mol/mol. If the editor
+   displays mol%, enter `88` for `0.88` or type `0.88 mol/mol`. Use **Messages**
+   to find missing inputs and jump to their settings.
 
    | Feed | Temperature | Absolute pressure | Molar flow | Mole fractions |
    |---|---:|---:|---:|---|

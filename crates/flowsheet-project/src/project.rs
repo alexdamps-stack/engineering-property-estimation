@@ -64,8 +64,16 @@ pub use engineering_units::DisplayUnitSet;
 pub struct InputIssue {
     /// The affected unit.
     pub unit: UnitId,
+    /// The input to inspect.
+    pub target: InputTarget,
     /// User-facing message naming the unit.
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputTarget {
+    FeedComposition,
+    ComponentSplit,
 }
 
 /// A solve that produced no result.
@@ -793,6 +801,7 @@ pub fn input_issues(
     for u in fs.units().filter(|u| u.spec.requires_carrier_composition()) {
         let issue = |message: String| InputIssue {
             unit: u.id,
+            target: InputTarget::FeedComposition,
             message: format!("{}: {message}", u.name),
         };
         match feeds.get(&u.id) {
@@ -821,6 +830,7 @@ pub fn input_issues(
         {
             out.push(InputIssue {
                 unit: u.id,
+                target: InputTarget::ComponentSplit,
                 message: format!("{}: {message}.", u.name),
             });
         }
@@ -843,6 +853,7 @@ pub(crate) fn feed_compositions(
         let fail = |e: &dyn std::fmt::Display| {
             vec![InputIssue {
                 unit: u.id,
+                target: InputTarget::FeedComposition,
                 message: format!("{}: {e}", u.name),
             }]
         };

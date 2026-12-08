@@ -14,6 +14,7 @@ struct Draft {
     original: Option<f64>,
     units: UnitDisplay,
     text: String,
+    redisplayed: Option<(String, Result<f64, String>)>,
 }
 
 struct Control {
@@ -26,6 +27,7 @@ struct Control {
 struct Field {
     quantity: Quantity,
     units: UnitDisplay,
+    molar: bool,
 }
 
 pub(super) fn input(
@@ -37,44 +39,94 @@ pub(super) fn input(
     placeholder: f64,
     focus: bool,
 ) -> (Response, bool) {
-    let field = Field { quantity, units };
-    let symbol = units.symbol(quantity);
-    ui.vertical(|ui| {
-        let control = ui
-            .horizontal(|ui| {
-                let mut control = right_aligned(ui, NUMBER_WIDTH, |ui| {
-                    field.show_control(ui, value, placeholder, focus)
-                });
-                control.response = control.response.labelled_by(label);
-                let unit = ui.label(RichText::new(symbol).weak());
-                if let Some(si) = *value {
-                    let full = format!("{} {symbol}", field.text(si));
-                    unit.on_hover_text(&full);
-                    control.response = control.response.on_hover_text(full);
-                }
-                control
-            })
-            .inner;
-        let description = if let Some(message) = control.error {
-            let notice = ui.colored_label(Theme::for_ui(ui).error, &message);
-            ui.ctx()
-                .accesskit_node_builder(notice.id, |node| node.set_live(Live::Polite));
-            message
-        } else if let Some(si) = *value {
-            format!("{} {symbol}", field.text(si))
-        } else {
-            "Press Enter to apply or Escape to cancel.".into()
-        };
-        ui.ctx()
-            .accesskit_node_builder(control.response.id, |node| {
-                node.set_description(description)
-            });
-        (control.response, control.draft_open)
-    })
-    .inner
+    Field {
+        quantity,
+        units,
+        molar: false,
+    }
+    .show(ui, label, value, placeholder, focus)
+}
+
+pub(in crate::panels) fn mole_fraction(
+    ui: &mut Ui,
+    label: Id,
+    si: &mut f64,
+    units: UnitDisplay,
+) -> Response {
+    let mut value = Some(*si);
+    let response = Field {
+        quantity: Quantity::Fraction,
+        units,
+        molar: true,
+    }
+    .show(ui, label, &mut value, *si, false)
+    .0;
+    *si = value.unwrap_or(*si);
+    response
 }
 
 impl Field {
+    fn show(
+        self,
+        ui: &mut Ui,
+        label: Id,
+        value: &mut Option<f64>,
+        placeholder: f64,
+        focus: bool,
+    ) -> (Response, bool) {
+        let symbol = if self.molar {
+            self.units.mole_fraction_symbol()
+        } else {
+            self.units.symbol(self.quantity)
+        };
+        ui.vertical(|ui| {
+            let control = ui
+                .horizontal(|ui| {
+                    let mut control = right_aligned(ui, NUMBER_WIDTH, |ui| {
+                        self.show_control(ui, value, placeholder, focus)
+                    });
+                    control.response = control.response.labelled_by(label);
+                    let unit = ui.label(RichText::new(symbol).weak());
+                    if let Some(si) = *value {
+                        let full = format!("{} {symbol}", self.text(si));
+                        unit.on_hover_text(&full);
+                        control.response = control.response.on_hover_text(full);
+                    }
+                    control
+                })
+                .inner;
+            let description = if let Some(message) = control.error {
+                let notice = ui.colored_label(Theme::for_ui(ui).error, &message);
+                ui.ctx()
+                    .accesskit_node_builder(notice.id, |node| node.set_live(Live::Polite));
+                message
+            } else if let Some(si) = *value {
+                format!("{} {symbol}", self.text(si))
+            } else {
+                "Press Enter to apply or Escape to cancel.".into()
+            };
+            ui.ctx()
+                .accesskit_node_builder(control.response.id, |node| {
+                    node.set_description(description)
+                });
+            (control.response, control.draft_open)
+        })
+        .inner
+    }
+
+    fn parse(self, draft: &Draft) -> Result<f64, String> {
+        if let Some((text, parsed)) = &draft.redisplayed
+            && draft.text == *text
+        {
+            return parsed.clone();
+        }
+        if self.molar {
+            self.units.validate_mole_fraction(&draft.text)
+        } else {
+            self.units.validate_quantity(self.quantity, &draft.text)
+        }
+    }
+
     fn text(self, si: f64) -> String {
         let shown = self.units.si_to_display(self.quantity, si);
         self.units.decimal().format(format!("{shown:?}"))
@@ -93,7 +145,22 @@ impl Field {
         let focused = ui.memory(|mem| mem.has_focus(id));
         let existing = ui
             .data_mut(|data| data.remove_temp::<Draft>(key))
-            .filter(|draft| draft.original == original && draft.units == self.units);
+            .filter(|draft| draft.original == original && (self.molar || draft.units == self.units))
+            .map(|mut draft| {
+                if draft.units != self.units {
+                    let parsed = (Self {
+                        units: draft.units,
+                        ..self
+                    })
+                    .parse(&draft);
+                    if let Ok(si) = parsed {
+                        draft.text = self.text(si);
+                    }
+                    draft.redisplayed = Some((draft.text.clone(), parsed));
+                    draft.units = self.units;
+                }
+                draft
+            });
         let min = self.units.display_min(self.quantity);
         let max = self.units.display_max(self.quantity);
         let speed = self.units.drag_speed(self.quantity);
@@ -110,7 +177,7 @@ impl Field {
                     .min_size(size)
                     .speed(speed)
                     .range(min..=max)
-                    .max_decimals(6)
+                    .max_decimals(if self.molar { 12 } else { 6 })
                     .clamp_existing_to_range(false),
             );
             if response.changed() {
@@ -133,6 +200,7 @@ impl Field {
             original,
             units: self.units,
             text: initial_text.clone(),
+            redisplayed: None,
         });
         let mut field = TextEdit::singleline(&mut draft.text)
             .id(id)
@@ -183,6 +251,7 @@ impl Field {
         });
         if let Some(shown) = adjustment {
             draft.text = self.units.decimal().format(shown.to_string());
+            draft.redisplayed = None;
         }
         let blurred = field.response.lost_focus();
         let (enter, cancel) = ui.input(|input| {
@@ -196,7 +265,7 @@ impl Field {
         let dismiss = cancel
             || (enter && (!changed || draft.text.trim().is_empty()))
             || (blurred && (original.is_none() || !changed));
-        let parsed = changed.then(|| self.units.validate_quantity(self.quantity, &draft.text));
+        let parsed = changed.then(|| self.parse(&draft));
         let mut control = Control {
             response: field.response.response,
             error: None,

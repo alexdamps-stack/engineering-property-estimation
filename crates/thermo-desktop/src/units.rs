@@ -186,6 +186,48 @@ impl UnitDisplay {
         }
     }
 
+    pub(crate) fn mole_fraction_symbol(self) -> &'static str {
+        if self.symbol(Quantity::Fraction) == "%" {
+            "mol%"
+        } else {
+            "mol/mol"
+        }
+    }
+
+    pub(crate) fn mole_fraction_value(self, value: Option<f64>) -> String {
+        let value = value.map_or_else(
+            || "–".to_owned(),
+            |value| {
+                let shown = self.si_to_display(Quantity::Fraction, value);
+                let text = format!("{shown:.12}");
+                self.decimal()
+                    .format(text.trim_end_matches('0').trim_end_matches('.').to_owned())
+            },
+        );
+        format!("{value} {}", self.mole_fraction_symbol())
+    }
+
+    pub(crate) fn validate_mole_fraction(self, text: &str) -> Result<f64, String> {
+        let decimal = self.decimal();
+        let text = text.trim();
+        let value = if let Some(number) = text.strip_suffix("mol%") {
+            decimal.parse(number.trim()).map(|value| value / 100.0)
+        } else if let Some(number) = text.strip_suffix("mol/mol") {
+            decimal.parse(number.trim())
+        } else {
+            self.parse_quantity_si(Quantity::Fraction, text)
+        };
+        value
+            .filter(|value| (0.0..=1.0).contains(value))
+            .ok_or_else(|| {
+                let max = self.si_to_display(Quantity::Fraction, 1.0);
+                format!(
+                    "Enter a mole fraction from 0 to {max} {}.",
+                    self.mole_fraction_symbol()
+                )
+            })
+    }
+
     pub(crate) fn pressure_label(self) -> &'static str {
         if self.unit(Quantity::Pressure) == UnitOverride::BarGauge {
             "Gauge pressure"

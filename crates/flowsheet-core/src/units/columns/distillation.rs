@@ -225,15 +225,38 @@ impl Default for DistillationColumnSpec {
     }
 }
 
-fn target_issues(out: &mut Vec<SpecIssue>, field: &'static str, target: &ComponentTarget) {
+fn target_issues(
+    out: &mut Vec<SpecIssue>,
+    field: &'static str,
+    component_field: &'static str,
+    target: &ComponentTarget,
+) {
     if target.component.as_deref().is_none_or(str::is_empty) {
         out.push(SpecIssue {
-            field,
+            field: component_field,
             problem: SpecProblem::Missing,
         });
     }
     open_fraction(out, field, target.value);
 }
+
+// Diagnostic names identify the same one-based rows as the editors.
+macro_rules! row_fields {
+    ($($number:literal),+) => {
+        [$(
+            (
+                concat!("feed ", $number, " stage"),
+                concat!("draw ", $number, " stage"),
+                concat!("draw ", $number, " molar flow"),
+                concat!("vapor draw ", $number, " stage"),
+                concat!("vapor draw ", $number, " molar flow"),
+            ),
+        )+]
+    };
+}
+const ROW_FIELDS: [(&str, &str, &str, &str, &str); super::MAX_COLUMN_PORTS as usize] = row_fields!(
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+);
 
 fn open_fraction(out: &mut Vec<SpecIssue>, field: &'static str, value: Option<f64>) {
     check_optional(out, field, value, Sign::Fraction);
@@ -353,12 +376,18 @@ impl DistillationColumnSpec {
             TopSpecification::CondenserDuty(v) => {
                 check_optional(&mut issues, "condenser duty", *v, Sign::Positive)
             }
-            TopSpecification::DistillatePurity(t) => {
-                target_issues(&mut issues, "distillate mole fraction", t)
-            }
-            TopSpecification::DistillateRecovery(t) => {
-                target_issues(&mut issues, "distillate recovery", t)
-            }
+            TopSpecification::DistillatePurity(t) => target_issues(
+                &mut issues,
+                "distillate mole fraction",
+                "distillate mole fraction component",
+                t,
+            ),
+            TopSpecification::DistillateRecovery(t) => target_issues(
+                &mut issues,
+                "distillate recovery",
+                "distillate recovery component",
+                t,
+            ),
         }
         match &self.bottom {
             _ if !reboiler => {}
@@ -374,12 +403,18 @@ impl DistillationColumnSpec {
             BottomSpecification::BoilupRatio(v) => {
                 check_optional(&mut issues, "boilup ratio", *v, Sign::Positive)
             }
-            BottomSpecification::BottomsPurity(t) => {
-                target_issues(&mut issues, "bottoms mole fraction", t)
-            }
-            BottomSpecification::BottomsRecovery(t) => {
-                target_issues(&mut issues, "bottoms recovery", t)
-            }
+            BottomSpecification::BottomsPurity(t) => target_issues(
+                &mut issues,
+                "bottoms mole fraction",
+                "bottoms mole fraction component",
+                t,
+            ),
+            BottomSpecification::BottomsRecovery(t) => target_issues(
+                &mut issues,
+                "bottoms recovery",
+                "bottoms recovery component",
+                t,
+            ),
         }
         if reboiler && self.overspecified() {
             issues.push(SpecIssue {
@@ -388,46 +423,52 @@ impl DistillationColumnSpec {
             });
         }
         if let Ok((count, _)) = self.stage_layout() {
-            if self
-                .feed_stages
-                .iter()
-                .take(usize::from(self.feeds))
-                .any(|&s| !(2..=count).contains(&usize::from(s)))
-            {
-                issues.push(SpecIssue {
-                    field: "feed stage",
-                    problem: SpecProblem::OutOfRange,
-                });
-            }
-            if self
-                .liquid_draws
-                .iter()
-                .take(usize::from(self.side_draws))
-                .any(|draw| !(2..count).contains(&usize::from(draw.stage)))
-            {
-                issues.push(SpecIssue {
-                    field: "side-draw stage",
-                    problem: SpecProblem::OutOfRange,
-                });
-            }
-            if self
-                .vapor_draws
-                .iter()
-                .take(usize::from(self.vapor_side_draws))
-                .any(|draw| !(2..count).contains(&usize::from(draw.stage)))
-            {
-                issues.push(SpecIssue {
-                    field: "vapor-draw stage",
-                    problem: SpecProblem::OutOfRange,
-                });
+            for (i, &(feed, liquid, _, vapor, _)) in ROW_FIELDS.iter().enumerate() {
+                for (field, stage, last) in [
+                    (
+                        feed,
+                        self.feed_stages
+                            .get(i)
+                            .filter(|_| i < usize::from(self.feeds))
+                            .copied(),
+                        count,
+                    ),
+                    (
+                        liquid,
+                        self.liquid_draws
+                            .get(i)
+                            .filter(|_| i < usize::from(self.side_draws))
+                            .map(|d| d.stage),
+                        count - 1,
+                    ),
+                    (
+                        vapor,
+                        self.vapor_draws
+                            .get(i)
+                            .filter(|_| i < usize::from(self.vapor_side_draws))
+                            .map(|d| d.stage),
+                        count - 1,
+                    ),
+                ] {
+                    if stage.is_some_and(|stage| !(2..=last).contains(&usize::from(stage))) {
+                        issues.push(SpecIssue {
+                            field,
+                            problem: SpecProblem::OutOfRange,
+                        });
+                    }
+                }
             }
         }
         issues.extend(self.internals.issues());
         if self.side_draws <= super::MAX_COLUMN_PORTS {
-            for i in 0..usize::from(self.side_draws) {
+            for (i, &(_, _, flow, _, _)) in ROW_FIELDS
+                .iter()
+                .take(usize::from(self.side_draws))
+                .enumerate()
+            {
                 check_optional(
                     &mut issues,
-                    "side-draw molar flow",
+                    flow,
                     self.liquid_draws
                         .get(i)
                         .and_then(|draw| draw.molar_flow_mol_s),
@@ -436,10 +477,14 @@ impl DistillationColumnSpec {
             }
         }
         if self.vapor_side_draws <= super::MAX_COLUMN_PORTS {
-            for i in 0..usize::from(self.vapor_side_draws) {
+            for (i, &(_, _, _, _, flow)) in ROW_FIELDS
+                .iter()
+                .take(usize::from(self.vapor_side_draws))
+                .enumerate()
+            {
                 check_optional(
                     &mut issues,
-                    "vapor-draw molar flow",
+                    flow,
                     self.vapor_draws
                         .get(i)
                         .and_then(|draw| draw.molar_flow_mol_s),
