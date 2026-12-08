@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::presentation::{StreamProperty, component_names};
 use crate::editor::Editor;
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum StreamRowKey {
     From,
@@ -101,6 +101,13 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
         .width(52.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
+            let moved_id = trigger_id.with("moved_row");
+            let moved = if ui.is_sizing_pass() {
+                None
+            } else {
+                ui.data_mut(|data| data.remove_temp::<Option<Id>>(moved_id))
+                    .flatten()
+            };
             if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
                 focus_first = false;
                 ui.close();
@@ -130,7 +137,12 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
                         for (position, &index) in positions.iter().enumerate() {
                             let row = &mut preferences.0[index];
                             let label = row.key.label();
-                            let checkbox = ui.checkbox(&mut row.visible, &label);
+                            let checkbox_id = ui.make_persistent_id((&row.key, "visible"));
+                            let checkbox = ui
+                                .scope_builder(egui::UiBuilder::new().scope_id(checkbox_id), |ui| {
+                                    ui.checkbox(&mut row.visible, &label)
+                                })
+                                .inner;
                             crate::dialog_focus::initial(ui, &checkbox, &mut focus_first);
                             for (button, direction, neighbor) in [
                                 ("Up", "up", position.checked_sub(1)),
@@ -138,20 +150,42 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
                             ] {
                                 let neighbor =
                                     neighbor.and_then(|position| positions.get(position));
-                                if ui
-                                    .add_enabled(neighbor.is_some(), egui::Button::new(button))
-                                    .accessible_name(format!("Move {label} {direction}"))
-                                    .clicked()
-                                {
-                                    swap = neighbor.map(|other| (index, *other));
+                                let button_id = ui.make_persistent_id((&row.key, direction));
+                                let response = ui
+                                    .scope_builder(
+                                        egui::UiBuilder::new().scope_id(button_id),
+                                        |ui| {
+                                            ui.add_enabled(
+                                                neighbor.is_some(),
+                                                egui::Button::new(button),
+                                            )
+                                            .accessible_name(format!("Move {label} {direction}"))
+                                        },
+                                    )
+                                    .inner;
+                                if moved == Some(response.id) {
+                                    let target = if neighbor.is_some() {
+                                        &response
+                                    } else {
+                                        &checkbox
+                                    };
+                                    target.request_focus();
+                                    target.scroll_to_me(None);
+                                } else if response.gained_focus() {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    swap = neighbor.map(|other| (index, *other, response.id));
                                 }
                             }
                             ui.end_row();
                         }
                     });
                 });
-            if let Some((index, neighbor)) = swap {
+            if let Some((index, neighbor, button)) = swap {
                 preferences.0.swap(index, neighbor);
+                ui.data_mut(|data| data.insert_temp(moved_id, Some(button)));
+                ui.request_repaint();
             }
         });
     if focus_first {

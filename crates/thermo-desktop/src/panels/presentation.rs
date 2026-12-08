@@ -8,7 +8,7 @@ use crate::editor::{Editor, ItemStatus, StreamPresentation};
 use crate::units::{Quantity, UnitDisplay, format_quantity, format_residual};
 
 /// A scalar stream property shown in the properties panel and the stream table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum StreamProperty {
     Temperature,
@@ -208,6 +208,17 @@ pub(super) fn fraction_value(fractions: &[f64], i: usize, units: UnitDisplay) ->
 /// Mole fraction `i` as display text, with a dash for a missing entry.
 pub(super) fn fraction_text(fractions: &[f64], i: usize, units: UnitDisplay) -> String {
     fraction_value(fractions, i, units).map_or_else(|| "—".to_string(), |v| units.value(v))
+}
+
+pub(super) fn mole_fraction_list(units: UnitDisplay, fractions: &[f64]) -> String {
+    let values = fractions
+        .iter()
+        .map(|&value| units.si_to_display(Quantity::Fraction, value));
+    let decimals = units.table_decimals(values.clone());
+    values
+        .map(|value| units.table_value(value, decimals))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 pub(super) struct ReactorTable {

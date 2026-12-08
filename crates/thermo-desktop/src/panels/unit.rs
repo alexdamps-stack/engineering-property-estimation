@@ -532,9 +532,20 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
 }
 
 fn quantity_readout(ui: &mut Ui, units: UnitDisplay, q: Quantity, si: f64, stale: bool) {
+    quantity_readout_with(ui, units, q, si, stale, UnitDisplay::value);
+}
+
+fn quantity_readout_with(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    q: Quantity,
+    si: f64,
+    stale: bool,
+    format: fn(UnitDisplay, f64) -> String,
+) {
     let value = units.si_to_display(q, si);
     let symbol = units.symbol(q);
-    let response = numeric_readout(ui, units.value(value), symbol, stale);
+    let response = numeric_readout(ui, format(units, value), symbol, stale);
     if value.is_finite() {
         let full = format!("{} {symbol}", units.decimal().format(format!("{value:?}")));
         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -1154,18 +1165,18 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                     }
                 }
                 if let Some(c) = &r.shortcut_column {
-                    for (label, value, digits) in [
-                        ("Minimum stages (Fenske)", c.minimum_stages, 2),
-                        ("Minimum reflux ratio (Underwood)", c.minimum_reflux_ratio, 4),
-                        ("Reflux ratio L/D", c.reflux_ratio, 4),
-                        ("Theoretical stages (Gilliland)", c.theoretical_stages, 2),
-                        ("Feed stage from top (Kirkbride)", c.rectifying_stages + 1.0, 2),
-                        ("Key relative volatility", c.relative_volatility, 4),
-                        ("Feed condition q", c.feed_condition_q, 4),
-                        ("Gilliland X", c.gilliland_x, 4),
+                    for (label, value) in [
+                        ("Minimum stages (Fenske)", c.minimum_stages),
+                        ("Minimum reflux ratio (Underwood)", c.minimum_reflux_ratio),
+                        ("Reflux ratio L/D", c.reflux_ratio),
+                        ("Theoretical stages (Gilliland)", c.theoretical_stages),
+                        ("Feed stage from top (Kirkbride)", c.rectifying_stages + 1.0),
+                        ("Key relative volatility", c.relative_volatility),
+                        ("Feed condition q", c.feed_condition_q),
+                        ("Gilliland X", c.gilliland_x),
                     ] {
                         ui.label(label);
-                        numeric_readout(ui, format!("{value:.digits$}"), "", stale);
+                        numeric_readout(ui, u.table_scalar(value), "", stale);
                         ui.end_row();
                     }
                     for (label, q, value) in [
@@ -1174,7 +1185,7 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         ("Overhead vapour dew point", Quantity::Temperature, c.top_vapor_temperature_k),
                     ] {
                         ui.label(label);
-                        quantity_readout(ui, u, q, value, stale);
+                        quantity_readout_with(ui, u, q, value, stale, UnitDisplay::table_scalar);
                         ui.end_row();
                     }
                     // Key and non-key distribution (Fenske, total reflux).
@@ -1182,7 +1193,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         for (name, recovery) in package.components.iter().zip(&c.distillate_recoveries) {
                             if let Some(recovery) = recovery {
                                 ui.label(format!("{name} to distillate"));
-                                quantity_readout(ui, u, Quantity::Fraction, *recovery, stale);
+                                quantity_readout_with(
+                                    ui, u, Quantity::Fraction, *recovery, stale, UnitDisplay::table_scalar,
+                                );
                                 ui.end_row();
                             }
                         }
@@ -1192,7 +1205,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                         numeric_readout(ui, sizing.actual_trays.to_string(), "", stale);
                         ui.end_row();
                         ui.label("Estimated tangent-to-tangent");
-                        quantity_readout(ui, u, Quantity::Length, sizing.tangent_to_tangent_m, stale);
+                        quantity_readout_with(
+                            ui, u, Quantity::Length, sizing.tangent_to_tangent_m, stale, UnitDisplay::table_scalar,
+                        );
                         ui.end_row();
                     }
                 }
@@ -2189,18 +2204,7 @@ fn three_phase_stage_rows(
         );
         ui.end_row();
     }
-    let fractions = |x: &[f64]| {
-        x.iter()
-            .map(|v| {
-                if *v != 0.0 && v.abs() < 1e-3 {
-                    format!("{v:.3e}")
-                } else {
-                    format!("{v:.4}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let basis = units.fraction_symbol("mol/mol");
     for (j, split) in c.stage_liquid_splits.iter().enumerate().skip(1) {
         let Some(s) = split else { continue };
         ui.label(format!("Stage {} light / heavy liquid", j + 1));
@@ -2214,12 +2218,21 @@ fn three_phase_stage_rows(
             stale,
         );
         ui.end_row();
-        ui.label(format!("Stage {} light liquid x", j + 1));
-        result_value(ui, fractions(&s.light_composition), stale);
-        ui.end_row();
-        ui.label(format!("Stage {} heavy liquid x", j + 1));
-        result_value(ui, fractions(&s.heavy_composition), stale);
-        ui.end_row();
+        for (liquid, composition) in [
+            ("light", &s.light_composition),
+            ("heavy", &s.heavy_composition),
+        ] {
+            ui.label(format!(
+                "Stage {} {liquid} liquid mole fraction ({basis})",
+                j + 1
+            ));
+            result_value(
+                ui,
+                super::presentation::mole_fraction_list(units, composition),
+                stale,
+            );
+            ui.end_row();
+        }
     }
 }
 
@@ -2636,6 +2649,66 @@ fn equal_fractions(n: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_phase_stage_compositions_show_the_selected_mole_basis() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        use flowsheet_project::{StageLiquidSplitProfile, ThreePhaseColumnProfile};
+
+        use crate::units::{DecimalPreference, DisplayUnits};
+
+        let profile = ThreePhaseColumnProfile {
+            stage_temperatures_k: vec![],
+            liquid_flows_mol_s: vec![],
+            vapor_flows_mol_s: vec![],
+            liquid_compositions: vec![],
+            vapor_compositions: vec![],
+            light_liquid_mol_s: 0.0,
+            light_liquid_composition: vec![],
+            heavy_liquid_mol_s: 0.0,
+            heavy_liquid_composition: vec![],
+            light_refluxed: true,
+            condenser_duty_w: 0.0,
+            reboiler_duty_w: 0.0,
+            packed_height_m: None,
+            iterations: 0,
+            stage_phase_counts: vec![2, 3],
+            stage_liquid_splits: vec![
+                None,
+                Some(StageLiquidSplitProfile {
+                    light_mol_s: 1.0,
+                    light_composition: vec![0.87654321, 0.12345679],
+                    heavy_mol_s: 2.0,
+                    heavy_composition: vec![0.25, 0.75],
+                }),
+            ],
+            sizing: None,
+        };
+        for (set, basis, light, heavy) in [
+            (DisplayUnits::Si, "mol/mol", "0,877; 0,123", "0,250; 0,750"),
+            (DisplayUnits::ProcessMetric, "%", "87,7; 12,3", "25,0; 75,0"),
+        ] {
+            let mut units = UnitDisplay::from(set);
+            units.options.decimal = DecimalPreference::Comma.resolve();
+            units.options.table_figures = 3;
+            let h = egui_kittest::Harness::builder().build_ui(|ui| {
+                egui::Grid::new("stage results").show(ui, |ui| {
+                    three_phase_stage_rows(ui, units, true, &profile);
+                });
+            });
+            h.get_by_label(&format!("Stage 2 light liquid mole fraction ({basis})"));
+            h.get_by_label(&format!("Stage 2 heavy liquid mole fraction ({basis})"));
+            for reading in [light, heavy] {
+                assert_eq!(
+                    h.get_by_label(reading)
+                        .accesskit_node()
+                        .data()
+                        .description(),
+                    Some("Stale")
+                );
+            }
+        }
+    }
 
     #[test]
     fn equal_fractions_sum_to_one_and_handle_zero_components() {
