@@ -1,8 +1,8 @@
 //! Pinned selection header and navigation for long inspector forms.
 
 use eframe::egui::{
-    self, Button, FontId, Frame, Id, Popup, Response, RichText, TextEdit, TextStyle, Ui,
-    accesskit::{Action, HasPopup},
+    self, Button, FontId, Frame, Id, Key, Popup, Response, RichText, TextEdit, TextStyle, Ui,
+    accesskit::{Action, HasPopup, Live},
     style::ScrollAnimation,
 };
 use flowsheet_core::UnitKind;
@@ -16,7 +16,7 @@ use crate::{menu_bar, ui_style};
 pub(super) fn header(
     ui: &mut Ui,
     ed: &mut Editor,
-    mut name: String,
+    name: String,
     kind: &str,
     status: ItemStatus,
     items: &[(Command, Option<String>)],
@@ -26,29 +26,57 @@ pub(super) fn header(
     let theme = Theme::for_ui(ui);
     let action = ui
         .push_id(("inspector_header", selection), |ui| {
-            ui.horizontal(|ui| {
-                let font = FontId::monospace(ui.text_style_height(&TextStyle::Heading));
-                let width = (ui.available_width() - 42.0).clamp(48.0, 150.0);
-                let tag = ui
-                    .add(
-                        TextEdit::singleline(&mut name)
-                            .desired_width(width)
-                            .font(font),
-                    )
-                    .accessible_name(match selection {
-                        Selection::Unit(_) => "Tag",
-                        Selection::Stream(_) => "Stream",
-                    });
-                if tag.changed() {
-                    ed.rename(selection, name.clone(), Some(tag.id));
-                }
-                if ui_style::short_workspace(ui) && tag.gained_focus() {
-                    tag.scroll_to_me(None);
-                }
-                tag.on_hover_text(&name);
-                actions_menu(ui, items, &theme, focus)
-            })
-            .inner
+            let draft_id = ui.make_persistent_id(("tag draft", ed.project_generation));
+            let mut draft = ui
+                .data_mut(|data| data.remove_temp::<TagDraft>(draft_id))
+                .filter(|draft| draft.original == name)
+                .unwrap_or_else(|| TagDraft {
+                    original: name.clone(),
+                    text: name,
+                    error: None,
+                });
+            let (action, id) = ui
+                .horizontal(|ui| {
+                    let font = FontId::monospace(ui.text_style_height(&TextStyle::Heading));
+                    let width = (ui.available_width() - 42.0).clamp(48.0, 150.0);
+                    let tag = ui
+                        .add(
+                            TextEdit::singleline(&mut draft.text)
+                                .desired_width(width)
+                                .font(font),
+                        )
+                        .accessible_name(match selection {
+                            Selection::Unit(_) => "Tag",
+                            Selection::Stream(_) => "Stream",
+                        });
+                    if tag.changed() {
+                        draft.error = None;
+                    }
+                    if tag.lost_focus() {
+                        if !ui.input(|input| input.key_pressed(Key::Escape))
+                            && draft.original != draft.text
+                        {
+                            match ed.rename(selection, &draft.text) {
+                                Ok(()) => draft.original = draft.text.trim().to_owned(),
+                                Err(message) => draft.error = Some(message),
+                            }
+                        }
+                        draft.text.clone_from(&draft.original);
+                        ui.request_repaint();
+                    }
+                    if ui_style::short_workspace(ui) && tag.gained_focus() {
+                        tag.scroll_to_me(None);
+                    }
+                    let id = tag.id;
+                    tag.on_hover_text(&draft.text);
+                    (actions_menu(ui, items, &theme, focus), id)
+                })
+                .inner;
+            if let Some(message) = draft.error {
+                tag_error(ui, id, message);
+            }
+            ui.data_mut(|data| data.insert_temp(draft_id, draft));
+            action
         })
         .inner;
     let (glyph, label, color) = status_style(status, &theme);
@@ -65,6 +93,21 @@ pub(super) fn header(
             });
     });
     action
+}
+
+#[derive(Clone, Default)]
+struct TagDraft {
+    original: String,
+    text: String,
+    error: Option<&'static str>,
+}
+
+pub(crate) fn tag_error(ui: &mut Ui, field: Id, message: &'static str) {
+    let response = ui.colored_label(Theme::for_ui(ui).error, message);
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
+    ui.ctx()
+        .accesskit_node_builder(field, |node| node.set_description(message));
 }
 
 fn actions_menu(

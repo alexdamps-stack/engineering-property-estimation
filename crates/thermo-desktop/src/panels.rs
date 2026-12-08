@@ -28,6 +28,7 @@ mod unit;
 mod utilities;
 
 pub(crate) use energy::energy_streams_tsv;
+pub(crate) use inspector::tag_error;
 use messages::messages;
 pub(crate) use messages::messages_tsv;
 pub(crate) use messages::{Message, MessageCounts, MessageFilter, MessageSeverity, messages_of};

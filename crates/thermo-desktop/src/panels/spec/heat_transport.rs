@@ -10,7 +10,7 @@ use flowsheet_core::units::heat_transport::{
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
 use super::{
-    choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
+    choice, drawn_only_note, note_row, opt_field, optional_field, port_counts,
     process_thermal_fields, section_row, value_field,
 };
 use crate::symbols::Theme;
@@ -436,7 +436,7 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
     let theme = Theme::for_ui(ui);
     section_row(ui, "Pass setup", theme.numeric_ink);
     let mut count = spec.passes.len() as u16;
-    if count_field(ui, "Passes", &mut count, 2..=MAX_PASSES) {
+    if port_counts::field(ui, "Passes", &mut count, 2..=MAX_PASSES) {
         spec.passes.resize(
             usize::from(count),
             ExchangerPassSpec {

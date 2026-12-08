@@ -50,7 +50,8 @@ pub(super) fn form(ui: &mut Ui, sizing: &mut Option<HeatExchangerSizingBasis>, u
                 }
             } else {
                 let mut si = 0.0;
-                if quantity_input(ui, caption.id, &mut si, quantity, units).changed()
+                quantity_input(ui, caption.id, &mut si, quantity, units);
+                if si != 0.0
                     || ui
                         .small_button("Set")
                         .labelled_by(caption.id)

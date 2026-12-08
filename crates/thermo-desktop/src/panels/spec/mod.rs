@@ -7,7 +7,7 @@
 
 use eframe::egui::{
     Align, Color32, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder,
-    accesskit::Action, vec2,
+    accesskit::Action,
 };
 use flowsheet_core::units::separator_sizing::{SeparatorSizingSpec, VaporVelocityBasis};
 use flowsheet_core::{
@@ -17,7 +17,6 @@ use flowsheet_core::{
 use flowsheet_project::PackageSelection;
 
 use crate::symbols::Theme;
-use crate::ui_style::{NUMBER_WIDTH, right_aligned};
 use crate::units::{Quantity, UnitDisplay, starting_value};
 
 mod column_reference_catalog;
@@ -26,6 +25,8 @@ mod heat_exchanger_sizing;
 mod heat_transport;
 mod multiphase;
 pub(super) mod particles;
+pub(super) mod port_counts;
+mod quantity_edit;
 mod reactors;
 mod rotating;
 mod simple_logical;
@@ -487,32 +488,10 @@ pub(super) fn quantity_input(
     q: Quantity,
     u: UnitDisplay,
 ) -> Response {
-    let original = u.si_to_display(q, *si);
-    let mut shown = original;
-    let symbol = u.symbol(q);
-    let (response, edited) = right_aligned(ui, NUMBER_WIDTH, |ui| {
-        spec_input(
-            ui,
-            DragValue::new(&mut shown)
-                .min_size(vec2(NUMBER_WIDTH, ui.spacing().interact_size.y))
-                .speed(u.drag_speed(q))
-                .range(u.display_min(q)..=u.display_max(q))
-                .max_decimals(6)
-                .custom_parser(move |text| u.parse_quantity(q, text)),
-            label,
-        )
-    });
-    if edited {
-        *si = u.display_to_si(q, shown);
-    } else {
-        shown = original;
-    }
-    let unit = ui.label(RichText::new(symbol).weak());
-    let full = format!("{} {symbol}", u.decimal().format(format!("{shown:?}")));
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_description(&full));
-    unit.on_hover_text(&full);
-    response.on_hover_text(full)
+    let mut value = Some(*si);
+    let response = quantity_edit::input(ui, label, &mut value, q, u, *si, false).0;
+    *si = value.unwrap_or(*si);
+    response
 }
 
 /// An optional SI value edited in display units. Unset values are
@@ -602,6 +581,8 @@ fn optional_field_from(
     initial_si: Option<f64>,
 ) {
     let caption = ui.label(label);
+    let draft_id = caption.id.with(("open quantity draft", label, q as u8));
+    let opening = ui.data_mut(|data| data.remove_temp::<bool>(draft_id));
     ui.horizontal(|ui| match value {
         Some(si) => {
             let response = quantity_input(ui, caption.id, si, q, u);
@@ -615,6 +596,17 @@ fn optional_field_from(
                 *value = None;
             }
         }
+        None if let Some(focus) = opening => {
+            let placeholder = initial_si.unwrap_or_else(|| starting_value(q));
+            let (response, active) =
+                quantity_edit::input(ui, caption.id, value, q, u, placeholder, focus);
+            FieldLookup::record(ui, label, &response);
+            if active {
+                ui.data_mut(|data| data.insert_temp(draft_id, false));
+            } else {
+                ui.request_repaint();
+            }
+        }
         None => {
             let hint = |ui: &mut Ui| {
                 ui.label(RichText::new(u.symbol(q)).weak());
@@ -626,12 +618,8 @@ fn optional_field_from(
             let button = |ui: &mut Ui| {
                 let enter = ui
                     .button("Enter value")
-                    .accessible_name(field_action_name("Enter", label));
-                let enter = if initial_si.is_some() {
-                    enter.on_hover_text("Enter a value")
-                } else {
-                    enter.on_hover_text("Enter a value (starts from standard conditions)")
-                };
+                    .accessible_name(field_action_name("Enter", label))
+                    .on_hover_text("Enter a value");
                 FieldLookup::record(ui, label, &enter);
                 if enter.gained_focus() {
                     enter.scroll_to_me(None);
@@ -650,7 +638,8 @@ fn optional_field_from(
                 button(ui)
             };
             if clicked {
-                *value = Some(initial_si.unwrap_or_else(|| starting_value(q)));
+                ui.data_mut(|data| data.insert_temp(draft_id, true));
+                ui.request_repaint();
             }
         }
     });
@@ -688,6 +677,15 @@ fn count_field(
     n: &mut u16,
     range: std::ops::RangeInclusive<u16>,
 ) -> bool {
+    count_input(ui, label, n, range).1
+}
+
+fn count_input(
+    ui: &mut Ui,
+    label: &str,
+    n: &mut u16,
+    range: std::ops::RangeInclusive<u16>,
+) -> (Response, bool) {
     let caption = ui.label(label);
     let mut shown = *n;
     let (response, edited) = spec_input(
@@ -700,7 +698,7 @@ fn count_field(
     if edited {
         *n = shown;
     }
-    edited
+    (response, edited)
 }
 
 /// Note shown in the form of a kind that is drawn only.
