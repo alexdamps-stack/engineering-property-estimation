@@ -34,7 +34,7 @@ mod minimap;
 const STREAM_HIT_DISTANCE: f32 = 5.0;
 const MAJOR_EVERY: i32 = 5;
 const BADGE_RADIUS: f32 = 6.5;
-const STREAM_TAG_MIN_ZOOM: f32 = 0.45;
+const MIN_LABEL_SIZE: f32 = 12.0;
 
 /// Centre of the status badge of a symbol drawn in screen rectangle `r`.
 fn badge_center(r: Rect, scale: f32, grip_size: f32) -> Pos2 {
@@ -75,9 +75,6 @@ impl HitTargets {
     }
 }
 
-/// Unit names are drawn from this zoom on.
-const LABEL_MIN_ZOOM: f32 = 0.35;
-
 /// Anchor of the name of a unit drawn in screen rectangle `r`.
 fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
     match kind {
@@ -85,10 +82,10 @@ fn name_anchor(kind: UnitKind, r: Rect, scale: f32) -> (Pos2, Align2) {
         // feed.
         UnitKind::Separator => (pos2(r.right() + 8.0, r.top() + 4.0), Align2::LEFT_TOP),
         // Clear the heating/cooling medium stub below the shell.
-        UnitKind::Heater | UnitKind::Cooler => (
-            pos2(r.right() + 2.0 * scale, r.bottom() + 2.0 * scale),
-            Align2::LEFT_TOP,
-        ),
+        UnitKind::Heater | UnitKind::Cooler => {
+            let gap = (2.0 * scale).max(3.0);
+            (r.right_bottom() + Vec2::splat(gap), Align2::LEFT_TOP)
+        }
         _ => (
             pos2(r.center().x, r.bottom() + 5.0 * scale),
             Align2::CENTER_TOP,
@@ -113,6 +110,10 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
 pub(crate) struct MenuRequest {
     pub(crate) anchor: Pos2,
     pub(crate) keyboard: bool,
+}
+
+pub(crate) fn inspector_return_id() -> Id {
+    Id::unique("canvas_inspector_return")
 }
 
 pub(crate) fn show_revealing(
@@ -207,7 +208,7 @@ pub(crate) fn show_revealing(
     // Keep silhouettes heavier than the piping at Fit view. The traced
     // symbols still use the reference's relative line weights for details.
     let equipment_w = (1.85 * z).clamp(1.65, 2.5);
-    let font = |size: f32| FontId::monospace((size * z).clamp(8.0, size * 1.5));
+    let label_font = FontId::monospace((MIN_LABEL_SIZE * z).clamp(MIN_LABEL_SIZE, 18.0));
 
     draw_grid(&painter, ed, canvas, &theme);
 
@@ -226,77 +227,101 @@ pub(crate) fn show_revealing(
         }
         _ => None,
     };
-    let hovered_unit = hover
-        .filter(|_| idle && hovered_port.is_none())
-        .and_then(|p| unit_at(ed, canvas, p, targets));
-
     let routes: Vec<_> = ed
         .fs
         .streams()
         .filter_map(|s| Some((s.id, stream_screen_route(ed, canvas, s.id)?)))
         .collect();
-    let mut tags = Vec::new();
-    let mut markers = Vec::new();
-    if z >= STREAM_TAG_MIN_ZOOM || overlay.is_some() {
-        let lines: Vec<&[Pos2]> = routes.iter().map(|(_, r)| r.as_slice()).collect();
-        // Equipment, unit names and status badges are obstacles.
-        let mut taken = Vec::new();
-        for u in ed.fs.units() {
-            let Some(center) = ed.unit_center(u.id) else {
-                continue;
-            };
-            let world = unit_block_rect(u, center);
-            let r = Rect::from_min_max(
-                ed.viewport.to_screen(canvas, world.min),
-                ed.viewport.to_screen(canvas, world.max),
-            );
-            taken.push(r.expand(2.0));
-            if z >= LABEL_MIN_ZOOM {
-                let (pos, align) = name_anchor(u.kind, r, scale);
-                let size = painter
-                    .layout_no_wrap(u.name.clone(), font(12.0), theme.line)
-                    .size();
-                taken.push(align.anchor_size(pos, size).expand(1.0));
-            }
-            if statuses.get(&u.id).is_some_and(|s| *s != ItemStatus::Ready) {
-                let d = 2.0 * BADGE_RADIUS * scale + 4.0;
-                taken.push(Rect::from_center_size(
-                    badge_center(r, scale, targets.grip),
-                    Vec2::splat(d),
-                ));
-            }
-        }
-        if z >= STREAM_TAG_MIN_ZOOM {
-            let names = stream_tag_names(&ed.fs);
-            for (id, route) in &routes {
-                let galley =
-                    painter.layout_no_wrap(names[id].clone(), font(11.0), Color32::PLACEHOLDER);
-                let half = tag_half_size(galley.size());
-                if let Some(at) = place_tag(route, half, 3.0, 16.0 * scale, &taken, &lines) {
-                    tags.push(StreamTag {
-                        id: *id,
-                        at,
-                        half,
-                        galley,
-                    });
-                    taken.push(Rect::from_center_size(at, half * 2.0).expand(1.0));
-                }
-            }
-        }
-        if let Some(overlay) = overlay {
-            for (id, route) in &routes {
-                if let Some(marker) = overlay.marker(*id)
-                    && let Some(at) =
-                        place_tag(route, marker.half_size(), 2.0, 16.0 * scale, &taken, &lines)
-                {
-                    let rect = Rect::from_center_size(at, marker.half_size() * 2.0);
-                    markers.push((*id, rect, marker));
-                    taken.push(rect.expand(1.0));
-                }
-            }
+    let lines: Vec<&[Pos2]> = routes.iter().map(|(_, r)| r.as_slice()).collect();
+    let mut taken = Vec::new();
+    let mut unit_bounds = Vec::new();
+    for unit in ed.fs.units() {
+        let Some(center) = ed.unit_center(unit.id) else {
+            continue;
+        };
+        let world = unit_block_rect(unit, center);
+        let r = Rect::from_min_max(
+            ed.viewport.to_screen(canvas, world.min),
+            ed.viewport.to_screen(canvas, world.max),
+        );
+        unit_bounds.push((unit.id, center, r));
+        taken.push(r.expand(2.0));
+        if statuses
+            .get(&unit.id)
+            .is_some_and(|s| *s != ItemStatus::Ready)
+        {
+            let d = 2.0 * BADGE_RADIUS * scale + 4.0;
+            taken.push(Rect::from_center_size(
+                badge_center(r, scale, targets.grip),
+                Vec2::splat(d),
+            ));
         }
     }
 
+    // Give status markers room when a stream overlay is active.
+    let mut markers = Vec::new();
+    if let Some(overlay) = overlay {
+        for (id, route) in &routes {
+            if let Some(marker) = overlay.marker(*id)
+                && let Some(at) = place_tag(
+                    route,
+                    marker.half_size(),
+                    2.0,
+                    16.0 * scale,
+                    &taken,
+                    &lines,
+                    Rect::EVERYTHING,
+                )
+            {
+                let rect = Rect::from_center_size(at, marker.half_size() * 2.0);
+                markers.push((*id, rect, marker));
+                taken.push(rect.expand(1.0));
+            }
+        }
+    }
+    // Keep unit names next to their symbols. Defer any label that cannot fit
+    // at a readable size.
+    let mut unit_labels = Vec::new();
+    for &(id, _, bounds) in &unit_bounds {
+        if !bounds.intersects(canvas) {
+            continue;
+        }
+        let unit = ed.fs.unit(id).expect("bounds belong to an existing unit");
+        let (pos, align) = name_anchor(unit.kind, bounds, scale);
+        let galley = painter.layout_no_wrap(unit.name.clone(), label_font.clone(), theme.line);
+        let rect = align.anchor_size(pos, galley.size());
+        if canvas.contains_rect(rect) && !taken.iter().any(|obstacle| obstacle.intersects(rect)) {
+            taken.push(rect.expand(1.0));
+            unit_labels.push((unit.id, rect, galley));
+        }
+    }
+    let names = stream_tag_names(&ed.fs);
+    let mut tags = Vec::new();
+    for (id, route) in &routes {
+        let galley =
+            painter.layout_no_wrap(names[id].clone(), label_font.clone(), Color32::PLACEHOLDER);
+        let half = tag_half_size(galley.size());
+        if let Some(at) = place_tag(route, half, 3.0, 16.0 * scale, &taken, &lines, canvas) {
+            tags.push(StreamTag {
+                id: *id,
+                at,
+                half,
+                galley,
+            });
+            taken.push(Rect::from_center_size(at, half * 2.0).expand(1.0));
+        }
+    }
+    let unit_or_label_at = |p| {
+        unit_at(ed, canvas, p, targets).or_else(|| {
+            unit_labels
+                .iter()
+                .find(|(_, rect, _)| rect.contains(p))
+                .map(|(id, _, _)| *id)
+        })
+    };
+    let hovered_unit = hover
+        .filter(|_| idle && hovered_port.is_none())
+        .and_then(unit_or_label_at);
     let tag_at = |p| tags.iter().find(|tag| tag.contains(p));
     let marker_at = |p| {
         markers
@@ -316,7 +341,7 @@ pub(crate) fn show_revealing(
         && let Some(p) = response.interact_pointer_pos()
     {
         response.request_focus();
-        let target = unit_at(ed, canvas, p, targets)
+        let target = unit_or_label_at(p)
             .map(Selection::Unit)
             .or_else(|| tag_at(p).map(|tag| Selection::Stream(tag.id)))
             .or_else(|| marker_at(p).map(Selection::Stream))
@@ -362,34 +387,54 @@ pub(crate) fn show_revealing(
                 .or_else(|| marker_at(p))
                 .or_else(|| route_at(p))
         });
-    if keyboard_enabled
-        && menu.is_none()
-        && !ui.input(|input| input.pointer.any_down())
-        && let Some(stream) = hovered_stream.and_then(|id| ed.fs.stream(id))
-    {
-        response.clone().on_hover_ui_at_pointer(|ui| {
-            let tag = stream_tag_name(&ed.fs, stream);
-            ui.strong(&tag);
-            if stream.name != tag {
-                ui.label(&stream.name);
-            }
-            let readout = stream_readout(ed, stream, &fps);
-            let (glyph, label, color) = readout_status(readout.status, &theme);
-            ui.colored_label(color, format!("{glyph} {label}"));
-            if !readout.values.is_empty() {
-                eframe::egui::Grid::new("stream_readout").show(ui, |ui| {
-                    for (label, value) in readout.values {
-                        ui.label(label);
-                        ui.label(value);
-                        ui.end_row();
-                    }
-                });
-            }
-            if let Some(detail) = readout.detail {
-                ui.label(detail);
-            }
-        });
+    if keyboard_enabled && idle && menu.is_none() && !ui.input(|input| input.pointer.any_down()) {
+        let unit = hovered_unit
+            .or_else(|| hovered_port.map(|port| port.unit))
+            .and_then(|id| ed.fs.unit(id));
+        if let Some(unit) = unit {
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.strong(&unit.name);
+            });
+        } else if let Some(stream) = hovered_stream.and_then(|id| ed.fs.stream(id)) {
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                let tag = stream_tag_name(&ed.fs, stream);
+                ui.strong(&tag);
+                if stream.name != tag {
+                    ui.label(&stream.name);
+                }
+                let readout = stream_readout(ed, stream, &fps);
+                let (glyph, label, color) = readout_status(readout.status, &theme);
+                ui.colored_label(color, format!("{glyph} {label}"));
+                if !readout.values.is_empty() {
+                    eframe::egui::Grid::new("stream_readout").show(ui, |ui| {
+                        for (label, value) in readout.values {
+                            ui.label(label);
+                            ui.label(value);
+                            ui.end_row();
+                        }
+                    });
+                }
+                if let Some(detail) = readout.detail {
+                    ui.label(detail);
+                }
+            });
+        }
     }
+
+    let focus_name = if response.has_focus() && keyboard_enabled {
+        match ed.selection {
+            Some(Selection::Unit(id)) if !unit_labels.iter().any(|(label, _, _)| *label == id) => {
+                ed.fs.unit(id).map(|unit| unit.name.as_str())
+            }
+            Some(Selection::Stream(id)) => ed.fs.stream(id).and_then(|stream| {
+                (names[&id] != stream.name || !tags.iter().any(|tag| tag.id == id))
+                    .then_some(stream.name.as_str())
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
 
     // Process lines.
     let stream_color = |id: StreamId| {
@@ -473,15 +518,8 @@ pub(crate) fn show_revealing(
     }
 
     // Equipment.
-    for unit in ed.fs.units() {
-        let Some(center) = ed.unit_center(unit.id) else {
-            continue;
-        };
-        let world = unit_block_rect(unit, center);
-        let r = Rect::from_min_max(
-            ed.viewport.to_screen(canvas, world.min),
-            ed.viewport.to_screen(canvas, world.max),
-        );
+    for (id, center, r) in unit_bounds {
+        let unit = ed.fs.unit(id).expect("bounds belong to an existing unit");
         let item = Selection::Unit(unit.id);
         let selected = ed.selected(item);
         // Proposal section 4.6: status by colour *and* badge shape, so it is
@@ -500,10 +538,6 @@ pub(crate) fn show_revealing(
             theme.background,
         );
 
-        if z >= LABEL_MIN_ZOOM {
-            let (pos, align) = name_anchor(unit.kind, r, scale);
-            painter.text(pos, align, &unit.name, font(12.0), theme.line);
-        }
         if status == ItemStatus::Stale && !selected {
             // A selected stale unit still shows its dashed status badge.
             painter.extend(Shape::dashed_line(
@@ -609,11 +643,14 @@ pub(crate) fn show_revealing(
                     p + offset,
                     align,
                     spec.label(),
-                    FontId::monospace(eframe::egui::TextStyle::Small.resolve(ui.style()).size),
+                    label_font.clone(),
                     theme.snap,
                 );
             }
         }
+    }
+    for (_, rect, galley) in unit_labels {
+        painter.galley(rect.min, galley, theme.line);
     }
 
     if let Some(Drag::Marquee { start, end }) = ed.drag {
@@ -629,20 +666,18 @@ pub(crate) fn show_revealing(
             StrokeKind::Inside,
         );
     }
-    if let Some(reason) = connection_rejection {
-        let galley = painter.layout(
-            reason,
-            egui::TextStyle::Body.resolve(ui.style()),
-            theme.error,
-            (canvas.width() - 24.0).max(1.0),
-        );
+    let notice = connection_rejection
+        .map(|reason| (reason, theme.error))
+        .or_else(|| focus_name.map(|name| (name.to_owned(), theme.line)));
+    if let Some((text, color)) = notice {
+        let galley = painter.layout(text, label_font, color, (canvas.width() - 24.0).max(1.0));
         let at = canvas.min + vec2(12.0, 12.0);
         painter.rect_filled(
             Rect::from_min_size(at, galley.size()).expand(4.0),
             2.0,
             theme.background,
         );
-        painter.galley(at, galley, theme.error);
+        painter.galley(at, galley, color);
     }
     if ed.fs.units().next().is_none() {
         let guide = painter.layout(
@@ -1196,6 +1231,35 @@ fn readout_status(
     )
 }
 
+pub(crate) fn selection_summary(ed: &Editor, items: impl IntoIterator<Item = Selection>) -> String {
+    let mut items: Vec<_> = items.into_iter().collect();
+    items.sort_unstable();
+    let labels: Vec<_> = items
+        .into_iter()
+        .filter_map(|item| match item {
+            Selection::Unit(id) => ed.fs.unit(id).map(|unit| unit.name.clone()),
+            Selection::Stream(id) => ed
+                .fs
+                .stream(id)
+                .map(|stream| stream_full_label(&ed.fs, stream)),
+        })
+        .collect();
+    match labels.len() {
+        0 => "No canvas selection".into(),
+        1 => format!("1 item selected. {}", labels[0]),
+        count => format!("{count} items selected. {}", labels.join(", ")),
+    }
+}
+
+fn stream_full_label(fs: &Flowsheet, stream: &Stream) -> String {
+    let tag = stream_tag_name(fs, stream);
+    if tag == stream.name {
+        tag
+    } else {
+        format!("{tag} ({})", stream.name)
+    }
+}
+
 fn describe_canvas(
     ui: &Ui,
     response: &Response,
@@ -1219,7 +1283,7 @@ fn describe_canvas(
         ui.ctx().accesskit_node_builder(response.id, |node| {
             let readout = stream_readout(ed, stream, fps);
             let (_, status, _) = readout_status(readout.status, theme);
-            let tag = stream_tag_name(&ed.fs, stream);
+            let tag = stream_full_label(&ed.fs, stream);
             let mut description = format!("{tag}. {status}");
             for (label, value) in readout.values {
                 description.push_str(&format!(". {label} {value}"));
@@ -1241,7 +1305,7 @@ fn describe_canvas(
         .accesskit_node_builder(response.id.with("selection"), |node| {
             let count = ed.selection_count();
             let label = if count > 1 {
-                Some(format!("{count} items selected"))
+                Some(selection_summary(ed, ed.selected_items()))
             } else {
                 match ed.selection {
                     Some(Selection::Unit(id)) => ed

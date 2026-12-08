@@ -62,19 +62,23 @@ fn dense_streams() -> FlowsheetApp {
 
 // Read the actual diamond bounds and hit position from the canvas draw list.
 fn diamond(h: &Harness<FlowsheetApp>, label: &str) -> egui::Rect {
-    h.output()
-        .shapes
-        .windows(2)
-        .find_map(|pair| {
-            let (egui::Shape::Path(path), egui::Shape::Text(text)) =
-                (&pair[0].shape, &pair[1].shape)
-            else {
-                return None;
-            };
-            (path.closed && path.points.len() == 4 && text.galley.text() == label)
-                .then(|| egui::Rect::from_points(&path.points))
-        })
-        .unwrap_or_else(|| panic!("missing diamond {label}"))
+    diamond_bounds(h, label).unwrap_or_else(|| panic!("missing diamond {label}"))
+}
+
+fn diamond_bounds(h: &Harness<FlowsheetApp>, label: &str) -> Option<egui::Rect> {
+    h.output().shapes.windows(2).find_map(|pair| {
+        let (egui::Shape::Path(path), egui::Shape::Text(text)) = (&pair[0].shape, &pair[1].shape)
+        else {
+            return None;
+        };
+        (path.closed && path.points.len() == 4 && text.galley.text() == label)
+            .then(|| egui::Rect::from_points(&path.points))
+    })
+}
+
+fn straight_stream_midpoint(h: &Harness<FlowsheetApp>, id: StreamId) -> Pos2 {
+    let stream = h.state().editor().fs.stream(id).unwrap();
+    nozzle(h, stream.from).lerp(nozzle(h, stream.to), 0.5)
 }
 
 fn zoom_to_separator(h: &mut Harness<FlowsheetApp>) {
@@ -1226,7 +1230,7 @@ fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
 
     open(&mut h, phase);
     assert!(canvas_text(&h, "M"));
-    let expanded = diamond(&h, "S5").center();
+    let expanded = straight_stream_midpoint(&h, StreamId(5));
     click_at(&mut h, expanded);
     h.get_by_role_and_label(Role::Label, "S5 · Mixed phase · Solved");
     assert_eq!(
@@ -1296,7 +1300,7 @@ fn stream_readout_follows_result_status_and_display_units() {
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     let hover_expand = |h: &mut Harness<FlowsheetApp>| {
-        h.hover_at(diamond(h, "S5").center());
+        h.hover_at(straight_stream_midpoint(h, StreamId(5)));
         h.run_steps(90);
     };
     let assert_readout = |h: &Harness<FlowsheetApp>, status, values: bool| {
@@ -1357,7 +1361,7 @@ fn stream_readout_follows_result_status_and_display_units() {
         h.get_by_role(Role::Tooltip)
             .get_by_label(&format_quantity(ed.units, quantity, value));
     }
-    let previous = diamond(&h, "cool").center();
+    let previous = straight_stream_midpoint(&h, StreamId(4));
     click_at(&mut h, previous);
     h.event(Event::PointerGone);
     key(&mut h, Key::Tab);
@@ -1367,7 +1371,7 @@ fn stream_readout_follows_result_status_and_display_units() {
     );
     let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
     let description = canvas.accesskit_node().data().description().unwrap();
-    assert!(description.starts_with("S5. Solved. Temperature "));
+    assert!(description.starts_with("S5 (expand). Solved. Temperature "));
     assert!(description.contains("Pressure"));
     assert!(description.contains("Molar flow"));
     assert!(h.query_by_role(Role::Tooltip).is_none());
@@ -1390,9 +1394,9 @@ fn stream_readout_follows_result_status_and_display_units() {
     h.get_by_role(Role::Tooltip).get_by_label(reason);
     let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
     let description = canvas.accesskit_node().data().description().unwrap();
-    assert_eq!(description, format!("S5. Failed. {reason}"));
+    assert_eq!(description, format!("S5 (expand). Failed. {reason}"));
 
-    let at = diamond(&h, "S5").center();
+    let at = straight_stream_midpoint(&h, StreamId(5));
     right_click_at(&mut h, at);
     h.get_by_role_and_label(Role::Menu, "Stream context menu");
     assert!(h.query_by_role(Role::Tooltip).is_none());
@@ -1422,17 +1426,10 @@ fn solved_separator_diamonds_keep_full_names_available() {
     h.get_by_label("Fit view").click();
     h.run();
     let fit = h.state().editor().viewport.zoom;
-    let separator = unit_of_kind(&h, UnitKind::Separator);
-    let body = unit_block_rect(
-        h.state().editor().fs.unit(separator).unwrap(),
-        h.state().editor().layout[&separator],
-    );
     assert!(fit < 1.0);
     for tag in ["S6", "S7"] {
-        assert!(
-            diamond(&h, tag).width() <= fit * body.width(),
-            "{tag} at Fit"
-        );
+        diamond(&h, tag);
+        assert!(canvas_text_size(&h, tag).is_some_and(|size| size >= 12.0));
     }
 
     zoom_to_separator(&mut h);
@@ -1441,6 +1438,7 @@ fn solved_separator_diamonds_keep_full_names_available() {
         (StreamId(6), "S6", "separator_vapor"),
         (StreamId(7), "S7", "separator_liquid"),
     ] {
+        assert!(canvas_text_size(&h, tag).is_some_and(|size| size >= 12.0));
         let position = diamond(&h, tag).center();
         h.hover_at(position);
         h.run_steps(90);
@@ -1480,8 +1478,71 @@ fn solved_separator_diamonds_keep_full_names_available() {
     }
 }
 
+fn canvas_text_size(h: &Harness<FlowsheetApp>, label: &str) -> Option<f32> {
+    h.output().shapes.iter().find_map(|entry| {
+        if entry.clip_rect == h.state().editor().canvas_rect
+            && let egui::Shape::Text(text) = &entry.shape
+            && text.galley.text() == label
+        {
+            return Some(text.galley.job.sections[0].format.font_id.size);
+        }
+        None
+    })
+}
+
+#[test]
+fn crowded_unit_names_defer_to_hover_and_keyboard_focus_in_each_theme() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(100.0, 100.0));
+    ed.add_unit_at(UnitKind::Product, egui::pos2(100.0, 150.0));
+    ed.select(None);
+    ed.fit_requested = false;
+    ed.viewport.zoom = thermo_desktop::view::ZOOM_RANGE.0;
+    let mut h = harness(app, egui::Theme::Light);
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        open_menu_path(&mut h, &["View", "Theme"]);
+        h.get_by_role_and_label(Role::MenuItemRadio, theme).click();
+        h.run();
+        assert_eq!(canvas_text_size(&h, "Feed 1"), None, "{theme}");
+        assert!(
+            canvas_text_size(&h, "Product 1").is_some_and(|size| size >= 12.0),
+            "{theme}"
+        );
+        let at = to_screen(&h, h.state().editor().layout[&feed]);
+        h.hover_at(at);
+        h.run_steps(90);
+        h.get_by_role(Role::Tooltip).get_by_label("Feed 1");
+        h.event(Event::PointerGone);
+        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+            .focus();
+        h.run();
+        key(&mut h, Key::Tab);
+        assert_eq!(
+            h.state().editor().selection,
+            Some(Selection::Unit(feed)),
+            "{theme}"
+        );
+        assert!(
+            canvas_text_size(&h, "Feed 1").is_some_and(|size| size >= 12.0),
+            "{theme}"
+        );
+        key(&mut h, Key::Escape);
+    }
+}
+
 #[test]
 fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
+    use egui::accesskit::Role;
+
     let mut h = harness(dense_streams(), egui::Theme::Dark);
     let ed = h.state().editor();
     let routes: Vec<_> = ed
@@ -1490,8 +1551,12 @@ fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
         .map(|stream| [nozzle(&h, stream.from), nozzle(&h, stream.to)])
         .collect();
     let mut others = Vec::<egui::Rect>::new();
+    let mut deferred = None;
     for id in 1..=5 {
-        let rect = diamond(&h, &format!("S{id}"));
+        let Some(rect) = diamond_bounds(&h, &format!("S{id}")) else {
+            deferred = Some(StreamId(id));
+            continue;
+        };
         assert!(others.iter().all(|other| !other.intersects(rect)));
         assert!(routes.iter().all(|route| !line_crosses_rect(route, rect)));
         for unit in h.state().editor().fs.units() {
@@ -1507,6 +1572,27 @@ fn dense_stream_diamonds_are_distinct_and_clear_of_routes() {
             Some(Selection::Stream(StreamId(id)))
         );
     }
+    assert!(!others.is_empty());
+    let id = deferred.expect("some readable diamonds do not fit at this zoom");
+    let stream = h.state().editor().fs.stream(id).unwrap();
+    let name = stream.name.clone();
+    let at = straight_stream_midpoint(&h, id);
+    h.hover_at(at);
+    h.run_steps(90);
+    h.get_by_role(Role::Tooltip).get_by_label(&name);
+    h.event(Event::PointerGone);
+    h.state_mut().editor_mut().select(None);
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    for _ in 0..15 {
+        key(&mut h, Key::Tab);
+        if h.state().editor().selection == Some(Selection::Stream(id)) {
+            break;
+        }
+    }
+    assert_eq!(h.state().editor().selection, Some(Selection::Stream(id)));
+    assert!(canvas_text_size(&h, &name).is_some_and(|size| size >= 12.0));
 }
 
 #[test]
@@ -4052,16 +4138,18 @@ fn snapshot_command_search(theme: egui::Theme, name: &str, query: &str) {
 }
 
 #[test]
-fn keyboard_selects_a_unit_connects_ports_and_explains_an_occupied_port() {
-    use egui::accesskit::{HasPopup, Live, Role};
+fn keyboard_selects_a_unit_connects_ports_and_explains_unavailable_ports() {
+    use egui::accesskit::{HasPopup, Role};
     use egui_kittest::kittest::NodeT;
 
-    let mut h = harness(
-        two_units(UnitKind::Feed, UnitKind::Product),
-        egui::Theme::Dark,
-    );
+    let mut app = two_units(UnitKind::Feed, UnitKind::Product);
+    let ed = app.editor_mut();
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(430.0, 250.0));
+    ed.add_unit_at(UnitKind::EnergySink, egui::pos2(430.0, 350.0));
+    ed.select(None);
+    let mut h = harness(app, egui::Theme::Dark);
     let source = PortRef::new(unit_of_kind(&h, UnitKind::Feed), 0);
-    let destination = PortRef::new(unit_of_kind(&h, UnitKind::Product), 0);
+    let destination = PortRef::new(product, 0);
 
     open_canvas_command(&mut h, "Equipment and streams…");
     assert!(
@@ -4074,64 +4162,83 @@ fn keyboard_selects_a_unit_connects_ports_and_explains_an_occupied_port() {
         Some(Selection::Unit(source.unit))
     );
 
-    for _ in 0..2 {
-        open_canvas_command(&mut h, "Connect…");
-        let dialog = h.get_by_role_and_label(Role::Dialog, "Connect ports");
-        assert!(dialog.accesskit_node().data().is_modal());
-        assert!(
-            dialog
-                .get_by_role_and_label(Role::Button, "Connect")
-                .accesskit_node()
-                .is_disabled()
-        );
+    open_canvas_command(&mut h, "Connect…");
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Connect ports");
+    assert!(dialog.accesskit_node().data().is_modal());
+    assert!(
+        dialog
+            .get_by_role_and_label(Role::Button, "Connect")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(
+        dropdown_trigger(&h, "Source outlet")
+            .accesskit_node()
+            .data()
+            .value(),
+        Some("Feed 1 out (material)")
+    );
+    let selector = dropdown_trigger(&h, "Destination inlet");
+    assert!(selector.is_focused());
+    assert_eq!(
+        selector.accesskit_node().has_popup(),
+        Some(HasPopup::Listbox)
+    );
+    key(&mut h, Key::Enter);
+    let incompatible = h.get_by_label_contains("(energy)");
+    assert!(incompatible.accesskit_node().is_disabled());
+    assert!(
+        incompatible
+            .accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .contains("different media")
+    );
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowDown);
+    assert!(
+        h.get_by_role_and_label(Role::ListBoxOption, "Product 2 in (material)")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Connect")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    let ed = h.state().editor();
+    let stream = ed.fs.stream_at(source).expect("stream created");
+    assert_eq!((stream.from, stream.to), (source, destination));
+    assert_eq!(ed.fs.streams().count(), 1);
+    assert_eq!(ed.selection, Some(Selection::Stream(stream.id)));
 
-        for (label, placeholder, port) in [
-            ("Source outlet", "Choose an outlet", "Feed 1 out (material)"),
-            (
-                "Destination inlet",
-                "Choose an inlet",
-                "Product 1 in (material)",
-            ),
-        ] {
-            let selector = dropdown_trigger(&h, label);
-            assert!(selector.is_focused());
-            assert_eq!(
-                selector.accesskit_node().has_popup(),
-                Some(HasPopup::Listbox)
-            );
-            key(&mut h, Key::Enter);
-            assert!(
-                h.get_by_role_and_label(Role::ListBoxOption, placeholder)
-                    .is_focused()
-            );
-            key(&mut h, Key::ArrowDown);
-            assert!(
-                h.get_by_role_and_label(Role::ListBoxOption, port)
-                    .is_focused()
-            );
-            key(&mut h, Key::Enter);
-            assert!(dropdown_has_focus(&h, label));
-            assert_eq!(
-                dropdown_trigger(&h, label).accesskit_node().data().value(),
-                Some(port)
-            );
-            key(&mut h, Key::Tab);
-        }
-        assert!(
-            h.get_by_role_and_label(Role::Button, "Connect")
-                .is_focused()
-        );
-        key(&mut h, Key::Enter);
-        let ed = h.state().editor();
-        let stream = ed.fs.stream_at(source).expect("stream created");
-        assert_eq!((stream.from, stream.to), (source, destination));
-        assert_eq!(ed.fs.streams().count(), 1);
-        assert_eq!(ed.selection, Some(Selection::Stream(stream.id)));
-    }
-
-    let reason = "Cannot connect: Feed 1 out already carries S1. Choose a free port or remove that stream first.";
-    let alert = h.get_by_role_and_label(Role::Alert, reason);
-    assert_eq!(alert.accesskit_node().data().live(), Some(Live::Assertive));
+    open_canvas_command(&mut h, "Connect…");
+    assert!(dropdown_has_focus(&h, "Source outlet"));
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::ArrowDown);
+    let occupied = h.get_by_role_and_label(
+        Role::ListBoxOption,
+        "Feed 1 out (material) · Connected to S1",
+    );
+    assert!(occupied.is_focused());
+    assert!(occupied.accesskit_node().is_disabled());
+    assert!(
+        occupied
+            .accesskit_node()
+            .data()
+            .description()
+            .unwrap()
+            .contains("already carries S1")
+    );
+    key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Connect")
+            .accesskit_node()
+            .is_disabled()
+    );
+    key(&mut h, Key::Escape);
     key(&mut h, Key::Escape);
     assert!(h.query_by_role(Role::Dialog).is_none());
     assert!(
@@ -7842,7 +7949,7 @@ fn multi_selection_marquee_toggles_and_travels_from_primary() {
     drag(&mut h, from, to);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     assert_eq!(h.state().editor().viewport, viewport);
-    let status = h.get_by_role_and_label(Role::Status, "3 items selected");
+    let status = h.get_by_label_contains("3 items selected.");
     assert_eq!(status.accesskit_node().data().live(), Some(Live::Polite));
     for label in ["Feed (1)", "Valve (1)", "Material stream (1)"] {
         h.get_by_label(label);
@@ -7850,12 +7957,12 @@ fn multi_selection_marquee_toggles_and_travels_from_primary() {
     assert!(h.query_by_role_and_label(Role::TextInput, "Tag").is_none());
 
     ctrl_click_unit(&mut h, valve);
-    h.get_by_role_and_label(Role::Status, "2 items selected");
+    h.get_by_label_contains("2 items selected.");
     ctrl_click_unit(&mut h, valve);
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
-    h.get_by_role_and_label(Role::Status, "3 items selected");
+    h.get_by_label_contains("3 items selected.");
     select_all_on_canvas(&mut h);
-    h.get_by_role_and_label(Role::Status, "5 items selected");
+    h.get_by_label_contains("5 items selected.");
     h.get_by_label("Material stream (2)");
     key(&mut h, Key::Tab);
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(product)));
@@ -7870,8 +7977,6 @@ fn multi_selection_marquee_toggles_and_travels_from_primary() {
 
 #[test]
 fn multi_selection_drag_and_nudges_move_as_one_edit() {
-    use egui::accesskit::Role;
-
     let mut h = harness(selection_flowsheet(), egui::Theme::Dark);
     let feed = unit_of_kind(&h, UnitKind::Feed);
     let valve = unit_of_kind(&h, UnitKind::Valve);
@@ -7881,7 +7986,7 @@ fn multi_selection_drag_and_nudges_move_as_one_edit() {
     let before = h.state().editor().layout.clone();
     let from = to_screen(&h, before[&feed]);
     drag(&mut h, from, from + vec2(47.0, 24.0));
-    h.get_by_role_and_label(Role::Status, "2 items selected");
+    h.get_by_label_contains("2 items selected.");
     let moved = h.state().editor();
     for id in [feed, valve] {
         assert_eq!(moved.layout[&id], before[&id] + vec2(50.0, 20.0));
@@ -8001,6 +8106,65 @@ fn multi_selection_arranges_from_edit_and_canvas_menus() {
 }
 
 #[test]
+fn keyboard_equipment_list_toggles_a_subset_and_arranges_it_in_one_edit() {
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let product = unit_of_kind(&h, UnitKind::Product);
+    let before = h.state().editor().layout.clone();
+    open_canvas_command(&mut h, "Equipment and streams…");
+    h.get_by_label("Select multiple items").focus();
+    h.run();
+    key(&mut h, Key::Space);
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::ListBoxOption, "Feed 1 (Feed)")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowDown);
+    assert!(
+        h.get_by_role_and_label(Role::ListBoxOption, "Product 1 (Product)")
+            .is_focused()
+    );
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.get_by_role_and_label(Role::Status, "2 items selected. Feed 1, Product 1")
+            .accesskit_node()
+            .data()
+            .live(),
+        Some(Live::Polite)
+    );
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::Status, "1 item selected. Feed 1");
+    key(&mut h, Key::Enter);
+    h.get_by_label("Apply selection").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::Status, "2 items selected. Feed 1, Product 1");
+
+    h.get_by_role_and_label(Role::MenuItem, "Edit").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::MenuItem, "Arrange").focus();
+    h.run();
+    key(&mut h, Key::ArrowRight);
+    h.get_by_role_and_label(Role::MenuItem, "Align centre")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let layout = &h.state().editor().layout;
+    assert_eq!(layout[&feed].x, layout[&product].x);
+    assert_eq!(layout[&valve], before[&valve]);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().layout, before);
+}
+
+#[test]
 fn multi_selection_roster_arranges_and_removes_members_with_keyboard_focus() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -8021,7 +8185,7 @@ fn multi_selection_roster_arranges_and_removes_members_with_keyboard_focus() {
     for (id, _) in &feeds {
         ctrl_click_unit(&mut h, *id);
     }
-    h.get_by_role_and_label(Role::Status, "2 items selected");
+    h.get_by_label_contains("2 items selected.");
     for (_, label) in &feeds {
         h.get_by_role_and_label(Role::Button, label.as_str());
     }
@@ -8053,7 +8217,7 @@ fn multi_selection_roster_arranges_and_removes_members_with_keyboard_focus() {
     );
 
     select_all_on_canvas(&mut h);
-    h.get_by_role_and_label(Role::Status, "6 items selected");
+    h.get_by_label_contains("6 items selected.");
     let stream_rows: Vec<_> = h
         .state()
         .editor()
@@ -8068,7 +8232,7 @@ fn multi_selection_roster_arranges_and_removes_members_with_keyboard_focus() {
         .focus();
     h.run();
     key(&mut h, Key::Space);
-    h.get_by_role_and_label(Role::Status, "5 items selected");
+    h.get_by_label_contains("5 items selected.");
     assert!(
         h.get_by_role_and_label(Role::Button, stream_rows[1].as_str())
             .is_focused()
@@ -8094,7 +8258,7 @@ fn multi_selection_clipboard_preserves_layout_and_internal_connections() {
     }));
     h.event(Event::Paste("2 units".into()));
     h.run();
-    h.get_by_role_and_label(Role::Status, "2 items selected");
+    h.get_by_label_contains("2 items selected.");
     let ed = h.state().editor();
     assert_eq!(ed.fs.units().count(), 5);
     assert_eq!(ed.fs.streams().count(), 3);
@@ -8147,7 +8311,7 @@ fn multi_selection_grips_and_inspector_actions_follow_all_themes() {
         open_menu_path(&mut h, &["View", "Theme"]);
         h.get_by_role_and_label(Role::MenuItemRadio, theme).click();
         h.run();
-        h.get_by_role_and_label(Role::Status, "2 items selected");
+        h.get_by_label_contains("2 items selected.");
         for action in [
             "Cut selection",
             "Copy selection",
@@ -8249,10 +8413,7 @@ fn canvas_context_menus_select_objects_and_run_shared_commands() {
     );
     key(&mut h, Key::Enter);
     h.get_by_role_and_label(Role::TextInput, "Tag");
-    assert!(
-        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
-            .is_focused()
-    );
+    assert!(h.get_by_label("Inspector actions").is_focused());
 
     h.get_by_label("Inspector").click();
     h.run();
@@ -8493,8 +8654,50 @@ fn keyboard_inspects_and_deletes_a_stream_with_pointer_outside_canvas() {
     );
     key(&mut h, Key::Enter);
     h.get_by_role_and_label(Role::TextInput, "Stream");
+    assert!(h.get_by_label("Inspector actions").is_focused());
+    key(&mut h, Key::Tab);
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(next_stream))
+    );
+    h.get_by_label("Back to canvas").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+            .is_focused()
+    );
+    assert_eq!(
+        h.state().editor().selection,
+        Some(Selection::Stream(next_stream))
+    );
     key(&mut h, Key::Delete);
     assert!(h.state().editor().fs.stream(next_stream).is_none());
+}
+
+#[test]
+fn keyboard_inspector_round_trip_resumes_travel_from_the_same_unit() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(selection_flowsheet(), egui::Theme::Light);
+    let valve = unit_of_kind(&h, UnitKind::Valve);
+    let product = unit_of_kind(&h, UnitKind::Product);
+    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+        .focus();
+    h.run();
+    for _ in 0..2 {
+        key(&mut h, Key::Tab);
+    }
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label("Inspector actions").is_focused());
+    key(&mut h, Key::Tab);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+    h.get_by_label("Back to canvas").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+    key(&mut h, Key::Tab);
+    assert_eq!(h.state().editor().selection, Some(Selection::Unit(product)));
 }
 
 #[test]
@@ -13367,7 +13570,7 @@ fn multiphase_vessel_forms_edit_temperature_and_solve() {
             assert_eq!(
                 description,
                 format!(
-                    "{tag}. {status}. Molar flow {zero_molar}. Mass flow {zero_mass}. Absent phase. Temperature and pressure are unavailable."
+                    "{tag} ({name}). {status}. Molar flow {zero_molar}. Mass flow {zero_mass}. Absent phase. Temperature and pressure are unavailable."
                 )
             );
         }

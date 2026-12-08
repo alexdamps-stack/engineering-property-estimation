@@ -798,12 +798,14 @@ impl Command {
                     ctx.request_repaint();
                 }
             }
-            Connect => app.canvas_dialog = Some(CanvasDialog::connect(trigger())),
+            Connect => {
+                let anchor = unique_free_port(&app.editor, PortMedium::Material);
+                app.canvas_dialog = Some(CanvasDialog::connect(trigger(), anchor));
+            }
             ConnectEnergy => {
                 app.select_workspace_tab(WorkspaceTab::Flowsheet);
                 app.workspace_layout.panels.inspector.visible = true;
-                let mut ports = selected_energy_ports(&app.editor);
-                let anchor = ports.next().filter(|_| ports.next().is_none());
+                let anchor = unique_free_port(&app.editor, PortMedium::Energy);
                 app.canvas_dialog = Some(CanvasDialog::connect_energy(trigger(), anchor));
             }
             Solve => app.editor.start_solve(Some(ctx.clone())),
@@ -981,7 +983,15 @@ fn stream_table_command(editor: &Editor, id: flowsheet_core::StreamId) -> Comman
     }
 }
 
-fn selected_energy_ports(editor: &Editor) -> impl Iterator<Item = (PortRef, PortDirection)> + '_ {
+fn unique_free_port(editor: &Editor, medium: PortMedium) -> Option<(PortRef, PortDirection)> {
+    let mut ports = selected_free_ports(editor, medium);
+    ports.next().filter(|_| ports.next().is_none())
+}
+
+fn selected_free_ports(
+    editor: &Editor,
+    medium: PortMedium,
+) -> impl Iterator<Item = (PortRef, PortDirection)> + '_ {
     editor
         .selection
         .filter(|_| editor.selection_count() == 1)
@@ -996,7 +1006,7 @@ fn selected_energy_ports(editor: &Editor) -> impl Iterator<Item = (PortRef, Port
                 .enumerate()
                 .filter_map(move |(index, spec)| {
                     let port = PortRef::new(unit.id, index);
-                    (spec.medium == PortMedium::Energy && editor.fs.stream_at(port).is_none())
+                    (spec.medium == medium && editor.fs.stream_at(port).is_none())
                         .then_some((port, spec.direction))
                 })
         })
@@ -1137,6 +1147,12 @@ fn show_items_at(
             command.check(app),
         ) {
             command.execute_at(app, ui.ctx(), Some(trigger), position);
+            if id == CommandId::OpenInspector
+                && position.is_some()
+                && !ui.input(|input| input.pointer.any_click())
+            {
+                focus_inspector_from_canvas(app, ui.ctx(), trigger);
+            }
         }
     }
 }
@@ -1247,6 +1263,7 @@ pub(super) fn canvas_menu(
             && inspect.take_shortcut(ctx)
         {
             inspect.execute(app, ctx, Some(response.id));
+            focus_inspector_from_canvas(app, ctx, response.id);
         }
     }
     if !Popup::is_id_open(ctx, id) {
@@ -1302,7 +1319,7 @@ pub(super) fn canvas_menu(
                         rows(app, ui, &[EditReactions]);
                     }
                     rows(app, ui, &[OpenInspector, Rename, Connect]);
-                    if selected_energy_ports(&app.editor).next().is_some() {
+                    if selected_free_ports(&app.editor, PortMedium::Energy).next().is_some() {
                         rows(app, ui, &[ConnectEnergy]);
                     }
                     rows(
@@ -1350,4 +1367,10 @@ pub(super) fn canvas_menu(
         response.request_focus();
         ctx.request_repaint();
     }
+}
+
+fn focus_inspector_from_canvas(app: &mut FlowsheetApp, ctx: &Context, canvas: Id) {
+    app.focus_inspector = true;
+    app.reveal_target = app.editor.selection;
+    ctx.data_mut(|data| data.insert_temp(crate::canvas::inspector_return_id(), canvas));
 }
