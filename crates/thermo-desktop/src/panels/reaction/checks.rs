@@ -30,14 +30,17 @@ impl CheckEditor {
         target: ReactionTarget,
         definition: &ReactionDefinition,
         chemistry: &Chemistry,
+        equation_pending: bool,
     ) {
-        match definition {
-            ReactionDefinition::Conversion(_) => return,
-            ReactionDefinition::Kinetic(reaction) => {
-                ui.add_space(4.0);
-                ui.monospace(rate_expression(reaction, chemistry, ed.display()));
-            }
-            ReactionDefinition::Equilibrium(_) => ui.add_space(4.0),
+        if matches!(definition, ReactionDefinition::Conversion(_)) {
+            return;
+        }
+        ui.add_space(4.0);
+        if equation_pending {
+            ui.strong("Checks for the applied equation");
+        }
+        if let ReactionDefinition::Kinetic(reaction) = definition {
+            ui.monospace(rate_expression(reaction, chemistry, ed.display()));
         }
         let units = ed.display();
         let overridden = self.overrides.get(&target).copied();

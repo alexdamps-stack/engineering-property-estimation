@@ -59,6 +59,7 @@ enum Pending {
 #[derive(Clone)]
 enum Confirmation {
     SourceDraft(Pending),
+    ReactionDrafts(Pending),
     ProjectChanges(Pending),
 }
 
@@ -179,7 +180,7 @@ impl FlowsheetApp {
         if self.has_source_draft() {
             self.confirm = Some(Confirmation::SourceDraft(action));
         } else {
-            self.confirm_project_changes(action);
+            self.confirm_reaction_drafts(action);
         }
     }
 
@@ -187,6 +188,19 @@ impl FlowsheetApp {
         self.model_builder
             .as_ref()
             .is_some_and(ModelBuilder::has_dirty_source)
+    }
+
+    fn has_reaction_drafts(&self) -> bool {
+        self.reaction_editor
+            .has_equation_drafts(self.editor.fs.reactions())
+    }
+
+    fn confirm_reaction_drafts(&mut self, action: Pending) {
+        if self.has_reaction_drafts() {
+            self.confirm = Some(Confirmation::ReactionDrafts(action));
+        } else {
+            self.confirm_project_changes(action);
+        }
     }
 
     fn confirm_project_changes(&mut self, action: Pending) {
@@ -319,11 +333,12 @@ impl FlowsheetApp {
                 || "Untitled".to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
-        let marker = if self.editor.is_modified() || self.has_source_draft() {
-            " •"
-        } else {
-            ""
-        };
+        let marker =
+            if self.editor.is_modified() || self.has_source_draft() || self.has_reaction_drafts() {
+                " •"
+            } else {
+                ""
+            };
         let title = format!("{name}{marker} — Property Estimation Flowsheet");
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
@@ -352,7 +367,7 @@ impl eframe::App for FlowsheetApp {
             self.preferences_window = None;
             self.component_editor = None;
             self.model_editor = None;
-            if self.editor.is_modified() || self.has_source_draft() {
+            if self.editor.is_modified() || self.has_source_draft() || self.has_reaction_drafts() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 if self.confirm.is_none() {
                     self.request(Pending::Close, dialog_focus::previous_focus(&ctx));
@@ -1161,34 +1176,51 @@ impl FlowsheetApp {
         };
         let action = match confirmation {
             Confirmation::ProjectChanges(action) => action,
-            Confirmation::SourceDraft(action) => {
-                let response = dialog_focus::modal(
-                    ctx,
-                    Id::unique("unsaved_source_draft"),
-                    "Unsaved module source",
-                    |ui| {
-                        ui.set_width(360.0);
-                        ui.heading("Unsaved module source");
-                        ui.label("The source draft belongs to this project. Save it in the model builder or discard it to continue.");
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            let keep = ui.button("Keep editing");
-                            dialog_focus::initial(ui, &keep, &mut self.confirm_entering);
-                            if keep.clicked() {
-                                self.confirm = None;
+            Confirmation::SourceDraft(action) | Confirmation::ReactionDrafts(action) => {
+                let source = matches!(self.confirm, Some(Confirmation::SourceDraft(_)));
+                let (title, description, discard) = if source {
+                    (
+                        "Unsaved module source",
+                        "The source draft belongs to this project. Save it in the model builder or discard it to continue.",
+                        "Discard source draft and continue",
+                    )
+                } else {
+                    (
+                        "Unapplied reaction equations",
+                        "Reaction equation drafts belong to this session. Apply them in the Reactions section of Properties or discard them to continue.",
+                        "Discard equation drafts and continue",
+                    )
+                };
+                let response = dialog_focus::modal(ctx, Id::unique(title), title, |ui| {
+                    ui.set_width(360.0);
+                    ui.heading(title);
+                    ui.label(description);
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let keep = ui.button("Keep editing");
+                        dialog_focus::initial(ui, &keep, &mut self.confirm_entering);
+                        if keep.clicked() {
+                            self.confirm = None;
+                            if source {
                                 self.select_workspace_tab(WorkspaceTab::ModelBuilder);
-                                dialog_focus::restore(ctx, self.confirm_opener.take());
+                            } else {
+                                self.open_properties_section(PropertiesSection::Reactions);
                             }
-                            let discard = ui.button("Discard source draft and continue");
-                            dialog_focus::tab_edges(ui, &keep, &discard);
-                            if discard.clicked() {
-                                self.confirm = None;
-                                self.confirm_entering = true;
+                            dialog_focus::restore(ctx, self.confirm_opener.take());
+                        }
+                        let discard = ui.button(discard);
+                        dialog_focus::tab_edges(ui, &keep, &discard);
+                        if discard.clicked() {
+                            self.confirm = None;
+                            self.confirm_entering = true;
+                            if source {
+                                self.confirm_reaction_drafts(action);
+                            } else {
                                 self.confirm_project_changes(action);
                             }
-                        });
-                    },
-                );
+                        }
+                    });
+                });
                 if response.should_close() {
                     self.confirm = None;
                     dialog_focus::restore(ctx, self.confirm_opener.take());
