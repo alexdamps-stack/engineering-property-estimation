@@ -526,7 +526,9 @@ impl Document {
             let fields: LegacyFields =
                 serde_json::from_str(text).map_err(|error| error.to_string())?;
             if fields.stages.is_some() {
-                return Err(format!("Stage groups require format {STAGE_FORMAT_VERSION}."));
+                return Err(format!(
+                    "Stage groups require format {STAGE_FORMAT_VERSION}."
+                ));
             }
         }
         let original_format = document.format_version == 1

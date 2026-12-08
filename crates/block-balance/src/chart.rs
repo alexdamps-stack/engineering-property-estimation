@@ -432,7 +432,10 @@ impl Chart {
                     };
                     let residual = balance.residual.map_or_else(
                         || "Incomplete".into(),
-                        |value| self.units.format_residual(self.quantity, value, self.decimal),
+                        |value| {
+                            self.units
+                                .format_residual(self.quantity, value, self.decimal)
+                        },
                     );
                     return format!(
                         "{} (#{}), {} · In {} · Out {} · Residual {residual}",
