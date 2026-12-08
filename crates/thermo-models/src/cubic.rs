@@ -747,29 +747,47 @@ fn real_roots(c2: f64, c1: f64, c0: f64, lower: f64, limit: usize) -> Result<Vec
         if flo.signum() == fhi.signum() {
             continue;
         }
-        let mut converged = false;
-        for _ in 0..limit {
+        let mut root = None;
+        let mut trial = lo + (hi - lo) / 2.0;
+        let mut checkpoint_width = hi - lo;
+        for iteration in 0..limit {
             let mid = lo + (hi - lo) / 2.0;
-            let fm = poly(mid);
-            if fm == 0.0 || hi - lo <= 2e-14 * mid.abs().max(lower) || mid == lo || mid == hi {
-                lo = mid;
-                hi = mid;
-                converged = true;
+            if hi - lo <= 2e-14 * mid.abs().max(lower) || mid == lo || mid == hi {
+                root = Some(mid);
                 break;
             }
-            if fm.signum() == flo.signum() {
-                lo = mid;
-                flo = fm;
+            let f = poly(trial);
+            let slope = (3.0 * trial + 2.0 * c2) * trial + c1;
+            let newton = f / slope;
+            if f == 0.0 || (slope.is_finite() && newton.abs() <= 1e-14 * trial.abs().max(lower)) {
+                root = Some(trial);
+                break;
+            }
+            if f.signum() == flo.signum() {
+                lo = trial;
+                flo = f;
             } else {
-                hi = mid;
+                hi = trial;
+            }
+            // Halley uses the same slope as Newton and the cubic's exact second
+            // derivative. Bisect if it cannot advance inside the bracket or if
+            // repeated endpoint updates leave the bracket too wide.
+            let candidate = trial - newton / (1.0 - newton * (3.0 * trial + c2) / slope);
+            let stalled = iteration % 4 == 3 && hi - lo > checkpoint_width / 2.0;
+            trial = if !stalled && lo < candidate && candidate < hi {
+                candidate
+            } else {
+                lo + (hi - lo) / 2.0
+            };
+            if iteration % 4 == 3 {
+                checkpoint_width = hi - lo;
             }
         }
-        if !converged {
+        let Some(root) = root else {
             return Err(Error::NonConvergence(format!(
-                "cubic bisection exhausted {limit} iterations"
+                "bracketed cubic root solve exhausted {limit} iterations"
             )));
-        }
-        let root = lo + (hi - lo) / 2.0;
+        };
         let scale = root.abs().powi(3) + c2.abs() * root * root + c1.abs() * root + c0.abs();
         if !root.is_finite() || poly(root).abs() > 1e-11 * scale {
             return Err(Error::NumericalFailure("cubic root residual failed".into()));
@@ -788,5 +806,16 @@ mod tests {
             real_roots(-1.0, 0.1, -0.01, 0.0, 0),
             Err(Error::NonConvergence(_))
         ));
+    }
+
+    #[test]
+    fn out_of_bracket_halley_step_falls_back_to_bisection() {
+        // The first trial is 1.5 and its Halley proposal is negative, outside
+        // the updated [0, 1.5] bracket. The next trial must bisect it.
+        let expected = 0.005_f64;
+        let c0 = -((expected - 2.0) * expected + 2.0) * expected;
+        let roots = real_roots(-2.0, 2.0, c0, 0.0, 16).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!((roots[0] - expected).abs() <= 2e-14 * expected);
     }
 }
