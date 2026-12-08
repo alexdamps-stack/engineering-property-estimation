@@ -8,141 +8,218 @@ pub(crate) fn dense_pivot_floor(max_entry: f64) -> f64 {
     1e-14 * max_entry.max(f64::MIN_POSITIVE)
 }
 
-/// Solves `a x = b` by Gaussian elimination with partial pivoting.
-pub(crate) fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
-    let n = b.len();
-    let min_pivot = dense_pivot_floor(a.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs())));
-    for col in 0..n {
-        let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
-        if a[pivot][col].abs().partial_cmp(&min_pivot) != Some(std::cmp::Ordering::Greater) {
-            return None;
-        }
-        a.swap(col, pivot);
-        b.swap(col, pivot);
-        for row in col + 1..n {
-            let f = a[row][col] / a[col][col];
-            if f != 0.0 {
-                let (upper, lower) = a.split_at_mut(row);
-                for (target, source) in lower[0][col..].iter_mut().zip(&upper[col][col..]) {
-                    *target -= f * source;
-                }
-                b[row] -= f * b[col];
-            }
-        }
-    }
-    let mut x = vec![0.0; n];
-    for row in (0..n).rev() {
-        let s: f64 = (row + 1..n).map(|k| a[row][k] * x[k]).sum();
-        x[row] = (b[row] - s) / a[row][row];
-    }
-    x.iter().all(|v| v.is_finite()).then_some(x)
+/// Gaussian elimination with partial pivoting. Keep the multipliers and
+/// pivot permutation so subsequent Newton right-hand sides use the same LU.
+pub(crate) struct DenseFactor {
+    lu: Block,
+    pivots: Vec<usize>,
 }
 
-/// Solves `a X = b` (b with any number of columns) by Gaussian elimination
-/// with partial pivoting.
-#[allow(clippy::needless_range_loop)] // dense elimination reads clearest with indices
-fn solve_block(mut a: Block, mut b: Block, min_pivot: Option<f64>) -> Option<Block> {
-    let n = a.len();
-    let min_pivot = min_pivot.unwrap_or_else(|| {
-        let scale = a.iter().flatten().map(|x| x.abs()).fold(0.0, f64::max);
-        1e-300 * scale.max(f64::MIN_POSITIVE)
-    });
-    for col in 0..n {
-        let pivot = (col..n).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
-        if a[pivot][col].abs() <= min_pivot || !a[pivot][col].is_finite() {
-            return None;
-        }
-        a.swap(col, pivot);
-        b.swap(col, pivot);
-        for row in col + 1..n {
-            let f = a[row][col] / a[col][col];
-            if f != 0.0 {
-                for k in col..n {
-                    a[row][k] -= f * a[col][k];
-                }
-                for k in 0..b[row].len() {
-                    b[row][k] -= f * b[col][k];
-                }
-            }
-        }
+impl DenseFactor {
+    pub(crate) fn new(a: Block) -> Option<Self> {
+        let scale = a.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs()));
+        Self::with_floor(a, dense_pivot_floor(scale))
     }
-    for row in (0..n).rev() {
-        for k in 0..b[row].len() {
-            let mut value = b[row][k];
-            for j in row + 1..n {
-                value -= a[row][j] * b[j][k];
-            }
-            b[row][k] = value / a[row][row];
-        }
-    }
-    Some(b)
-}
 
-/// Block Thomas algorithm for L_j x_{j−1} + D_j x_j + U_j x_{j+1} = rhs_j.
-/// The first lower and last upper block are unused. Pivots stay within each
-/// diagonal block. A caller with a dense fallback can supply a stricter
-/// absolute pivot floor to reject weak Schur-complement pivots.
-#[allow(clippy::needless_range_loop)]
-pub(crate) fn block_tridiagonal_solve(
-    lower: &[Block],
-    diag: &[Block],
-    upper: &[Block],
-    rhs: &[f64],
-    min_pivot: Option<f64>,
-) -> Option<Vec<f64>> {
-    let n = diag.len();
-    let w = diag[0].len();
-    // Z_j = D'_j^{-1} U_j, Y_j = D'_j^{-1} g_j.
-    let mut z: Vec<Block> = Vec::with_capacity(n);
-    let mut y: Vec<Vec<f64>> = Vec::with_capacity(n);
-    for j in 0..n {
-        let mut d = diag[j].clone();
-        let mut g = rhs[j * w..(j + 1) * w].to_vec();
-        if j > 0 {
-            let l = &lower[j];
-            for row in 0..w {
-                for col in 0..w {
-                    let mut sum = 0.0;
-                    for k in 0..w {
-                        sum += l[row][k] * z[j - 1][k][col];
+    fn with_floor(mut lu: Block, min_pivot: f64) -> Option<Self> {
+        let n = lu.len();
+        let mut pivots = Vec::with_capacity(n);
+        for col in 0..n {
+            let pivot = (col..n).max_by(|&i, &j| lu[i][col].abs().total_cmp(&lu[j][col].abs()))?;
+            if !lu[pivot][col].is_finite() || lu[pivot][col].abs() <= min_pivot {
+                return None;
+            }
+            lu.swap(col, pivot);
+            pivots.push(pivot);
+            for row in col + 1..n {
+                let (upper, lower) = lu.split_at_mut(row);
+                let coefficients = &mut lower[0];
+                let pivot_row = &upper[col];
+                let multiplier = coefficients[col] / pivot_row[col];
+                coefficients[col] = multiplier;
+                if multiplier != 0.0 {
+                    for (target, source) in coefficients[col + 1..]
+                        .iter_mut()
+                        .zip(&pivot_row[col + 1..])
+                    {
+                        *target -= multiplier * source;
                     }
-                    d[row][col] -= sum;
                 }
-                let mut sum = 0.0;
-                for k in 0..w {
-                    sum += l[row][k] * y[j - 1][k];
-                }
-                g[row] -= sum;
             }
         }
-        let columns = if j + 1 < n { w + 1 } else { 1 };
-        let b: Block = (0..w)
-            .map(|row| {
-                let mut line = Vec::with_capacity(columns);
-                if j + 1 < n {
-                    line.extend_from_slice(&upper[j][row]);
-                }
-                line.push(g[row]);
-                line
-            })
-            .collect();
-        let x = solve_block(d, b, min_pivot)?;
-        y.push(x.iter().map(|line| line[columns - 1]).collect());
-        z.push(x.iter().map(|line| line[..columns - 1].to_vec()).collect());
+        Some(Self { lu, pivots })
     }
-    let mut out = vec![vec![0.0; w]; n];
-    out[n - 1] = y[n - 1].clone();
-    for j in (0..n - 1).rev() {
-        for row in 0..w {
-            let mut value = y[j][row];
-            for k in 0..w {
-                value -= z[j][row][k] * out[j + 1][k];
+
+    fn forward(&self, rhs: &mut [f64]) {
+        for (row, &pivot) in self.pivots.iter().enumerate() {
+            rhs.swap(row, pivot);
+        }
+        for col in 0..rhs.len() {
+            let value = rhs[col];
+            for (row, b) in rhs.iter_mut().enumerate().skip(col + 1) {
+                let multiplier = self.lu[row][col];
+                if multiplier != 0.0 {
+                    *b -= multiplier * value;
+                }
             }
-            out[j][row] = value;
         }
     }
-    let flat: Vec<f64> = out.into_iter().flatten().collect();
-    flat.iter().all(|x| x.is_finite()).then_some(flat)
+
+    pub(crate) fn solve(&self, mut rhs: Vec<f64>) -> Option<Vec<f64>> {
+        self.forward(&mut rhs);
+        for row in (0..rhs.len()).rev() {
+            let sum: f64 = self.lu[row][row + 1..]
+                .iter()
+                .zip(&rhs[row + 1..])
+                .map(|(a, x)| a * x)
+                .sum();
+            rhs[row] = (rhs[row] - sum) / self.lu[row][row];
+        }
+        rhs.iter().all(|v| v.is_finite()).then_some(rhs)
+    }
+
+    fn solve_block_rhs(&self, rhs: &mut [f64]) {
+        self.forward(rhs);
+        // Keep the block solver's original back-substitution order.
+        for row in (0..rhs.len()).rev() {
+            let mut value = rhs[row];
+            for (a, x) in self.lu[row][row + 1..].iter().zip(&rhs[row + 1..]) {
+                value -= a * x;
+            }
+            rhs[row] = value / self.lu[row][row];
+        }
+    }
+}
+
+/// Solves an equation by Gaussian elimination with partial pivoting.
+pub(crate) fn solve_dense(a: Block, b: Vec<f64>) -> Option<Vec<f64>> {
+    DenseFactor::new(a)?.solve(b)
+}
+
+/// Block Thomas factorization of L_j x_(j-1) + D_j x_j + U_j x_(j+1).
+/// Pivots stay within each block. A caller with a dense fallback can supply
+/// a stricter absolute pivot floor to reject weak Schur-complement pivots.
+pub(crate) struct BlockTridiagonalFactor {
+    lower: Vec<Block>,
+    diagonal: Vec<DenseFactor>,
+    /// Z_j = D'_j^(-1) U_j, with D'_j the factored Schur complement.
+    z: Vec<Block>,
+    width: usize,
+}
+
+impl BlockTridiagonalFactor {
+    pub(crate) fn new(
+        lower: Vec<Block>,
+        diag: Vec<Block>,
+        upper: &[Block],
+        min_pivot: Option<f64>,
+    ) -> Option<Self> {
+        let n = diag.len();
+        let width = diag[0].len();
+        let mut diagonal = Vec::with_capacity(n);
+        let mut z: Vec<Block> = Vec::with_capacity(n - 1);
+        for (j, mut d) in diag.into_iter().enumerate() {
+            if j > 0 {
+                for (row, l) in d.iter_mut().zip(&lower[j]) {
+                    for (col, value) in row.iter_mut().enumerate() {
+                        *value -= l
+                            .iter()
+                            .zip(&z[j - 1])
+                            .fold(0.0, |sum, (a, b)| sum + a * b[col]);
+                    }
+                }
+            }
+            let floor = min_pivot.unwrap_or_else(|| {
+                let scale = d.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs()));
+                1e-300 * scale.max(f64::MIN_POSITIVE)
+            });
+            let factor = DenseFactor::with_floor(d, floor)?;
+            if j + 1 < n {
+                let mut transformed = vec![vec![0.0; width]; width];
+                for col in 0..width {
+                    let mut rhs: Vec<_> = upper[j].iter().map(|row| row[col]).collect();
+                    factor.solve_block_rhs(&mut rhs);
+                    for (row, value) in transformed.iter_mut().zip(rhs) {
+                        row[col] = value;
+                    }
+                }
+                z.push(transformed);
+            }
+            diagonal.push(factor);
+        }
+        Some(Self {
+            lower,
+            diagonal,
+            z,
+            width,
+        })
+    }
+
+    pub(crate) fn solve(&self, rhs: &[f64]) -> Option<Vec<f64>> {
+        let mut out: Vec<_> = rhs.chunks_exact(self.width).map(<[f64]>::to_vec).collect();
+        for (j, factor) in self.diagonal.iter().enumerate() {
+            let (before, tail) = out.split_at_mut(j);
+            let block = &mut tail[0];
+            if let Some(previous) = before.last() {
+                for (value, l) in block.iter_mut().zip(&self.lower[j]) {
+                    *value -= l.iter().zip(previous).fold(0.0, |sum, (a, b)| sum + a * b);
+                }
+            }
+            factor.solve_block_rhs(block);
+        }
+        for (j, z) in self.z.iter().enumerate().rev() {
+            let (before, tail) = out.split_at_mut(j + 1);
+            for (value, row) in before[j].iter_mut().zip(z) {
+                for (a, b) in row.iter().zip(&tail[0]) {
+                    *value -= a * b;
+                }
+            }
+        }
+        let flat: Vec<_> = out.into_iter().flatten().collect();
+        flat.iter().all(|x| x.is_finite()).then_some(flat)
+    }
+}
+
+/// Reuse a Newton factor for at most two further steps, and only while each
+/// accepted step at least halves the residual norm. On rejection, build at
+/// the current iterate and run the caller's full safeguarded search.
+pub(crate) struct NewtonReuse<F> {
+    factor: Option<F>,
+    uses: usize,
+}
+
+impl<F> NewtonReuse<F> {
+    pub(crate) fn new() -> Self {
+        Self {
+            factor: None,
+            uses: 0,
+        }
+    }
+
+    pub(crate) fn try_step<R, E>(
+        &mut self,
+        reuse: impl FnOnce(&F) -> Option<R>,
+        rebuild: impl FnOnce() -> Result<(F, R), E>,
+    ) -> Result<R, E> {
+        if let Some(factor) = &self.factor
+            && let Some(next) = reuse(factor)
+        {
+            self.uses += 1;
+            return Ok(next);
+        }
+        self.factor = None;
+        let (factor, next) = rebuild()?;
+        self.factor = Some(factor);
+        self.uses = 0;
+        Ok(next)
+    }
+
+    pub(crate) fn update(&mut self, previous: f64, next: f64) {
+        if self.uses < 2 && next <= 0.5 * previous {
+            return;
+        }
+        self.factor = None;
+    }
 }
 
 /// Reduced row echelon form; returns the pivot columns.
@@ -672,6 +749,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn newton_reuse_rebuilds_after_rejection_and_expires() {
+        let mut reuse = NewtonReuse::new();
+        let advance = |reuse: &mut NewtonReuse<i32>, accept_reused: bool, rebuilt| {
+            reuse.try_step::<_, ()>(
+                |factor| accept_reused.then_some(*factor),
+                || Ok((rebuilt, rebuilt)),
+            )
+        };
+        assert_eq!(advance(&mut reuse, true, 1), Ok(1));
+        reuse.update(1.0, 0.1);
+        assert_eq!(advance(&mut reuse, false, 2), Ok(2));
+        for expected in [2, 2, 3] {
+            reuse.update(1.0, 0.1);
+            assert_eq!(advance(&mut reuse, true, 3), Ok(expected));
+        }
+        reuse.update(1.0, 0.8);
+        assert_eq!(advance(&mut reuse, true, 4), Ok(4));
+    }
+
+    #[test]
     fn dense_solve_and_null_space() {
         let x = solve_dense(vec![vec![2.0, 1.0], vec![1.0, 3.0]], vec![3.0, 5.0]).unwrap();
         assert!((x[0] - 0.8).abs() < 1e-14 && (x[1] - 1.4).abs() < 1e-14);
@@ -682,6 +779,24 @@ mod tests {
             assert!((-v[0] - v[1] + v[2] + v[3]).abs() < 1e-14);
         }
         assert_eq!(rank(&[vec![1.0, 2.0], vec![2.0, 4.0]]), 1);
+    }
+
+    #[test]
+    fn dense_factor_reuses_multiple_row_pivots() {
+        let a = vec![
+            vec![1.0, 2.0, 0.0],
+            vec![4.0, 2.0, 1.0],
+            vec![2.0, 8.0, 2.0],
+        ];
+        let factor = DenseFactor::new(a).unwrap();
+        for (rhs, expected) in [
+            (vec![-3.0, 3.0, -8.0], [1.0, -2.0, 3.0]),
+            (vec![8.0, 13.0, 26.0], [2.0, 3.0, -1.0]),
+        ] {
+            for (x, expected) in factor.solve(rhs).unwrap().iter().zip(expected) {
+                assert!((x - expected).abs() < 1e-14);
+            }
+        }
     }
 
     #[test]

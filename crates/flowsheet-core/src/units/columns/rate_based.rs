@@ -27,6 +27,8 @@
 //! The unknowns of all segments are solved simultaneously by Newton's method
 //! with a finite-difference Jacobian assembled segment by segment.
 
+use std::cell::OnceCell;
+
 use property_packages::{EquilibriumPhase, PhaseProperties};
 use thermo_models::{DiffusivityModel, FULLER_MAX_PRESSURE_PA, RootSelection};
 use thermo_types::Phase;
@@ -40,7 +42,7 @@ use super::packing_data::{
 use super::sieve_tray::{SieveTrayOperatingPoint, SieveTrayRating};
 use super::stages::{Stage, StageCascade, StageFeed};
 use crate::MaterialStream;
-use crate::numerics::{Block, block_tridiagonal_solve, dense_pivot_floor, solve_dense};
+use crate::numerics::{Block, BlockTridiagonalFactor, DenseFactor, NewtonReuse, dense_pivot_floor};
 use crate::units::CalcContext;
 
 const ENTHALPY_SCALE: f64 = 10_000.0;
@@ -292,12 +294,8 @@ impl SegmentJacobian {
         matrix
     }
 
-    fn try_step<T>(
-        &self,
-        rhs: Vec<f64>,
-        mut accept: impl FnMut(&[f64]) -> Option<T>,
-    ) -> Result<Option<T>, String> {
-        if self.diagonal.len() > 1 {
+    fn factor(self) -> SegmentFactor {
+        let block = if self.diagonal.len() > 1 {
             // Same pivot floor as the baseline dense solve, without modifying
             // the row or variable scales. Dense pivoting can cross segments.
             let max_entry = [&self.lower, &self.diagonal, &self.upper]
@@ -306,18 +304,46 @@ impl SegmentJacobian {
                 .flatten()
                 .flatten()
                 .fold(0.0_f64, |m, v| m.max(v.abs()));
-            if let Some(step) = block_tridiagonal_solve(
-                &self.lower,
-                &self.diagonal,
+            BlockTridiagonalFactor::new(
+                self.lower.clone(),
+                self.diagonal.clone(),
                 &self.upper,
-                &rhs,
                 Some(dense_pivot_floor(max_entry)),
-            ) && let Some(next) = accept(&step)
-            {
-                return Ok(Some(next));
-            }
+            )
+        } else {
+            None
+        };
+        SegmentFactor {
+            jacobian: self,
+            block,
+            dense: OnceCell::new(),
         }
-        let step = solve_dense(self.dense(), rhs).ok_or("rate-based Jacobian is singular")?;
+    }
+}
+
+struct SegmentFactor {
+    jacobian: SegmentJacobian,
+    block: Option<BlockTridiagonalFactor>,
+    dense: OnceCell<Option<DenseFactor>>,
+}
+
+impl SegmentFactor {
+    fn try_step<T>(
+        &self,
+        rhs: Vec<f64>,
+        mut accept: impl FnMut(&[f64]) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        if let Some(step) = self.block.as_ref().and_then(|block| block.solve(&rhs))
+            && let Some(next) = accept(&step)
+        {
+            return Ok(Some(next));
+        }
+        let step = self
+            .dense
+            .get_or_init(|| DenseFactor::new(self.jacobian.dense()))
+            .as_ref()
+            .and_then(|dense| dense.solve(rhs))
+            .ok_or("rate-based Jacobian is singular")?;
         Ok(accept(&step))
     }
 }
@@ -886,6 +912,7 @@ impl RateColumn<'_, '_> {
 
     fn solve_at(&self, mut values: Vec<f64>, factor: f64) -> Result<(Vec<f64>, usize), String> {
         let mut current = self.evaluate(&values, factor)?;
+        let mut reuse = NewtonReuse::new();
         for iteration in 0..=MAX_ITERATIONS {
             let error = norm(&current.2);
             if error <= RESIDUAL_TOLERANCE {
@@ -895,29 +922,36 @@ impl RateColumn<'_, '_> {
                 break;
             }
             thermo_types::performance::Work::ColumnNewtonIteration.record();
-            thermo_types::performance::Work::ColumnJacobianBuild.record();
-            let jacobian = self.jacobian(&values, &current, factor)?;
-            let rhs = current.2.iter().map(|v| -v).collect();
-            let mut trial = values.clone();
-            let accepted = jacobian.try_step(rhs, |step| {
-                for backtrack in 0..30 {
-                    let scale = 0.5_f64.powi(backtrack);
-                    for ((t, v), d) in trial.iter_mut().zip(&values).zip(step) {
-                        *t = v + scale * d;
+            let search = |factorization: &SegmentFactor, target, trials| {
+                let rhs = current.2.iter().map(|v| -v).collect();
+                let mut trial = values.clone();
+                factorization.try_step(rhs, |step| {
+                    for backtrack in 0..trials {
+                        let scale = 0.5_f64.powi(backtrack);
+                        for ((t, v), d) in trial.iter_mut().zip(&values).zip(step) {
+                            *t = v + scale * d;
+                        }
+                        if let Ok(next) = self.evaluate(&trial, factor)
+                            && norm(&next.2) < target
+                        {
+                            return Some((trial.clone(), next));
+                        }
                     }
-                    if let Ok(next) = self.evaluate(&trial, factor)
-                        && norm(&next.2) < error
-                    {
-                        return Some(next);
-                    }
-                }
-                None
-            })?;
-            let Some(next) = accepted else {
-                return Err(format!(
-                    "rate-based line search stalled (scaled residual {error:.3e})"
-                ));
+                    None
+                })
             };
+            let (trial, next) = reuse.try_step(
+                |factorization| search(factorization, 0.5 * error, 1).ok().flatten(),
+                || {
+                    thermo_types::performance::Work::ColumnJacobianBuild.record();
+                    let factorization = self.jacobian(&values, &current, factor)?.factor();
+                    let next = search(&factorization, error, 30)?.ok_or_else(|| {
+                        format!("rate-based line search stalled (scaled residual {error:.3e})")
+                    })?;
+                    Ok::<_, String>((factorization, next))
+                },
+            )?;
+            reuse.update(error, norm(&next.2));
             values = trial;
             current = next;
         }
@@ -1563,6 +1597,7 @@ mod tests {
             jacobian.lower[1][0][0] = 1.0;
             let mut attempts = 0;
             let step = jacobian
+                .factor()
                 .try_step(vec![1.0, 5.0], |step| {
                     attempts += 1;
                     Some(step.to_vec())
@@ -1584,6 +1619,7 @@ mod tests {
         jacobian.lower[1][0][0] = 2.0;
         let mut attempts = 0;
         let step = jacobian
+            .factor()
             .try_step(vec![6.0, 12.0], |step| {
                 attempts += 1;
                 (attempts == 2).then(|| step.to_vec())
