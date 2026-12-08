@@ -19,7 +19,7 @@ use crate::dropdown::dropdown;
 use crate::editor::Editor;
 use crate::model_edit::embedded_interactions;
 use crate::property_analysis::PropertyAnalysis;
-use crate::ui_style::{SECTION_SPACE, section_heading};
+use crate::ui_style::SECTION_SPACE;
 use crate::units::{DisplayUnits, DisplayUnitsExt, Quantity, UnitDisplay, format_quantity};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -111,6 +111,27 @@ pub(crate) fn property_sections(ui: &mut Ui, current: &mut PropertiesSection, re
     }
 }
 
+pub(crate) fn property_section_picker(ui: &mut Ui, current: &mut PropertiesSection, reveal: bool) {
+    const ID: &str = "property_section_picker";
+    if let Some(selected) = crate::dropdown::standalone_dropdown(
+        ui,
+        ID,
+        "Property sections",
+        *current,
+        PropertiesSection::label,
+        PropertiesSection::ALL
+            .into_iter()
+            .map(|section| (section, None)),
+    ) {
+        *current = selected;
+        ui.request_repaint();
+    }
+    if reveal {
+        ui.memory_mut(|mem| mem.request_focus(crate::dropdown::trigger_id(ui, ID)));
+        ui.request_repaint();
+    }
+}
+
 pub(super) fn project_shortcuts(ui: &mut Ui, ed: &Editor) -> Option<ProjectAction> {
     let Some(package) = &ed.package else {
         ui.heading("Project");
@@ -149,94 +170,46 @@ pub(crate) fn project_properties(
     analysis: &mut PropertyAnalysis,
     utilities: &mut super::UtilityManager,
     reactions: &mut super::ReactionEditor,
-    selected: Option<PropertiesSection>,
-    reveal: Option<PropertiesSection>,
+    section: PropertiesSection,
+    reveal: bool,
 ) -> Option<ProjectAction> {
     use PropertiesSection::*;
 
-    ed.package.as_ref()?;
-    let column = [
-        Components,
-        PropertyModel,
-        ReferenceData,
-        PropertyAnalysis,
-        Utilities,
-        Reactions,
-    ];
-    let sections = selected
-        .as_ref()
-        .map_or(column.as_slice(), std::slice::from_ref);
-    let mut action = None;
-    for &section in sections {
-        if selected.is_some() {
-            ui.heading(RichText::new(section.label()).strong());
-            ui.add_space(SECTION_SPACE);
+    let package = ed.package.as_ref()?;
+    ui.heading(RichText::new(section.label()).strong());
+    ui.add_space(SECTION_SPACE);
+    match section {
+        Components => {
+            let edit = ui
+                .horizontal_wrapped(|ui| {
+                    ui.add(egui::Label::new(package.components.join(", ")).wrap());
+                    let command = CommandId::EditComponents.command();
+                    command.button(ui, command.label, None)
+                })
+                .inner;
+            reveal_control(&edit, reveal);
+            edit.clicked().then_some(ProjectAction::SelectionCommand(
+                CommandId::EditComponents,
+                edit,
+            ))
         }
-        let reveal = reveal == Some(section);
-        match section {
-            Components => {
-                let package = ed.package.as_ref()?;
-                if selected.is_none() {
-                    ui.heading(RichText::new(section.label()).strong());
-                }
-                let edit = ui
-                    .horizontal_wrapped(|ui| {
-                        ui.add(egui::Label::new(package.components.join(", ")).wrap());
-                        let command = CommandId::EditComponents.command();
-                        command.button(ui, command.label, None)
-                    })
-                    .inner;
-                reveal_control(&edit, reveal);
-                if edit.clicked() {
-                    action = Some(ProjectAction::SelectionCommand(
-                        CommandId::EditComponents,
-                        edit,
-                    ));
-                }
-            }
-            PropertyModel => {
-                if selected.is_none() {
-                    section_heading(ui, "Default property model");
-                }
-                action = property_model(ui, ed, reveal).or(action);
-            }
-            Reactions => {
-                if selected.is_none() {
-                    section_heading(ui, section.label());
-                }
-                action = reactions.show(ui, ed, reveal).or(action);
-            }
-            ReferenceData => {
-                if selected.is_none() {
-                    section_heading(ui, section.label());
-                }
-                reference_data(ui, ed);
-            }
-            PropertyAnalysis => {
-                let package = ed.package.as_ref()?;
-                let display = ed.display();
-                let cached = ed.package_cache.get(package);
-                if selected.is_none() {
-                    ui.add_space(SECTION_SPACE);
-                    show_project_section(ui, section.label(), reveal, |ui| {
-                        analysis.show(ui, display, &cached.built);
-                    });
-                } else {
-                    analysis.show(ui, display, &cached.built);
-                }
-            }
-            Utilities => {
-                if selected.is_none() {
-                    show_project_section(ui, section.label(), reveal, |ui| {
-                        utilities.show(ui, ed);
-                    });
-                } else {
-                    utilities.show(ui, ed);
-                }
-            }
+        PropertyModel => property_model(ui, ed, reveal),
+        Reactions => reactions.show(ui, ed, reveal),
+        ReferenceData => {
+            reference_data(ui, ed);
+            None
+        }
+        PropertyAnalysis => {
+            let display = ed.display();
+            let cached = ed.package_cache.get(package);
+            analysis.show(ui, display, &cached.built);
+            None
+        }
+        Utilities => {
+            utilities.show(ui, ed);
+            None
         }
     }
-    action
 }
 
 fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectAction> {
@@ -267,10 +240,6 @@ fn property_model(ui: &mut Ui, ed: &mut Editor, reveal: bool) -> Option<ProjectA
         "Interaction data"
     };
     ui.label(format!("{data_label} · {}", interaction_source(package)));
-    if let Some(status) = &ed.status {
-        ui.colored_label(crate::symbols::Theme::for_ui(ui).warning, status);
-    }
-
     let mut cutter = None;
     if ed.fs.units().any(|u| {
         matches!(

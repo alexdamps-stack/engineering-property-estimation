@@ -34,8 +34,8 @@ pub(crate) use messages::messages_tsv;
 pub(crate) use messages::{Message, MessageCounts, MessageFilter, MessageSeverity, messages_of};
 use project::project_shortcuts;
 pub(crate) use project::{
-    PropertiesSection, interaction_source, project_properties, project_section, property_sections,
-    show_project_section, units_dropdown,
+    PropertiesSection, interaction_source, project_properties, project_section,
+    property_section_picker, property_sections, show_project_section, units_dropdown,
 };
 pub(crate) use reaction::ReactionEditor;
 pub(crate) use spec::columns::{
@@ -487,21 +487,6 @@ pub(crate) fn bottom_panel(
         .inner;
     if focus_results == Some(BottomTab::Messages) {
         messages_tab.request_focus();
-    }
-    if let Some(status) = &ed.status
-        && ui
-            .horizontal(|ui| {
-                let dismiss = ui
-                    .small_button("×")
-                    .accessible_name("Dismiss status")
-                    .clicked();
-                let text = RichText::new(status).color(Theme::for_ui(ui).warning);
-                ui.add(Label::new(text).truncate());
-                dismiss
-            })
-            .inner
-    {
-        ed.status = None;
     }
     if *tab != BottomTab::Messages
         && let Some(SolveBlocker::Prerequisite(reason)) = ed.solve_blocker()
