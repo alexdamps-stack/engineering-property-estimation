@@ -6,6 +6,7 @@ use eframe::egui::{
     Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
+use crate::app::commands::Command;
 use crate::canvas::{self, Item};
 use crate::diagram::distance_to_segment;
 use crate::sankey_appearance::{Editor, color};
@@ -16,6 +17,9 @@ pub struct SankeyView {
     camera: Option<Camera>,
     show_returns: bool,
     reveal: bool,
+    zoom_request: Option<f32>,
+    hide_stage_details: bool,
+    focus_canvas: bool,
     appearance_editor: Editor,
 }
 
@@ -41,6 +45,36 @@ impl SankeyView {
         self.appearance_editor.open
     }
 
+    pub fn fit(&mut self) {
+        self.camera = None;
+        self.zoom_request = None;
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.zoom_request = Some(self.zoom_request.unwrap_or(1.0) * factor);
+    }
+
+    pub fn open_appearance(&mut self, opener: Option<egui::Id>) {
+        self.appearance_editor.open_from(opener);
+    }
+
+    pub fn toggle_returns(&mut self) {
+        self.show_returns = !self.show_returns;
+    }
+
+    pub fn show_returns(&self) -> bool {
+        self.show_returns
+    }
+
+    pub fn stage_details_visible(&self) -> bool {
+        !self.hide_stage_details
+    }
+
+    pub fn focus_canvas(&mut self) {
+        self.focus_canvas = true;
+    }
+
+    #[cfg(test)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -48,50 +82,95 @@ impl SankeyView {
         selected: &mut Option<Id>,
         appearance: &mut SankeyAppearance,
     ) -> Option<Action> {
+        self.show_with_stage(ui, chart, selected, appearance, false, false)
+            .0
+    }
+
+    pub fn show_with_stage(
+        &mut self,
+        ui: &mut Ui,
+        chart: &Chart,
+        selected: &mut Option<Id>,
+        appearance: &mut SankeyAppearance,
+        stage_selected: bool,
+        stage_on_side: bool,
+    ) -> (Option<Action>, Option<f32>) {
         if self.quantity != Some(chart.quantity) {
             self.quantity = Some(chart.quantity);
             self.camera = None;
             self.reveal = false;
         }
-        let mut zoom = 1.0;
+        let compact = ui.available_height() < 200.0;
         let mut export = None;
+        let mut open_balances = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{} · {}", chart.unit(), chart.status.label()));
-            ui.separator();
+            if !compact {
+                ui.label(format!("{} · {}", chart.unit(), chart.status.label()));
+                ui.separator();
+            }
             ui.add_enabled_ui(!chart.blocks.is_empty(), |ui| {
                 if ui
-                    .button("Fit")
+                    .button(Command::Fit.label())
                     .on_hover_text("Fit the diagram to the canvas")
                     .clicked()
                 {
-                    self.camera = None;
+                    self.fit();
                 }
-                if zoom_button(ui, "−", "Zoom out").clicked() {
-                    zoom = 0.8;
+                if zoom_button(ui, "−", Command::ZoomOut.label()).clicked() {
+                    self.zoom_by(0.8);
                 }
-                if zoom_button(ui, "+", "Zoom in").clicked() {
-                    zoom = 1.25;
+                if zoom_button(ui, "+", Command::ZoomIn.label()).clicked() {
+                    self.zoom_by(1.25);
                 }
                 if chart.ribbons.iter().any(|ribbon| ribbon.is_return) {
-                    ui.toggle_value(&mut self.show_returns, "Returns")
+                    ui.toggle_value(&mut self.show_returns, Command::Returns.label())
                         .on_hover_text("Highlight ribbons routed back to an earlier column");
                 }
                 self.choose_item(ui, chart, selected);
             });
             ui.separator();
-            let appearance = ui.button("Appearance…");
-            if appearance.clicked() {
-                self.appearance_editor.open_from(appearance.id);
+            if stage_selected {
+                let mut visible = self.stage_details_visible();
+                let toggle = ui.toggle_value(&mut visible, "Stage details");
+                if toggle.changed() {
+                    self.hide_stage_details = !visible;
+                    toggle.request_focus();
+                    ui.request_repaint();
+                }
             }
-            let svg = engineering_desktop_style::commands::command_button(
-                ui,
-                crate::app::commands::Command::ExportSvg.label(),
-                None,
-                crate::app::commands::svg_disabled(chart),
-                false,
-                false,
-            );
-            export = svg.clicked().then_some(svg.id);
+            if compact {
+                let menu = ui.menu_button("Chart options", |ui| {
+                    ui.label(format!("{} · {}", chart.unit(), chart.status.label()));
+                    if let Some(reason) = chart.export_blocker() {
+                        ui.label(reason);
+                        if ui.link("Open Balances").clicked() {
+                            open_balances = true;
+                            ui.close();
+                        }
+                    }
+                    energy_legend(ui, chart);
+                    ui.separator();
+                    let appearance = ui.button(Command::SankeyAppearance.label());
+                    let export = export_button(ui, chart, true);
+                    if appearance.clicked() {
+                        ui.close();
+                    }
+                    (appearance.clicked(), export.clicked())
+                });
+                if let Some((appearance, svg)) = menu.inner {
+                    if appearance {
+                        self.open_appearance(Some(menu.response.id));
+                    }
+                    export = svg.then_some(menu.response.id);
+                }
+            } else {
+                let appearance = ui.button(Command::SankeyAppearance.label());
+                if appearance.clicked() {
+                    self.open_appearance(Some(appearance.id));
+                }
+                let svg = export_button(ui, chart, false);
+                export = svg.clicked().then_some(svg.id);
+            }
         });
         let previous_spacing = appearance.spacing;
         if self.appearance_editor.show(ui, appearance) {
@@ -100,57 +179,62 @@ impl SankeyView {
             }
             ui.ctx().request_repaint();
         }
-        if chart.blocks.is_empty() {
+        if chart.blocks.is_empty() && !stage_selected {
             ui.label(chart.export_blocker().unwrap_or("No flows to plot."));
-            return if ui.link("Open Block Flow").clicked() {
+            let action = if ui.link("Open Block Flow").clicked() {
                 Some(Action::OpenBlockFlow)
             } else if ui.link("Open Balances").clicked() {
                 Some(Action::OpenBalances)
             } else {
                 None
             };
+            return (action, None);
         }
-        let open_balances = chart.export_blocker().is_some_and(|reason| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(reason);
-                ui.link("Open Balances").clicked()
-            })
-            .inner
-        });
-        let appearance = chart.appearance();
-        if chart.quantity == Quantity::Energy && appearance.show_legend {
-            ui.horizontal_wrapped(|ui| {
-                for kind in chart.energy_kinds() {
-                    let label = EnergyKind::legend_entry(kind);
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        ui.painter().rect_filled(
-                            rect.shrink2(vec2(0.0, 3.0)),
-                            2.0,
-                            color(
-                                appearance,
-                                SankeyColor::for_ribbon(chart.quantity, kind),
-                                ui.visuals().dark_mode,
-                            ),
-                        );
-                        ui.label(label);
-                    });
-                }
+        if !compact {
+            open_balances = chart.export_blocker().is_some_and(|reason| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(reason);
+                    ui.link("Open Balances").clicked()
+                })
+                .inner
             });
+            energy_legend(ui, chart);
         }
-        self.canvas(ui, chart, selected, zoom);
-        ui.separator();
-        let open_block_flow = egui::ScrollArea::vertical()
-            .id_salt("sankey_details")
-            .show(ui, |ui| self.details(ui, chart, selected))
-            .inner;
-        if open_balances {
+        let available = ui
+            .available_height()
+            .min(ui.clip_rect().bottom() - ui.next_widget_position().y)
+            .max(0.0);
+        let bottom_stage = stage_selected && !stage_on_side;
+        let stage_height =
+            (bottom_stage && self.stage_details_visible()).then(|| (available * 0.42).min(180.0));
+        let summary_height: f32 =
+            if bottom_stage || (stage_selected && !self.stage_details_visible()) {
+                0.0
+            } else if chart.quantity == Quantity::Mass {
+                69.0
+            } else {
+                114.0
+            };
+        let reserved = stage_height.unwrap_or(0.0) + summary_height.min(available * 0.46);
+        let spacing = ui.spacing().item_spacing.y * 2.0 + 1.0;
+        let canvas_height = (available - reserved - spacing).max(24.0);
+        let zoom = self.zoom_request.take().unwrap_or(1.0);
+        self.canvas(ui, chart, selected, zoom, canvas_height);
+        let open_block_flow = summary_height > 0.0 && {
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt("sankey_details")
+                .show(ui, |ui| self.details(ui, chart, selected))
+                .inner
+        };
+        let action = if open_balances {
             Some(Action::OpenBalances)
         } else if open_block_flow {
             Some(Action::OpenBlockFlow)
         } else {
             export.map(Action::Export)
-        }
+        };
+        (action, stage_height)
     }
 
     fn choose_item(&mut self, ui: &mut Ui, chart: &Chart, selected: &mut Option<Id>) {
@@ -218,15 +302,15 @@ impl SankeyView {
         });
     }
 
-    fn canvas(&mut self, ui: &mut Ui, chart: &Chart, selected: &mut Option<Id>, zoom: f32) {
-        let detail_height = match chart.quantity {
-            Quantity::Mass => 69.0,
-            Quantity::Energy => 114.0,
-        };
-        let size = vec2(
-            ui.available_width(),
-            (ui.available_height() - detail_height).max(64.0),
-        );
+    fn canvas(
+        &mut self,
+        ui: &mut Ui,
+        chart: &Chart,
+        selected: &mut Option<Id>,
+        zoom: f32,
+        height: f32,
+    ) {
+        let size = vec2(ui.available_width(), height);
         let canvas_id = ui.make_persistent_id("sankey_canvas");
         let (_, canvas) = ui.allocate_space(size);
         let mut items: Vec<_> = chart
@@ -268,6 +352,9 @@ impl SankeyView {
             self.reveal |= canvas::navigate(ui, canvas_id, &items, selected);
         }
         let response = ui.interact(canvas, canvas_id, Sense::click_and_drag());
+        if std::mem::take(&mut self.focus_canvas) {
+            response.request_focus();
+        }
         let painter = ui.painter().with_clip_rect(canvas);
         let bounds = Rect::from_min_size(Pos2::ZERO, vec2(chart.width, chart.height));
         let fit = Camera::fit(canvas, bounds);
@@ -340,7 +427,7 @@ impl SankeyView {
         canvas::describe(ui, &response, "Sankey canvas", &items, *selected);
     }
 
-    fn details(&mut self, ui: &mut Ui, chart: &Chart, selected: &mut Option<Id>) -> bool {
+    pub fn details(&mut self, ui: &mut Ui, chart: &Chart, selected: &mut Option<Id>) -> bool {
         let Some(id) = *selected else {
             ui.weak("Select a block or flow. Tab moves between items. Arrow keys pan, + and − zoom, and Home fits the chart.");
             return false;
@@ -430,6 +517,40 @@ impl SankeyView {
             open_block_flow = ui.link("Open in Block Flow").clicked();
         }
         open_block_flow
+    }
+}
+
+fn export_button(ui: &mut Ui, chart: &Chart, menu: bool) -> Response {
+    engineering_desktop_style::commands::command_button(
+        ui,
+        Command::ExportSvg.label(),
+        None,
+        crate::app::commands::svg_disabled(chart),
+        menu,
+        false,
+    )
+}
+
+fn energy_legend(ui: &mut Ui, chart: &Chart) {
+    let appearance = chart.appearance();
+    if chart.quantity == Quantity::Energy && appearance.show_legend {
+        ui.horizontal_wrapped(|ui| {
+            for kind in chart.energy_kinds() {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        rect.shrink2(vec2(0.0, 3.0)),
+                        2.0,
+                        color(
+                            appearance,
+                            SankeyColor::for_ribbon(chart.quantity, kind),
+                            ui.visuals().dark_mode,
+                        ),
+                    );
+                    ui.label(EnergyKind::legend_entry(kind));
+                });
+            }
+        });
     }
 }
 
@@ -1123,7 +1244,7 @@ mod tests {
         assert!(harness.state().0.camera.unwrap().center.x < zoomed.center.x);
         assert_eq!(harness.state().1, Some(ribbon.id));
 
-        harness.get_by_label("Fit").click();
+        harness.get_by_label("Fit diagram").click();
         harness.run();
         assert!(harness.state().0.camera.is_none());
 

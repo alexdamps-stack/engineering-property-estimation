@@ -101,6 +101,7 @@ pub struct App {
     scale_applied: bool,
     diagram: diagram::DiagramView,
     sankey: sankey::SankeyView,
+    stage_pane: Option<(Id, bool, egui::Rect)>,
     pending: Option<Action>,
     pending_focus: DialogFocus,
     restore_focus: Option<DialogFocus>,
@@ -136,6 +137,7 @@ impl App {
             scale_applied: false,
             diagram: diagram::DiagramView::default(),
             sankey: sankey::SankeyView::default(),
+            stage_pane: None,
             pending: None,
             pending_focus: DialogFocus::default(),
             restore_focus: None,
@@ -355,6 +357,15 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         self.command_menus(ui);
+        let views = [
+            Command::Diagram,
+            Command::Mass,
+            Command::Energy,
+            Command::Table,
+        ];
+        if self.sankey_quantity().is_some() && ui.ctx().content_rect().height() < 340.0 {
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             self.fallback_focus = Some(self.command_button(ui, Command::New, false).id);
             for command in [Command::Open, Command::Save, Command::Undo, Command::Redo] {
@@ -374,12 +385,7 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            for command in [
-                Command::Diagram,
-                Command::Mass,
-                Command::Energy,
-                Command::Table,
-            ] {
+            for command in views {
                 self.command_button(ui, command, false);
             }
             ui.separator();
@@ -394,16 +400,12 @@ impl App {
             self.command_button(ui, command, false);
         }
         ui.menu_button("Place on diagram", |ui| {
-            for (role, label) in [
-                (Role::Process, "Place process block"),
-                (Role::Source, "Place source"),
-                (Role::Sink, "Place sink"),
+            for command in [
+                Command::PlaceProcess,
+                Command::PlaceSource,
+                Command::PlaceSink,
             ] {
-                if ui.button(label).clicked() {
-                    self.diagram.place(diagram::Placement::Block(role));
-                    self.view = View::Diagram;
-                    ui.close();
-                }
+                self.command_button(ui, command, true);
             }
         });
         ui.separator();
@@ -446,25 +448,6 @@ impl App {
                 .on_hover_text("Use this basis for every manual material energy value. Review those values whenever you change the reference.");
             self.command_button(ui, Command::Properties, false);
         }
-    }
-
-    fn layout_menu(&mut self, ui: &mut Ui) {
-        ui.separator();
-        ui.menu_button("Workspace layout", |ui| {
-            for (preset, name) in [
-                (Layout::DRAW, "Draw"),
-                (Layout::REVIEW, "Review"),
-                (Layout::CANVAS_ONLY, "Canvas only"),
-            ] {
-                if ui.selectable_label(self.layout == preset, name).clicked() {
-                    self.layout = preset;
-                    ui.close();
-                }
-            }
-            ui.separator();
-            ui.checkbox(&mut self.layout.palette, "Show palette");
-            ui.checkbox(&mut self.layout.inspector, "Show inspector");
-        });
     }
 
     fn insert_block(&mut self, role: Role, position: [f32; 2]) -> Result<Id, String> {
@@ -573,7 +556,7 @@ impl App {
                 .labelled_by(label.id);
             for quantity in [Quantity::Mass, Quantity::Energy] {
                 if let Some(balance) = evaluation.block(quantity, id) {
-                    show_balance(ui, quantity, balance);
+                    show_balance(ui, quantity, balance, None);
                 }
                 for (direction, port) in evaluation.missing_ports(quantity, id) {
                     ui.label(format!(
@@ -842,6 +825,10 @@ impl App {
     fn table(&mut self, ui: &mut Ui, evaluation: &Evaluation) {
         let units = &self.document.display_units;
         let decimal = decimal(ui);
+        let figures = self.preferences.table_figures;
+        let grid_value = |quantity, value, decimals| {
+            units.format_grid_value(quantity, value, decimal, decimals, figures)
+        };
         ui.horizontal_wrapped(|ui| {
             for quantity in [Quantity::Mass, Quantity::Energy] {
                 if quantity == Quantity::Mass || self.document.energy_enabled {
@@ -858,10 +845,18 @@ impl App {
         });
         ui.heading("Plant boundary");
         for quantity in [Quantity::Mass, Quantity::Energy] {
-            show_balance(ui, quantity, evaluation.boundary(quantity));
+            show_balance(ui, quantity, evaluation.boundary(quantity), Some(figures));
         }
         ui.separator();
         if !evaluation.energy_boundary_rates().is_empty() {
+            let decimals = units.grid_decimals(
+                Quantity::Energy,
+                evaluation
+                    .energy_boundary_rates()
+                    .iter()
+                    .flat_map(|row| [row.inlet, row.outlet].into_iter().flatten()),
+                figures,
+            );
             ui.collapsing("Boundary energy by type", |ui| {
                 egui::Grid::new("boundary_energy_types")
                     .striped(true)
@@ -879,7 +874,7 @@ impl App {
                             for rate in [row.inlet, row.outlet] {
                                 ui.label(rate.map_or_else(
                                     || "Incomplete".into(),
-                                    |value| units.format_value(Quantity::Energy, value, decimal),
+                                    |value| grid_value(Quantity::Energy, value, decimals),
                                 ));
                             }
                             ui.end_row();
@@ -897,7 +892,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     for quantity in [Quantity::Mass, Quantity::Energy] {
                         if let Some(balance) = evaluation.stage(quantity, stage.id) {
-                            ui.vertical(|ui| show_balance(ui, quantity, balance));
+                            ui.vertical(|ui| show_balance(ui, quantity, balance, Some(figures)));
                         }
                     }
                 });
@@ -943,6 +938,18 @@ impl App {
                 });
         }
         ui.heading("Flows");
+        let flow_decimals = [Quantity::Mass, Quantity::Energy].map(|quantity| {
+            let rates = self.document.flows.iter().filter_map(|flow| {
+                if quantity == Quantity::Energy
+                    && let Some(duty) = evaluation.linked_utility_duty(flow.id)
+                {
+                    duty.declared.value()
+                } else {
+                    evaluation.rate(quantity, flow.id).value()
+                }
+            });
+            units.grid_decimals(quantity, rates, figures)
+        });
         egui::Grid::new("balance_flows")
             .striped(true)
             .show(ui, |ui| {
@@ -957,7 +964,10 @@ impl App {
                     if ui.link(format!("{} · #{}", flow.name, flow.id)).clicked() {
                         inspect = Some(flow.id);
                     }
-                    for quantity in [Quantity::Mass, Quantity::Energy] {
+                    for (quantity, decimals) in [Quantity::Mass, Quantity::Energy]
+                        .into_iter()
+                        .zip(flow_decimals)
+                    {
                         if quantity == Quantity::Energy
                             && let Some(duty) = evaluation.linked_utility_duty(flow.id)
                         {
@@ -967,7 +977,12 @@ impl App {
                                         .utility_accounting_with(flow, units, decimal)
                                         .unwrap_or_default(),
                                 );
-                                if duty.declared.value().is_none() {
+                                if let Some(value) = duty.declared.value() {
+                                    ui.label(format!(
+                                        "Declared duty {}",
+                                        grid_value(quantity, value, decimals)
+                                    ));
+                                } else {
                                     ui.label(evaluation.rate_diagnostic(quantity, flow.id));
                                 }
                             });
@@ -976,7 +991,7 @@ impl App {
                         let rate = evaluation.rate(quantity, flow.id);
                         ui.label(rate.value().map_or_else(
                             || evaluation.rate_diagnostic(quantity, flow.id),
-                            |value| units.format_value(quantity, value, decimal),
+                            |value| grid_value(quantity, value, decimals),
                         ));
                     }
                     if self.document.energy_enabled {
@@ -1173,7 +1188,7 @@ impl eframe::App for App {
                 }
             }
         });
-        let viewing_sankey = matches!(self.view, View::Mass | View::Energy);
+        let viewing_sankey = self.sankey_quantity().is_some();
         let panel_width = ctx.content_rect().width();
         if !viewing_sankey && self.layout.palette {
             Panel::left("tools")
@@ -1195,20 +1210,34 @@ impl eframe::App for App {
                         .show(ui, |ui| self.inspector(ui, &evaluation));
                 });
         }
-        if viewing_sankey
-            && let Some(id) = self
-                .selected
-                .filter(|&id| self.document.stage(id).is_some())
+        let stage = self
+            .selected
+            .filter(|&id| viewing_sankey && self.document.stage(id).is_some());
+        let stage_on_side = panel_width >= 650.0;
+        let stage_visible = stage.filter(|_| self.sankey.stage_details_visible());
+        let new_pane = stage_visible.map(|id| (id, stage_on_side));
+        if let Some((id, side, rect)) = self.stage_pane.take()
+            && new_pane != Some((id, side))
+            && viewing_sankey
+            && ctx
+                .memory(|mem| mem.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| rect.intersects(response.rect))
         {
-            Panel::right("stage_details")
+            self.sankey.focus_canvas();
+        }
+        if let Some(id) = stage_visible.filter(|_| stage_on_side) {
+            let pane = Panel::right("stage_details")
                 .default_size(258.0)
+                .max_size(panel_width * 0.40)
                 .show(ui, |ui| {
                     ScrollArea::vertical().show(ui, |ui| self.stage_details(ui, &evaluation, id));
                 });
+            self.stage_pane = Some((id, true, pane.response.rect));
         }
         egui::CentralPanel::default().show(ui, |ui| match self.view {
             View::Diagram => {
-                let (response, action) = diagram::draw_bfd(
+                let (response, action, menu) = diagram::draw_bfd(
                     ui,
                     &mut self.document,
                     &evaluation,
@@ -1219,7 +1248,7 @@ impl eframe::App for App {
                     self.diagram_action(action);
                     ui.request_repaint();
                 }
-                self.diagram_menu(&response);
+                self.diagram_menu(&response, menu);
             }
             View::Mass | View::Energy => {
                 let quantity = if self.view == View::Mass {
@@ -1229,12 +1258,35 @@ impl eframe::App for App {
                 };
                 let chart = Chart::new(&self.document, &evaluation, quantity)
                     .with_decimal(self.preferences.decimal.resolve());
-                match self.sankey.show(
+                let (mut action, stage_height) = self.sankey.show_with_stage(
                     ui,
                     &chart,
                     &mut self.selected,
                     &mut self.document.sankey_appearance,
-                ) {
+                    stage.is_some(),
+                    stage_on_side,
+                );
+                if let Some(id) = stage.filter(|&id| self.selected == Some(id))
+                    && let Some(height) = stage_height
+                {
+                    ui.separator();
+                    let pane = ScrollArea::vertical()
+                        .id_salt("stage_details_bottom")
+                        .max_height(height)
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.stage_details(ui, &evaluation, id);
+                            ui.separator();
+                            self.selected == Some(id)
+                                && self.sankey.details(ui, &chart, &mut self.selected)
+                        });
+                    if pane.inner {
+                        action = Some(sankey::Action::OpenBlockFlow);
+                    }
+                    self.stage_pane = Some((id, false, pane.inner_rect));
+                }
+                match action {
                     Some(sankey::Action::Export(opener)) => self.execute(
                         Command::ExportSvg,
                         &ctx,
@@ -1664,19 +1716,32 @@ fn property_readout_status(
     }
 }
 
-fn show_balance(ui: &mut Ui, quantity: Quantity, balance: Balance) {
+fn show_balance(ui: &mut Ui, quantity: Quantity, balance: Balance, grid_figures: Option<u8>) {
     let units = project_units(ui);
     let decimal = decimal(ui);
     ui.strong(format!("{} · {}", quantity.label(), balance.status.label()));
     if balance.status == Status::Empty {
         return;
     }
-    for (label, value) in [("In", balance.inlet), ("Out", balance.outlet)] {
+    let rates = [balance.inlet, balance.outlet];
+    let precision = grid_figures.map(|figures| {
+        (
+            units.grid_decimals(quantity, rates.into_iter().flatten(), figures),
+            figures,
+        )
+    });
+    for (label, value) in ["In", "Out"].into_iter().zip(rates) {
         if let Some(value) = value {
-            ui.label(format!(
-                "{label}  {}",
+            let reading = if let Some((decimals, figures)) = precision {
+                format!(
+                    "{} {}",
+                    units.format_grid_value(quantity, value, decimal, decimals, figures),
+                    units.rate_symbol(quantity)
+                )
+            } else {
                 units.format_rate(quantity, value, decimal)
-            ));
+            };
+            ui.label(format!("{label}  {reading}"));
         }
     }
     if let Some(residual) = balance.residual {
@@ -1695,6 +1760,167 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn diagram_context_menus_support_keyboard_and_accesskit_targets() {
+        use egui::accesskit::{Action, ActionRequest, Role as AccessRole};
+
+        let mut document = Document::example();
+        let members = document
+            .blocks
+            .iter()
+            .filter(|block| block.role == Role::Process)
+            .map(|block| block.id)
+            .collect();
+        let stage = document.add_stage("Process".into(), members).unwrap();
+        let source = document
+            .blocks
+            .iter()
+            .find(|block| block.role == Role::Source)
+            .unwrap();
+        let source_label = format!("{} · Source block · #{}", source.name, source.id);
+        let source = source.id;
+        let feed = document
+            .flows
+            .iter()
+            .find(|flow| flow.name == "Feed")
+            .unwrap()
+            .id;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(document.clone(), None, true);
+                app
+            });
+        for (target, modifiers, key, menu, action) in [
+            (
+                None,
+                egui::Modifiers::SHIFT,
+                egui::Key::F10,
+                "Canvas context menu",
+                "Add source",
+            ),
+            (
+                Some(source),
+                egui::Modifiers::NONE,
+                egui::Key::Menu,
+                "Block context menu",
+                "Delete selected",
+            ),
+            (
+                Some(stage),
+                egui::Modifiers::SHIFT,
+                egui::Key::F10,
+                "Stage context menu",
+                "Expand stage",
+            ),
+            (
+                Some(feed),
+                egui::Modifiers::NONE,
+                egui::Key::Menu,
+                "Flow context menu",
+                "Delete selected",
+            ),
+        ] {
+            h.state_mut().selected = target;
+            h.get_by_label("Block Flow canvas").focus();
+            h.run();
+            h.key_press_modifiers(modifiers, key);
+            h.run();
+            h.get_by_role_and_label(AccessRole::Menu, menu)
+                .get_by_role_and_label(AccessRole::MenuItem, action);
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(h.query_by_label(menu).is_none());
+            assert!(h.get_by_label("Block Flow canvas").is_focused());
+            assert_eq!(h.state().selected, target);
+        }
+        let node = h
+            .get_by_role_and_label(AccessRole::Button, &source_label)
+            .accesskit_node();
+        assert!(node.data().supports_action(Action::ShowContextMenu));
+        let (target_node, target_tree) = node.locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::ShowContextMenu,
+            target_node,
+            target_tree,
+            data: None,
+        }));
+        h.run();
+        h.get_by_role_and_label(AccessRole::Menu, "Block context menu");
+        assert_eq!(h.state().selected, Some(source));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.get_by_label("Block Flow canvas").is_focused());
+    }
+
+    #[test]
+    fn sankey_stage_details_keep_the_chart_and_focus_at_high_scale() {
+        use engineering_desktop_style::{preferences::Density, theme::ThemePreset};
+        let mut document = Document::example();
+        let members = document
+            .blocks
+            .iter()
+            .filter(|block| block.role == Role::Process)
+            .map(|block| block.id)
+            .collect();
+        let stage = document.add_stage("Process".into(), members).unwrap();
+        for theme in std::iter::once(None).chain(ThemePreset::ALL.into_iter().map(Some)) {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(800.0, 530.0))
+                .build_eframe(|_| {
+                    let mut app = App::new(None);
+                    app.replace(document.clone(), None, true);
+                    app.preferences.theme = theme;
+                    app.preferences.appearance.scale = 200;
+                    app.preferences.appearance.density = Density::Comfortable;
+                    app.selected = Some(stage);
+                    app.view = View::Energy;
+                    app
+                });
+            h.run();
+            assert_eq!(h.ctx.zoom_factor(), 2.0);
+            let (_, side, pane) = h.state().stage_pane.unwrap();
+            assert!(!side);
+            let chart = h.get_by_label("Sankey canvas").rect();
+            let screen = h.ctx.content_rect();
+            assert!(screen.contains_rect(chart), "{chart:?} vs {screen:?}");
+            assert!(screen.contains_rect(pane), "{pane:?} vs {screen:?}");
+            assert!(
+                chart.height() >= 48.0 && pane.height() >= 28.0,
+                "{chart:?}, {pane:?}"
+            );
+            h.get_by_label("Zoom in").focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            h.get_by_label("Stage details").focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert!(h.state().stage_pane.is_none());
+            assert!(h.get_by_label("Stage details").is_focused());
+            assert_eq!(h.state().selected, Some(stage));
+            assert!(h.get_by_label("Sankey canvas").rect().height() > chart.height());
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert!(h.state().stage_pane.is_some());
+            assert_eq!(h.state().selected, Some(stage));
+            h.set_size(egui::vec2(750.0, 500.0)).run();
+            assert!(h.state().stage_pane.unwrap().1);
+            h.get_by_role_and_label(egui::Role::Link, "Preheat · #3")
+                .focus();
+            h.run();
+            assert!(
+                h.get_by_role_and_label(egui::Role::Link, "Preheat · #3")
+                    .is_focused()
+            );
+            h.set_size(screen.size()).run();
+            assert!(!h.state().stage_pane.unwrap().1);
+            assert!(h.get_by_label("Sankey canvas").is_focused());
+        }
+    }
 
     #[test]
     fn stage_commands_group_undo_and_switch_both_canvases() {
@@ -2086,6 +2312,7 @@ mod tests {
         harness.run();
         for (setting, choice) in [
             ("Decimal separator", "Comma (,)"),
+            ("Result table significant figures", "3"),
             ("CSV format", "Match decimal preference"),
             ("Project unit set", "SI"),
             ("Mass flow", "t/h"),
@@ -2138,7 +2365,8 @@ mod tests {
         harness.get_by_label("Balance Table").click();
         harness.run();
         harness.get_by_label("Mass (t/h)");
-        assert!(harness.query_all_by_label("1,8").next().is_some());
+        assert!(harness.query_all_by_label("1,80").next().is_some());
+        harness.get_by_label("In  195000 W");
         harness.get_by_label("Mass Sankey").click();
         harness.run();
         harness.get_by_label("t/h · Closed");
@@ -2146,6 +2374,7 @@ mod tests {
         eframe::App::save(harness.state_mut(), &mut storage);
         let reopened = App::new(None).with_saved_workspace_layout(Some(&storage));
         assert_eq!(reopened.preferences.decimal, DecimalPreference::Comma);
+        assert_eq!(reopened.preferences.table_figures, 3);
         assert!(reopened.preferences.localized_csv);
     }
 
@@ -2934,6 +3163,69 @@ mod tests {
     }
 
     #[test]
+    fn placement_and_view_commands_work_without_the_palette() {
+        use egui::accesskit::Role as AccessRole;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1240.0, 770.0))
+            .build_eframe(|_| {
+                let mut app = App::new(None);
+                app.replace(Document::example(), None, true);
+                app.layout = Layout::CANVAS_ONLY;
+                app
+            });
+        h.get_by_label("Insert").click();
+        h.run();
+        h.get_by_role_and_label(AccessRole::MenuItem, "Place sink")
+            .click();
+        h.run();
+        h.get_by_label("Click the diagram to place Sink.");
+
+        fn search(h: &mut Harness<'_, App>, query: &str) {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+            h.run();
+            h.event(egui::Event::Text(query.into()));
+            h.run();
+        }
+
+        h.key_press(egui::Key::Escape);
+        h.run();
+        search(&mut h, "Place source");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.get_by_label("Click the diagram to place Source.");
+        h.get_by_label("Mass Sankey").click();
+        h.run();
+        let feed = "Feed · Source block · #1";
+        let fitted = h.get_by_label(feed).rect();
+        search(&mut h, "Zoom in");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.state().view == View::Mass);
+        assert_ne!(h.get_by_label(feed).rect(), fitted);
+        search(&mut h, "Fit diagram");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.get_by_label(feed).rect(), fitted);
+        search(&mut h, "Appearance");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.get_by_role_and_label(AccessRole::Dialog, "Sankey appearance");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        h.get_by_label("Balance Table").click();
+        h.run();
+        search(&mut h, "Fit diagram");
+        let row = h
+            .get_by_role_and_label(AccessRole::Dialog, "Command search")
+            .get_by_label("Fit diagram");
+        assert!(row.accesskit_node().is_disabled());
+        assert_eq!(
+            row.accesskit_node().description().as_deref(),
+            Some("Open Block Flow or a Sankey to adjust the view.")
+        );
+    }
+
+    #[test]
     fn unavailable_commands_explain_how_to_enable_them() {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1240.0, 770.0))
@@ -3143,7 +3435,7 @@ mod tests {
 
         harness.get_by_label("Balance Table").click();
         harness.run();
-        harness.get_by_label("107.5");
+        harness.get_by_label("107.50");
     }
 
     #[test]

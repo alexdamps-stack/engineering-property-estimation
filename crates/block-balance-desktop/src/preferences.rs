@@ -6,14 +6,26 @@ use engineering_desktop_style::{
     preferences::{Appearance, preferences_dialog, show_appearance},
     theme::ThemePreset,
 };
-use engineering_units::{DecimalPreference, DisplayUnits, DisplayUnitsExt};
+use engineering_units::{DEFAULT_TABLE_FIGURES, DecimalPreference, DisplayUnits, DisplayUnitsExt};
 
-#[derive(Default)]
 pub struct Preferences {
     pub theme: Option<ThemePreset>,
     pub appearance: Appearance,
     pub decimal: DecimalPreference,
     pub localized_csv: bool,
+    pub table_figures: u8,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: None,
+            appearance: Appearance::default(),
+            decimal: DecimalPreference::default(),
+            localized_csv: false,
+            table_figures: DEFAULT_TABLE_FIGURES,
+        }
+    }
 }
 
 impl Preferences {
@@ -27,6 +39,10 @@ impl Preferences {
             localized_csv: storage
                 .and_then(|storage| eframe::get_value(storage, "block_flow_localized_csv"))
                 .unwrap_or_default(),
+            table_figures: storage
+                .and_then(|storage| eframe::get_value::<u8>(storage, "block_flow_table_figures"))
+                .filter(|figures| (3..=8).contains(figures))
+                .unwrap_or(DEFAULT_TABLE_FIGURES),
         }
     }
 
@@ -35,6 +51,7 @@ impl Preferences {
         self.appearance.save(storage);
         eframe::set_value(storage, "block_flow_decimal", &self.decimal);
         eframe::set_value(storage, "block_flow_localized_csv", &self.localized_csv);
+        eframe::set_value(storage, "block_flow_table_figures", &self.table_figures);
     }
 
     pub fn show(
@@ -94,6 +111,18 @@ impl Preferences {
                     DecimalPreference::ALL.map(|value| (value, None)),
                 ) {
                     self.decimal = decimal;
+                    ui.ctx().request_repaint();
+                }
+                ui.end_row();
+                if let Some(figures) = dropdown(
+                    ui,
+                    "table_figures",
+                    "Result table significant figures",
+                    self.table_figures,
+                    |figures| figures.to_string(),
+                    (3..=8).map(|figures| (figures, None)),
+                ) {
+                    self.table_figures = figures;
                     ui.ctx().request_repaint();
                 }
                 ui.end_row();
