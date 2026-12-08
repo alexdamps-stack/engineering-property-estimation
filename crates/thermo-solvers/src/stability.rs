@@ -3,6 +3,7 @@
 //! absence of negative values among finite trials is evidence, not proof, of
 //! global stability.
 use crate::equilibrium_model::EquilibriumModel;
+use crate::flash::dominant_eigenvalue_step;
 use thermo_models::{CubicModel, RootSelection};
 use thermo_types::{CalculationError as Error, Pressure, Temperature};
 
@@ -65,6 +66,8 @@ impl StabilityOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrialInitialization {
+    /// Trial composition carried over from a preceding cubic PH or PS sample.
+    PreviousSample,
     /// W_i = z_i K_i with Wilson K.
     WilsonVapor,
     /// W_i = z_i / K_i with Wilson K.
@@ -171,6 +174,16 @@ pub(crate) fn assess_stability_impl<M: EquilibriumModel>(
     pressure: Pressure,
     options: StabilityOptions,
 ) -> Result<StabilityAssessment, Error> {
+    assess_stability_seeded(model, temperature, pressure, options, None)
+}
+
+pub(crate) fn assess_stability_seeded<M: EquilibriumModel>(
+    model: &M,
+    temperature: Temperature,
+    pressure: Pressure,
+    options: StabilityOptions,
+    seed: Option<&[f64]>,
+) -> Result<StabilityAssessment, Error> {
     let z = model.fractions();
     let active: Vec<usize> = (0..z.len()).filter(|i| z[*i] > 0.0).collect();
     let feed = model.ln_fugacity(temperature, pressure, RootSelection::MinimumGibbs)?;
@@ -185,15 +198,36 @@ pub(crate) fn assess_stability_impl<M: EquilibriumModel>(
     if active.len() < 2 {
         return Ok(assessment);
     }
-    let d: Vec<f64> = (0..z.len())
-        .map(|i| {
-            if z[i] > 0.0 {
-                z[i].ln() + feed.ln_fugacity_coefficients[i]
-            } else {
-                0.0
-            }
-        })
+    let d: Vec<f64> = active
+        .iter()
+        .map(|&i| z[i].ln() + feed.ln_fugacity_coefficients[i])
         .collect();
+    // Test the preceding composition once. Negative TPD is already sufficient
+    // evidence and the split also has a warm start. A seed that cannot prove
+    // instability must not participate in deduplication of the regular starts.
+    if let Some(seed) = seed
+        && let Ok(trial) = run_trial(
+            model,
+            temperature,
+            pressure,
+            &active,
+            z,
+            &d,
+            TrialInitialization::PreviousSample,
+            active.iter().map(|&i| seed[i]).collect(),
+            StabilityOptions {
+                max_iterations: 1,
+                ..options
+            },
+            &[],
+        )
+        && trial.tangent_plane_distance < options.tm_threshold
+        && trial.outcome.locates_stationary_point()
+    {
+        assessment.stable_in_trials = false;
+        assessment.trials.push(trial);
+        return Ok(assessment);
+    }
     let k = model.wilson_values(temperature, pressure);
     let mut starts = vec![
         (
@@ -261,6 +295,105 @@ pub(crate) fn assess_stability_impl<M: EquilibriumModel>(
 /// earlier trial's stationary point (same scale as the trivial-solution test).
 const DUPLICATE_DISTANCE: f64 = 1e-6;
 
+pub(crate) struct TpdPoint<T> {
+    pub(crate) composition: Vec<f64>,
+    pub(crate) tm: f64,
+    pub(crate) change: f64,
+    pub(crate) next: Vec<f64>,
+    pub(crate) extra: T,
+}
+
+pub(crate) fn tpd_point<T>(
+    ln_w: &[f64],
+    active: &[usize],
+    reference: &[f64],
+    composition: impl FnOnce(&[f64], f64) -> Vec<f64>,
+    coefficients: impl FnOnce(&[f64]) -> Result<(Vec<f64>, T), Error>,
+) -> Result<TpdPoint<T>, Error> {
+    // Include rejected extrapolation evaluations. Accepted evaluations are reused
+    // by the next trial iteration, so count them only here.
+    thermo_types::performance::Work::TpdIteration.record();
+    let big_w: Vec<f64> = ln_w.iter().map(|l| l.exp()).collect();
+    let total: f64 = big_w.iter().sum();
+    if !total.is_finite() || total <= 0.0 {
+        return Err(Error::NumericalFailure(
+            "TPD trial amounts left the representable range".into(),
+        ));
+    }
+    let composition = composition(&big_w, total);
+    let (phi, extra) = coefficients(&composition)?;
+    let mut tm = 1.0;
+    let mut change: f64 = 0.0;
+    let mut next = Vec::with_capacity(active.len());
+    for (q, &i) in active.iter().enumerate() {
+        tm += big_w[q] * (ln_w[q] + phi[i] - reference[q] - 1.0);
+        let value = reference[q] - phi[i];
+        change = change.max((value - ln_w[q]).abs());
+        next.push(value);
+    }
+    if !tm.is_finite() {
+        return Err(Error::NumericalFailure("nonfinite TPD".into()));
+    }
+    Ok(TpdPoint {
+        composition,
+        tm,
+        change,
+        next,
+        extra,
+    })
+}
+
+/// Keep three consecutive substitution iterates for every fifth step. A rejected
+/// extrapolation leaves the ordinary substitution intact. Keep an accepted
+/// point's evaluation for the next iteration.
+pub(crate) struct TpdAcceleration<T> {
+    history: Vec<Vec<f64>>,
+    accepted: Option<TpdPoint<T>>,
+}
+
+impl<T> TpdAcceleration<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            history: Vec::new(),
+            accepted: None,
+        }
+    }
+
+    pub(crate) fn point(
+        &mut self,
+        ln_w: &[f64],
+        evaluate: &impl Fn(&[f64]) -> Result<TpdPoint<T>, Error>,
+    ) -> Result<TpdPoint<T>, Error> {
+        self.accepted.take().map_or_else(|| evaluate(ln_w), Ok)
+    }
+
+    pub(crate) fn advance(
+        &mut self,
+        iteration: usize,
+        limit: usize,
+        next: Vec<f64>,
+        tm: f64,
+        evaluate: &impl Fn(&[f64]) -> Result<TpdPoint<T>, Error>,
+    ) -> Vec<f64> {
+        if iteration >= limit || !matches!(iteration % 5, 0 | 3 | 4) {
+            return next;
+        }
+        self.history.push(next.clone());
+        if iteration.is_multiple_of(5) {
+            let extrapolated = dominant_eigenvalue_step(&self.history);
+            self.history.clear();
+            if let Some(candidate) = extrapolated
+                && let Ok(point) = evaluate(&candidate)
+                && point.tm <= tm
+            {
+                self.accepted = Some(point);
+                return candidate;
+            }
+        }
+        next
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_trial<M: EquilibriumModel>(
     model: &M,
@@ -278,39 +411,35 @@ fn run_trial<M: EquilibriumModel>(
     let n = z.len();
     let mut ln_w: Vec<f64> = w0.iter().map(|w| w.ln()).collect();
     let mut best: Option<(f64, Vec<f64>, f64)> = None;
+    let evaluate = |ln_w: &[f64]| {
+        tpd_point(
+            ln_w,
+            active,
+            d,
+            |big, total| normalized(model_fractions_of(active, big, total, n)),
+            |w| {
+                let fug = model.with_fractions(w)?.ln_fugacity(
+                    temperature,
+                    pressure,
+                    RootSelection::MinimumGibbs,
+                )?;
+                Ok((fug.ln_fugacity_coefficients, fug.compressibility))
+            },
+        )
+    };
+    let mut acceleration = TpdAcceleration::new();
     for iteration in 1..=options.max_iterations {
-        thermo_types::performance::Work::TpdIteration.record();
-        let big_w: Vec<f64> = ln_w.iter().map(|l| l.exp()).collect();
-        let total: f64 = big_w.iter().sum();
-        if !total.is_finite() || total <= 0.0 {
-            return Err(Error::NumericalFailure(
-                "TPD trial amounts left the representable range".into(),
-            ));
-        }
-        let w = normalized(model_fractions_of(active, &big_w, total, n));
-        let fug = model.with_fractions(&w)?.ln_fugacity(
-            temperature,
-            pressure,
-            RootSelection::MinimumGibbs,
-        )?;
-        let mut tm = 1.0;
-        let mut change: f64 = 0.0;
-        let mut trivial_distance: f64 = 0.0;
-        for (p, &i) in active.iter().enumerate() {
-            let phi = fug.ln_fugacity_coefficients[i];
-            tm += big_w[p] * (ln_w[p] + phi - d[i] - 1.0);
-            let next = d[i] - phi;
-            change = change.max((next - ln_w[p]).abs());
-            trivial_distance = trivial_distance.max((w[i] - z[i]).abs());
-            ln_w[p] = next;
-        }
-        if !tm.is_finite() {
-            return Err(Error::NumericalFailure("nonfinite TPD".into()));
-        }
+        let TpdPoint {
+            composition: w,
+            tm,
+            change,
+            next,
+            extra: compressibility,
+        } = acceleration.point(&ln_w, &evaluate)?;
         if best.as_ref().is_none_or(|(b, _, _)| tm < *b) {
-            best = Some((tm, w.clone(), fug.compressibility));
+            best = Some((tm, w.clone(), compressibility));
         }
-        let trivial = trivial_distance <= 1e-6;
+        let trivial = active.iter().all(|&i| (w[i] - z[i]).abs() <= 1e-6);
         if !trivial && change <= DUPLICATE_DISTANCE {
             let duplicate = earlier.iter().position(|t| {
                 t.outcome == TrialOutcome::Converged
@@ -324,7 +453,7 @@ fn run_trial<M: EquilibriumModel>(
                     outcome: TrialOutcome::DuplicateOf(index),
                     tangent_plane_distance: tm,
                     composition: w,
-                    compressibility: fug.compressibility,
+                    compressibility,
                     iterations: iteration,
                 });
             }
@@ -339,10 +468,11 @@ fn run_trial<M: EquilibriumModel>(
                 },
                 tangent_plane_distance: tm,
                 composition: w,
-                compressibility: fug.compressibility,
+                compressibility,
                 iterations: iteration,
             });
         }
+        ln_w = acceleration.advance(iteration, options.max_iterations, next, tm, &evaluate);
     }
     let Some((tm, composition, compressibility)) = best else {
         return Err(Error::NonConvergence(format!(
@@ -363,7 +493,12 @@ fn run_trial<M: EquilibriumModel>(
     })
 }
 
-fn model_fractions_of(active: &[usize], big_w: &[f64], total: f64, n: usize) -> Vec<f64> {
+pub(crate) fn model_fractions_of(
+    active: &[usize],
+    big_w: &[f64],
+    total: f64,
+    n: usize,
+) -> Vec<f64> {
     let mut w = vec![0.0; n];
     for (p, &i) in active.iter().enumerate() {
         w[i] = big_w[p] / total;
@@ -376,4 +511,28 @@ pub(crate) fn normalized(mut x: Vec<f64>) -> Vec<f64> {
     let sum: f64 = x.iter().sum();
     x.iter_mut().for_each(|v| *v /= sum);
     x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tpd_extrapolation_only_advances_downhill() {
+        let candidate = |ln_w: &[f64]| {
+            Ok(TpdPoint {
+                composition: Vec::new(),
+                tm: (ln_w[0] - 2.0).abs(),
+                change: 0.0,
+                next: Vec::new(),
+                extra: (),
+            })
+        };
+        for (tm, expected) in [(0.01, 2.0), (-0.01, 1.75)] {
+            let mut step = TpdAcceleration::new();
+            step.advance(3, 10, vec![1.0], tm, &candidate);
+            step.advance(4, 10, vec![1.5], tm, &candidate);
+            assert_eq!(step.advance(5, 10, vec![1.75], tm, &candidate), [expected]);
+        }
+    }
 }

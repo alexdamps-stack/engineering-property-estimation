@@ -4,6 +4,7 @@ use thermo_models::ActivityModel;
 use thermo_types::{CalculationError as Error, Temperature};
 
 use super::{ActivityOptions, LiquidStability, LiquidStabilityTrial, active};
+use crate::stability::{TpdAcceleration, TpdPoint, model_fractions_of, tpd_point};
 
 /// Finite NRTL tangent-plane trials of a liquid at T: one near-pure start per active
 /// component. A TPD below the threshold indicates a liquid–liquid split.
@@ -25,15 +26,19 @@ pub fn liquid_stability(
     if act.len() < 2 {
         return Ok(result);
     }
-    let d: Vec<f64> = (0..n)
-        .map(|i| {
-            if x[i] > 0.0 {
-                x[i].ln() + ex.ln_activity_coefficients[i]
-            } else {
-                0.0
-            }
-        })
+    let d: Vec<f64> = act
+        .iter()
+        .map(|&i| x[i].ln() + ex.ln_activity_coefficients[i])
         .collect();
+    let evaluate = |ln_w: &[f64]| {
+        tpd_point(
+            ln_w,
+            &act,
+            &d,
+            |big, total| model_fractions_of(&act, big, total, n),
+            |w| Ok((nrtl.excess_at(temperature, w)?.ln_activity_coefficients, ())),
+        )
+    };
     for (position, &j) in act.iter().enumerate() {
         thermo_types::performance::Work::TpdTrial.record();
         let others = (act.len() - 1) as f64;
@@ -47,29 +52,16 @@ pub fn liquid_stability(
             })
             .collect();
         let mut done = None;
+        let mut acceleration = TpdAcceleration::new();
         for iteration in 1..=options.max_iterations {
-            thermo_types::performance::Work::TpdIteration.record();
-            let big: Vec<f64> = ln_w.iter().map(|l| l.exp()).collect();
-            let total: f64 = big.iter().sum();
-            let mut w = vec![0.0; n];
-            for (q, &i) in act.iter().enumerate() {
-                w[i] = big[q] / total;
-            }
-            let g = nrtl.excess_at(temperature, &w)?.ln_activity_coefficients;
-            let mut tm = 1.0;
-            let mut change: f64 = 0.0;
-            let mut distance: f64 = 0.0;
-            for (q, &i) in act.iter().enumerate() {
-                tm += big[q] * (ln_w[q] + g[i] - d[i] - 1.0);
-                let next = d[i] - g[i];
-                change = change.max((next - ln_w[q]).abs());
-                distance = distance.max((w[i] - x[i]).abs());
-                ln_w[q] = next;
-            }
-            if !tm.is_finite() {
-                return Err(Error::NumericalFailure("nonfinite liquid TPD".into()));
-            }
-            let trivial = distance <= 1e-6;
+            let TpdPoint {
+                composition: w,
+                tm,
+                change,
+                next,
+                extra: (),
+            } = acceleration.point(&ln_w, &evaluate)?;
+            let trivial = act.iter().all(|&i| (w[i] - x[i]).abs() <= 1e-6);
             if tm < options.tm_threshold && !trivial {
                 done = Some((tm, w, iteration, false));
                 break;
@@ -78,6 +70,7 @@ pub fn liquid_stability(
                 done = Some((tm, w, iteration, trivial));
                 break;
             }
+            ln_w = acceleration.advance(iteration, options.max_iterations, next, tm, &evaluate);
         }
         let Some((tm, composition, iterations, trivial)) = done else {
             return Err(Error::NonConvergence(format!(

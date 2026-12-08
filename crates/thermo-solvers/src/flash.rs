@@ -4,7 +4,10 @@
 //! post-split stability of each phase.
 use crate::equilibrium_model::EquilibriumModel;
 use crate::rachford_rice::{RACHFORD_RICE_MAX_ITERATIONS, rachford_rice_negative};
-use crate::stability::{StabilityAssessment, StabilityOptions, assess_stability_impl, normalized};
+use crate::stability::{
+    StabilityAssessment, StabilityOptions, TrialInitialization, assess_stability_impl,
+    assess_stability_seeded, normalized,
+};
 use thermo_models::{CubicModel, FugacityState, HomogeneousState, RootSelection};
 use thermo_types::{
     CalculationError as Error, Diagnostic, DiagnosticSeverity, Phase, Pressure, Temperature,
@@ -141,7 +144,6 @@ pub fn tp_flash(
     options: FlashOptions,
 ) -> Result<TpFlash, Error> {
     options.validate()?;
-    thermo_types::performance::Work::TpSample.record();
     tp_flash_impl(model, temperature, pressure, options)
 }
 
@@ -151,19 +153,123 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
     pressure: Pressure,
     options: FlashOptions,
 ) -> Result<TpFlash, Error> {
+    tp_flash_with_seed(
+        model,
+        temperature,
+        pressure,
+        options,
+        None,
+        SplitStability::Check,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplitStability {
+    Check,
+    Defer,
+}
+
+pub(crate) struct TpFlashSeed {
+    trial_composition: Vec<f64>,
+    ln_k: Vec<f64>,
+}
+
+impl TpFlashSeed {
+    pub(crate) fn from_flash(flash: &TpFlash) -> Option<Self> {
+        let [vapor, liquid] = flash.phases.as_slice() else {
+            return None;
+        };
+        let trial = flash.feed_stability.most_negative()?;
+        // A carried trial may have proved instability before reaching its new
+        // stationary point. Use the closest converged phase for the next trial.
+        let trial_composition = if trial.initialization == TrialInitialization::PreviousSample {
+            let distance = |phase: &FlashPhase| {
+                phase
+                    .composition
+                    .iter()
+                    .zip(&trial.composition)
+                    .map(|(x, w)| (x - w).abs())
+                    .sum::<f64>()
+            };
+            if distance(vapor) < distance(liquid) {
+                vapor.composition.clone()
+            } else {
+                liquid.composition.clone()
+            }
+        } else {
+            trial.composition.clone()
+        };
+        Some(Self {
+            trial_composition,
+            ln_k: vapor
+                .composition
+                .iter()
+                .zip(&liquid.composition)
+                .filter(|&(&y, &x)| y > 0.0 && x > 0.0)
+                .map(|(y, x)| y.ln() - x.ln())
+                .collect(),
+        })
+    }
+}
+
+pub(crate) fn tp_flash_seeded(
+    model: &CubicModel,
+    temperature: Temperature,
+    pressure: Pressure,
+    options: FlashOptions,
+    seed: Option<&TpFlashSeed>,
+    split_stability: SplitStability,
+) -> Result<TpFlash, Error> {
+    options.validate()?;
+    if let Some(seed) = seed
+        && let Ok(flash) = tp_flash_with_seed(
+            model,
+            temperature,
+            pressure,
+            options,
+            Some(seed),
+            split_stability,
+        )
+    {
+        return Ok(flash);
+    }
+    tp_flash_with_seed(model, temperature, pressure, options, None, split_stability)
+}
+
+fn tp_flash_with_seed<M: EquilibriumModel>(
+    model: &M,
+    temperature: Temperature,
+    pressure: Pressure,
+    options: FlashOptions,
+    seed: Option<&TpFlashSeed>,
+    split_stability: SplitStability,
+) -> Result<TpFlash, Error> {
+    thermo_types::performance::Work::TpSample.record();
     let z = model.fractions().to_vec();
     let n = z.len();
     let active: Vec<usize> = (0..n).filter(|i| z[*i] > 0.0).collect();
-    let feed_stability = assess_stability_impl(model, temperature, pressure, options.stability)?;
+    let feed_stability = assess_stability_seeded(
+        model,
+        temperature,
+        pressure,
+        options.stability,
+        seed.map(|seed| seed.trial_composition.as_slice()),
+    )?;
     let mut diagnostics = vec![info(
         "A4-STABILITY-FINITE-TRIALS",
         format!(
-            "Feed stability from {} TPD trials (Wilson vapor/liquid{}); finite trials do not prove global stability.",
+            "Feed stability from {} TPD trials ({}); finite trials do not prove global stability.",
             feed_stability.trials.len(),
-            if options.stability.pure_component_trials {
-                ", near-pure components"
+            if feed_stability
+                .trials
+                .first()
+                .is_some_and(|trial| trial.initialization == TrialInitialization::PreviousSample)
+            {
+                "previous sample"
+            } else if options.stability.pure_component_trials {
+                "Wilson vapor/liquid, near-pure components"
             } else {
-                ""
+                "Wilson vapor/liquid"
             }
         ),
         DiagnosticSeverity::Information,
@@ -207,13 +313,21 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
         })
         .ok_or_else(|| Error::NumericalFailure("unstable feed without a trial".into()))?;
     let trial_is_vapor = trial.compressibility > feed_stability.feed_compressibility;
-    let mut ln_k: Vec<f64> = active
-        .iter()
-        .map(|&i| {
-            let ratio = (trial.composition[i] / z[i]).ln();
-            if trial_is_vapor { ratio } else { -ratio }
-        })
-        .collect();
+    let split_seed = seed.filter(|seed| {
+        trial.initialization == TrialInitialization::PreviousSample
+            && seed.ln_k.len() == active.len()
+    });
+    let mut ln_k: Vec<f64> = if let Some(seed) = split_seed {
+        seed.ln_k.clone()
+    } else {
+        active
+            .iter()
+            .map(|&i| {
+                let ratio = (trial.composition[i] / z[i]).ln();
+                if trial_is_vapor { ratio } else { -ratio }
+            })
+            .collect()
+    };
     let z_active: Vec<f64> = active.iter().map(|&i| z[i]).collect();
     let g = |w: &[f64], f: &FugacityState| -> f64 {
         active
@@ -224,6 +338,14 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
     let mut history: Vec<Vec<f64>> = Vec::new();
     let mut newton_steps = 0;
     let mut converged = None;
+    // Close warm starts can meet the ordinary fugacity tolerance before taking
+    // a step. Near a narrow coexistence interval their phase-fraction error
+    // can still disturb the outer caloric bracket.
+    let tolerance = if split_seed.is_some() {
+        options.tolerance.min(1e-12)
+    } else {
+        options.tolerance
+    };
     for iteration in 1..=options.max_iterations {
         let k: Vec<f64> = ln_k.iter().map(|l| l.exp()).collect();
         let rr = rachford_rice_negative(&z_active, &k, RACHFORD_RICE_MAX_ITERATIONS)
@@ -250,7 +372,7 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
                 "nonfinite fugacity residual".into(),
             ));
         }
-        if residual <= options.tolerance {
+        if residual <= tolerance {
             converged = Some((iteration, rr.vapor_fraction, x, y, liquid, vapor, residual));
             break;
         }
@@ -372,19 +494,11 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
             DiagnosticSeverity::Warning,
         ));
     }
-    let mut phase_stability = Vec::new();
-    for phase in &phases {
-        let assessment = assess_stability_impl(
-            &model.with_fractions(&phase.composition)?,
-            temperature,
-            pressure,
-            options.stability,
-        )?;
-        if !assessment.stable_in_trials {
-            return Err(Error::UnsupportedCapability(ADDITIONAL_PHASE.into()));
-        }
-        phase_stability.push(assessment);
-    }
+    let phase_stability = if split_stability == SplitStability::Check {
+        check_phase_stability(model, temperature, pressure, &phases, options.stability)?
+    } else {
+        Vec::new()
+    };
     diagnostics.push(info(
         "A4-NEWTON-STEPS",
         format!("Accepted {newton_steps} safeguarded Newton steps; rejected acceleration falls back to successive substitution."),
@@ -407,6 +521,29 @@ pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
         reduced_gibbs_change,
         diagnostics,
     })
+}
+
+pub(crate) fn check_phase_stability<M: EquilibriumModel>(
+    model: &M,
+    temperature: Temperature,
+    pressure: Pressure,
+    phases: &[FlashPhase],
+    options: StabilityOptions,
+) -> Result<Vec<StabilityAssessment>, Error> {
+    let mut phase_stability = Vec::with_capacity(phases.len());
+    for phase in phases {
+        let assessment = assess_stability_impl(
+            &model.with_fractions(&phase.composition)?,
+            temperature,
+            pressure,
+            options,
+        )?;
+        if !assessment.stable_in_trials {
+            return Err(Error::UnsupportedCapability(ADDITIONAL_PHASE.into()));
+        }
+        phase_stability.push(assessment);
+    }
+    Ok(phase_stability)
 }
 
 /// Largest incipient phase fraction, min(β, 1 − β), at which a converged split

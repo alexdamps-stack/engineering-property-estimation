@@ -1,7 +1,11 @@
 //! Pressure/enthalpy flash with bracketed temperature and pure-fluid lever rule.
 use crate::{
     FlashOptions, FlashPhase, MultiphaseOptions, PR_CRITICAL_VOLUME_OVER_COVOLUME, PureSaturation,
-    TpFlash, flash::ADDITIONAL_PHASE, tp_flash, vlle_tp_flash,
+    TpFlash,
+    flash::{
+        ADDITIONAL_PHASE, SplitStability, TpFlashSeed, check_phase_stability, tp_flash_seeded,
+    },
+    vlle_tp_flash,
 };
 use thermo_models::{CUBIC_TEMPERATURE_RANGE_K, CubicModel, RootSelection};
 use thermo_types::{
@@ -152,11 +156,49 @@ pub fn ph_flash(
             "PH bounds do not overlap an ordered caloric interval within {minimum}..={maximum} K"
         )));
     }
-    let sample = |temperature| -> Result<(f64, Option<TpFlash>), Error> {
+    // On any failure of the shortcut, rebuild the bracket from full equilibrium
+    // samples, using the ordinary TP starts and VLLE enthalpy where required.
+    solve_ph(
+        model,
+        pressure,
+        target_enthalpy,
+        options,
+        lo,
+        hi,
+        SplitStability::Defer,
+    )
+    .or_else(|_| {
+        solve_ph(
+            model,
+            pressure,
+            target_enthalpy,
+            options,
+            lo,
+            hi,
+            SplitStability::Check,
+        )
+    })
+}
+
+fn solve_ph(
+    model: &CubicModel,
+    pressure: Pressure,
+    target_enthalpy: f64,
+    options: PhFlashOptions,
+    lo: f64,
+    hi: f64,
+    split_stability: SplitStability,
+) -> Result<PhFlash, Error> {
+    let sample = |temperature,
+                  seed: Option<&TpFlashSeed>,
+                  stability|
+     -> Result<(f64, Option<TpFlash>), Error> {
         let temperature = Temperature::new(temperature)?;
-        match tp_flash(model, temperature, pressure, options.tp) {
+        match tp_flash_seeded(model, temperature, pressure, options.tp, seed, stability) {
             Ok(tp) => Ok((tp.enthalpy(), Some(tp))),
-            Err(Error::UnsupportedCapability(message)) if message == ADDITIONAL_PHASE => {
+            Err(Error::UnsupportedCapability(message))
+                if message == ADDITIONAL_PHASE && stability == SplitStability::Check =>
+            {
                 // Use the equilibrium enthalpy on the cold or hot side of a
                 // multiphase region, without accepting that state as a PH result.
                 let multiphase = vlle_tp_flash(
@@ -196,8 +238,9 @@ pub fn ph_flash(
         )
     };
     // Validate pressure and the inner solver before the separate saturation path.
-    let (h_lo, low) = sample(lo)?;
-    let (h_hi, high) = sample(hi)?;
+    let (mut h_lo, low) = sample(lo, None, SplitStability::Check)?;
+    let (mut h_hi, high) = sample(hi, None, SplitStability::Check)?;
+    let mut seed = high.as_ref().and_then(TpFlashSeed::from_flash);
     if let Some(index) = crate::saturation::single_active_component(model.fractions()) {
         let top = hi.min(0.95 * model.components()[index].critical_temperature());
         if top >= lo
@@ -268,10 +311,44 @@ pub fn ph_flash(
         let Some(temperature) = bracket.next(iteration) else {
             return Err(Error::NonConvergence("PH temperature bracket collapsed without energy convergence; unresolved coexistence or ill-conditioned state".into()));
         };
-        let (h, flash) = sample(temperature)?;
+        let trial_seed = if split_stability == SplitStability::Defer {
+            seed.as_ref()
+        } else {
+            None
+        };
+        let (h, mut flash) = sample(temperature, trial_seed, split_stability)?;
         let residual = (h - target_enthalpy) / scale;
-        if residual.abs() <= options.energy_tolerance {
+        let converged = residual.abs() <= options.energy_tolerance;
+        let budget = options.energy_tolerance * scale;
+        let outside_envelope = h < h_lo - budget || h > h_hi + budget;
+        if split_stability == SplitStability::Defer && (converged || outside_envelope) {
+            if let Some(tp) = flash.as_mut()
+                && tp.phases.len() == 2
+            {
+                tp.phase_stability = check_phase_stability(
+                    model,
+                    Temperature::new(temperature)?,
+                    pressure,
+                    &tp.phases,
+                    options.tp.stability,
+                )?;
+            }
+            if outside_envelope {
+                return Err(Error::NonConvergence(
+                    "PH sample left the monotone enthalpy envelope".into(),
+                ));
+            }
+        }
+        if converged {
             return accept(flash, iteration);
+        }
+        if split_stability == SplitStability::Defer {
+            seed = flash.as_ref().and_then(TpFlashSeed::from_flash);
+        }
+        if residual < 0.0 {
+            h_lo = h;
+        } else {
+            h_hi = h;
         }
         bracket.update(temperature, residual);
     }
@@ -412,7 +489,134 @@ pub(crate) fn pure_coexistence_temperature(
 
 #[cfg(test)]
 mod tests {
-    use super::TemperatureBracket;
+    use super::*;
+    use thermo_data::ComponentDatabase;
+    use thermo_models::CubicVariant;
+    use thermo_types::{ComponentId, Composition, CompositionBasis, NormalizationPolicy};
+
+    fn model(feed: &[(&str, f64)], kij: Vec<Vec<f64>>) -> CubicModel {
+        let composition = Composition::new(
+            CompositionBasis::Mole,
+            feed.iter()
+                .map(|&(id, fraction)| (ComponentId::new(id).unwrap(), fraction))
+                .collect(),
+            NormalizationPolicy::RequireUnitSum,
+        )
+        .unwrap();
+        CubicModel::new(
+            &ComponentDatabase::embedded().unwrap(),
+            &composition,
+            CubicVariant::PengRobinson,
+            kij,
+            "PH regression interactions",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deferred_stability_checks_the_accepted_two_phase_point() {
+        // #243: the full cold endpoint must use VLLE, but the 300 K target
+        // is on the two-phase branch.
+        let model = model(
+            &[
+                ("nitrogen", 0.628421052631579),
+                ("methanol", 0.003157894736842105),
+                ("water", 0.3684210526315789),
+            ],
+            vec![vec![0.0; 3]; 3],
+        );
+        let pressure = Pressure::new(1e6).unwrap();
+        let options = PhFlashOptions::default();
+        let tp = crate::tp_flash(
+            &model,
+            Temperature::new(300.0).unwrap(),
+            pressure,
+            options.tp,
+        )
+        .unwrap();
+        let ph = solve_ph(
+            &model,
+            pressure,
+            tp.enthalpy(),
+            options,
+            200.0,
+            600.0,
+            SplitStability::Defer,
+        )
+        .unwrap();
+        assert!(ph.iterations > 1);
+        assert!((ph.temperature_k - 300.0).abs() <= 2e-7);
+        assert!(ph.scaled_energy_residual.abs() <= options.energy_tolerance);
+        let verified = ph.tp.unwrap().phase_stability;
+        assert_eq!(verified.len(), 2);
+        assert!(verified.iter().all(|phase| phase.stable_in_trials));
+
+        // A provisional split near 225 K has a converged two-phase enthalpy,
+        // but the accepted split's stability check finds a third phase.
+        let cold = tp_flash_seeded(
+            &model,
+            Temperature::new(225.0).unwrap(),
+            pressure,
+            options.tp,
+            None,
+            SplitStability::Defer,
+        )
+        .unwrap();
+        assert_eq!(cold.phases.len(), 2);
+        assert!(cold.phase_stability.is_empty());
+        let metastable_target = cold.enthalpy();
+        assert!(matches!(
+            solve_ph(&model, pressure, metastable_target, options, 200.0, 600.0, SplitStability::Defer),
+            Err(Error::UnsupportedCapability(message)) if message == ADDITIONAL_PHASE
+        ));
+        assert!(matches!(
+            ph_flash(&model, pressure, metastable_target, options),
+            Err(Error::UnsupportedCapability(message)) if message.contains("vlle_ph")
+        ));
+    }
+
+    #[test]
+    fn propane_water_invariant_retries_the_full_ph_bracket() {
+        // #240: the target is inside the three-phase invariant enthalpy step.
+        let model = model(
+            &[("propane", 0.9957), ("water", 0.0043)],
+            vec![vec![0.0, 0.5], vec![0.5, 0.0]],
+        );
+        let pressure = Pressure::new(2e6).unwrap();
+        let options = PhFlashOptions::default();
+        let target = -6795.525837714403;
+        let lo = options
+            .minimum_temperature_k
+            .max(model.caloric_temperature_range()[0]);
+        let hi = options
+            .maximum_temperature_k
+            .min(model.caloric_temperature_range()[1]);
+        let fast = solve_ph(
+            &model,
+            pressure,
+            target,
+            options,
+            lo,
+            hi,
+            SplitStability::Defer,
+        );
+        let full = solve_ph(
+            &model,
+            pressure,
+            target,
+            options,
+            lo,
+            hi,
+            SplitStability::Check,
+        );
+        assert!(fast.is_err());
+        assert_eq!(
+            ph_flash(&model, pressure, target, options)
+                .unwrap_err()
+                .to_string(),
+            full.unwrap_err().to_string()
+        );
+    }
 
     #[test]
     fn temperature_bracket_bisects_when_interpolation_stalls() {
