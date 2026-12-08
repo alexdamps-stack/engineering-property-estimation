@@ -407,6 +407,7 @@ fn keep_most_specific(best: &mut Option<Rejection>, candidate: Rejection) {
 /// |x_i − y_i| test, it does not reject dilute mixtures whose phase compositions
 /// differ little only because the feed is dilute.
 const NEAR_CRITICAL_LN_K: f64 = 0.03;
+const MIN_TWO_PHASE_VOLUME_RATIO: f64 = 1.5;
 
 fn solve<M: SaturationModel>(
     model: &M,
@@ -1008,7 +1009,13 @@ fn newton_from_seed<M: SaturationModel>(
 ) {
     let active = active.to_vec();
     for iteration in 1..=max_iterations {
-        let Ok((r, x, y)) = residual(model, fixed, pressure_unknown, kind, &active, &q) else {
+        let Ok(ResidualEvaluation {
+            residuals: r,
+            x,
+            y,
+            molar_volumes: [vl, vv],
+        }) = residual(model, fixed, pressure_unknown, kind, &active, &q)
+        else {
             break;
         };
         let norm = r.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
@@ -1037,10 +1044,9 @@ fn newton_from_seed<M: SaturationModel>(
         for j in 0..n {
             let mut shifted = q.clone();
             shifted[j] += 1e-5;
-            if let Ok((v, _, _)) = residual(model, fixed, pressure_unknown, kind, &active, &shifted)
-            {
+            if let Ok(v) = residual(model, fixed, pressure_unknown, kind, &active, &shifted) {
                 for i in 0..n {
-                    jac[i][j] = (v[i] - r[i]) / 1e-5;
+                    jac[i][j] = (v.residuals[i] - r[i]) / 1e-5;
                 }
             } else {
                 valid = false;
@@ -1066,9 +1072,8 @@ fn newton_from_seed<M: SaturationModel>(
             if next[0] >= lo
                 && next[0] <= hi
                 && next.iter().all(|v| v.is_finite() && v.abs() < 100.0)
-                && let Ok((v, _, _)) =
-                    residual(model, fixed, pressure_unknown, kind, &active, &next)
-                && v.iter().fold(0.0_f64, |a, v| a.max(v.abs())) < norm
+                && let Ok(v) = residual(model, fixed, pressure_unknown, kind, &active, &next)
+                && v.residuals.iter().fold(0.0_f64, |a, v| a.max(v.abs())) < norm
             {
                 q = next;
                 accepted = true;
@@ -1077,6 +1082,19 @@ fn newton_from_seed<M: SaturationModel>(
             scale *= 0.5;
         }
         if !accepted {
+            // A seed can stall on a coalescing branch before the residual is
+            // small enough for point(). Record that evidence using its existing
+            // composition and volume bounds while the other seeds still run.
+            if vv.max(vl) / vv.min(vl) < MIN_TWO_PHASE_VOLUME_RATIO
+                && max_ln_phase_ratio(&x, &y) < NEAR_CRITICAL_LN_K
+            {
+                keep_most_specific(
+                    rejection,
+                    Rejection::near_critical(
+                        "A13 near-critical diagnostic: line search stalled with coalescing phases",
+                    ),
+                );
+            }
             break;
         }
     }
@@ -1089,7 +1107,12 @@ fn temperature(value: f64) -> Result<Temperature, Error> {
 fn pressure(value: f64) -> Result<Pressure, Error> {
     Ok(Pressure::new(value)?)
 }
-type ResidualEvaluation = (Vec<f64>, Vec<f64>, Vec<f64>);
+struct ResidualEvaluation {
+    residuals: Vec<f64>,
+    x: Vec<f64>,
+    y: Vec<f64>,
+    molar_volumes: [f64; 2],
+}
 
 fn residual<M: SaturationModel>(
     model: &M,
@@ -1140,8 +1163,22 @@ fn residual<M: SaturationModel>(
             q[j + 1] + v.ln_fugacity_coefficients[*i] - l.ln_fugacity_coefficients[*i]
         }),
     );
-    Ok((r, x, y))
+    Ok(ResidualEvaluation {
+        residuals: r,
+        x,
+        y,
+        molar_volumes: [l.molar_volume, v.molar_volume],
+    })
 }
+
+fn max_ln_phase_ratio(x: &[f64], y: &[f64]) -> f64 {
+    x.iter()
+        .zip(y)
+        .filter(|(a, b)| **a > 0.0 && **b > 0.0)
+        .map(|(a, b)| (b / a).ln().abs())
+        .fold(0.0, f64::max)
+}
+
 fn point<M: SaturationModel>(
     model: &M,
     t: f64,
@@ -1159,17 +1196,12 @@ fn point<M: SaturationModel>(
     let l = lm.evaluate(tm, pr, RootSelection::SmallestVolume)?;
     let v = vm.evaluate(tm, pr, RootSelection::LargestVolume)?;
     // K → 1 test on the active components (a pure fluid has K = 1 by definition).
-    let max_ln_k = x
-        .iter()
-        .zip(&y)
-        .filter(|(a, b)| **a > 0.0 && **b > 0.0)
-        .map(|(a, b)| (b / a).ln().abs())
-        .fold(0.0, f64::max);
-    if v.molar_volume / l.molar_volume < 1.5
-        || (max_ln_k < NEAR_CRITICAL_LN_K && single_active_component(model.fractions()).is_none())
+    if v.molar_volume / l.molar_volume < MIN_TWO_PHASE_VOLUME_RATIO
+        || (max_ln_phase_ratio(&x, &y) < NEAR_CRITICAL_LN_K
+            && single_active_component(model.fractions()).is_none())
     {
         return Err(Rejection::near_critical(&format!(
-            "A13 near-critical diagnostic: phase volume ratio <1.5 or max |ln K| <{NEAR_CRITICAL_LN_K}"
+            "A13 near-critical diagnostic: phase volume ratio <{MIN_TWO_PHASE_VOLUME_RATIO} or max |ln K| <{NEAR_CRITICAL_LN_K}"
         )));
     }
     let residual = x
