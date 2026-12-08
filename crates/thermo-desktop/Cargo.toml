@@ -10,6 +10,7 @@ description = "Native flowsheet editor with background calculation and project f
 workspace = true
 
 [dependencies]
+engineering-units = { path = "../engineering-units" }
 eframe = { version = "0.37.0", features = ["persistence"] }
 # Status glyphs (✔ ⚠ ✖) need the bundled monochrome emoji fonts.
 egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }

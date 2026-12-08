@@ -56,16 +56,7 @@ pub const MAX_STREAMS: usize = 20_000;
 /// Feed mole fractions in package component order, per feed unit.
 pub type FeedFractions = BTreeMap<UnitId, Vec<f64>>;
 
-/// Display unit set stored with the project. Calculations are always SI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DisplayUnitSet {
-    /// °C, bar(a), kmol/h, kW.
-    #[default]
-    ProcessMetric,
-    /// K, Pa(a), mol/s, W.
-    Si,
-}
+pub use engineering_units::DisplayUnitSet;
 
 /// A problem with project-level inputs that `flowsheet-core` does not hold,
 /// such as feed compositions.

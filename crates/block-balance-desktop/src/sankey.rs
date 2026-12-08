@@ -56,11 +56,7 @@ impl SankeyView {
         let mut zoom = 1.0;
         let mut export = None;
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} · {}",
-                chart.quantity.unit(),
-                chart.status.label()
-            ));
+            ui.label(format!("{} · {}", chart.unit(), chart.status.label()));
             ui.separator();
             ui.add_enabled_ui(!chart.ribbons.is_empty(), |ui| {
                 if ui
@@ -180,8 +176,8 @@ impl SankeyView {
                                             "{} · #{} · In {} · Out {}",
                                             block.name,
                                             block.id,
-                                            chart.quantity.format_rate(incoming),
-                                            chart.quantity.format_rate(outgoing)
+                                            chart.format_rate(incoming),
+                                            chart.format_rate(outgoing)
                                         ),
                                     )
                                 })
@@ -199,7 +195,7 @@ impl SankeyView {
                                             "{} · #{} · {}",
                                             ribbon.name,
                                             ribbon.id,
-                                            chart.quantity.format_rate(ribbon.value)
+                                            chart.format_rate(ribbon.value)
                                         ),
                                     )
                                 })
@@ -256,7 +252,7 @@ impl SankeyView {
                         "{} · {kind} flow · #{} · {}",
                         ribbon.name,
                         ribbon.id,
-                        chart.quantity.format_rate(ribbon.value)
+                        chart.format_rate(ribbon.value)
                     ),
                     point: ribbon_center(ribbon),
                 }
@@ -348,7 +344,7 @@ impl SankeyView {
             detail_title(
                 ui,
                 &ribbon.name,
-                &chart.quantity.format_rate(ribbon.value),
+                &chart.format_rate(ribbon.value),
                 (chart.quantity == Quantity::Energy).then(|| ribbon.energy_label()),
             );
             let is_energy = chart.quantity == Quantity::Energy;
@@ -391,8 +387,8 @@ impl SankeyView {
                 &block.name,
                 &format!(
                     "In {} · Out {}",
-                    chart.quantity.format_rate(incoming),
-                    chart.quantity.format_rate(outgoing)
+                    chart.format_rate(incoming),
+                    chart.format_rate(outgoing)
                 ),
                 None,
             );
@@ -407,7 +403,7 @@ impl SankeyView {
                                     "{} · {} · {}",
                                     direction,
                                     ribbon.name,
-                                    chart.quantity.format_rate(ribbon.value)
+                                    chart.format_rate(ribbon.value)
                                 );
                                 if ui.button(label).clicked() {
                                     *selected = Some(ribbon.id);
@@ -685,11 +681,7 @@ fn material_reference<'a>(chart: &'a Chart, ribbon: &Ribbon) -> Option<&'a str> 
 fn ribbon_tooltip(chart: &Chart, ribbon: &Ribbon) -> String {
     use std::fmt::Write as _;
 
-    let mut description = format!(
-        "{} · {}",
-        ribbon.name,
-        chart.quantity.format_rate(ribbon.value)
-    );
+    let mut description = format!("{} · {}", ribbon.name, chart.format_rate(ribbon.value));
     if chart.quantity == Quantity::Energy {
         let [from, to] = ribbon.flow_endpoints().map(|id| block_name(chart, id));
         let category = ribbon.energy_label();
