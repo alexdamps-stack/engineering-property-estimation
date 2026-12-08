@@ -1,4 +1,4 @@
-//! Explicit tear streams and bounded direct substitution for cyclic networks.
+//! Explicit tear streams and convergence updates for cyclic networks.
 use crate::engine::{
     BalanceReaction, PassInputs, RecyclePassCache, empty, molar_thermal_scale,
     validate_empty_thermal_spec,
@@ -16,9 +16,31 @@ use std::ops::ControlFlow;
 /// Inlets and Set dependencies. An inlet on a cut edge reads a tear guess.
 type SeedInputs = BTreeMap<UnitId, Vec<(UnitId, Option<StreamId>)>>;
 
-/// Bounded direct substitution. There is no convergence claim for arbitrary loops.
+/// Tear update method. Both methods use the same closure and balance checks.
+#[derive(Debug, Clone, Copy)]
+pub enum RecycleMethod {
+    DirectSubstitution,
+    /// Accelerate each free-carrier component flow, enthalpy flow and pressure.
+    /// Bounds must be finite and satisfy `q_min <= q_max <= 0`.
+    Wegstein {
+        q_min: f64,
+        q_max: f64,
+    },
+}
+
+impl RecycleMethod {
+    /// Bounded Wegstein with the standard interval of −5 to 0.
+    pub const BOUNDED_WEGSTEIN: Self = Self::Wegstein {
+        q_min: -5.0,
+        q_max: 0.0,
+    };
+}
+
+/// Defaults to bounded Wegstein after two direct substitution passes.
+/// There is no convergence claim for arbitrary loops.
 #[derive(Debug, Clone, Copy)]
 pub struct RecycleOptions {
+    pub method: RecycleMethod,
     pub maximum_iterations: usize,
     /// Maximum scaled mismatch in component flows, particle inventories, energy flow, T, p, h and x.
     /// Denominators are max(|old|, |new|, 1 SI unit); energy flow and h also
@@ -30,6 +52,7 @@ pub struct RecycleOptions {
 impl Default for RecycleOptions {
     fn default() -> Self {
         Self {
+            method: RecycleMethod::BOUNDED_WEGSTEIN,
             maximum_iterations: 500,
             tolerance: 1e-10,
         }
@@ -212,8 +235,19 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
+        self.solve_network_with_recycle_options(package, feeds, RecycleOptions::default(), progress)
+    }
+
+    /// Uses automatic tears and starting states with caller-selected recycle options.
+    pub fn solve_network_with_recycle_options(
+        &self,
+        package: &dyn FlowsheetPackage,
+        feeds: &FeedCompositions,
+        options: RecycleOptions,
+        progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
         self.solve_outer(package, None, progress, |trial, progress| {
-            trial.solve_automatic_tears(self, package, feeds, progress)
+            trial.solve_automatic_tears(self, package, feeds, options, progress)
         })
     }
 
@@ -222,6 +256,7 @@ impl Flowsheet {
         saved: &Flowsheet,
         package: &dyn FlowsheetPackage,
         feeds: &FeedCompositions,
+        options: RecycleOptions,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let ids = self.automatic_tears();
@@ -305,14 +340,7 @@ impl Flowsheet {
                 }
             }
         }
-        self.solve_with_tears(
-            saved,
-            package,
-            feeds,
-            &guesses,
-            RecycleOptions::default(),
-            progress,
-        )
+        self.solve_with_tears(saved, package, feeds, &guesses, options, progress)
     }
 
     fn initial_tear_guess(
@@ -446,6 +474,23 @@ impl Flowsheet {
                 "Recycle options require positive iterations and a finite tolerance in (0, 1e-8].",
             ));
         }
+        let mut wegstein = match options.method {
+            RecycleMethod::DirectSubstitution => None,
+            RecycleMethod::Wegstein { q_min, q_max }
+                if q_min.is_finite() && q_max.is_finite() && q_min <= q_max && q_max <= 0.0 =>
+            {
+                Some(WegsteinUpdate {
+                    q_min,
+                    q_max,
+                    history: BTreeMap::new(),
+                    first_accelerated_update: 3,
+                    restarted: false,
+                })
+            }
+            RecycleMethod::Wegstein { .. } => {
+                return Err(error("Wegstein bounds require finite q_min <= q_max <= 0."));
+            }
+        };
         let ids = guesses.keys().copied().collect();
         let order = self.tear_order(&ids)?;
         if let Some(id) = guesses
@@ -540,9 +585,13 @@ impl Flowsheet {
         let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant));
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
+        // Keep the direct iterate until the speculative one completes a pass
+        // and reduces the measured mismatch. A rejected pass counts as work.
+        let mut direct_fallback = None;
+        let count = package.component_ids().len();
         for iteration in 1..=options.maximum_iterations {
             let _timer = crate::performance::RecyclePassTimer::start(iteration);
-            let mut report = self.solve_pass(
+            let result = self.solve_pass(
                 saved,
                 &regions,
                 feeds,
@@ -555,34 +604,65 @@ impl Flowsheet {
                     p.iteration = iteration;
                     progress(p)
                 },
-            )?;
+            );
+            let mut report = match result {
+                Ok(report) => report,
+                Err(e) if !e.cancelled && direct_fallback.is_some() => {
+                    tears.extend(direct_fallback.take().expect("pending direct iterate"));
+                    wegstein = None;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let residuals: BTreeMap<_, _> = tears
                 .iter()
-                .map(|(&id, old)| {
-                    (
-                        id,
-                        mismatch(old, &report.streams[&id], package.component_ids().len()),
-                    )
-                })
+                .map(|(&id, old)| (id, mismatch(old, &report.streams[&id], count)))
                 .collect();
+            let previous_residual = last;
             last = residuals.values().copied().fold(0.0_f64, f64::max);
             if last <= options.tolerance {
-                match self.close_balances(&mut report, package)? {
-                    None => {
+                match self.close_balances(&mut report, package) {
+                    Ok(None) => {
                         report.recycle = Some(RecycleConvergence {
                             iterations: iteration,
                             max_scaled_residual: last,
                             tear_residuals: residuals,
                         });
-                        self.audit_balances(&mut report, package.component_ids().len(), progress)?;
+                        self.audit_balances(&mut report, count, progress)?;
                         report.evaluate_spreadsheets();
                         return Ok(report);
                     }
-                    Some(e) => balance_failure = Some(e),
+                    Ok(Some(_)) | Err(_) if direct_fallback.is_some() => {}
+                    Ok(Some(e)) => balance_failure = Some(e),
+                    Err(e) => return Err(e),
                 }
             }
-            for (&id, value) in &mut tears {
-                *value = report.streams[&id].clone();
+            if let Some(direct) = direct_fallback.take()
+                && (last >= previous_residual || last <= options.tolerance)
+            {
+                tears.extend(direct);
+                // A stale secant can stall even when the network is healthy.
+                // Reseed once from two direct updates before giving up on acceleration.
+                if let Some(update) = &mut wegstein
+                    && !update.restarted
+                    && last > options.tolerance
+                {
+                    update.restarted = true;
+                    update.history.clear();
+                    update.first_accelerated_update = iteration.saturating_add(3);
+                } else {
+                    wegstein = None;
+                }
+                last = previous_residual;
+            } else if let Some(update) = &mut wegstein {
+                // Leave a pass to retry the direct iterate after a rejection.
+                let accelerate = iteration >= update.first_accelerated_update
+                    && iteration < options.maximum_iterations - 1;
+                direct_fallback = update.advance(&mut tears, &report, package, count, accelerate);
+            } else {
+                for (&id, value) in &mut tears {
+                    *value = report.streams[&id].clone();
+                }
             }
             if let Some(cache) = &mut cache {
                 cache.previous = Some(report);
@@ -744,6 +824,162 @@ impl Flowsheet {
             )?;
         }
         Ok(None)
+    }
+}
+
+/// Independent of the update method so the same pass history can support
+/// coupled tear updates. Enthalpy flow here is for the free carrier only.
+struct TearVariables {
+    components: Vec<f64>,
+    enthalpy_flow: f64,
+    pressure: Option<f64>,
+}
+
+impl TearVariables {
+    fn from_stream(stream: &MaterialStream, count: usize) -> Self {
+        Self {
+            components: stream.component_flows_mol_s(count),
+            enthalpy_flow: stream
+                .state
+                .as_ref()
+                .map_or(0.0, |s| s.enthalpy() * stream.molar_flow_mol_s),
+            pressure: stream
+                .state
+                .as_ref()
+                .filter(|_| stream.molar_flow_mol_s > 0.0)
+                .map(|s| s.pressure_pa),
+        }
+    }
+}
+
+struct TearSample {
+    input: TearVariables,
+    output: TearVariables,
+}
+
+struct WegsteinUpdate {
+    q_min: f64,
+    q_max: f64,
+    history: BTreeMap<StreamId, TearSample>,
+    first_accelerated_update: usize,
+    restarted: bool,
+}
+
+impl WegsteinUpdate {
+    fn advance(
+        &mut self,
+        tears: &mut BTreeMap<StreamId, MaterialStream>,
+        report: &Calculation,
+        package: &dyn FlowsheetPackage,
+        count: usize,
+        accelerate: bool,
+    ) -> Option<BTreeMap<StreamId, MaterialStream>> {
+        let mut fallback = BTreeMap::new();
+        for (&id, input) in tears {
+            let output = &report.streams[&id];
+            let sample = TearSample {
+                input: TearVariables::from_stream(input, count),
+                output: TearVariables::from_stream(output, count),
+            };
+            let proposal = if accelerate && output.molar_flow_mol_s > 0.0 {
+                self.history
+                    .get(&id)
+                    .and_then(|previous| self.propose(previous, &sample, output, package))
+            } else {
+                None
+            };
+            self.history.insert(id, sample);
+            *input = if let Some(proposal) = proposal {
+                fallback.insert(id, output.clone());
+                proposal
+            } else {
+                output.clone()
+            };
+        }
+        (!fallback.is_empty()).then_some(fallback)
+    }
+
+    fn extrapolate(&self, x0: f64, g0: f64, x1: f64, g1: f64) -> f64 {
+        let dx = x1 - x0;
+        let dg = g1 - g0;
+        if dx == 0.0 || dx == dg || x1 == g1 {
+            return g1;
+        }
+        // Algebraically s/(s - 1), without first dividing by dx.
+        let q = dg / (dg - dx);
+        if !q.is_finite() {
+            return g1;
+        }
+        g1 + q.clamp(self.q_min, self.q_max) * (x1 - g1)
+    }
+
+    fn propose(
+        &self,
+        previous: &TearSample,
+        current: &TearSample,
+        output: &MaterialStream,
+        package: &dyn FlowsheetPackage,
+    ) -> Option<MaterialStream> {
+        let x0 = &previous.input;
+        let g0 = &previous.output;
+        let x1 = &current.input;
+        let g1 = &current.output;
+        let mut components: Vec<_> = (0..g1.components.len())
+            .map(|i| {
+                self.extrapolate(
+                    x0.components[i],
+                    g0.components[i],
+                    x1.components[i],
+                    g1.components[i],
+                )
+            })
+            .collect();
+        let enthalpy_flow = self.extrapolate(
+            x0.enthalpy_flow,
+            g0.enthalpy_flow,
+            x1.enthalpy_flow,
+            g1.enthalpy_flow,
+        );
+        let direct_pressure = g1.pressure?;
+        let pressure = match (x0.pressure, g0.pressure, x1.pressure) {
+            (Some(x0), Some(g0), Some(x1)) => self.extrapolate(x0, g0, x1, direct_pressure),
+            _ => direct_pressure,
+        };
+        if components == g1.components
+            && enthalpy_flow == g1.enthalpy_flow
+            && pressure == direct_pressure
+        {
+            return None;
+        }
+        let total: f64 = components.iter().sum();
+        if !total.is_finite()
+            || total <= 0.0
+            || components.iter().any(|&n| !n.is_finite() || n < 0.0)
+            || !pressure.is_finite()
+            || pressure <= 0.0
+        {
+            return None;
+        }
+        let h = enthalpy_flow / total;
+        if !h.is_finite() {
+            return None;
+        }
+        for n in &mut components {
+            let fraction = *n / total;
+            if fraction == 0.0 && *n > 0.0 {
+                return None;
+            }
+            *n = fraction;
+        }
+        let state = package.ph(&components, pressure, h).ok()?;
+        if output.has_flowing_particles() {
+            crate::particles::require_particle_carrier_reference(&state).ok()?;
+        }
+        Some(MaterialStream {
+            state: Some(state),
+            molar_flow_mol_s: total,
+            particles: output.particles.clone(),
+        })
     }
 }
 

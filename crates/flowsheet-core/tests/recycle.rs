@@ -13,7 +13,7 @@ use property_packages::{
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use thermo_models::CubicVariant;
 use thermo_types::{CalculationError, CaloricReference};
 
@@ -86,6 +86,8 @@ struct CountingPackage {
     inner: CubicPackage,
     tp_calls: AtomicUsize,
     transport_calls: AtomicUsize,
+    reject_ph: AtomicBool,
+    rejected_ph_calls: AtomicUsize,
 }
 
 impl CountingPackage {
@@ -94,6 +96,8 @@ impl CountingPackage {
             inner,
             tp_calls: 0.into(),
             transport_calls: 0.into(),
+            reject_ph: false.into(),
+            rejected_ph_calls: 0.into(),
         }
     }
 
@@ -125,6 +129,12 @@ impl FlowsheetPackage for CountingPackage {
     }
 
     fn ph(&self, fractions: &[f64], p: f64, h: f64) -> Result<EquilibriumState, CalculationError> {
+        if self.reject_ph.load(Ordering::Relaxed) {
+            self.rejected_ph_calls.fetch_add(1, Ordering::Relaxed);
+            return Err(CalculationError::NonConvergence(
+                "injected PH failure".into(),
+            ));
+        }
         self.inner.ph(fractions, p, h)
     }
 
@@ -807,6 +817,144 @@ fn recycle_matches_analytic_flow_component_and_energy_solution_reproducibly() {
 }
 
 #[test]
+fn wegstein_closes_high_recycle_with_fewer_passes() {
+    let (fs, pkg, feeds, tear) = network(CubicVariant::PengRobinsonBostonMathias, 0.9, 1.0);
+    let solve = |method| {
+        fs.solve_network_with_recycle_options(
+            &pkg,
+            &feeds,
+            RecycleOptions {
+                method,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap()
+    };
+    let direct = solve(RecycleMethod::DirectSubstitution);
+    let accelerated = solve(RecycleMethod::BOUNDED_WEGSTEIN);
+    let baseline = direct.recycle.as_ref().unwrap();
+    let closure = accelerated.recycle.as_ref().unwrap();
+    assert_eq!(
+        direct.performance.work.recycle_passes,
+        baseline.iterations as u64
+    );
+    assert_eq!(
+        accelerated.performance.work.recycle_passes,
+        closure.iterations as u64
+    );
+    assert!(closure.iterations * 5 < baseline.iterations);
+    assert!(closure.max_scaled_residual <= 1e-10);
+    assert!((accelerated.streams[&tear].molar_flow_mol_s - 900.0).abs() < 2e-6);
+    for (id, stream) in &accelerated.streams {
+        let expected = &direct.streams[id];
+        for (n, reference) in stream
+            .component_flows_mol_s(5)
+            .into_iter()
+            .zip(expected.component_flows_mol_s(5))
+        {
+            assert!((n - reference).abs() <= 2e-9 * reference.abs().max(1.0));
+        }
+        assert!(
+            (stream.enthalpy_flow_w() - expected.enthalpy_flow_w()).abs()
+                <= 2e-9 * expected.thermal_scale_w().max(1.0)
+        );
+    }
+    for unit in accelerated.units.values() {
+        if let Some(balance) = &unit.balance {
+            assert!(balance.max_scaled_component_residual <= 1e-8);
+            assert!(balance.scaled_energy_residual.abs() <= 2e-9);
+        }
+    }
+}
+
+#[test]
+fn rejected_wegstein_flash_keeps_the_direct_pass_sequence() {
+    let (fs, pkg, feeds, tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let package = CountingPackage::new(pkg);
+    let product = fs.units().find(|u| u.kind == UnitKind::Product).unwrap().id;
+    let solve = |method| {
+        fs.solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method,
+                ..Default::default()
+            },
+            |step| {
+                // Product is the final unit and makes no flash request.
+                package
+                    .reject_ph
+                    .store(step.unit == product, Ordering::Relaxed);
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap()
+    };
+    let direct = solve(RecycleMethod::DirectSubstitution);
+    assert_eq!(package.rejected_ph_calls.load(Ordering::Relaxed), 0);
+    let attempted = solve(RecycleMethod::BOUNDED_WEGSTEIN);
+    assert!(package.rejected_ph_calls.load(Ordering::Relaxed) > 0);
+    assert_eq!(
+        attempted.recycle.unwrap().iterations,
+        direct.recycle.unwrap().iterations
+    );
+    assert_eq!(
+        attempted.streams[&tear].molar_flow_mol_s,
+        direct.streams[&tear].molar_flow_mol_s
+    );
+    assert_eq!(
+        attempted.streams[&tear].enthalpy_flow_w(),
+        direct.streams[&tear].enthalpy_flow_w()
+    );
+}
+
+#[test]
+fn failed_accelerated_pass_retries_the_direct_iterate() {
+    let (fs, pkg, feeds, tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let package = CountingPackage::new(pkg);
+    let mixer = fs.stream(tear).unwrap().to.unit;
+    let run = |method| {
+        fs.solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method,
+                ..Default::default()
+            },
+            |step| {
+                // Reject the mixer's PH request on the first accelerated pass.
+                package
+                    .reject_ph
+                    .store(step.iteration == 4 && step.unit == mixer, Ordering::Relaxed);
+                ControlFlow::Continue(())
+            },
+        )
+    };
+    assert!(run(RecycleMethod::DirectSubstitution).is_err());
+    let fallback = run(RecycleMethod::BOUNDED_WEGSTEIN).unwrap();
+    assert_eq!(package.rejected_ph_calls.load(Ordering::Relaxed), 2);
+    let direct = fs
+        .solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method: RecycleMethod::DirectSubstitution,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
+    let passes = fallback.recycle.unwrap().iterations;
+    assert_eq!(passes, direct.recycle.unwrap().iterations + 1);
+    assert_eq!(fallback.performance.work.recycle_passes, passes as u64);
+    assert_eq!(
+        fallback.streams[&tear].molar_flow_mol_s,
+        direct.streams[&tear].molar_flow_mol_s
+    );
+}
+
+#[test]
 fn alternate_initial_flow_temperature_and_composition_reach_the_same_fixed_point() {
     let (fs, pkg, feeds, tear) = network(CubicVariant::PengRobinsonBostonMathias, 0.5, 1.0);
     for flow in [0.0, 5.0, 500.0] {
@@ -928,6 +1076,17 @@ fn incomplete_tears_bad_guesses_invalid_options_and_missing_inputs_fail() {
             )
             .is_err()
         );
+    }
+    for (q_min, q_max) in [(0.0, -1.0), (-5.0, 1.0), (f64::NEG_INFINITY, 0.0)] {
+        let err = run(
+            &[(tear, start(&pkg, 0.0, 330.0))].into(),
+            RecycleOptions {
+                method: RecycleMethod::Wegstein { q_min, q_max },
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.message.contains("Wegstein bounds"));
     }
     assert!(
         run(
@@ -1101,24 +1260,29 @@ fn small_absolute_tear_changes_cannot_bypass_connected_component_balances() {
     let guesses = [(tear, start(&pkg, 0.0, 350.0))].into();
     // At this scale the tear differences are below the absolute SI floors
     // almost immediately, while the relative component imbalance is large.
-    let error = fs
-        .solve_recycles(
-            &pkg,
-            &feeds,
-            &guesses,
-            RecycleOptions {
-                maximum_iterations: 2,
-                ..Default::default()
-            },
-            |_| ControlFlow::Continue(()),
-        )
-        .unwrap_err();
-    assert!(error.message.contains("Final connected-stream balance"));
-    let report = fs
-        .solve_recycles(&pkg, &feeds, &guesses, RecycleOptions::default(), |_| {
-            ControlFlow::Continue(())
-        })
-        .unwrap();
-    assert!(report.recycle.as_ref().unwrap().iterations >= 20);
-    assert!((report.streams[&tear].molar_flow_mol_s / 1e-14 - 1.0).abs() < 3e-8);
+    for method in [
+        RecycleMethod::DirectSubstitution,
+        RecycleMethod::BOUNDED_WEGSTEIN,
+    ] {
+        let run = |maximum_iterations| {
+            fs.solve_recycles(
+                &pkg,
+                &feeds,
+                &guesses,
+                RecycleOptions {
+                    method,
+                    maximum_iterations,
+                    ..Default::default()
+                },
+                |_| ControlFlow::Continue(()),
+            )
+        };
+        let error = run(2).unwrap_err();
+        assert!(error.message.contains("Final connected-stream balance"));
+        let report = run(RecycleOptions::default().maximum_iterations).unwrap();
+        if matches!(method, RecycleMethod::DirectSubstitution) {
+            assert!(report.recycle.as_ref().unwrap().iterations >= 20);
+        }
+        assert!((report.streams[&tear].molar_flow_mol_s / 1e-14 - 1.0).abs() < 3e-8);
+    }
 }
