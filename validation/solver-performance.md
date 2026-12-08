@@ -20,7 +20,7 @@ bench="${CARGO_TARGET_DIR:-target}/release/examples/recycle_benchmark"
 for case in recycle acyclic a8 distillation rate-based; do
   "$bench" "$case" performance
   for sample in {1..7}; do
-    "$bench" "$case" time 10
+    taskset -c 4 "$bench" "$case" time 10
   done
 done
 ```
@@ -30,6 +30,38 @@ It times the project solve through result conversion. `performance` prints
 the engine's counters, total wall time, cumulative unit timings and
 individual recycle pass timings. `report` emits the numerical project report
 with a fixed solve timestamp for comparison between revisions.
+
+## Work per solve
+
+| Case | Unit executions | Recycle passes | TP / PH / PS requests | TP samples | Fugacity evaluations | TPD trials / iterations | Column Newton iterations / Jacobian builds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Recycle | 146 | 34 | 43 / 34 / 0 | 349 | 33,203 | 2,715 / 29,717 | 0 / 0 |
+| Acyclic | 16 | 0 | 11 / 1 / 0 | 20 | 1,476 | 148 / 1,354 | 0 / 0 |
+| A8 | 8 | 0 | 3 / 2 / 0 | 20 | 2,337 | 203 / 1,863 | 0 / 0 |
+| Specified distillation | 6 | 0 | 17 / 0 / 0 | 17 | 28,968 | 318 / 2,080 | 44 / 44 |
+| Rate-based absorber | 5 | 0 | 10 / 1 / 0 | 22 | 7,654 | 220 / 1,070 | 7 / 7 |
+
+## Release wall time
+
+WSL2 Ubuntu, Rust 1.99.1, AMD Ryzen 7 PRO 4750U, logical CPU 4. Each
+number is a median of seven batches of ten solves, in ms per solve. Ranges
+show the minimum and maximum batch averages. The uninstrumented build uses
+main at `a6a5aca3` with the same case inputs and benchmark driver. Each pair
+ran in alternating build order. To build the uninstrumented driver, copy
+`recycle_benchmark.rs` and `solver_cases/` to that revision and omit the
+`performance` command, which uses the new report field.
+
+| Case | Uninstrumented median [min, max] | Instrumented median [min, max] | Median paired change |
+| --- | ---: | ---: | ---: |
+| Recycle | 92.146 [86.882, 99.528] | 95.879 [93.280, 100.558] | +6.001 |
+| Acyclic | 4.347 [4.037, 6.517] | 4.337 [4.199, 6.683] | +0.030 |
+| A8 | 6.335 [6.135, 10.129] | 7.887 [6.063, 9.639] | −0.072 |
+| Specified distillation | 95.550 [89.565, 106.062] | 94.371 [89.789, 99.920] | −2.885 |
+| Rate-based absorber | 34.837 [26.961, 39.809] | 32.905 [28.535, 39.416] | −3.087 |
+
+Other WSL workers shared the machine. All timing ranges overlap, and paired
+differences include both positive and negative samples for every case.
+The numerical project reports matched byte for byte for all five cases.
 
 ## Counter definitions
 
