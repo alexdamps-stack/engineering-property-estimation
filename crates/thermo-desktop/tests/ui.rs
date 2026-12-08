@@ -913,7 +913,14 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     );
     let results = h.get_by_role_and_label(Role::Table, "Energy stream results");
     results.get_by_label("LP steam");
-    results.get_by_role_and_label(Role::ColumnHeader, "Duty (kW)");
+    for heading in ["From", "To"] {
+        results.get_by_role_and_label(Role::ColumnHeader, heading);
+    }
+    let duty = results.get_by_role_and_label(Role::ColumnHeader, "Duty (kW, + along stream)");
+    assert_eq!(
+        duty.accesskit_node().data().description(),
+        Some("Duty in kW. Positive in the stream direction, from source to destination.")
+    );
     results.get_by_label("5.0000");
     results.get_by_label_contains("Solved");
     for (figures, expected) in [("3", "5,00"), ("8", "5,0000000")] {
@@ -1011,8 +1018,17 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     results.get_by_label("5,0000000");
     results.get_by_label_contains("Solved");
     h.get_by_label("Utility results");
-    h.get_by_label("Quality (kg/kg)");
+    h.get_by_label("Quality (kg vapor/kg fluid)");
     h.get_by_label_contains("Utility mass rate ·");
+    h.get_by_label("Absolute pressure (bar(a))");
+    h.get_by_label("3,0000000");
+    for (figures, pressure) in [("3", "3,00"), ("8", "3,0000000")] {
+        open_units_preferences(&mut h);
+        choose_preference(&mut h, "Result table significant figures", figures);
+        h.get_by_label("Close").click();
+        h.run();
+        h.get_by_label(pressure);
+    }
     dropdown_trigger(&h, "Utility profile").scroll_to_me();
     h.run();
     dropdown_trigger(&h, "Utility profile").click();
@@ -15228,10 +15244,55 @@ fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
             h.get_by_label("Operating point · 26.8500 °C · Absolute pressure 20.0000 bar(a)");
             let project = h.state().editor().to_project().unwrap();
 
-            let calculate = h.get_by_role_and_label(Role::Button, "Calculate phase plot");
-            calculate.focus();
-            h.run();
-            key(&mut h, Key::Enter);
+            let header = "Stream phase plot";
+            let calculate = "Calculate phase plot";
+            if theme == egui::Theme::Light || window.x > 1000.0 {
+                h.get_by_role_and_label(Role::DisclosureTriangle, header)
+                    .focus();
+                h.run();
+                key(&mut h, Key::Enter);
+                h.run();
+                assert!(h.query_by_role_and_label(Role::Button, calculate).is_none());
+            }
+            match (theme, window.x > 1000.0) {
+                (egui::Theme::Light, true) => {
+                    open_command_search(&mut h);
+                    search_for(&mut h, calculate);
+                    key(&mut h, Key::Enter);
+                }
+                (egui::Theme::Light, false) => {
+                    h.get_by_label("Inspector").click();
+                    h.run();
+                    assert!(
+                        h.query_by_role_and_label(Role::DisclosureTriangle, header)
+                            .is_none()
+                    );
+                    open_menu_path(&mut h, &["Tools", "Analysis actions"]);
+                    h.get_by_role_and_label(Role::MenuItem, calculate).focus();
+                    h.run();
+                    key(&mut h, Key::Enter);
+                }
+                (egui::Theme::Dark, true) => {
+                    h.get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+                        .focus();
+                    h.run();
+                    key(&mut h, Key::Menu);
+                    h.get_by_role_and_label(Role::Menu, "Stream context menu")
+                        .get_by_role_and_label(Role::MenuItem, calculate)
+                        .focus();
+                    h.run();
+                    key(&mut h, Key::Enter);
+                }
+                (egui::Theme::Dark, false) => {
+                    h.get_by_role_and_label(Role::Button, calculate).focus();
+                    h.run();
+                    key(&mut h, Key::Enter);
+                }
+            }
+            h.step();
+            let disclosure = h.get_by_role_and_label(Role::DisclosureTriangle, header);
+            assert!(disclosure.is_focused());
+            assert_eq!(disclosure.accesskit_node().data().is_expanded(), Some(true));
             let started = std::time::Instant::now();
             while h
                 .query_by_label_contains("Bubble · 31 verified samples")
@@ -15241,6 +15302,18 @@ fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
                 h.step();
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            h.run_steps(12);
+            let inspector = egui::panel::PanelState::load(
+                &h.ctx,
+                h.ctx.viewport_id().root_ui_id().with("properties"),
+            )
+            .unwrap();
+            assert!(
+                inspector.outer_rect.contains_rect(
+                    h.get_by_role_and_label(Role::DisclosureTriangle, header)
+                        .rect()
+                )
+            );
             assert!(!h.state().editor().is_solving());
             assert_eq!(h.state().editor().to_project().unwrap(), project);
             h.get_by_label("Circle · Bubble    Square · Dew    × · Operating point");
@@ -15980,6 +16053,7 @@ fn stream_table_announces_missing_stale_and_failed_results() {
 #[test]
 fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
 
     let csv_labels = [
         "Export stream table as CSV",
@@ -16035,12 +16109,20 @@ fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
     h.get_by_label("Move Temperature up").focus();
     h.run();
     key(&mut h, Key::Enter);
+    assert!(h.get_by_label("Move Temperature up").is_focused());
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_label("Move Temperature up").is_focused());
+    key(&mut h, Key::Enter);
+    let temperature = h.get_by_role_and_label(Role::CheckBox, "Temperature");
+    assert!(temperature.is_focused());
+    assert!(!temperature.accesskit_node().is_disabled());
     key(&mut h, Key::Escape);
+    assert!(h.get_by_label("Rows").is_focused());
     assert!(h.query_by_role_and_label(Role::RowHeader, "From").is_none());
     let check_order = |h: &mut Harness<FlowsheetApp>| {
         let tsv = thermo_desktop::panels::stream_table_tsv(h.state_mut().editor_mut());
-        assert!(tsv.lines().nth(1).unwrap().starts_with("To\t"));
-        assert!(tsv.lines().nth(2).unwrap().starts_with("Temperature\t"));
+        assert!(tsv.lines().nth(1).unwrap().starts_with("Temperature\t"));
+        assert!(tsv.lines().nth(2).unwrap().starts_with("To\t"));
         assert!(tsv.lines().nth(3).unwrap().starts_with("Status\t"));
     };
     check_order(&mut h);
@@ -16051,6 +16133,43 @@ fn result_tools_keep_copy_in_place_and_remember_stream_rows() {
         egui::Theme::Light,
     );
     check_order(&mut h);
+}
+
+#[test]
+fn reordered_stream_row_scrolls_into_view_in_all_theme_presets() {
+    use egui::accesskit::Role;
+
+    for theme in [
+        "LightClassic",
+        "DarkClassic",
+        "Blueprint",
+        "DraftingPaper",
+        "HighContrast",
+    ] {
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), theme.into())]));
+        let app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        let mut h = harness_at_scale(app, egui::Theme::Light, vec2(800.0, 500.0), 2.0);
+        h.get_by_label("Stream table").click();
+        h.run();
+        h.get_by_label("Rows").focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.get_by_label("Move From down").focus();
+        h.run();
+        for _ in 0..7 {
+            key(&mut h, Key::Enter);
+            assert!(h.get_by_label("Move From down").is_focused(), "{theme}");
+        }
+        h.run_steps(12);
+        h.get_by_role_and_label(Role::CheckBox, "From").click();
+        h.run();
+        key(&mut h, Key::Escape);
+        assert!(h.get_by_label("Rows").is_focused(), "{theme}");
+        assert!(
+            h.query_by_role_and_label(Role::RowHeader, "From").is_none(),
+            "{theme}"
+        );
+    }
 }
 
 #[test]
@@ -16133,6 +16252,23 @@ fn result_tables_keep_small_nonzero_readings_visible_across_units() {
 
     let mut app = FlowsheetApp::with_demonstration();
     let ed = app.editor_mut();
+    let cooler = ed
+        .fs
+        .units()
+        .find(|unit| unit.kind == UnitKind::Cooler)
+        .unwrap()
+        .id;
+    let sink = ed.add_unit_at(UnitKind::EnergySink, Pos2::ZERO);
+    let from = PortRef::new(cooler, 2);
+    let to = PortRef::new(sink, 0);
+    let cooler_output = ed.connect(from, to).unwrap();
+    let endpoints = [from, to].map(|port| {
+        format!(
+            "{} · {}",
+            ed.fs.unit(port.unit).unwrap().name,
+            ed.fs.port_spec(port).unwrap().name
+        )
+    });
     for duty_w in [12_345_000.0, 1_200.0, -1_200.0, 0.0] {
         let source = ed.add_unit_at(UnitKind::EnergySource, Pos2::ZERO);
         let sink = ed.add_unit_at(UnitKind::EnergySink, Pos2::ZERO);
@@ -16148,6 +16284,7 @@ fn result_tables_keep_small_nonzero_readings_visible_across_units() {
     solve_now(&mut app);
     let ed = app.editor_mut();
     let results = ed.results.as_mut().unwrap();
+    assert!(results.energy_streams[&cooler_output].duty_w > 0.0);
     for (stream, flow) in ed.fs.material_streams().zip([12_345.0, 1.2, 0.0]) {
         results
             .streams
@@ -16189,21 +16326,33 @@ fn result_tables_keep_small_nonzero_readings_visible_across_units() {
     for value in ["12300", "1,20e0", "-1,20e0", "0"] {
         table.get_by_label(value);
     }
+    for endpoint in &endpoints {
+        table.get_by_label(endpoint);
+    }
     h.get_by_label("Copy").click();
     h.step();
     assert!(h.output().platform_output.commands.iter().any(|command| {
         matches!(command, egui::OutputCommand::CopyText(text)
-            if text.contains("\t12345\tSolved") && text.contains("\t1,2\tSolved")
-                && text.contains("\t-1,2\tSolved") && text.contains("\t0\tSolved"))
+            if text.starts_with("Stream\tFrom\tTo\tUtility service\tUtility profile\tDuty (kW, + along stream)\tStatus")
+                && text.contains("\t12345\tSolved") && text.contains("\t1,2\tSolved")
+                && text.contains("\t-1,2\tSolved") && text.contains("\t0\tSolved")
+                && text.contains(&endpoints.join("\t")))
     }));
 
     h.state_mut().editor_mut().units = DisplayUnits::Si;
     h.run();
     let table = h.get_by_role_and_label(Role::Table, "Energy stream results");
-    table.get_by_role_and_label(Role::ColumnHeader, "Duty (W)");
-    for value in ["1,23e7", "1200", "-1200", "0"] {
+    table.get_by_role_and_label(Role::ColumnHeader, "Duty (W, + along stream)");
+    for value in ["1,23e7", "1000", "-1000", "0"] {
         table.get_by_label(value);
     }
+    h.get_by_label("Copy").click();
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text)
+            if text.starts_with("Stream\tFrom\tTo\tUtility service\tUtility profile\tDuty (W, + along stream)\tStatus")
+                && text.contains("\t1200\tSolved") && text.contains("\t-1200\tSolved"))
+    }));
     h.get_by_label("Stream table").click();
     h.run();
     h.get_by_role_and_label(
@@ -17558,7 +17707,6 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
         ShortcutColumnSpec, ShortcutCondenser, ShortcutReflux, ShortcutTraySizingSpec,
     };
     use flowsheet_project::{CubicVariantChoice, PackageSelection};
-    use thermo_desktop::units::{Quantity, format_quantity};
 
     let mut app = FlowsheetApp::default();
     let ed = app.editor_mut();
@@ -17674,13 +17822,27 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
     assert!((estimate.reflux_ratio / estimate.minimum_reflux_ratio - 1.3).abs() < 1e-12);
     assert!((result.streams[&distillate].molar_flow_mol_s - 41.0).abs() < 1e-9);
     let duties = [estimate.condenser_duty_w, estimate.reboiler_duty_w];
+    let minimum_stages = estimate.minimum_stages;
+    let precision = |value: f64, figures: i32| {
+        (figures - 1 - value.abs().log10().floor() as i32).max(0) as usize
+    };
     for (pressure, symbol) in [(20.0, "bar(a)"), (2.0e6, "Pa(a)")] {
         let field = h.get_by_role_and_label(Role::SpinButton, "Column pressure");
         let field = field.accesskit_node();
         assert_eq!(field.data().numeric_value(), Some(pressure));
         assert!(field.data().description().unwrap().ends_with(symbol));
         let right = duties.map(|duty| {
-            let value = format_quantity(h.state().editor().units, Quantity::Duty, duty);
+            let (duty, symbol) = if symbol == "bar(a)" {
+                (duty / 1e3, "kW")
+            } else {
+                (duty, "W")
+            };
+            let digits = precision(duty, 5);
+            let value = if duty >= 1e6 {
+                format!("{duty:.4e} {symbol}")
+            } else {
+                format!("{duty:.digits$} {symbol}")
+            };
             h.get_by_label(&value).rect().right()
         });
         assert!((right[0] - right[1]).abs() <= 1.0);
@@ -17688,6 +17850,38 @@ fn shortcut_column_form_solves_and_reports_design_estimates() {
             switch_to_si(&mut h);
         }
     }
+    let mut reading = String::new();
+    for figures in [3, 8] {
+        open_units_preferences(&mut h);
+        choose_preference(&mut h, "Decimal separator", "Comma (,)");
+        choose_preference(
+            &mut h,
+            "Result table significant figures",
+            &figures.to_string(),
+        );
+        h.get_by_label("Close").click();
+        h.run();
+        let digits = precision(minimum_stages, figures);
+        reading = format!("{minimum_stages:.digits$}").replace('.', ",");
+        h.get_by_label(&reading);
+    }
+    h.state_mut().editor_mut().fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(296.0),
+            pressure_pa: Some(2.0e6),
+            molar_flow_mol_s: Some(100.0),
+        },
+    );
+    h.run();
+    h.get_by_label("Inputs changed since the last solve");
+    assert_eq!(
+        h.get_by_label(&reading)
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Stale")
+    );
 }
 
 #[test]

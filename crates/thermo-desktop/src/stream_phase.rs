@@ -196,6 +196,7 @@ fn trace(package: &PreparedPackage, fractions: &[f64], bounds: SaturationOptions
 pub(crate) struct StreamPhase {
     job: Option<(Option<SourceKey>, Receiver<Traces>)>,
     result: Option<(SourceKey, Result<Traces, String>)>,
+    reveal: Option<StreamId>,
 }
 
 impl StreamPhase {
@@ -225,6 +226,8 @@ impl StreamPhase {
         } = source;
         let fractions = key.fractions.clone();
         self.result = None;
+        self.reveal = Some(key.stream);
+        ctx.request_repaint();
         match std::thread::Builder::new()
             .name("stream-phase".into())
             .spawn(move || {

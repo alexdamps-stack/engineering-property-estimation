@@ -330,7 +330,12 @@ pub(crate) fn project_section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut U
     show_project_section(ui, title, false, body);
 }
 
-fn show_project_section(ui: &mut Ui, title: &str, reveal: bool, body: impl FnOnce(&mut Ui)) {
+pub(crate) fn show_project_section(
+    ui: &mut Ui,
+    title: &str,
+    reveal: bool,
+    body: impl FnOnce(&mut Ui),
+) {
     let header = egui::CollapsingHeader::new(title)
         .open(reveal.then_some(true))
         .show(ui, body)

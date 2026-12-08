@@ -35,7 +35,7 @@ pub(crate) use messages::{Message, MessageCounts, MessageFilter, MessageSeverity
 use project::project_shortcuts;
 pub(crate) use project::{
     PropertiesSection, interaction_source, project_properties, project_section, property_sections,
-    units_dropdown,
+    show_project_section, units_dropdown,
 };
 pub(crate) use reaction::ReactionEditor;
 pub(crate) use spec::columns::{

@@ -9,13 +9,19 @@ use super::{BRANCHES, STEP_K, Source, StreamPhase, Traces};
 use crate::app::commands::CommandId;
 use crate::canvas::stream_tag_name;
 use crate::editor::Editor;
-use crate::panels::{accessibility_bounds, finish_row, project_section, set_cell_role};
+use crate::panels::{
+    accessibility_bounds, finish_row, project_section, set_cell_role, show_project_section,
+};
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 pub(crate) fn show(ui: &mut Ui, ed: &mut Editor, id: StreamId, fps: &Fingerprints) {
     ui.push_id(("stream_phase", ed.project_generation, id), |ui| {
-        project_section(ui, "Stream phase plot", |ui| {
+        let reveal = !ui.is_sizing_pass() && ed.stream_phase.reveal == Some(id);
+        if reveal {
+            ed.stream_phase.reveal = None;
+        }
+        show_project_section(ui, "Stream phase plot", reveal, |ui| {
             let source = match ed.stream_phase_source(id, fps) {
                 Ok(source) => source,
                 Err(reason) => {
@@ -42,6 +48,20 @@ fn show_source(
         "{tag} · {}",
         source.package.selection().variant.label()
     ));
+    if let Some((key, _)) = &phase.job {
+        ui.horizontal_wrapped(|ui| {
+            ui.spinner();
+            ui.label(if key.as_ref() == Some(&source.key) {
+                "Calculating stream phase plot…"
+            } else {
+                "Waiting for the previous phase calculation to finish."
+            });
+        });
+    }
+    let result = phase.result.as_ref().filter(|(key, _)| key == &source.key);
+    if let Some((_, Err(error))) = result {
+        ui.colored_label(theme.error, error);
+    }
     ui.label(format!(
         "Operating point · {} · {}",
         format_quantity(units, Quantity::Temperature, operating_point[0]),
@@ -70,10 +90,6 @@ fn show_source(
         ),
         format_quantity(units, Quantity::TemperatureDifference, STEP_K)
     ));
-    let running = phase
-        .job
-        .as_ref()
-        .map(|(key, _)| key.as_ref() == Some(&source.key));
     let command = CommandId::CalculatePhasePlot.command();
     let run = command.button(ui, command.label, phase.command_reason());
     if run.gained_focus() {
@@ -82,25 +98,8 @@ fn show_source(
     theme.focus_outline(ui, &run, -2.0);
     if run.clicked() {
         phase.start(source, ui.ctx());
-    } else if let Some((key, result)) = &phase.result
-        && key == &source.key
-    {
-        match result {
-            Ok(traces) => show_traces(ui, traces, operating_point, units, &theme),
-            Err(error) => {
-                ui.colored_label(theme.error, error);
-            }
-        }
-    }
-    if let Some(current) = running {
-        ui.horizontal_wrapped(|ui| {
-            ui.spinner();
-            ui.label(if current {
-                "Calculating stream phase plot…"
-            } else {
-                "Waiting for the previous phase calculation to finish."
-            });
-        });
+    } else if let Some((_, Ok(traces))) = result {
+        show_traces(ui, traces, operating_point, units, &theme);
     }
 }
 

@@ -6,7 +6,7 @@ use eframe::egui::{self, RichText, ScrollArea, Ui, accesskit::Role};
 use flowsheet_core::{StreamId, UtilityService};
 use flowsheet_project::{
     EnergyStreamResult, Fingerprints, UtilityAssignment, UtilityMassBasis, UtilityPhase,
-    UtilityStateResult, evaluate_utility, required_utility_package,
+    evaluate_utility, required_utility_package,
 };
 
 use super::stream::endpoint;
@@ -15,7 +15,7 @@ use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
-use crate::units::{Quantity, UnitDisplay, format_quantity};
+use crate::units::{Quantity, UnitDisplay};
 
 fn service_label(service: Option<UtilityService>) -> &'static str {
     service.map_or("Duty only", UtilityService::label)
@@ -168,46 +168,65 @@ pub(super) fn utility_results(
                     UtilityPhase::Vapor => "Vapor",
                 }),
             );
-            let mut state_row = |label: &str, text: &dyn Fn(UtilityStateResult) -> String| {
-                let [supply, return_state] = endpoints.map(text);
+            let mut state_row = |label: &str, values: [Option<f64>; 2]| {
+                let decimals = units.table_decimals(values.into_iter().flatten());
+                let [supply, return_state] = values.map(|value| {
+                    value.map_or_else(|| "—".into(), |v| units.table_value(v, decimals))
+                });
                 row(label, [&supply, &return_state]);
             };
-            state_row("Temperature", &|state| {
-                format_quantity(units, Quantity::Temperature, state.temperature.value())
-            });
-            state_row(units.pressure_label(), &|state| {
-                format_quantity(units, Quantity::Pressure, state.pressure.value())
-            });
-            state_row(&format!("Enthalpy (J/{mass})"), &|state| {
-                units.value(state.enthalpy.value())
-            });
-            state_row("Density (kg/m³)", &|state| {
-                units.value(state.density_kg_m3)
-            });
+            for (label, quantity, si) in [
+                (
+                    "Temperature",
+                    Quantity::Temperature,
+                    endpoints.map(|state| state.temperature.value()),
+                ),
+                (
+                    units.pressure_label(),
+                    Quantity::Pressure,
+                    endpoints.map(|state| state.pressure.value()),
+                ),
+            ] {
+                state_row(
+                    &format!("{label} ({})", units.symbol(quantity)),
+                    si.map(|value| Some(units.si_to_display(quantity, value))),
+                );
+            }
+            state_row(
+                &format!("Enthalpy (J/{mass})"),
+                endpoints.map(|state| Some(state.enthalpy.value())),
+            );
+            state_row(
+                "Density (kg/m³)",
+                endpoints.map(|state| Some(state.density_kg_m3)),
+            );
             if endpoints.iter().any(|state| state.cp_j_kg_k.is_some()) {
-                state_row(&format!("Heat capacity (J/({mass}·K))"), &|state| {
-                    optional_value(units, state.cp_j_kg_k)
-                });
+                state_row(
+                    &format!("Heat capacity (J/({mass}·K))"),
+                    endpoints.map(|state| state.cp_j_kg_k),
+                );
             }
             if endpoints
                 .iter()
                 .any(|state| state.quality_mass_fraction.is_some())
             {
-                state_row("Quality (kg/kg)", &|state| {
-                    optional_value(units, state.quality_mass_fraction)
-                });
+                state_row(
+                    "Quality (kg vapor/kg fluid)",
+                    endpoints.map(|state| state.quality_mass_fraction),
+                );
             }
             if result.supply.humidity_ratio_kg_kg_dry_air.is_some() {
-                state_row("Humidity ratio (kg water/kg dry air)", &|state| {
-                    optional_value(units, state.humidity_ratio_kg_kg_dry_air)
-                });
+                state_row(
+                    "Humidity ratio (kg water/kg dry air)",
+                    endpoints.map(|state| state.humidity_ratio_kg_kg_dry_air),
+                );
             }
         });
     if let Some(drain) = result.condensate {
         ui.label(format!(
             "Condensate at return conditions · {} kg water/kg dry air · {} J/kg water",
-            units.value(drain.mass_kg_per_kg_dry_air),
-            units.value(drain.enthalpy_j_per_kg_water),
+            units.table_scalar(drain.mass_kg_per_kg_dry_air),
+            units.table_scalar(drain.enthalpy_j_per_kg_water),
         ));
     }
     let Some(duty) = current_duty else {
@@ -218,12 +237,12 @@ pub(super) fn utility_results(
         Ok(rates) => {
             ui.label(format!(
                 "Utility mass rate · {} {mass}/s",
-                units.value(rates.utility.value())
+                units.table_scalar(rates.utility.value())
             ));
             if let Some(drain) = rates.condensate {
                 ui.label(format!(
                     "Condensate mass rate · {} kg water/s",
-                    units.value(drain.value())
+                    units.table_scalar(drain.value())
                 ));
             }
         }
@@ -234,10 +253,6 @@ pub(super) fn utility_results(
             );
         }
     }
-}
-
-fn optional_value(units: UnitDisplay, value: Option<f64>) -> String {
-    value.map_or_else(|| "—".into(), |value| units.value(value))
 }
 
 pub(super) fn package_requirements(ui: &mut Ui) {
@@ -261,15 +276,21 @@ pub(super) fn package_requirements(ui: &mut Ui) {
     }
 }
 
-const RESULT_HEADINGS: [&str; 7] = [
-    "Stream",
-    "From",
-    "To",
-    "Utility service",
-    "Utility profile",
-    "Duty (+ along stream)",
-    "Status",
-];
+fn duty_heading(units: UnitDisplay) -> String {
+    format!("Duty ({}, + along stream)", units.symbol(Quantity::Duty))
+}
+
+fn result_headings(duty: &str) -> [&str; 7] {
+    [
+        "Stream",
+        "From",
+        "To",
+        "Utility service",
+        "Utility profile",
+        duty,
+        "Status",
+    ]
+}
 
 struct EnergyRow {
     id: StreamId,
@@ -313,13 +334,8 @@ pub(crate) fn energy_streams_tsv(ed: &mut Editor) -> String {
     use super::stream_table::write_delimited_row;
 
     let mut out = String::new();
-    let duty_heading = format!(
-        "{} ({})",
-        RESULT_HEADINGS[5],
-        ed.display().symbol(Quantity::Duty)
-    );
-    let mut headings = RESULT_HEADINGS;
-    headings[5] = &duty_heading;
+    let duty_heading = duty_heading(ed.display());
+    let headings = result_headings(&duty_heading);
     let rows = energy_rows(ed);
     let has_diagnostics = rows.iter().any(|row| row.diagnostic.is_some());
     write_delimited_row(
@@ -362,7 +378,7 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: boo
             .filter_map(|row| row.duty)
             .map(|duty| units.si_to_display(Quantity::Duty, duty)),
     );
-    let duty_heading = format!("Duty ({})", units.symbol(Quantity::Duty));
+    let duty_heading = duty_heading(units);
     let theme = Theme::for_ui(ui);
     let mut activated = None;
     ScrollArea::both()
@@ -373,10 +389,15 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: boo
                 .striped(true)
                 .min_col_width(65.0)
                 .show(ui, |ui| {
-                    let mut headers = RESULT_HEADINGS;
-                    headers[5] = &duty_heading;
+                    let headers = result_headings(&duty_heading);
                     let headings =
                         headers.map(|heading| ui.strong(heading).accessible_name(heading));
+                    ui.ctx().accesskit_node_builder(headings[5].id, |node| {
+                        node.set_description(format!(
+                            "Duty in {}. Positive in the stream direction, from source to destination.",
+                            units.symbol(Quantity::Duty)
+                        ));
+                    });
                     for (column, cell) in headings.iter().enumerate() {
                         set_cell_role(cell, Role::ColumnHeader, 0, column);
                     }
