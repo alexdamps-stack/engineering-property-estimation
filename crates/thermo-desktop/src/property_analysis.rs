@@ -4,6 +4,7 @@
 mod tests;
 mod view;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -103,12 +104,13 @@ impl PropertyAnalysis {
             };
         }
         if self.selection.as_ref() != selection {
-            let previous = self.selection.as_ref().map(|package| &package.components);
-            let roster = selection.map(|package| &package.components);
+            let previous = self
+                .selection
+                .as_ref()
+                .map_or(&[][..], |p| p.components.as_slice());
+            let roster = selection.map_or(&[][..], |p| p.components.as_slice());
             if previous != roster {
-                self.draft.fractions = (0..roster.map_or(0, Vec::len))
-                    .map(|_| Measurement::default())
-                    .collect();
+                self.draft.reconcile_fractions(previous, roster);
             }
             self.selection = selection.cloned();
             self.inputs_changed();
@@ -156,6 +158,8 @@ impl PropertyAnalysis {
 
 struct Draft {
     fractions: Vec<Measurement>,
+    new_fractions: BTreeSet<String>,
+    review_sum: bool,
     pressure: Measurement,
     first_temperature: Measurement,
     last_temperature: Measurement,
@@ -168,6 +172,8 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             fractions: Vec::new(),
+            new_fractions: BTreeSet::new(),
+            review_sum: false,
             pressure: Measurement::default(),
             first_temperature: Measurement::default(),
             last_temperature: Measurement::default(),
@@ -179,6 +185,28 @@ impl Default for Draft {
 }
 
 impl Draft {
+    fn reconcile_fractions(&mut self, previous: &[String], roster: &[String]) {
+        let mut values: BTreeMap<_, _> = previous
+            .iter()
+            .zip(std::mem::take(&mut self.fractions))
+            .collect();
+        self.new_fractions.retain(|id| roster.contains(id));
+        self.fractions = roster
+            .iter()
+            .map(|id| {
+                values.remove(id).unwrap_or_else(|| {
+                    if !previous.is_empty() {
+                        self.new_fractions.insert(id.clone());
+                    }
+                    Measurement::default()
+                })
+            })
+            .collect();
+        self.review_sum |= values
+            .values()
+            .any(|value| value.si.is_some_and(|si| si > 0.0));
+    }
+
     fn set_units(&mut self, units: UnitDisplay) {
         if units != self.units {
             if self.units.decimal() != units.decimal()

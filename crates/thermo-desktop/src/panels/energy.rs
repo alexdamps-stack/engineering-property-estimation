@@ -10,7 +10,8 @@ use flowsheet_project::{
 };
 
 use super::stream::endpoint;
-use super::{finish_row, set_cell_role, status_style};
+use super::{ProjectAction, finish_row, set_cell_role, status_style};
+use crate::app::commands::{CommandId, Workbench};
 use crate::dropdown::dropdown;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
@@ -21,7 +22,7 @@ fn service_label(service: Option<UtilityService>) -> &'static str {
     service.map_or("Duty only", UtilityService::label)
 }
 
-pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
+pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) -> Option<ProjectAction> {
     let mut service = ed.fs.stream(id).and_then(|stream| stream.utility);
     let assigned = ed.utilities.assignment(id);
     section_heading(
@@ -103,8 +104,18 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
         if ed.utilities.effective_profile(&ed.fs, id).is_none() {
             ui.weak("Assign a profile to evaluate its utility states.");
         }
-        ui.weak("Open Utilities in the Properties tab.");
     });
+    let command = CommandId::Workbench(Workbench::Utilities);
+    let button = command.command().button(
+        ui,
+        "Open Utilities",
+        ed.package
+            .is_none()
+            .then_some("Create or open a project first."),
+    );
+    button
+        .clicked()
+        .then_some(ProjectAction::SelectionCommand(command, button))
 }
 
 pub(super) fn utility_results(

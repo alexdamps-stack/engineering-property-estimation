@@ -145,7 +145,7 @@ impl Field {
         let focused = ui.memory(|mem| mem.has_focus(id));
         let existing = ui
             .data_mut(|data| data.remove_temp::<Draft>(key))
-            .filter(|draft| draft.original == original && (self.molar || draft.units == self.units))
+            .filter(|draft| draft.original == original)
             .map(|mut draft| {
                 if draft.units != self.units {
                     let parsed = (Self {

@@ -5,24 +5,25 @@ use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::{StreamResult, format_utc};
 
 use super::presentation::{StreamProperty, component_names, duty_text, fraction_text};
-use super::{result_value, result_warning, stale_notice};
+use super::{ProjectAction, result_value, result_warning, stale_notice};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
 use crate::units::{Quantity, UnitDisplay, format_quantity};
 
-pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
-    let Some(stream) = ed.fs.stream(id).cloned() else {
-        return;
-    };
+pub(super) fn stream_properties(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    id: StreamId,
+) -> Option<ProjectAction> {
+    let stream = ed.fs.stream(id).cloned()?;
     let energy = ed.fs.stream_medium(id) == Some(PortMedium::Energy);
     let tag = stream_tag_name(&ed.fs, &stream);
     if tag != stream.name {
         ui.label(format!("Canvas tag {tag}"));
     }
     if energy {
-        energy_stream_properties(ui, ed, &stream);
-        return;
+        return energy_stream_properties(ui, ed, &stream);
     }
     let (from_unit, from) = endpoint(ed, stream.from);
     let (to_unit, to) = endpoint(ed, stream.to);
@@ -231,6 +232,7 @@ pub(super) fn stream_properties(ui: &mut Ui, ed: &mut Editor, id: StreamId) {
         });
     });
     ui.add_space(12.0);
+    None
 }
 
 pub(super) fn particle_results(ui: &mut Ui, r: &StreamResult, u: UnitDisplay, stale: bool) {
@@ -369,7 +371,11 @@ pub(super) fn particle_results(ui: &mut Ui, r: &StreamResult, u: UnitDisplay, st
 }
 
 /// Connections and duty of an energy stream (#171).
-fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
+fn energy_stream_properties(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    stream: &Stream,
+) -> Option<ProjectAction> {
     let id = stream.id;
     let (from_unit, from) = endpoint(ed, stream.from);
     let (to_unit, to) = endpoint(ed, stream.to);
@@ -387,7 +393,7 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
             }
             ui.end_row();
         });
-    super::energy::utility_field(ui, ed, id);
+    let action = super::energy::utility_field(ui, ed, id);
     let fps = ed.fingerprints();
     let status = ed.stream_status(id, &fps);
     section_heading(ui, "Results");
@@ -416,14 +422,13 @@ fn energy_stream_properties(ui: &mut Ui, ed: &mut Editor, stream: &Stream) {
             });
     });
     let result = ed.stream_presentation(id, &fps);
-    if result.diagnostic.is_none() {
-        let current_duty = result
-            .energy
-            .filter(|_| result.status == Some(ItemStatus::Solved));
-        super::energy::utility_results(ui, ed, id, &fps, current_duty);
-    }
+    let current_duty = result
+        .energy
+        .filter(|_| result.diagnostic.is_none() && result.status == Some(ItemStatus::Solved));
+    super::energy::utility_results(ui, ed, id, &fps, current_duty);
     super::energy::cooler_sizing::show(ui, ed, id, &fps);
     ui.add_space(12.0);
+    action
 }
 
 pub(super) fn endpoint(ed: &Editor, port: PortRef) -> (UnitId, String) {

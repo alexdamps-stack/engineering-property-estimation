@@ -373,6 +373,24 @@ fn distillation_form(
     );
     top_form(ui, &mut s.top, units, components);
     bottom_form(ui, &mut s.bottom, units, components);
+    if s.specifications_duplicate_product_split() {
+        let bottom = if matches!(s.bottom, BottomSpecification::BottomsRate(_)) {
+            "Bottoms rate"
+        } else {
+            "Distillate to feed"
+        };
+        ui.label("");
+        ui.colored_label(
+            Theme::for_ui(ui).error,
+            format!("Distillate rate and {bottom} both fix the product split. Choose Reflux ratio for the top specification, or Reboiler duty or Boilup ratio for the bottom specification."),
+        );
+        ui.end_row();
+    } else {
+        note_row(
+            ui,
+            "Choose one top and one bottom specification that control different quantities. For example, pair Reflux ratio with Distillate to feed.",
+        );
+    }
     note_row(
         ui,
         "Stage 1 is the condenser. The last stage is the partial reboiler. \
@@ -381,15 +399,17 @@ fn distillation_form(
 }
 
 fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitDisplay) {
-    let stage_range = 2..=MAX_DISTILLATION_INTERNAL_STAGES + 2;
+    let total = s.total_stages();
+    if let Err(reason) = &total {
+        note_row(
+            ui,
+            &format!("Stage ranges are unavailable. Review the column internals ({reason})."),
+        );
+    }
+    let total = total.ok();
     for i in 0..usize::from(s.feeds.min(MAX_COLUMN_PORTS)) {
         let mut stage = s.feed_stages.get(i).copied().unwrap_or(2);
-        if count_field(
-            ui,
-            &format!("Feed {} stage", i + 1),
-            &mut stage,
-            stage_range.clone(),
-        ) {
+        if distillation_stage_field(ui, &format!("Feed {} stage", i + 1), &mut stage, total) {
             s.feed_stages.resize(s.feed_stages.len().max(i + 1), 2);
             s.feed_stages[i] = stage;
         }
@@ -397,11 +417,11 @@ fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitD
     for i in 0..usize::from(s.side_draws.min(MAX_COLUMN_PORTS)) {
         let original = s.liquid_draws.get(i).copied().unwrap_or_default();
         let mut draw = original;
-        count_field(
+        distillation_stage_field(
             ui,
             &format!("Draw {} stage", i + 1),
             &mut draw.stage,
-            stage_range.clone(),
+            total.map(|last| last - 1),
         );
         ui.push_id(("liquid side draw", i), |ui| {
             opt_field(
@@ -421,11 +441,11 @@ fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitD
     for i in 0..usize::from(s.vapor_side_draws.min(MAX_COLUMN_PORTS)) {
         let original = s.vapor_draws.get(i).copied().unwrap_or_default();
         let mut draw = original;
-        count_field(
+        distillation_stage_field(
             ui,
             &format!("Vapor draw {} stage", i + 1),
             &mut draw.stage,
-            stage_range.clone(),
+            total.map(|last| last - 1),
         );
         ui.push_id(("vapor side draw", i), |ui| {
             opt_field(
@@ -442,6 +462,33 @@ fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitD
             s.vapor_draws[i] = draw;
         }
     }
+}
+
+fn distillation_stage_field(ui: &mut Ui, label: &str, stage: &mut u16, last: Option<u16>) -> bool {
+    let changed = count_field(
+        ui,
+        label,
+        stage,
+        2..=last.unwrap_or(MAX_DISTILLATION_INTERNAL_STAGES + 2),
+    );
+    if let Some(last) = last {
+        let range = if last == 2 {
+            "stage 2 only".to_owned()
+        } else {
+            format!("stages 2–{last}")
+        };
+        if !(2..=last).contains(stage) {
+            ui.label("");
+            ui.colored_label(
+                Theme::for_ui(ui).error,
+                format!("{label} is {stage}. Use {range}."),
+            );
+            ui.end_row();
+        } else {
+            note_row(ui, &format!("Allowed {range}."));
+        }
+    }
+    changed
 }
 
 /// Petroleum fractionator (#190): the rigorous column with pseudo-component

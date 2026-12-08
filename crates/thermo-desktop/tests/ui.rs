@@ -948,15 +948,16 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
             .starts_with("Energy streams copied")
     );
 
-    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.get_by_role_and_label(Role::Button, "Open Utilities")
+        .focus();
     h.run();
+    key(&mut h, Key::Enter);
     let click = |h: &mut Harness<FlowsheetApp>, role, label: &str| {
         h.get_by_role_and_label(role, label).scroll_to_me();
         h.run();
         h.get_by_role_and_label(role, label).click();
         h.run();
     };
-    select_property_section(&mut h, "Utilities");
     click(
         &mut h,
         Role::DisclosureTriangle,
@@ -985,17 +986,43 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     h.get_by_role_and_label(Role::ListBoxOption, "LP steam")
         .click();
     h.run();
+    dropdown_trigger(&h, "Supply condition").click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "Wet steam (specified quality)")
+        .click_accesskit();
+    h.run();
     click(&mut h, Role::Button, "Save profile");
     h.get_by_label("Supply absolute pressure is required.");
+    h.get_by_label("Supply quality is required.");
+    h.get_by_label("Return absolute pressure is required.");
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, "Supply absolute pressure (bar(a))")
+            .is_focused()
+    );
+    assert_eq!(
+        h.get_by_role_and_label(Role::TextInput, "Profile name")
+            .accesskit_node()
+            .data()
+            .value(),
+        Some("Site steam")
+    );
     assert!(h.state().editor().utilities.profiles().next().is_none());
     for (field, value) in [
         ("Supply absolute pressure (bar(a))", "300000 Pa"),
         ("Return absolute pressure (bar(a))", "150000 Pa"),
+        ("Supply quality (kg vapor/kg steam)", "1"),
     ] {
         click(&mut h, Role::TextInput, field);
         h.event(Event::Text(value.into()));
         h.run();
     }
+    click(&mut h, Role::Button, "Save profile");
+    h.get_by_label("Supply quality must be greater than 0 and less than 1.");
+    let quality = h.get_by_role_and_label(Role::TextInput, "Supply quality (kg vapor/kg steam)");
+    assert!(quality.is_focused());
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("0,9".into()));
+    h.run();
     click(
         &mut h,
         Role::CheckBox,
@@ -1064,6 +1091,37 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     click(&mut h, Role::Tab, "Properties");
     click(&mut h, Role::Button, "Delete Site steam");
     assert!(h.state().editor().utilities.profiles().next().is_none());
+    click(&mut h, Role::Button, "New profile");
+    dropdown_trigger(&h, "Profile service").click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "Humid air")
+        .click_accesskit();
+    h.run();
+    dropdown_trigger(&h, "Return condition").click_accesskit();
+    h.run();
+    h.get_by_role_and_label(
+        Role::ListBoxOption,
+        "Equilibrium cooling at supply pressure",
+    )
+    .click_accesskit();
+    h.run();
+    h.get_by_label(
+        "Return pressure comes from the supply. Return humidity and any condensate are calculated.",
+    );
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, "Return dry-bulb temperature (°C)")
+            .accesskit_node()
+            .data()
+            .is_required()
+    );
+    assert!(
+        h.query_by_role_and_label(
+            Role::TextInput,
+            "Return humidity ratio (kg water/kg dry air)"
+        )
+        .is_none()
+    );
+    click(&mut h, Role::Button, "Cancel");
     click(&mut h, Role::Tab, "Flowsheet");
 
     // The energy stream comes from a working source, but its receiving unit fails.
@@ -11216,6 +11274,90 @@ fn every_reactor_opens_properties_reactions_from_the_inspector_and_commands() {
 }
 
 #[test]
+fn reactor_reaction_guidance_creates_the_right_set_and_reveals_an_empty_set() {
+    use egui::accesskit::Role;
+    use flowsheet_core::ReactionKind;
+
+    for (unit_kind, reaction_kind, theme) in [
+        (UnitKind::Cstr, ReactionKind::Kinetic, "LightClassic"),
+        (
+            UnitKind::PlugFlowReactor,
+            ReactionKind::Kinetic,
+            "DarkClassic",
+        ),
+        (UnitKind::BatchReactor, ReactionKind::Kinetic, "Blueprint"),
+        (
+            UnitKind::ConversionReactor,
+            ReactionKind::Conversion,
+            "DraftingPaper",
+        ),
+        (
+            UnitKind::EquilibriumReactor,
+            ReactionKind::Equilibrium,
+            "HighContrast",
+        ),
+    ] {
+        let mut app = FlowsheetApp::with_demonstration();
+        let ed = app.editor_mut();
+        let reactor = ed.add_unit_at(unit_kind, egui::pos2(0.0, -160.0));
+        ed.select(Some(Selection::Unit(reactor)));
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), theme.into())]));
+        let mut h = harness(
+            app.with_saved_workspace_layout(Some(&storage)),
+            egui::Theme::Light,
+        );
+        h.get_by_label("Jump to Reactions").click_accesskit();
+        h.run();
+        let kind_name = reaction_kind.to_string().to_lowercase();
+        h.get_by_label(&format!(
+            "This reactor needs a {kind_name} reaction set with at least one reaction."
+        ));
+        h.get_by_role_and_label(Role::Button, "Edit in Properties → Reactions")
+            .click_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "New reaction set")
+            .click_accesskit();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Create set")
+            .click_accesskit();
+        h.run();
+        let (id, set) = h
+            .state()
+            .editor()
+            .fs
+            .reactions()
+            .sets()
+            .iter()
+            .next()
+            .unwrap();
+        assert_eq!(set.kind, reaction_kind);
+        let id = *id;
+        if unit_kind == UnitKind::Cstr {
+            let ed = h.state_mut().editor_mut();
+            let mut spec = ed.fs.unit(reactor).unwrap().spec.clone();
+            spec.set_reaction_set(Some(id));
+            ed.fs.set_spec(reactor, spec);
+            h.get_by_role_and_label(Role::Tab, "Flowsheet")
+                .click_accesskit();
+            h.run();
+            h.get_by_label("Jump to Reactions").click_accesskit();
+            h.run();
+            h.get_by_label("The assigned set is empty. Open Reactions and use Add reaction.");
+            h.get_by_role_and_label(Role::Button, "Edit in Properties → Reactions")
+                .click_accesskit();
+            h.run();
+            assert!(
+                h.get_by_role_and_label(Role::Button, "Add reaction")
+                    .is_focused()
+            );
+            key(&mut h, Key::Enter);
+            let library = h.state().editor().fs.reactions();
+            assert_eq!(library.sets()[&id].reactions.len(), 1);
+        }
+    }
+}
+
+#[test]
 fn reactor_reaction_link_opens_the_corresponding_definition() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -15745,6 +15887,42 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
         h.get_by_role_and_label(Role::RowHeader, temperature);
     }
 
+    fill(&mut h, "methane mole fraction (mol/mol)", "0,6 mol/mol");
+    fill(&mut h, "propane mole fraction (mol/mol)", "0,4");
+    for roster in [
+        vec!["propane", "methane"],
+        vec!["propane", "ethane", "methane"],
+        vec!["ethane", "methane"],
+    ] {
+        h.state_mut().editor_mut().package = Some(PackageSelection::zero_interactions(
+            PackageChoice::PengRobinson,
+            roster.iter().map(|id| (*id).into()).collect(),
+            "Synthetic zero-kij fixture",
+        ));
+        h.run();
+        let fraction = |id| {
+            h.get_by_role_and_label(Role::TextInput, &format!("{id} mole fraction (mol/mol)"))
+                .accesskit_node()
+                .data()
+                .value()
+                .map(str::to_owned)
+        };
+        assert_eq!(fraction("methane").as_deref(), Some("0,6 mol/mol"));
+        if roster.contains(&"propane") {
+            assert_eq!(fraction("propane").as_deref(), Some("0,4"));
+        } else {
+            h.get_by_label(
+                "A removed component had a nonzero mole fraction. Review the composition sum.",
+            );
+        }
+        if roster.contains(&"ethane") {
+            assert_eq!(fraction("ethane").as_deref().unwrap_or_default(), "");
+            h.get_by_label("New component. Enter a mole fraction for ethane.");
+        }
+        h.get_by_label("Previous analysis results");
+        h.get_by_role_and_label(Role::RowHeader, "Temperature 250,00000 K");
+    }
+
     h.state_mut().editor_mut().load_project(baseline.clone());
     h.step();
     assert!(
@@ -18194,10 +18372,28 @@ fn conversion_reactor_sizing_uses_explicit_inspector_inputs() {
 #[test]
 fn equilibrium_reactor_working_volume_requires_explicit_sizing_inputs() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use engineering_units::{DEFAULT_TABLE_FIGURES, format_table_value, table_decimals};
+    use flowsheet_project::{
+        EquilibriumReactorSizingInputs, EquilibriumReactorVolumeBasis, size_equilibrium_reactor,
+    };
+    use thermo_desktop::units::DisplayUnits;
 
     let (mut app, reactor) = shift_flowsheet(UnitKind::EquilibriumReactor);
     solve_now(&mut app);
     let solved = app.editor().results.clone().expect("project solved");
+    let expected = size_equilibrium_reactor(
+        &app.editor().fs.clone(),
+        Some(&solved),
+        &app.editor_mut().fingerprints(),
+        reactor,
+        EquilibriumReactorSizingInputs {
+            basis: EquilibriumReactorVolumeBasis::OutletVapor,
+            residence_time_s: 30.0,
+            volume_margin_fraction: 0.25,
+        },
+    )
+    .unwrap();
     app.editor_mut().select(Some(Selection::Unit(reactor)));
     let mut h = harness_at_size(app, egui::Theme::Light, vec2(1280.0, 1200.0));
     let heading = "FEL working-volume estimate";
@@ -18206,23 +18402,75 @@ fn equilibrium_reactor_working_volume_requires_explicit_sizing_inputs() {
     h.get_by_role_and_label(Role::DisclosureTriangle, heading)
         .click_accesskit();
     h.run();
+    h.get_by_label("The sizing inputs are kept for this session only.");
     dropdown_trigger(&h, "Volumetric basis").click_accesskit();
     h.run();
     h.get_by_role_and_label(Role::ListBoxOption, "Outlet vapor")
         .click_accesskit();
     h.run();
 
-    for (field, value) in [
-        ("Residence time (s)", "20"),
-        ("Working-volume margin (fraction)", "0"),
+    for (field, value, displayed) in [
+        ("Residence time", "0.5 min", 30.0),
+        ("Working-volume margin", "25", 25.0),
     ] {
         assert!(h.query_by_label("Working volume with margin").is_none());
-        h.get_by_role_and_label(Role::TextInput, field).focus();
+        h.get_by_role_and_label(Role::Button, &format!("Enter {}", field.to_lowercase()))
+            .click_accesskit();
         h.run();
-        h.event(Event::Text(value.into()));
-        h.run();
+        assert!(
+            h.get_by_role_and_label(Role::SpinButton, field)
+                .is_focused()
+        );
+        type_and_accept(&mut h, value);
+        assert_eq!(
+            h.get_by_role_and_label(Role::SpinButton, field)
+                .accesskit_node()
+                .data()
+                .numeric_value(),
+            Some(displayed),
+            "{field} did not accept {value}",
+        );
     }
     h.get_by_label("Working volume with margin");
+    h.get_by_label("Outlet absolute pressure");
+    let format = |value, figures| {
+        format_table_value(
+            value,
+            table_decimals(std::iter::once(value), figures),
+            figures,
+        )
+    };
+    for (value, unit) in [
+        (expected.outlet_temperature_k - 273.15, "°C"),
+        (expected.outlet_pressure_pa / 1e5, "bar(a)"),
+    ] {
+        h.get_by_label(&format!("{} {unit}", format(value, DEFAULT_TABLE_FIGURES)));
+    }
+    h.state_mut().editor_mut().units = DisplayUnits::Si;
+    h.run();
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    choose_preference(&mut h, "Result table significant figures", "3");
+    h.get_by_label("Close").click();
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::SpinButton, "Working-volume margin")
+            .accesskit_node()
+            .data()
+            .numeric_value(),
+        Some(0.25)
+    );
+    for (value, unit) in [
+        (expected.outlet_temperature_k, "K"),
+        (expected.outlet_pressure_pa, "Pa(a)"),
+        (expected.working_volume_with_margin_m3, "m³"),
+    ] {
+        assert!(
+            h.get_all_by_label(&format!("{} {unit}", format(value, 3).replace('.', ",")))
+                .next()
+                .is_some()
+        );
+    }
     assert_eq!(h.state().editor().results.as_ref(), Some(&solved));
 }
 
@@ -18834,6 +19082,69 @@ fn distillation_form_offers_condenser_pressure_drop_and_specification_choices() 
     h.run();
     h.get_by_label("Reboiler duty (supplied)");
     assert_eq!(spec(&h).bottom, BottomSpecification::ReboilerDuty(None));
+    h.get_by_label("Distillate rate").click_accesskit();
+    h.run();
+    h.get_by_label("Bottoms rate").click_accesskit();
+    h.run();
+    h.get_by_label_contains("Distillate rate and Bottoms rate both fix the product split.");
+    h.get_by_label_contains("Choose Reflux ratio for the top specification");
+}
+
+#[test]
+fn distillation_stage_rows_show_the_current_internals_and_keep_invalid_values() {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::{
+        ColumnSpec,
+        columns::{ColumnInternals, DistillationColumnSpec, LiquidSideDraw, VaporSideDraw},
+    };
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let column = ed.add_unit_at(UnitKind::DistillationColumn, egui::pos2(220.0, 150.0));
+    ed.select(Some(Selection::Unit(column)));
+    ed.fs.set_spec(
+        column,
+        UnitSpec::Columns(ColumnSpec::Distillation(DistillationColumnSpec {
+            internals: ColumnInternals::Trays(8),
+            feed_stages: vec![10],
+            side_draws: 1,
+            liquid_draws: vec![LiquidSideDraw {
+                stage: 9,
+                ..Default::default()
+            }],
+            vapor_side_draws: 1,
+            vapor_draws: vec![VaporSideDraw {
+                stage: 9,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })),
+    );
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Jump to Stages").click_accesskit();
+    h.run();
+    h.get_by_label("Allowed stages 2–10.");
+    assert_eq!(h.get_all_by_label("Allowed stages 2–9.").count(), 2);
+
+    h.get_by_role_and_label(Role::SpinButton, "Internal trays")
+        .set_value_accesskit(7.0);
+    h.run();
+    h.get_by_label("Feed 1 stage is 10. Use stages 2–9.");
+    h.get_by_label("Draw 1 stage is 9. Use stages 2–8.");
+    h.get_by_label("Vapor draw 1 stage is 9. Use stages 2–8.");
+
+    h.get_by_label("Packed bed (HETP)").click_accesskit();
+    h.run();
+    h.get_by_label_contains("Stage ranges are unavailable.");
+    h.get_by_label_contains("packed section: HETP");
+    let UnitSpec::Columns(ColumnSpec::Distillation(spec)) =
+        &h.state().editor().fs.unit(column).unwrap().spec
+    else {
+        panic!("expected distillation");
+    };
+    assert_eq!(spec.feed_stages, [10]);
+    assert_eq!(spec.liquid_draws[0].stage, 9);
+    assert_eq!(spec.vapor_draws[0].stage, 9);
 }
 
 #[test]

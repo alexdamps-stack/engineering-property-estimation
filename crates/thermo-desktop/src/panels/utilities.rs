@@ -1,6 +1,6 @@
 //! Project utility profile list and editor.
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, RichText, Ui, accesskit::Invalid};
 use flowsheet_core::UtilityService;
 use flowsheet_project::{UtilityCatalog, UtilityProfile, UtilityProfileId, UtilityState};
 
@@ -16,6 +16,8 @@ pub(crate) struct UtilityManager {
     generation: u64,
     draft: Option<Draft>,
     error: Option<String>,
+    show_validation: bool,
+    focus_invalid: bool,
     units: UnitDisplay,
 }
 
@@ -88,21 +90,25 @@ impl UtilityManager {
             }
             Save => {
                 let Some(draft) = &self.draft else { return };
-                match draft.profile(self.units.decimal()).and_then(|profile| {
-                    ed.edit(None, |inputs| {
-                        let label = format!("save {} utility profile", profile.name);
-                        inputs.utilities.save_profile(draft.id, profile)?;
-                        Ok::<_, flowsheet_project::ProjectError>(((), label))
-                    })
-                    .map_err(|error| error.to_string())
+                let (Some(profile), _) = draft.validate(&ed.utilities, self.units.decimal()) else {
+                    self.show_validation = true;
+                    self.focus_invalid = true;
+                    return;
+                };
+                match ed.edit(None, |inputs| {
+                    let label = format!("save {} utility profile", profile.name);
+                    inputs.utilities.save_profile(draft.id, profile)?;
+                    Ok::<_, flowsheet_project::ProjectError>(((), label))
                 }) {
                     Ok(_) => self.draft = None,
-                    Err(error) => self.error = Some(error),
+                    Err(error) => self.error = Some(error.to_string()),
                 }
             }
             Cancel => self.draft = None,
             Edit(None) | Delete(None) => {}
         }
+        self.show_validation = false;
+        self.focus_invalid = false;
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, ed: &mut Editor) {
@@ -138,7 +144,23 @@ impl UtilityManager {
         }
         if let Some(draft) = &mut self.draft {
             ui.separator();
-            draft.show(ui, &ed.utilities, self.units);
+            let issues = if self.show_validation {
+                draft.validate(&ed.utilities, self.units.decimal()).1
+            } else {
+                Issues::default()
+            };
+            let focus = (!ui.is_sizing_pass() && std::mem::take(&mut self.focus_invalid))
+                .then(|| issues.0.first().map(|(field, _)| *field))
+                .flatten();
+            draft.show(
+                ui,
+                &ed.utilities,
+                &FieldView {
+                    units: self.units,
+                    issues: &issues,
+                    focus,
+                },
+            );
             ui.horizontal(|ui| {
                 for (candidate, label) in [(Save, "Save profile"), (Cancel, "Cancel")] {
                     if utility_button(ui, self, ed, candidate, label).clicked() {
@@ -186,6 +208,51 @@ struct Draft {
     return_state: StateDraft,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Endpoint {
+    Supply,
+    Return,
+}
+
+impl Endpoint {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Supply => "Supply",
+            Self::Return => "Return",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Field {
+    Name,
+    Glycol,
+    Pressure(Endpoint),
+    Temperature(Endpoint),
+    Extra(Endpoint),
+}
+
+#[derive(Default)]
+struct Issues(Vec<(Field, String)>);
+
+impl Issues {
+    fn check<T>(&mut self, field: Field, result: Result<T, String>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.0.push((field, error));
+                None
+            }
+        }
+    }
+}
+
+struct FieldView<'a> {
+    units: UnitDisplay,
+    issues: &'a Issues,
+    focus: Option<Field>,
+}
+
 impl Draft {
     fn new() -> Self {
         Self {
@@ -215,10 +282,10 @@ impl Draft {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, utilities: &UtilityCatalog, units: UnitDisplay) {
+    fn show(&mut self, ui: &mut Ui, utilities: &UtilityCatalog, fields: &FieldView) {
         let theme = Theme::for_ui(ui);
         section_heading(ui, RichText::new("Profile inputs").color(theme.numeric_ink));
-        text_field(ui, "Profile name", &mut self.name);
+        fields.text(ui, Field::Name, "Profile name", &mut self.name);
         if self.id.is_some() {
             ui.label(self.service.label());
         } else if let Some(service) = dropdown(
@@ -239,8 +306,9 @@ impl Draft {
             self.return_state = StateDraft::new(StateKind::choices(service, false)[0]);
         }
         if self.uses_glycol() {
-            text_field(
+            fields.text(
                 ui,
+                Field::Glycol,
                 "Glycol mass fraction (kg/kg solution)",
                 &mut self.glycol,
             );
@@ -262,9 +330,9 @@ impl Draft {
                 profile.name
             ));
         }
-        self.supply.show(ui, "Supply", self.service, true, units);
+        self.supply.show(ui, Endpoint::Supply, self.service, fields);
         self.return_state
-            .show(ui, "Return", self.service, false, units);
+            .show(ui, Endpoint::Return, self.service, fields);
     }
 
     fn uses_glycol(&self) -> bool {
@@ -292,21 +360,49 @@ impl Draft {
         }
     }
 
-    fn profile(&self, decimal: DecimalSeparator) -> Result<UtilityProfile, String> {
-        if self.name.trim().is_empty() {
-            return Err("Enter a profile name.".into());
+    fn validate(
+        &self,
+        utilities: &UtilityCatalog,
+        decimal: DecimalSeparator,
+    ) -> (Option<UtilityProfile>, Issues) {
+        let mut issues = Issues::default();
+        let name = self.name.trim();
+        if name.is_empty() {
+            issues.0.push((Field::Name, "Enter a profile name.".into()));
+        } else if utilities
+            .profiles()
+            .any(|(id, profile)| Some(id) != self.id && profile.name.trim() == name)
+        {
+            issues.0.push((
+                Field::Name,
+                "This profile name is already in use. Enter a different name.".into(),
+            ));
         }
-        Ok(UtilityProfile {
-            name: self.name.clone(),
-            service: self.service,
-            project_default: self.project_default,
-            glycol_mass_fraction: self
-                .uses_glycol()
-                .then(|| number(decimal, &self.glycol, "Glycol mass fraction"))
-                .transpose()?,
-            supply: self.supply.state("Supply", decimal)?,
-            return_state: self.return_state.state("Return", decimal)?,
-        })
+        let glycol_mass_fraction = self
+            .uses_glycol()
+            .then(|| {
+                issues.check(
+                    Field::Glycol,
+                    fraction(decimal, &self.glycol, "Glycol mass fraction"),
+                )
+            })
+            .flatten();
+        let supply = self.supply.state(Endpoint::Supply, decimal, &mut issues);
+        let return_state = self
+            .return_state
+            .state(Endpoint::Return, decimal, &mut issues);
+        let profile = supply
+            .zip(return_state)
+            .filter(|_| issues.0.is_empty())
+            .map(|(supply, return_state)| UtilityProfile {
+                name: name.into(),
+                service: self.service,
+                project_default: self.project_default,
+                glycol_mass_fraction,
+                supply,
+                return_state,
+            });
+        (profile, issues)
     }
 }
 
@@ -445,14 +541,8 @@ impl StateDraft {
         }
     }
 
-    fn show(
-        &mut self,
-        ui: &mut Ui,
-        endpoint: &str,
-        service: UtilityService,
-        is_supply: bool,
-        units: UnitDisplay,
-    ) {
+    fn show(&mut self, ui: &mut Ui, side: Endpoint, service: UtilityService, fields: &FieldView) {
+        let endpoint = side.label();
         ui.push_id(endpoint, |ui| {
             ui.add_space(8.0);
             ui.label(
@@ -460,7 +550,7 @@ impl StateDraft {
                     .strong()
                     .color(Theme::for_ui(ui).numeric_ink),
             );
-            let choices = StateKind::choices(service, is_supply);
+            let choices = StateKind::choices(service, side == Endpoint::Supply);
             if choices.len() > 1
                 && let Some(kind) = dropdown(
                     ui,
@@ -474,11 +564,11 @@ impl StateDraft {
                 self.kind = kind;
             }
             if self.kind != StateKind::HumidAirCoolingReturn {
-                measurement_field(
+                fields.measurement(
                     ui,
+                    Field::Pressure(side),
                     &format!("{endpoint} absolute pressure"),
                     &mut self.pressure,
-                    units,
                     Quantity::Pressure,
                 );
             }
@@ -491,83 +581,128 @@ impl StateDraft {
                 } else {
                     "temperature"
                 };
-                measurement_field(
+                fields.measurement(
                     ui,
+                    Field::Temperature(side),
                     &format!("{endpoint} {temperature}"),
                     &mut self.temperature,
-                    units,
                     Quantity::Temperature,
                 );
             }
             match self.kind {
                 StateKind::WetSteam => {
-                    text_field(
+                    fields.text(
                         ui,
+                        Field::Extra(side),
                         &format!("{endpoint} quality (kg vapor/kg steam)"),
                         &mut self.extra,
                     );
+                    ui.weak("Saturation temperature is calculated from absolute pressure.");
                 }
                 StateKind::HumidAir => {
-                    text_field(
+                    fields.text(
                         ui,
+                        Field::Extra(side),
                         &format!("{endpoint} humidity ratio (kg water/kg dry air)"),
                         &mut self.extra,
                     );
                 }
                 StateKind::HumidAirCoolingReturn => {
                     ui.weak(
-                        "Return humidity and any condensate are calculated from the supply state.",
+                        "Return pressure comes from the supply. Return humidity and any condensate are calculated.",
                     );
+                }
+                StateKind::SaturatedSteam | StateKind::SaturatedCondensate => {
+                    ui.weak("Saturation temperature is calculated from absolute pressure.");
                 }
                 _ => {}
             }
         });
     }
 
-    fn state(&self, endpoint: &str, decimal: DecimalSeparator) -> Result<UtilityState, String> {
-        let pressure = || {
-            required_measurement(
+    fn state(
+        &self,
+        side: Endpoint,
+        decimal: DecimalSeparator,
+        issues: &mut Issues,
+    ) -> Option<UtilityState> {
+        let endpoint = side.label();
+        let pressure = if self.kind != StateKind::HumidAirCoolingReturn {
+            let pressure = required_measurement(
                 &self.pressure,
                 &format!("{endpoint} absolute pressure"),
                 "Pa(a)",
             )
+            .and_then(|pressure| {
+                if matches!(
+                    self.kind,
+                    StateKind::SaturatedSteam
+                        | StateKind::SaturatedCondensate
+                        | StateKind::WetSteam
+                ) {
+                    property_packages::utility::saturation_pressure(pressure)
+                        .map_err(|error| format!("{endpoint} {error}."))?;
+                }
+                Ok(pressure)
+            });
+            issues.check(Field::Pressure(side), pressure)
+        } else {
+            None
         };
-        let temperature =
-            || required_measurement(&self.temperature, &format!("{endpoint} temperature"), "K");
-        Ok(match self.kind {
+        let temperature = if self.kind.uses_temperature() {
+            issues.check(
+                Field::Temperature(side),
+                required_measurement(&self.temperature, &format!("{endpoint} temperature"), "K"),
+            )
+        } else {
+            None
+        };
+        let extra = match self.kind {
+            StateKind::WetSteam => issues.check(
+                Field::Extra(side),
+                fraction(decimal, &self.extra, &format!("{endpoint} quality")),
+            ),
+            StateKind::HumidAir => {
+                let field = format!("{endpoint} humidity ratio");
+                issues.check(
+                    Field::Extra(side),
+                    number(decimal, &self.extra, &field).and_then(|value| {
+                        if value >= 0.0 {
+                            Ok(value)
+                        } else {
+                            Err(format!("{field} must be 0 or greater."))
+                        }
+                    }),
+                )
+            }
+            _ => None,
+        };
+        Some(match self.kind {
             StateKind::TemperaturePressure => UtilityState::TemperaturePressure {
-                temperature_k: temperature()?,
-                pressure_pa: pressure()?,
+                temperature_k: temperature?,
+                pressure_pa: pressure?,
             },
             StateKind::SaturatedSteam => UtilityState::SaturatedSteam {
-                pressure_pa: pressure()?,
+                pressure_pa: pressure?,
             },
             StateKind::WetSteam => UtilityState::WetSteam {
-                pressure_pa: pressure()?,
-                quality_mass_fraction: number(
-                    decimal,
-                    &self.extra,
-                    &format!("{endpoint} quality"),
-                )?,
+                pressure_pa: pressure?,
+                quality_mass_fraction: extra?,
             },
             StateKind::SuperheatedSteam => UtilityState::SuperheatedSteam {
-                temperature_k: temperature()?,
-                pressure_pa: pressure()?,
+                temperature_k: temperature?,
+                pressure_pa: pressure?,
             },
             StateKind::SaturatedCondensate => UtilityState::SaturatedCondensate {
-                pressure_pa: pressure()?,
+                pressure_pa: pressure?,
             },
             StateKind::HumidAir => UtilityState::HumidAir {
-                temperature_k: temperature()?,
-                pressure_pa: pressure()?,
-                humidity_ratio_kg_kg_dry_air: number(
-                    decimal,
-                    &self.extra,
-                    &format!("{endpoint} humidity ratio"),
-                )?,
+                temperature_k: temperature?,
+                pressure_pa: pressure?,
+                humidity_ratio_kg_kg_dry_air: extra?,
             },
             StateKind::HumidAirCoolingReturn => UtilityState::HumidAirCoolingReturn {
-                temperature_k: temperature()?,
+                temperature_k: temperature?,
             },
         })
     }
@@ -580,34 +715,60 @@ fn required_measurement(value: &Measurement, field: &str, unit: &str) -> Result<
     value.positive(field, unit)
 }
 
-fn measurement_field(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut Measurement,
-    units: UnitDisplay,
-    quantity: Quantity,
-) {
-    if text_field(
-        ui,
-        &format!("{label} ({})", units.symbol(quantity)),
-        &mut value.text,
+impl FieldView<'_> {
+    fn measurement(
+        &self,
+        ui: &mut Ui,
+        field: Field,
+        label: &str,
+        value: &mut Measurement,
+        quantity: Quantity,
     ) {
-        value.parse(units, quantity);
+        if self.text(
+            ui,
+            field,
+            &format!("{label} ({})", self.units.symbol(quantity)),
+            &mut value.text,
+        ) {
+            value.parse(self.units, quantity);
+        }
     }
-}
 
-fn text_field(ui: &mut Ui, label: &str, text: &mut String) -> bool {
-    ui.horizontal_wrapped(|ui| {
-        let label = ui.label(label);
+    fn text(&self, ui: &mut Ui, field: Field, label: &str, text: &mut String) -> bool {
+        let error = self
+            .issues
+            .0
+            .iter()
+            .find(|(candidate, _)| *candidate == field);
+        let id = ui.make_persistent_id(("utility_profile_field", field));
         let response = ui
-            .add(egui::TextEdit::singleline(text).desired_width(120.0))
-            .labelled_by(label.id);
-        if response.gained_focus() {
+            .horizontal_wrapped(|ui| {
+                let caption = ui.label(label);
+                let response = ui
+                    .add(egui::TextEdit::singleline(text).id(id).desired_width(120.0))
+                    .labelled_by(caption.id);
+                ui.weak("Required");
+                response
+            })
+            .inner;
+        if self.focus == Some(field) {
+            response.request_focus();
+        }
+        if self.focus == Some(field) || response.gained_focus() {
             response.scroll_to_me(None);
         }
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_required();
+            if let Some((_, message)) = error {
+                node.set_invalid(Invalid::True);
+                node.set_description(message);
+            }
+        });
+        if let Some((_, error)) = error {
+            ui.colored_label(Theme::for_ui(ui).error, error);
+        }
         response.changed()
-    })
-    .inner
+    }
 }
 
 fn number(decimal: DecimalSeparator, text: &str, field: &str) -> Result<f64, String> {
@@ -618,4 +779,13 @@ fn number(decimal: DecimalSeparator, text: &str, field: &str) -> Result<f64, Str
     decimal
         .parse(text)
         .ok_or_else(|| format!("{field} must be a finite number."))
+}
+
+fn fraction(decimal: DecimalSeparator, text: &str, field: &str) -> Result<f64, String> {
+    let value = number(decimal, text, field)?;
+    if value > 0.0 && value < 1.0 {
+        Ok(value)
+    } else {
+        Err(format!("{field} must be greater than 0 and less than 1."))
+    }
 }

@@ -822,7 +822,20 @@ impl Command {
             }
             EditReactions => {
                 if let Some(unit) = selected_reactor(&app.editor) {
-                    app.open_reactions(unit.spec.reaction_set().and_then(|(_, id)| id), None);
+                    let assignment = unit.spec.reaction_set();
+                    let set = assignment.and_then(|(kind, id)| {
+                        id.filter(|id| {
+                            app.editor
+                                .fs
+                                .reactions()
+                                .sets()
+                                .get(id)
+                                .is_some_and(|set| set.kind == kind)
+                        })
+                    });
+                    app.open_reactions(set, None);
+                    app.reaction_editor
+                        .require_set_kind(assignment.map(|(kind, _)| kind));
                 }
             }
             Reaction(action) => app

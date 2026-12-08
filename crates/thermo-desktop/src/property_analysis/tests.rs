@@ -39,6 +39,7 @@ fn binary_draft() -> Draft {
         sweep: true,
         samples: "3".into(),
         units: units.into(),
+        ..Draft::default()
     }
 }
 
@@ -210,15 +211,22 @@ fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
     assert!(!analysis.is_current(analysis.result.as_ref().unwrap()));
     let mut reordered = selection.clone();
     reordered.components.reverse();
+    analysis.draft.fractions[0].text = "50 mol%".into();
     analysis.sync_project(1, Some(&reordered));
     assert_eq!(analysis.draft.fractions.len(), 2);
-    assert!(
-        analysis
-            .draft
-            .fractions
-            .iter()
-            .all(|value| value.text.is_empty() && value.si.is_none())
-    );
+    assert_eq!(analysis.draft.fractions[0].text, "50");
+    assert_eq!(analysis.draft.fractions[1].text, "50 mol%");
+    let mut expanded = reordered.clone();
+    expanded.components.insert(1, "ethane".into());
+    analysis.sync_project(1, Some(&expanded));
+    assert_eq!(analysis.draft.fractions[0].text, "50");
+    assert!(analysis.draft.fractions[1].text.is_empty());
+    assert_eq!(analysis.draft.fractions[2].text, "50 mol%");
+    assert!(analysis.draft.new_fractions.contains("ethane"));
+    expanded.components.pop();
+    analysis.sync_project(1, Some(&expanded));
+    assert!(analysis.draft.review_sum);
+    assert_eq!(analysis.draft.fractions[0].si, Some(0.5));
     assert_eq!(analysis.draft.pressure.text, "30");
     assert_eq!(
         analysis.result.as_ref().unwrap().package.selection(),

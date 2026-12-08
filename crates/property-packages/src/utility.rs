@@ -216,7 +216,8 @@ fn validate_temperature(temperature_k: f64) -> Result<(), &'static str> {
         .ok_or("temperature must be finite and greater than 0 K")
 }
 
-fn saturation_pressure(pressure_pa: f64) -> Result<(), &'static str> {
+/// Validate the absolute pressure for a water or steam saturation state.
+pub fn saturation_pressure(pressure_pa: f64) -> Result<(), &'static str> {
     SATURATION_PRESSURE_PA
         .contains(&pressure_pa)
         .then_some(())

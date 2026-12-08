@@ -269,6 +269,11 @@ fn open_fraction(out: &mut Vec<SpecIssue>, field: &'static str, value: Option<f6
 }
 
 impl DistillationColumnSpec {
+    /// Number of stages including the condenser and reboiler.
+    pub fn total_stages(&self) -> Result<u16, String> {
+        self.stage_layout().map(|(stages, _)| stages as u16)
+    }
+
     /// Total column stages and optional resolved bed, including both ends.
     pub(super) fn stage_layout(&self) -> Result<(usize, Option<PlacedPackedSection>), String> {
         let (internal, packed) = self.internals.resolve()?;
@@ -300,7 +305,7 @@ impl DistillationColumnSpec {
     }
 
     /// Whether the two specifications both fix the distillate flow.
-    fn overspecified(&self) -> bool {
+    pub fn specifications_duplicate_product_split(&self) -> bool {
         matches!(self.top, TopSpecification::DistillateRate(_))
             && matches!(
                 self.bottom,
@@ -416,7 +421,7 @@ impl DistillationColumnSpec {
                 t,
             ),
         }
-        if reboiler && self.overspecified() {
+        if reboiler && self.specifications_duplicate_product_split() {
             issues.push(SpecIssue {
                 field: "bottom specification",
                 problem: SpecProblem::Duplicate,
@@ -1128,7 +1133,7 @@ pub(super) fn calculate_sections(
         options.fixed_reflux.is_none()
             || (reboiled && matches!(spec.top, TopSpecification::DistillateRate(_)))
     );
-    if reboiled && spec.overspecified() {
+    if reboiled && spec.specifications_duplicate_product_split() {
         return Err(
             "column distillate rate and the bottom specification both fix the \
              distillate; choose a reboiler duty, boilup ratio, purity or recovery"
