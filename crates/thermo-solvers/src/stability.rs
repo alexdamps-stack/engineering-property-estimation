@@ -274,10 +274,12 @@ fn run_trial<M: EquilibriumModel>(
     options: StabilityOptions,
     earlier: &[TrialResult],
 ) -> Result<TrialResult, Error> {
+    thermo_types::performance::Work::TpdTrial.record();
     let n = z.len();
     let mut ln_w: Vec<f64> = w0.iter().map(|w| w.ln()).collect();
     let mut best: Option<(f64, Vec<f64>, f64)> = None;
     for iteration in 1..=options.max_iterations {
+        thermo_types::performance::Work::TpdIteration.record();
         let big_w: Vec<f64> = ln_w.iter().map(|l| l.exp()).collect();
         let total: f64 = big_w.iter().sum();
         if !total.is_finite() || total <= 0.0 {

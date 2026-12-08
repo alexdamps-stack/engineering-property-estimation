@@ -894,6 +894,8 @@ impl RateColumn<'_, '_> {
             if iteration == MAX_ITERATIONS {
                 break;
             }
+            thermo_types::performance::Work::ColumnNewtonIteration.record();
+            thermo_types::performance::Work::ColumnJacobianBuild.record();
             let jacobian = self.jacobian(&values, &current, factor)?;
             let rhs = current.2.iter().map(|v| -v).collect();
             let mut trial = values.clone();

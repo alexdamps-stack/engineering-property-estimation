@@ -175,9 +175,16 @@ fn pressure_entropy_flash_accepts_regular_endpoints_and_propagates_inner_errors(
     for bound in [options.minimum_temperature_k, options.maximum_temperature_k] {
         let temperature = Temperature::new(bound).unwrap();
         let tp = tp_flash(&model, temperature, pressure, options.tp).unwrap();
-        let ps = ps_flash(&model, pressure, tp.entropy(), options).unwrap();
+        let (ps, work) = thermo_types::performance::measure_work(|| {
+            ps_flash(&model, pressure, tp.entropy(), options)
+        });
+        let ps = ps.unwrap();
         assert_eq!(ps.temperature_k, bound);
         assert_eq!(ps.iterations, 0);
+        assert_eq!(work.tp_samples, 2);
+        assert_eq!(work.tp_requests, 0);
+        assert!(work.tpd_trials > 0);
+        assert!(work.fugacity_evaluations > 0);
     }
     let options = PsFlashOptions {
         tp: FlashOptions {

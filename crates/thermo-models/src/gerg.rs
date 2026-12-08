@@ -430,6 +430,7 @@ impl GergModel {
     /// The original input order and zero components are retained. No equilibrium
     /// or phase-existence assessment is implied by finite chemical potentials.
     pub fn fugacity(&self, temperature: Temperature, rho: f64) -> Result<GergFugacityState, Error> {
+        thermo_types::performance::Work::FugacityEvaluation.record();
         let state = self.evaluate(temperature, rho)?;
         let a = state.derivatives;
         let p = &dataset().tables;

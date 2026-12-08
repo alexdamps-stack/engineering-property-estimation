@@ -603,6 +603,7 @@ impl EosCg2021 {
     }
 
     pub fn evaluate(&self, temperature: f64, density: f64) -> Result<EosCg2021State, Error> {
+        thermo_types::performance::Work::FugacityEvaluation.record();
         let (ar, rho, tau) = self.residual_derivatives(temperature, density)?;
         let inv_t = tau.value;
         let mut ideal = Jet::default();

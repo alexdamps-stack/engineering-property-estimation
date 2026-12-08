@@ -355,6 +355,7 @@ impl CubicPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::TpRequest.record();
         self.validate_options()?;
         if temperature_k < self.options.minimum_temperature_k
             || temperature_k > self.options.maximum_temperature_k
@@ -379,6 +380,7 @@ impl CubicPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::PhRequest.record();
         self.validate_options()?;
         let r = ph_flash(
             &self.model.with_fractions(fractions)?,
@@ -396,6 +398,7 @@ impl CubicPackage {
         pressure_pa: f64,
         entropy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::PsRequest.record();
         self.validate_options()?;
         let r = ps_flash(
             &self.model.with_fractions(fractions)?,

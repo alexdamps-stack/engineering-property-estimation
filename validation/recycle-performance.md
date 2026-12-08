@@ -1,5 +1,9 @@
 # Recycle pass reuse and final stream transport
 
+The [solver baseline for #251](solver-performance.md) reuses both cases
+below and adds the A8 thermal train and two standalone columns. It records
+the work exposed by `Calculation::performance`.
+
 The comparison uses baseline `8082643782fc75181c6ba2d5c7946fd17c8d7c16` and the
 `flowsheet-project` example `recycle_benchmark`. The benchmark uses
 the PR-BM A10 mixer/heater/50% splitter loop. Four heaters condition the

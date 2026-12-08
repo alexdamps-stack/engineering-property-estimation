@@ -141,6 +141,7 @@ pub fn tp_flash(
     options: FlashOptions,
 ) -> Result<TpFlash, Error> {
     options.validate()?;
+    thermo_types::performance::Work::TpSample.record();
     tp_flash_impl(model, temperature, pressure, options)
 }
 

@@ -353,6 +353,7 @@ impl NrtlModel {
     /// nonnegative and sum to one within 1e-10; zero entries give infinite-dilution
     /// ln γ.
     pub fn excess_at(&self, temperature: Temperature, x: &[f64]) -> Result<ExcessState, Error> {
+        thermo_types::performance::Work::FugacityEvaluation.record();
         let n = self.parameters.ids.len();
         if x.len() != n {
             return Err(InputError::ComponentMismatch.into());

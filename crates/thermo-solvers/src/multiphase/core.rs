@@ -233,6 +233,7 @@ fn run_trial<A: VlleAdapter>(
     options: MultiphaseOptions,
     earlier: &[MultiphaseTrialResult],
 ) -> Result<MultiphaseTrialResult, Error> {
+    thermo_types::performance::Work::TpdTrial.record();
     let n = x.len();
     let mut ln_w: Vec<f64> = w0.iter().map(|w| w.ln()).collect();
     let mut best: Option<(f64, Vec<f64>)> = None;
@@ -245,6 +246,7 @@ fn run_trial<A: VlleAdapter>(
         iterations,
     };
     for iteration in 1..=options.trial_max_iterations {
+        thermo_types::performance::Work::TpdIteration.record();
         let big: Vec<f64> = ln_w.iter().map(|l| l.exp()).collect();
         let total: f64 = big.iter().sum();
         if !total.is_finite() || total <= 0.0 {
@@ -872,6 +874,7 @@ pub(crate) fn tp_flash<A: VlleAdapter>(
     z: &[f64],
     options: MultiphaseOptions,
 ) -> Result<MultiphaseTpFlash<A::State>, Error> {
+    thermo_types::performance::Work::TpSample.record();
     let n = z.len();
     let act = active(z);
     let (t, p) = (a.temperature().value(), a.pressure().value());

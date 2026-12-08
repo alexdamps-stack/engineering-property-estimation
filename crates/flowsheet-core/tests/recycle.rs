@@ -293,6 +293,28 @@ fn reuse_preserves_energy_writers_and_tear_driven_logical_branches() {
     }
     assert_eq!(visits.len(), passes * report.order.len());
     assert_eq!(package.tp_calls.load(Ordering::Relaxed), 3 * passes + 2);
+    let performance = &report.performance;
+    assert_eq!(performance.work.tp_requests, (3 * passes + 2) as u64);
+    assert!(performance.work.tp_samples > performance.work.tp_requests);
+    assert_eq!(performance.work.recycle_passes, passes as u64);
+    assert_eq!(performance.units[&mixer].executions, passes as u64);
+    assert_eq!(performance.units[&side_feed].executions, passes as u64);
+    assert_eq!(performance.units[&fresh.from.unit].executions, 1);
+    assert!(
+        performance
+            .recycle_passes
+            .iter()
+            .map(|pass| pass.iteration)
+            .eq(1..=passes)
+    );
+    assert!(
+        performance
+            .recycle_passes
+            .iter()
+            .map(|pass| pass.elapsed)
+            .sum::<std::time::Duration>()
+            <= performance.elapsed
+    );
     assert_eq!(report.energy_streams[&q1].duty_w, 500.0);
     assert_eq!(
         report.energy_streams[&q2].duty_w.to_bits(),
