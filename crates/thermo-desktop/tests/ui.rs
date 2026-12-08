@@ -2174,6 +2174,237 @@ fn unit_of_kind(h: &Harness<FlowsheetApp>, kind: UnitKind) -> UnitId {
         .expect("unit of kind")
 }
 
+#[test]
+fn property_setup_preserves_a_connected_sketch_on_cancel_apply_and_reopen() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Light);
+    for label in ["Feed", "Product"] {
+        h.get_by_role_and_label(Role::Button, label).click();
+        h.run();
+    }
+    let feed = unit_of_kind(&h, UnitKind::Feed);
+    let product = unit_of_kind(&h, UnitKind::Product);
+    let (from, to) = (PortRef::new(feed, 0), PortRef::new(product, 0));
+    let (start, end) = (nozzle(&h, from), nozzle(&h, to));
+    drag(&mut h, start, end);
+
+    let ed = h.state().editor();
+    let layout = ed.layout.clone();
+    let tags: Vec<_> = ed.fs.units().map(|unit| unit.name.clone()).collect();
+    let stream = ed.fs.stream_at(from).unwrap().id;
+    let check_sketch = |app: &FlowsheetApp| {
+        let ed = app.editor();
+        assert_eq!(ed.layout, layout);
+        assert!(ed.fs.units().map(|unit| &unit.name).eq(&tags));
+        let link = ed.fs.stream(stream).unwrap();
+        assert_eq!((link.from, link.to), (from, to));
+    };
+
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    h.get_by_label("methane").click();
+    h.run();
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state().editor().package.is_none());
+    check_sketch(h.state());
+
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    for label in ["methane", "Choose property model", "PR-BM", "Apply package"] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    let package = h.state().editor().package.as_ref().unwrap();
+    assert_eq!(
+        package.variant,
+        flowsheet_project::PackageChoice::PengRobinsonBostonMathias
+    );
+    assert_eq!(package.components, ["methane"]);
+    check_sketch(h.state());
+
+    let path =
+        std::env::temp_dir().join(format!("thermo-package-sketch-{}.json", std::process::id()));
+    h.state_mut().editor_mut().save_to(&path).unwrap();
+    check_sketch(&FlowsheetApp::with_file(path.clone()));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn ordinary_insert_reveals_the_new_unit_at_the_current_zoom_and_undo_removes_it() {
+    use egui::accesskit::Role;
+
+    for (size, scale) in [(WINDOW, 1.0), (vec2(800.0, 500.0), 1.25)] {
+        let mut h = harness_at_scale(FlowsheetApp::default(), egui::Theme::Light, size, scale);
+        for label in [
+            "Feed",
+            "Feed",
+            "Mixer",
+            "Cooler",
+            "Valve",
+            "Separator",
+            "Product",
+            "Product",
+        ] {
+            open_command_search(&mut h);
+            search_for(&mut h, label);
+            h.get_by_role_and_label(Role::ListItem, label).click();
+            h.run();
+            let ed = h.state().editor();
+            let Some(Selection::Unit(id)) = ed.selection else {
+                panic!("inserted unit was not selected")
+            };
+            let bounds = unit_block_rect(ed.fs.unit(id).unwrap(), ed.layout[&id]);
+            assert!(
+                ed.canvas_rect.contains(to_screen(&h, bounds.min)),
+                "{label}"
+            );
+            assert!(
+                ed.canvas_rect.contains(to_screen(&h, bounds.max)),
+                "{label}"
+            );
+            assert_eq!(ed.viewport.zoom, 1.0);
+        }
+        let ed = h.state_mut().editor_mut();
+        ed.viewport.pan = vec2(-1200.0, -900.0);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Feed").click();
+        h.run();
+        let ed = h.state().editor();
+        let Some(Selection::Unit(id)) = ed.selection else {
+            panic!("inserted feed was not selected")
+        };
+        assert!(ed.canvas_rect.contains(to_screen(&h, ed.layout[&id])));
+        assert_eq!(ed.viewport.zoom, 1.0);
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        assert!(h.state().editor().fs.unit(id).is_none());
+        assert_eq!(h.state().editor().fs.units().count(), 8);
+    }
+}
+
+#[test]
+fn canvas_connections_share_the_medium_check_in_both_drag_directions() {
+    use egui::accesskit::Role;
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    let cooler = ed.add_unit_at(UnitKind::Cooler, egui::pos2(100.0, 80.0));
+    let valve = ed.add_unit_at(UnitKind::Valve, egui::pos2(280.0, 80.0));
+    let sink = ed.add_unit_at(UnitKind::EnergySink, egui::pos2(280.0, 180.0));
+    let energy_out = PortRef::new(cooler, 2);
+    let energy_in = PortRef::new(sink, 0);
+    let material_out = PortRef::new(cooler, 1);
+    let material_in = PortRef::new(valve, 0);
+    let mut h = harness(app, egui::Theme::Dark);
+    choose_layout(&mut h, "Canvas only");
+    let ed = h.state().editor();
+    assert!(ed.can_connect(energy_out, energy_in));
+    assert!(!ed.can_connect(energy_out, material_in));
+    let (start, end) = (nozzle(&h, energy_out), nozzle(&h, material_in));
+    let mismatch = "The ports carry different media.";
+    h.event(Event::PointerMoved(start));
+    h.step();
+    press(&mut h, start, true);
+    h.event(Event::PointerMoved(end));
+    h.step();
+    assert!(h.output().shapes.iter().any(|entry| {
+        matches!(&entry.shape, egui::Shape::Text(text) if text.galley.text().contains(mismatch))
+    }));
+    press(&mut h, end, false);
+    h.run();
+    h.get_by_label_contains(mismatch);
+    assert_eq!(h.state().editor().fs.streams().count(), 0);
+    h.get_by_role_and_label(Role::Button, "Dismiss project feedback")
+        .click();
+    h.run();
+
+    for (from, to) in [(material_out, material_in), (energy_out, energy_in)] {
+        for (start, end) in [(from, to), (to, from)] {
+            let (start, end) = (nozzle(&h, start), nozzle(&h, end));
+            drag(&mut h, start, end);
+            let link = h.state().editor().fs.stream_at(from).unwrap();
+            assert_eq!((link.from, link.to), (from, to));
+            key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+            assert_eq!(h.state().editor().fs.streams().count(), 0);
+        }
+    }
+}
+
+#[test]
+fn file_failures_stay_readable_across_workspaces_and_failed_save_keeps_project_dirty() {
+    use egui::accesskit::Role;
+
+    let prefix = format!("thermo-project-feedback-{}", std::process::id());
+    let path = std::env::temp_dir().join(format!("{prefix}-{}.json", "long-path-".repeat(12)));
+    let mut app = FlowsheetApp::with_demonstration();
+    app.editor_mut().save_to(&path).unwrap();
+    app.editor_mut().status = None;
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    app.editor_mut().add_unit_at(UnitKind::Product, Pos2::ZERO);
+
+    for (size, scale) in [(WINDOW, 1.0), (vec2(800.0, 500.0), 2.0)] {
+        let mut h = harness_at_scale(app, egui::Theme::Light, size, scale);
+        for layout in ["Draw", "Canvas only"] {
+            choose_layout(&mut h, layout);
+            key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+            h.get_by_label_contains("Saving failed:");
+            h.get_by_label_contains(path.to_str().unwrap());
+        }
+        h.get_by_role_and_label(Role::Tab, "Properties").click();
+        h.run();
+        h.get_by_label_contains(path.to_str().unwrap());
+        key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+        h.get_by_label_contains("Saving failed:");
+        let ed = h.state().editor();
+        assert_eq!(ed.path.as_ref(), Some(&path));
+        assert!(ed.is_modified());
+        let dismiss = h.get_by_role_and_label(Role::Button, "Dismiss project feedback");
+        assert!(h.ctx.content_rect().contains_rect(dismiss.rect()));
+        dismiss.focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        assert!(h.query_by_label_contains("Saving failed:").is_none());
+        h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+        h.run();
+        app = std::mem::take(h.state_mut());
+
+        let mut bad = harness_at_scale(
+            FlowsheetApp::with_file(path.clone()),
+            egui::Theme::Dark,
+            size,
+            scale,
+        );
+        for layout in ["Draw", "Canvas only"] {
+            choose_layout(&mut bad, layout);
+            bad.get_by_label_contains("Cannot open: file access failed");
+            bad.get_by_label_contains(path.to_str().unwrap());
+        }
+        bad.get_by_role_and_label(Role::Tab, "Properties").click();
+        bad.run();
+        bad.get_by_label_contains(path.to_str().unwrap());
+    }
+
+    std::fs::remove_dir(path).unwrap();
+}
+
+#[test]
+fn snapshot_project_feedback_at_compact_scale() {
+    let mut h = harness_at_scale(
+        FlowsheetApp::default(),
+        egui::Theme::Dark,
+        vec2(800.0, 500.0),
+        1.5,
+    );
+    choose_layout(&mut h, "Canvas only");
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    h.get_by_label("Choose a property package in Properties before saving.");
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "project_feedback_compact_dark");
+}
+
 fn to_screen(h: &Harness<FlowsheetApp>, world: Pos2) -> Pos2 {
     let ed = h.state().editor();
     ed.viewport.to_screen(ed.canvas_rect, world)
@@ -5752,6 +5983,9 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     h.run();
     let invalid_source = "else => unknown_value";
     replace_source(&mut h, invalid_source);
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    h.get_by_label_contains("Project saved to");
+    h.get_by_label_contains("choose Save to module library to save the source draft");
     for (role, label) in [
         (Role::Tab, "Properties"),
         (Role::Button, "Back to flowsheet"),
@@ -5772,6 +6006,7 @@ fn desktop_module_builder_solves_replaces_and_reuses_a_heater() {
     h.get_by_role_and_label(Role::Tab, "Flowsheet");
     h.get_by_role_and_label(Role::Tab, "Model builder").click();
     h.run();
+    h.get_by_label_contains("choose Save to module library to save the source draft");
     key_with_modifiers(&mut h, Key::O, Modifiers::COMMAND);
     h.get_by_role_and_label(Role::Dialog, "Unsaved module source");
     h.get_by_label("Keep editing").click();

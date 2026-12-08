@@ -6,9 +6,10 @@ use crate::app::DIALOG_INTERACTIONS;
 use crate::component_picker::{ComponentPicker, unsupported_reason};
 use crate::symbols::Theme;
 
-/// Draft settings for a new flowsheet.
+/// Draft package settings for a new project or the current sketch.
 #[derive(Debug)]
 pub(crate) struct ProjectSetup {
+    pub(crate) replace_project: bool,
     picker: ComponentPicker,
     choosing_model: bool,
     entering: bool,
@@ -19,12 +20,13 @@ pub(crate) struct ProjectSetup {
 }
 
 impl ProjectSetup {
-    pub(crate) fn open() -> Self {
+    pub(crate) fn open(replace_project: bool) -> Self {
         let (picker, error) = match ComponentPicker::new(Vec::new()) {
             Ok(picker) => (picker, None),
             Err(error) => (ComponentPicker::default(), Some(error.to_string())),
         };
         Self {
+            replace_project,
             picker,
             choosing_model: false,
             entering: true,
@@ -36,9 +38,17 @@ impl ProjectSetup {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui) -> (Option<(PackageSelection, Id)>, bool) {
-        crate::dialog_focus::name_window(ui.ctx(), ui.unique_id(), "New project");
+        let title = if self.replace_project {
+            "New project"
+        } else {
+            "Set up property package"
+        };
+        crate::dialog_focus::name_window(ui.ctx(), ui.unique_id(), title);
         let popup_was_open = egui::Popup::is_any_open(ui.ctx());
-        ui.heading("New project");
+        ui.heading(title);
+        if !self.replace_project {
+            ui.label("Choose a property package for the current drawing.");
+        }
         let entering =
             ui.is_enabled() && !ui.is_sizing_pass() && std::mem::take(&mut self.entering);
         let (create, cancel) = if self.choosing_model {
@@ -203,7 +213,11 @@ impl ProjectSetup {
                         && !has_unsupported
                         && !incomplete_amine_roster
                         && !incomplete_brine_roster,
-                    egui::Button::new("Create"),
+                    egui::Button::new(if self.replace_project {
+                        "Create"
+                    } else {
+                        "Apply package"
+                    }),
                 );
                 if submit.clicked()
                     && let Some(model) = self.model

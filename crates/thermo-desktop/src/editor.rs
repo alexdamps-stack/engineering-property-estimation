@@ -390,24 +390,29 @@ impl Editor {
 
     /// Whether a new stream between the two ports would be accepted, in either order.
     pub fn can_connect(&self, a: PortRef, b: PortRef) -> bool {
-        self.oriented(a, b).is_some_and(|(from, to)| {
-            from.unit != to.unit
-                && self.fs.stream_at(from).is_none()
-                && self.fs.stream_at(to).is_none()
-        })
+        self.connection_ports(a, b).is_ok()
     }
 
-    /// Orders two ports as (outlet, inlet), if they have opposite directions.
-    fn oriented(&self, a: PortRef, b: PortRef) -> Option<(PortRef, PortRef)> {
-        use flowsheet_core::PortDirection::{Inlet, Outlet};
-        match (
-            self.fs.port_spec(a)?.direction,
-            self.fs.port_spec(b)?.direction,
-        ) {
-            (Outlet, Inlet) => Some((a, b)),
-            (Inlet, Outlet) => Some((b, a)),
-            _ => None,
-        }
+    fn connection_ports(&self, a: PortRef, b: PortRef) -> Result<(PortRef, PortRef), ConnectError> {
+        use flowsheet_core::PortDirection::Inlet;
+        // Put the outlet first if the gesture starts at an inlet.
+        let (from, to) = if self
+            .fs
+            .port_spec(a)
+            .is_some_and(|spec| spec.direction == Inlet)
+        {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        self.fs.connection_medium(from, to)?;
+        Ok((from, to))
+    }
+
+    pub(crate) fn connection_rejection(&self, a: PortRef, b: PortRef) -> Option<String> {
+        self.connection_ports(a, b)
+            .err()
+            .map(|error| self.connection_reason(error))
     }
 
     /// Connects two ports dragged in either direction; reports rejections in
@@ -416,9 +421,12 @@ impl Editor {
         if a == b {
             return None;
         }
-        let Some((from, to)) = self.oriented(a, b) else {
-            self.status = Some("Connect an outlet to an inlet.".into());
-            return None;
+        let (from, to) = match self.connection_ports(a, b) {
+            Ok(ports) => ports,
+            Err(error) => {
+                self.status = Some(self.connection_reason(error));
+                return None;
+            }
         };
         match self.edit(None, |inputs| {
             let id = inputs.flowsheet.connect(from, to)?;
@@ -430,29 +438,37 @@ impl Editor {
                 self.select(Some(Selection::Stream(id)));
                 Some(id)
             }
-            Err(e) => {
-                let reason = match e {
-                    ConnectError::PortOccupied(port) => {
-                        let name = self.fs.unit(port.unit).map(|unit| unit.name.as_str());
-                        match (name, self.fs.port_spec(port), self.fs.stream_at(port)) {
-                            (Some(unit), Some(spec), Some(stream)) => format!(
-                                "{unit} {} already carries {}. Choose a free port or remove that stream first.",
-                                spec.label(),
-                                stream.name,
-                            ),
-                            _ => format!("{e}. Choose a free port."),
-                        }
-                    }
-                    ConnectError::MediumMismatch(..) => "The ports carry different media. Choose two material ports or two energy ports.".into(),
-                    ConnectError::SelfConnection(_) => {
-                        "Choose ports on two different units.".into()
-                    }
-                    _ => format!("{e}."),
-                };
-                self.status = Some(format!("Cannot connect: {reason}"));
+            Err(error) => {
+                self.status = Some(self.connection_reason(error));
                 None
             }
         }
+    }
+
+    fn connection_reason(&self, e: ConnectError) -> String {
+        let reason = match e {
+            ConnectError::SourceNotOutlet(_) | ConnectError::DestinationNotInlet(_) => {
+                "Connect an outlet to an inlet.".into()
+            }
+            ConnectError::PortOccupied(port) => {
+                let name = self.fs.unit(port.unit).map(|unit| unit.name.as_str());
+                match (name, self.fs.port_spec(port), self.fs.stream_at(port)) {
+                    (Some(unit), Some(spec), Some(stream)) => format!(
+                        "{unit} {} already carries {}. Choose a free port or remove that stream first.",
+                        spec.label(),
+                        stream.name,
+                    ),
+                    _ => format!("{e}. Choose a free port."),
+                }
+            }
+            ConnectError::MediumMismatch(..) => {
+                "The ports carry different media. Choose two material ports or two energy ports."
+                    .into()
+            }
+            ConnectError::SelfConnection(_) => "Choose ports on two different units.".into(),
+            _ => format!("{e}."),
+        };
+        format!("Cannot connect: {reason}")
     }
 
     /// Deletes selected items, including streams attached to deleted units.
@@ -721,8 +737,10 @@ impl Editor {
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
         let project = self
             .to_project()
-            .ok_or("Create a project with a property package before saving.")?;
-        let text = project.to_json().map_err(|e| e.to_string())?;
+            .ok_or("Choose a property package in Properties before saving.")?;
+        let text = project
+            .to_json()
+            .map_err(|e| format!("Saving failed: {}: {e}", path.display()))?;
         write_atomically(path, text.as_bytes()).map_err(|e| format!("Saving failed: {e}"))?;
         self.path = Some(path.to_path_buf());
         self.set_saved(Some(text));
@@ -732,7 +750,8 @@ impl Editor {
 
     /// Opens a project file. On failure the current project is unchanged.
     pub fn open_path(&mut self, path: &Path) -> Result<(), String> {
-        let project = Project::load(path).map_err(|e| format!("Cannot open: {e}."))?;
+        let project = Project::load(path)
+            .map_err(|e| format!("Cannot open: {e}.\nFile: {}", path.display()))?;
         self.load_project(project);
         self.path = Some(path.to_path_buf());
         let saved = self.to_project().and_then(|p| p.to_json().ok());
@@ -1064,10 +1083,7 @@ impl Editor {
 
     pub(crate) fn package_solve_blocker(&mut self) -> Option<String> {
         let Some(package) = &self.package else {
-            return Some(
-                "Create a project first: choose components and a package (File > New project)."
-                    .into(),
-            );
+            return Some("Choose components and a property package in Properties.".into());
         };
         let prepared = match &self.package_cache.get(package).built {
             Ok(prepared) => prepared,

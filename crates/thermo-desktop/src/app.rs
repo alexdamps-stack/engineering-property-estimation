@@ -3,7 +3,7 @@
 //! properties panel, bottom panel (messages and stream table), status bar,
 //! plus the new-project and unsaved-changes dialogs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     self, Id, Key, Modifiers, Panel, RichText, ScrollArea, Ui, ViewportCommand, accesskit::Role,
@@ -45,7 +45,7 @@ pub const PROJECT_SUFFIX: &str = ".flowsheet.json";
 
 /// Interaction note recorded when a project is created in the dialog. The
 /// dialog offers no interaction data, so the choice is explicit.
-pub const DIALOG_INTERACTIONS: &str = "explicit synthetic zero-kij approximation selected in the desktop New project dialog; not measured mixture accuracy";
+pub const DIALOG_INTERACTIONS: &str = "explicit synthetic zero-kij approximation selected in desktop property package setup; not measured mixture accuracy";
 
 /// An action that replaces or closes the project and therefore asks about
 /// unsaved changes first.
@@ -90,6 +90,7 @@ pub struct FlowsheetApp {
     focus_inspector: bool,
     message_filter: panels::MessageFilter,
     diagnostic_notice: Option<panels::Message>,
+    project_feedback: Option<ProjectFeedback>,
     reveal_target: Option<Selection>,
     workspace_tab: WorkspaceTab,
     project_setup: Option<ProjectSetup>,
@@ -126,6 +127,11 @@ pub struct FlowsheetApp {
     zoom_draft: Option<String>,
 }
 
+struct ProjectFeedback {
+    message: String,
+    is_error: bool,
+}
+
 impl FlowsheetApp {
     /// Starts with the demonstration flowsheet loaded.
     pub fn with_demonstration() -> Self {
@@ -144,11 +150,11 @@ impl FlowsheetApp {
         app
     }
 
-    /// Starts with a project file opened; failures are shown in the status line.
+    /// Starts with a project file opened and reports failures in shared feedback.
     pub fn with_file(path: PathBuf) -> Self {
         let mut app = Self::default();
-        if let Err(e) = app.editor.open_path(&path) {
-            app.editor.status = Some(e);
+        if let Err(error) = app.editor.open_path(&path) {
+            app.show_project_error(error);
         }
         app
     }
@@ -214,6 +220,7 @@ impl FlowsheetApp {
     fn perform(&mut self, action: Pending) {
         match action {
             Pending::CreateProject(package) => {
+                self.project_feedback = None;
                 self.reaction_editor = panels::ReactionEditor::default();
                 self.editor.new_project(package);
                 self.editor.units = self.preferences.units.default_set;
@@ -229,21 +236,36 @@ impl FlowsheetApp {
                     .add_filter("Flowsheet project", &["json"])
                     .pick_file()
                 {
-                    match self.editor.open_path(&path) {
-                        Ok(()) => {
-                            self.reaction_editor = panels::ReactionEditor::default();
-                            self.project_setup = None;
-                            self.component_editor = None;
-                            self.model_editor = None;
-                            self.model_builder = None;
-                            self.workspace_tab = WorkspaceTab::Flowsheet;
-                        }
-                        Err(error) => self.editor.status = Some(error),
-                    }
+                    self.open_project_path(&path);
                 }
             }
             Pending::Close => self.allow_close = true,
         }
+    }
+
+    fn open_project_path(&mut self, path: &Path) {
+        match self.editor.open_path(path) {
+            Ok(()) => {
+                self.project_feedback = self.editor.status.take().map(|message| ProjectFeedback {
+                    message,
+                    is_error: false,
+                });
+                self.reaction_editor = panels::ReactionEditor::default();
+                self.project_setup = None;
+                self.component_editor = None;
+                self.model_editor = None;
+                self.model_builder = None;
+                self.workspace_tab = WorkspaceTab::Flowsheet;
+            }
+            Err(error) => self.show_project_error(error),
+        }
+    }
+
+    fn show_project_error(&mut self, message: String) {
+        self.project_feedback = Some(ProjectFeedback {
+            message,
+            is_error: true,
+        });
     }
 
     /// Saves to the current file, or asks for one. Returns `true` if saved.
@@ -251,7 +273,9 @@ impl FlowsheetApp {
         let has_source_draft = self.has_source_draft();
         let ed = &mut self.editor;
         if ed.package.is_none() {
-            ed.status = Some("Create a project with a property package before saving.".into());
+            self.show_project_error(
+                "Choose a property package in Properties before saving.".into(),
+            );
             return false;
         }
         let path = match (&ed.path, choose) {
@@ -266,14 +290,19 @@ impl FlowsheetApp {
         };
         match ed.save_to(&path) {
             Ok(()) => {
+                ed.status = None;
+                let mut message = format!("Project saved to {}.", path.display());
                 if has_source_draft {
-                    ed.status =
-                        Some("Project saved. Save the source draft in the model builder.".into());
+                    message.push_str("\nIn the model builder, choose Save to module library to save the source draft, then save the project again.");
                 }
+                self.project_feedback = Some(ProjectFeedback {
+                    message,
+                    is_error: false,
+                });
                 true
             }
-            Err(e) => {
-                ed.status = Some(e);
+            Err(error) => {
+                self.show_project_error(error);
                 false
             }
         }
@@ -315,11 +344,15 @@ impl FlowsheetApp {
         self.editor.drag = None;
         self.component_editor = None;
         self.model_editor = None;
-        if self.project_setup.is_none() {
+        if !self
+            .project_setup
+            .as_ref()
+            .is_some_and(|setup| setup.replace_project)
+        {
             self.project_setup_origin = self.workspace_tab;
             self.project_setup_opener = opener;
+            self.project_setup = Some(ProjectSetup::open(true));
         }
-        self.project_setup.get_or_insert_with(ProjectSetup::open);
         self.workspace_tab = WorkspaceTab::Properties;
     }
 
@@ -423,6 +456,14 @@ impl eframe::App for FlowsheetApp {
             palette::focus_filter(&ctx);
         }
         Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        if let Some(feedback) = &self.project_feedback {
+            let dismiss = Panel::bottom("project_feedback")
+                .show(ui, |ui| project_feedback(ui, feedback))
+                .inner;
+            if dismiss {
+                self.project_feedback = None;
+            }
+        }
         let mut canvas_response = None;
         match self.workspace_tab {
             WorkspaceTab::Flowsheet => canvas_response = Some(self.show_flowsheet(ui, &ctx)),
@@ -574,6 +615,13 @@ impl FlowsheetApp {
         if tab != WorkspaceTab::Flowsheet {
             self.editor.drag = None;
         }
+        if tab == WorkspaceTab::Properties
+            && self.workspace_tab != tab
+            && self.project_setup.is_none()
+        {
+            self.project_setup_origin = self.workspace_tab;
+            self.project_setup_opener = self.workspace_focus_fallback;
+        }
         self.workspace_tab = tab;
     }
 
@@ -690,7 +738,8 @@ impl FlowsheetApp {
             );
         }
         if self.editor.package.is_none() {
-            self.project_setup.get_or_insert_with(ProjectSetup::open);
+            self.project_setup
+                .get_or_insert_with(|| ProjectSetup::open(false));
         }
         ui.vertical(|ui| {
             if self.project_setup.is_some()
@@ -702,7 +751,23 @@ impl FlowsheetApp {
             if let Some(setup) = &mut self.project_setup {
                 let (selection, cancel) = setup.show(ui);
                 if let Some((selection, opener)) = selection {
-                    self.request(Pending::CreateProject(selection), Some(opener));
+                    if setup.replace_project {
+                        self.request(Pending::CreateProject(selection), Some(opener));
+                    } else {
+                        self.editor.edit_infallible(
+                            "apply property package".into(),
+                            None,
+                            |inputs| {
+                                inputs.package = Some(selection);
+                            },
+                        );
+                        self.editor.units = self.preferences.units.default_set;
+                        self.editor.auto_solve = self.preferences.auto_solve;
+                        self.project_setup = None;
+                        self.select_workspace_tab(WorkspaceTab::Flowsheet);
+                        dialog_focus::restore(ui.ctx(), self.project_setup_opener.take());
+                        ui.request_repaint();
+                    }
                 } else if cancel {
                     self.project_setup = None;
                     self.select_workspace_tab(self.project_setup_origin);
@@ -803,7 +868,10 @@ impl FlowsheetApp {
             Some(ProjectAction::OpenReaction(set, reaction)) => {
                 self.open_reactions(Some(set), Some(reaction))
             }
-            Some(ProjectAction::New(opener)) => self.begin_project_setup(Some(opener)),
+            Some(ProjectAction::SetupPackage(opener)) => {
+                self.select_workspace_tab(WorkspaceTab::Properties);
+                self.project_setup_opener = Some(opener);
+            }
             Some(ProjectAction::EditComponents(trigger)) => {
                 self.model_editor = None;
                 if let Some(package) = &self.editor.package {
@@ -1002,7 +1070,7 @@ impl FlowsheetApp {
         let show_minimap = self.minimap_visible();
         let canvas_response = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
-                let (response, menu) = canvas::show_revealing(
+                let (response, menu, connection_error) = canvas::show_revealing(
                     ui,
                     &mut self.editor,
                     dialog_open,
@@ -1010,6 +1078,10 @@ impl FlowsheetApp {
                     overlay.as_ref(),
                     show_minimap,
                 );
+                if let Some(error) = connection_error {
+                    self.editor.status = None;
+                    self.show_project_error(error);
+                }
                 commands::canvas_menu(self, &response, menu, dialog_open);
                 response
             })
@@ -1264,6 +1336,53 @@ impl FlowsheetApp {
         }
         dialog_focus::restore(ctx, self.confirm_opener.take());
     }
+}
+
+fn project_feedback(ui: &mut Ui, feedback: &ProjectFeedback) -> bool {
+    let theme = Theme::for_ui(ui);
+    let dismiss = ui
+        .horizontal_wrapped(|ui| {
+            ui.strong(if feedback.is_error {
+                "Project error"
+            } else {
+                "Project feedback"
+            });
+            let dismiss = ui
+                .button("Dismiss")
+                .accessible_name("Dismiss project feedback");
+            theme.focus_outline(ui, &dismiss, -2.0);
+            dismiss.clicked()
+        })
+        .inner;
+    egui::ScrollArea::vertical()
+        .id_salt(&feedback.message)
+        .max_height((ui.ctx().content_rect().height() * 0.26).max(28.0))
+        .show_viewport(ui, |ui, viewport| {
+            let message = ui.add(
+                egui::Label::new(&feedback.message)
+                    .wrap()
+                    .selectable(true)
+                    .sense(egui::Sense::focusable_noninteractive()),
+            );
+            if message.has_focus() {
+                let pages = ui.input_mut(|input| {
+                    input.count_and_consume_key(Modifiers::NONE, Key::PageUp) as f32
+                        - input.count_and_consume_key(Modifiers::NONE, Key::PageDown) as f32
+                });
+                if pages != 0.0 {
+                    ui.scroll_with_delta(vec2(0.0, pages * viewport.height() * 0.8));
+                }
+            }
+            if feedback.is_error {
+                ui.ctx().accesskit_node_builder(message.id, |node| {
+                    node.set_role(Role::Alert);
+                    node.set_label(feedback.message.as_str());
+                    node.clear_value();
+                    node.set_live(egui::accesskit::Live::Assertive);
+                });
+            }
+        });
+    dismiss
 }
 
 fn status_bar(
