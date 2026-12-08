@@ -75,6 +75,19 @@ fn two_phase_split_satisfies_equilibrium_balances_and_gibbs_decrease() {
 }
 
 #[test]
+fn near_dew_split_converges_within_the_accelerated_budget() {
+    let m = model([0.78, 0.22]);
+    let options = ActivityOptions::default();
+    let flash = activity_tp_flash(&m, t(290.0), p(6_491.0), options).unwrap();
+    assert_eq!(flash.phases.len(), 2);
+    assert!(flash.vapor_fraction() > 0.999);
+    // Plain successive substitution takes 33 steps at this state.
+    assert!(flash.iterations <= 16, "{} iterations", flash.iterations);
+    assert!(flash.max_ln_fugacity_residual <= options.tolerance);
+    assert!(flash.max_component_balance_residual <= 1e-12);
+}
+
+#[test]
 fn saturation_points_bound_the_two_phase_region() {
     let m = model([0.4, 0.6]);
     let o = ActivityOptions::default();
