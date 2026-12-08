@@ -30,10 +30,14 @@ class Windows:
         import uiautomation
 
         self.api = uiautomation
+        self.window_handle = None
 
     def window(self, pid):
         window = self.api.WindowControl(searchDepth=1, Name=TITLE)
-        return window if window.Exists(0, 0) and window.ProcessId == pid else None
+        if window.Exists(0, 0) and window.ProcessId == pid:
+            self.window_handle = window.NativeWindowHandle
+            return window
+        return None
 
     def nodes(self, root):
         return (node for node, _ in self.api.WalkControl(root, includeTop=True))
@@ -48,27 +52,85 @@ class Windows:
         return not node.IsOffscreen
 
     def click(self, node):
-        node.Click()
+        # Use the provider's actions independently of display scaling or focus.
+        for pattern_id, action in (
+            (self.api.PatternId.InvokePattern, "Invoke"),
+            (self.api.PatternId.TogglePattern, "Toggle"),
+            (self.api.PatternId.SelectionItemPattern, "Select"),
+        ):
+            pattern = node.GetPattern(pattern_id)
+            if pattern is not None:
+                getattr(pattern, action)()
+                return
+        expand = node.GetPattern(self.api.PatternId.ExpandCollapsePattern)
+        if expand and expand.ExpandCollapseState == self.api.ExpandCollapseState.Collapsed:
+            expand.Expand()
+            return
+
+        # AccessKit reports plain egui combo boxes as LeafNode, so their
+        # ExpandCollapse pattern cannot open them. Use their accessible bounds.
+        self.click_bounds(node)
+
+    def choose(self, node):
+        # A pointer selection closes the egui popup. Activating an option with
+        # UI Automation can leave the popup over the next control.
+        self.click_bounds(node)
+
+    def click_bounds(self, node):
+        import ctypes
+        from ctypes.wintypes import POINT
+
+        rect = node.BoundingRectangle
+        point = POINT((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+        assert ctypes.windll.user32.ScreenToClient(
+            ctypes.c_void_p(self.window_handle), ctypes.byref(point)
+        )
+        position = (point.y & 0xFFFF) << 16 | (point.x & 0xFFFF)
+        for message, flags in ((0x0200, 0), (0x0201, 1), (0x0202, 0)):
+            # WM_MOUSEMOVE, WM_LBUTTONDOWN (MK_LBUTTON), WM_LBUTTONUP
+            assert self.api.PostMessage(self.window_handle, message, flags, position)
+            time.sleep(0.1)
 
     def number(self, node, value):
-        node.Click()
-        self.api.SendKeys(f"{{Ctrl}}a{value}{{Enter}}")
+        node.GetPattern(self.api.PatternId.RangeValuePattern).SetValue(value)
 
     def file_dialog(self, title, path):
         dialog = self.api.WindowControl(searchDepth=2, Name=title, ClassName="#32770")
         wait_for(title, lambda: dialog.Exists(0, 0))
+
         def find_filename():
+            edit = dialog.ComboBoxControl(AutomationId="1148").EditControl()
+            if edit.Exists(0, 0):
+                return edit
             for name in ("File name:", "File name"):
                 edit = dialog.EditControl(Name=name)
                 if edit.Exists(0, 0):
                     return edit
-            edit = dialog.ComboBoxControl(AutomationId="1148").EditControl()
-            return edit if edit.Exists(0, 0) else None
+            return None
 
         filename = wait_for("the file name field", find_filename)
         filename.SetFocus()
-        filename.GetValuePattern().SetValue(str(path))
-        self.api.SendKeys("{Enter}")
+        handle = filename.NativeWindowHandle
+        assert handle, f"The file name field in {title!r} has no edit window"
+        # The shell dialog can keep its original filename after UIA SetValue.
+        # Typing into its native edit sends the change notifications it needs.
+        self.api.SendMessage(handle, 0x00B1, 0, -1)  # EM_SETSEL: select all
+        for code_unit in memoryview(str(path).encode("utf-16-le")).cast("H"):
+            self.api.SendMessage(handle, 0x0102, code_unit, 1)  # WM_CHAR
+        value = filename.GetValuePattern()
+        assert value.Value == str(path), f"Unexpected file name in {title!r}: {value.Value!r}"
+        confirm = dialog.ButtonControl(AutomationId="1")  # IDOK for Open and Save
+        wait_for(f"enabled confirmation button in {title!r}",
+                 lambda: confirm.Exists(0, 0) and confirm.IsEnabled)
+        print(f"Confirm {title!r} through {confirm.Name!r} for {value.Value!r}", flush=True)
+        assert confirm.GetInvokePattern().Invoke(), f"Could not confirm {title!r}"
+        try:
+            wait_for(f"{title!r} to close", lambda: not dialog.Exists(0, 0), timeout=10)
+        except RuntimeError:
+            for node in self.nodes(dialog):
+                if self.visible(node) and node.Name:
+                    print(f"  {self.role(node)} | {node.Name}", flush=True)
+            raise
 
 
 class Ubuntu:
@@ -114,6 +176,8 @@ class Ubuntu:
     def click(self, node):
         rect = node.queryComponent().getExtents(self.api.DESKTOP_COORDS)
         self.input("mousemove", rect.x + rect.width // 2, rect.y + rect.height // 2, "click", 1)
+
+    choose = click
 
     def number(self, node, value):
         self.click(node)
@@ -175,12 +239,21 @@ class Workflow:
 
     def select(self, combo, option):
         self.click(combo, "combobox")
-        self.click(option)
+        print(f"Choose {option}", flush=True)
+        self.desktop.choose(self.find(option))
+        time.sleep(0.2)
 
     def save_to(self, button, title, path):
         self.click(button)
         self.desktop.file_dialog(title, path)
-        wait_for(path.name, path.is_file)
+        try:
+            wait_for(path.name, path.is_file)
+        except RuntimeError:
+            for node in self.desktop.nodes(self.window):
+                name = self.desktop.name(node)
+                if name.startswith(("Exported ", "Export failed", "Saved ", "Save failed")):
+                    print(name, flush=True)
+            raise
 
 
 def check_exports(report):
@@ -224,7 +297,9 @@ def main():
 
             for kind in ["source", "process block", "sink"]:
                 ui.click(f"Add {kind}")
+                ui.find("Block name")
             ui.click("Track energy", "checkbox")
+            ui.find("Material energy reference")
             ui.click("Process properties…")
             ui.click("Select a process package")
             ui.select("Model", "GERG-2008")

@@ -12,6 +12,7 @@ $shortcut = Join-Path $menu 'Block Flow and Sankey.lnk'
 $association = 'HKCU:\Software\Classes\PropertyEstimation.BlockFlow\shell\open\command'
 $firewallRule = "BlockFlowSmoke-$PID"
 $previousPath = $env:Path
+$previousConsoleEncoding = [Console]::OutputEncoding
 $passed = $false
 
 function Invoke-Checked([string]$File, [string[]]$Arguments) {
@@ -46,12 +47,15 @@ try {
 
     Invoke-Checked $exe @('--self-test', "`"$report`"")
     Invoke-Checked $exe @('--performance-check', "`"$report\performance.txt`"")
-    Get-Content -LiteralPath "$report\performance.txt"
-    & $python (Join-Path $PSScriptRoot '..\block-flow\smoke-ui.py') $exe $report
+    Get-Content -LiteralPath "$report\performance.txt" -Encoding utf8
+    # Match Python's stdout and stderr encoding when PowerShell captures the UI log.
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    & $python -X utf8 (Join-Path $PSScriptRoot '..\block-flow\smoke-ui.py') $exe $report
     if ($LASTEXITCODE -ne 0) { throw 'The installed app failed the desktop smoke test' }
     $passed = $true
 } finally {
     $env:Path = $previousPath
+    [Console]::OutputEncoding = $previousConsoleEncoding
     Remove-NetFirewallRule -Name $firewallRule -ErrorAction SilentlyContinue
     try {
         $uninstaller = Get-ChildItem -LiteralPath $install -Filter 'unins*.exe' -ErrorAction SilentlyContinue |
