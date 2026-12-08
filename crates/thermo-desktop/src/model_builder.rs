@@ -325,7 +325,7 @@ impl ModelBuilder {
         palette: &[PaletteEntry],
         edit: &mut Option<Edit>,
     ) {
-        use CommandId::*;
+        use CommandId::{ConnectModulePorts, DisconnectModulePorts, PlaceModule};
         let Some((id, opener, position, mut entering)) = self.command_dialog else {
             return;
         };
@@ -338,25 +338,53 @@ impl ModelBuilder {
         let dialog = dialog_focus::modal(ctx, dialog_id, title, |ui| {
             ui.set_width((ctx.content_rect().width() - 32.0).clamp(128.0, 420.0));
             ui.heading(title);
+            let link = self
+                .output
+                .zip(self.input)
+                .map(|(from, to)| ModuleLink { from, to });
+            let compatibility = link.map(|link| assembly.check_link(link));
             let cancel = ui
                 .horizontal(|ui| {
                     let cancel = ui.button("Cancel");
                     if id == ConnectModulePorts {
-                        let selected = self.output.zip(self.input);
-                        let connect =
-                            ui.add_enabled(selected.is_some(), egui::Button::new("Connect ports"));
+                        let connect = ui.add_enabled(
+                            matches!(compatibility, Some(Ok(()))),
+                            egui::Button::new("Connect ports"),
+                        );
                         if connect.clicked()
-                            && let Some((from, to)) = selected
+                            && let Some(link) = link
                         {
-                            *edit = Some(Edit::Connect(ModuleLink { from, to }));
+                            *edit = Some(Edit::Connect(link));
                         }
                     }
                     cancel
                 })
                 .inner;
             dialog_focus::initial(ui, &cancel, &mut entering);
+            let status_height = if id == ConnectModulePorts {
+                let (message, color) = match compatibility {
+                    Some(Err(error)) => (error.to_string(), Theme::for_ui(ui).warning),
+                    Some(Ok(())) => ("Ports can be connected.".into(), ui.visuals().text_color()),
+                    None => (
+                        "Choose an output and an input.".into(),
+                        ui.visuals().text_color(),
+                    ),
+                };
+                let status = ui.colored_label(color, &message);
+                ui.ctx().accesskit_node_builder(status.id, |node| {
+                    node.set_role(egui::accesskit::Role::Status);
+                    node.set_label(message);
+                    node.clear_value();
+                    node.set_live(egui::accesskit::Live::Polite);
+                    node.set_live_atomic();
+                });
+                status.rect.height() + ui.spacing().item_spacing.y
+            } else {
+                0.0
+            };
+            let list_height = (ctx.content_rect().height() - 115.0).max(80.0);
             ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 115.0).max(80.0))
+                .max_height((list_height - status_height).max(48.0))
                 .show(ui, |ui| match id {
                     PlaceModule => {
                         self.palette(ui, palette, edit);
@@ -440,9 +468,16 @@ impl ModelBuilder {
                 && let Some(failure) = ed.unit_failure(self.unit, &fps)
             {
                 self.diagnostic_link(ui, &assembly, failure.module_target, &failure.message);
-            } else if let Some(diagnostic) = self.rejection.as_ref().or(diagnostic.as_ref()) {
+            } else if self.rejection.is_none()
+                && let Some(diagnostic) = &diagnostic
+            {
                 let target = diagnostic.target;
                 let message = diagnostic.to_string();
+                self.diagnostic_link(ui, &assembly, target, &message);
+            }
+            if let Some(rejection) = &self.rejection {
+                let target = rejection.target;
+                let message = rejection.to_string();
                 self.diagnostic_link(ui, &assembly, target, &message);
             }
         });
@@ -893,6 +928,7 @@ impl ModelBuilder {
                     }
                     if response.clicked() {
                         *selected = Some(endpoint);
+                        ui.ctx().request_repaint();
                     }
                 }
             }

@@ -6108,18 +6108,56 @@ fn module_port_list_at_minimum_size_and_double_scale() {
         dialog.get_by_label(disconnect).focus();
         h.run();
         let dialog = h.get_by_role_and_label(Role::Dialog, "Module ports");
-        let disconnect = dialog.get_by_label(disconnect);
-        assert!(disconnect.is_focused(), "{theme}");
-        assert!(disconnect.rect().height() >= 28.0, "{theme}");
+        let control = dialog.get_by_label(disconnect);
+        assert!(control.is_focused(), "{theme}");
+        assert!(control.rect().height() >= 28.0, "{theme}");
         key(&mut h, Key::Enter);
 
         h.get_by_label("Module ports").click();
         h.run();
-        for label in [
-            "Output Heat-transfer law · Q (W)",
-            "Input Material/energy balance · Q (W)",
-            "Connect ports",
+        let output = "Output Process inlet · T_in (K)";
+        h.get_by_role_and_label(Role::Dialog, "Module ports")
+            .get_by_label(output)
+            .focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        for (input, reason) in [
+            (
+                "Input Heat-transfer law · T_in (K)",
+                "Module 2 port T_in: input already has a source",
+            ),
+            (
+                "Input Material/energy balance · Q (W)",
+                "Module 3 port Q: source module 1 port T_in carries Temperature, expected Power",
+            ),
         ] {
+            h.get_by_role_and_label(Role::Dialog, "Module ports")
+                .get_by_label(input)
+                .focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            let dialog = h.get_by_role_and_label(Role::Dialog, "Module ports");
+            let status = dialog.get_by_role_and_label(Role::Status, reason);
+            assert_eq!(
+                status.accesskit_node().data().live(),
+                Some(egui::accesskit::Live::Polite)
+            );
+            let selected_input = dialog.get_by_label(input);
+            assert!(selected_input.is_focused(), "{theme}");
+            assert_eq!(selected_input.accesskit_node().is_selected(), Some(true));
+            assert_eq!(
+                dialog.get_by_label(output).accesskit_node().is_selected(),
+                Some(true)
+            );
+            assert!(
+                dialog
+                    .get_by_label("Connect ports")
+                    .accesskit_node()
+                    .data()
+                    .is_disabled()
+            );
+        }
+        for label in ["Output Heat-transfer law · Q (W)", "Connect ports"] {
             h.get_by_role_and_label(Role::Dialog, "Module ports")
                 .get_by_label(label)
                 .focus();
@@ -6134,6 +6172,19 @@ fn module_port_list_at_minimum_size_and_double_scale() {
         }
         assert!(
             h.query_by_role_and_label(Role::Dialog, "Module ports")
+                .is_none()
+        );
+        h.get_by_label("Module ports").click();
+        h.run();
+        h.get_by_role_and_label(Role::Dialog, "Module ports")
+            .get_by_label(disconnect);
+        key(&mut h, Key::Escape);
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        h.get_by_label("Module ports").click();
+        h.run();
+        assert!(
+            h.get_by_role_and_label(Role::Dialog, "Module ports")
+                .query_by_label(disconnect)
                 .is_none()
         );
     }
@@ -6219,8 +6270,47 @@ fn desktop_module_builder_connects_by_keyboard_in_a_compact_window() {
     assert_eq!(connected[0].to.port, ModulePort::Feed);
     key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
     assert!(links(h.state().editor().to_project().unwrap()).is_empty());
+
+    let inlet = "Input Outlet properties · feed (material)";
+    let outlet = "Output Process inlet · feed (material)";
+    let wrong = "Output Process inlet · T_in (K)";
+    activate(&mut h, inlet);
+    assert_eq!(
+        h.get_by_label(outlet).accesskit_node().data().description(),
+        Some("Compatible with the selected input")
+    );
+    activate(&mut h, wrong);
+    h.get_by_label(rejected);
+    assert!(links(h.state().editor().to_project().unwrap()).is_empty());
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_label(rejected).is_none());
+    assert_eq!(
+        h.get_by_label(outlet).accesskit_node().data().description(),
+        Some("Process inlet · feed (material)")
+    );
+    activate(&mut h, inlet);
+    activate(&mut h, outlet);
+    assert_eq!(links(h.state().editor().to_project().unwrap()), connected);
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert!(links(h.state().editor().to_project().unwrap()).is_empty());
+
+    for (first, second) in [(inlet, outlet), (outlet, inlet)] {
+        h.get_by_label(first).click();
+        h.run();
+        h.get_by_label(second).click();
+        h.run();
+        assert_eq!(links(h.state().editor().to_project().unwrap()), connected);
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    }
     key_with_modifiers(&mut h, Key::Y, Modifiers::COMMAND);
     assert_eq!(links(h.state().editor().to_project().unwrap()), connected);
+    for (first, second) in [(inlet, outlet), (outlet, inlet)] {
+        activate(&mut h, first);
+        activate(&mut h, second);
+        h.get_by_label("Locate module 2: Module 2 port feed: input already has a source");
+        assert_eq!(links(h.state().editor().to_project().unwrap()), connected);
+        key(&mut h, Key::Escape);
+    }
 }
 
 #[test]
@@ -10509,6 +10599,113 @@ fn reaction_rows_support_keyboard_navigation_and_command_search() {
 }
 
 #[test]
+fn reaction_equation_drafts_follow_the_reaction_across_set_views() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::ReactionKind;
+
+    let (mut app, reactor) = reactor_flowsheet();
+    let ed = app.editor_mut();
+    ed.select(Some(Selection::Unit(reactor)));
+    let mut library = ed.fs.reactions().clone();
+    let (&set, reactions) = library.sets().first_key_value().unwrap();
+    let first = reactions.reactions[0];
+    let applied = library.reactions()[&first].clone();
+    let mut second = applied.clone();
+    second.name = "Second reaction".into();
+    let second = library.add_reaction(second).unwrap();
+    let backup = library
+        .add_set("Backup".into(), ReactionKind::Conversion)
+        .unwrap();
+    assert!(library.include(set, second));
+    assert!(library.include(backup, first));
+    ed.fs.set_reactions(library);
+    let path = std::env::temp_dir().join(format!(
+        "thermo-desktop-reaction-drafts-{}.flowsheet.json",
+        std::process::id()
+    ));
+    ed.save_to(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    let mut h = harness(app, egui::Theme::Light);
+    open_reaction_properties(&mut h);
+    let click = |h: &mut Harness<FlowsheetApp>, label: &str| {
+        h.get_by_role_and_label(Role::Button, label)
+            .click_accesskit();
+        h.run();
+    };
+    click(&mut h, METHANE_ROW);
+    let incomplete = "CH4 +";
+    type_reaction_equation(&mut h, incomplete);
+    let pending = "Reaction 1, CH₄ + 2 O₂ → CO₂ + 2 H₂O, Equation error, Unapplied equation";
+    let assert_draft = |h: &Harness<FlowsheetApp>| {
+        let equation = h.get_by_role_and_label(Role::TextInput, "Equation");
+        assert_eq!(equation.accesskit_node().data().value(), Some(incomplete));
+        h.get_by_label("Use = or -> between reactants and products.");
+    };
+    click(&mut h, "Combustion · Conversion");
+    click(&mut h, "Backup · Conversion");
+    click(&mut h, pending);
+    assert_draft(&h);
+    click(&mut h, "Backup · Conversion");
+    click(&mut h, "Combustion · Conversion");
+    click(
+        &mut h,
+        "Second reaction, CH₄ + 2 O₂ → CO₂ + 2 H₂O, ✔ Balanced",
+    );
+    assert_ne!(
+        h.get_by_role_and_label(Role::TextInput, "Equation")
+            .accesskit_node()
+            .data()
+            .value(),
+        Some(incomplete)
+    );
+    click(&mut h, pending);
+    assert_draft(&h);
+
+    key_with_modifiers(&mut h, Key::O, Modifiers::COMMAND);
+    h.get_by_role_and_label(Role::Dialog, "Unapplied reaction equations");
+    click(&mut h, "Keep editing");
+    assert_draft(&h);
+    assert!(!h.state().editor().is_modified());
+    h.input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, "Unapplied reaction equations");
+    click(&mut h, "Keep editing");
+    assert_draft(&h);
+    click(&mut h, "Discard equation draft");
+    h.get_by_role_and_label(Role::Button, METHANE_ROW);
+    assert_eq!(
+        h.state().editor().fs.reactions().reactions()[&first],
+        applied
+    );
+
+    type_reaction_equation(&mut h, incomplete);
+    key_with_modifiers(&mut h, Key::N, Modifiers::COMMAND);
+    for label in ["methane", "Choose property model", "PR-BM", "Create"] {
+        h.get_by_label(label).click();
+        h.run();
+    }
+    h.get_by_role_and_label(Role::Dialog, "Unapplied reaction equations");
+    click(&mut h, "Discard equation drafts and continue");
+    assert!(h.state().editor().fs.reactions().reactions().is_empty());
+}
+
+fn type_reaction_equation(h: &mut Harness<FlowsheetApp>, equation: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Equation")
+        .focus();
+    h.run();
+    key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text(equation.into()));
+    h.run();
+}
+
+#[test]
 fn typed_reaction_equation_previews_balance_and_changes_kinetic_direction_on_apply() {
     use egui::accesskit::Role;
 
@@ -10528,13 +10725,6 @@ fn typed_reaction_equation_previews_balance_and_changes_kinetic_direction_on_app
     h.get_by_role_and_label(Role::Button, "Reaction 1, CO + H₂O → CO₂ + H₂, ✔ Balanced")
         .click_accesskit();
     h.run();
-    let input = |h: &mut Harness<FlowsheetApp>, equation: &str| {
-        h.get_by_role_and_label(Role::TextInput, "Equation").focus();
-        h.run();
-        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
-        h.event(Event::Text(equation.into()));
-        h.run();
-    };
     let definition = |h: &Harness<FlowsheetApp>| {
         h.state()
             .editor()
@@ -10552,19 +10742,19 @@ fn typed_reaction_equation_previews_balance_and_changes_kinetic_direction_on_app
     h.get_by_role_and_label(Role::TextInput, "water");
     h.get_by_role_and_label(Role::Button, "Remove water");
     h.get_by_role_and_label(Role::ComboBox, "Add component to reactants");
-    input(&mut h, "CO + imaginary = CO2 + H2");
+    type_reaction_equation(&mut h, "CO + imaginary = CO2 + H2");
     h.get_by_label("Unknown component ‘imaginary’.");
     assert_eq!(definition(&h), original);
-    input(&mut h, "CO + H2O = CO2 + 2H2");
+    type_reaction_equation(&mut h, "CO + H2O = CO2 + 2H2");
     h.get_by_label("Element balance · C 1 = 1 · H 2 ≠ 4 · O 2 = 2");
     assert_eq!(definition(&h), original);
-    input(&mut h, "CO + H2O = CO2 + H2");
+    type_reaction_equation(&mut h, "CO + H2O = CO2 + H2");
     h.get_by_label("Element balance · C 1 = 1 · H 2 = 2 · O 2 = 2");
     h.get_by_role_and_label(Role::Button, "Apply equation")
         .click_accesskit();
     h.run();
     assert!(definition(&h).is_reversible());
-    input(&mut h, "CO + H2O -> CO2 + H2");
+    type_reaction_equation(&mut h, "CO + H2O -> CO2 + H2");
     key(&mut h, Key::Enter);
     assert!(!definition(&h).is_reversible());
     open_menu_path(&mut h, &["Edit"]);
@@ -11133,6 +11323,48 @@ fn equilibrium_check_reports_out_of_range_data_and_evaluates_a_correlation() {
     h.run();
     h.get_by_label("ln K = 0");
     h.get_by_label("K = 1.00000");
+}
+
+#[test]
+fn gibbs_check_identifies_the_applied_equation_until_the_reverse_is_applied() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = shift_checks(UnitKind::EquilibriumReactor, egui::Theme::Dark, None);
+    change_check_temperature(&mut h, "226.85");
+    let check = |h: &Harness<FlowsheetApp>| {
+        h.get_by_label_contains("K =")
+            .accesskit_node()
+            .data()
+            .value()
+            .unwrap()
+            .to_owned()
+    };
+    let temperature = |h: &Harness<FlowsheetApp>| {
+        h.get_by_role_and_label(Role::SpinButton, "Check temperature")
+            .accesskit_node()
+            .data()
+            .numeric_value()
+    };
+    let applied = check(&h);
+    let original_temperature = temperature(&h);
+    type_reaction_equation(&mut h, "CO2 + H2 =");
+    h.get_by_label("Enter at least one product.");
+    h.get_by_label("Checks for the applied equation");
+    assert_eq!(check(&h), applied);
+    type_reaction_equation(&mut h, "CO2 + H2 = CO + H2O");
+    h.get_by_label("Checks for the applied equation");
+    assert_eq!(check(&h), applied);
+    h.get_by_role_and_label(Role::Button, "Apply equation")
+        .click_accesskit();
+    h.run();
+    assert_ne!(check(&h), applied);
+    assert_eq!(temperature(&h), original_temperature);
+    open_menu_path(&mut h, &["Edit"]);
+    h.get_by_role_and_label(Role::MenuItem, "Undo edit reaction")
+        .click();
+    h.run();
+    assert_eq!(check(&h), applied);
 }
 
 #[test]

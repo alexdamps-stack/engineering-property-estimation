@@ -32,7 +32,7 @@ pub(crate) struct ReactionEditor {
     linked_set: Option<ReactionSetId>,
     reaction: Option<ReactionTarget>,
     target: Option<ReactionTarget>,
-    draft: Option<EquationDraft>,
+    equation_drafts: BTreeMap<ReactionId, String>,
     kinetic_drafts: BTreeMap<ReactionId, kinetics::Draft>,
     checks: checks::CheckEditor,
     new_kind: Option<ReactionKind>,
@@ -49,11 +49,6 @@ enum Reveal {
 }
 
 type ReactionTarget = (Option<ReactionSetId>, ReactionId);
-
-struct EquationDraft {
-    source: String,
-    text: String,
-}
 
 struct ActionDialog {
     action: ReactionAction,
@@ -89,7 +84,6 @@ impl ReactionEditor {
         }
         self.reaction = reaction.map(|id| (set, id));
         self.target = self.reaction;
-        self.draft = None;
         self.reveal = self
             .reaction
             .map(Reveal::Reaction)
@@ -100,6 +94,12 @@ impl ReactionEditor {
 
     pub(crate) fn confirming(&self) -> bool {
         self.pending.is_some() || self.dialog.is_some() || self.catalog.is_open()
+    }
+
+    pub(crate) fn has_equation_drafts(&self, library: &ReactionLibrary) -> bool {
+        self.equation_drafts
+            .keys()
+            .any(|id| library.reactions().contains_key(id))
     }
 
     pub(super) fn show(
@@ -113,6 +113,8 @@ impl ReactionEditor {
         let chemistry = Chemistry::new(&components);
         let units = ed.display();
         let mut library = ed.fs.reactions().clone();
+        self.equation_drafts
+            .retain(|id, _| library.reactions().contains_key(id));
         self.kinetic_drafts
             .retain(|id, _| library.reactions().contains_key(id));
         let mut edit = "edit reaction";
@@ -315,7 +317,6 @@ impl ReactionEditor {
         }
         if self.reaction.is_some_and(|(set, _)| set == group) {
             self.reaction = None;
-            self.draft = None;
         }
         if self.target.is_some_and(|(set, _)| set == group) {
             self.target = None;
@@ -326,7 +327,6 @@ impl ReactionEditor {
         let target = (set, id);
         self.reaction = Some(target);
         self.target = Some(target);
-        self.draft = None;
         self.reveal = Some(Reveal::Reaction(target));
     }
 
@@ -353,11 +353,9 @@ impl ReactionEditor {
             let name = reaction.name.clone();
             let definition = &reaction.definition;
             let open = self.reaction == Some(target);
-            let preview = self
-                .draft
-                .as_ref()
-                .filter(|draft| open && draft.source == input(chemistry, definition))
-                .map(|draft| chemistry.parse(&draft.text, |s| parse_number(units, s)));
+            let draft = self.equation_drafts.get(&id);
+            let pending = draft.is_some();
+            let preview = draft.map(|text| chemistry.parse(text, |s| parse_number(units, s)));
             let parsed = preview.as_ref().and_then(|result| result.as_ref().ok());
             let coefficients =
                 parsed.map_or(definition.coefficients(), |result| &result.coefficients);
@@ -371,12 +369,13 @@ impl ReactionEditor {
             };
             let equation = chemistry.format(coefficients, reversible, Notation::Formula);
             let names = chemistry.format(coefficients, reversible, Notation::Name);
+            let pending_label = if pending { ", Unapplied equation" } else { "" };
 
             ui.push_id(id, |ui| {
                 let button = ui
                     .horizontal_wrapped(|ui| {
                         let button = disclosure(ui, open, &name)
-                            .accessible_name(format!("{name}, {equation}, {status}"))
+                            .accessible_name(format!("{name}, {equation}, {status}{pending_label}"))
                             .on_hover_text(RichText::new(&names).monospace());
                         ui.monospace(&equation)
                             .on_hover_text(RichText::new(&names).monospace());
@@ -393,6 +392,9 @@ impl ReactionEditor {
                             .show(ui, |ui| {
                                 ui.label(RichText::new(&status).color(color).strong())
                             });
+                        if pending {
+                            ui.label("Unapplied equation");
+                        }
                         let title = format!("Actions for {name}");
                         let menu = ui
                             .button(RichText::new("⋯").monospace())
@@ -439,7 +441,6 @@ impl ReactionEditor {
                     button.request_focus();
                     self.target = Some(target);
                     self.reaction = (!open).then_some(target);
-                    self.draft = None;
                 }
                 if button.has_focus() && action.is_none() {
                     self.target = Some(target);
@@ -449,8 +450,14 @@ impl ReactionEditor {
                     let definition = &mut reaction.definition;
                     ui.indent("definition", |ui| {
                         catalog::show_source(ui, reaction.source.as_deref());
-                        equation_form(ui, &mut self.draft, definition, chemistry, units);
-                        self.checks.show(ui, ed, target, definition, chemistry);
+                        let draft = self.equation_drafts.remove(&id);
+                        let draft = equation_form(ui, draft, definition, chemistry, units);
+                        let pending = draft.is_some();
+                        if let Some(text) = draft {
+                            self.equation_drafts.insert(id, text);
+                        }
+                        self.checks
+                            .show(ui, ed, target, definition, chemistry, pending);
                         structured_form(ui, definition, components, units);
                         definition_form(
                             ui,
@@ -832,18 +839,13 @@ fn input(chemistry: &Chemistry, definition: &ReactionDefinition) -> String {
 
 fn equation_form(
     ui: &mut Ui,
-    draft: &mut Option<EquationDraft>,
+    draft: Option<String>,
     definition: &mut ReactionDefinition,
     chemistry: &Chemistry,
     units: UnitDisplay,
-) {
+) -> Option<String> {
     let source = input(chemistry, definition);
-    if draft.as_ref().is_some_and(|draft| draft.source != source) {
-        *draft = None;
-    }
-    let mut text = draft
-        .as_ref()
-        .map_or_else(|| source.clone(), |draft| draft.text.clone());
+    let mut text = draft.unwrap_or_else(|| source.clone());
     let label = ui.label("Equation");
     let field = ui
         .add(
@@ -855,10 +857,6 @@ fn equation_form(
         .labelled_by(label.id)
         .on_hover_text("Use component names, IDs or formulas.");
     if field.changed() {
-        *draft = (text != source).then(|| EquationDraft {
-            source: source.clone(),
-            text: text.clone(),
-        });
         ui.ctx().request_repaint();
     }
     let parsed = chemistry.parse(&text, |s| parse_number(units, s));
@@ -882,14 +880,20 @@ fn equation_form(
         pending && parsed.is_ok(),
         egui::Button::new("Apply equation"),
     );
+    if pending && ui.button("Discard equation draft").clicked() {
+        field.request_focus();
+        ui.ctx().request_repaint();
+        return None;
+    }
     if (apply.clicked() || enter)
         && pending
         && let Ok(parsed) = parsed
     {
         *definition.coefficients_mut() = parsed.coefficients;
         definition.set_kinetic_reversible(parsed.reversible);
-        *draft = None;
+        return None;
     }
+    pending.then_some(text)
 }
 
 fn structured_form(

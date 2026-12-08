@@ -605,7 +605,8 @@ impl ModelBuilder {
         let connecting = self
             .view
             .connecting
-            .or(self.output.map(|port| (port, PortDirection::Outlet)));
+            .or(self.output.map(|port| (port, PortDirection::Outlet)))
+            .or(self.input.map(|port| (port, PortDirection::Inlet)));
         if let Some((port, direction)) = connecting
             && let Some(&start) =
                 centers.get(&(port.module, port.port, direction == PortDirection::Outlet))
@@ -997,12 +998,14 @@ impl ModelBuilder {
                     (PortDirection::Outlet, _) => self.input.map(|to| ModuleLink { from: end, to }),
                 };
                 let compatibility = link.map(|link| assembly.check_link(link));
+                let selected = match direction {
+                    PortDirection::Inlet => self.input == Some(end),
+                    PortDirection::Outlet => self.output == Some(end),
+                };
                 let state = match &compatibility {
                     Some(Ok(())) => PortState::Compatible,
                     Some(Err(_)) => PortState::Invalid,
-                    None if self.output == Some(end)
-                        || self.view.connecting == Some((end, direction)) =>
-                    {
+                    None if selected || self.view.connecting == Some((end, direction)) => {
                         PortState::Focused
                     }
                     None if self.selected_wire.is_some_and(|link| {
@@ -1026,23 +1029,26 @@ impl ModelBuilder {
                         Some(Err(error)) => {
                             node.set_description(format!("Incompatible: {}", error.message))
                         }
-                        None if self.output == Some(end) => node.set_description("Selected output"),
+                        None if selected => node.set_description(match direction {
+                            PortDirection::Inlet => "Selected input",
+                            PortDirection::Outlet => "Selected output",
+                        }),
                         None => {}
                     });
                 theme.focus_outline(ui, &response, -1.0);
                 draw_port(ui.painter(), p, port_kind, state, &theme);
                 if response.clicked() {
                     self.select_module(Some(module.id));
-                    match direction {
-                        PortDirection::Outlet => self.output = Some(end),
-                        PortDirection::Inlet => {
-                            self.input = Some(end);
-                            if let Some(from) = self.output {
-                                *edit = Some(Edit::Connect(ModuleLink { from, to: end }));
-                            }
+                    if let Some(link) = link {
+                        *edit = Some(Edit::Connect(link));
+                    } else {
+                        match direction {
+                            PortDirection::Outlet => self.output = Some(end),
+                            PortDirection::Inlet => self.input = Some(end),
                         }
+                        self.rejection = None;
                     }
-                    self.rejection = None;
+                    ui.ctx().request_repaint();
                 }
             }
         }
