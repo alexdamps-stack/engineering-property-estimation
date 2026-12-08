@@ -220,7 +220,40 @@ fn steam_duty_reuses_the_if97_reference_and_does_not_add_process_mass() {
         .unwrap()
         .unwrap();
     assert_eq!(inferred.utility.value(), 2.5);
-    assert!(evaluation.csv(&document).contains("iapws"));
+    let ungrouped_csv = evaluation.csv(&document);
+    let ungrouped_svg = Chart::new(&document, &evaluation, Quantity::Energy)
+        .svg()
+        .unwrap();
+    let members = document
+        .blocks
+        .iter()
+        .filter(|block| block.role == Role::Process)
+        .map(|block| block.id)
+        .collect();
+    document.add_stage("Process stage".into(), members).unwrap();
+    let grouped = document.evaluate();
+    let grouped_csv = grouped.csv(&document);
+    let grouped_svg = Chart::new(&document, &grouped, Quantity::Energy)
+        .svg()
+        .unwrap();
+    let prefix = format!("flow,{id},");
+    let flow_rows = |csv: &str| {
+        csv.lines()
+            .find(|row| row.starts_with(&prefix) && row.contains(",Energy,"))
+            .unwrap()
+            .to_owned()
+    };
+    let flow_row = flow_rows(&grouped_csv);
+    assert!(flow_row.contains("iapws"));
+    assert!(flow_row.contains("\"\"mass_rate_kg_s\"\":2.5"));
+    assert_eq!(flow_row, flow_rows(&ungrouped_csv));
+    let metadata = |svg: &str| {
+        svg.lines()
+            .find(|line| line.starts_with("<metadata id=\"calculation-provenance\">"))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(metadata(&ungrouped_svg), metadata(&grouped_svg));
     let reopened = Document::from_json(&document.to_json().unwrap()).unwrap();
     assert_eq!(reopened, document);
     assert_eq!(
