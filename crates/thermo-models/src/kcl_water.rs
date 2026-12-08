@@ -107,6 +107,7 @@ impl BrineIsobar {
     }
 
     pub fn at(self, temperature_k: f64) -> Result<BrineLiquid, CalculationError> {
+        thermo_types::performance::Work::TpSample.record();
         validate_brine_conditions(temperature_k, REFERENCE_PRESSURE)?;
         let (w, t) = (self.kcl_mass_fraction, temperature_k);
         let water_volume = self

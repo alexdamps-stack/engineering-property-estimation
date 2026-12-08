@@ -1024,6 +1024,8 @@ impl Column<'_, '_> {
             if error <= OUTER_TOLERANCE {
                 return Ok((profile, flows));
             }
+            thermo_types::performance::Work::ColumnNewtonIteration.record();
+            thermo_types::performance::Work::ColumnJacobianBuild.record();
             let k = flows.len();
             let mut jacobian = vec![vec![0.0; k]; k];
             for col in 0..k {

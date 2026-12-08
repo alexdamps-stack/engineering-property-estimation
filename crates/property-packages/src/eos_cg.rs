@@ -176,6 +176,8 @@ impl FlowsheetPackage for EosCgPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<EquilibriumState, Error> {
+        thermo_types::performance::Work::TpRequest.record();
+        thermo_types::performance::Work::TpSample.record();
         self.state(
             &self.model(fractions)?,
             fractions,
@@ -190,6 +192,7 @@ impl FlowsheetPackage for EosCgPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, Error> {
+        thermo_types::performance::Work::PhRequest.record();
         if !enthalpy.is_finite() {
             return Err(Error::OutsideValidityDomain(
                 "EOS-CG-2021 requires a finite molar enthalpy".into(),
@@ -198,6 +201,7 @@ impl FlowsheetPackage for EosCgPackage {
         let model = self.model(fractions)?;
         let scale = enthalpy.abs().max(1.0);
         let (mut state, iterations) = bracket(self.temperature, scale * 1e-10, |t| {
+            thermo_types::performance::Work::TpSample.record();
             let state = self.state(&model, fractions, t, pressure_pa)?;
             Ok((state.enthalpy() - enthalpy, state))
         })?;
@@ -221,6 +225,7 @@ impl FlowsheetPackage for EosCgPackage {
         pressure_pa: f64,
         entropy: f64,
     ) -> Result<EquilibriumState, Error> {
+        thermo_types::performance::Work::PsRequest.record();
         if !entropy.is_finite() {
             return Err(Error::OutsideValidityDomain(
                 "EOS-CG-2021 requires a finite molar entropy".into(),
@@ -229,6 +234,7 @@ impl FlowsheetPackage for EosCgPackage {
         let model = self.model(fractions)?;
         let scale = entropy.abs().max(1.0);
         let (mut state, iterations) = bracket(self.temperature, scale * 1e-10, |t| {
+            thermo_types::performance::Work::TpSample.record();
             let state = self.state(&model, fractions, t, pressure_pa)?;
             Ok((state.entropy() - entropy, state))
         })?;
@@ -245,7 +251,12 @@ impl FlowsheetPackage for EosCgPackage {
         root: RootSelection,
     ) -> Result<PhaseProperties, Error> {
         gas_branch_only(root)?;
-        let mut state = self.tp(fractions, temperature_k, pressure_pa)?;
+        let mut state = self.state(
+            &self.model(fractions)?,
+            fractions,
+            temperature_k,
+            pressure_pa,
+        )?;
         Ok(state.phases.remove(0).state)
     }
 

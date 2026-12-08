@@ -541,6 +541,7 @@ impl Flowsheet {
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
         for iteration in 1..=options.maximum_iterations {
+            let _timer = crate::performance::RecyclePassTimer::start(iteration);
             let mut report = self.solve_pass(
                 saved,
                 &regions,

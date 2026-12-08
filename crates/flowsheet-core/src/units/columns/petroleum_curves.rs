@@ -877,6 +877,7 @@ pub(super) fn solve(
         )
     })?;
     let jacobian = |u: &[f64], r: &[f64]| -> Result<Vec<Vec<f64>>, String> {
+        thermo_types::performance::Work::ColumnJacobianBuild.record();
         let m = u.len();
         let mut jac = vec![vec![0.0; m]; m];
         for j in 0..m {
@@ -904,6 +905,7 @@ pub(super) fn solve(
         if r.iter().all(|r| r.abs() <= CUT_POINT_TOLERANCE_K) {
             return Ok(solved);
         }
+        thermo_types::performance::Work::ColumnNewtonIteration.record();
         let step = solve_linear(&jac, &r.iter().map(|r| -r).collect::<Vec<_>>()).ok_or_else(|| {
             format!(
                 "petroleum fractionator {description} do not respond independently to the trial molar flows ({flow_labels}) {:?} mol/s",

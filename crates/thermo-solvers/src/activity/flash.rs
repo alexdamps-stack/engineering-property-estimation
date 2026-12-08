@@ -68,6 +68,7 @@ pub(super) fn tp_flash(
     options: ActivityOptions,
     check_stability: bool,
 ) -> Result<ActivityTpFlash, Error> {
+    thermo_types::performance::Work::TpSample.record();
     model.check_domain(temperature, pressure)?;
     let (t, p) = (temperature.value(), pressure.value());
     let z = model.fractions().to_vec();

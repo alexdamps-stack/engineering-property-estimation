@@ -179,10 +179,12 @@ impl FlowsheetPackage for AminePackage {
     }
 
     fn tp(&self, _: &[f64], _: f64, _: f64) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::TpRequest.record();
         Err(unsupported("TP flash"))
     }
 
     fn ph(&self, _: &[f64], _: f64, _: f64) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::PhRequest.record();
         Err(unsupported("PH flash"))
     }
 

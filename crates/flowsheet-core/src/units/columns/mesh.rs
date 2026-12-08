@@ -367,6 +367,7 @@ fn jacobian(
     residual: &impl Fn(&[f64]) -> Result<Vec<f64>, String>,
     central: bool,
 ) -> Result<Vec<Vec<f64>>, String> {
+    thermo_types::performance::Work::ColumnJacobianBuild.record();
     let n = variables.len();
     let mut jacobian = vec![vec![0.0; n]; n];
     let mut trial = variables.to_vec();
@@ -478,6 +479,7 @@ fn newton(
         if iteration == MAX_ITERATIONS {
             break;
         }
+        thermo_types::performance::Work::ColumnNewtonIteration.record();
         let mut failure = String::new();
         let mut accepted = None;
         for refined in [false, true] {

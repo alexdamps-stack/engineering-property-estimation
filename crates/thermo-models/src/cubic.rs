@@ -616,6 +616,7 @@ impl CubicModel {
 }
 
 fn ln_phi(par: &Parameters, t: f64, p: f64, z: f64) -> Vec<f64> {
+    thermo_types::performance::Work::FugacityEvaluation.record();
     let b_red = par.b * p / (R * t);
     let q = par.attraction_integral(z * R * t / p);
     (0..par.bi.len())

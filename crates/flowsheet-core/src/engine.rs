@@ -20,6 +20,7 @@ use property_packages::{EquilibriumState, FlowsheetPackage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::ControlFlow;
+use std::time::Instant;
 use thermo_types::{Composition, CompositionBasis, Phase};
 
 /// Solved energy stream (#171): a heat duty or shaft work in W, positive in
@@ -238,6 +239,8 @@ pub struct Calculation {
     pub units: BTreeMap<UnitId, UnitCalculation>,
     /// Tear-stream closure for a successful recycle calculation.
     pub recycle: Option<crate::RecycleConvergence>,
+    /// Solve-local diagnostics. The project result set does not include them.
+    pub performance: crate::SolvePerformance,
 }
 
 impl Calculation {
@@ -518,25 +521,43 @@ impl Flowsheet {
             &mut dyn FnMut(SolveProgress) -> ControlFlow<()>,
         ) -> Result<Calculation, SolveError>,
     ) -> Result<Calculation, SolveError> {
-        let mut report = match self.outer_units().next() {
-            Some(unit) if unit.kind == UnitKind::Adjust => self.solve_adjust(unit, progress, solve),
-            Some(unit) => self.solve_balance(unit, progress, solve),
-            None => solve(self, &mut progress),
-        }?;
-        // All trials, balance closures and logical cells use equilibrium
-        // values. Only the returned streams need report-side transport.
-        for (&id, stream) in &mut report.streams {
-            let Some(state) = stream.state.as_mut() else {
-                continue;
-            };
-            let source = self.stream(id).expect("reported material stream").from.unit;
-            let package = if report.alternate_units.contains(&source) {
-                alternate.expect("alternate region has a package")
-            } else {
-                project
-            };
-            property_packages::annotate_transport(package, state);
-        }
+        let (report, performance) =
+            crate::performance::measure_solve(|| -> Result<_, SolveError> {
+                if alternate.is_some() {
+                    self.check_cutter_cycle()?;
+                }
+                let mut progress =
+                    |step| thermo_types::performance::without_work(|| progress(step));
+                let mut report = if let Some(unit) = self.outer_units().next() {
+                    let start = Instant::now();
+                    let report = if unit.kind == UnitKind::Adjust {
+                        self.solve_adjust(unit, progress, solve)
+                    } else {
+                        self.solve_balance(unit, progress, solve)
+                    };
+                    crate::performance::unit_finished(unit.id, start);
+                    report
+                } else {
+                    solve(self, &mut progress)
+                }?;
+                // All trials, balance closures and logical cells use equilibrium
+                // values. Only the returned streams need report-side transport.
+                for (&id, stream) in &mut report.streams {
+                    let Some(state) = stream.state.as_mut() else {
+                        continue;
+                    };
+                    let source = self.stream(id).expect("reported material stream").from.unit;
+                    let package = if report.alternate_units.contains(&source) {
+                        alternate.expect("alternate region has a package")
+                    } else {
+                        project
+                    };
+                    property_packages::annotate_transport(package, state);
+                }
+                Ok(report)
+            });
+        let mut report = report?;
+        report.performance = performance;
         Ok(report)
     }
 
@@ -567,7 +588,6 @@ impl Flowsheet {
         feeds: &FeedCompositions,
         progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
-        self.check_cutter_cycle()?;
         self.solve_outer(project, Some(alternate), progress, |trial, progress| {
             let order = trial.calculation_order()?;
             let regions = PackageRegions::assign(trial, &order, project, alternate)?;
@@ -723,6 +743,7 @@ impl Flowsheet {
             energy_streams: BTreeMap::new(),
             units: BTreeMap::new(),
             recycle: None,
+            performance: crate::SolvePerformance::default(),
         };
         let mut previous = cache.as_deref_mut().and_then(|c| c.previous.take());
         let total = order.len();
@@ -790,6 +811,7 @@ impl Flowsheet {
                 report.units.insert(id, result);
                 continue;
             }
+            let start = Instant::now();
             let spec = report.effective_spec(u);
             if u.kind == UnitKind::ElectrostaticPrecipitator
                 && ports.energy.iter().any(|port| port.stream.is_some())
@@ -989,6 +1011,7 @@ impl Flowsheet {
                     warnings,
                 },
             );
+            crate::performance::unit_finished(id, start);
         }
         Ok(report)
     }
@@ -1015,6 +1038,7 @@ impl Flowsheet {
             {
                 return Err(SolveError::cancelled());
             }
+            let start = Instant::now();
             let result = audit(self, report, references, count).map_err(|message| SolveError {
                 unit: Some(unit.id),
                 message: format!("{}: {message}", unit.name),
@@ -1023,6 +1047,7 @@ impl Flowsheet {
             })?;
             report.order.push(unit.id);
             report.units.insert(unit.id, result);
+            crate::performance::unit_finished(unit.id, start);
         }
         Ok(())
     }

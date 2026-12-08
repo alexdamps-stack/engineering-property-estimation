@@ -151,6 +151,7 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         _pressure_pa: f64,
         _entropy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::PsRequest.record();
         Err(unsupported("PS flash"))
     }
 
@@ -301,6 +302,7 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         _temperature_k: f64,
         _pressure_pa: f64,
     ) -> Result<MultiphaseEquilibrium, CalculationError> {
+        thermo_types::performance::Work::TpRequest.record();
         Err(multiphase::unsupported("TP"))
     }
 
@@ -312,6 +314,7 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         _pressure_pa: f64,
         _enthalpy: f64,
     ) -> Result<MultiphaseEquilibrium, CalculationError> {
+        thermo_types::performance::Work::PhRequest.record();
         Err(multiphase::unsupported("PH"))
     }
 }
@@ -455,6 +458,7 @@ impl FlowsheetPackage for NrtlPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::TpRequest.record();
         let [lo, hi] = self.temperature_interval();
         if !(lo..=hi).contains(&temperature_k) {
             return Err(CalculationError::OutsideValidityDomain(
@@ -493,6 +497,7 @@ impl FlowsheetPackage for NrtlPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::PhRequest.record();
         let r = activity_ph_flash(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
@@ -531,6 +536,7 @@ impl FlowsheetPackage for NrtlPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<MultiphaseEquilibrium, CalculationError> {
+        thermo_types::performance::Work::TpRequest.record();
         if self.model.is_aqueous_henry() {
             return Err(unsupported("VLLE TP flash for aqueous Henry"));
         }
@@ -543,6 +549,7 @@ impl FlowsheetPackage for NrtlPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<MultiphaseEquilibrium, CalculationError> {
+        thermo_types::performance::Work::PhRequest.record();
         if self.model.is_aqueous_henry() {
             return Err(unsupported("VLLE PH flash for aqueous Henry"));
         }
@@ -561,6 +568,7 @@ impl FlowsheetPackage for NrtlPackage {
         pressure_pa: f64,
         entropy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::PsRequest.record();
         let r = activity_ps_flash(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
@@ -832,6 +840,7 @@ impl FlowsheetPackage for CubicPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<MultiphaseEquilibrium, CalculationError> {
+        thermo_types::performance::Work::TpRequest.record();
         multiphase::cubic_tp(self, fractions, temperature_k, pressure_pa)
     }
 
@@ -841,6 +850,7 @@ impl FlowsheetPackage for CubicPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<MultiphaseEquilibrium, CalculationError> {
+        thermo_types::performance::Work::PhRequest.record();
         multiphase::cubic_ph(self, fractions, pressure_pa, enthalpy)
     }
 
@@ -1006,6 +1016,7 @@ impl FlowsheetPackage for GergPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::TpRequest.record();
         let [lo, hi] = self.temperature_interval();
         if !(lo..=hi).contains(&temperature_k) {
             return Err(CalculationError::OutsideValidityDomain(
@@ -1027,6 +1038,7 @@ impl FlowsheetPackage for GergPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::PhRequest.record();
         let result = gerg_ph_flash(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
@@ -1049,6 +1061,7 @@ impl FlowsheetPackage for GergPackage {
         pressure_pa: f64,
         entropy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        thermo_types::performance::Work::PsRequest.record();
         let result = gerg_ps_flash(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,

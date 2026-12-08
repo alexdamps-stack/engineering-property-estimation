@@ -35,6 +35,7 @@ pub fn liquid_stability(
         })
         .collect();
     for (position, &j) in act.iter().enumerate() {
+        thermo_types::performance::Work::TpdTrial.record();
         let others = (act.len() - 1) as f64;
         let mut ln_w: Vec<f64> = (0..act.len())
             .map(|q| {
@@ -47,6 +48,7 @@ pub fn liquid_stability(
             .collect();
         let mut done = None;
         for iteration in 1..=options.max_iterations {
+            thermo_types::performance::Work::TpdIteration.record();
             let big: Vec<f64> = ln_w.iter().map(|l| l.exp()).collect();
             let total: f64 = big.iter().sum();
             let mut w = vec![0.0; n];

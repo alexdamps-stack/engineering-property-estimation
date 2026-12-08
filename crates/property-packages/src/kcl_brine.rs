@@ -238,6 +238,7 @@ impl FlowsheetPackage for KclBrinePackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<EquilibriumState, Error> {
+        thermo_types::performance::Work::TpRequest.record();
         self.validate_temperature(temperature_k)?;
         let liquid = BrineIsobar::new(self.molality(fractions)?, pressure_pa)?.at(temperature_k)?;
         Ok(Self::state(fractions, pressure_pa, liquid, 0, None))
@@ -249,6 +250,7 @@ impl FlowsheetPackage for KclBrinePackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, Error> {
+        thermo_types::performance::Work::PhRequest.record();
         let isobar = BrineIsobar::new(self.molality(fractions)?, pressure_pa)?;
         let (liquid, iterations) = brine_ph(isobar, self.temperature, enthalpy)?;
         let residual = (liquid.enthalpy_j_mol - enthalpy) / enthalpy.abs().max(1.0);

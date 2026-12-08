@@ -1,4 +1,6 @@
-//! Compare the work and results of the same network with and without a tear.
+//! Measure the A10 recycle and its acyclic control, A8 and two standalone columns.
+mod solver_cases;
+
 use flowsheet_core::{PortRef, ThermalSpec, UnitKind, UnitSpec};
 use flowsheet_project::{CubicVariantChoice, Project, recycle_demonstration, solve_project};
 use property_packages::{
@@ -107,12 +109,17 @@ impl FlowsheetPackage for Counted<'_> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let cyclic = match args.next().as_deref() {
-        Some("recycle") => true,
-        Some("acyclic") => false,
-        _ => return Err("expected recycle or acyclic".into()),
+    let case_name = args.next();
+    let project = match case_name.as_deref() {
+        Some("recycle") => case(true),
+        Some("acyclic") => case(false),
+        Some("a8") => {
+            flowsheet_project::demonstration(CubicVariantChoice::PengRobinsonBostonMathias)
+        }
+        Some("distillation") => solver_cases::distillation(),
+        Some("rate-based") => solver_cases::rate_based(),
+        _ => return Err("expected recycle, acyclic, a8, distillation, or rate-based".into()),
     };
-    let project = case(cyclic);
     let package = project.package.prepare()?;
     let solve = || {
         solve_project(&project, &package, |_| ControlFlow::Continue(()), 0)
@@ -121,6 +128,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.next().as_deref() {
         Some("report") => println!("{}", serde_json::to_string_pretty(&solve()?)?),
         Some("work") => {
+            if !matches!(case_name.as_deref(), Some("recycle" | "acyclic")) {
+                return Err("use performance for the A8 and column cases".into());
+            }
             let counted = Counted {
                 inner: package.package(),
                 tp: 0.into(),
@@ -144,8 +154,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 counted.transport.into_inner(),
             );
         }
+        Some("performance") => {
+            let report = project.flowsheet.solve_network(
+                package.package(),
+                &project.feed_compositions().map_err(|e| format!("{e:?}"))?,
+            )?;
+            println!("{:#?}", report.performance.work);
+            println!("total={:.6} s", report.performance.elapsed.as_secs_f64());
+            for (id, timing) in &report.performance.units {
+                let name = &project.flowsheet.unit(*id).unwrap().name;
+                println!(
+                    "{name}: {} executions, {:.6} s",
+                    timing.executions,
+                    timing.elapsed.as_secs_f64()
+                );
+            }
+            for pass in &report.performance.recycle_passes {
+                println!(
+                    "pass {}: {:.6} s",
+                    pass.iteration,
+                    pass.elapsed.as_secs_f64()
+                );
+            }
+        }
         Some("time") => {
             let runs: usize = args.next().ok_or("expected number of solves")?.parse()?;
+            if runs == 0 {
+                return Err("expected at least one solve".into());
+            }
             black_box(solve()?);
             let start = Instant::now();
             for _ in 0..runs {
@@ -153,7 +189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("{:.6}", start.elapsed().as_secs_f64() / runs as f64);
         }
-        _ => return Err("expected report, work, or time".into()),
+        _ => return Err("expected report, work, performance, or time".into()),
     }
     Ok(())
 }

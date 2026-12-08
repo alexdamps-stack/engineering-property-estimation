@@ -321,7 +321,10 @@ fn caloric_flash(
         vapor_bottom.map(|bottom| (Phase::Vapor, bottom, t_max)),
     ];
     for (phase, lo, hi) in branches.into_iter().flatten() {
-        let state = |t: f64| phase_state(model, phase, t, p, &z);
+        let state = |t: f64| {
+            thermo_types::performance::Work::TpSample.record();
+            phase_state(model, phase, t, p, &z)
+        };
         let edge_t = if phase == Phase::Liquid { hi } else { lo };
         let edge = state(edge_t)?;
         let inside = if phase == Phase::Liquid {

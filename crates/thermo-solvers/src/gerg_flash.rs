@@ -332,6 +332,7 @@ pub fn gerg_tp_flash(
 ) -> Result<TpFlash, Error> {
     validate(model, t, p)?;
     validate_flash_options(options)?;
+    thermo_types::performance::Work::TpSample.record();
     if model.pure_critical_temperature().is_some() {
         let roots = gerg_outer_roots(model, t, p)?;
         if roots.len() > 1 {
