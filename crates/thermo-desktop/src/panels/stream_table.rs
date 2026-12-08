@@ -29,7 +29,12 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
     let cols = stream_columns(ed, &fps);
     let components = component_names(ed);
     let units = ed.display();
-    let mut out = String::new();
+    let mut out = if separator == '\t' {
+        String::new()
+    } else {
+        // Excel uses the BOM to identify UTF-8 when opening CSV directly.
+        String::from('\u{feff}')
+    };
     write_delimited_row(
         &mut out,
         separator,
@@ -830,7 +835,7 @@ mod tests {
         for separator in [',', ';'] {
             let csv = stream_table_export(&mut ed, separator);
             assert!(csv.starts_with(&format!(
-                "Quantity{separator}Units{separator}\"comma, semicolon; quote\"\"\nnewline\"{separator}"
+                "\u{feff}Quantity{separator}Units{separator}\"comma, semicolon; quote\"\"\nnewline\"{separator}"
             )), "{csv}");
             assert!(csv.contains(&format!(
                 "Temperature{separator}K{separator}{value}{separator}"
@@ -843,6 +848,18 @@ mod tests {
         assert!(csv.contains("Temperature;K;321,1234567890123;"));
         let csv = stream_table_export(&mut ed, ',');
         assert!(csv.contains("Temperature,K,\"321,1234567890123\","));
+
+        ed.units = crate::units::DisplayUnits::ProcessMetric;
+        ed.fs.rename_stream(id, "Kühlung 2 m³");
+        for separator in [comma.csv_separator(), ','] {
+            let csv = stream_table_export(&mut ed, separator);
+            assert!(csv.starts_with(&format!(
+                "\u{feff}Quantity{separator}Units{separator}Kühlung 2 m³{separator}"
+            )));
+            assert!(csv.contains(&format!("Temperature{separator}°C{separator}")));
+            assert!(csv.contains(&format!("Status{separator}{separator}")));
+        }
+        assert!(stream_table_tsv(&mut ed).starts_with("Quantity\tUnits\tKühlung 2 m³\t"));
     }
 
     #[test]
@@ -905,6 +922,22 @@ mod tests {
 
     #[test]
     fn stream_table_rows_share_precision_with_exponent_exceptions() {
+        for (row, expected) in [
+            (
+                [12_345.0, 1.2, -1.2, 0.0],
+                ["12300", "1.20e0", "-1.20e0", "0"],
+            ),
+            (
+                [12.345, 0.0012, -0.0012, 0.0],
+                ["12.3", "1.20e-3", "-1.20e-3", "0.0"],
+            ),
+        ] {
+            let decimals = table_decimals(row.into_iter(), 3);
+            assert_eq!(
+                row.map(|value| format_table_value(value, decimals, 3)),
+                expected
+            );
+        }
         let row = [9.376_291, -123.456_789, 0.000_123_456_789, 0.0, f64::NAN];
         let decimals = table_decimals(row.into_iter(), crate::units::DEFAULT_TABLE_FIGURES);
         assert_eq!(decimals, 2);

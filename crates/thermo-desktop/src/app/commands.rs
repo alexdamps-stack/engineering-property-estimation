@@ -845,9 +845,7 @@ impl Command {
             }
             Worksheet(action) => {
                 if let Some(Selection::Unit(id)) = app.editor.selection {
-                    if action.opens_inspector() {
-                        app.reveal_selection(Selection::Unit(id));
-                    }
+                    app.reveal_selection(Selection::Unit(id));
                     panels::execute_worksheet_command(&mut app.editor, ctx, id, action);
                 }
             }

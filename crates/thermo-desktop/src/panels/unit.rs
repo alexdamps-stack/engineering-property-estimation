@@ -447,7 +447,7 @@ fn diagnostic_notice(ui: &mut Ui, activated: Option<&Message>, notice: &mut Opti
         *notice = Some(message.clone());
     }
     if let Some(message) = notice {
-        let (_, _, color) = status_style(message.status, &Theme::for_ui(ui));
+        let (_, _, color) = status_style(message.display_status(), &Theme::for_ui(ui));
         let response = ui.add(egui::Label::new(RichText::new(&message.text).color(color)).wrap());
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));

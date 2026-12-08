@@ -45,7 +45,7 @@ fn show_source(
     ui.label(format!(
         "Operating point · {} · {}",
         format_quantity(units, Quantity::Temperature, operating_point[0]),
-        format_quantity(units, Quantity::Pressure, operating_point[1])
+        pressure_range(units, [operating_point[1]; 2])
     ));
     ui.label(concat!(
         "Bounded sampled branches for the solved stream’s overall mole fractions. ",
@@ -61,9 +61,8 @@ fn show_source(
                 source.bounds.maximum_temperature_k
             ]
         ),
-        range(
+        pressure_range(
             units,
-            Quantity::Pressure,
             [
                 source.bounds.minimum_pressure_pa,
                 source.bounds.maximum_pressure_pa
@@ -120,6 +119,14 @@ fn range(units: UnitDisplay, quantity: Quantity, [low, high]: [f64; 2]) -> Strin
     format!("{low} to {}", format_quantity(units, quantity, high))
 }
 
+fn pressure_range(units: UnitDisplay, pressures: [f64; 2]) -> String {
+    format!(
+        "{} {}",
+        units.pressure_label(),
+        range(units, Quantity::Pressure, pressures)
+    )
+}
+
 fn show_traces(
     ui: &mut Ui,
     traces: &Traces,
@@ -162,10 +169,10 @@ fn branch_summary(
         trace.supported_pressure_range_pa,
     ) {
         ui.label(format!(
-            "{label} · {} verified samples · {} · {} absolute",
+            "{label} · {} verified samples · {} · {}",
             trace.points.len(),
             range(units, Quantity::Temperature, t),
-            range(units, Quantity::Pressure, p)
+            pressure_range(units, p)
         ));
     } else {
         ui.label(format!("{label} · No verified samples"));
@@ -212,11 +219,7 @@ fn chart(
             high[axis] = high[axis].max(value);
         }
     }
-    let y = format!(
-        "{} · {}",
-        units.pressure_label(),
-        range(units, Quantity::Pressure, [low[1], high[1]])
-    );
+    let y = pressure_range(units, [low[1], high[1]]);
     let x = format!(
         "Temperature · {}",
         range(units, Quantity::Temperature, [low[0], high[0]])

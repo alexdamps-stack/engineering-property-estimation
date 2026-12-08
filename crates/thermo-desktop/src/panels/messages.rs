@@ -16,8 +16,19 @@ pub(crate) struct Message {
     pub(crate) unit: Option<UnitId>,
     pub(crate) field: Option<&'static str>,
     pub(crate) module_target: Option<ModuleTarget>,
-    pub(crate) status: ItemStatus,
+    status: ItemStatus,
+    currency: Option<Currency>,
     pub(crate) text: String,
+}
+
+impl Message {
+    pub(crate) fn display_status(&self) -> ItemStatus {
+        if self.currency == Some(Currency::Stale) {
+            ItemStatus::Stale
+        } else {
+            self.status
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -29,8 +40,8 @@ pub(crate) enum MessageSeverity {
 }
 
 impl MessageSeverity {
-    fn of(message: &Message) -> Self {
-        match message.status {
+    fn of(status: ItemStatus) -> Self {
+        match status {
             ItemStatus::Failed => Self::Error,
             ItemStatus::Warning => Self::Warning,
             ItemStatus::Underspecified => Self::MissingInput,
@@ -70,7 +81,7 @@ impl MessageCounts {
     pub(crate) fn of(items: &[Message]) -> Self {
         let mut counts = Self::default();
         for item in items {
-            match MessageSeverity::of(item) {
+            match MessageSeverity::of(item.display_status()) {
                 MessageSeverity::Error => counts.errors += 1,
                 MessageSeverity::Warning => counts.warnings += 1,
                 MessageSeverity::MissingInput => counts.missing += 1,
@@ -179,7 +190,7 @@ impl MessageFilter {
     }
 
     fn includes(self, message: &Message) -> bool {
-        match MessageSeverity::of(message) {
+        match MessageSeverity::of(message.display_status()) {
             MessageSeverity::Error => self.errors,
             MessageSeverity::Warning => self.warnings,
             MessageSeverity::MissingInput => self.missing,
@@ -190,12 +201,17 @@ impl MessageFilter {
 
 pub(crate) fn messages_tsv(items: &[Message], filter: MessageFilter) -> String {
     let mut out = String::new();
-    write_delimited_row(&mut out, '\t', ["Severity", "Message"]);
+    write_delimited_row(&mut out, '\t', ["Severity", "Status", "Message"]);
     for item in items.iter().filter(|item| filter.includes(item)) {
+        let status = match item.currency {
+            Some(Currency::Current) => "Current",
+            Some(Currency::Stale) => "Stale (recalculate)",
+            _ => "",
+        };
         write_delimited_row(
             &mut out,
             '\t',
-            [MessageSeverity::of(item).label(), &item.text],
+            [MessageSeverity::of(item.status).label(), status, &item.text],
         );
     }
     out
@@ -221,11 +237,12 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             unit: None,
             field: None,
             module_target: None,
-            status: if current {
-                ItemStatus::Solved
+            status: ItemStatus::Solved,
+            currency: Some(if current {
+                Currency::Current
             } else {
-                ItemStatus::Stale
-            },
+                Currency::Stale
+            }),
             text: format!(
                 "Recycle {}: {} iterations, max scaled residual {:.2e}; tears {:?}",
                 if current { "converged" } else { "result" },
@@ -244,6 +261,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             field: f.field,
             module_target: f.module_target,
             status: ItemStatus::Failed,
+            currency: None,
             text: format!("Solve failed: {}", f.message),
         });
     }
@@ -253,6 +271,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             field: None,
             module_target: None,
             status: ItemStatus::Underspecified,
+            currency: None,
             text: reason,
         });
     }
@@ -295,6 +314,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 _ => None,
             },
             status: ItemStatus::Underspecified,
+            currency: None,
             text: d.message,
         });
     }
@@ -311,6 +331,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 field: None,
                 module_target: None,
                 status: ItemStatus::Warning,
+                currency: None,
                 text: format!(
                     "{}: {} {reason}{issue}; the flowsheet cannot be solved while it is placed.",
                     u.name, u.kind
@@ -324,6 +345,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             field: None,
             module_target: None,
             status: ItemStatus::Underspecified,
+            currency: None,
             text: i.message,
         });
     }
@@ -338,11 +360,12 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                     unit: Some(*id),
                     field: None,
                     module_target: None,
-                    status: if current {
-                        ItemStatus::Warning
+                    status: ItemStatus::Warning,
+                    currency: Some(if current {
+                        Currency::Current
                     } else {
-                        ItemStatus::Stale
-                    },
+                        Currency::Stale
+                    }),
                     text: format!("{}: {w}", ed.fs.unit(*id).map_or("?", |u| u.name.as_str())),
                 });
             }
@@ -379,8 +402,9 @@ pub(super) fn messages(
             // Leave room for an outline above the first focusable message.
             ui.add_space(2.0);
             for m in shown {
-                let (glyph, label, color) = status_style(m.status, &theme);
-                let text = match m.status {
+                let status = m.display_status();
+                let (glyph, label, color) = status_style(status, &theme);
+                let text = match status {
                     ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale => {
                         format!("{glyph} {label} · {}", m.text)
                     }
@@ -428,7 +452,7 @@ mod tests {
             messages_of(ed)
                 .into_iter()
                 .find(|m| m.text.starts_with("Recycle"))
-                .map(|m| m.status)
+                .map(|m| m.display_status())
         };
         assert_eq!(recycle(&mut ed), Some(ItemStatus::Solved));
         // Delete a product sink: no remaining unit's inputs change.

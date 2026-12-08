@@ -6599,6 +6599,7 @@ fn particle_feeds_can_be_entered_inspected_and_recalculated_after_reopening() {
 
 #[test]
 fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::units::SimpleLogicalSpec;
     use flowsheet_core::units::simple_logical::{
         MaterialCellProperty, SetTargetField, SpreadsheetCell, SpreadsheetSpec,
@@ -6635,20 +6636,37 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     let output =
         std::env::temp_dir().join(format!("thermo-sheet-result-{}.csv", std::process::id()));
     std::fs::write(&input, "0.01").unwrap();
-    ed.import_spreadsheet_csv(sheet, &input).unwrap();
+    let mut h = harness(app, egui::Theme::Dark);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .editor_mut()
+        .preview_spreadsheet_csv(&ctx, sheet, &input)
+        .unwrap();
+    h.run();
+    h.get_by_label("Comma fields, decimal dots").click();
+    h.run();
+    h.get_by_label("Replace cells").click();
+    h.run();
+    let ed = h.state_mut().editor_mut();
     let original = ed.fs.unit(sheet).unwrap().spec.clone();
     let revision = ed.fs.revision();
     std::fs::write(&input, "3,\"broken").unwrap();
+    ed.preview_spreadsheet_csv(&ctx, sheet, &input).unwrap();
+    h.run();
+    h.get_by_label("Comma fields, decimal dots").click();
+    h.run();
+    h.get_by_label_contains("CSV row 1, column 2");
     assert!(
-        ed.import_spreadsheet_csv(sheet, &input)
-            .unwrap_err()
-            .contains("column 2")
+        h.get_by_label("Replace cells")
+            .accesskit_node()
+            .is_disabled()
     );
+    key(&mut h, Key::Escape);
+    let ed = h.state().editor();
     assert_eq!(ed.fs.revision(), revision);
     assert_eq!(ed.fs.unit(sheet).unwrap().spec, original);
     std::fs::remove_file(&input).unwrap();
 
-    let mut h = harness(app, egui::Theme::Dark);
     h.get_by_label("Open worksheet").click();
     h.run();
     h.get_by_label("Replace cells from CSV…");
@@ -6725,6 +6743,108 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     );
     assert_eq!(std::fs::read(&output).unwrap(), b"0.01,300,3\r\n");
     std::fs::remove_file(output).unwrap();
+}
+
+#[test]
+fn worksheet_csv_preview_checks_dialect_and_replaces_cells_in_one_edit() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{
+        MaterialCellProperty, SpreadsheetCell, SpreadsheetSpec,
+    };
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let sheet = ed.add_unit_at(UnitKind::Spreadsheet, Pos2::ZERO);
+    let stream = ed.fs.material_streams().next().unwrap().id;
+    ed.fs.set_spec(
+        sheet,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(SpreadsheetSpec {
+            cells: [(
+                "A1".parse().unwrap(),
+                SpreadsheetCell::Material {
+                    stream: Some(stream),
+                    property: MaterialCellProperty::Temperature,
+                },
+            )]
+            .into(),
+        })),
+    );
+    let name = ed.fs.unit(sheet).unwrap().name.clone();
+    let original = ed.fs.unit(sheet).unwrap().spec.clone();
+    let mut h = harness(app, egui::Theme::Light);
+    let ctx = h.ctx.clone();
+    let path = std::env::temp_dir().join(format!("thermo-sheet-local-{}.csv", std::process::id()));
+    std::fs::write(&path, "26,85;49,015\r\n").unwrap();
+
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        open_units_preferences(&mut h);
+        choose_preference(&mut h, "Decimal separator", "Comma (,)");
+        h.get_by_label("Close").click();
+        h.run();
+        open_preferences(&mut h);
+        choose_preference(&mut h, "Theme", theme);
+        h.get_by_label("Close").click();
+        h.run();
+        h.state_mut()
+            .editor_mut()
+            .preview_spreadsheet_csv(&ctx, sheet, &path)
+            .unwrap();
+        h.run();
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Preview worksheet CSV");
+        assert!(dialog.get_by_label("Cancel").is_focused());
+        dialog.get_by_label("26,85");
+        dialog.get_by_label("49,015");
+        dialog.get_by_label("Comma fields, decimal dots").click();
+        h.run();
+        h.get_by_label_contains("unquoted semicolon");
+        assert!(
+            h.get_by_label("Replace cells")
+                .accesskit_node()
+                .is_disabled()
+        );
+        key(&mut h, Key::Escape);
+        assert_eq!(h.state().editor().fs.unit(sheet).unwrap().spec, original);
+    }
+
+    h.state_mut()
+        .editor_mut()
+        .preview_spreadsheet_csv(&ctx, sheet, &path)
+        .unwrap();
+    h.run();
+    h.get_by_label("Replace cells").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    let spec = SpreadsheetSpec::of(&h.state().editor().fs.unit(sheet).unwrap().spec).unwrap();
+    assert_eq!(
+        spec.cells,
+        [
+            ("A1".parse().unwrap(), SpreadsheetCell::Number(26.85)),
+            ("B1".parse().unwrap(), SpreadsheetCell::Number(49.015)),
+        ]
+        .into_iter()
+        .collect()
+    );
+    h.get_by_label("Export values to CSV…").click_accesskit();
+    h.run();
+    let export = h.get_by_role_and_label(Role::Dialog, "Export worksheet CSV");
+    export.get_by_label("Comma fields, decimal dots");
+    export.get_by_label("Semicolon fields, decimal commas");
+    assert!(export.get_by_label("Cancel").is_focused());
+    key(&mut h, Key::Escape);
+    open_menu_path(&mut h, &["Edit"]);
+    h.get_by_label(&format!("Undo edit {name} specification"))
+        .click_accesskit();
+    h.run();
+    assert_eq!(h.state().editor().fs.unit(sheet).unwrap().spec, original);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -14324,7 +14444,7 @@ fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
             h.run();
             key(&mut h, Key::Enter);
             finish_solve(&mut h);
-            h.get_by_label("Operating point · 26.8500 °C · 20.0000 bar(a)");
+            h.get_by_label("Operating point · 26.8500 °C · Absolute pressure 20.0000 bar(a)");
             let project = h.state().editor().to_project().unwrap();
 
             let calculate = h.get_by_role_and_label(Role::Button, "Calculate phase plot");
@@ -14369,8 +14489,36 @@ fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
             h.run();
             h.get_by_role_and_label(Role::ColumnHeader, "Temperature (K)");
             h.get_by_role_and_label(Role::ColumnHeader, "Absolute pressure (Pa(a))");
-            h.get_by_label("Operating point · 300.000 K · 2.0000e6 Pa(a)");
+            h.get_by_label("Operating point · 300.000 K · Absolute pressure 2.0000e6 Pa(a)");
             if theme == egui::Theme::Light && window.x > 1000.0 {
+                open_units_preferences(&mut h);
+                choose_preference(&mut h, "Decimal separator", "Comma (,)");
+                choose_preference(&mut h, "Display unit", "bar(g)");
+                let field = h
+                    .get_by_role_and_label(Role::SpinButton, "Atmospheric pressure")
+                    .rect()
+                    .center();
+                click_at(&mut h, field);
+                key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+                h.event(Event::Text("98,5".into()));
+                key(&mut h, Key::Enter);
+                h.get_by_label("Close").click();
+                h.run();
+                h.get_by_label("Operating point · 300,000 K · Gauge pressure 19,0150 bar(g)");
+                for label in ["Search ·", "Bubble · 31 verified samples ·"] {
+                    let node = h.get_by_label_contains(label).accesskit_node();
+                    assert!(node.value().unwrap().contains("Gauge pressure"), "{label}");
+                }
+                h.get_by_role_and_label(Role::ColumnHeader, "Gauge pressure (bar(g))");
+                let sample = h.get_by_role_and_label(Role::RowHeader, "Bubble 1");
+                assert!(
+                    sample
+                        .accesskit_node()
+                        .description()
+                        .unwrap()
+                        .contains("Gauge pressure ")
+                );
+
                 for (figures, expected) in [
                     ("3", "Temperature 200 K."),
                     ("8", "Temperature 200,00000 K."),
@@ -14389,6 +14537,8 @@ fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
                             .unwrap()
                             .starts_with(expected)
                     );
+                    let search = h.get_by_label_contains("Search ·").accesskit_node();
+                    assert!(search.value().unwrap().contains("Absolute pressure"));
                 }
             }
 
@@ -15192,6 +15342,157 @@ fn copy_stream_table_always_includes_validity_when_status_row_is_hidden() {
     assert!(rows[4][column("A")].parse::<f64>().is_ok());
     assert!(rows[4][column("expand")].parse::<f64>().is_ok());
     assert!(rows[4][column("Unsolved")].is_empty());
+}
+
+#[test]
+fn result_tables_keep_small_nonzero_readings_visible_across_units() {
+    use egui::accesskit::Role;
+    use flowsheet_core::EnergySourceDuty;
+    use thermo_desktop::units::DisplayUnits;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    for duty_w in [12_345_000.0, 1_200.0, -1_200.0, 0.0] {
+        let source = ed.add_unit_at(UnitKind::EnergySource, Pos2::ZERO);
+        let sink = ed.add_unit_at(UnitKind::EnergySink, Pos2::ZERO);
+        assert!(ed.fs.set_spec(
+            source,
+            UnitSpec::EnergySource {
+                duty: EnergySourceDuty::Specified(Some(duty_w)),
+            }
+        ));
+        ed.connect(PortRef::new(source, 0), PortRef::new(sink, 0))
+            .unwrap();
+    }
+    solve_now(&mut app);
+    let ed = app.editor_mut();
+    let results = ed.results.as_mut().unwrap();
+    for (stream, flow) in ed.fs.material_streams().zip([12_345.0, 1.2, 0.0]) {
+        results
+            .streams
+            .get_mut(&stream.id)
+            .unwrap()
+            .molar_flow_mol_s = flow / 3.6;
+    }
+    let mut h = harness(app, egui::Theme::Light);
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    choose_preference(&mut h, "Result table significant figures", "3");
+    h.get_by_label("Close").click();
+    h.run();
+
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream A, Molar flow, 12300 kmol/h. Current result",
+    );
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream B, Molar flow, 1,20e0 kmol/h. Current result",
+    );
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream mix, Molar flow, 0 kmol/h. Current result",
+    );
+    h.get_by_label("Copy").click();
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text)
+            if text.contains("Molar flow\tkmol/h\t12345\t1,2\t0\t") && text.contains("Status\t\tSolved"))
+    }));
+
+    h.get_by_label("Energy streams").click();
+    h.run();
+    let table = h.get_by_role_and_label(Role::Table, "Energy stream results");
+    for value in ["12300", "1,20e0", "-1,20e0", "0"] {
+        table.get_by_label(value);
+    }
+    h.get_by_label("Copy").click();
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text)
+            if text.contains("\t12345\tSolved") && text.contains("\t1,2\tSolved")
+                && text.contains("\t-1,2\tSolved") && text.contains("\t0\tSolved"))
+    }));
+
+    h.state_mut().editor_mut().units = DisplayUnits::Si;
+    h.run();
+    let table = h.get_by_role_and_label(Role::Table, "Energy stream results");
+    table.get_by_role_and_label(Role::ColumnHeader, "Duty (W)");
+    for value in ["1,23e7", "1200", "-1200", "0"] {
+        table.get_by_label(value);
+    }
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream B, Molar flow, 3,33e-1 mol/s. Current result",
+    );
+}
+
+#[test]
+fn copied_messages_keep_recycle_currency_and_filter_visible_rows() {
+    let mut app = FlowsheetApp::default();
+    app.editor_mut()
+        .load_project(flowsheet_project::recycle_demonstration(
+            flowsheet_project::CubicVariantChoice::PengRobinsonBostonMathias,
+        ));
+    solve_now(&mut app);
+    let ed = app.editor_mut();
+    let feed = ed
+        .fs
+        .units()
+        .find(|unit| unit.kind == UnitKind::Feed)
+        .unwrap();
+    let id = feed.id;
+    let origin = format!("{}: Test warning", feed.name);
+    ed.results
+        .as_mut()
+        .unwrap()
+        .units
+        .get_mut(&id)
+        .unwrap()
+        .warnings
+        .push("Test warning".into());
+    let mut h = harness(app, egui::Theme::Dark);
+    let copy = |h: &mut Harness<FlowsheetApp>| {
+        h.get_by_label("Copy").click();
+        h.step();
+        h.output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    h.get_by_label_contains("Recycle converged");
+    let current = copy(&mut h);
+    assert!(current.contains("Information\tCurrent\tRecycle converged"));
+    assert!(current.contains(&format!("Warning\tCurrent\t{origin}")));
+    let ed = h.state_mut().editor_mut();
+    let mut spec = ed.fs.unit(id).unwrap().spec.clone();
+    if let UnitSpec::Feed {
+        molar_flow_mol_s, ..
+    } = &mut spec
+    {
+        *molar_flow_mol_s = molar_flow_mol_s.map(|value| value * 1.2);
+    }
+    ed.fs.set_spec(id, spec);
+    h.run();
+    h.get_by_label_contains("Stale (recalculate) · Recycle result");
+    let stale = copy(&mut h);
+    assert!(stale.contains("Information\tStale (recalculate)\tRecycle result"));
+    assert!(stale.contains(&format!("Warning\tStale (recalculate)\t{origin}")));
+    h.get_by_label("Warnings").click();
+    h.run();
+    assert!(h.query_by_label_contains("Recycle result").is_none());
+    let filtered = copy(&mut h);
+    assert!(!filtered.contains("Recycle result"));
+    assert!(!filtered.contains(&origin));
 }
 
 #[test]

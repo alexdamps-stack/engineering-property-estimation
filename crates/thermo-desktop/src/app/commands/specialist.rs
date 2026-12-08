@@ -78,10 +78,6 @@ impl WorksheetAction {
             Self::Set => "Export cell via Set",
         }
     }
-
-    pub(super) fn opens_inspector(self) -> bool {
-        matches!(self, Self::Open | Self::Set)
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

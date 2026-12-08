@@ -319,25 +319,33 @@ pub(crate) fn table_decimals(values: impl Iterator<Item = f64>, significant_figu
     i32::from(significant_figures) - 1 - magnitude
 }
 
-/// Apply the row precision in fixed notation and retain the inspector's
-/// scientific notation for very small and very large nonzero values.
+/// Apply the row precision in fixed notation. Use scientific notation for
+/// outlying values and for nonzero readings that would round to zero.
 pub(crate) fn format_table_value(value: f64, decimals: i32, significant_figures: u8) -> String {
     if !value.is_finite() {
         return format_value(value);
     }
-    if value != 0.0 && uses_exponent(value.abs().log10().floor() as i32) {
+    let scientific = || {
         let places = usize::from(significant_figures.saturating_sub(1));
-        return format!("{value:.places$e}");
+        format!("{value:.places$e}")
+    };
+    if value != 0.0 && uses_exponent(value.abs().log10().floor() as i32) {
+        return scientific();
     }
-    let value = if decimals < 0 {
+    let rounded = if decimals < 0 {
         let scale = 10_f64.powi(-decimals);
         (value / scale).round() * scale
     } else {
         value
     };
-    let value = if value == 0.0 { 0.0 } else { value };
+    let rounded = if rounded == 0.0 { 0.0 } else { rounded };
     let places = decimals.max(0) as usize;
-    format!("{value:.places$}")
+    let fixed = format!("{rounded:.places$}");
+    if value != 0.0 && fixed.bytes().all(|byte| matches!(byte, b'-' | b'.' | b'0')) {
+        scientific()
+    } else {
+        fixed
+    }
 }
 
 /// Scaled residuals at or below this size are round-off and shown as a bound.
