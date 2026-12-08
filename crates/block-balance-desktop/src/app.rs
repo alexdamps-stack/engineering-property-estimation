@@ -1891,6 +1891,19 @@ mod tests {
                 chart.height() >= 48.0 && pane.height() >= 28.0,
                 "{chart:?}, {pane:?}"
             );
+            h.get_by_label("View").click();
+            h.run();
+            let appearance = Command::SankeyAppearance.label();
+            h.get_by_role_and_label(egui::Role::MenuItem, appearance)
+                .focus();
+            h.run();
+            let row = h.get_by_role_and_label(egui::Role::MenuItem, appearance);
+            assert!(row.is_focused() && screen.contains_rect(row.rect()));
+            h.key_press(egui::Key::Enter);
+            h.run();
+            h.get_by_role_and_label(egui::Role::Dialog, "Sankey appearance");
+            h.key_press(egui::Key::Escape);
+            h.run();
             h.get_by_label("Zoom in").focus();
             h.run();
             h.key_press(egui::Key::Enter);

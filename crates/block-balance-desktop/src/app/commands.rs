@@ -324,27 +324,17 @@ impl App {
     }
 
     pub(super) fn command_menus(&mut self, ui: &mut Ui) {
+        let height = ui.ctx().content_rect().height();
         egui::MenuBar::new().ui(ui, |ui| {
             for &(label, commands) in MENUS {
                 let menu = ui.menu_button(label, |ui| {
-                    let selected = self.menu_selection(ui, commands.iter().copied());
-                    if label == "File" {
-                        selected.or(self.examples_selection(ui).inner.flatten())
+                    if height < 340.0 {
+                        egui::ScrollArea::vertical()
+                            .max_height((height - 56.0).max(56.0))
+                            .show(ui, |ui| self.menu_contents(ui, label, commands))
+                            .inner
                     } else {
-                        if label == "View" {
-                            ui.separator();
-                            let layout = ui.menu_button("Workspace layout", |ui| {
-                                for &command in LAYOUT_COMMANDS {
-                                    if self.command_row(ui, command, true).clicked() {
-                                        return Some(command);
-                                    }
-                                }
-                                None
-                            });
-                            self.stages_menu(ui);
-                            return selected.or(layout.inner.flatten());
-                        }
-                        selected
+                        self.menu_contents(ui, label, commands)
                     }
                 });
                 if label == "View" {
@@ -360,6 +350,22 @@ impl App {
                 }
             }
         });
+    }
+
+    fn menu_contents(&mut self, ui: &mut Ui, label: &str, commands: &[Command]) -> Option<Command> {
+        let selected = self.menu_selection(ui, commands.iter().copied());
+        match label {
+            "File" => selected.or(self.examples_selection(ui).inner.flatten()),
+            "View" => {
+                ui.separator();
+                let layout = ui.menu_button("Workspace layout", |ui| {
+                    self.menu_selection(ui, LAYOUT_COMMANDS.iter().copied())
+                });
+                self.stages_menu(ui);
+                selected.or(layout.inner.flatten())
+            }
+            _ => selected,
+        }
     }
 
     fn menu_selection(
@@ -390,7 +396,7 @@ impl App {
     }
 
     fn command_row(&self, ui: &mut Ui, command: Command, menu: bool) -> Response {
-        command_button(
+        let response = command_button(
             ui,
             command.label(),
             command.shortcut(),
@@ -405,7 +411,11 @@ impl App {
                 Returns => self.sankey.show_returns(),
                 _ => command.view() == Some(self.view),
             },
-        )
+        );
+        if menu && response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        response
     }
 
     pub(super) fn command_button(&mut self, ui: &mut Ui, command: Command, menu: bool) -> Response {
