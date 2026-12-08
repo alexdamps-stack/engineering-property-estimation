@@ -11,6 +11,7 @@ use super::{
     ActivityFlashPhase, ActivityOptions, ActivityTpFlash, LiquidStability, active, diagnostic,
     excess, flag_inferred_interval, standard_pressures,
 };
+use crate::flash::dominant_eigenvalue_step;
 use crate::rachford_rice::{RACHFORD_RICE_MAX_ITERATIONS, rachford_rice_negative};
 use crate::stability::normalized as normalize;
 
@@ -58,6 +59,24 @@ pub fn activity_tp_flash(
 /// Largest excursion of a converged vapor fraction outside (0, 1) accepted as
 /// roundoff at a saturation boundary.
 const SATURATION_BETA_ROUNDOFF: f64 = 1e-10;
+
+struct SplitSample {
+    beta: f64,
+    x: Vec<f64>,
+    y: Vec<f64>,
+    residual: f64,
+    next_ln_k: Vec<f64>,
+}
+
+fn extrapolated_split(
+    history: &[Vec<f64>],
+    current_residual: f64,
+    evaluate: impl FnOnce(&[f64]) -> Result<SplitSample, Error>,
+) -> Option<SplitSample> {
+    let trial = dominant_eigenvalue_step(history)?;
+    let sample = evaluate(&trial).ok()?;
+    (sample.beta > 0.0 && sample.beta < 1.0 && sample.residual < current_residual).then_some(sample)
+}
 
 /// TP flash; `check_stability = false` skips the liquid TPD trials (used inside the
 /// PH search, whose accepted result is re-flashed with the trials).
@@ -134,13 +153,18 @@ pub(super) fn tp_flash(
     }
     let z_active: Vec<f64> = act.iter().map(|&i| z[i]).collect();
     let ln_ps: Vec<f64> = pure.iter().map(|s| s.pressure.ln()).collect();
-    let mut gamma = excess(model, t, &z)?.ln_activity_coefficients;
-    let mut converged = None;
-    for iteration in 1..=options.max_iterations {
-        let k: Vec<f64> = act
-            .iter()
-            .map(|&i| (gamma[i] + ln_ps[i] - p.ln()).exp())
-            .collect();
+    let ln_p = p.ln();
+    let to_ln_k = |mut gamma: Vec<f64>| {
+        // Active indices are ascending, so the compaction can reuse gamma's buffer.
+        for (q, &i) in act.iter().enumerate() {
+            gamma[q] = gamma[i] + ln_ps[i] - ln_p;
+        }
+        gamma.truncate(act.len());
+        gamma
+    };
+    let mut ln_k = to_ln_k(excess(model, t, &z)?.ln_activity_coefficients);
+    let evaluate = |ln_k: &[f64]| -> Result<SplitSample, Error> {
+        let k: Vec<f64> = ln_k.iter().map(|value| value.exp()).collect();
         let rr = rachford_rice_negative(&z_active, &k, RACHFORD_RICE_MAX_ITERATIONS)?;
         let mut x = vec![0.0; n];
         let mut y = vec![0.0; n];
@@ -150,20 +174,56 @@ pub(super) fn tp_flash(
         }
         let (x, y) = (normalize(x), normalize(y));
         let next = excess(model, t, &x)?.ln_activity_coefficients;
-        let mut r: f64 = 0.0;
+        let mut residual: f64 = 0.0;
         for &i in &act {
-            r = r.max((y[i].ln() + p.ln() - x[i].ln() - next[i] - ln_ps[i]).abs());
+            let mismatch = y[i].ln() + ln_p - x[i].ln() - next[i] - ln_ps[i];
+            if !mismatch.is_finite() {
+                return Err(Error::NumericalFailure("nonfinite TP residual".into()));
+            }
+            residual = residual.max(mismatch.abs());
         }
-        if !r.is_finite() {
-            return Err(Error::NumericalFailure("nonfinite TP residual".into()));
-        }
-        gamma = next;
-        if r <= options.tolerance {
-            converged = Some((iteration, rr.vapor_fraction, x, y, r));
+        Ok(SplitSample {
+            beta: rr.vapor_fraction,
+            x,
+            y,
+            residual,
+            next_ln_k: to_ln_k(next),
+        })
+    };
+    let mut history = Vec::new();
+    let mut converged = None;
+    let mut accelerated = None;
+    for iteration in 1..=options.max_iterations {
+        let sample = match accelerated.take() {
+            Some(sample) => sample,
+            None => evaluate(&ln_k)?,
+        };
+        if sample.residual <= options.tolerance {
+            converged = Some((iteration, sample));
             break;
         }
+        ln_k = sample.next_ln_k;
+        // Use three consecutive substitution updates at the end of each cycle.
+        // A rejected trial leaves the next substitution and its budget intact.
+        if matches!(iteration % 5, 3 | 4 | 0) && iteration < options.max_iterations {
+            history.push(ln_k.clone());
+            if history.len() == 3 {
+                accelerated = extrapolated_split(&history, sample.residual, evaluate);
+                history.clear();
+            }
+        }
     }
-    let Some((iterations, beta, x, y, r)) = converged else {
+    let Some((
+        iterations,
+        SplitSample {
+            beta,
+            x,
+            y,
+            residual: r,
+            ..
+        },
+    )) = converged
+    else {
         return Err(Error::NonConvergence(format!(
             "gamma-phi TP split exhausted {} iterations",
             options.max_iterations
@@ -227,4 +287,36 @@ pub(super) fn tp_flash(
         inferred_regression_interval,
         diagnostics,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extrapolation_requires_a_physical_split_with_strictly_lower_residual() {
+        let history = [vec![0.0], vec![1.0], vec![1.5]];
+        let evaluate = |beta, residual| {
+            move |ln_k: &[f64]| {
+                assert_eq!(ln_k, [2.0]);
+                Ok(SplitSample {
+                    beta,
+                    residual,
+                    x: vec![1.0],
+                    y: vec![1.0],
+                    next_ln_k: vec![2.0],
+                })
+            }
+        };
+        assert!(extrapolated_split(&history, 1.0, evaluate(0.5, 0.5)).is_some());
+        assert!(extrapolated_split(&history, 1.0, evaluate(0.5, 1.0)).is_none());
+        assert!(extrapolated_split(&history, 1.0, evaluate(0.5, 1.5)).is_none());
+        assert!(extrapolated_split(&history, 1.0, evaluate(1.1, 0.5)).is_none());
+        assert!(
+            extrapolated_split(&history, 1.0, |_| {
+                Err(Error::NumericalFailure("invalid trial".into()))
+            })
+            .is_none()
+        );
+    }
 }
