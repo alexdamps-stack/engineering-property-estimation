@@ -143,8 +143,14 @@ pub fn tp_flash(
     pressure: Pressure,
     options: FlashOptions,
 ) -> Result<TpFlash, Error> {
-    options.validate()?;
-    tp_flash_impl(model, temperature, pressure, options)
+    tp_flash_seeded(
+        model,
+        temperature,
+        pressure,
+        options,
+        None,
+        SplitStability::Check,
+    )
 }
 
 pub(crate) fn tp_flash_impl<M: EquilibriumModel>(
@@ -221,18 +227,20 @@ pub(crate) fn tp_flash_seeded(
     split_stability: SplitStability,
 ) -> Result<TpFlash, Error> {
     options.validate()?;
-    if let Some(seed) = seed
-        && let Ok(flash) = tp_flash_with_seed(
+    if let Some(seed) = seed {
+        thermo_types::performance::Work::TpSample.record();
+        if let Ok(flash) = tp_flash_with_seed(
             model,
             temperature,
             pressure,
             options,
             Some(seed),
             split_stability,
-        )
-    {
-        return Ok(flash);
+        ) {
+            return Ok(flash);
+        }
     }
+    thermo_types::performance::Work::TpSample.record();
     tp_flash_with_seed(model, temperature, pressure, options, None, split_stability)
 }
 
@@ -244,7 +252,6 @@ fn tp_flash_with_seed<M: EquilibriumModel>(
     seed: Option<&TpFlashSeed>,
     split_stability: SplitStability,
 ) -> Result<TpFlash, Error> {
-    thermo_types::performance::Work::TpSample.record();
     let z = model.fractions().to_vec();
     let n = z.len();
     let active: Vec<usize> = (0..n).filter(|i| z[*i] > 0.0).collect();
@@ -728,6 +735,111 @@ pub fn single_phase_label(model: &CubicModel, state: &HomogeneousState) -> Phase
 #[cfg(test)]
 mod tests {
     use super::*;
+    use thermo_data::ComponentDatabase;
+    use thermo_models::CubicVariant;
+    use thermo_types::performance::measure_work;
+    use thermo_types::{ComponentId, Composition, CompositionBasis, NormalizationPolicy};
+
+    fn methane_propane() -> CubicModel {
+        let composition = Composition::new(
+            CompositionBasis::Mole,
+            ["methane", "propane"]
+                .into_iter()
+                .map(|id| (ComponentId::new(id).unwrap(), 0.5))
+                .collect(),
+            NormalizationPolicy::RequireUnitSum,
+        )
+        .unwrap();
+        CubicModel::new(
+            &ComponentDatabase::embedded().unwrap(),
+            &composition,
+            CubicVariant::PengRobinson,
+            vec![vec![0.0; 2]; 2],
+            "TP fallback regression interactions",
+        )
+        .unwrap()
+    }
+
+    fn assert_same_equilibrium(actual: &TpFlash, expected: &TpFlash) {
+        assert_eq!(actual.phases.len(), expected.phases.len());
+        assert_eq!(actual.iterations, expected.iterations);
+        assert_eq!(actual.enthalpy().to_bits(), expected.enthalpy().to_bits());
+        assert_eq!(actual.entropy().to_bits(), expected.entropy().to_bits());
+        for (actual, expected) in actual.phases.iter().zip(&expected.phases) {
+            assert_eq!(actual.phase, expected.phase);
+            assert_eq!(
+                actual.phase_fraction.to_bits(),
+                expected.phase_fraction.to_bits()
+            );
+            assert_eq!(actual.composition, expected.composition);
+        }
+    }
+
+    #[test]
+    fn inconclusive_seed_keeps_all_regular_stability_starts() {
+        let model = methane_propane();
+        let t = Temperature::new(400.0).unwrap();
+        let p = Pressure::new(3e6).unwrap();
+        let options = FlashOptions::default();
+        let seed = TpFlashSeed {
+            // The feed itself cannot witness instability. The nonphysical K
+            // values must never be used to attempt a split.
+            trial_composition: model.fractions().to_vec(),
+            ln_k: vec![1.0; 2],
+        };
+        let (expected, regular_work) = measure_work(|| tp_flash(&model, t, p, options).unwrap());
+        let (actual, seeded_work) = measure_work(|| {
+            tp_flash_seeded(&model, t, p, options, Some(&seed), SplitStability::Check).unwrap()
+        });
+        assert!(actual.feed_stability.stable_in_trials);
+        let starts: Vec<_> = actual
+            .feed_stability
+            .trials
+            .iter()
+            .map(|trial| trial.initialization)
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                TrialInitialization::WilsonVapor,
+                TrialInitialization::WilsonLiquid,
+                TrialInitialization::PureComponent(0),
+                TrialInitialization::PureComponent(1),
+            ]
+        );
+        assert_eq!(seeded_work.tpd_trials, regular_work.tpd_trials + 1);
+        assert_eq!(seeded_work.tp_samples, 1);
+        assert_same_equilibrium(&actual, &expected);
+    }
+
+    #[test]
+    fn failed_warm_split_retries_the_unseeded_flash() {
+        let model = methane_propane();
+        let t = Temperature::new(250.0).unwrap();
+        let p = Pressure::new(3e6).unwrap();
+        let options = FlashOptions::default();
+        let expected = tp_flash(&model, t, p, options).unwrap();
+        let mut seed = TpFlashSeed::from_flash(&expected).unwrap();
+        // Keep the negative-TPD composition and make the K values one-sided.
+        // Rachford–Rice then fails before the seed can converge to a split.
+        seed.ln_k.fill(1.0);
+        let warm = tp_flash_with_seed(&model, t, p, options, Some(&seed), SplitStability::Check);
+        assert!(matches!(
+            warm,
+            Err(Error::NumericalFailure(message))
+                if message.contains("iteration 1") && message.contains("one side of 1")
+        ));
+        let (actual, work) = measure_work(|| {
+            tp_flash_seeded(&model, t, p, options, Some(&seed), SplitStability::Check).unwrap()
+        });
+        assert_eq!(work.tp_samples, 2);
+        assert_eq!(actual.phase_stability.len(), 2);
+        assert_eq!(
+            actual.feed_stability.trials[0].initialization,
+            expected.feed_stability.trials[0].initialization
+        );
+        assert_same_equilibrium(&actual, &expected);
+    }
 
     #[test]
     fn newton_solves_a_coupled_system_with_row_pivoting() {
