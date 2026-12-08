@@ -515,7 +515,36 @@ fn newton<E>(
             break;
         }
         thermo_types::performance::Work::ColumnNewtonIteration.record();
-        let probe = |values: &[f64]| evaluate(values, Some(baseline)).map(|(_, r)| r);
+        let probe = |values: &[f64]| {
+            let cached = evaluate(values, Some(baseline)).map(|(_, r)| r);
+            #[cfg(debug_assertions)]
+            {
+                // Check the cache with the same perturbation and balance scale.
+                // The absorber, column specification and petroleum side-section
+                // reference tests exercise this path.
+                let fresh = thermo_types::performance::without_work(|| {
+                    evaluate(values, None).map(|(_, r)| r)
+                });
+                match (&cached, &fresh) {
+                    (Ok(cached), Ok(fresh)) => {
+                        assert_eq!(cached.len(), fresh.len(), "MESH probe row count ({label})");
+                        for (row, (cached, fresh)) in cached.iter().zip(fresh).enumerate() {
+                            assert_eq!(
+                                cached.to_bits(),
+                                fresh.to_bits(),
+                                "cached MESH probe differs at row {row} ({label}, iteration {iteration}): {cached:?} vs {fresh:?}"
+                            );
+                        }
+                    }
+                    _ => assert_eq!(
+                        cached.as_ref().err(),
+                        fresh.as_ref().err(),
+                        "cached MESH probe error differs ({label}, iteration {iteration})"
+                    ),
+                }
+            }
+            cached
+        };
         let search = |factor: &MeshFactor, limit, trials| {
             let step = factor.step(r)?;
             line_search(&variables, &step, limit, trials, |values| {
