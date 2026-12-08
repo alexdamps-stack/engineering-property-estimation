@@ -708,6 +708,7 @@ fn units_preferences_controls_fit_in_each_theme() {
         h.get_by_role_and_label(Role::Tab, "Units and numbers")
             .click();
         h.run();
+        add_unit_overrides(&mut h);
         let viewport = h.ctx.content_rect();
         for label in [
             "Default unit set for new projects",
@@ -720,17 +721,102 @@ fn units_preferences_controls_fit_in_each_theme() {
                 "{theme}: {label}"
             );
         }
-        assert!(
-            viewport.contains_rect(h.get_by_label("Restore defaults").rect()),
-            "{theme}"
-        );
+        for label in [
+            "Clear Temperature override (K)",
+            "Clear Pressure override (bar(g))",
+            "Clear all overrides",
+            "Restore defaults",
+        ] {
+            assert!(
+                viewport.contains_rect(h.get_by_label(label).rect()),
+                "{theme}: {label}"
+            );
+        }
     }
+}
+
+#[test]
+fn units_preferences_list_and_clear_overrides_without_resetting_other_settings() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Default unit set for new projects", "SI");
+    choose_preference(&mut h, "Decimal separator", "Comma (,)");
+    choose_preference(&mut h, "Result table significant figures", "8");
+    h.get_by_role_and_label(Role::SpinButton, "Atmospheric pressure")
+        .set_value_accesskit(97.0);
+    h.run();
+    add_unit_overrides(&mut h);
+    h.get_by_label("Close").click();
+    h.run();
+
+    open_units_preferences(&mut h);
+    let temperature = "Clear Temperature override (K)";
+    let pressure = "Clear Pressure override (bar(g))";
+    h.get_by_label("Temperature (K)");
+    h.get_by_label("Pressure (bar(g))");
+    dropdown_trigger(&h, "Display unit").focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::Button, temperature)
+            .is_focused()
+    );
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::Button, pressure).is_focused());
+    key(&mut h, Key::Enter);
+    assert!(h.query_by_label(pressure).is_none());
+    h.get_by_label(temperature);
+
+    let assert_settings = |h: &Harness<FlowsheetApp>| {
+        for (label, value) in [
+            ("Default unit set for new projects", "SI"),
+            ("Decimal separator", "Comma (,)"),
+            ("Result table significant figures", "8"),
+        ] {
+            assert_eq!(
+                dropdown_trigger(h, label).accesskit_node().data().value(),
+                Some(value)
+            );
+        }
+        assert_eq!(
+            h.get_by_role_and_label(Role::SpinButton, "Atmospheric pressure")
+                .accesskit_node()
+                .data()
+                .numeric_value(),
+            Some(97.0)
+        );
+    };
+    assert_settings(&h);
+
+    choose_preference(&mut h, "Quantity", "Pressure");
+    choose_preference(&mut h, "Display unit", "bar(g)");
+    h.get_by_label(pressure).focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Clear all overrides").is_focused());
+    key(&mut h, Key::Enter);
+    h.get_by_label("No active overrides.");
+    assert!(h.query_by_label(temperature).is_none());
+    assert!(h.query_by_label(pressure).is_none());
+    assert!(dropdown_trigger(&h, "Quantity").is_focused());
+    assert_settings(&h);
+}
+
+fn add_unit_overrides(h: &mut Harness<FlowsheetApp>) {
+    choose_preference(h, "Quantity", "Pressure");
+    choose_preference(h, "Display unit", "bar(g)");
+    choose_preference(h, "Quantity", "Temperature");
+    choose_preference(h, "Display unit", "K");
 }
 
 #[test]
 fn snapshot_preferences_units_light() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
     open_units_preferences(&mut h);
+    add_unit_overrides(&mut h);
     check_snapshot(&mut h, "preferences_units_light");
 }
 
@@ -738,6 +824,7 @@ fn snapshot_preferences_units_light() {
 fn snapshot_preferences_units_dark() {
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     open_units_preferences(&mut h);
+    add_unit_overrides(&mut h);
     check_snapshot(&mut h, "preferences_units_dark");
 }
 
@@ -4857,7 +4944,7 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
         ("B1", "=A1 / 0"),
         ("C1", "=A1 + 1.25"),
     ] {
-        h.get_by_label(&format!("Cell {cell}")).click();
+        h.get_by_label_contains(&format!("Cell {cell}, ")).click();
         h.run();
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, cell)
             .click();
@@ -4873,13 +4960,13 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
     assert_eq!(statuses(&mut h)[0].1, ItemStatus::Warning);
     h.get_by_label("Open worksheet").click();
     h.run();
-    h.get_by_label("Cell B1").click_accesskit();
+    h.get_by_label_contains("Cell B1, ").click_accesskit();
     h.run();
     h.get_by_label("Division by zero");
-    h.get_by_label("Cell A1").click();
+    h.get_by_label_contains("Cell A1, ").click();
     h.run();
     h.get_by_label("A1 = 17,500");
-    h.get_by_label("Cell C1").click_accesskit();
+    h.get_by_label_contains("Cell C1, ").click_accesskit();
     h.run();
     h.get_by_label("C1 = 18,750");
     open_units_preferences(&mut h);
@@ -4887,6 +4974,92 @@ fn spreadsheet_palette_edits_cells_and_shows_a_value_and_an_error() {
     h.get_by_label("Close").click();
     h.run();
     h.get_by_label("C1 = 18,750000");
+}
+
+#[test]
+fn worksheet_grid_announces_cells_and_moves_focus_between_grid_and_editor() {
+    use egui::accesskit::{Action, Role};
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::SimpleLogicalSpec;
+    use flowsheet_core::units::simple_logical::{SpreadsheetCell, SpreadsheetSpec};
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let sheet = ed.add_unit_at(UnitKind::Spreadsheet, Pos2::ZERO);
+    ed.fs.set_spec(
+        sheet,
+        UnitSpec::SimpleLogical(SimpleLogicalSpec::Spreadsheet(SpreadsheetSpec {
+            cells: [
+                (
+                    "A1".parse().unwrap(),
+                    SpreadsheetCell::Text("Feed note".into()),
+                ),
+                (
+                    "B1".parse().unwrap(),
+                    SpreadsheetCell::Formula("=1 / 0".into()),
+                ),
+            ]
+            .into(),
+        })),
+    );
+    let mut h = harness(app, egui::Theme::Light);
+    h.set_size(vec2(840.0, 620.0)).run();
+    h.get_by_label("Open worksheet").click_accesskit();
+    h.run();
+
+    let grid = h.get_by_role_and_label(Role::Grid, "Worksheet cells");
+    let rows = grid.children().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 17);
+    assert_eq!(grid.accesskit_node().data().row_count(), Some(17));
+    assert_eq!(grid.accesskit_node().data().column_count(), Some(9));
+    rows[0].get_by_role_and_label(Role::ColumnHeader, "A");
+    rows[1].get_by_role_and_label(Role::RowHeader, "1");
+    let first = rows[1].get_by_role_and_label(Role::GridCell, "Cell A1, Feed note");
+    let data = first.accesskit_node().data();
+    assert_eq!(data.description(), Some("Row 1, column A"));
+    assert_eq!(data.is_selected(), Some(true));
+    let error = rows[1].get_by_role_and_label(Role::GridCell, "Cell B1, Division by zero");
+    let data = error.accesskit_node().data();
+    assert_eq!(data.row_index(), Some(1));
+    assert_eq!(data.column_index(), Some(2));
+    assert_eq!(data.description(), Some("Row 1, column B"));
+    assert_eq!(data.is_selected(), Some(false));
+    assert!(!data.supports_action(Action::Focus));
+
+    h.get_by_role_and_label(Role::MultilineTextInput, "A1")
+        .focus();
+    h.run();
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Cell A1, Feed note").is_focused());
+    key(&mut h, Key::ArrowUp);
+    assert!(h.get_by_label("Cell A1, Feed note").is_focused());
+    key(&mut h, Key::ArrowRight);
+    let error = h.get_by_label("Cell B1, Division by zero");
+    assert!(error.is_focused());
+    assert_eq!(error.accesskit_node().is_selected(), Some(true));
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_role_and_label(Role::TextInput, "B1").is_focused());
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_label("Cell B1, Division by zero").is_focused());
+    h.get_by_label("Back to flowsheet");
+
+    for _ in 0..7 {
+        key(&mut h, Key::ArrowRight);
+    }
+    for _ in 0..16 {
+        key(&mut h, Key::ArrowDown);
+    }
+    let last = h.get_by_label("Cell H16, Blank");
+    assert!(last.is_focused());
+    assert!(h.ctx.content_rect().contains_rect(last.rect()));
+    assert_eq!(
+        last.accesskit_node().data().description(),
+        Some("Row 16, column H")
+    );
+    key(&mut h, Key::Enter);
+    assert!(h.get_by_role_and_label(Role::TextInput, "H16").is_focused());
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Cell H16, Blank").is_focused());
 }
 
 #[test]
@@ -7479,7 +7652,7 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     h.run();
     h.get_by_label("Replace cells from CSV…");
     h.get_by_label("Export values to CSV…");
-    h.get_by_label("Cell B1").click();
+    h.get_by_label_contains("Cell B1, ").click();
     h.run();
     h.get_by_label("B1 input type").click();
     h.run();
@@ -7489,7 +7662,7 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     h.run();
     h.get_by_label(&format!("{feed_tag} · temperature")).click();
     h.run();
-    h.get_by_label("Cell C1").click();
+    h.get_by_label_contains("Cell C1, ").click();
     h.run();
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "C1")
         .click();
