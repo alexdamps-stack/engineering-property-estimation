@@ -2679,12 +2679,13 @@ mod tests {
             .with_size(egui::vec2(1240.0, 770.0))
             .build_eframe(|_| App::new(Some(path.clone())));
         harness.state_mut().reveal_item(id);
-        harness.run();
+        // The property worker can repaint independently while the form is open.
+        harness.run_steps(4);
         assert_eq!(harness.state().document, document);
         assert!(harness.state().history.undo_label().is_none());
         assert!(harness.query_by_label("Unsaved").is_none());
         harness.get_by_label("Set temperature").click();
-        harness.run();
+        harness.run_steps(4);
         let state = harness
             .state()
             .document
@@ -2695,7 +2696,7 @@ mod tests {
         assert_eq!(state.state.as_ref().unwrap().temperature_k, Some(298.15));
         harness.get_by_label("Unsaved");
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        harness.run();
+        harness.run_steps(4);
         assert_eq!(harness.state().document, document);
         assert!(harness.state().history.undo_label().is_none());
         assert!(harness.query_by_label("Unsaved").is_none());
