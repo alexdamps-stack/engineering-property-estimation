@@ -2210,7 +2210,16 @@ fn property_setup_preserves_a_connected_sketch_on_cancel_apply_and_reopen() {
     assert!(h.state().editor().package.is_none());
     check_sketch(h.state());
 
-    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.get_by_label("New").click();
+    h.run();
+    h.get_by_label("methane").click();
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Flowsheet").click();
+    h.run();
+    let blank = h.state().editor().canvas_rect.right_bottom() - vec2(60.0, 40.0);
+    click_at(&mut h, blank);
+    h.get_by_role_and_label(Role::Button, "Set up property package")
+        .click();
     h.run();
     for label in ["methane", "Choose property model", "PR-BM", "Apply package"] {
         h.get_by_label(label).click();

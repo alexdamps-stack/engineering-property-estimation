@@ -869,6 +869,13 @@ impl FlowsheetApp {
                 self.open_reactions(Some(set), Some(reaction))
             }
             Some(ProjectAction::SetupPackage(opener)) => {
+                if self
+                    .project_setup
+                    .as_ref()
+                    .is_some_and(|setup| setup.replace_project)
+                {
+                    self.project_setup = None;
+                }
                 self.select_workspace_tab(WorkspaceTab::Properties);
                 self.project_setup_opener = Some(opener);
             }
