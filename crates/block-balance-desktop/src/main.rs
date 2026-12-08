@@ -5,6 +5,7 @@ mod canvas;
 mod diagram;
 mod numbers;
 mod preferences;
+mod release_check;
 mod sankey;
 mod sankey_appearance;
 mod templates;
@@ -22,6 +23,19 @@ use block_balance::{
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--performance-check")) {
+        let Some(report) = args.next().map(PathBuf::from) else {
+            eprintln!("Usage: block-balance-desktop --performance-check <report-file>");
+            return ExitCode::FAILURE;
+        };
+        return match release_check::performance_check(&report) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--self-test")) {
         let Some(directory) = args.next().map(PathBuf::from) else {
             eprintln!("Usage: block-balance-desktop --self-test <output-directory>");

@@ -256,7 +256,7 @@ impl App {
             Action::Open => {
                 if let Some(path) = FileDialog::new()
                     .set_title("Open balance")
-                    .add_filter("Balance document", &["balance.json"])
+                    .add_filter("Block Flow document", &["blockflow", "balance.json"])
                     .pick_file()
                 {
                     self.open(path);
@@ -279,8 +279,8 @@ impl App {
         let path = if choose || self.path.is_none() {
             FileDialog::new()
                 .set_title("Save balance")
-                .set_file_name("project.balance.json")
-                .add_filter("Balance document", &["balance.json"])
+                .set_file_name("project.blockflow")
+                .add_filter("Block Flow document", &["blockflow", "balance.json"])
                 .save_file()
         } else {
             self.path.clone()

@@ -86,6 +86,8 @@ For future flowsheet/UI design, see the [process symbol reference](docs/design-r
 ### Block Flow & Sankey
 
 Run the standalone app with `cargo run -p block-balance-desktop --locked`.
+See the [distribution guide](packaging/block-flow/README.md) for the Windows
+installer and Ubuntu archive.
 Choose **Examples → Basic balance** for a two-block material and energy balance, or add sources,
 process blocks, and sinks to a new diagram. Switch to **Mass Sankey** or
 **Energy Sankey** to explore the live diagram. Drag to pan, use Ctrl+scroll
