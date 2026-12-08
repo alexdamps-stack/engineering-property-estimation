@@ -742,50 +742,43 @@ fn real_roots(c2: f64, c1: f64, c0: f64, lower: f64, limit: usize) -> Result<Vec
     let mut roots = Vec::new();
     for pair in boundaries.windows(2) {
         let (mut lo, mut hi) = (pair[0], pair[1]);
-        let mut flo = poly(lo);
-        let fhi = poly(hi);
-        if flo.signum() == fhi.signum() {
+        let sign_lo = poly(lo).signum();
+        if sign_lo == poly(hi).signum() {
             continue;
         }
+        let mut remaining = limit;
+        if let Some([guard_lo, guard_hi]) = halley_guide([c2, c1, c0], [lo, hi], sign_lo, limit) {
+            // Replay the original midpoint updates. Outside the guide, the sign
+            // and the fact that the bracket is still wide are already known.
+            while remaining > 0 {
+                let mid = lo + (hi - lo) / 2.0;
+                if mid < guard_lo {
+                    lo = mid;
+                } else if mid > guard_hi {
+                    hi = mid;
+                } else {
+                    break;
+                }
+                remaining -= 1;
+            }
+        }
         let mut root = None;
-        let mut trial = lo + (hi - lo) / 2.0;
-        let mut checkpoint_width = hi - lo;
-        for iteration in 0..limit {
+        for _ in 0..remaining {
             let mid = lo + (hi - lo) / 2.0;
-            if hi - lo <= 2e-14 * mid.abs().max(lower) || mid == lo || mid == hi {
+            let fm = poly(mid);
+            if fm == 0.0 || hi - lo <= 2e-14 * mid.abs().max(lower) || mid == lo || mid == hi {
                 root = Some(mid);
                 break;
             }
-            let f = poly(trial);
-            let slope = (3.0 * trial + 2.0 * c2) * trial + c1;
-            let newton = f / slope;
-            if f == 0.0 || (slope.is_finite() && newton.abs() <= 1e-14 * trial.abs().max(lower)) {
-                root = Some(trial);
-                break;
-            }
-            if f.signum() == flo.signum() {
-                lo = trial;
-                flo = f;
+            if fm.signum() == sign_lo {
+                lo = mid;
             } else {
-                hi = trial;
-            }
-            // Halley uses the same slope as Newton and the cubic's exact second
-            // derivative. Bisect if it cannot advance inside the bracket or if
-            // repeated endpoint updates leave the bracket too wide.
-            let candidate = trial - newton / (1.0 - newton * (3.0 * trial + c2) / slope);
-            let stalled = iteration % 4 == 3 && hi - lo > checkpoint_width / 2.0;
-            trial = if !stalled && lo < candidate && candidate < hi {
-                candidate
-            } else {
-                lo + (hi - lo) / 2.0
-            };
-            if iteration % 4 == 3 {
-                checkpoint_width = hi - lo;
+                hi = mid;
             }
         }
         let Some(root) = root else {
             return Err(Error::NonConvergence(format!(
-                "bracketed cubic root solve exhausted {limit} iterations"
+                "cubic bisection exhausted {limit} iterations"
             )));
         };
         let scale = root.abs().powi(3) + c2.abs() * root * root + c1.abs() * root + c0.abs();
@@ -795,6 +788,53 @@ fn real_roots(c2: f64, c1: f64, c0: f64, lower: f64, limit: usize) -> Result<Vec
         roots.push(root);
     }
     Ok(roots)
+}
+
+// Estimate the root and certify an interval outside of which the rounded
+// Horner evaluation has a known, nonzero sign. The returned guard also leaves
+// enough room for the original relative-width stopping rule.
+fn halley_guide(
+    [c2, c1, c0]: [f64; 3],
+    [left, right]: [f64; 2],
+    sign_left: f64,
+    limit: usize,
+) -> Option<[f64; 2]> {
+    let poly = |z: f64| ((z + c2) * z + c1) * z + c0;
+    let (mut lo, mut hi) = (left, right);
+    let mut trial = lo + (hi - lo) / 2.0;
+    let scale_z = left.abs().max(right.abs());
+    // Horner has six rounded operations. Bound their combined error with
+    // the absolute polynomial over the whole initial bracket.
+    let magnitude = ((scale_z + c2.abs()) * scale_z + c1.abs()) * scale_z + c0.abs();
+    let roundoff = 16.0 * (f64::EPSILON * magnitude + f64::MIN_POSITIVE);
+    let stop_width = 4e-14 * scale_z;
+    for _ in 0..limit.min(12) {
+        let f = poly(trial);
+        let slope = (3.0 * trial + 2.0 * c2) * trial + c1;
+        let newton = f / slope;
+        if f == 0.0 || newton.abs() <= 1e-14 * trial.abs() {
+            let radius = 4.0 * roundoff / slope.abs();
+            let (a, b) = (trial - radius, trial + radius);
+            return (left < a
+                && a < b
+                && b < right
+                && poly(a) * sign_left > 2.0 * roundoff
+                && poly(b) * sign_left < -2.0 * roundoff)
+                .then_some([a - stop_width, b + stop_width]);
+        }
+        if f.signum() == sign_left {
+            lo = trial;
+        } else {
+            hi = trial;
+        }
+        let candidate = trial - newton / (1.0 - newton * (3.0 * trial + c2) / slope);
+        trial = if lo < candidate && candidate < hi {
+            candidate
+        } else {
+            lo + (hi - lo) / 2.0
+        };
+    }
+    None
 }
 
 #[cfg(test)]
@@ -814,7 +854,9 @@ mod tests {
         // the updated [0, 1.5] bracket. The next trial must bisect it.
         let expected = 0.005_f64;
         let c0 = -((expected - 2.0) * expected + 2.0) * expected;
-        let roots = real_roots(-2.0, 2.0, c0, 0.0, 16).unwrap();
+        let guide = halley_guide([-2.0, 2.0, c0], [0.0, 3.0], -1.0, 12).unwrap();
+        assert!(guide[0] < expected && expected < guide[1]);
+        let roots = real_roots(-2.0, 2.0, c0, 0.0, 128).unwrap();
         assert_eq!(roots.len(), 1);
         assert!((roots[0] - expected).abs() <= 2e-14 * expected);
     }
