@@ -175,6 +175,14 @@ impl UnitOverride {
         };
         convert(self, text).or_else(|| {
             let text = text.trim();
+            if quantity == Quantity::Time {
+                for (suffix, seconds) in [("min", 60.0), ("h", 3600.0)] {
+                    if let Some(number) = text.strip_suffix(suffix) {
+                        let si = decimal.parse(number)? * seconds;
+                        return si.is_finite().then_some(si);
+                    }
+                }
+            }
             compatible_units
                 .iter()
                 .copied()

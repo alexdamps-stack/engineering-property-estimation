@@ -394,7 +394,20 @@ fn reactor_reactions(
         return None;
     };
     let library = ed.fs.reactions();
-    let picker = set_picker(ui, library, &mut selected, Some(kind), "Choose a set");
+    let kind_name = kind.to_string().to_lowercase();
+    let has_sets = library.sets().values().any(|set| set.kind == kind);
+    let has_ready_sets = library
+        .sets()
+        .keys()
+        .any(|&id| library.resolve_set(kind, Some(id)).is_ok());
+    let unselected = if has_ready_sets {
+        format!("Choose a {kind_name} set")
+    } else if has_sets {
+        format!("No complete {kind_name} sets")
+    } else {
+        format!("No {kind_name} sets")
+    };
+    let picker = set_picker(ui, library, &mut selected, Some(kind), &unselected);
     super::spec::FieldLookup::record(ui, "reaction set", &picker);
     if picker.changed() {
         spec.set_reaction_set(selected);
@@ -402,7 +415,28 @@ fn reactor_reactions(
     let set = match library.resolve_set(kind, selected) {
         Ok(set) => set,
         Err(issue) => {
-            ui.label(format!("{} {}.", issue.field, issue.problem));
+            ui.label(format!(
+                "This reactor needs a {kind_name} reaction set with at least one reaction."
+            ));
+            if issue.field == "reaction in set" {
+                ui.label(format!(
+                    "{} {}. Open Reactions to review the assigned set.",
+                    issue.field, issue.problem
+                ));
+            } else if selected
+                .and_then(|id| library.sets().get(&id))
+                .is_some_and(|set| set.kind == kind && set.reactions.is_empty())
+            {
+                ui.label("The assigned set is empty. Open Reactions and use Add reaction.");
+            } else if has_ready_sets {
+                ui.label("Choose a set here or open Reactions to create one.");
+            } else if has_sets {
+                ui.label("Open Reactions to add a reaction to a set, then choose the set here.");
+            } else {
+                ui.label(format!(
+                    "Open Reactions and use New reaction set to create a {kind_name} set."
+                ));
+            }
             return None;
         }
     };

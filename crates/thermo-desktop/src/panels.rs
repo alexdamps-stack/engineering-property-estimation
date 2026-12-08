@@ -313,7 +313,7 @@ pub(crate) fn properties(
             }
             match ed.selection {
                 Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
-                    stream_properties(ui, ed, id)
+                    action = action.take().or(stream_properties(ui, ed, id));
                 }
                 _ => action = action.take().or_else(|| project_shortcuts(ui, ed)),
             }

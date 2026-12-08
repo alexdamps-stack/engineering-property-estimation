@@ -224,7 +224,7 @@ impl Draft {
         let mut changed = false;
         ui.strong(format!("Mole fractions ({symbol})"));
         ui.label("Enter a value for every component, including 0 for absent components.");
-        inspector_grid(ui, ("analysis_composition", generation, roster)).show(ui, |ui| {
+        inspector_grid(ui, ("analysis_composition", generation)).show(ui, |ui| {
             for (id, value) in roster.iter().zip(&mut self.fractions) {
                 if text_row(
                     ui,
@@ -232,7 +232,15 @@ impl Draft {
                     &mut value.text,
                 ) {
                     value.si = units.validate_mole_fraction(&value.text).ok();
+                    if value.si.is_some() {
+                        self.new_fractions.remove(id);
+                    }
                     changed = true;
+                }
+                if self.new_fractions.contains(id) {
+                    ui.label("");
+                    ui.weak(format!("New component. Enter a mole fraction for {id}."));
+                    ui.end_row();
                 }
             }
         });
@@ -259,12 +267,22 @@ impl Draft {
                         value.si = value.si.map(|si| si / sum);
                         value.redisplay(units, Quantity::Fraction);
                     }
+                    self.review_sum = false;
                     changed = true;
                 }
             } else {
                 ui.label(label);
             }
         });
+        if changed && sum.is_some_and(|sum| (sum - 1.0).abs() <= COMPOSITION_SUM_TOLERANCE) {
+            self.review_sum = false;
+        }
+        if self.review_sum {
+            ui.colored_label(
+                Theme::for_ui(ui).warning,
+                "A removed component had a nonzero mole fraction. Review the composition sum.",
+            );
+        }
         changed
     }
 }

@@ -1,17 +1,19 @@
-use eframe::egui::{CollapsingHeader, TextEdit, Ui};
+use eframe::egui::{CollapsingHeader, Ui};
 use flowsheet_core::UnitId;
 use flowsheet_project::{
     EquilibriumReactorSizingInputs, EquilibriumReactorVolumeBasis, size_equilibrium_reactor,
 };
 
-use super::{numeric_readout, result_warning};
+use super::{quantity_readout_with, result_warning};
+use crate::panels::spec::opt_field;
+use crate::units::{Quantity, UnitDisplay};
 use crate::{dropdown::dropdown, editor::Editor, ui_style::inspector_grid};
 
 #[derive(Clone, Default)]
 struct Inputs {
     basis: Option<EquilibriumReactorVolumeBasis>,
-    residence_time_s: String,
-    margin_fraction: String,
+    residence_time_s: Option<f64>,
+    margin_fraction: Option<f64>,
 }
 
 fn label(basis: EquilibriumReactorVolumeBasis) -> &'static str {
@@ -25,7 +27,7 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, reactor: UnitId) {
     let id = ui.make_persistent_id(("equilibrium_reactor_sizing", ed.project_generation, reactor));
     CollapsingHeader::new("FEL working-volume estimate").id_salt(id).show(ui, |ui| {
         let mut inputs = ui.data(|data| data.get_temp::<Inputs>(id).unwrap_or_default());
-        let decimal = crate::units::decimal_for_context(ui.ctx());
+        let units = ed.display().absolute_pressure();
         inspector_grid(ui, id).show(ui, |ui| {
             use EquilibriumReactorVolumeBasis::{OutletEngineeringLiquid, OutletVapor};
             if let Some(basis) = dropdown(
@@ -39,32 +41,20 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, reactor: UnitId) {
                 inputs.basis = basis;
             }
             ui.end_row();
-            let time = ui.label("Residence time (s)");
-            ui.add(TextEdit::singleline(&mut inputs.residence_time_s).desired_width(80.0))
-                .labelled_by(time.id);
-            ui.end_row();
-            let margin = ui.label("Working-volume margin (fraction)");
-            ui.add(
-                TextEdit::singleline(&mut inputs.margin_fraction)
-                    .desired_width(80.0)
-                    .hint_text(decimal.format("0.20 for 20%".into())),
-            )
-            .labelled_by(margin.id);
-            ui.end_row();
+            opt_field(ui, "Residence time", &mut inputs.residence_time_s, Quantity::Time, units);
+            // Like the duty margin, the working-volume margin can exceed 100%.
+            opt_field(ui, "Working-volume margin", &mut inputs.margin_fraction, Quantity::DutyMargin, units);
         });
         ui.data_mut(|data| data.insert_temp(id, inputs.clone()));
+        ui.weak("The sizing inputs are kept for this session only.");
         ui.label("Single-phase fluid at outlet conditions. Working volume excludes vessel allowances and does not establish reaction time.");
         let Some(basis) = inputs.basis else {
             return;
         };
-        if inputs.residence_time_s.trim().is_empty() || inputs.margin_fraction.trim().is_empty() {
-            return;
-        }
         let (Some(residence_time_s), Some(volume_margin_fraction)) = (
-            decimal.parse(&inputs.residence_time_s),
-            decimal.parse(&inputs.margin_fraction),
+            inputs.residence_time_s,
+            inputs.margin_fraction,
         ) else {
-            result_warning(ui, "Enter a numeric residence time and margin.", false);
             return;
         };
         let current = ed.fingerprints();
@@ -82,16 +72,16 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, reactor: UnitId) {
         match result {
             Ok(result) => {
                 inspector_grid(ui, id.with("values")).show(ui, |ui| {
-                    for (label, value, units) in [
-                        ("Outlet temperature", result.outlet_temperature_k, "K"),
-                        ("Outlet absolute pressure", result.outlet_pressure_pa, "Pa"),
-                        ("Outlet density", result.density_kg_m3, "kg/m³"),
-                        ("Outlet volumetric flow", result.outlet_volume_flow_m3_s, "m³/s"),
-                        ("Nominal working volume", result.nominal_working_volume_m3, "m³"),
-                        ("Working volume with margin", result.working_volume_with_margin_m3, "m³"),
+                    for (label, value, quantity) in [
+                        ("Outlet temperature", result.outlet_temperature_k, Quantity::Temperature),
+                        ("Outlet absolute pressure", result.outlet_pressure_pa, Quantity::Pressure),
+                        ("Outlet density", result.density_kg_m3, Quantity::Density),
+                        ("Outlet volumetric flow", result.outlet_volume_flow_m3_s, Quantity::VolumeFlow),
+                        ("Nominal working volume", result.nominal_working_volume_m3, Quantity::Volume),
+                        ("Working volume with margin", result.working_volume_with_margin_m3, Quantity::Volume),
                     ] {
                         ui.label(label);
-                        numeric_readout(ui, format!("{value:.6e}"), units, false);
+                        quantity_readout_with(ui, units, quantity, value, false, UnitDisplay::table_scalar);
                         ui.end_row();
                     }
                 });

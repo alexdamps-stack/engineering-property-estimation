@@ -35,6 +35,7 @@ pub(crate) struct ReactionEditor {
     equation_drafts: BTreeMap<ReactionId, String>,
     kinetic_drafts: BTreeMap<ReactionId, kinetics::Draft>,
     checks: checks::CheckEditor,
+    required_set_kind: Option<ReactionKind>,
     new_kind: Option<ReactionKind>,
     reveal: Option<Reveal>,
     pending: Option<PendingRemoval>,
@@ -89,7 +90,12 @@ impl ReactionEditor {
             .map(Reveal::Reaction)
             .or_else(|| set.map(Reveal::Set));
         self.new_kind = None;
+        self.required_set_kind = None;
         self.catalog = catalog::Picker::default();
+    }
+
+    pub(crate) fn require_set_kind(&mut self, kind: Option<ReactionKind>) {
+        self.required_set_kind = kind;
     }
 
     pub(crate) fn confirming(&self) -> bool {
@@ -138,7 +144,7 @@ impl ReactionEditor {
             create.request_focus();
         }
         if create.clicked() {
-            self.new_kind = Some(ReactionKind::Conversion);
+            self.new_kind = Some(self.required_set_kind.unwrap_or(ReactionKind::Conversion));
         }
         if let Some(kind) = &mut self.new_kind {
             ui.horizontal_wrapped(|ui| {
@@ -170,10 +176,17 @@ impl ReactionEditor {
                 let open = self.open_sets.contains(&group);
                 let header = disclosure(ui, open, &format!("{} · {}", set.name, set.kind));
                 navigation.push(header.clone());
-                if self.reveal == Some(Reveal::Set(id)) && !ui.is_sizing_pass() {
+                let reveal_set = self.reveal == Some(Reveal::Set(id)) && !ui.is_sizing_pass();
+                let add_first = reveal_set
+                    && self.linked_set == Some(id)
+                    && self.required_set_kind == Some(set.kind)
+                    && set.reactions.is_empty();
+                if reveal_set {
                     self.reveal = None;
-                    header.scroll_to_me(None);
-                    header.request_focus();
+                    if !add_first {
+                        header.scroll_to_me(None);
+                        header.request_focus();
+                    }
                 }
                 if header.clicked() {
                     self.toggle_group(group);
@@ -201,7 +214,12 @@ impl ReactionEditor {
 
                     let mut ids = set.reactions.clone();
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Add reaction").clicked()
+                        let add = ui.button("Add reaction");
+                        if add_first {
+                            add.scroll_to_me(None);
+                            add.request_focus();
+                        }
+                        if add.clicked()
                             && let Some(reaction) = library.add_reaction(NamedReaction {
                                 name: format!("Reaction {}", library.reactions().len() + 1),
                                 source: None,
