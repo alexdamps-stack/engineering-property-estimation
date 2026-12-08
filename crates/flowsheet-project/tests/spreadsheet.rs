@@ -346,6 +346,48 @@ fn csv_results_reimport_as_values_and_preserve_literal_text() {
 }
 
 #[test]
+fn localized_csv_round_trips_numbers_and_quoted_text() {
+    use flowsheet_project::{
+        SpreadsheetCsvDialect, SpreadsheetCsvSource, export_spreadsheet_csv_with_dialect,
+    };
+
+    let path = std::env::temp_dir().join(format!("worksheet-local-{}.csv", std::process::id()));
+    let input = "26,85;49,015;\"Kühlung, 2 m³; \"\"Süd\"\"\"\r\n";
+    std::fs::write(&path, input).unwrap();
+    let source = SpreadsheetCsvSource::read(&path).unwrap();
+    assert!(source.parse(SpreadsheetCsvDialect::CommaDot).is_err());
+    let dialect = SpreadsheetCsvDialect::SemicolonComma;
+    let spec = source.parse(dialect).unwrap();
+    let cell = |address: &str| &spec.cells[&address.parse().unwrap()];
+    assert_eq!(cell("A1"), &SpreadsheetCell::Number(26.85));
+    assert_eq!(cell("B1"), &SpreadsheetCell::Number(49.015));
+    assert_eq!(
+        cell("C1"),
+        &SpreadsheetCell::Text("Kühlung, 2 m³; \"Süd\"".into())
+    );
+
+    let values = [("A1".to_owned(), Ok(26.85)), ("B1".to_owned(), Ok(49.015))].into();
+    let exported = export_spreadsheet_csv_with_dialect(&spec, &values, dialect).unwrap();
+    assert_eq!(exported, format!("\u{feff}{input}"));
+    std::fs::write(&path, exported).unwrap();
+    assert_eq!(
+        SpreadsheetCsvSource::read(&path)
+            .unwrap()
+            .parse(dialect)
+            .unwrap(),
+        spec
+    );
+    std::fs::write(&path, "26.85,49.015\r\n").unwrap();
+    assert!(
+        SpreadsheetCsvSource::read(&path)
+            .unwrap()
+            .parse(dialect)
+            .is_err()
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn csv_reports_malformed_encoding_fields_and_grid_limits() {
     for (input, message) in [
         ("1,\"oops", "row 1, column 2: unterminated quoted field"),

@@ -1,5 +1,7 @@
 //! Cell editor for the Spreadsheet specification.
 
+use std::path::{Path, PathBuf};
+
 use eframe::egui::{self, Button, ComboBox, Response, RichText, TextEdit, Ui, vec2};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
@@ -8,6 +10,7 @@ use flowsheet_core::units::simple_logical::{
     SetTargetField, SpreadsheetCell, SpreadsheetSpec,
 };
 use flowsheet_core::{Flowsheet, PortMedium, Stream, StreamId, UnitId, UnitKind, UnitSpec};
+use flowsheet_project::{SpreadsheetCsvDialect, SpreadsheetCsvSource};
 
 use crate::app::commands::{CommandId, WorksheetAction};
 use crate::dialog_focus;
@@ -19,6 +22,208 @@ use crate::units::UnitDisplay;
 
 fn window_id(id: UnitId) -> egui::Id {
     egui::Id::unique(("worksheet_window", id))
+}
+
+#[derive(Clone)]
+struct CsvDialog {
+    format: SpreadsheetCsvDialect,
+    import: Option<CsvImport>,
+    focus: dialog_focus::DialogFocus,
+}
+
+#[derive(Clone)]
+struct CsvImport {
+    path: PathBuf,
+    comma: Result<SpreadsheetSpec, String>,
+    semicolon: Result<SpreadsheetSpec, String>,
+}
+
+fn csv_dialog_id(ed: &Editor, id: UnitId) -> egui::Id {
+    window_id(id).with(("csv", ed.project_generation))
+}
+
+fn open_csv_dialog(ed: &Editor, ctx: &egui::Context, id: UnitId, import: Option<CsvImport>) {
+    let format = if ed.display().decimal().csv_separator() == ';' {
+        SpreadsheetCsvDialect::SemicolonComma
+    } else {
+        SpreadsheetCsvDialect::CommaDot
+    };
+    let focus = dialog_focus::DialogFocus::new(ctx.memory(|memory| memory.focused()));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            csv_dialog_id(ed, id),
+            Some(CsvDialog {
+                format,
+                import,
+                focus,
+            }),
+        )
+    });
+    ctx.request_repaint();
+}
+
+pub(crate) fn preview_csv(
+    ed: &mut Editor,
+    ctx: &egui::Context,
+    id: UnitId,
+    path: &Path,
+) -> Result<(), String> {
+    if let Some(reason) = worksheet_reason(ed, id, WorksheetAction::Import) {
+        return Err(reason);
+    }
+    let source =
+        SpreadsheetCsvSource::read(path).map_err(|error| format!("CSV import failed. {error}"))?;
+    let import = CsvImport {
+        path: path.to_path_buf(),
+        comma: source.parse(SpreadsheetCsvDialect::CommaDot),
+        semicolon: source.parse(SpreadsheetCsvDialect::SemicolonComma),
+    };
+    open_csv_dialog(ed, ctx, id, Some(import));
+    Ok(())
+}
+
+fn show_csv_dialog(ui: &Ui, ed: &mut Editor, id: UnitId) {
+    let ctx = ui.ctx();
+    let dialog_id = csv_dialog_id(ed, id);
+    let Some(mut pending) = ctx
+        .data_mut(|data| data.remove_temp::<Option<CsvDialog>>(dialog_id))
+        .flatten()
+    else {
+        return;
+    };
+    let title = if pending.import.is_some() {
+        "Preview worksheet CSV"
+    } else {
+        "Export worksheet CSV"
+    };
+    let mut confirmed = false;
+    let dialog = dialog_focus::modal(ctx, dialog_id, title, |ui| {
+        ui.set_width(ctx.content_rect().width().min(440.0));
+        ui.heading(title);
+        ui.label("CSV format");
+        let first = ui.radio_value(
+            &mut pending.format,
+            SpreadsheetCsvDialect::CommaDot,
+            "Comma fields, decimal dots",
+        );
+        let second = ui.radio_value(
+            &mut pending.format,
+            SpreadsheetCsvDialect::SemicolonComma,
+            "Semicolon fields, decimal commas",
+        );
+        let theme = Theme::for_ui(ui);
+        for response in [&first, &second] {
+            theme.focus_outline(ui, response, -2.0);
+        }
+        let mut valid = true;
+        if let Some(import) = &pending.import {
+            ui.label(
+                import
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+            );
+            match import.spec(pending.format) {
+                Ok(spec) => {
+                    let unit = ed.fs.unit(id).expect("worksheet");
+                    let count = spec.cells.len();
+                    let noun = if count == 1 { "cell" } else { "cells" };
+                    ui.label(format!(
+                        "Replace all cells in {} with {count} imported {noun}?",
+                        unit.name
+                    ));
+                    csv_preview(ui, spec, pending.format);
+                }
+                Err(error) => {
+                    valid = false;
+                    ui.colored_label(theme.error, error);
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            let cancel = ui.button("Cancel");
+            pending.focus.initial(ui, &cancel);
+            let label = if pending.import.is_some() {
+                "Replace cells"
+            } else {
+                "Choose save location…"
+            };
+            let apply = ui.add_enabled(valid, Button::new(label));
+            for response in [&cancel, &apply] {
+                theme.focus_outline(ui, response, -2.0);
+            }
+            dialog_focus::tab_edges(ui, &first, if valid { &apply } else { &cancel });
+            confirmed = apply.clicked();
+            cancel.clicked()
+        })
+        .inner
+    });
+    if confirmed {
+        if let Some(import) = pending.import.take() {
+            let spec = match pending.format {
+                SpreadsheetCsvDialect::CommaDot => import.comma,
+                SpreadsheetCsvDialect::SemicolonComma => import.semicolon,
+            };
+            if let Err(error) =
+                spec.and_then(|spec| ed.replace_spreadsheet_csv(id, &import.path, spec))
+            {
+                ed.status = Some(error);
+            }
+        } else if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("spreadsheet.csv")
+            .save_file()
+            && let Err(error) = ed.export_spreadsheet_csv_with_format(id, &path, pending.format)
+        {
+            ed.status = Some(error);
+        }
+    }
+    if confirmed || dialog.inner || dialog.should_close() {
+        dialog_focus::restore(ctx, pending.focus.opener());
+    } else {
+        ctx.data_mut(|data| data.insert_temp(dialog_id, Some(pending)));
+    }
+}
+
+impl CsvImport {
+    fn spec(&self, format: SpreadsheetCsvDialect) -> &Result<SpreadsheetSpec, String> {
+        match format {
+            SpreadsheetCsvDialect::CommaDot => &self.comma,
+            SpreadsheetCsvDialect::SemicolonComma => &self.semicolon,
+        }
+    }
+}
+
+fn csv_preview(ui: &mut Ui, spec: &SpreadsheetSpec, format: SpreadsheetCsvDialect) {
+    egui::ScrollArea::vertical()
+        .max_height((ui.ctx().content_rect().height() * 0.3).max(56.0))
+        .show(ui, |ui| {
+            egui::Grid::new("csv_preview")
+                .max_col_width((ui.available_width() - 112.0).max(64.0))
+                .striped(true)
+                .show(ui, |ui| {
+                    for (address, cell) in &spec.cells {
+                        ui.strong(address.to_string());
+                        match cell {
+                            SpreadsheetCell::Number(value) => {
+                                ui.label("Number");
+                                let text = value.to_string();
+                                ui.label(match format {
+                                    SpreadsheetCsvDialect::CommaDot => text,
+                                    SpreadsheetCsvDialect::SemicolonComma => text.replace('.', ","),
+                                });
+                            }
+                            SpreadsheetCell::Text(text) => {
+                                ui.label("Text");
+                                ui.add(egui::Label::new(text).wrap());
+                            }
+                            _ => unreachable!("CSV only imports literals"),
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 pub(crate) fn command_reason(ed: &mut Editor, action: WorksheetAction) -> Option<String> {
@@ -64,7 +269,6 @@ pub(crate) fn execute_command(
     if worksheet_reason(ed, id, action).is_some() {
         return;
     }
-    let file = || rfd::FileDialog::new().add_filter("CSV", &["csv"]);
     match action {
         WorksheetAction::Open => {
             ctx.data_mut(|data| {
@@ -75,18 +279,16 @@ pub(crate) fn execute_command(
             });
         }
         WorksheetAction::Import => {
-            if let Some(path) = file().pick_file()
-                && let Err(error) = ed.import_spreadsheet_csv(id, &path)
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("CSV", &["csv"])
+                .pick_file()
+                && let Err(error) = ed.preview_spreadsheet_csv(ctx, id, &path)
             {
                 ed.status = Some(error);
             }
         }
         WorksheetAction::Export => {
-            if let Some(path) = file().set_file_name("spreadsheet.csv").save_file()
-                && let Err(error) = ed.export_spreadsheet_csv(id, &path)
-            {
-                ed.status = Some(error);
-            }
+            open_csv_dialog(ed, ctx, id, None);
         }
         WorksheetAction::Set => {
             ctx.data_mut(|data| data.insert_temp(window_id(id).with("set"), true));
@@ -152,6 +354,7 @@ pub(in crate::panels) fn panel(ui: &mut Ui, ed: &mut Editor, id: UnitId) {
         data.insert_temp(window_id, expanded);
         data.insert_temp(entering_id, entering);
     });
+    show_csv_dialog(ui, ed, id);
 }
 
 fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
@@ -165,11 +368,11 @@ fn worksheet_panel(ui: &mut Ui, ed: &mut Editor, id: UnitId, expanded: bool) {
         for (action, help) in [
             (
                 WorksheetAction::Import,
-                "CSV uses comma-separated fields and decimal dots.",
+                "Choose a CSV format and preview the cells before replacing them.",
             ),
             (
                 WorksheetAction::Export,
-                "CSV exports full-precision values with decimal dots.",
+                "Choose a CSV format for the full-precision values.",
             ),
         ] {
             let command = CommandId::Worksheet(action).command();

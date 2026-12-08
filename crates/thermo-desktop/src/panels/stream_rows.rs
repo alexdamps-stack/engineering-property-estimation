@@ -219,6 +219,8 @@ mod tests {
         assert_eq!(separator, ';');
         let csv = stream_table_export(&mut ed, separator);
         let rows: Vec<_> = csv
+            .strip_prefix('\u{feff}')
+            .unwrap()
             .lines()
             .map(|line| line.split(separator).collect::<Vec<_>>())
             .collect();

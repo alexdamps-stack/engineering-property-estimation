@@ -1,7 +1,6 @@
 //! Positional, literal CSV interchange for the bounded Spreadsheet grid.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -11,24 +10,65 @@ use flowsheet_core::units::simple_logical::{
 
 const MAX_CSV_BYTES: usize = 256 * 1024;
 
+/// Supported worksheet CSV number and field separators.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SpreadsheetCsvDialect {
+    CommaDot,
+    SemicolonComma,
+}
+
+impl SpreadsheetCsvDialect {
+    fn delimiter(self) -> char {
+        match self {
+            Self::CommaDot => ',',
+            Self::SemicolonComma => ';',
+        }
+    }
+}
+
+/// A bounded file that can be previewed in either worksheet CSV dialect.
+pub struct SpreadsheetCsvSource(Vec<u8>);
+
+impl SpreadsheetCsvSource {
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let read = || -> std::io::Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)?
+                .take((MAX_CSV_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        let bytes = read().map_err(|e| format!("{}: {e}", path.display()))?;
+        check_size(bytes.len())?;
+        Ok(Self(bytes))
+    }
+
+    /// Validates the selected dialect and requires quoting for text that
+    /// could be mistaken for an alternate field or decimal separator.
+    pub fn parse(&self, dialect: SpreadsheetCsvDialect) -> Result<SpreadsheetSpec, String> {
+        parse_csv(&self.0, dialect, true)
+    }
+}
+
 /// Reads a bounded UTF-8 CSV file as a complete replacement sheet.
 pub fn read_spreadsheet_csv(path: &Path) -> Result<SpreadsheetSpec, String> {
-    let read = || -> std::io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take((MAX_CSV_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    let bytes = read().map_err(|e| format!("{}: {e}", path.display()))?;
-    parse_spreadsheet_csv(&bytes)
+    parse_spreadsheet_csv(&SpreadsheetCsvSource::read(path)?.0)
 }
 
 /// Imports a headerless grid from A1. Empty unquoted fields leave holes.
 /// Quoted fields are text, as are unquoted fields that are not numbers.
 pub fn parse_spreadsheet_csv(bytes: &[u8]) -> Result<SpreadsheetSpec, String> {
+    parse_csv(bytes, SpreadsheetCsvDialect::CommaDot, false)
+}
+
+fn parse_csv(
+    bytes: &[u8],
+    dialect: SpreadsheetCsvDialect,
+    check_dialect: bool,
+) -> Result<SpreadsheetSpec, String> {
     check_size(bytes.len())?;
     let text = std::str::from_utf8(bytes).map_err(|e| format!("CSV is not UTF-8: {e}"))?;
+    let delimiter = dialect.delimiter();
     let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut spec = SpreadsheetSpec::default();
     let (mut row, mut column) = (0, 0);
@@ -44,24 +84,23 @@ pub fn parse_spreadsheet_csv(bytes: &[u8]) -> Result<SpreadsheetSpec, String> {
             }
             (field, next, true)
         } else {
-            let end = rest.find([',', '\r', '\n', '"']).unwrap_or(rest.len());
+            let end = rest
+                .find([delimiter, '\r', '\n', '"'])
+                .unwrap_or(rest.len());
             if rest[end..].starts_with('"') {
                 return Err(location("unexpected quote in an unquoted field"));
             }
             (rest[..end].to_owned(), &rest[end..], false)
         };
         if quoted || !field.is_empty() {
-            let cell = if !quoted && let Ok(number) = field.parse::<f64>() {
-                if !number.is_finite() {
-                    return Err(location("expected a finite number"));
-                }
-                SpreadsheetCell::Number(number)
-            } else {
+            let cell = if quoted {
                 SpreadsheetCell::Text(field)
+            } else {
+                parse_unquoted(field, dialect, check_dialect).map_err(location)?
             };
             spec.cells.insert(address, cell);
         }
-        if let Some(tail) = next.strip_prefix(',') {
+        if let Some(tail) = next.strip_prefix(delimiter) {
             column += 1;
             rest = tail;
         } else if let Some(tail) = next
@@ -74,10 +113,49 @@ pub fn parse_spreadsheet_csv(bytes: &[u8]) -> Result<SpreadsheetSpec, String> {
         } else if next.is_empty() {
             break;
         } else {
-            return Err(location("expected a comma or line ending after the field"));
+            return Err(location(if delimiter == ',' {
+                "expected a comma or line ending after the field"
+            } else {
+                "expected a semicolon or line ending after the field"
+            }));
         }
     }
     Ok(spec)
+}
+
+fn parse_unquoted(
+    field: String,
+    dialect: SpreadsheetCsvDialect,
+    check_dialect: bool,
+) -> Result<SpreadsheetCell, &'static str> {
+    let parsed = match dialect {
+        SpreadsheetCsvDialect::CommaDot => {
+            if check_dialect && field.contains(';') {
+                return Err("unquoted semicolon. Check the CSV format or quote the text field.");
+            }
+            field.parse::<f64>()
+        }
+        SpreadsheetCsvDialect::SemicolonComma => {
+            if field.contains('.') {
+                if field.parse::<f64>().is_ok() || field.contains(',') {
+                    return Err(
+                        "expected a decimal comma. Check the CSV format or quote the text field.",
+                    );
+                }
+                return Ok(SpreadsheetCell::Text(field));
+            }
+            let parsed = field.replace(',', ".").parse::<f64>();
+            if parsed.is_err() && field.contains(',') {
+                return Err("unexpected comma. Check the CSV format or quote the text field.");
+            }
+            parsed
+        }
+    };
+    match parsed {
+        Ok(number) if number.is_finite() => Ok(SpreadsheetCell::Number(number)),
+        Ok(_) => Err("expected a finite number"),
+        Err(_) => Ok(SpreadsheetCell::Text(field)),
+    }
 }
 
 fn quoted_field(mut rest: &str) -> Result<(String, &str), &'static str> {
@@ -100,6 +178,14 @@ pub fn export_spreadsheet_csv(
     spec: &SpreadsheetSpec,
     values: &BTreeMap<String, Result<f64, String>>,
 ) -> Result<String, String> {
+    export_spreadsheet_csv_with_dialect(spec, values, SpreadsheetCsvDialect::CommaDot)
+}
+
+pub fn export_spreadsheet_csv_with_dialect(
+    spec: &SpreadsheetSpec,
+    values: &BTreeMap<String, Result<f64, String>>,
+    dialect: SpreadsheetCsvDialect,
+) -> Result<String, String> {
     let mut rows = Vec::new();
     for row in 0..SPREADSHEET_ROWS {
         let cells: Vec<_> = (0..SPREADSHEET_COLUMNS)
@@ -119,18 +205,28 @@ pub fn export_spreadsheet_csv(
         .iter()
         .rposition(|row| row.iter().any(|(_, cell)| cell.is_some()))
         .map_or(0, |index| index + 1);
-    let mut csv = String::new();
+    let mut csv = match dialect {
+        SpreadsheetCsvDialect::CommaDot => String::new(),
+        // Excel uses the BOM to identify UTF-8 on direct open.
+        SpreadsheetCsvDialect::SemicolonComma => String::from('\u{feff}'),
+    };
     for row in rows.into_iter().take(height) {
         for (column, (address, cell)) in row.into_iter().take(width).enumerate() {
             if column != 0 {
-                csv.push(',');
+                csv.push(dialect.delimiter());
             }
             match cell {
                 None => {}
                 Some(SpreadsheetCell::Text(text)) => write_text(&mut csv, text),
                 Some(_) => match values.get(&address.to_string()) {
                     Some(Ok(value)) if value.is_finite() => {
-                        write!(csv, "{value}").expect("write to string")
+                        let number = value.to_string();
+                        match dialect {
+                            SpreadsheetCsvDialect::CommaDot => csv.push_str(&number),
+                            SpreadsheetCsvDialect::SemicolonComma => {
+                                csv.push_str(&number.replace('.', ","));
+                            }
+                        }
                     }
                     Some(Err(error)) => write_text(&mut csv, &format!("Error: {error}")),
                     _ => write_text(&mut csv, "Error: No current value"),

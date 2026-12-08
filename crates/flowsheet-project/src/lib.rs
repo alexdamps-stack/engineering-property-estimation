@@ -107,7 +107,10 @@ pub use results::{
     UnitResult, WetCollectionPerformance,
 };
 pub use results::{DrySolidPropertyResult, ParticlePopulationResult, RetainedLiquidStateResult};
-pub use spreadsheet_csv::{export_spreadsheet_csv, parse_spreadsheet_csv, read_spreadsheet_csv};
+pub use spreadsheet_csv::{
+    SpreadsheetCsvDialect, SpreadsheetCsvSource, export_spreadsheet_csv,
+    export_spreadsheet_csv_with_dialect, parse_spreadsheet_csv, read_spreadsheet_csv,
+};
 pub use thermo_data::{PseudoComponentInput, SpecifiedConstants};
 pub use time::format_utc;
 pub use utility::{

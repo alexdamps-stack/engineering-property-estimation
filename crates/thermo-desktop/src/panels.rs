@@ -42,6 +42,7 @@ pub(crate) use spec::columns::{
 };
 pub(crate) use spec::spreadsheet::{
     command_reason as worksheet_command_reason, execute_command as execute_worksheet_command,
+    preview_csv as preview_worksheet_csv,
 };
 use stream::stream_properties;
 pub(crate) use stream_rows::StreamTableRows;

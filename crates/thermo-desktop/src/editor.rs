@@ -16,8 +16,8 @@ use flowsheet_core::{
 use flowsheet_project::{
     ControlValveSizingBasis, CubicVariantChoice, Currency, EditInputs, EnergyStreamResult,
     FeedFractions, Fingerprint, Fingerprints, InputIssue, InventoryControlStudy, PackageSelection,
-    Project, ProjectClipboard, ResultSet, StreamResult, UnitResult, UtilityCatalog,
-    export_spreadsheet_csv, read_spreadsheet_csv, write_atomically,
+    Project, ProjectClipboard, ResultSet, SpreadsheetCsvDialect, StreamResult, UnitResult,
+    UtilityCatalog, export_spreadsheet_csv_with_dialect, write_atomically,
 };
 
 use crate::inventory_control::InventoryControlSession;
@@ -739,9 +739,22 @@ impl Editor {
         Ok(())
     }
 
-    /// Replaces one sheet after the entire CSV has been read and validated.
-    pub fn import_spreadsheet_csv(&mut self, id: UnitId, path: &Path) -> Result<(), String> {
-        let spec = read_spreadsheet_csv(path).map_err(|e| format!("CSV import failed: {e}"))?;
+    /// Opens a preview of a worksheet CSV without changing the sheet.
+    pub fn preview_spreadsheet_csv(
+        &mut self,
+        ctx: &egui::Context,
+        id: UnitId,
+        path: &Path,
+    ) -> Result<(), String> {
+        crate::panels::preview_worksheet_csv(self, ctx, id, path)
+    }
+
+    pub(crate) fn replace_spreadsheet_csv(
+        &mut self,
+        id: UnitId,
+        path: &Path,
+        spec: SpreadsheetSpec,
+    ) -> Result<(), String> {
         let count = spec.cells.len();
         self.set_spec(
             id,
@@ -767,6 +780,15 @@ impl Editor {
 
     /// Writes the sheet's current values without changing project inputs.
     pub fn export_spreadsheet_csv(&mut self, id: UnitId, path: &Path) -> Result<(), String> {
+        self.export_spreadsheet_csv_with_format(id, path, SpreadsheetCsvDialect::CommaDot)
+    }
+
+    pub(crate) fn export_spreadsheet_csv_with_format(
+        &mut self,
+        id: UnitId,
+        path: &Path,
+        dialect: SpreadsheetCsvDialect,
+    ) -> Result<(), String> {
         let fps = self.fingerprints();
         let spec = self
             .fs
@@ -786,8 +808,8 @@ impl Editor {
                 .collect();
             &preview
         };
-        let csv =
-            export_spreadsheet_csv(spec, values).map_err(|e| format!("CSV export failed: {e}"))?;
+        let csv = export_spreadsheet_csv_with_dialect(spec, values, dialect)
+            .map_err(|e| format!("CSV export failed: {e}"))?;
         write_atomically(path, csv.as_bytes()).map_err(|e| format!("CSV export failed: {e}"))?;
         self.status = Some(format!("Exported spreadsheet to {}.", path.display()));
         Ok(())
