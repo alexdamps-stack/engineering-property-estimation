@@ -275,8 +275,11 @@ remembered across restarts.
   exports retain full precision and use the selected decimal mark. The default
   CSV command uses a comma delimiter with decimal dots and a semicolon with
   decimal commas. The explicit comma and semicolon commands choose the field
-  delimiter. Worksheet CSV always uses decimal dots and comma delimiters.
-  Worksheet formulas accept typed decimal commas and store them as dots.
+  delimiter. Worksheet CSV offers comma fields with decimal dots or semicolon
+  fields with decimal commas. The initial format follows the decimal separator
+  preference. Review the import preview and choose **Replace cells** to apply
+  the import. Worksheet formulas accept typed decimal commas and store them
+  as dots.
 - The interface is in English. German interface translation remains proposed.
 
 ### 4.6 Status and error display
