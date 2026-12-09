@@ -190,6 +190,10 @@ requires TP and PH, which this pressure screen cannot provide.
 
 This workflow also records the A9 acceptance sequence.
 
+Use **File → Open example** or search for it with **Ctrl+K** to open a bundled
+reacting or solids case. Choose a case and operating mode to see the first edit
+and expected solve result. Use **Save as** to keep an editable project file.
+
 ### 4.2 Result presentation
 
 - **Messages** shows errors, warnings, and missing inputs, with filters for
@@ -197,7 +201,9 @@ This workflow also records the A9 acceptance sequence.
   effective utility profile where applicable.
 - **Stream table** shows streams as columns and quantities as rows. Quantity
   and Units stay in view when scrolling across streams. Use **Rows** to show,
-  hide, or reorder quantities. The app remembers this row layout.
+  hide, or reorder quantities. The app remembers this row layout. Total mass
+  includes the free carrier, dry solids and retained liquid. Use **Rows** to
+  show the three contributions. The molar-flow row describes free carrier only.
 - **Copy** on each results tab produces tab-separated text. Use **CSV** on the
   Stream table tab or **View → Export stream table** to save that table. The
   export preserves the visible quantity order and includes the Status row

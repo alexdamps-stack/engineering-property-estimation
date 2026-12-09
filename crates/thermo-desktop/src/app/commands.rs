@@ -117,6 +117,7 @@ macro_rules! command_ids {
 command_ids! {
     New,
     Open,
+    OpenExample,
     Save,
     SaveAs,
     Preferences,
@@ -221,6 +222,7 @@ impl CommandId {
         let (label, shortcut) = match self {
             Self::New => ("New project…", cmd(N)),
             Self::Open => ("Open…", cmd(O)),
+            Self::OpenExample => ("Open example…", None),
             Self::Save => ("Save", cmd(S)),
             Self::SaveAs => ("Save as…", shifted(S)),
             Self::Preferences => ("Preferences…", cmd(Comma)),
@@ -607,6 +609,9 @@ impl Command {
             }
             New => app.begin_project_setup(return_focus),
             Open => app.request(Pending::Open, return_focus),
+            OpenExample => {
+                app.example_picker = Some(super::examples::ExamplePicker::new(return_focus))
+            }
             Save | SaveAs => {
                 app.save(self.id == SaveAs);
             }
@@ -1095,7 +1100,7 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
         }
     }
     // Save As takes precedence when the input also matches Save.
-    for id in [SaveAs, Save, Open, New, Shortcuts] {
+    for id in [SaveAs, Save, OpenExample, Open, New, Shortcuts] {
         if app.dialog_open() || app.editing_project_properties() {
             break;
         }

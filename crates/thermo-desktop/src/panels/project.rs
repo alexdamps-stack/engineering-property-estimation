@@ -611,7 +611,47 @@ fn pure_components(ui: &mut Ui, package: &PackageSelection, units: UnitDisplay) 
         "Dataset · {} ({})",
         metadata.identifier, metadata.version
     ));
-    ui.label(format!("Source · {}", metadata.source));
+    if let Some(record) = component.terminal_reference() {
+        terminal_reference(ui, record);
+    } else {
+        ui.label(format!("Source · {}", metadata.source));
+    }
+}
+
+fn terminal_reference(ui: &mut Ui, record: &thermo_data::TerminalComponentReference) {
+    ui.label(format!(
+        "Terminal extract revision · {}",
+        thermo_data::TERMINAL_COMPONENT_DATA_VERSION,
+    ));
+    ui.strong("Pure-component constants");
+    ui.label(record.constants_source().unwrap_or("Unavailable"));
+    ui.strong("Ideal-gas heat capacity");
+    if let Some(cp) = &record.ideal_gas {
+        ui.label(cp.source().unwrap_or("Source unavailable"));
+        let [lo, _, hi] = cp.temperature_breaks_k;
+        ui.label(format!("{} · simulator range {lo}–{hi} K", cp.correlation));
+        if let Some(fit) = &cp.source_correlation {
+            let [lo, hi] = fit.temperature_range_k;
+            ui.label(format!("{} · source fit {lo}–{hi} K", fit.name));
+        }
+    } else {
+        ui.label("Unavailable");
+    }
+    ui.strong("Ideal-gas formation data");
+    if let Some(formation) = record
+        .ideal_gas
+        .as_ref()
+        .and_then(|cp| cp.formation.as_ref())
+    {
+        ui.label(formation.source().unwrap_or("Source unavailable"));
+        ui.label(format!(
+            "Reference state · {} K, {} Pa absolute",
+            formation.temperature_k, formation.pressure_pa,
+        ));
+    } else {
+        ui.label("Unavailable");
+    }
+    ui.label("Liquid and transport correlations · unavailable in this extract");
 }
 
 fn cutter_assignments(

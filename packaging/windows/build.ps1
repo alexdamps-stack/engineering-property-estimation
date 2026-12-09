@@ -51,8 +51,15 @@ try {
 
     Copy-Item $exe $stage
     Copy-Item (Join-Path $PSScriptRoot 'README.txt') $stage
-    foreach ($f in 'demonstration.flowsheet.json', 'recycle.flowsheet.json') {
+    foreach ($f in 'demonstration.flowsheet.json', 'recycle.flowsheet.json', 'kcl-brine-crystallizer.flowsheet.json') {
         Copy-Item -LiteralPath (Join-Path $root "examples\$f") -Destination $examples
+    }
+    Copy-Item -LiteralPath (Join-Path $root 'examples\stress-tests') -Destination $examples -Recurse
+    $guides = Join-Path $stage 'docs'
+    New-Item -ItemType Directory -Force -Path $guides | Out-Null
+    foreach ($f in 'calcium-looping.md', 'dry-particulate-collection.md', 'wet-particulate-collection.md',
+        'slurry-purge-treatment.md', 'solids-size-change.md', 'particle-material-streams.md') {
+        Copy-Item -LiteralPath (Join-Path $root "docs\$f") -Destination $guides
     }
     Copy-Item (Join-Path $PSScriptRoot 'NOTICE.txt') $notices
     foreach ($f in 'CoolProp-LICENSE.txt', 'Cantera-License.txt', 'thermo-LICENSE.txt') {

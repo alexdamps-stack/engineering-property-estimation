@@ -776,6 +776,9 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
         if let Some(p) = &r.provenance {
             result_value(ui, format!("Model {} ({})", p.model, p.model_version), stale);
         }
+        if let Some(kind) = kind {
+            super::solids_method::show(ui, kind);
+        }
         if let Some(looping) = r.calcium_looping {
             inspector_grid(ui, ("calcium_looping_results", id)).show(ui, |ui| {
                 for (label, value, quantity) in [

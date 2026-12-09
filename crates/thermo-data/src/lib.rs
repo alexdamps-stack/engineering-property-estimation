@@ -29,6 +29,11 @@ pub use petroleum_light_ends::{PetroleumLightEnd, petroleum_light_end};
 pub mod enrtl;
 pub mod if97;
 mod local_catalog;
+mod terminal;
+pub use terminal::{
+    TerminalComponentReference, TerminalFormationReference, TerminalHeatCapacityFit,
+    TerminalIdealGasReference,
+};
 pub mod mea_pressure_screen;
 pub use local_catalog::{
     CatalogConcentrationBasis, CatalogEquilibrium, CatalogKinetics, CatalogRateBasis,
@@ -124,6 +129,13 @@ pub struct IdealGasProperties {
 }
 
 impl Component {
+    /// Property-family provenance for components from the terminal extract.
+    pub fn terminal_reference(&self) -> Option<&'static TerminalComponentReference> {
+        (self.0.extension == Extension::Terminal)
+            .then(|| terminal::reference(self.id()))
+            .flatten()
+    }
+
     pub fn id(&self) -> &str {
         &self.0.id
     }
@@ -359,9 +371,7 @@ impl ComponentDatabase {
                     Extension::FlueGas,
                 )?);
                 components.extend(Self::from_extract(
-                    include_str!(
-                        "../../../data/source-extracts/components-terminal.provisional.json"
-                    ),
+                    terminal::EXTRACT,
                     TERMINAL_COMPONENT_DATA_VERSION,
                     Extension::Terminal,
                 )?);
