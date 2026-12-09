@@ -291,6 +291,33 @@ impl GroupSpec for ColumnSpec {
     }
 }
 
+struct ColumnWarmStart {
+    active: Vec<usize>,
+    variables: Vec<f64>,
+}
+
+// Both starts go through the complete unit acceptance checks. Return the
+// cold error if both fail, preserving the regular initialization diagnostics.
+fn solve_with_warm_start<T>(
+    ctx: &CalcContext<'_>,
+    active: &[usize],
+    solve: impl FnOnce(Vec<f64>) -> Result<(Vec<f64>, T), String>,
+    cold: impl FnOnce() -> Result<(Vec<f64>, T), String>,
+) -> Result<T, String> {
+    let (variables, result) = match ctx.warm_start::<ColumnWarmStart>() {
+        Some(start) if start.active == active => match solve(start.variables.clone()) {
+            Ok(accepted) => accepted,
+            Err(_) => cold()?,
+        },
+        _ => cold()?,
+    };
+    ctx.save_warm_start(|| ColumnWarmStart {
+        active: active.to_vec(),
+        variables,
+    });
+    Ok(result)
+}
+
 /// Calculates a column unit.
 pub(crate) fn calculate(
     _kind: UnitKind,

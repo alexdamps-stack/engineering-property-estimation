@@ -85,6 +85,45 @@ pub fn distillation(trays: u16) -> Project {
     project
 }
 
+/// Return 20% of the specified column's distillate to its feed stage.
+pub fn distillation_recycle() -> Project {
+    let mut project = distillation(6);
+    let fs = &mut project.flowsheet;
+    let column = fs
+        .units()
+        .find(|u| u.kind == UnitKind::DistillationColumn)
+        .unwrap();
+    let UnitSpec::Columns(ColumnSpec::Distillation(mut spec)) = column.spec.clone() else {
+        unreachable!("benchmark distillation specifications");
+    };
+    let column = column.id;
+    spec.feeds = 2;
+    spec.feed_stages.push(4);
+    assert!(fs.set_spec(column, UnitSpec::Columns(ColumnSpec::Distillation(spec))));
+    let overhead = fs
+        .streams()
+        .find(|s| s.from == PortRef::new(column, 0))
+        .unwrap()
+        .id;
+    let overhead = fs.disconnect(overhead).unwrap();
+    let splitter = fs.add_unit(UnitKind::Splitter);
+    assert!(fs.set_spec(
+        splitter,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.2)
+        }
+    ));
+    let recycle = fs.add_unit(UnitKind::RecycleBlock);
+    fs.connect(overhead.from, PortRef::new(splitter, 0))
+        .unwrap();
+    fs.connect(PortRef::new(splitter, 2), overhead.to).unwrap();
+    fs.connect(PortRef::new(splitter, 1), PortRef::new(recycle, 0))
+        .unwrap();
+    fs.connect(PortRef::new(recycle, 1), PortRef::new(column, 5))
+        .unwrap();
+    project
+}
+
 /// The nitrogen/CO2 water wash used by the rate-based limiting-behavior test.
 pub fn rate_based() -> Project {
     let mut project = project(

@@ -166,6 +166,25 @@ vocabulary to new models and flowsheet packages. They cover the required
 interface, the capability matrix of the unit operations, consistency, provenance
 and verification.
 
+## Recycle initialization
+
+Each recycle convergence run may reuse an accepted rigorous distillation or
+absorber profile from an earlier pass of that run. It stores the
+profile by unit ID with the effective specification. The package and ordered
+component identities are fixed for the run, and the active component set and
+effective specification must match before the profile can be used. This also
+covers petroleum fractionators with fixed specifications. Fractionators with
+nested curve or standard-volume targets keep their regular initialization.
+
+A profile supplies starting variables for the current feed state. The unit
+runs its usual residual, phase, product and equipment checks and retries with
+its regular initialization if the profile is incompatible or the warm
+calculation fails. All recycle update methods use the same path and retain
+their convergence and final balance criteria. A prior profile may change
+Newton iterates, recycle pass counts and rounded results within the existing
+numerical tolerances. Independent solves and Adjust and Balance trials start
+without profiles and discard them when their recycle runs end.
+
 ## Liquid density and caloric coupling
 
 The initial cubic-model baseline is **untranslated PR/PR-BM density from its own
