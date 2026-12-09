@@ -17,7 +17,7 @@ use flowsheet_project::{SpreadsheetCsvDialect, SpreadsheetCsvSource};
 
 use crate::app::commands::{CommandId, WorksheetAction};
 use crate::dialog_focus;
-use crate::editor::{Editor, Selection, edit_field};
+use crate::editor::{Editor, FeedbackAction, Selection, edit_field};
 use crate::panels::numeric_readout;
 use crate::panels::stream_table::{finish_row, set_cell_role};
 use crate::symbols::Theme;
@@ -169,18 +169,16 @@ fn show_csv_dialog(ui: &Ui, ed: &mut Editor, id: UnitId) {
                 SpreadsheetCsvDialect::CommaDot => import.comma,
                 SpreadsheetCsvDialect::SemicolonComma => import.semicolon,
             };
-            if let Err(error) =
-                spec.and_then(|spec| ed.replace_spreadsheet_csv(id, &import.path, spec))
-            {
-                ed.status = Some(error);
+            let result = spec.and_then(|spec| ed.replace_spreadsheet_csv(id, &import.path, spec));
+            if let Err(error) = result {
+                ed.report_action(FeedbackAction::ImportSpreadsheet, Err(error));
             }
         } else if let Some(path) = rfd::FileDialog::new()
             .add_filter("CSV", &["csv"])
             .set_file_name("spreadsheet.csv")
             .save_file()
-            && let Err(error) = ed.export_spreadsheet_csv_with_format(id, &path, pending.format)
         {
-            ed.status = Some(error);
+            let _ = ed.export_spreadsheet_csv_with_format(id, &path, pending.format);
         }
     }
     if confirmed || dialog.inner || dialog.should_close() {

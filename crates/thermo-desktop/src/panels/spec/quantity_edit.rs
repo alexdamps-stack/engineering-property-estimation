@@ -28,6 +28,34 @@ struct Field {
     quantity: Quantity,
     units: UnitDisplay,
     molar: bool,
+    integer: Option<(u16, u16)>,
+}
+
+pub(super) fn stage(
+    ui: &mut Ui,
+    label: Id,
+    value: &mut u16,
+    min: u16,
+    max: u16,
+) -> (Response, Option<String>) {
+    let field = Field {
+        quantity: Quantity::Factor,
+        units: UnitDisplay::default(),
+        molar: false,
+        integer: Some((min, max)),
+    };
+    let mut numeric = Some(f64::from(*value));
+    let control = field.show_control(ui, &mut numeric, 0.0, false);
+    *value = numeric.expect("stage is always present") as u16;
+    let response = control.response.labelled_by(label);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if let Some(error) = &control.error {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(error));
+    }
+    (response, control.error)
 }
 
 pub(super) fn input(
@@ -43,6 +71,7 @@ pub(super) fn input(
         quantity,
         units,
         molar: false,
+        integer: None,
     }
     .show(ui, label, value, placeholder, focus)
 }
@@ -58,6 +87,7 @@ pub(in crate::panels) fn mole_fraction(
         quantity: Quantity::Fraction,
         units,
         molar: true,
+        integer: None,
     }
     .show(ui, label, &mut value, *si, false)
     .0;
@@ -115,6 +145,22 @@ impl Field {
     }
 
     fn parse(self, draft: &Draft) -> Result<f64, String> {
+        if let Some((min, max)) = self.integer {
+            return draft
+                .text
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|value| (min..=max).contains(value))
+                .map(f64::from)
+                .ok_or_else(|| {
+                    if min == max {
+                        format!("Enter whole-number stage {min}.")
+                    } else {
+                        format!("Enter a whole-number stage from {min} to {max}.")
+                    }
+                });
+        }
         if let Some((text, parsed)) = &draft.redisplayed
             && draft.text == *text
         {
@@ -128,6 +174,9 @@ impl Field {
     }
 
     fn text(self, si: f64) -> String {
+        if self.integer.is_some() {
+            return si.to_string();
+        }
         let shown = self.units.si_to_display(self.quantity, si);
         self.units.decimal().format(format!("{shown:?}"))
     }
@@ -161,26 +210,52 @@ impl Field {
                 }
                 draft
             });
-        let min = self.units.display_min(self.quantity);
-        let max = self.units.display_max(self.quantity);
-        let speed = self.units.drag_speed(self.quantity);
-        let size = vec2(NUMBER_WIDTH, ui.spacing().interact_size.y);
+        let (min, max, speed, step, size) = if let Some((min, max)) = self.integer {
+            (
+                f64::from(min),
+                f64::from(max),
+                0.05,
+                1.0,
+                ui.spacing().interact_size,
+            )
+        } else {
+            let speed = self.units.drag_speed(self.quantity);
+            (
+                self.units.display_min(self.quantity),
+                self.units.display_max(self.quantity),
+                speed,
+                speed,
+                vec2(NUMBER_WIDTH, ui.spacing().interact_size.y),
+            )
+        };
+        let setting_stage = self.integer.is_some()
+            && ui.input(|input| {
+                [Action::SetValue, Action::Increment, Action::Decrement]
+                    .into_iter()
+                    .any(|action| input.num_accesskit_action_requests(id, action) > 0)
+            });
         if let Some(si) = original
             && !focused
             && existing.is_none()
+            && !setting_stage
         {
             // egui provides the bounded drag interaction. Focused edits
             // use our text draft and never reach DragValue's clamping parser.
             let mut shown = self.units.si_to_display(self.quantity, si);
-            let response = ui.add(
-                DragValue::new(&mut shown)
-                    .min_size(size)
-                    .speed(speed)
-                    .range(min..=max)
-                    .max_decimals(if self.molar { 12 } else { 6 })
-                    .clamp_existing_to_range(false),
-            );
+            let drag = DragValue::new(&mut shown)
+                .min_size(size)
+                .speed(speed)
+                .range(min..=max)
+                .clamp_existing_to_range(false);
+            let response = ui.add(if self.integer.is_some() {
+                drag.fixed_decimals(0)
+            } else {
+                drag.max_decimals(if self.molar { 12 } else { 6 })
+            });
             if response.changed() {
+                if self.integer.is_some() {
+                    shown = shown.round();
+                }
                 let si = self.units.display_to_si(self.quantity, shown);
                 if (min..=max).contains(&shown) && si.is_finite() {
                     *value = Some(si);
@@ -210,7 +285,7 @@ impl Field {
                 String::new()
             })
             .min_size(size)
-            .desired_width(NUMBER_WIDTH)
+            .desired_width(size.x)
             .align(ui.layout().align2())
             .font(ui.style().drag_value_text_style.clone())
             .return_key(None)
@@ -246,7 +321,7 @@ impl Field {
                 })
                 .or_else(|| {
                     let shown = self.units.si_to_display(self.quantity, original?);
-                    (steps != 0.0).then(|| (shown + speed * steps).clamp(min, max))
+                    (steps != 0.0).then(|| (shown + step * steps).clamp(min, max))
                 })
         });
         if let Some(shown) = adjustment {
@@ -295,7 +370,7 @@ impl Field {
             if let Some(si) = *value {
                 let shown = self.units.si_to_display(self.quantity, si);
                 node.set_numeric_value(shown);
-                node.set_numeric_value_step(speed);
+                node.set_numeric_value_step(step);
                 if shown < max {
                     node.add_action(Action::Increment);
                 }

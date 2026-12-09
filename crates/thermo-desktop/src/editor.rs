@@ -109,6 +109,52 @@ pub struct Failure {
     pub completed_at_unix_s: Option<u64>,
 }
 
+impl Failure {
+    pub(crate) fn currency(&self, fps: &Fingerprints) -> Currency {
+        if self.inputs == fps.combined() {
+            Currency::Current
+        } else {
+            Currency::Stale
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FeedbackAction {
+    General,
+    Open,
+    Save,
+    Connect,
+    UtilityService(StreamId),
+    UtilityProfile(StreamId),
+    ImportSpreadsheet,
+    ExportSpreadsheet,
+    ExportStreamTable,
+}
+
+impl FeedbackAction {
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::General => "last action",
+            Self::Open => "open project",
+            Self::Save => "save project",
+            Self::Connect => "connection",
+            Self::UtilityService(id) => return format!("{id} utility service"),
+            Self::UtilityProfile(id) => return format!("{id} utility profile"),
+            Self::ImportSpreadsheet => "spreadsheet import",
+            Self::ExportSpreadsheet => "spreadsheet export",
+            Self::ExportStreamTable => "stream table export",
+        }
+        .into()
+    }
+}
+
+pub(crate) struct ActionFeedback {
+    pub action: FeedbackAction,
+    pub message: String,
+    pub is_error: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SolveActivity {
     Started,
@@ -220,6 +266,7 @@ pub struct Editor {
     pub(crate) refit_on_resize: bool,
     /// Last user-facing status message (e.g. a rejected connection).
     pub status: Option<String>,
+    pub(crate) action_feedback: Vec<ActionFeedback>,
     /// Screen rectangle of the canvas in the last frame (used by UI tests to
     /// convert drawing coordinates to pointer positions).
     pub canvas_rect: Rect,
@@ -270,6 +317,7 @@ impl Default for Editor {
             fit_requested: false,
             refit_on_resize: false,
             status: None,
+            action_feedback: Vec::new(),
             canvas_rect: Rect::NOTHING,
             job: None,
             solve_activity: None,
@@ -773,6 +821,20 @@ impl Editor {
         Ok(())
     }
 
+    pub(crate) fn report_action(
+        &mut self,
+        action: FeedbackAction,
+        outcome: Result<String, String>,
+    ) {
+        let is_error = outcome.is_err();
+        let message = outcome.unwrap_or_else(|error| error);
+        self.action_feedback.push(ActionFeedback {
+            action,
+            message,
+            is_error,
+        });
+    }
+
     /// Opens a project file. On failure the current project is unchanged.
     pub fn open_path(&mut self, path: &Path) -> Result<(), String> {
         let project = Project::load(path)
@@ -816,7 +878,10 @@ impl Editor {
             None,
         )
         .map_err(|e| format!("CSV import failed: {e}"))?;
-        self.status = Some(format!("Imported {count} cells from {}.", path.display()));
+        self.report_action(
+            FeedbackAction::ImportSpreadsheet,
+            Ok(format!("Imported {count} cells from {}.", path.display())),
+        );
         Ok(())
     }
 
@@ -843,6 +908,22 @@ impl Editor {
         path: &Path,
         dialect: SpreadsheetCsvDialect,
     ) -> Result<(), String> {
+        let result = self.write_spreadsheet_csv(id, path, dialect);
+        self.report_action(
+            FeedbackAction::ExportSpreadsheet,
+            result
+                .clone()
+                .map(|()| format!("Exported spreadsheet to {}.", path.display())),
+        );
+        result
+    }
+
+    fn write_spreadsheet_csv(
+        &mut self,
+        id: UnitId,
+        path: &Path,
+        dialect: SpreadsheetCsvDialect,
+    ) -> Result<(), String> {
         let fps = self.fingerprints();
         let spec = self
             .fs
@@ -864,9 +945,7 @@ impl Editor {
         };
         let csv = export_spreadsheet_csv_with_dialect(spec, values, dialect)
             .map_err(|e| format!("CSV export failed: {e}"))?;
-        write_atomically(path, csv.as_bytes()).map_err(|e| format!("CSV export failed: {e}"))?;
-        self.status = Some(format!("Exported spreadsheet to {}.", path.display()));
-        Ok(())
+        write_atomically(path, csv.as_bytes()).map_err(|e| format!("CSV export failed: {e}"))
     }
 
     /// Records the serialized project at the last save or open and drops the
@@ -1040,6 +1119,7 @@ impl Editor {
             f.unit == Some(id)
                 && f.unit_fingerprint.is_some()
                 && f.unit_fingerprint == fps.units.get(&id).copied()
+                && f.currency(fps) == Currency::Current
         })
     }
 
@@ -1164,7 +1244,6 @@ impl Editor {
         self.last_attempt = Some(inputs.combined());
         self.job = Some(SolveJob::spawn(project, package, inputs, repaint));
         self.solve_activity = Some(SolveActivity::Started);
-        self.status = None;
     }
 
     /// Cancels a running solve. The result, if it still arrives, is discarded
@@ -1178,9 +1257,6 @@ impl Editor {
         if let Some(job) = self.job.take() {
             job.cancel();
             self.solve_activity = Some(SolveActivity::Cancelled);
-            self.status = Some(
-                "Calculation cancelled; no results were changed. Press F5 to solve again.".into(),
-            );
         }
     }
 
@@ -1207,11 +1283,9 @@ impl Editor {
                 self.result_revision = self.result_revision.wrapping_add(1);
                 self.result_components = None;
                 self.failure = None;
-                self.status = None;
             }
             SolveOutcome::Failed(f, _) if f.cancelled => {
                 self.solve_activity = Some(SolveActivity::Cancelled);
-                self.status = Some(f.message);
             }
             // The worker solved a snapshot. A deleted unit has no place in
             // the current project to report its failure.
@@ -1220,7 +1294,6 @@ impl Editor {
             }
             SolveOutcome::Failed(f, completed_at_unix_s) => {
                 self.solve_activity = Some(SolveActivity::Failed);
-                self.status = None;
                 self.failure = Some(Failure {
                     unit: f.unit,
                     field: f.field,
@@ -1558,7 +1631,7 @@ mod tests {
         assert!(ed.is_solving());
         ed.cancel_solve();
         assert!(!ed.is_solving());
-        assert!(ed.status.as_deref().unwrap().contains("cancelled"));
+        assert!(matches!(ed.solve_activity, Some(SolveActivity::Cancelled)));
     }
 
     #[test]
@@ -1571,7 +1644,7 @@ mod tests {
         ed.cancel_solve();
         ed.auto_solve_if_due(None);
         assert!(!ed.is_solving(), "cancel must not restart at once");
-        assert!(ed.status.as_deref().unwrap().contains("F5"));
+        assert!(matches!(ed.solve_activity, Some(SolveActivity::Cancelled)));
         let valve = ed
             .fs
             .units()

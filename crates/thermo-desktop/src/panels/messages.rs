@@ -28,6 +28,10 @@ pub(crate) enum MessageTarget {
 }
 
 impl Message {
+    fn earlier_failure(&self) -> bool {
+        self.status == ItemStatus::Failed && self.currency == Some(Currency::Stale)
+    }
+
     pub(crate) fn display_status(&self) -> ItemStatus {
         if self.currency == Some(Currency::Stale) {
             ItemStatus::Stale
@@ -196,6 +200,9 @@ impl MessageFilter {
     }
 
     fn includes(self, message: &Message) -> bool {
+        if message.earlier_failure() {
+            return self.errors;
+        }
         match MessageSeverity::of(message.display_status()) {
             MessageSeverity::Error => self.errors,
             MessageSeverity::Warning => self.warnings,
@@ -211,6 +218,7 @@ pub(crate) fn messages_tsv(items: &[Message], filter: MessageFilter) -> String {
     for item in items.iter().filter(|item| filter.includes(item)) {
         let status = match item.currency {
             Some(Currency::Current) => "Current",
+            Some(Currency::Stale) if item.earlier_failure() => "Earlier attempt",
             Some(Currency::Stale) => "Stale (recalculate)",
             _ => "",
         };
@@ -271,12 +279,13 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
         });
     }
     if let Some(f) = &ed.failure {
+        let currency = f.currency(&fps);
         out.push(Message {
             unit: f.unit,
             target: f.field.map(MessageTarget::Specification),
             module_target: f.module_target,
             status: ItemStatus::Failed,
-            currency: None,
+            currency: Some(currency),
             text: format!("Solve failed: {}", f.message),
         });
     }
@@ -443,6 +452,9 @@ pub(super) fn messages(
                 let status = m.display_status();
                 let (glyph, label, color) = status_style(status, &theme);
                 let text = match status {
+                    ItemStatus::Stale if m.earlier_failure() => {
+                        format!("{glyph} Earlier attempt · {}", m.text)
+                    }
                     ItemStatus::Solved | ItemStatus::Warning | ItemStatus::Stale => {
                         format!("{glyph} {label} · {}", m.text)
                     }
