@@ -14,10 +14,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - run: cargo test --locked -p thermo-desktop --test ui capture_ordered_continuation_preview -- --ignored --nocapture
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: flowsheet-study-screenshots
           path: study-screenshots/*.png
-          if-no-files-found: error
+          if-no-files-found: warn

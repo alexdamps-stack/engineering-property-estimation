@@ -76,7 +76,6 @@ impl RequestContext {
 struct CommittedPoint {
     index: usize,
     plan: PlanIdentity,
-    #[serde(flatten)]
     evaluation: Evaluation,
 }
 
