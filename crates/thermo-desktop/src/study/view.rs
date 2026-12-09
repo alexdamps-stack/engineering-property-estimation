@@ -5,7 +5,7 @@ use results::Run;
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::Ordering};
 
-use egui::{ComboBox, Context, Grid, Ui, Window};
+use egui::{ComboBox, Context, Grid, ScrollArea, TextEdit, Ui, Window};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use crate::editor::Editor;
@@ -33,18 +33,23 @@ pub(crate) struct Studies {
 
 struct Draft {
     explicit: bool,
-    inputs: Vec<Input>,
+    inputs: Vec<InputDraft>,
     outputs: Vec<Output>,
     unit: Option<UnitId>,
     output_stream: Option<StreamId>,
-    start: String,
-    end: String,
     count: String,
-    cases: String,
+    case_count: usize,
     timeout: String,
     workers: usize,
     ordered: bool,
     on_failure: OnFailure,
+}
+
+struct InputDraft {
+    key: Input,
+    start: String,
+    end: String,
+    cells: Vec<String>,
 }
 
 impl Default for Draft {
@@ -55,10 +60,8 @@ impl Default for Draft {
             outputs: vec![],
             unit: None,
             output_stream: None,
-            start: String::new(),
-            end: String::new(),
             count: "5".into(),
-            cases: String::new(),
+            case_count: 1,
             timeout: "120".into(),
             workers: serial_workers(),
             ordered: false,
@@ -193,7 +196,7 @@ impl Studies {
                         &mut self.flowsheet_draft
                     };
                     let mode = draft.study_mode(self.property);
-                    let rows = draft.plan(ui, mode);
+                    let rows = draft.plan(ui, mode, (!self.property).then_some(editor));
                     let ready = rows.as_ref().is_ok_and(|_| !draft.outputs.is_empty());
                     let start_label = if mode.is_independent() {
                         "Run independent points"
@@ -338,7 +341,8 @@ impl Studies {
             let input_values = draft
                 .inputs
                 .iter()
-                .map(|&input| {
+                .map(|draft| {
+                    let input = draft.key;
                     input_value(&snapshot.flowsheet, input).ok_or_else(|| {
                         format!(
                             "{} is unavailable or owned by another specification.",
@@ -364,9 +368,9 @@ impl Studies {
             inputs: draft
                 .inputs
                 .iter()
-                .map(|&key| Binding {
-                    key,
-                    label: input_label(key, Some(editor)),
+                .map(|draft| Binding {
+                    key: draft.key,
+                    label: input_label(draft.key, Some(editor)),
                 })
                 .collect(),
             outputs: draft
@@ -542,12 +546,17 @@ impl Draft {
         let limit = if self.explicit { MAX_INPUTS } else { 1 };
         if ui
             .add_enabled(
-                self.inputs.len() < limit && !self.inputs.contains(&key),
+                self.inputs.len() < limit && !self.inputs.iter().any(|input| input.key == key),
                 egui::Button::new(label),
             )
             .clicked()
         {
-            self.inputs.push(key);
+            self.inputs.push(InputDraft {
+                key,
+                start: String::new(),
+                end: String::new(),
+                cells: vec![String::new(); self.case_count],
+            });
             ui.close();
         }
     }
@@ -567,12 +576,14 @@ impl Draft {
 
     fn bindings(&mut self, ui: &mut Ui, editor: Option<&Editor>) {
         let mut remove_input = None;
-        for (index, &input) in self.inputs.iter().enumerate() {
-            let label = input_label(input, editor);
-            ui.push_id(("study_input", index), |ui| {
+        for (index, input) in self.inputs.iter().enumerate() {
+            let label = input_label(input.key, editor);
+            ui.push_id(("study_input", input.key), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!("Input {}  {label}", index + 1));
-                    if ui.button("Remove input").clicked() {
+                    ui.label(&label);
+                    let remove = ui.button("Remove input");
+                    name_control(ui, &remove, format!("Remove input {label}"));
+                    if remove.clicked() {
                         remove_input = Some(index);
                     }
                 })
@@ -598,32 +609,108 @@ impl Draft {
         }
     }
 
-    fn plan(&mut self, ui: &mut Ui, mode: StudyMode) -> Result<Vec<Vec<Option<f64>>>, String> {
-        let rows = if self.explicit {
-            let label = ui.label("Case rows in input order");
-            ui.label("Enter comma-separated values, one case per line. Use a decimal point. Leave a field empty or enter baseline to keep its captured value.");
-            ui.add(
-                egui::TextEdit::multiline(&mut self.cases)
-                    .desired_rows(4)
-                    .desired_width(410.0),
-            )
-            .labelled_by(label.id);
-            cases(&self.cases, self.inputs.len())
-        } else {
-            Grid::new("study_grid").show(ui, |ui| {
-                text_row(ui, "Start", &mut self.start);
-                text_row(ui, "End", &mut self.end);
-                text_row(ui, "Point count", &mut self.count);
+    fn case_rows(
+        &mut self,
+        ui: &mut Ui,
+        editor: Option<&Editor>,
+    ) -> Result<Vec<Vec<Option<f64>>>, String> {
+        ui.label("Leave a cell blank to use its captured baseline value.");
+        let labels: Vec<_> = self
+            .inputs
+            .iter()
+            .map(|input| input_label(input.key, editor))
+            .collect();
+        let mut remove_row = None;
+        ScrollArea::horizontal()
+            .id_salt("case_inputs")
+            .show(ui, |ui| {
+                Grid::new("study_cases").striped(true).show(ui, |ui| {
+                    ui.strong("Case");
+                    for label in &labels {
+                        ui.strong(label);
+                    }
+                    ui.label("");
+                    ui.end_row();
+                    for index in 0..self.case_count {
+                        let case = index + 1;
+                        ui.label(case.to_string());
+                        for (input, label) in self.inputs.iter_mut().zip(&labels) {
+                            let response = ui.add(
+                                TextEdit::singleline(&mut input.cells[index])
+                                    .id_salt(("case_cell", input.key, index))
+                                    .hint_text("Baseline")
+                                    .desired_width(115.0),
+                            );
+                            name_control(ui, &response, format!("Case {case} · {label}"));
+                        }
+                        ui.push_id(index, |ui| {
+                            let remove = ui
+                                .add_enabled(self.case_count > 1, egui::Button::new("Remove case"));
+                            name_control(ui, &remove, format!("Remove case {case}"));
+                            if remove.clicked() {
+                                remove_row = Some(index);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
             });
-            number(&self.start, "Grid start").and_then(|start| {
-                let end = number(&self.end, "Grid end")?;
-                let count = self
-                    .count
-                    .trim()
-                    .parse()
-                    .map_err(|_| "Enter a whole point count.")?;
-                grid(start, end, count)
+        if let Some(index) = remove_row {
+            self.case_count -= 1;
+            for input in &mut self.inputs {
+                input.cells.remove(index);
+            }
+        }
+        if ui
+            .add_enabled(self.case_count < MAX_POINTS, egui::Button::new("Add case"))
+            .clicked()
+        {
+            self.case_count += 1;
+            for input in &mut self.inputs {
+                input.cells.push(String::new());
+            }
+        }
+        (0..self.case_count)
+            .map(|index| {
+                self.inputs
+                    .iter()
+                    .zip(&labels)
+                    .map(|(input, label)| {
+                        case_value(&input.cells[index])
+                            .map_err(|error| format!("Case {}, {label}. {error}", index + 1))
+                    })
+                    .collect()
             })
+            .collect()
+    }
+
+    fn plan(
+        &mut self,
+        ui: &mut Ui,
+        mode: StudyMode,
+        editor: Option<&Editor>,
+    ) -> Result<Vec<Vec<Option<f64>>>, String> {
+        let rows = match self.inputs.as_mut_slice() {
+            [] => Err("Add an input to plan the study.".into()),
+            _ if self.explicit => self.case_rows(ui, editor),
+            [input] => {
+                ui.label(format!("Grid input · {}", input_label(input.key, editor)));
+                Grid::new(("study_grid", input.key)).show(ui, |ui| {
+                    text_row(ui, "Start", &mut input.start);
+                    text_row(ui, "End", &mut input.end);
+                    text_row(ui, "Point count", &mut self.count);
+                });
+                number(&input.start, "Grid start").and_then(|start| {
+                    let end = number(&input.end, "Grid end")?;
+                    let count = self
+                        .count
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Enter a whole point count.")?;
+                    grid(start, end, count)
+                })
+            }
+            _ => Err("Select one input for a linear grid.".into()),
         };
         Grid::new("study_execution").show(ui, |ui| {
             let timeout_label = if mode.is_independent() {
@@ -643,10 +730,6 @@ impl Draft {
                 ui.end_row();
             }
         });
-        if self.inputs.is_empty() {
-            ui.label("Add an input to plan the study.");
-            return Err("Select an input.".into());
-        }
         if self.outputs.is_empty() {
             ui.label("Add at least one output.");
         }
@@ -664,6 +747,11 @@ impl Draft {
 
 fn root() -> Option<PathBuf> {
     eframe::storage_dir("thermo-desktop").map(|dir| dir.join("studies"))
+}
+
+fn name_control(ui: &Ui, response: &egui::Response, label: String) {
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(label));
 }
 
 fn text_row(ui: &mut Ui, label: &str, value: &mut String) {

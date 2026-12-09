@@ -1,11 +1,11 @@
-use flowsheet_project::{Fingerprint, MAX_PROJECT_FILE_BYTES, recycle_study_support};
+use flowsheet_project::recycle_study_support;
 
 use super::*;
 
 #[cfg(test)]
 mod tests;
 
-const PIN: &str = "ordered-plan.json";
+pub(super) const PIN: &str = "ordered-plan.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct PlanIdentity {
@@ -28,21 +28,11 @@ impl PlanIdentity {
         dir: &Path,
         manifest: &Manifest,
     ) -> Result<(Project, PreparedPackage), String> {
-        let bytes = read_bytes(&dir.join(BASELINE), MAX_PROJECT_FILE_BYTES)?;
-        if digest(&bytes) != self.baseline {
-            return Err("The captured flowsheet snapshot changed.".into());
-        }
+        let bytes = baseline_bytes(dir, self.baseline)?;
         let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
         let project = Project::from_json(text).map_err(|error| error.to_string())?;
         load_flowsheet(manifest, project)
     }
-}
-
-// Pin the actual captured bytes, including project settings outside the result fingerprint.
-fn digest(bytes: &[u8]) -> Fingerprint {
-    Fingerprint(bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    }))
 }
 
 pub(super) fn pin(dir: &Path, manifest: &[u8]) -> Result<(), String> {
@@ -87,37 +77,42 @@ struct Progress {
 }
 
 impl Progress {
-    fn read(
-        dir: &Path,
-        manifest: &Manifest,
-        plan: PlanIdentity,
-        verify_complete_prefix: bool,
-    ) -> Result<Self, String> {
+    fn read(dir: &Path, manifest: &Manifest, plan: PlanIdentity) -> Result<Self, String> {
         let mut progress = Self::default();
-        for index in 0..manifest.rows.len() {
+        // Find the last committed point first so points appended during inspection
+        // cannot make an earlier lookup look like a hole in the checkpoint.
+        let mut count = 0;
+        for index in (0..manifest.rows.len()).rev() {
+            if point_path(dir, index)
+                .try_exists()
+                .map_err(|error| error.to_string())?
+            {
+                count = index + 1;
+                break;
+            }
+        }
+        for index in 0..count {
             let path = point_path(dir, index);
             if !path.try_exists().map_err(|error| error.to_string())? {
-                if !verify_complete_prefix {
-                    // A viewer may open the run while another process is committing points.
-                    break;
-                }
-                continue;
+                return Err(format!(
+                    "Missing ordered checkpoint for point {}.",
+                    index + 1
+                ));
             }
             let record: CommittedPoint = read(&path)?;
             let point = &record.evaluation.point;
             let expected = progress.start();
-            if index != progress.points.len()
-                || record.index != index
+            if record.index != index
                 || record.plan != plan
                 || progress.stopped(manifest.mode)
-                || point.attempts.is_empty()
+                || !point.matches_plan(manifest, index)
                 || point.attempts[0].start != Some(expected)
                 || point.attempts.iter().any(|attempt| {
                     attempt.status == Status::Cancelled
                         || !matches!(attempt.start, Some(AttemptStart::Baseline))
                             && attempt.start != Some(expected)
                 })
-                || record.evaluation.seed.is_some() && point.status() != Status::Solved
+                || record.evaluation.seed.is_some() && !point.converged()
             {
                 return Err(format!(
                     "Ordered checkpoint for point {} is inconsistent.",
@@ -146,16 +141,19 @@ impl Progress {
             StudyMode::OrderedContinuation {
                 on_failure: OnFailure::Stop
             }
-        ) && self
-            .points
-            .last()
-            .is_some_and(|point| point.status() != Status::Solved)
+        ) && self.points.last().is_some_and(|point| !point.converged())
     }
 }
 
-pub(in crate::study) fn load_points(dir: &Path, manifest: &Manifest) -> Result<Vec<Point>, String> {
-    let identity = read(&dir.join(PIN))?;
-    Ok(Progress::read(dir, manifest, identity, false)?.points)
+pub(super) fn load_points(
+    dir: &Path,
+    manifest: &Manifest,
+    selected: Fingerprint,
+) -> Result<Vec<Point>, String> {
+    let identity: PlanIdentity = read(&dir.join(PIN))?;
+    verify_manifest(dir, selected, identity.manifest)?;
+    baseline_bytes(dir, identity.baseline)?;
+    Ok(Progress::read(dir, manifest, identity)?.points)
 }
 
 pub(super) fn coordinate(
@@ -218,7 +216,15 @@ fn coordinate_with_worker(
     identity.check_manifest(dir, manifest)?;
     let (project, _) = identity.load_project(dir, manifest)?;
     recycle_study_support(&project)?;
-    let progress = Progress::read(dir, manifest, identity, true)?;
+    let progress = Progress::read(dir, manifest, identity)?;
+    if let Some(expected) = prior.and_then(|summary| summary.committed_points)
+        && progress.points.len() < expected
+    {
+        return Err(format!(
+            "Missing ordered checkpoint for point {}.",
+            progress.points.len() + 1
+        ));
+    }
     let mut run = OrderedRun {
         dir,
         manifest,
@@ -239,6 +245,7 @@ fn coordinate_with_worker(
         &|index, number, seed| {
             let request = Request {
                 index,
+                independent: None,
                 ordered: Some(RequestContext {
                     identity,
                     seed: seed.cloned(),
@@ -271,6 +278,7 @@ impl OrderedRun<'_> {
             &RunSummary {
                 status: RunStatus::Interrupted,
                 elapsed_ms: Some(elapsed),
+                committed_points: None,
             },
         )?;
         let status = loop {
@@ -279,12 +287,7 @@ impl OrderedRun<'_> {
             }
             let index = self.progress.points.len();
             if index == self.manifest.rows.len() {
-                break if self
-                    .progress
-                    .points
-                    .iter()
-                    .any(|point| point.status() != Status::Solved)
-                {
+                break if self.progress.points.iter().any(|point| !point.converged()) {
                     RunStatus::CompletedWithFailures
                 } else {
                     RunStatus::Completed
@@ -320,6 +323,7 @@ impl OrderedRun<'_> {
         let summary = RunSummary {
             status,
             elapsed_ms: Some(elapsed.saturating_add(elapsed_ms)),
+            committed_points: Some(self.progress.points.len()),
         };
         write(&status_path, &summary)?;
         Ok(summary)
@@ -361,7 +365,7 @@ fn solve_ordered_point(
         (evaluation, _) = run(AttemptStart::Baseline, None)?;
     }
     evaluation.point.attempts = attempts;
-    if evaluation.point.status() != Status::Solved {
+    if !evaluation.point.converged() {
         evaluation.seed = None;
     }
     Ok(evaluation)
