@@ -87,6 +87,8 @@ struct CountingPackage {
     tp_calls: AtomicUsize,
     transport_calls: AtomicUsize,
     reject_ph: AtomicBool,
+    reject_next_ph: AtomicBool,
+    cool_next_ph: AtomicBool,
     rejected_ph_calls: AtomicUsize,
 }
 
@@ -97,6 +99,8 @@ impl CountingPackage {
             tp_calls: 0.into(),
             transport_calls: 0.into(),
             reject_ph: false.into(),
+            reject_next_ph: false.into(),
+            cool_next_ph: false.into(),
             rejected_ph_calls: 0.into(),
         }
     }
@@ -129,11 +133,16 @@ impl FlowsheetPackage for CountingPackage {
     }
 
     fn ph(&self, fractions: &[f64], p: f64, h: f64) -> Result<EquilibriumState, CalculationError> {
-        if self.reject_ph.load(Ordering::Relaxed) {
+        if self.reject_next_ph.swap(false, Ordering::Relaxed)
+            || self.reject_ph.load(Ordering::Relaxed)
+        {
             self.rejected_ph_calls.fetch_add(1, Ordering::Relaxed);
             return Err(CalculationError::NonConvergence(
                 "injected PH failure".into(),
             ));
+        }
+        if self.cool_next_ph.swap(false, Ordering::Relaxed) {
+            return self.inner.tp(fractions, 250.0, p);
         }
         self.inner.ph(fractions, p, h)
     }
@@ -669,6 +678,77 @@ fn feed_effluent_exchanger_loop_without_a_mixer_converges() {
 }
 
 #[test]
+fn broyden_closes_a_heat_integration_loop() {
+    let (mut fs, pkg, feeds, [feed, ex, heat, _]) =
+        feed_effluent_exchanger(CubicVariant::PengRobinsonBostonMathias, true);
+    let tear = *fs.automatic_tears().first().unwrap();
+    let splitter = fs.add_unit(UnitKind::Splitter);
+    let mixer = fs.add_unit(UnitKind::Mixer);
+    for port in [PortRef::new(feed, 0), PortRef::new(ex, 3)] {
+        fs.disconnect(fs.stream_at(port).unwrap().id);
+    }
+    fs.set_spec(
+        splitter,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.5),
+        },
+    );
+    for (from, fp, to, tp) in [
+        (feed, 0, splitter, 0),
+        (splitter, 1, ex, 1),
+        (splitter, 2, mixer, 0),
+        (ex, 3, mixer, 1),
+        (mixer, 2, heat, 0),
+    ] {
+        fs.connect(PortRef::new(from, fp), PortRef::new(to, tp))
+            .unwrap();
+    }
+    fs.set_spec(
+        ex,
+        UnitSpec::HeatExchanger {
+            thermal: ExchangerSpec::HotEndApproach(Some(20.0)),
+            hot_pressure_drop_pa: 0.0,
+            cold_pressure_drop_pa: 0.0,
+            sizing: None,
+        },
+    );
+    // Half of the feed is preheated. A fixed heater duty gives a 380 K hot
+    // inlet when the preheated branch leaves the exchanger at 360 K.
+    let duty = start(&pkg, 100.0, 380.0).enthalpy_flow_w()
+        - start(&pkg, 50.0, 360.0).enthalpy_flow_w()
+        - start(&pkg, 50.0, 330.0).enthalpy_flow_w();
+    fs.set_spec(
+        heat,
+        UnitSpec::HeatExchange {
+            thermal: ThermalSpec::Duty(Some(duty)),
+            pressure_drop_pa: 0.0,
+        },
+    );
+    let guesses = [(tear, start(&pkg, 100.0, 370.0))].into();
+    let solve = |method| {
+        fs.solve_recycles(
+            &pkg,
+            &feeds,
+            &guesses,
+            RecycleOptions {
+                method,
+                tolerance: 2.5e-11,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap()
+    };
+    let baseline = solve(RecycleMethod::BOUNDED_WEGSTEIN);
+    let candidate = solve(RecycleMethod::Broyden);
+    check_recycle_solution(&candidate, &baseline);
+    eprintln!(
+        "Heat integration pass counts, Wegstein {} / Broyden {}",
+        baseline.performance.work.recycle_passes, candidate.performance.work.recycle_passes
+    );
+}
+
+#[test]
 fn exchanger_sides_do_not_create_a_material_feed_for_a_closed_loop() {
     for variant in [
         CubicVariant::PengRobinson,
@@ -833,6 +913,26 @@ fn wegstein_closes_high_recycle_with_fewer_passes() {
     };
     let direct = solve(RecycleMethod::DirectSubstitution);
     let accelerated = solve(RecycleMethod::BOUNDED_WEGSTEIN);
+    let broyden = solve(RecycleMethod::Broyden);
+    eprintln!(
+        "High recycle pass counts, Wegstein {} / Broyden {}",
+        accelerated.performance.work.recycle_passes, broyden.performance.work.recycle_passes
+    );
+    assert!(broyden.performance.work.recycle_passes < accelerated.performance.work.recycle_passes);
+    // At 90% recycle the fixed-point error can be up to ten times its
+    // residual. Solve the comparison reference more tightly.
+    let reference = fs
+        .solve_network_with_recycle_options(
+            &pkg,
+            &feeds,
+            RecycleOptions {
+                tolerance: 1e-11,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
+    check_recycle_solution(&broyden, &reference);
     let baseline = direct.recycle.as_ref().unwrap();
     let closure = accelerated.recycle.as_ref().unwrap();
     assert_eq!(
@@ -952,6 +1052,152 @@ fn failed_accelerated_pass_retries_the_direct_iterate() {
         fallback.streams[&tear].molar_flow_mol_s,
         direct.streams[&tear].molar_flow_mol_s
     );
+}
+
+#[test]
+fn rejected_broyden_flash_retries_with_wegstein() {
+    let (fs, pkg, feeds, _) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let package = CountingPackage::new(pkg);
+    let product = fs.units().find(|u| u.kind == UnitKind::Product).unwrap().id;
+    let baseline = fs.solve_network(&package, &feeds).unwrap();
+    let attempted = fs
+        .solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method: RecycleMethod::Broyden,
+                ..Default::default()
+            },
+            |step| {
+                if step.iteration == 3 && step.unit == product {
+                    package.reject_next_ph.store(true, Ordering::Relaxed);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+    assert_eq!(package.rejected_ph_calls.load(Ordering::Relaxed), 1);
+    let closure = attempted.recycle.as_ref().unwrap();
+    assert_eq!(closure.fallbacks, [RecycleSolver::Wegstein]);
+    assert_eq!(closure.solver, RecycleSolver::Wegstein);
+    assert_eq!(
+        closure.iterations,
+        baseline.recycle.as_ref().unwrap().iterations
+    );
+    check_recycle_solution(&attempted, &baseline);
+}
+
+#[test]
+fn non_improving_broyden_pass_retries_the_original_wegstein_proposal() {
+    let (fs, pkg, feeds, _) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let package = CountingPackage::new(pkg);
+    let product = fs.units().find(|u| u.kind == UnitKind::Product).unwrap().id;
+    let baseline = fs.solve_network(&package, &feeds).unwrap();
+    let attempted = fs
+        .solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method: RecycleMethod::Broyden,
+                ..Default::default()
+            },
+            |step| {
+                if step.iteration == 3 && step.unit == product {
+                    // Supply a valid cold state on the first speculative step.
+                    // The heater resets the recycle outlet to its specified temperature.
+                    package.cool_next_ph.store(true, Ordering::Relaxed);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+    let closure = attempted.recycle.as_ref().unwrap();
+    assert_eq!(closure.fallbacks, [RecycleSolver::Wegstein]);
+    assert_eq!(closure.solver, RecycleSolver::Wegstein);
+    assert_eq!(
+        closure.iterations,
+        baseline.recycle.as_ref().unwrap().iterations + 1
+    );
+    check_recycle_solution(&attempted, &baseline);
+}
+
+#[test]
+fn failed_broyden_and_wegstein_passes_retry_with_direct_substitution() {
+    let (fs, pkg, feeds, tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let package = CountingPackage::new(pkg);
+    let mixer = fs.stream(tear).unwrap().to.unit;
+    let solve = |method, reject| {
+        fs.solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method,
+                ..Default::default()
+            },
+            |step| {
+                if reject && (4..=5).contains(&step.iteration) && step.unit == mixer {
+                    package.reject_next_ph.store(true, Ordering::Relaxed);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap()
+    };
+    let direct = solve(RecycleMethod::DirectSubstitution, false);
+    let fallback = solve(RecycleMethod::Broyden, true);
+    let closure = fallback.recycle.as_ref().unwrap();
+    assert_eq!(package.rejected_ph_calls.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        closure.fallbacks,
+        [RecycleSolver::Wegstein, RecycleSolver::DirectSubstitution]
+    );
+    assert_eq!(closure.solver, RecycleSolver::DirectSubstitution);
+    assert_eq!(
+        closure.iterations,
+        direct.recycle.as_ref().unwrap().iterations + 2
+    );
+    check_recycle_solution(&fallback, &direct);
+}
+
+fn check_recycle_solution(candidate: &Calculation, baseline: &Calculation) {
+    let tolerance = RecycleOptions::default().tolerance;
+    assert!(candidate.recycle.as_ref().unwrap().max_scaled_residual <= tolerance);
+    for (id, actual) in &candidate.streams {
+        let expected = &baseline.streams[id];
+        let check = |a: f64, b: f64, floor: f64| {
+            let scaled = (a - b).abs() / a.abs().max(b.abs()).max(floor);
+            assert!(scaled <= tolerance, "{id}: {a} versus {b} ({scaled:e})");
+        };
+        check(actual.molar_flow_mol_s, expected.molar_flow_mol_s, 1.0);
+        check(
+            actual.enthalpy_flow_w(),
+            expected.enthalpy_flow_w(),
+            actual
+                .thermal_scale_w()
+                .max(expected.thermal_scale_w())
+                .max(1.0),
+        );
+        if actual.molar_flow_mol_s > 0.0 {
+            let a = actual.state.as_ref().unwrap();
+            let b = expected.state.as_ref().unwrap();
+            check(a.temperature_k, b.temperature_k, 1.0);
+            check(a.pressure_pa, b.pressure_pa, 1.0);
+            for (&x, &y) in a.mole_fractions.iter().zip(&b.mole_fractions) {
+                check(x, y, 1.0);
+                check(
+                    x * actual.molar_flow_mol_s,
+                    y * expected.molar_flow_mol_s,
+                    1.0,
+                );
+            }
+        }
+    }
+    for unit in candidate.units.values() {
+        if let Some(balance) = &unit.balance {
+            assert!(balance.max_scaled_component_residual <= 1e-8);
+            assert!(balance.scaled_energy_residual.abs() <= 2e-9);
+        }
+    }
 }
 
 #[test]
@@ -1204,6 +1450,22 @@ fn interacting_loops_share_units_and_match_the_analytic_solution() {
     }
     assert_eq!(fs.automatic_tears().len(), 2);
     let report = fs.solve_network(&pkg, &feeds).unwrap();
+    let candidate = fs
+        .solve_network_with_recycle_options(
+            &pkg,
+            &feeds,
+            RecycleOptions {
+                method: RecycleMethod::Broyden,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
+    check_recycle_solution(&candidate, &report);
+    eprintln!(
+        "Interacting loops pass counts, Wegstein {} / Broyden {}",
+        report.performance.work.recycle_passes, candidate.performance.work.recycle_passes
+    );
     let n = report.streams[&fs.stream_at(PortRef::new(heater, 1)).unwrap().id].molar_flow_mol_s;
     assert!((n / (100.0 / 0.375) - 1.0).abs() < 1e-9);
     assert!(
@@ -1212,6 +1474,103 @@ fn interacting_loops_share_units_and_match_the_analytic_solution() {
             .abs()
             < 1e-7
     );
+}
+
+#[test]
+fn broyden_resolves_two_coupled_recycle_modes_in_fewer_passes() {
+    let (_, pkg, feeds) = support::demonstration(CubicVariant::PengRobinsonBostonMathias, 1.0);
+    let composition = feeds.values().next().unwrap();
+    let mut flowsheet = Flowsheet::new();
+    let mut feeds = FeedCompositions::new();
+    let mut crossovers = Vec::new();
+    for (fresh_flow, recycle_fraction, own_fraction) in [(100.0, 0.92, 0.75), (25.0, 0.85, 0.65)] {
+        let feed = flowsheet.add_unit(UnitKind::Feed);
+        flowsheet.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(350.0),
+                pressure_pa: Some(5e6),
+                molar_flow_mol_s: Some(fresh_flow),
+            },
+        );
+        feeds.insert(feed, composition.clone());
+        let junction = flowsheet.add_unit(UnitKind::Mixer);
+        let mixer = flowsheet.add_unit(UnitKind::Mixer);
+        let outlet = flowsheet.add_unit(UnitKind::Splitter);
+        let recycle = flowsheet.add_unit(UnitKind::RecycleBlock);
+        let branch = flowsheet.add_unit(UnitKind::Splitter);
+        let product = flowsheet.add_unit(UnitKind::Product);
+        flowsheet.set_spec(
+            outlet,
+            UnitSpec::Splitter {
+                fraction_to_first: Some(recycle_fraction),
+            },
+        );
+        flowsheet.set_spec(
+            branch,
+            UnitSpec::Splitter {
+                fraction_to_first: Some(own_fraction),
+            },
+        );
+        for (from, fp, to, tp) in [
+            (feed, 0, mixer, 0),
+            (junction, 2, mixer, 1),
+            (mixer, 2, outlet, 0),
+            (outlet, 1, recycle, 0),
+            (outlet, 2, product, 0),
+            (recycle, 1, branch, 0),
+            (branch, 1, junction, 0),
+        ] {
+            flowsheet
+                .connect(PortRef::new(from, fp), PortRef::new(to, tp))
+                .unwrap();
+        }
+        crossovers.push((branch, junction));
+    }
+    let [(a_branch, a_junction), (b_branch, b_junction)] = crossovers[..] else {
+        unreachable!()
+    };
+    for (branch, junction) in [(a_branch, b_junction), (b_branch, a_junction)] {
+        flowsheet
+            .connect(PortRef::new(branch, 2), PortRef::new(junction, 1))
+            .unwrap();
+    }
+    let tears = flowsheet.automatic_tears();
+    assert_eq!(tears.len(), 2);
+    let guesses = tears
+        .into_iter()
+        .map(|id| (id, start(&pkg, 100.0, 350.0)))
+        .collect();
+    let solve = |method| {
+        flowsheet
+            .solve_recycles(
+                &pkg,
+                &feeds,
+                &guesses,
+                RecycleOptions {
+                    method,
+                    tolerance: 5e-12,
+                    ..Default::default()
+                },
+                |_| ControlFlow::Continue(()),
+            )
+            .unwrap()
+    };
+    let wegstein = solve(RecycleMethod::BOUNDED_WEGSTEIN);
+    let broyden = solve(RecycleMethod::Broyden);
+    eprintln!(
+        "Cross-connected recycles, Wegstein {:?} / Broyden {:?}",
+        wegstein.performance.work, broyden.performance.work
+    );
+    assert!(broyden.performance.work.recycle_passes < wegstein.performance.work.recycle_passes);
+    assert_eq!(
+        broyden.recycle.as_ref().unwrap().solver,
+        RecycleSolver::Broyden
+    );
+    for feed in feeds.keys() {
+        assert_eq!(broyden.performance.units[feed].executions, 1);
+    }
+    check_recycle_solution(&broyden, &wegstein);
 }
 
 #[test]

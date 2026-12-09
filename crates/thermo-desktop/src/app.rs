@@ -1288,6 +1288,9 @@ impl FlowsheetApp {
                     }
                     Menu::Flowsheet => {
                         rows(ui, &[Solve, CancelSolve, AutoSolve]);
+                        menu_bar::submenu(ui, "Recycle method", |ui| {
+                            rows(ui, &flowsheet_core::RecycleSolver::ALL.map(RecycleMethod));
+                        });
                         ui.separator();
                         if builder {
                             rows(ui, &[EditModuleSource]);

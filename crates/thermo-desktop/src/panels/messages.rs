@@ -239,6 +239,15 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             && r.tears.iter().all(|(id, _)| {
                 results.stream_currency(&ed.fs, StreamId(*id), &fps) == Currency::Current
             });
+        let solver = r
+            .solver
+            .map_or_else(String::new, |solver| format!(" with {}", solver.label()));
+        let fallbacks = if r.fallbacks.is_empty() {
+            String::new()
+        } else {
+            let labels: Vec<_> = r.fallbacks.iter().map(|solver| solver.label()).collect();
+            format!(". Fallbacks to {}.", labels.join(", then "))
+        };
         out.push(Message {
             unit: None,
             target: None,
@@ -250,7 +259,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 Currency::Stale
             }),
             text: format!(
-                "Recycle {}: {} iterations, max scaled residual {:.2e}; tears {:?}",
+                "Recycle {}{solver} in {} iterations. Max scaled residual {:.2e} on tears {:?}{fallbacks}",
                 if current { "converged" } else { "result" },
                 r.iterations,
                 r.max_scaled_residual,

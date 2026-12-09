@@ -7,7 +7,9 @@ use flowsheet_core::units::simple_logical::{
     AdjustSpec, AuditSource, BalanceSolveSpec, BalanceSpec, CellAddress, SetSource, SetSpec,
     SpreadsheetCell, SpreadsheetSpec,
 };
-use flowsheet_core::{Flowsheet, PortDirection, PortMedium, PortRef, StreamId, UnitId, UnitKind};
+use flowsheet_core::{
+    Flowsheet, PortDirection, PortMedium, PortRef, RecycleSolver, StreamId, UnitId, UnitKind,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::reactor_records::LegacyReactorSpec;
@@ -88,6 +90,23 @@ pub struct Fingerprints {
 }
 
 impl Fingerprints {
+    /// Includes the project's recycle method without changing legacy Wegstein fingerprints.
+    pub fn with_recycle_solver(mut self, solver: RecycleSolver) -> Self {
+        let method = match solver {
+            RecycleSolver::Wegstein => return self,
+            RecycleSolver::DirectSubstitution => "direct_substitution",
+            RecycleSolver::Broyden => "broyden",
+        };
+        for fingerprint in self.units.values_mut() {
+            *fingerprint = Fnv::new()
+                .field("recycle-solver")
+                .field(method)
+                .number(fingerprint.0)
+                .finish();
+        }
+        self
+    }
+
     /// Computes fingerprints for the given inputs.
     pub fn compute(fs: &Flowsheet, feeds: &FeedFractions, package: &PackageSelection) -> Self {
         Self::compute_prepared(fs, feeds, package.prepare().ok().as_ref())

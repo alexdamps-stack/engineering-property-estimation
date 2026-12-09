@@ -10,13 +10,17 @@ use crate::{
     StreamId, ThermalSpec, UnitId, UnitKind, UnitSpec,
 };
 use property_packages::FlowsheetPackage;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ops::ControlFlow;
+
+mod broyden;
+use broyden::BroydenUpdate;
 
 /// Inlets and Set dependencies. An inlet on a cut edge reads a tear guess.
 type SeedInputs = BTreeMap<UnitId, Vec<(UnitId, Option<StreamId>)>>;
 
-/// Tear update method. Both methods use the same closure and balance checks.
+/// Tear update method. All methods use the same closure and balance checks.
 #[derive(Debug, Clone, Copy)]
 pub enum RecycleMethod {
     DirectSubstitution,
@@ -26,13 +30,51 @@ pub enum RecycleMethod {
         q_min: f64,
         q_max: f64,
     },
+    /// Simultaneous quasi-Newton update across all material tears.
+    Broyden,
+}
+
+/// Standard recycle method used in project settings and convergence reports.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecycleSolver {
+    DirectSubstitution,
+    #[default]
+    Wegstein,
+    Broyden,
+}
+
+impl RecycleSolver {
+    pub const ALL: [Self; 3] = [Self::DirectSubstitution, Self::Wegstein, Self::Broyden];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DirectSubstitution => "Direct substitution",
+            Self::Wegstein => "Wegstein",
+            Self::Broyden => "Broyden",
+        }
+    }
+
+    pub fn method(self) -> RecycleMethod {
+        match self {
+            Self::DirectSubstitution => RecycleMethod::DirectSubstitution,
+            Self::Wegstein => RecycleMethod::BOUNDED_WEGSTEIN,
+            Self::Broyden => RecycleMethod::Broyden,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl RecycleMethod {
+    const WEGSTEIN_BOUNDS: (f64, f64) = (-5.0, 0.0);
+
     /// Bounded Wegstein with the standard interval of −5 to 0.
     pub const BOUNDED_WEGSTEIN: Self = Self::Wegstein {
-        q_min: -5.0,
-        q_max: 0.0,
+        q_min: Self::WEGSTEIN_BOUNDS.0,
+        q_max: Self::WEGSTEIN_BOUNDS.1,
     };
 }
 
@@ -65,6 +107,17 @@ pub struct RecycleConvergence {
     pub iterations: usize,
     pub max_scaled_residual: f64,
     pub tear_residuals: BTreeMap<StreamId, f64>,
+    /// The update that supplied the final accepted tear inputs.
+    pub solver: RecycleSolver,
+    /// Methods retried after an unsuccessful acceleration, in retry order.
+    pub fallbacks: Vec<RecycleSolver>,
+}
+
+type TearStates = BTreeMap<StreamId, MaterialStream>;
+
+struct BroydenRetry {
+    input: TearStates,
+    output: TearStates,
 }
 
 fn error(message: impl Into<String>) -> SolveError {
@@ -474,23 +527,27 @@ impl Flowsheet {
                 "Recycle options require positive iterations and a finite tolerance in (0, 1e-8].",
             ));
         }
-        let mut wegstein = match options.method {
+        let mut broyden =
+            matches!(options.method, RecycleMethod::Broyden).then(BroydenUpdate::default);
+        let bounds = match options.method {
             RecycleMethod::DirectSubstitution => None,
+            RecycleMethod::Broyden => Some(RecycleMethod::WEGSTEIN_BOUNDS),
             RecycleMethod::Wegstein { q_min, q_max }
                 if q_min.is_finite() && q_max.is_finite() && q_min <= q_max && q_max <= 0.0 =>
             {
-                Some(WegsteinUpdate {
-                    q_min,
-                    q_max,
-                    history: BTreeMap::new(),
-                    first_accelerated_update: 3,
-                    restarted: false,
-                })
+                Some((q_min, q_max))
             }
             RecycleMethod::Wegstein { .. } => {
                 return Err(error("Wegstein bounds require finite q_min <= q_max <= 0."));
             }
         };
+        let mut wegstein = bounds.map(|(q_min, q_max)| WegsteinUpdate {
+            q_min,
+            q_max,
+            history: BTreeMap::new(),
+            first_accelerated_update: 3,
+            restarted: false,
+        });
         let ids = guesses.keys().copied().collect();
         let order = self.tear_order(&ids)?;
         if let Some(id) = guesses
@@ -593,6 +650,9 @@ impl Flowsheet {
         // Keep the direct iterate until the speculative one completes a pass
         // and reduces the measured mismatch. A rejected pass counts as work.
         let mut direct_fallback = None;
+        let mut broyden_retry: Option<BroydenRetry> = None;
+        let mut solver = RecycleSolver::DirectSubstitution;
+        let mut fallbacks = Vec::new();
         let count = package.component_ids().len();
         for iteration in 1..=options.maximum_iterations {
             let _timer = crate::performance::RecyclePassTimer::start(iteration);
@@ -612,9 +672,23 @@ impl Flowsheet {
             );
             let mut report = match result {
                 Ok(report) => report,
+                Err(e) if !e.cancelled && broyden_retry.is_some() => {
+                    broyden = None;
+                    direct_fallback = broyden_retry.take().expect("pending Broyden step").retry(
+                        &mut tears,
+                        wegstein.as_mut().expect("Broyden uses bounded Wegstein"),
+                        package,
+                        count,
+                        &mut fallbacks,
+                    );
+                    solver = substitution(direct_fallback.is_some());
+                    continue;
+                }
                 Err(e) if !e.cancelled && direct_fallback.is_some() => {
                     tears.extend(direct_fallback.take().expect("pending direct iterate"));
                     wegstein = None;
+                    solver = RecycleSolver::DirectSubstitution;
+                    record_fallback(&mut fallbacks, solver);
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -632,20 +706,40 @@ impl Flowsheet {
                             iterations: iteration,
                             max_scaled_residual: last,
                             tear_residuals: residuals,
+                            solver,
+                            fallbacks,
                         });
                         self.audit_balances(&mut report, count, progress)?;
                         report.evaluate_spreadsheets();
                         return Ok(report);
                     }
-                    Ok(Some(_)) | Err(_) if direct_fallback.is_some() => {}
+                    Ok(Some(_)) | Err(_)
+                        if direct_fallback.is_some() || broyden_retry.is_some() => {}
                     Ok(Some(e)) => balance_failure = Some(e),
                     Err(e) => return Err(e),
                 }
+            }
+            if let Some(retry) = broyden_retry.take() {
+                let update = wegstein.as_mut().expect("Broyden uses bounded Wegstein");
+                if last >= previous_residual || last <= options.tolerance {
+                    broyden = None;
+                    direct_fallback =
+                        retry.retry(&mut tears, update, package, count, &mut fallbacks);
+                    solver = substitution(direct_fallback.is_some());
+                    last = previous_residual;
+                    if let Some(cache) = &mut cache {
+                        cache.previous = Some(report);
+                    }
+                    continue;
+                }
+                update.record(&retry.input, &retry.output, count);
             }
             if let Some(direct) = direct_fallback.take()
                 && (last >= previous_residual || last <= options.tolerance)
             {
                 tears.extend(direct);
+                solver = RecycleSolver::DirectSubstitution;
+                record_fallback(&mut fallbacks, solver);
                 // A stale secant can stall even when the network is healthy.
                 // Reseed once from two direct updates before giving up on acceleration.
                 if let Some(update) = &mut wegstein
@@ -663,7 +757,39 @@ impl Flowsheet {
                 // Leave a pass to retry the direct iterate after a rejection.
                 let accelerate = iteration >= update.first_accelerated_update
                     && iteration < options.maximum_iterations - 1;
-                direct_fallback = update.advance(&mut tears, &report, package, count, accelerate);
+                // Reserve two retry passes after a Broyden trial.
+                let try_broyden = accelerate && iteration < options.maximum_iterations - 2;
+                let mut rejected_broyden = false;
+                if let Some(broyden_update) = &mut broyden
+                    && try_broyden
+                {
+                    if let Some(proposal) =
+                        broyden_update.propose(update, &tears, &report.streams, package, count)
+                    {
+                        broyden_retry = Some(BroydenRetry {
+                            input: std::mem::replace(&mut tears, proposal),
+                            output: tears
+                                .keys()
+                                .map(|&id| (id, report.streams[&id].clone()))
+                                .collect(),
+                        });
+                        solver = RecycleSolver::Broyden;
+                        if let Some(cache) = &mut cache {
+                            cache.previous = Some(report);
+                        }
+                        continue;
+                    }
+                    broyden = None;
+                    rejected_broyden = true;
+                    record_fallback(&mut fallbacks, RecycleSolver::Wegstein);
+                }
+                let (fallback, invalid) =
+                    update.advance(&mut tears, &report.streams, package, count, accelerate);
+                solver = substitution(fallback.is_some());
+                if invalid || (rejected_broyden && fallback.is_none()) {
+                    record_fallback(&mut fallbacks, RecycleSolver::DirectSubstitution);
+                }
+                direct_fallback = fallback;
             } else {
                 for (&id, value) in &mut tears {
                     *value = report.streams[&id].clone();
@@ -862,6 +988,39 @@ struct TearSample {
     output: TearVariables,
 }
 
+fn substitution(accelerated: bool) -> RecycleSolver {
+    if accelerated {
+        RecycleSolver::Wegstein
+    } else {
+        RecycleSolver::DirectSubstitution
+    }
+}
+
+fn record_fallback(fallbacks: &mut Vec<RecycleSolver>, solver: RecycleSolver) {
+    if fallbacks.last() != Some(&solver) {
+        fallbacks.push(solver);
+    }
+}
+
+impl BroydenRetry {
+    fn retry(
+        mut self,
+        tears: &mut TearStates,
+        update: &mut WegsteinUpdate,
+        package: &dyn FlowsheetPackage,
+        count: usize,
+        fallbacks: &mut Vec<RecycleSolver>,
+    ) -> Option<TearStates> {
+        record_fallback(fallbacks, RecycleSolver::Wegstein);
+        let (direct, invalid) = update.advance(&mut self.input, &self.output, package, count, true);
+        *tears = self.input;
+        if direct.is_none() || invalid {
+            record_fallback(fallbacks, RecycleSolver::DirectSubstitution);
+        }
+        direct
+    }
+}
+
 struct WegsteinUpdate {
     q_min: f64,
     q_max: f64,
@@ -873,15 +1032,16 @@ struct WegsteinUpdate {
 impl WegsteinUpdate {
     fn advance(
         &mut self,
-        tears: &mut BTreeMap<StreamId, MaterialStream>,
-        report: &Calculation,
+        tears: &mut TearStates,
+        outputs: &TearStates,
         package: &dyn FlowsheetPackage,
         count: usize,
         accelerate: bool,
-    ) -> Option<BTreeMap<StreamId, MaterialStream>> {
+    ) -> (Option<TearStates>, bool) {
         let mut fallback = BTreeMap::new();
+        let mut invalid = false;
         for (&id, input) in tears {
-            let output = &report.streams[&id];
+            let output = &outputs[&id];
             let sample = TearSample {
                 input: TearVariables::from_stream(input, count),
                 output: TearVariables::from_stream(output, count),
@@ -889,7 +1049,12 @@ impl WegsteinUpdate {
             let proposal = if accelerate && output.molar_flow_mol_s > 0.0 {
                 self.history
                     .get(&id)
-                    .and_then(|previous| self.propose(previous, &sample, output, package))
+                    .and_then(|previous| self.propose(previous, &sample))
+                    .and_then(|proposal| {
+                        let proposal = proposal.flash(output, package);
+                        invalid |= proposal.is_none();
+                        proposal
+                    })
             } else {
                 None
             };
@@ -901,35 +1066,46 @@ impl WegsteinUpdate {
                 output.clone()
             };
         }
-        (!fallback.is_empty()).then_some(fallback)
+        ((!fallback.is_empty()).then_some(fallback), invalid)
     }
 
-    fn extrapolate(&self, x0: f64, g0: f64, x1: f64, g1: f64) -> f64 {
+    fn record(&mut self, inputs: &TearStates, outputs: &TearStates, count: usize) {
+        for (&id, input) in inputs {
+            self.history.insert(
+                id,
+                TearSample {
+                    input: TearVariables::from_stream(input, count),
+                    output: TearVariables::from_stream(&outputs[&id], count),
+                },
+            );
+        }
+    }
+
+    fn factor(&self, x0: f64, g0: f64, x1: f64, g1: f64) -> Option<f64> {
         let dx = x1 - x0;
         let dg = g1 - g0;
         if dx == 0.0 || dx == dg || x1 == g1 {
-            return g1;
+            return None;
         }
         // Algebraically s/(s - 1), without first dividing by dx.
         let q = dg / (dg - dx);
         if !q.is_finite() {
-            return g1;
+            return None;
         }
-        g1 + q.clamp(self.q_min, self.q_max) * (x1 - g1)
+        Some(q.clamp(self.q_min, self.q_max))
     }
 
-    fn propose(
-        &self,
-        previous: &TearSample,
-        current: &TearSample,
-        output: &MaterialStream,
-        package: &dyn FlowsheetPackage,
-    ) -> Option<MaterialStream> {
+    fn extrapolate(&self, x0: f64, g0: f64, x1: f64, g1: f64) -> f64 {
+        self.factor(x0, g0, x1, g1)
+            .map_or(g1, |q| g1 + q * (x1 - g1))
+    }
+
+    fn propose(&self, previous: &TearSample, current: &TearSample) -> Option<TearVariables> {
         let x0 = &previous.input;
         let g0 = &previous.output;
         let x1 = &current.input;
         let g1 = &current.output;
-        let mut components: Vec<_> = (0..g1.components.len())
+        let components: Vec<_> = (0..g1.components.len())
             .map(|i| {
                 self.extrapolate(
                     x0.components[i],
@@ -956,6 +1132,26 @@ impl WegsteinUpdate {
         {
             return None;
         }
+        Some(TearVariables {
+            components,
+            enthalpy_flow,
+            pressure: Some(pressure),
+        })
+    }
+}
+
+impl TearVariables {
+    fn flash(
+        self,
+        output: &MaterialStream,
+        package: &dyn FlowsheetPackage,
+    ) -> Option<MaterialStream> {
+        let Self {
+            mut components,
+            enthalpy_flow,
+            pressure,
+        } = self;
+        let pressure = pressure?;
         let total: f64 = components.iter().sum();
         if !total.is_finite()
             || total <= 0.0

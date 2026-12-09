@@ -8,7 +8,7 @@ use eframe::egui::{
     accesskit::{Action, HasPopup},
     gui_zoom::kb_shortcuts,
 };
-use flowsheet_core::{PortDirection, PortMedium, PortRef, UnitKind, UnitSpec};
+use flowsheet_core::{PortDirection, PortMedium, PortRef, RecycleSolver, UnitKind, UnitSpec};
 
 use super::{FlowsheetApp, Pending, WorkspaceTab, palette_categories, palette_kinds};
 use crate::appearance::ThemePreset;
@@ -168,6 +168,7 @@ command_ids! {
     Solve,
     CancelSolve,
     AutoSolve,
+    RecycleMethod(RecycleSolver) => RecycleSolver::ALL,
     Equipment,
     Components,
     PropertyModel,
@@ -276,6 +277,7 @@ impl CommandId {
             Self::Solve => ("Solve", plain(F5)),
             Self::CancelSolve => ("Cancel", plain(Escape)),
             Self::AutoSolve => ("Auto-solve after edits", None),
+            Self::RecycleMethod(solver) => (solver.label(), None),
             Self::Equipment => ("Equipment and streams…", None),
             Self::Components => ("Components…", None),
             Self::PropertyModel => ("Property model…", None),
@@ -490,7 +492,7 @@ impl Command {
                 }
             }
             Components | PropertyModel | EditComponents | ChangeModel | EditReactions
-            | Workbench(_) | InventoryStudy
+            | Workbench(_) | InventoryStudy | RecycleMethod(_)
                 if editor.package.is_none() =>
             {
                 Some("Create or open a project first.".into())
@@ -539,6 +541,7 @@ impl Command {
     pub(crate) fn check(&self, app: &FlowsheetApp) -> Check {
         match self.id {
             CommandId::AutoSolve => Check::Checkbox(app.editor.auto_solve),
+            CommandId::RecycleMethod(solver) => Check::Radio(app.editor.recycle_solver == solver),
             CommandId::ToggleMinimap => Check::Checkbox(app.minimap_visible()),
             CommandId::ToggleCanvasOnly => {
                 Check::Checkbox(app.workspace_layout.preset() == Some(LayoutPreset::CanvasOnly))
@@ -811,6 +814,7 @@ impl Command {
             Solve => app.editor.start_solve(Some(ctx.clone())),
             CancelSolve => app.editor.cancel_solve(),
             AutoSolve => app.editor.auto_solve = !app.editor.auto_solve,
+            RecycleMethod(solver) => app.editor.set_recycle_solver(solver),
             Equipment => app.canvas_dialog = Some(CanvasDialog::select(trigger())),
             Components => app.open_properties_section(PropertiesSection::Components),
             PropertyModel => app.open_properties_section(PropertiesSection::PropertyModel),

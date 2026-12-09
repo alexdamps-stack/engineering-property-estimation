@@ -1582,6 +1582,11 @@ pub struct RecycleResult {
     pub max_scaled_residual: f64,
     /// Stream identifier and scaled closure residual, in identifier order.
     pub tears: Vec<(u64, f64)>,
+    /// Absent on results saved before the solver recorded the final update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solver: Option<flowsheet_core::RecycleSolver>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<flowsheet_core::RecycleSolver>,
 }
 
 /// Snapshot of one successful flowsheet calculation.
@@ -1798,6 +1803,8 @@ impl ResultSet {
                 iterations: r.iterations,
                 max_scaled_residual: r.max_scaled_residual,
                 tears: r.tear_residuals.iter().map(|(id, r)| (id.0, *r)).collect(),
+                solver: Some(r.solver),
+                fallbacks: r.fallbacks.clone(),
             }),
             provenance,
             solved_at_unix_s,

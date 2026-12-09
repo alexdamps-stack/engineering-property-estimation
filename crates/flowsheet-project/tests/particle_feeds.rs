@@ -13,7 +13,7 @@ use flowsheet_core::units::{
 };
 use flowsheet_core::{
     DryConstituentSpec, ParticleFeedSpec, ParticlePopulationSpec, PortRef, PressureSpec,
-    SolidPropertyInput, StreamId, UnitId, UnitKind, UnitSpec,
+    RecycleSolver, SolidPropertyInput, StreamId, UnitId, UnitKind, UnitSpec,
 };
 use flowsheet_project::{
     CubicVariantChoice, Currency, PackageSelection, Project, ResultSet, SolveFailure, solve_project,
@@ -500,8 +500,18 @@ fn mixer_rejects_carrier_on_incompatible_enthalpy_reference() {
 
 #[test]
 fn mixer_splitter_recycle_from_empty_matches_analytical_class_flows() {
+    check_mixer_splitter_particle_recycle(RecycleSolver::Wegstein);
+}
+
+#[test]
+fn broyden_preserves_particle_inventories_in_mixed_and_dry_recycles() {
+    check_mixer_splitter_particle_recycle(RecycleSolver::Broyden);
+}
+
+fn check_mixer_splitter_particle_recycle(solver: RecycleSolver) {
     for mixed in [false, true] {
         let (mut project, _, feed) = feed_project(mixed, UnitKind::Mixer);
+        project.recycle_solver = solver;
         let mixer = project.flowsheet.stream(feed).unwrap().to.unit;
         let splitter = project.flowsheet.add_unit(UnitKind::Splitter);
         let product = project.flowsheet.add_unit(UnitKind::Product);

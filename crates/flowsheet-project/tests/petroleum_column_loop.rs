@@ -9,7 +9,8 @@ use flowsheet_core::units::columns::{
     PetroleumFractionatorSpec, TopSpecification,
 };
 use flowsheet_core::{
-    EnergySourceDuty, MaterialStream, PortRef, RecycleOptions, StreamId, UnitId, UnitKind, UnitSpec,
+    EnergySourceDuty, MaterialStream, PortRef, RecycleOptions, RecycleSolver, StreamId, UnitId,
+    UnitKind, UnitSpec,
 };
 use flowsheet_project::{PackageChoice, PackageSelection, Project, ResultSet, solve_project};
 use serde_json::Value;
@@ -318,8 +319,80 @@ fn coupled_fractionators_match_the_simultaneous_reference_and_once_through_case(
     for (feedback, case) in [(false, "once_through"), (true, "coupled")] {
         let mut rig = Rig::new(&fixture, feedback);
         let package = rig.project.package.prepare().unwrap();
-        let result = solve_project(&rig.project, &package, |_| ControlFlow::Continue(()), 0)
-            .unwrap_or_else(|e| panic!("{case}: {}", e.message));
+        let result = if feedback {
+            let feeds = rig.project.feed_compositions().unwrap();
+            let solve = |solver: RecycleSolver| {
+                let report = rig
+                    .project
+                    .flowsheet
+                    .solve_network_with_recycle_options(
+                        package.package(),
+                        &feeds,
+                        RecycleOptions {
+                            method: solver.method(),
+                            ..Default::default()
+                        },
+                        |_| ControlFlow::Continue(()),
+                    )
+                    .unwrap_or_else(|e| panic!("{}: {}", solver.label(), e.message));
+                eprintln!(
+                    "{}: {:?}, {:.3} s",
+                    solver.label(),
+                    report.performance.work,
+                    report.performance.elapsed.as_secs_f64()
+                );
+                assert!(report.recycle.as_ref().unwrap().max_scaled_residual <= 1e-10);
+                report
+            };
+            let wegstein = solve(RecycleSolver::Wegstein);
+            let broyden = solve(RecycleSolver::Broyden);
+            let to_results = |report, solver| {
+                ResultSet::from_calculation(
+                    report,
+                    &rig.project.flowsheet,
+                    &rig.project.fingerprints().with_recycle_solver(solver),
+                    package.provenance().clone(),
+                    0,
+                )
+            };
+            rig.check(
+                &to_results(&broyden, RecycleSolver::Broyden),
+                &fixture[case],
+                number(&fixture, "pressure"),
+            );
+            for (id, actual) in &broyden.streams {
+                let expected = &wegstein.streams[id];
+                let tolerance = 1e-10;
+                let check = |a: f64, b: f64, floor: f64| {
+                    near(a, b, tolerance * a.abs().max(b.abs()).max(floor), 0.0);
+                };
+                check(actual.molar_flow_mol_s, expected.molar_flow_mol_s, 1.0);
+                check(
+                    actual.enthalpy_flow_w(),
+                    expected.enthalpy_flow_w(),
+                    actual
+                        .thermal_scale_w()
+                        .max(expected.thermal_scale_w())
+                        .max(1.0),
+                );
+                if let (Some(a), Some(b)) = (&actual.state, &expected.state) {
+                    check(a.temperature_k, b.temperature_k, 1.0);
+                    check(a.pressure_pa, b.pressure_pa, 1.0);
+                    for (&x, &y) in a.mole_fractions.iter().zip(&b.mole_fractions) {
+                        check(x, y, 1.0);
+                        check(
+                            x * actual.molar_flow_mol_s,
+                            y * expected.molar_flow_mol_s,
+                            1.0,
+                        );
+                    }
+                }
+            }
+            to_results(&wegstein, RecycleSolver::Wegstein)
+        } else {
+            solve_project(&rig.project, &package, |_| ControlFlow::Continue(()), 0)
+                .unwrap_or_else(|e| panic!("{case}: {}", e.message))
+        };
         near(
             result.streams[&rig.feed]
                 .state

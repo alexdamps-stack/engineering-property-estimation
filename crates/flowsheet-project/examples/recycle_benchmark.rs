@@ -1,7 +1,7 @@
 //! Measure the A10 recycle and its acyclic control, A8 and two standalone columns.
 mod solver_cases;
 
-use flowsheet_core::{PortRef, ThermalSpec, UnitKind, UnitSpec};
+use flowsheet_core::{PortRef, RecycleOptions, RecycleSolver, ThermalSpec, UnitKind, UnitSpec};
 use flowsheet_project::{CubicVariantChoice, Project, recycle_demonstration, solve_project};
 use property_packages::{
     CubicPackage, EquilibriumPhase, EquilibriumState, FlowsheetPackage, TransportProperties,
@@ -110,7 +110,7 @@ impl FlowsheetPackage for Counted<'_> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let case_name = args.next();
-    let project = match case_name.as_deref() {
+    let mut project = match case_name.as_deref() {
         Some("recycle") => case(true),
         Some("acyclic") => case(false),
         Some("a8") => {
@@ -119,6 +119,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("distillation") => solver_cases::distillation(),
         Some("rate-based") => solver_cases::rate_based(),
         _ => return Err("expected recycle, acyclic, a8, distillation, or rate-based".into()),
+    };
+    project.recycle_solver = match std::env::var("RECYCLE_BENCHMARK_METHOD").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("wegstein") => RecycleSolver::Wegstein,
+        Ok("broyden") => RecycleSolver::Broyden,
+        Ok("direct_substitution") => RecycleSolver::DirectSubstitution,
+        _ => {
+            return Err(
+                "RECYCLE_BENCHMARK_METHOD expects wegstein, broyden or direct_substitution".into(),
+            );
+        }
+    };
+    let options = RecycleOptions {
+        method: project.recycle_solver.method(),
+        ..RecycleOptions::default()
     };
     let package = project.package.prepare()?;
     let solve = || {
@@ -138,9 +152,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 transport: 0.into(),
             };
             let mut visits = 0;
-            let report = project.flowsheet.solve_network_with_progress(
+            let report = project.flowsheet.solve_network_with_recycle_options(
                 &counted,
                 &project.feed_compositions().map_err(|e| format!("{e:?}"))?,
+                options,
                 |_| {
                     visits += 1;
                     ControlFlow::Continue(())
@@ -155,10 +170,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Some("performance") => {
-            let report = project.flowsheet.solve_network(
+            let report = project.flowsheet.solve_network_with_recycle_options(
                 package.package(),
                 &project.feed_compositions().map_err(|e| format!("{e:?}"))?,
+                options,
+                |_| ControlFlow::Continue(()),
             )?;
+            println!("{:?}", report.recycle);
             println!("{:#?}", report.performance.work);
             println!("total={:.6} s", report.performance.elapsed.as_secs_f64());
             for (id, timing) in &report.performance.units {
