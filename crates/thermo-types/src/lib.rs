@@ -7,6 +7,7 @@ mod composition;
 mod error;
 mod flow;
 mod metadata;
+pub mod parallel;
 pub mod performance;
 mod quantity;
 

@@ -87,3 +87,75 @@ For a standalone synchronous model or flash benchmark, wrap the call in
 `thermo_types::performance::measure_work` to get its result and counters.
 The scope is thread-local and a nested scope has its own counters. The
 flowsheet diagnostics live in memory outside the saved project result.
+
+## Property sweeps (#272)
+
+Serial execution is the default. Set `THERMO_EVALUATION_THREADS=auto` before
+launch to reserve one logical CPU when available, or choose a fixed limit
+from 1 through 8 including the calling thread. Programmatic callers can
+apply a limit to one synchronous sweep with
+`thermo_types::parallel::with_threads`.
+
+Phase-envelope samples, Gibbs-table qualification and nodes, and the desktop
+Property analysis grid can evaluate independent samples concurrently. The
+consumer keeps the original sample order and selects the first failure in
+that order. Worker counters are merged through the serial stopping point.
+Parallel wall time includes any speculative evaluations that finish beyond
+that point.
+
+### Flowsheet experiment
+
+Every flowsheet took longer in the initial four-thread experiment. Jacobian
+probes, TPD starts and ready-unit evaluation therefore run serially. The
+release measurements below are from seven alternating batches on a shared
+WSL2 Ryzen 7 PRO 4750U host with Rust 1.99.1. All numerical reports and work
+counters matched in the experiment.
+
+| Case | Serial median ms | Experimental four-thread median ms |
+| --- | ---: | ---: |
+| Recycle | 2.857 | 15.408 |
+| Acyclic | 1.370 | 6.129 |
+| A8 | 2.247 | 12.112 |
+| Specified distillation, 6 trays | 9.366 | 56.579 |
+| Rate-based absorber | 13.175 | 31.671 |
+| Specified distillation, 100 trays | 2202.388 | 2965.914 |
+
+The long column took 35% more wall time. The short flowsheets have many
+small TPD and probe batches whose evaluations can cost less than thread
+startup and ordered dispatch. For the #269 100-tray case, set
+`MAX_COLUMN_STAGES` to 100 in a disposable benchmark build and select
+`distillation-long`. The shipped stage limit is 24.
+
+### Sweep benchmarks
+
+Build the release example as shown above and use a CPU set with at least
+four logical CPUs. Alternate `THERMO_EVALUATION_THREADS=1` and
+`THERMO_EVALUATION_THREADS=4` after warmup. Use `report` and `performance`
+to compare complete results and work counts.
+
+- `property-grid` evaluates 41 TP samples of a 50:50 methane/propane
+  mixture from 250 to 270 K at 3 MPa.
+- `phase-envelope` evaluates 21 bubble-pressure samples of the same
+  mixture from 250 to 290 K.
+
+The initial WSL2 Property analysis measurement took 3.895 ms with one
+thread and 3.359 ms with four threads, a 14% wall-time reduction.
+
+The sweep-only implementation was remeasured in a Rust 1.99.1 release
+build on a GitHub Ubuntu runner with four vCPUs on an AMD EPYC 9V74. Each
+median uses seven alternating batches. Each batch starts with a warmup
+and times 40 grids or four envelopes. Brackets give the minimum and
+maximum batch averages.
+
+| Sweep | Serial ms [min, max] | Four threads ms [min, max] | Median wall-time reduction |
+| --- | ---: | ---: | ---: |
+| Property analysis TP grid | 3.529 [3.516, 3.538] | 1.631 [1.553, 1.820] | 54% |
+| Bubble-pressure envelope | 43.624 [43.506, 44.047] | 16.920 [16.865, 17.530] | 61% |
+
+Both sweeps produced byte-identical reports and identical work counters.
+The grid used 41 TP samples, 3,411 fugacity evaluations and 369 TPD trials.
+The envelope used 47,803 fugacity evaluations and 2,152 TPD trials. All
+six flowsheet cases matched the serial `main` build byte for byte and
+agreed on work counters and unit execution counts with either sweep
+setting. Recycle and acyclic progress visit counts also matched.
+[Hosted release measurements](https://github.com/alexdamps-stack/engineering-property-estimation/actions/runs/48291538761/job/148259989042)

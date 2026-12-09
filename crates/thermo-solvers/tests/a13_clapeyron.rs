@@ -143,7 +143,17 @@ fn bounded_trace_retains_verified_points_and_stops_near_critical() {
         maximum_temperature_k: 360.,
         ..Default::default()
     };
-    let trace = trace_phase_envelope(&m, Kind::Bubble, 5., 20, o).unwrap();
+    let run = |threads| {
+        thermo_types::parallel::with_threads(threads, || {
+            thermo_types::performance::measure_work(|| {
+                trace_phase_envelope(&m, Kind::Bubble, 5., 20, o).unwrap()
+            })
+        })
+    };
+    let (trace, work) = run(1);
+    let (parallel, parallel_work) = run(4);
+    assert_eq!(format!("{trace:?}"), format!("{parallel:?}"));
+    assert_eq!(work, parallel_work);
     assert_eq!(trace.points.len(), 11);
     assert_eq!(trace.supported_temperature_range_k, Some([300., 350.]));
     assert!(matches!(
@@ -284,7 +294,17 @@ fn sampled_mixture_envelopes_match_independent_native_points() {
             maximum_pressure_pa: if group == "ng-dew" { 4e6 } else { 1e7 },
             ..Default::default()
         };
-        let trace = trace_phase_envelope(&m, kind, step, 100, o).unwrap();
+        let run = |threads| {
+            thermo_types::parallel::with_threads(threads, || {
+                thermo_types::performance::measure_work(|| {
+                    trace_phase_envelope(&m, kind, step, 100, o).unwrap()
+                })
+            })
+        };
+        let (trace, work) = run(1);
+        let (parallel, parallel_work) = run(4);
+        assert_eq!(format!("{trace:?}"), format!("{parallel:?}"));
+        assert_eq!(work, parallel_work);
         assert!(
             matches!(trace.stop, EnvelopeStop::RequestedRangeComplete),
             "{group}: {:?}",

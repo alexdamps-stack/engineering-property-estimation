@@ -2,7 +2,8 @@
 
 use std::cell::RefCell;
 
-/// Work performed in one measurement scope.
+/// Work performed in one measurement scope. Parallel evaluations merge
+/// worker counters in sample order. Work beyond the first rejected sample is omitted.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WorkCounters {
@@ -57,6 +58,28 @@ pub fn measure_work<T>(calculate: impl FnOnce() -> T) -> (T, WorkCounters) {
 pub fn without_work<T>(call: impl FnOnce() -> T) -> T {
     let _restore = Restore(ACTIVE.replace(None));
     call()
+}
+
+pub(crate) fn add_work(work: WorkCounters) {
+    ACTIVE.with(|active| {
+        if let Some(total) = active.borrow_mut().as_mut() {
+            total.tp_requests += work.tp_requests;
+            total.ph_requests += work.ph_requests;
+            total.ps_requests += work.ps_requests;
+            total.tp_samples += work.tp_samples;
+            total.fugacity_evaluations += work.fugacity_evaluations;
+            total.flash_newton_iterations += work.flash_newton_iterations;
+            total.tpd_trials += work.tpd_trials;
+            total.tpd_iterations += work.tpd_iterations;
+            total.column_newton_iterations += work.column_newton_iterations;
+            total.column_jacobian_builds += work.column_jacobian_builds;
+            total.recycle_passes += work.recycle_passes;
+        }
+    });
+}
+
+pub(crate) fn measuring_work() -> bool {
+    ACTIVE.with(|active| active.borrow().is_some())
 }
 
 /// Internal measurement hooks. Each event updates a plain solve-local counter.
