@@ -780,7 +780,7 @@ impl Studies {
         if !results { return; }
         let package = execution::prepare(&snapshot.package, false).unwrap();
         let plan = Manifest {
-            version: 1,
+            version: 2,
             captured_at: execution::now(),
             baseline: Baseline::Flowsheet {
                 fingerprint: execution::fingerprint(&snapshot, &package),
