@@ -84,7 +84,7 @@ pub(crate) fn stream_table_export(ed: &mut Editor, separator: char) -> String {
     out
 }
 
-pub(super) fn write_delimited_row<'a>(
+pub(crate) fn write_delimited_row<'a>(
     out: &mut String,
     separator: char,
     cells: impl IntoIterator<Item = &'a str>,

@@ -51,7 +51,7 @@ pub(crate) use stream_rows::open_stream_rows;
 use stream_table::stream_table;
 pub(crate) use stream_table::stream_table_export;
 pub use stream_table::stream_table_tsv;
-pub(crate) use stream_table::{accessibility_bounds, finish_row, set_cell_role};
+pub(crate) use stream_table::{accessibility_bounds, finish_row, set_cell_role, write_delimited_row};
 use unit::unit_properties;
 pub(crate) use utilities::UtilityManager;
 

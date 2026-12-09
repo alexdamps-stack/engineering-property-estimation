@@ -54,6 +54,13 @@ fn self_test(report: PathBuf) -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("--study-worker") => {
+            return if thermo_desktop::study::worker() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
         Some("--self-test") => {
             let report = args.get(1).map_or_else(
                 || PathBuf::from("thermo-desktop-self-test.json"),

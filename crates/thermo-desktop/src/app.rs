@@ -99,6 +99,7 @@ pub struct FlowsheetApp {
     project_setup_origin: WorkspaceTab,
     project_setup_opener: Option<Id>,
     property_analysis: PropertyAnalysis,
+    studies: crate::study::Studies,
     utility_manager: panels::UtilityManager,
     reaction_editor: panels::ReactionEditor,
     component_editor: Option<ComponentEditor>,
@@ -479,6 +480,7 @@ impl eframe::App for FlowsheetApp {
         self.property_analysis
             .sync_project(self.editor.project_generation, self.editor.package.as_ref());
         self.property_analysis.poll();
+        self.studies.poll();
         self.editor.poll_stream_phase();
         if self
             .model_editor
@@ -560,6 +562,8 @@ impl eframe::App for FlowsheetApp {
                 }
             }
         }
+        let studies_enabled = !self.dialog_open();
+        self.studies.show(&ctx, &mut self.editor, studies_enabled);
         self.confirm_window(&ctx);
         self.reaction_editor
             .show_confirmation(&ctx, &mut self.editor);
@@ -1321,7 +1325,7 @@ impl FlowsheetApp {
                         menu_bar::submenu(ui, "Column catalogs", |ui| {
                             rows(ui, &commands::ColumnCatalogAction::ALL.map(ColumnCatalog));
                         });
-                        rows(ui, &[InventoryStudy]);
+                        rows(ui, &[CaseStudies, InventoryStudy]);
                     }
                     Menu::Help => rows(
                         ui,

@@ -3756,6 +3756,26 @@ fn tools_and_help_open_their_workspaces_and_dialogs() {
     );
 }
 
+#[test]
+fn tools_opens_independent_studies_for_both_workspaces() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_role_and_label(Role::MenuItem, "Sensitivity and case studies…")
+        .click();
+    h.run();
+    let window = h.get_by_role_and_label(Role::Dialog, "Sensitivity and case studies");
+    window.get_by_role_and_label(Role::ComboBox, "Input unit");
+    window.get_by_label("Properties").click();
+    h.run();
+    let window = h.get_by_role_and_label(Role::Dialog, "Sensitivity and case studies");
+    window.get_by_label("Baseline for TP equilibrium");
+    window.get_by_label("Linear grid");
+    window.get_by_label("Case rows");
+    window.get_by_label("Concurrent workers");
+}
+
 fn open_canvas_command(h: &mut Harness<FlowsheetApp>, command: &str) {
     use egui::accesskit::Role;
 
