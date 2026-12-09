@@ -1357,10 +1357,16 @@ pub fn trace_phase_envelope(
         .filter(|t| o.maximum_temperature_k - t > 1e-9 * step_k.max(1.0))
         .collect();
     temperatures.push(o.maximum_temperature_k);
-    for t in temperatures {
-        match solve(model, t, true, kind, o) {
-            Ok(p) => result.points.push(p),
+    let _ = thermo_types::parallel::ordered(
+        temperatures.len(),
+        |i| solve(model, temperatures[i], true, kind, o),
+        |i, sample| match sample {
+            Ok(p) => {
+                result.points.push(p);
+                std::ops::ControlFlow::Continue(())
+            }
             Err(rejection) => {
+                let t = temperatures[i];
                 let message = rejection.error.to_string();
                 result.stop = if rejection.kind == RejectionKind::NearCritical {
                     EnvelopeStop::NearCritical {
@@ -1373,10 +1379,10 @@ pub fn trace_phase_envelope(
                         diagnostic: message,
                     }
                 };
-                break;
+                std::ops::ControlFlow::Break(())
             }
-        }
-    }
+        },
+    );
     if let (Some(first), Some(last)) = (result.points.first(), result.points.last()) {
         result.supported_temperature_range_k = Some([first.temperature_k, last.temperature_k]);
         result.supported_pressure_range_pa = Some([

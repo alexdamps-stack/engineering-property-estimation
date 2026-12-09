@@ -177,6 +177,33 @@ fn property_analysis_stops_at_first_backend_refusal_and_retains_the_completed_pr
 }
 
 #[test]
+fn property_grid_matches_serial_results_and_failure_prefix() {
+    for maximum_temperature in [600.0, 250.0] {
+        let mut selection = binary();
+        selection.ph_maximum_temperature_k = maximum_temperature;
+        let run = |threads| {
+            thermo_types::parallel::with_threads(threads, || {
+                thermo_types::performance::measure_work(|| {
+                    let report = Report::calculate(
+                        0,
+                        binary_draft().validate(&selection.components).unwrap(),
+                        selection.prepare().unwrap(),
+                        &AtomicBool::new(false),
+                    );
+                    (
+                        format!("{:?}", report.points),
+                        report
+                            .failure
+                            .map(|failure| (failure.temperature_k.to_bits(), failure.error)),
+                    )
+                })
+            })
+        };
+        assert_eq!(run(1), run(4));
+    }
+}
+
+#[test]
 fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
     let selection = binary();
     let mut analysis = PropertyAnalysis::default();

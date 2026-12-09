@@ -76,6 +76,7 @@ impl RequestContext {
 struct CommittedPoint {
     index: usize,
     plan: PlanIdentity,
+    // Keep the seed's numeric tear IDs on serde_json's map-key deserializer.
     evaluation: Evaluation,
 }
 
