@@ -64,7 +64,10 @@ pub(crate) fn measure_solve<T>(solve: impl FnOnce() -> T) -> (T, SolvePerformanc
 }
 
 pub(crate) fn unit_finished(id: UnitId, start: Instant) {
-    let elapsed = start.elapsed();
+    unit_finished_after(id, start.elapsed());
+}
+
+pub(crate) fn unit_finished_after(id: UnitId, elapsed: Duration) {
     ACTIVE.with(|active| {
         if let Some(performance) = active.borrow_mut().as_mut() {
             let unit = performance.units.entry(id).or_default();

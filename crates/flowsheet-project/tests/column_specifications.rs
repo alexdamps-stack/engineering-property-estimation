@@ -504,6 +504,32 @@ fn infeasible_specifications_fail_explicitly() {
 }
 
 #[test]
+fn specified_distillation_matches_serial_report_and_failure() {
+    let case = case("purity-boilup-PR-BM");
+    let mut rig = Rig::from_case(&case);
+    let run = |rig: &mut Rig, threads| {
+        thermo_types::parallel::with_threads(threads, || {
+            rig.solve()
+                .map(|report| serde_json::to_vec(&report).unwrap())
+                .map_err(|error| error.message)
+        })
+    };
+    let report = run(&mut rig, 1).unwrap();
+    assert_eq!(report, run(&mut rig, 4).unwrap());
+
+    let mut spec = spec_for(&case);
+    spec.internals = ColumnInternals::Trays(1);
+    spec.feed_stages = vec![2];
+    spec.top = TopSpecification::DistillatePurity(ComponentTarget {
+        component: Some("ethane".into()),
+        value: Some(0.999_999),
+    });
+    rig.set(spec);
+    let error = run(&mut rig, 1).unwrap_err();
+    assert_eq!(error, run(&mut rig, 4).unwrap_err());
+}
+
+#[test]
 fn new_fields_round_trip_and_legacy_records_load_unchanged() {
     let case = case("partial-vapor-liquid-vapor-draw-PR-BM");
     let mut rig = Rig::from_case(&case);

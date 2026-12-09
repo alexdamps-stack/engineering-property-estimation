@@ -315,6 +315,27 @@ fn liquid_liquid_split_is_detected_and_reported_unsupported() {
 }
 
 #[test]
+fn nrtl_liquid_trials_match_serial_results_and_errors() {
+    let m = model([0.4, 0.6]);
+    for max_iterations in [ActivityOptions::default().max_iterations, 1] {
+        let run = |threads| {
+            thermo_types::parallel::with_threads(threads, || {
+                thermo_types::performance::measure_work(|| {
+                    let options = ActivityOptions {
+                        max_iterations,
+                        ..Default::default()
+                    };
+                    let result = liquid_stability(&m, t(355.0), &[0.4, 0.6], options);
+                    assert_eq!(result.is_ok(), max_iterations > 1);
+                    format!("{result:?}")
+                })
+            })
+        };
+        assert_eq!(run(1), run(4));
+    }
+}
+
+#[test]
 fn iteration_limits_and_invalid_options_are_explicit() {
     let m = model([0.4, 0.6]);
     let limited = ActivityOptions {

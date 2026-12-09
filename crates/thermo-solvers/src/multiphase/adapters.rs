@@ -9,7 +9,7 @@ use thermo_types::{CalculationError as Error, Phase, Pressure, Temperature};
 use super::FluidKind;
 
 /// Equilibrium model at fixed T and p as seen by the multiphase solver.
-pub(crate) trait VlleAdapter {
+pub(crate) trait VlleAdapter: Sync {
     type State: Clone;
     fn temperature(&self) -> Temperature;
     fn pressure(&self) -> Pressure;

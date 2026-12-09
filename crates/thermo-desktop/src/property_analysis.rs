@@ -316,37 +316,46 @@ impl Report {
     ) -> Self {
         let mut points = Vec::with_capacity(input.temperatures_k.len());
         let mut failure = None;
-        for &temperature_k in &input.temperatures_k {
-            if cancelled.load(Ordering::Relaxed) {
-                break;
-            }
-            let result = package
-                .package()
-                .tp(&input.fractions, temperature_k, input.pressure_pa)
-                .map_err(|error| error.to_string())
-                .and_then(|state| {
-                    if state.phases.is_empty() || !state.enthalpy().is_finite() {
-                        Err("The package returned no usable molar enthalpy.".into())
-                    } else if state
-                        .vapor_fraction()
-                        .is_some_and(|value| !value.is_finite())
-                    {
-                        Err("The package returned a nonfinite vapor mole fraction.".into())
-                    } else {
-                        Ok(state)
-                    }
-                });
-            match result {
-                Ok(point) => points.push(point),
-                Err(error) => {
+        let _ = thermo_types::parallel::ordered(
+            input.temperatures_k.len(),
+            |i| {
+                if cancelled.load(Ordering::Relaxed) {
+                    return None;
+                }
+                Some(
+                    package
+                        .package()
+                        .tp(&input.fractions, input.temperatures_k[i], input.pressure_pa)
+                        .map_err(|error| error.to_string())
+                        .and_then(|state| {
+                            if state.phases.is_empty() || !state.enthalpy().is_finite() {
+                                Err("The package returned no usable molar enthalpy.".into())
+                            } else if state
+                                .vapor_fraction()
+                                .is_some_and(|value| !value.is_finite())
+                            {
+                                Err("The package returned a nonfinite vapor mole fraction.".into())
+                            } else {
+                                Ok(state)
+                            }
+                        }),
+                )
+            },
+            |i, result| match result {
+                None => std::ops::ControlFlow::Break(()),
+                Some(Ok(point)) => {
+                    points.push(point);
+                    std::ops::ControlFlow::Continue(())
+                }
+                Some(Err(error)) => {
                     failure = Some(PointFailure {
-                        temperature_k,
+                        temperature_k: input.temperatures_k[i],
                         error,
                     });
-                    break;
+                    std::ops::ControlFlow::Break(())
                 }
-            }
-        }
+            },
+        );
         Self {
             revision,
             input,

@@ -3,7 +3,9 @@ mod solver_cases;
 
 use flowsheet_core::units::columns::MAX_DISTILLATION_INTERNAL_STAGES;
 use flowsheet_core::{PortRef, RecycleOptions, RecycleSolver, ThermalSpec, UnitKind, UnitSpec};
-use flowsheet_project::{CubicVariantChoice, Project, recycle_demonstration, solve_project};
+use flowsheet_project::{
+    CubicVariantChoice, PackageSelection, Project, recycle_demonstration, solve_project,
+};
 use property_packages::{
     CubicPackage, EquilibriumPhase, EquilibriumState, FlowsheetPackage, TransportProperties,
 };
@@ -111,6 +113,9 @@ impl FlowsheetPackage for Counted<'_> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let case_name = args.next();
+    if case_name.as_deref() == Some("property-grid") {
+        return property_grid(args);
+    }
     let mut project = match case_name.as_deref() {
         Some("recycle") => case(true),
         Some("acyclic") => case(false),
@@ -205,17 +210,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("time") => {
             let runs: usize = args.next().ok_or("expected number of solves")?.parse()?;
-            if runs == 0 {
-                return Err("expected at least one solve".into());
-            }
-            black_box(solve()?);
-            let start = Instant::now();
-            for _ in 0..runs {
-                black_box(solve()?);
-            }
-            println!("{:.6}", start.elapsed().as_secs_f64() / runs as f64);
+            time(runs, solve)?;
         }
         _ => return Err("expected report, work, performance, or time".into()),
+    }
+    Ok(())
+}
+
+fn time<T, E: Into<Box<dyn std::error::Error>>>(
+    runs: usize,
+    solve: impl Fn() -> Result<T, E>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if runs == 0 {
+        return Err("expected at least one solve".into());
+    }
+    black_box(solve().map_err(Into::into)?);
+    let start = Instant::now();
+    for _ in 0..runs {
+        black_box(solve().map_err(Into::into)?);
+    }
+    println!("{:.6}", start.elapsed().as_secs_f64() / runs as f64);
+    Ok(())
+}
+
+fn property_grid(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::error::Error>> {
+    let package = PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinson,
+        vec!["methane".into(), "propane".into()],
+        "Property analysis binary fixture",
+    )
+    .prepare()?;
+    // The desktop's maximum grid size, over the conditions in its binary
+    // Property analysis reference test. Time the TP kernel of that grid.
+    let solve = || {
+        thermo_types::parallel::try_collect(41, |i| {
+            let temperature = 250.0 + 20.0 * (i as f64 / 40.0);
+            package.package().tp(&[0.5, 0.5], temperature, 3e6)
+        })
+    };
+    match args.next().as_deref() {
+        Some("report") => println!("{:#?}", solve()?),
+        Some("performance") => {
+            let (result, work) = thermo_types::performance::measure_work(solve);
+            result?;
+            println!("{work:#?}");
+        }
+        Some("time") => time(
+            args.next().ok_or("expected number of grids")?.parse()?,
+            solve,
+        )?,
+        _ => return Err("expected report, performance, or time".into()),
     }
     Ok(())
 }

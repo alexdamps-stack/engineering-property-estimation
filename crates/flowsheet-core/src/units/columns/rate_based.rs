@@ -877,42 +877,53 @@ impl RateColumn<'_, '_> {
         // Eligible by construction: only the two terminal feeds, and fixed
         // boundary pressures during this Newton solve. A wider topology needs
         // a full Jacobian with its extra derivatives and the dense solver.
-        for (j, base) in values.chunks_exact(size).enumerate() {
+        let probe = |index: usize| {
+            let (j, k) = (index / size, index % size);
+            let base = &values[j * size..][..size];
             let mut trial = base.to_vec();
-            for k in 0..size {
-                let h = 1e-6 * base[k].abs().max(1.0);
-                let mut evaluate = |delta: f64| {
-                    trial[k] = base[k] + delta;
-                    let segment = self.decode(&trial);
-                    self.props(j, &segment, factor).map(|p| (segment, p))
+            let h = 1e-6 * base[k].abs().max(1.0);
+            let mut evaluate = |delta: f64| {
+                trial[k] = base[k] + delta;
+                let segment = self.decode(&trial);
+                self.props(j, &segment, factor).map(|p| (segment, p))
+            };
+            let (delta, (s, p)) = match evaluate(h) {
+                Ok(v) => (h, v),
+                Err(_) => (
+                    -h,
+                    evaluate(-h).map_err(|e| format!("rate-based Jacobian: {e}"))?,
+                ),
+            };
+            Ok((delta, s, p))
+        };
+        let consume = |index: usize, result: Result<_, String>| {
+            let (delta, s, p) = match result {
+                Ok(probe) => probe,
+                Err(error) => return std::ops::ControlFlow::Break(error),
+            };
+            let (j, k) = (index / size, index % size);
+            for row_segment in j.saturating_sub(1)..(j + 2).min(n) {
+                let shifted = self.block_at(row_segment, segments, props, Some((j, &s, &p)));
+                let block = match row_segment.cmp(&j) {
+                    std::cmp::Ordering::Less => &mut jacobian.upper[row_segment],
+                    std::cmp::Ordering::Equal => &mut jacobian.diagonal[row_segment],
+                    std::cmp::Ordering::Greater => &mut jacobian.lower[row_segment],
                 };
-                let (delta, (s, p)) = match evaluate(h) {
-                    Ok(v) => (h, v),
-                    Err(_) => (
-                        -h,
-                        evaluate(-h).map_err(|e| format!("rate-based Jacobian: {e}"))?,
-                    ),
-                };
-                trial[k] = base[k];
-                for row_segment in j.saturating_sub(1)..(j + 2).min(n) {
-                    let shifted = self.block_at(row_segment, segments, props, Some((j, &s, &p)));
-                    let block = match row_segment.cmp(&j) {
-                        std::cmp::Ordering::Less => &mut jacobian.upper[row_segment],
-                        std::cmp::Ordering::Equal => &mut jacobian.diagonal[row_segment],
-                        std::cmp::Ordering::Greater => &mut jacobian.lower[row_segment],
-                    };
-                    let start = row_segment * size;
-                    for ((row, value), base_value) in block
-                        .iter_mut()
-                        .zip(shifted)
-                        .zip(&residual[start..start + size])
-                    {
-                        row[k] = (value - base_value) / delta;
-                    }
+                let start = row_segment * size;
+                for ((row, value), base_value) in block
+                    .iter_mut()
+                    .zip(shifted)
+                    .zip(&residual[start..start + size])
+                {
+                    row[k] = (value - base_value) / delta;
                 }
             }
+            std::ops::ControlFlow::Continue(())
+        };
+        match thermo_types::parallel::ordered(n * size, probe, consume) {
+            std::ops::ControlFlow::Continue(()) => Ok(jacobian),
+            std::ops::ControlFlow::Break(error) => Err(error),
         }
-        Ok(jacobian)
     }
 
     fn solve_at(&self, mut values: Vec<f64>, factor: f64) -> Result<(Vec<f64>, usize), String> {

@@ -1002,6 +1002,40 @@ fn co2_wash(rate_based: bool) -> Rig {
 }
 
 #[test]
+fn rate_based_probes_match_serial_report_and_work() {
+    let rig = co2_wash(true);
+    let package = rig.project.package.prepare().unwrap();
+    let feeds = rig.project.feed_compositions().unwrap();
+    let run = |threads| {
+        thermo_types::parallel::with_threads(threads, || {
+            rig.project
+                .flowsheet
+                .solve(package.package(), &feeds)
+                .unwrap()
+        })
+    };
+    let serial = run(1);
+    let parallel = run(4);
+    assert!(serial.performance.work.column_jacobian_builds > 0);
+    assert_eq!(serial.performance.work, parallel.performance.work);
+    assert_eq!(
+        format!("{:?}", serial.units),
+        format!("{:?}", parallel.units)
+    );
+    assert_eq!(
+        format!("{:?}", serial.streams),
+        format!("{:?}", parallel.streams)
+    );
+
+    let mut unsupported = co2_wash(true);
+    unsupported.edit_rate(|rate| rate.couple_pressure_drop = true);
+    let failure = |threads| {
+        thermo_types::parallel::with_threads(threads, || unsupported.solve().unwrap_err().message)
+    };
+    assert_eq!(failure(1), failure(4));
+}
+
+#[test]
 fn large_transfer_rates_approach_the_equilibrium_stages() {
     let mut rig = co2_wash(true);
     let finite = rig.solve().unwrap();

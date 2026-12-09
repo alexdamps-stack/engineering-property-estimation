@@ -395,9 +395,10 @@ impl GibbsTable {
         }
         let report = qualify(model, &domain, criteria)?;
         let ln_p_min = domain.minimum_pressure_pa.ln();
-        let mut nodes = Vec::with_capacity(domain.temperature_nodes * domain.pressure_nodes);
-        for i in 0..domain.temperature_nodes {
-            for j in 0..domain.pressure_nodes {
+        let nodes = thermo_types::parallel::try_collect(
+            domain.temperature_nodes * domain.pressure_nodes,
+            |index| {
+                let (i, j) = (index / domain.pressure_nodes, index % domain.pressure_nodes);
                 let (t, p) = (domain.temperature(i), domain.pressure(j));
                 let s = model.evaluate(
                     Temperature::new(t)?,
@@ -405,14 +406,14 @@ impl GibbsTable {
                     RootSelection::MinimumGibbs,
                 )?;
                 let dv_dt = -s.dp_dt / s.dp_dv;
-                nodes.push(Node([
+                Ok::<_, TableError>(Node([
                     s.enthalpy - t * s.entropy,
                     -s.entropy,
                     p * s.molar_volume,
                     p * dv_dt,
-                ]));
-            }
-        }
+                ]))
+            },
+        )?;
         Ok(Self {
             domain,
             nodes,
@@ -576,58 +577,68 @@ fn qualify(
         minimum_nontrivial_tpd: None,
         criteria,
     };
-    for i in 0..nt {
+    let evaluate = |index: usize| {
+        let (i, j) = (index / np, index % np);
         let t = if i + 1 == nt {
             domain.maximum_temperature_k
         } else {
             domain.minimum_temperature_k + i as f64 * ht
         };
-        for j in 0..np {
-            let p = if j + 1 == np {
-                domain.maximum_pressure_pa
-            } else {
-                domain.minimum_pressure_pa * (j as f64 * hx).exp()
-            };
-            let fail = |reason: String| TableError::QualificationFailed {
-                temperature_k: t,
-                pressure_pa: p,
-                reason,
-            };
-            let (tt, pp) = (Temperature::new(t)?, Pressure::new(p)?);
-            let roots = model
-                .compressibility_roots(tt, pp)
-                .map_err(|e| fail(e.to_string()))?;
-            if roots.len() != 1 {
-                return Err(fail(format!(
-                    "{} cubic roots: near a phase boundary",
-                    roots.len()
-                )));
-            }
-            let state = model
-                .evaluate(tt, pp, RootSelection::MinimumGibbs)
-                .map_err(|e| fail(e.to_string()))?;
-            let kappa = reduced_bulk_modulus(&state);
-            if kappa < criteria.minimum_reduced_bulk_modulus {
-                return Err(fail(format!(
-                    "reduced bulk modulus {kappa} below {}: critical region",
-                    criteria.minimum_reduced_bulk_modulus
-                )));
-            }
-            report.minimum_reduced_bulk_modulus = report.minimum_reduced_bulk_modulus.min(kappa);
-            let stability = assess_stability(model, tt, pp, criteria.stability)
-                .map_err(|e| fail(e.to_string()))?;
-            if !stability.stable_in_trials {
-                return Err(fail("TPD trial shows instability: two-phase region".into()));
-            }
-            for trial in &stability.trials {
-                if trial.outcome == thermo_solvers::TrialOutcome::Converged {
-                    let tm = trial.tangent_plane_distance;
-                    report.minimum_nontrivial_tpd =
-                        Some(report.minimum_nontrivial_tpd.map_or(tm, |m: f64| m.min(tm)));
-                }
-            }
-            report.points_checked += 1;
+        let p = if j + 1 == np {
+            domain.maximum_pressure_pa
+        } else {
+            domain.minimum_pressure_pa * (j as f64 * hx).exp()
+        };
+        let fail = |reason: String| TableError::QualificationFailed {
+            temperature_k: t,
+            pressure_pa: p,
+            reason,
+        };
+        let (tt, pp) = (Temperature::new(t)?, Pressure::new(p)?);
+        let roots = model
+            .compressibility_roots(tt, pp)
+            .map_err(|e| fail(e.to_string()))?;
+        if roots.len() != 1 {
+            return Err(fail(format!(
+                "{} cubic roots: near a phase boundary",
+                roots.len()
+            )));
         }
+        let state = model
+            .evaluate(tt, pp, RootSelection::MinimumGibbs)
+            .map_err(|e| fail(e.to_string()))?;
+        let kappa = reduced_bulk_modulus(&state);
+        if kappa < criteria.minimum_reduced_bulk_modulus {
+            return Err(fail(format!(
+                "reduced bulk modulus {kappa} below {}: critical region",
+                criteria.minimum_reduced_bulk_modulus
+            )));
+        }
+        let stability =
+            assess_stability(model, tt, pp, criteria.stability).map_err(|e| fail(e.to_string()))?;
+        if !stability.stable_in_trials {
+            return Err(fail("TPD trial shows instability: two-phase region".into()));
+        }
+        Ok((kappa, stability))
+    };
+    let stopped = thermo_types::parallel::ordered(nt * np, evaluate, |_, sample| {
+        let (kappa, stability) = match sample {
+            Ok(sample) => sample,
+            Err(error) => return std::ops::ControlFlow::Break(error),
+        };
+        report.minimum_reduced_bulk_modulus = report.minimum_reduced_bulk_modulus.min(kappa);
+        for trial in &stability.trials {
+            if trial.outcome == thermo_solvers::TrialOutcome::Converged {
+                let tm = trial.tangent_plane_distance;
+                report.minimum_nontrivial_tpd =
+                    Some(report.minimum_nontrivial_tpd.map_or(tm, |m: f64| m.min(tm)));
+            }
+        }
+        report.points_checked += 1;
+        std::ops::ControlFlow::Continue(())
+    });
+    if let std::ops::ControlFlow::Break(error) = stopped {
+        return Err(error);
     }
     Ok(report)
 }
@@ -960,6 +971,28 @@ mod tests {
         Err(TableError::Calculation(CalculationError::NonConvergence(
             "table PH inversion did not converge in 100 iterations".into(),
         )))
+    }
+
+    #[test]
+    fn parallel_table_qualification_and_nodes_match_serial() {
+        let table = thermo_types::parallel::with_threads(1, || coarse(OutsidePolicy::Error));
+        let run = |threads, criteria| {
+            thermo_types::parallel::with_threads(threads, || {
+                thermo_types::performance::measure_work(|| {
+                    format!(
+                        "{:?}",
+                        GibbsTable::build(table.model(), *table.table().domain(), criteria)
+                    )
+                })
+            })
+        };
+        let criteria = table.table().qualification().criteria;
+        assert_eq!(run(1, criteria), run(4, criteria));
+        let impossible = QualificationCriteria {
+            minimum_reduced_bulk_modulus: 1e6,
+            ..criteria
+        };
+        assert_eq!(run(1, impossible), run(4, impossible));
     }
 
     #[test]

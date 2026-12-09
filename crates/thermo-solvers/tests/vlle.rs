@@ -360,6 +360,24 @@ fn failures_near_the_plait_point_are_explicit() {
 }
 
 #[test]
+fn multiphase_tpd_starts_keep_the_same_report_and_measured_work() {
+    let m = synthetic_lle(&[0.5, 0.5]);
+    for (temperature, expect_split) in [(300.0, true), (378.0, false)] {
+        let run = |threads| {
+            thermo_types::parallel::with_threads(threads, || {
+                thermo_types::performance::measure_work(|| {
+                    let (t, p) = tp(temperature, 5e5);
+                    let result = activity_vlle_tp_flash(&m, t, p, MultiphaseOptions::default());
+                    assert_eq!(result.is_ok(), expect_split);
+                    format!("{result:?}")
+                })
+            })
+        };
+        assert_eq!(run(1), run(4));
+    }
+}
+
+#[test]
 fn invalid_options_and_domains_are_rejected() {
     let m = cubic(&C1C3W, &FEED, CubicVariant::PengRobinson);
     let (t, p) = tp(300.0, 20e5);

@@ -990,6 +990,63 @@ fn progress_reports_every_unit_in_order_and_cancellation_returns_nothing() {
     assert!(!error.cancelled);
 }
 
+#[test]
+fn independent_units_publish_the_serial_report_error_and_progress() {
+    let (_, pkg, feeds) = support::demonstration(CubicVariant::PengRobinsonBostonMathias, 1.0);
+    let composition = feeds.values().next().unwrap();
+    let mut fs = Flowsheet::new();
+    let mut feeds = FeedCompositions::new();
+    let mut feed_ids = Vec::new();
+    let feed_spec = |temperature_k| UnitSpec::Feed {
+        temperature_k: Some(temperature_k),
+        pressure_pa: Some(5e6),
+        molar_flow_mol_s: Some(1.0),
+    };
+    // The topological order interleaves ranks. All feeds are ready together,
+    // even though each has a product with a lower ID than the following feed.
+    for t in [320.0, 330.0, 340.0] {
+        let feed = fs.add_unit(UnitKind::Feed);
+        fs.set_spec(feed, feed_spec(t));
+        feeds.insert(feed, composition.clone());
+        feed_ids.push(feed);
+        let product = fs.add_unit(UnitKind::Product);
+        fs.connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+    }
+    let run = |fs: &Flowsheet, threads, cancel_at| {
+        let mut progress = Vec::new();
+        let solved = thermo_types::parallel::with_threads(threads, || {
+            fs.solve_with_progress(&pkg, &feeds, |step| {
+                progress.push(step);
+                if Some(step.completed) == cancel_at {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            })
+        });
+        let result = solved
+            .map(|mut report| {
+                let work = report.performance.work;
+                report.performance = SolvePerformance::default();
+                // Finite Debug floats round-trip, including the sign of zero.
+                (format!("{report:?}"), work)
+            })
+            .map_err(|error| (error.unit, error.cancelled, format!("{error:?}")));
+        (progress, result)
+    };
+    let serial = run(&fs, 1, None);
+    assert!(serial.1.is_ok());
+    assert_eq!(serial, run(&fs, 4, None));
+    assert_eq!(run(&fs, 1, Some(2)), run(&fs, 4, Some(2)));
+
+    fs.set_spec(feed_ids[1], feed_spec(1e4));
+    fs.set_spec(feed_ids[2], feed_spec(2e4));
+    let failure = run(&fs, 1, None);
+    assert_eq!(failure.1.as_ref().unwrap_err().0, Some(feed_ids[1]));
+    assert_eq!(failure, run(&fs, 4, None));
+}
+
 /// Replaces the product on `port` of `u` with `units` in series, ending in a
 /// new product. Returns the inserted unit identifiers.
 fn chain(

@@ -166,10 +166,19 @@ fn nrtl_cascades_match_the_independent_references() {
             ),
             isothermal(stages, t, p),
         );
-        let calc = rig
-            .flowsheet
-            .solve(&package, &rig.feeds)
-            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let run = |threads| {
+            thermo_types::parallel::with_threads(threads, || {
+                rig.flowsheet.solve(&package, &rig.feeds)
+            })
+        };
+        let calc = run(1).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let parallel = run(4).unwrap();
+        assert_eq!(format!("{:?}", calc.units), format!("{:?}", parallel.units));
+        assert_eq!(
+            format!("{:?}", calc.streams),
+            format!("{:?}", parallel.streams)
+        );
+        assert_eq!(calc.performance.work, parallel.performance.work);
         closed(&calc, rig.unit);
         let profile = calc.units[&rig.unit].liquid_extractor.as_ref().unwrap();
         let tolerances = &fixture["tolerances"];
@@ -388,7 +397,12 @@ fn cubic_package_extracts_through_liquid_roots() {
 }
 
 fn failure(package: &dyn FlowsheetPackage, rig: Rig) -> String {
-    let error = rig.flowsheet.solve(package, &rig.feeds).unwrap_err();
+    let run = |threads| {
+        thermo_types::parallel::with_threads(threads, || rig.flowsheet.solve(package, &rig.feeds))
+            .unwrap_err()
+    };
+    let error = run(1);
+    assert_eq!(format!("{error:?}"), format!("{:?}", run(4)));
     assert_eq!(error.unit, Some(rig.unit), "{error:?}");
     error.message
 }

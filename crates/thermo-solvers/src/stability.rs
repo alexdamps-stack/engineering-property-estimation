@@ -4,7 +4,10 @@
 //! global stability.
 use crate::equilibrium_model::EquilibriumModel;
 use crate::flash::dominant_eigenvalue_step;
+use std::ops::ControlFlow;
 use thermo_models::{CubicModel, RootSelection};
+use thermo_types::parallel;
+use thermo_types::performance::{add_work, measure_work, work_so_far};
 use thermo_types::{CalculationError as Error, Pressure, Temperature};
 
 /// Iteration limits and thresholds for each TPD trial.
@@ -214,12 +217,12 @@ pub(crate) fn assess_stability_seeded<M: EquilibriumModel>(
             z,
             &d,
             TrialInitialization::PreviousSample,
-            active.iter().map(|&i| seed[i]).collect(),
+            &active.iter().map(|&i| seed[i]).collect::<Vec<_>>(),
             StabilityOptions {
                 max_iterations: 1,
                 ..options
             },
-            &[],
+            &mut |_| None,
         )
         && trial.tangent_plane_distance < options.tm_threshold
         && trial.outcome.locates_stationary_point()
@@ -256,27 +259,41 @@ pub(crate) fn assess_stability_seeded<M: EquilibriumModel>(
             ));
         }
     }
-    for (initialization, w0) in starts {
-        let trial = run_trial(
-            model,
-            temperature,
-            pressure,
-            &active,
-            z,
-            &d,
-            initialization,
-            w0,
-            options,
-            &assessment.trials,
-        )?;
-        let proves_instability = trial.tangent_plane_distance < options.tm_threshold
-            && trial.outcome.locates_stationary_point();
-        assessment.trials.push(trial);
-        if proves_instability {
-            assessment.stable_in_trials = false;
-            // Instability is proven; a slower remaining trial must not discard it.
-            return Ok(assessment);
-        }
+    let unstable = ordered_trials(
+        starts.len(),
+        &mut assessment.trials,
+        |i, duplicate| {
+            let (initialization, w0) = &starts[i];
+            run_trial(
+                model,
+                temperature,
+                pressure,
+                &active,
+                z,
+                &d,
+                *initialization,
+                w0,
+                options,
+                duplicate,
+            )
+        },
+        |earlier, point| {
+            earlier.iter().position(|t| {
+                t.outcome == TrialOutcome::Converged
+                    && active.iter().all(|&i| {
+                        (t.composition[i] - point.composition[i]).abs() <= DUPLICATE_DISTANCE
+                    })
+            })
+        },
+        |point, index| point.outcome = TrialOutcome::DuplicateOf(index),
+        |trial| {
+            trial.tangent_plane_distance < options.tm_threshold
+                && trial.outcome.locates_stationary_point()
+        },
+    )?;
+    if unstable {
+        assessment.stable_in_trials = false;
+        return Ok(assessment);
     }
     if let Some(slow) = assessment
         .trials
@@ -289,6 +306,65 @@ pub(crate) fn assess_stability_seeded<M: EquilibriumModel>(
         )));
     }
     Ok(assessment)
+}
+
+/// Evaluate starts independently, then apply any cross-trial duplicate check
+/// to the same prefix of iterates that serial execution would have visited.
+pub(crate) fn ordered_trials<T: Clone + Send>(
+    starts: usize,
+    trials: &mut Vec<T>,
+    run: impl Fn(usize, &mut dyn FnMut(&T) -> Option<usize>) -> Result<T, Error> + Sync,
+    duplicate: impl Fn(&[T], &T) -> Option<usize>,
+    mark_duplicate: impl Fn(&mut T, usize),
+    should_stop: impl Fn(&T) -> bool,
+) -> Result<bool, Error> {
+    let append = |trials: &mut Vec<T>, trial: T| {
+        let stop = should_stop(&trial);
+        trials.push(trial);
+        stop
+    };
+    if parallel::threads() == 1 || starts <= 1 {
+        for i in 0..starts {
+            let trial = run(i, &mut |point| duplicate(trials, point))?;
+            if append(trials, trial) {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    let evaluate = |i| {
+        let mut candidates = Vec::new();
+        let (trial, work) = measure_work(|| {
+            run(i, &mut |point| {
+                candidates.push((point.clone(), work_so_far()));
+                None
+            })
+        });
+        (trial, work, candidates)
+    };
+    let stopped = parallel::ordered(starts, evaluate, |_, (trial, work, candidates)| {
+        let earlier_duplicate = candidates.into_iter().find_map(|(mut point, work)| {
+            let index = duplicate(trials, &point)?;
+            mark_duplicate(&mut point, index);
+            Some((Ok(point), work))
+        });
+        let (trial, work) = earlier_duplicate.unwrap_or((trial, work));
+        add_work(work);
+        match trial {
+            Ok(trial) => {
+                if append(trials, trial) {
+                    ControlFlow::Break(Ok(true))
+                } else {
+                    ControlFlow::Continue(())
+                }
+            }
+            Err(error) => ControlFlow::Break(Err(error)),
+        }
+    });
+    match stopped {
+        ControlFlow::Break(result) => result,
+        ControlFlow::Continue(()) => Ok(false),
+    }
 }
 
 /// Mole-fraction distance below which a trial iterate is taken to have reached an
@@ -445,9 +521,9 @@ fn run_trial<M: EquilibriumModel>(
     z: &[f64],
     d: &[f64],
     initialization: TrialInitialization,
-    w0: Vec<f64>,
+    w0: &[f64],
     options: StabilityOptions,
-    earlier: &[TrialResult],
+    duplicate: &mut dyn FnMut(&TrialResult) -> Option<usize>,
 ) -> Result<TrialResult, Error> {
     thermo_types::performance::Work::TpdTrial.record();
     let n = z.len();
@@ -482,21 +558,17 @@ fn run_trial<M: EquilibriumModel>(
         }
         let trivial = active.iter().all(|&i| (w[i] - z[i]).abs() <= 1e-6);
         if !trivial && change <= DUPLICATE_DISTANCE {
-            let duplicate = earlier.iter().position(|t| {
-                t.outcome == TrialOutcome::Converged
-                    && active
-                        .iter()
-                        .all(|&i| (t.composition[i] - w[i]).abs() <= DUPLICATE_DISTANCE)
-            });
-            if let Some(index) = duplicate {
-                return Ok(TrialResult {
-                    initialization,
-                    outcome: TrialOutcome::DuplicateOf(index),
-                    tangent_plane_distance: tm,
-                    composition: point.composition,
-                    compressibility,
-                    iterations: iteration,
-                });
+            let mut candidate = TrialResult {
+                initialization,
+                outcome: TrialOutcome::Converged,
+                tangent_plane_distance: tm,
+                composition: w.clone(),
+                compressibility,
+                iterations: iteration,
+            };
+            if let Some(index) = duplicate(&candidate) {
+                candidate.outcome = TrialOutcome::DuplicateOf(index);
+                return Ok(candidate);
             }
         }
         if change <= options.tolerance || (trivial && change <= 1e-8) {
@@ -576,6 +648,45 @@ pub(crate) fn normalized(mut x: Vec<f64>) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speculative_trial_error_after_a_duplicate_keeps_the_serial_checkpoint() {
+        use thermo_types::performance::Work;
+
+        let run = |threads| {
+            parallel::with_threads(threads, || {
+                measure_work(|| {
+                    let mut trials = Vec::new();
+                    let result = ordered_trials(
+                        4,
+                        &mut trials,
+                        |i, duplicate| {
+                            Work::TpdTrial.record();
+                            Work::TpdIteration.record();
+                            if let Some(index) = duplicate(&i) {
+                                return Ok(index);
+                            }
+                            Work::TpdIteration.record();
+                            if i > 0 {
+                                Err(Error::NumericalFailure(format!("trial {i}")))
+                            } else {
+                                Ok(i)
+                            }
+                        },
+                        |earlier, &point| (point == 1 && earlier == [0]).then_some(0),
+                        |point, index| *point = index,
+                        |_| false,
+                    );
+                    (trials, result.unwrap_err().to_string())
+                })
+            })
+        };
+        let ((trials, error), work) = run(1);
+        assert_eq!(trials, [0, 0]);
+        assert!(error.ends_with("trial 2"));
+        assert_eq!(work.tpd_iterations, 5);
+        assert_eq!(((trials, error), work), run(4));
+    }
 
     #[test]
     fn tpd_newton_rejects_an_uphill_trial() {

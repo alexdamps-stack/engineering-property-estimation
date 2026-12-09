@@ -87,3 +87,70 @@ For a standalone synchronous model or flash benchmark, wrap the call in
 `thermo_types::performance::measure_work` to get its result and counters.
 The scope is thread-local and a nested scope has its own counters. The
 flowsheet diagnostics live in memory outside the saved project result.
+
+## Independent evaluations (#272)
+
+Serial execution is the default. Set `THERMO_EVALUATION_THREADS=auto` before
+launch to opt in with one logical CPU reserved when available. An integer
+from 1 through 8 selects a fixed limit, including the calling thread.
+Programmatic callers can use `thermo_types::parallel::with_threads` to apply
+a limit to one synchronous calculation. Nested work within a parallel batch
+runs serially. The startup option applies to both the solver and Property
+analysis jobs and requires no project file setting.
+
+Finite-difference probes, TPD starts, table and phase-envelope samples, and
+Property analysis grids are consumed in their original order. TPD trials
+retain the first duplicate checkpoint or the first proving trial in that
+order. In a flowsheet pass, ready units of equal rank can evaluate together
+using the same material, energy, specification and spreadsheet dependencies
+as the serial order. Progress, linked writes and results are published in
+that order. Module assembly callbacks still run on the solving thread.
+
+Worker counters are merged for the evaluations the serial calculation would
+have consumed, including failed probes used to select a fallback. The count
+ends at the same first failure, duplicate, or proving trial. Parallel wall
+time includes any speculative evaluations that finish past that point.
+
+The table compares one and four evaluation threads in the same Rust 1.99.1
+release binary on a shared WSL2 host with a Ryzen 7 PRO 4750U. Each median
+uses seven alternating batches after warmup. A batch contains eight solves
+or grids, except for the recycle and 100-tray cases, which use two solves.
+The intervals give the minimum and maximum batch averages in milliseconds.
+
+| Case | Serial ms [min, max] | Four threads ms [min, max] |
+| --- | ---: | ---: |
+| Recycle | 2.857 [2.821, 3.000] | 15.408 [14.041, 16.598] |
+| Acyclic | 1.370 [1.322, 1.485] | 6.129 [6.077, 6.547] |
+| A8 | 2.247 [2.176, 2.358] | 12.112 [11.912, 12.503] |
+| Specified distillation, 6 trays | 9.366 [9.148, 9.802] | 56.579 [54.920, 96.443] |
+| Rate-based absorber | 13.175 [13.029, 13.707] | 31.671 [31.230, 32.971] |
+| Specified distillation, 100 trays | 2202.388 [2169.392, 2277.762] | 2965.914 [2818.202, 3170.465] |
+| Property analysis TP grid, 41 samples | 3.895 [3.795, 3.988] | 3.359 [3.104, 3.469] |
+
+The Property analysis TP kernel took 14% less time with four threads.
+All six flowsheets took longer, including the 100-tray solve at 35% more
+wall time. The short flowsheets have many small TPD and probe batches, for
+which thread startup and ordered dispatch can exceed the cost of the
+evaluations.
+
+Serial and parallel reports matched byte for byte and work counters matched
+in every case. The counts below are identical for both modes.
+
+| Case | Unit executions / recycle passes | TP / PH / PS requests | TP samples | Fugacity evaluations | Flash Newton iterations | TPD trials / iterations | Column Newton iterations / Jacobian builds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Recycle | 26 / 4 | 13 / 5 / 0 | 27 | 1188 | 0 | 189 / 1134 | 0 / 0 |
+| Acyclic | 16 / 0 | 11 / 1 / 0 | 12 | 528 | 0 | 84 / 504 | 0 / 0 |
+| A8 | 8 / 0 | 3 / 2 / 0 | 19 | 1111 | 11 | 136 / 857 | 0 / 0 |
+| Specified distillation, 6 trays | 6 / 0 | 17 / 0 / 0 | 17 | 8883 | 15 | 318 / 1867 | 16 / 7 |
+| Rate-based absorber | 5 / 0 | 10 / 1 / 0 | 14 | 4706 | 9 | 134 / 646 | 11 / 5 |
+| Specified distillation, 100 trays | 6 / 0 | 205 / 0 / 0 | 205 | 207868 | 196 | 1927 / 11286 | 161 / 132 |
+| Property analysis TP grid | 0 / 0 | 41 / 0 / 0 | 41 | 3411 | 123 | 369 / 2331 | 0 / 0 |
+
+Run the release benchmark on a CPU set with at least four logical CPUs.
+Use `THERMO_EVALUATION_THREADS=1` and `THERMO_EVALUATION_THREADS=4` in
+alternating order. Run `report` and
+`performance` in each mode to compare the report and counters. The
+`property-grid` case uses 41 TP samples of a 50:50 methane/propane mixture
+from 250 to 270 K at 3 MPa. For the #269 100-tray study, set
+`MAX_COLUMN_STAGES` to 100 in a disposable benchmark build and select
+`distillation-long`. The shipped stage limit stays at 24.

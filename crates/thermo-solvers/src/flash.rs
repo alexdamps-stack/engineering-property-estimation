@@ -686,7 +686,7 @@ fn safeguarded_newton(
     residual: &[f64],
     current_g: f64,
     jacobian: Option<Vec<Vec<f64>>>,
-    evaluate: impl Fn(&[f64]) -> Result<(Vec<f64>, f64), Error>,
+    evaluate: impl Fn(&[f64]) -> Result<(Vec<f64>, f64), Error> + Sync,
 ) -> Option<Vec<f64>> {
     jacobian
         .and_then(|jacobian| search_newton(point, residual, current_g, jacobian, &evaluate))
@@ -700,17 +700,21 @@ pub(crate) fn newton_step(
     point: &[f64],
     residual: &[f64],
     current_g: f64,
-    evaluate: impl Fn(&[f64]) -> Result<(Vec<f64>, f64), Error>,
+    evaluate: impl Fn(&[f64]) -> Result<(Vec<f64>, f64), Error> + Sync,
 ) -> Option<Vec<f64>> {
     let n = point.len();
     let mut jacobian = vec![vec![0.0; n]; n];
-    for j in 0..n {
+    let columns = thermo_types::parallel::try_collect(n, |j| {
         let h = f64::EPSILON.cbrt() * point[j].abs().max(1.0);
         let mut probe = point.to_vec();
         probe[j] += h;
-        let (plus, _) = evaluate(&probe).ok()?;
+        let (plus, _) = evaluate(&probe)?;
         probe[j] = point[j] - h;
-        let (minus, _) = evaluate(&probe).ok()?;
+        let (minus, _) = evaluate(&probe)?;
+        Ok::<_, Error>((h, plus, minus))
+    })
+    .ok()?;
+    for (j, (h, plus, minus)) in columns.into_iter().enumerate() {
         for i in 0..n {
             jacobian[i][j] = (plus[i] - minus[i]) / (2.0 * h);
         }
@@ -951,6 +955,31 @@ mod tests {
         .unwrap();
         assert!((candidate[0] - 3.0).abs() < 1e-9);
         assert!((candidate[1] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parallel_flash_probes_match_serial_step_and_failed_fallback() {
+        let run = |threads, fail| {
+            thermo_types::parallel::with_threads(threads, || {
+                thermo_types::performance::measure_work(|| {
+                    newton_step(&[2.0, 2.0], &[2.0, 1.0], 0.0, |x| {
+                        thermo_types::performance::Work::FugacityEvaluation.record();
+                        if fail && x.iter().any(|&v| v > 2.0) {
+                            return Err(Error::NumericalFailure("probe failed".into()));
+                        }
+                        Ok((
+                            vec![2.0 * (x[1] - 1.0), 3.0 * (x[0] - 3.0) + 4.0 * (x[1] - 1.0)],
+                            0.0,
+                        ))
+                    })
+                    .map(|step| step.into_iter().map(f64::to_bits).collect::<Vec<_>>())
+                })
+            })
+        };
+        assert!(run(1, false).0.is_some());
+        assert_eq!(run(1, false), run(4, false));
+        assert!(run(4, true).0.is_none());
+        assert_eq!(run(1, true), run(4, true));
     }
 
     #[test]
