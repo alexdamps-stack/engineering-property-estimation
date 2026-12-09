@@ -14,18 +14,30 @@ pub(in super::super) struct Pattern {
 }
 
 impl Pattern {
-    pub(in super::super) fn new(size: usize) -> Self {
+    pub(in super::super) fn new(size: usize, stage_width: usize) -> Self {
+        // Binary-column matrices cross over earlier than wider petroleum
+        // blocks. Keep the dense path for both small and relatively wide
+        // systems using the measured lower bound and width allowance.
+        let sparse = size >= 120 && size >= 18 * stage_width;
         Self {
-            columns: vec![Vec::new(); size],
+            columns: if sparse {
+                vec![Vec::new(); size]
+            } else {
+                Vec::new()
+            },
         }
     }
 
     pub(in super::super) fn add(&mut self, columns: Range<usize>, rows: Range<usize>) {
-        if !rows.is_empty() {
+        if self.is_sparse() && !rows.is_empty() {
             for column in &mut self.columns[columns] {
                 column.push(rows.clone());
             }
         }
+    }
+
+    pub(super) fn is_sparse(&self) -> bool {
+        !self.columns.is_empty()
     }
 
     pub(super) fn finish(&mut self) {

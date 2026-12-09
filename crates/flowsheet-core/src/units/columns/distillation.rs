@@ -991,16 +991,17 @@ impl Column<'_, '_> {
         if self.equations.is_empty() {
             return Ok(out);
         }
-        let balances = cascade.residuals(properties)?;
         let n = cascade.len();
         let (f, b) = (self.flow, decoded.bottoms);
         for equation in &self.equations {
             out.push(match *equation {
                 // The stage duty that closes the condenser energy balance is
                 // minus its residual without duty; the condenser removes it.
-                SpecEquation::CondenserDuty(q) => (balances[0].energy_w - q) / f / ENTHALPY_SCALE,
+                SpecEquation::CondenserDuty(q) => {
+                    (cascade.energy_residual(properties, 0) - q) / f / ENTHALPY_SCALE
+                }
                 SpecEquation::ReboilerDuty(q) => {
-                    (-balances[n - 1].energy_w - q) / f / ENTHALPY_SCALE
+                    (-cascade.energy_residual(properties, n - 1) - q) / f / ENTHALPY_SCALE
                 }
                 SpecEquation::BoilupRatio(r) => (cascade.stages[n - 1].vapor_mol_s - r * b) / f,
                 SpecEquation::DistillatePurity(i, v) => self.distillate_fraction(decoded, i) - v,
@@ -1050,7 +1051,7 @@ impl Column<'_, '_> {
                 _ => width,
             }),
         );
-        let mut pattern = mesh::Pattern::new(size);
+        let mut pattern = mesh::Pattern::new(size, width);
         for (j, cols) in main_cols.iter().enumerate() {
             pattern.add(cols.clone(), mesh::stage_stencil(&main_rows, j));
         }

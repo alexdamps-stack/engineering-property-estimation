@@ -212,8 +212,7 @@ impl StripperSection {
         match self.bottom {
             Stripping::Steam(_) => {}
             Stripping::ReboilerDuty(q) => {
-                let balances = cascade.residuals(properties)?;
-                out.push((-balances[last].energy_w - q) / flow / ENTHALPY_SCALE);
+                out.push((-cascade.energy_residual(properties, last) - q) / flow / ENTHALPY_SCALE);
             }
             Stripping::BoilupRatio(r) => {
                 out.push((cascade.stages[last].vapor_mol_s - r * self.bottoms) / flow);

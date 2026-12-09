@@ -11,7 +11,7 @@ use thermo_types::{CalculationError, Phase};
 
 use super::stages::{ColumnEnds, Condenser, Stage, StageCascade, StageProperties};
 use crate::MaterialStream;
-use crate::numerics::{DenseFactor, NewtonReuse};
+use crate::numerics::{Block, DenseFactor, NewtonReuse};
 use crate::units::CalcContext;
 
 pub(super) use sparse::Pattern;
@@ -145,15 +145,24 @@ pub(super) struct EquilibriumBlock {
 }
 
 impl EquilibriumBlock {
-    fn insert(&self, jacobian: &mut [sparse::Row]) {
+    fn insert(&self, jacobian: &mut Jacobian) {
         for (&first, block) in self.phase_columns.iter().zip(&self.values) {
-            for (row, values) in jacobian[self.first_row..].iter_mut().zip(block) {
-                let start = row.partition_point(|&(col, _)| col < first);
-                let end = row.partition_point(|&(col, _)| col < first + values.len());
-                let entries = (first..)
-                    .zip(values.iter().copied())
-                    .filter(|&(_, value)| value != 0.0);
-                drop(row.splice(start..end, entries));
+            match jacobian {
+                Jacobian::Dense(rows) => {
+                    for (row, values) in rows[self.first_row..].iter_mut().zip(block) {
+                        row[first..first + values.len()].copy_from_slice(values);
+                    }
+                }
+                Jacobian::Sparse(rows) => {
+                    for (row, values) in rows[self.first_row..].iter_mut().zip(block) {
+                        let start = row.partition_point(|&(col, _)| col < first);
+                        let end = row.partition_point(|&(col, _)| col < first + values.len());
+                        let entries = (first..)
+                            .zip(values.iter().copied())
+                            .filter(|&(_, value)| value != 0.0);
+                        drop(row.splice(start..end, entries));
+                    }
+                }
             }
         }
     }
@@ -354,15 +363,9 @@ pub(super) fn residuals(
     flow: f64,
     scale: BalanceScale,
 ) -> Result<Vec<f64>, String> {
-    let balances = cascade.residuals(properties)?;
-    let mut out = Vec::new();
-    for (j, ((stage, property), balance)) in cascade
-        .stages
-        .iter()
-        .zip(properties)
-        .zip(balances)
-        .enumerate()
-    {
+    cascade.validate_with_properties(properties)?;
+    let mut out = Vec::with_capacity(cascade.len() * 2 * active.len());
+    for (j, (stage, property)) in cascade.stages.iter().zip(properties).enumerate() {
         let total_condenser = j == 0 && ends.condenser == Some(Condenser::Total);
         let end_duty = is_duty_stage(j, cascade.len(), ends);
         out.extend(
@@ -375,27 +378,31 @@ pub(super) fn residuals(
             let above = j.checked_sub(1).map(|k| &cascade.stages[k]);
             let below = cascade.stages.get(j + 1);
             out.extend(active[..active.len() - 1].iter().map(|&i| {
-                if scale == BalanceScale::Feed {
-                    return balance.component_mol_s[i] / flow;
-                }
-                // The terms of `StageCascade::residuals`, summed separately
-                // so that a trace flow keeps its relative precision.
-                let fed: f64 = cascade
+                let feeds = cascade
                     .feeds
                     .iter()
                     .filter(|f| f.stage == j + 1)
-                    .map(|f| f.molar_flow_mol_s * f.z[i])
-                    .sum();
+                    .map(|f| f.molar_flow_mol_s * f.z[i]);
+                // Feed-relative balances use the accumulation order of
+                // StageCascade::stage_feed. Trace-relative balances keep
+                // their original sum and group the leaving terms together.
+                let fed = match scale {
+                    BalanceScale::Feed => feeds.fold(0.0, |sum, term| sum + term),
+                    BalanceScale::Component => feeds.sum(),
+                };
                 let entering = above.map_or(0.0, |a| a.liquid_mol_s * a.x[i])
                     + below.map_or(0.0, |b| b.vapor_mol_s * b.y[i])
                     + fed;
-                let leaving =
-                    stage.liquid_out_mol_s() * stage.x[i] + stage.vapor_out_mol_s() * stage.y[i];
-                component_balance(entering, leaving, flow)
+                let liquid = stage.liquid_out_mol_s() * stage.x[i];
+                let vapor = stage.vapor_out_mol_s() * stage.y[i];
+                match scale {
+                    BalanceScale::Feed => (entering - liquid - vapor) / flow,
+                    BalanceScale::Component => component_balance(entering, liquid + vapor, flow),
+                }
             }));
         }
         if !end_duty {
-            out.push(balance.energy_w / flow / ENTHALPY_SCALE);
+            out.push(cascade.energy_residual(properties, j) / flow / ENTHALPY_SCALE);
         }
     }
     if out.iter().any(|value| !value.is_finite()) {
@@ -562,10 +569,14 @@ fn jacobian(
     residual: &impl Fn(&[f64]) -> Result<Vec<f64>, String>,
     central: bool,
     pattern: &Pattern,
-) -> Result<Vec<sparse::Row>, String> {
+) -> Result<Jacobian, String> {
     thermo_types::performance::Work::ColumnJacobianBuild.record();
     let n = variables.len();
-    let mut jacobian = vec![Vec::new(); n];
+    let mut jacobian = if pattern.is_sparse() {
+        Jacobian::Sparse(vec![Vec::new(); n])
+    } else {
+        Jacobian::Dense(vec![vec![0.0; n]; n])
+    };
     let mut trial = variables.to_vec();
     let mut evaluate = |k: usize, value: f64| {
         trial[k] = value;
@@ -591,24 +602,72 @@ fn jacobian(
             }
         };
         let delta = high - low;
-        let rows = pattern.rows(k);
-        #[cfg(debug_assertions)]
-        {
-            let mut rows = pattern.rows(k).peekable();
-            for (row, (high, low)) in r_high.iter().zip(r_low).enumerate() {
-                if rows.next_if_eq(&row).is_none() {
-                    assert_eq!(high, low, "missing MESH dependency ({row}, {k})");
+        match &mut jacobian {
+            Jacobian::Dense(rows) => {
+                for (row, (hi, lo)) in rows.iter_mut().zip(r_high.iter().zip(r_low)) {
+                    row[k] = (hi - lo) / delta;
                 }
             }
-        }
-        for row in rows {
-            let entry = (r_high[row] - r_low[row]) / delta;
-            if entry != 0.0 {
-                jacobian[row].push((k, entry));
+            Jacobian::Sparse(matrix) => {
+                #[cfg(debug_assertions)]
+                {
+                    let mut rows = pattern.rows(k).peekable();
+                    for (row, (high, low)) in r_high.iter().zip(r_low).enumerate() {
+                        if rows.next_if_eq(&row).is_none() {
+                            assert_eq!(high, low, "missing MESH dependency ({row}, {k})");
+                        }
+                    }
+                }
+                for row in pattern.rows(k) {
+                    let entry = (r_high[row] - r_low[row]) / delta;
+                    if entry != 0.0 {
+                        matrix[row].push((k, entry));
+                    }
+                }
             }
         }
     }
     Ok(jacobian)
+}
+
+enum Jacobian {
+    Dense(Block),
+    Sparse(Vec<sparse::Row>),
+}
+
+impl Jacobian {
+    fn search<E>(
+        self,
+        equilibrate: bool,
+        residual: &[f64],
+        search: impl Fn(&[f64]) -> Option<E>,
+    ) -> Result<(MeshFactor, E), StepFailure> {
+        let mut matrix = match self {
+            Self::Dense(matrix) => matrix,
+            Self::Sparse(rows) => {
+                return MeshJacobian::new(rows, equilibrate)
+                    .ok_or(StepFailure::Singular)?
+                    .search(residual, search);
+            }
+        };
+        let mut scales = Vec::new();
+        if equilibrate {
+            for row in &mut matrix {
+                let scale = row.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                if !(scale.is_finite() && scale > 0.0) {
+                    return Err(StepFailure::Singular);
+                }
+                row.iter_mut().for_each(|v| *v /= scale);
+                scales.push(scale);
+            }
+        }
+        let lu = DenseFactor::new(matrix).ok_or(StepFailure::Singular)?;
+        let step = lu
+            .solve(scaled_rhs(residual, &scales))
+            .ok_or(StepFailure::Singular)?;
+        let next = search(&step).ok_or(StepFailure::Stalled)?;
+        Ok((MeshFactor::Dense(lu, scales), next))
+    }
 }
 
 /// Equilibrating rows in the refined solve makes the pivot floor relative
@@ -648,16 +707,21 @@ impl MeshJacobian {
     }
 
     /// Componentwise backward error in the scaled linear equations.
-    fn accepts(&self, x: &[f64], rhs: &[f64]) -> bool {
-        self.rows.iter().zip(rhs).all(|(row, &b)| {
-            let (ax, magnitude) = row
-                .iter()
-                .fold((0.0, b.abs()), |(ax, magnitude), &(col, a)| {
-                    let term = a * x[col];
-                    (ax + term, magnitude + term.abs())
-                });
-            magnitude.is_finite() && (ax - b).abs() <= 1e-10 * magnitude
-        })
+    fn accepts(&self, x: &[f64], residual: &[f64]) -> bool {
+        self.rows
+            .iter()
+            .zip(residual)
+            .enumerate()
+            .all(|(i, (row, &r))| {
+                let b = self.scales.get(i).map_or(-r, |scale| -r / scale);
+                let (ax, magnitude) =
+                    row.iter()
+                        .fold((0.0, b.abs()), |(ax, magnitude), &(col, a)| {
+                            let term = a * x[col];
+                            (ax + term, magnitude + term.abs())
+                        });
+                magnitude.is_finite() && (ax - b).abs() <= 1e-10 * magnitude
+            })
     }
 
     fn search<E>(
@@ -665,9 +729,8 @@ impl MeshJacobian {
         residual: &[f64],
         search: impl Fn(&[f64]) -> Option<E>,
     ) -> Result<(MeshFactor, E), StepFailure> {
-        let rhs = scaled_rhs(residual, &self.scales);
         let stalled_step = if let Some(lu) = sparse::Factor::new(self.rows.clone())
-            && let Some(step) = self.sparse_step(&lu, &rhs)
+            && let Some(step) = self.sparse_step(&lu, residual)
         {
             if let Some(next) = search(&step) {
                 return Ok((MeshFactor::Sparse(lu, self), next));
@@ -677,7 +740,9 @@ impl MeshJacobian {
             None
         };
         let lu = self.dense().ok_or(StepFailure::Singular)?;
-        let step = lu.solve(rhs).ok_or(StepFailure::Singular)?;
+        let step = lu
+            .solve(scaled_rhs(residual, &self.scales))
+            .ok_or(StepFailure::Singular)?;
         // The dense fallback can reproduce the step exactly. It would
         // visit the same trial points, with the same residuals.
         if stalled_step
@@ -689,9 +754,9 @@ impl MeshJacobian {
         Ok((MeshFactor::Dense(lu, self.scales), next))
     }
 
-    fn sparse_step(&self, lu: &sparse::Factor, rhs: &[f64]) -> Option<Vec<f64>> {
-        let x = lu.solve(rhs.to_vec())?;
-        self.accepts(&x, rhs).then_some(x)
+    fn sparse_step(&self, lu: &sparse::Factor, residual: &[f64]) -> Option<Vec<f64>> {
+        let x = lu.solve(scaled_rhs(residual, &self.scales))?;
+        self.accepts(&x, residual).then_some(x)
     }
 }
 
@@ -717,12 +782,9 @@ fn scaled_rhs(residual: &[f64], scales: &[f64]) -> Vec<f64> {
 impl MeshFactor {
     fn step(&self, residual: &[f64]) -> Option<Vec<f64>> {
         match self {
-            Self::Sparse(lu, matrix) => {
-                let rhs = scaled_rhs(residual, &matrix.scales);
-                matrix
-                    .sparse_step(lu, &rhs)
-                    .or_else(|| matrix.dense()?.solve(rhs))
-            }
+            Self::Sparse(lu, matrix) => matrix
+                .sparse_step(lu, residual)
+                .or_else(|| matrix.dense()?.solve(scaled_rhs(residual, &matrix.scales))),
             Self::Dense(lu, scales) => lu.solve(scaled_rhs(residual, scales)),
         }
     }
@@ -849,11 +911,7 @@ fn newton<E, D>(
                             block.insert(&mut jacobian);
                         }
                     }
-                    let Some(matrix) = MeshJacobian::new(jacobian, refined) else {
-                        failure = "column MESH Jacobian is singular".into();
-                        continue;
-                    };
-                    match matrix.search(r, |step| {
+                    match jacobian.search(refined, r, |step| {
                         line_search(&variables, step, error, 24, |values| evaluate(values, None))
                     }) {
                         Ok(next) => return Ok(next),
@@ -956,7 +1014,7 @@ mod tests {
     fn rejected_composition_step_retries_the_unmodified_probes() {
         let fd_probes = Cell::new(0);
         let analytic_probes = Cell::new(0);
-        let mut pattern = Pattern::new(1);
+        let mut pattern = Pattern::new(1, 1);
         pattern.add(0..1, 0..1);
         let (solution, _) = solve(
             vec![0.0],
@@ -995,10 +1053,21 @@ mod tests {
             phase_columns: [3, 0],
             values: [vec![vec![0.0, 4.0]], vec![vec![1.0, 2.0]]],
         };
-        let mut rows = vec![vec![(0, 9.0)], vec![(1, 8.0), (2, 9.0), (3, 8.0)]];
-        block.insert(&mut rows);
+        let mut matrix = Jacobian::Sparse(vec![vec![(0, 9.0)], vec![(1, 8.0), (2, 9.0), (3, 8.0)]]);
+        block.insert(&mut matrix);
+        let Jacobian::Sparse(rows) = matrix else {
+            unreachable!()
+        };
         assert_eq!(rows[0], [(0, 9.0)]);
         assert_eq!(rows[1], [(0, 1.0), (1, 2.0), (2, 9.0), (4, 4.0)]);
+    }
+
+    #[test]
+    fn jacobian_dispatch_accounts_for_order_and_stage_width() {
+        assert!(!Pattern::new(103, 4).is_sparse());
+        assert!(Pattern::new(127, 4).is_sparse());
+        assert!(!Pattern::new(269, 16).is_sparse());
+        assert!(Pattern::new(288, 16).is_sparse());
     }
 
     #[test]
@@ -1016,8 +1085,7 @@ mod tests {
             let sparse = sparse::Factor::new(matrix.rows.clone()).unwrap();
             for residual in [[1.0, -3.0, 2.0, -4.0, 5.0], [-4.0, -3.0, 1.0, 2.0, 3.0]] {
                 let expected = dense.step(&residual).unwrap();
-                let rhs = scaled_rhs(&residual, &matrix.scales);
-                let actual = matrix.sparse_step(&sparse, &rhs).unwrap();
+                let actual = matrix.sparse_step(&sparse, &residual).unwrap();
                 assert!(
                     actual
                         .iter()
@@ -1036,7 +1104,7 @@ mod tests {
             MeshJacobian::new(vec![vec![(0, 1e308), (1, -1e308)], vec![(1, 1e308)]], false)
                 .unwrap();
         let lu = sparse::Factor::new(matrix.rows.clone()).unwrap();
-        assert!(matrix.sparse_step(&lu, &[0.0, 1e308]).is_none());
+        assert!(matrix.sparse_step(&lu, &[0.0, -1e308]).is_none());
         let (factor, step) = matrix
             .search(&[0.0, -1e308], |step| Some(step.to_vec()))
             .unwrap();

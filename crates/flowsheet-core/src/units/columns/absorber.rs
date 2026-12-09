@@ -154,7 +154,7 @@ impl Absorber<'_, '_> {
         let width = 2 * self.active.len();
         let rows = mesh::stage_ranges(0, std::iter::repeat_n(width, n));
         let states = mesh::stage_ranges(n, std::iter::repeat_n(width - 1, n));
-        let mut pattern = mesh::Pattern::new(initial.len());
+        let mut pattern = mesh::Pattern::new(initial.len(), width);
         // Gas outlet flow sets the offset of every cut. Each remaining
         // flow variable sets the countercurrent pair on one cut only.
         pattern.add(0..1, 0..n * width);
