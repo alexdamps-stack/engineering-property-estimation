@@ -17,12 +17,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 903bd2b06752a892b6ad38033f253a1cc0a26c3a
+          ref: 7d83f2800187e426e742d440b79959c6fcc52a45
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: Recycle seed adapter and reacting hydrogen cases
         run: cargo test --locked -p flowsheet-project --test recycle --test desktop_stress_cases continuation
       - name: Desktop continuation, checkpoint, and subprocess regression tests
+        shell: bash
         run: |
           cargo test --locked -p thermo-desktop --lib study::
           cargo test --locked -p thermo-desktop --test study_worker

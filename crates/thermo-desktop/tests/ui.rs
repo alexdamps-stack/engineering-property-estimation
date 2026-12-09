@@ -20191,6 +20191,12 @@ fn capture_ordered_continuation_preview() {
         } else {
             h.get_by_label("Ordered Continuation");
         }
+        let corner = h
+            .get_by_role_and_label(egui::accesskit::Role::Dialog, "Sensitivity and case studies")
+            .rect()
+            .right_bottom()
+            - vec2(5.0, 5.0);
+        drag(&mut h, corner, corner + vec2(180.0, 170.0));
         h.render().unwrap().save(output.join(format!("{name}.png"))).unwrap();
     }
 }
