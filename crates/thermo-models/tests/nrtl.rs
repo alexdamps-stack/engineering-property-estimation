@@ -7,7 +7,7 @@ use thermo_models::{
 };
 use thermo_types::{
     CalculationError, ComponentId, Composition, CompositionBasis, InputError,
-    MOLAR_GAS_CONSTANT as R, NormalizationPolicy, Pressure, Temperature, ValidityStatus,
+    MOLAR_GAS_CONSTANT as R, NormalizationPolicy, Phase, Pressure, Temperature, ValidityStatus,
 };
 
 const ZT: TauTerms = TauTerms {
@@ -186,6 +186,79 @@ fn temperature_derivatives_match_finite_differences() {
     let fd_cp = (up.excess_enthalpy - dn.excess_enthalpy) / (2.0 * h);
     assert!((fd_cp - mid.excess_heat_capacity).abs() < 1e-5);
     assert!((mid.excess_gibbs - (mid.excess_enthalpy - t * mid.excess_entropy)).abs() < 1e-9);
+}
+
+#[test]
+fn nrtl_composition_jacobian_matches_central_differences() {
+    let m = NrtlModel::new(ternary());
+    for x in [[0.35, 0.4, 0.25], [0.99997, 2e-5, 1e-5], [0.2, 0.0, 0.8]] {
+        let temperature = tk(325.0);
+        let (_, jacobian) = m
+            .excess_with_composition_derivatives(temperature, &x)
+            .unwrap();
+        let h = 1e-6;
+        for (j, &fraction) in x.iter().enumerate() {
+            let shift = |delta| {
+                let fractions: Vec<_> = x
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| x + delta * (f64::from(i == j) - x))
+                    .collect();
+                m.excess_at(temperature, &fractions)
+                    .unwrap()
+                    .ln_activity_coefficients
+            };
+            let above = shift(h);
+            let below = if fraction > 0.0 {
+                shift(-h)
+            } else {
+                shift(0.0)
+            };
+            let delta = if fraction > 0.0 { 2.0 * h } else { h };
+            for (i, row) in jacobian.iter().enumerate() {
+                let reference = (above[i] - below[i]) / delta;
+                let tolerance = if fraction > 0.0 { 2e-9 } else { 4e-6 };
+                assert!((row[j] - reference).abs() < tolerance, "{x:?} [{i}, {j}]");
+            }
+        }
+    }
+}
+
+#[test]
+fn gamma_phi_phase_composition_derivatives_match_central_differences() {
+    let (t, p) = (tk(325.0), Pressure::new(1.0e5).unwrap());
+    for x in [[0.4, 0.6], [1e-5, 0.99999]] {
+        let m = package(&x);
+        for phase in [Phase::Liquid, Phase::Vapor] {
+            let derivatives = m.phase_composition_derivatives(t, p, phase).unwrap();
+            let h = 2e-6;
+            for j in 0..x.len() {
+                let shift = |delta| {
+                    let fractions: Vec<_> = x
+                        .iter()
+                        .enumerate()
+                        .map(|(i, x)| x + delta * (f64::from(i == j) - x))
+                        .collect();
+                    let shifted = m.with_fractions(&fractions).unwrap();
+                    if phase == Phase::Liquid {
+                        shifted.liquid(t, p)
+                    } else {
+                        shifted.vapor(t, p)
+                    }
+                    .unwrap()
+                };
+                let (above, below) = (shift(h), shift(-h));
+                for (i, row) in derivatives.ln_fugacity.iter().enumerate() {
+                    let reference = (above.ln_fugacity_coefficients[i]
+                        - below.ln_fugacity_coefficients[i])
+                        / (2.0 * h);
+                    assert!((row[j] - reference).abs() < 2e-9);
+                }
+                let reference = (above.enthalpy - below.enthalpy) / (2.0 * h);
+                assert!((derivatives.enthalpy[j] - reference).abs() < 5e-6);
+            }
+        }
+    }
 }
 
 #[test]

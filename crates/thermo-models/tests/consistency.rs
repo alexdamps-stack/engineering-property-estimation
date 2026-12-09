@@ -42,6 +42,107 @@ fn close(a: f64, b: f64, atol: f64, rtol: f64) {
 }
 
 #[test]
+fn cubic_phase_derivatives_follow_the_selected_root() {
+    let ids = ["ethane", "propane", "carbon-dioxide"];
+    let db = ComponentDatabase::embedded().unwrap();
+    for variant in [
+        CubicVariant::PengRobinson,
+        CubicVariant::PengRobinsonBostonMathias,
+        CubicVariant::SoaveRedlichKwong,
+    ] {
+        for (x, t, p, split_roots) in [
+            ([0.35, 0.4, 0.25], 280.0, 0.9e6, true),
+            ([0.12, 0.5, 0.38], 420.0, 2.0e6, false),
+            ([2e-5, 0.99995, 3e-5], 370.0, 4.25e6, false),
+            ([2e-5, 0.99995, 3e-5], 310.0, 1.15e6, true),
+        ] {
+            let composition = Composition::new(
+                CompositionBasis::Mole,
+                ids.iter()
+                    .zip(x)
+                    .map(|(&id, f)| (ComponentId::new(id).unwrap(), f))
+                    .collect(),
+                NormalizationPolicy::RequireUnitSum,
+            )
+            .unwrap();
+            let m = CubicModel::new(
+                &db,
+                &composition,
+                variant,
+                vec![
+                    vec![0.0, 0.02, -0.02],
+                    vec![0.02, 0.0, 0.01],
+                    vec![-0.02, 0.01, 0.0],
+                ],
+                "synthetic symmetric interactions",
+            )
+            .unwrap();
+            let (temperature, pressure) = (Temperature::new(t).unwrap(), Pressure::new(p).unwrap());
+            for root in [RootSelection::SmallestVolume, RootSelection::LargestVolume] {
+                let base = m.ln_fugacity(temperature, pressure, root).unwrap();
+                if split_roots {
+                    assert_eq!(base.root_count, 3, "{variant:?} at {t} K and {p} Pa");
+                }
+                let derivatives = m
+                    .phase_composition_derivatives(temperature, pressure, root)
+                    .unwrap();
+                let at_volume = m
+                    .ln_fugacity_composition_derivatives_at_volume(
+                        temperature,
+                        pressure,
+                        base.molar_volume,
+                    )
+                    .unwrap();
+                assert_eq!(derivatives.ln_fugacity, at_volume);
+                let slopes = m
+                    .ln_fugacity_temperature_derivatives(temperature, pressure, root)
+                    .unwrap();
+                let at = |t| {
+                    m.ln_fugacity(Temperature::new(t).unwrap(), pressure, root)
+                        .unwrap()
+                        .ln_fugacity_coefficients
+                };
+                let dt = 1e-4;
+                let (above, below) = (at(t + dt), at(t - dt));
+                for (i, slope) in slopes.iter().enumerate() {
+                    close(*slope, (above[i] - below[i]) / (2.0 * dt), 3e-9, 2e-6);
+                }
+                let h = 2e-6;
+                for j in 0..x.len() {
+                    let shift = |delta| {
+                        let fractions: Vec<_> = x
+                            .iter()
+                            .enumerate()
+                            .map(|(i, x)| x + delta * (f64::from(i == j) - x))
+                            .collect();
+                        m.with_fractions(&fractions)
+                            .unwrap()
+                            .evaluate(temperature, pressure, root)
+                            .unwrap()
+                    };
+                    let (above, below) = (shift(h), shift(-h));
+                    for (i, row) in derivatives.ln_fugacity.iter().enumerate() {
+                        close(
+                            row[j],
+                            (above.ln_fugacity_coefficients[i] - below.ln_fugacity_coefficients[i])
+                                / (2.0 * h),
+                            1e-7,
+                            2e-6,
+                        );
+                    }
+                    close(
+                        derivatives.enthalpy[j],
+                        (above.enthalpy - below.enthalpy) / (2.0 * h),
+                        2e-4,
+                        2e-6,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn derivatives_and_thermodynamic_identities_on_reference_grid() {
     for variant in [
         CubicVariant::PengRobinson,

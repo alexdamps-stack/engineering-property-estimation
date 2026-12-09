@@ -367,6 +367,48 @@ impl<T> TpdAcceleration<T> {
         self.accepted.take().map_or_else(|| evaluate(ln_w), Ok)
     }
 
+    pub(crate) fn newton(
+        &mut self,
+        ln_w: &[f64],
+        active: &[usize],
+        point: &TpdPoint<T>,
+        derivatives: impl FnOnce() -> Option<Vec<Vec<f64>>>,
+        evaluate: &impl Fn(&[f64]) -> Result<TpdPoint<T>, Error>,
+    ) -> Option<Vec<f64>> {
+        // Use the local model near a stationary point. The original descent
+        // iteration continues if the Newton trial is outside its local basin.
+        if point.change > 0.1 {
+            return None;
+        }
+        let phi = derivatives()?;
+        let jacobian = active
+            .iter()
+            .map(|&i| {
+                active
+                    .iter()
+                    .map(|&j| f64::from(i == j) + phi[i][j] * point.composition[j])
+                    .collect()
+            })
+            .collect();
+        let residual: Vec<_> = ln_w
+            .iter()
+            .zip(&point.next)
+            .map(|(w, next)| w - next)
+            .collect();
+        let step = crate::flash::linear_step(jacobian, &residual)?;
+        if step.iter().any(|d| d.abs() > 0.2) {
+            return None;
+        }
+        let candidate: Vec<_> = ln_w.iter().zip(step).map(|(w, d)| w + d).collect();
+        let trial = evaluate(&candidate).ok()?;
+        if trial.tm <= point.tm && trial.change < 0.5 * point.change {
+            self.history.clear();
+            self.accepted = Some(trial);
+            return Some(candidate);
+        }
+        None
+    }
+
     pub(crate) fn advance(
         &mut self,
         iteration: usize,
@@ -423,19 +465,18 @@ fn run_trial<M: EquilibriumModel>(
                     pressure,
                     RootSelection::MinimumGibbs,
                 )?;
-                Ok((fug.ln_fugacity_coefficients, fug.compressibility))
+                Ok((
+                    fug.ln_fugacity_coefficients,
+                    (fug.compressibility, fug.molar_volume),
+                ))
             },
         )
     };
     let mut acceleration = TpdAcceleration::new();
     for iteration in 1..=options.max_iterations {
-        let TpdPoint {
-            composition: w,
-            tm,
-            change,
-            next,
-            extra: compressibility,
-        } = acceleration.point(&ln_w, &evaluate)?;
+        let point = acceleration.point(&ln_w, &evaluate)?;
+        let w = &point.composition;
+        let (tm, change, (compressibility, volume)) = (point.tm, point.change, point.extra);
         if best.as_ref().is_none_or(|(b, _, _)| tm < *b) {
             best = Some((tm, w.clone(), compressibility));
         }
@@ -452,7 +493,7 @@ fn run_trial<M: EquilibriumModel>(
                     initialization,
                     outcome: TrialOutcome::DuplicateOf(index),
                     tangent_plane_distance: tm,
-                    composition: w,
+                    composition: point.composition,
                     compressibility,
                     iterations: iteration,
                 });
@@ -467,12 +508,31 @@ fn run_trial<M: EquilibriumModel>(
                     TrialOutcome::Converged
                 },
                 tangent_plane_distance: tm,
-                composition: w,
+                composition: point.composition,
                 compressibility,
                 iterations: iteration,
             });
         }
-        ln_w = acceleration.advance(iteration, options.max_iterations, next, tm, &evaluate);
+        if iteration < options.max_iterations
+            && iteration.is_multiple_of(5)
+            && let Some(candidate) = acceleration.newton(
+                &ln_w,
+                active,
+                &point,
+                || {
+                    model
+                        .ln_fugacity_composition_derivatives(w, temperature, pressure, volume)
+                        .ok()
+                        .flatten()
+                },
+                &evaluate,
+            )
+        {
+            ln_w = candidate;
+        } else {
+            ln_w =
+                acceleration.advance(iteration, options.max_iterations, point.next, tm, &evaluate);
+        }
     }
     let Some((tm, composition, compressibility)) = best else {
         return Err(Error::NonConvergence(format!(
@@ -516,6 +576,39 @@ pub(crate) fn normalized(mut x: Vec<f64>) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tpd_newton_rejects_an_uphill_trial() {
+        let point = TpdPoint {
+            composition: vec![0.4, 0.6],
+            tm: -0.1,
+            change: 0.01,
+            next: vec![0.01, 0.0],
+            extra: (),
+        };
+        let uphill = |_: &[f64]| {
+            Ok(TpdPoint {
+                composition: vec![0.4, 0.6],
+                tm: -0.09,
+                change: 0.0,
+                next: vec![0.0, 0.0],
+                extra: (),
+            })
+        };
+        let mut acceleration = TpdAcceleration::new();
+        let result = acceleration.newton(
+            &[0.0, 0.0],
+            &[0, 1],
+            &point,
+            || Some(vec![vec![0.0; 2]; 2]),
+            &uphill,
+        );
+        assert!(result.is_none());
+        assert_eq!(
+            acceleration.advance(5, 10, point.next, point.tm, &uphill),
+            [0.01, 0.0]
+        );
+    }
 
     #[test]
     fn tpd_extrapolation_only_advances_downhill() {

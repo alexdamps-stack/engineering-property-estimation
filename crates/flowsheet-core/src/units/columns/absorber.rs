@@ -151,16 +151,47 @@ impl Absorber<'_, '_> {
     fn solve(&self, initial: Vec<f64>) -> Result<(Vec<f64>, usize), String> {
         mesh::solve(
             initial,
-            |values, baseline: Option<&(StageCascade, Vec<StageProperties>)>| {
+            |values,
+             baseline: mesh::ProbeBaseline<
+                '_,
+                (StageCascade, Vec<StageProperties>),
+                mesh::CompositionBlocks,
+            >| {
                 let cascade = self.decode(values);
                 let properties = mesh::properties(
                     self.ctx,
                     &cascade,
                     ColumnEnds::NONE,
                     self.temperature_range,
-                    baseline.map(|(cascade, properties)| (cascade, properties.as_slice())),
+                    baseline.map(
+                        |((cascade, properties), composition)| mesh::PropertyBaseline {
+                            cascade,
+                            properties,
+                            composition,
+                        },
+                    ),
                 )?;
                 Ok((cascade, properties))
+            },
+            |(cascade, _)| {
+                let properties = mesh::composition_blocks(self.ctx, cascade);
+                let m = self.active.len() - 1;
+                let columns = (0..cascade.len()).map(|j| {
+                    let x = cascade.len() + j * (1 + 2 * m) + 1;
+                    [x, x + m]
+                });
+                let equilibrium = mesh::equilibrium_blocks(
+                    cascade,
+                    &properties,
+                    &self.active,
+                    ColumnEnds::NONE,
+                    0,
+                    columns,
+                );
+                (!equilibrium.is_empty()).then_some(mesh::CompositionJacobian {
+                    properties,
+                    equilibrium,
+                })
             },
             |(cascade, properties), scale| {
                 mesh::residuals(

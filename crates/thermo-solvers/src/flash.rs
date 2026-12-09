@@ -394,6 +394,7 @@ fn tp_flash_with_seed<M: EquilibriumModel>(
             && rr.vapor_fraction > 0.0
             && rr.vapor_fraction < 1.0
         {
+            thermo_types::performance::Work::FlashNewtonIteration.record();
             let current_g =
                 rr.vapor_fraction * g(&y, &vapor) + (1.0 - rr.vapor_fraction) * g(&x, &liquid);
             let evaluate = |candidate: &[f64]| -> Result<(Vec<f64>, f64), Error> {
@@ -422,7 +423,25 @@ fn tp_flash_with_seed<M: EquilibriumModel>(
                     candidate_g,
                 ))
             };
-            if let Some(candidate) = newton_step(&ln_k, &residuals, current_g, evaluate) {
+            let derivatives = |w: &[f64], state: &FugacityState| {
+                model
+                    .ln_fugacity_composition_derivatives(
+                        w,
+                        temperature,
+                        pressure,
+                        state.molar_volume,
+                    )
+                    .ok()
+                    .flatten()
+            };
+            let jacobian = derivatives(&x, &liquid)
+                .and_then(|liquid| derivatives(&y, &vapor).map(|vapor| (liquid, vapor)))
+                .and_then(|(liquid, vapor)| {
+                    rr_log_k_jacobian(&z_active, &k, &rr, &active, &liquid, &vapor)
+                });
+            if let Some(candidate) =
+                safeguarded_newton(&ln_k, &residuals, current_g, jacobian, evaluate)
+            {
                 ln_k = candidate;
                 newton_steps += 1;
                 history.clear();
@@ -610,6 +629,70 @@ fn phase_fugacity<M: EquilibriumModel>(
     )
 }
 
+/// d[ln K + ln φ_v - ln φ_l]/d ln K after eliminating the RR phase fraction.
+/// The two composition sensitivities each have a diagonal and a rank-one
+/// term. The supplied phase Jacobians annihilate the radial direction, so the
+/// last-bit RR phase normalization does not require an additional dense term.
+fn rr_log_k_jacobian(
+    z: &[f64],
+    k: &[f64],
+    rr: &crate::rachford_rice::RachfordRiceSolution,
+    active: &[usize],
+    liquid: &[Vec<f64>],
+    vapor: &[Vec<f64>],
+) -> Option<Vec<Vec<f64>>> {
+    let beta = rr.vapor_fraction;
+    let inv_d: Vec<_> = k.iter().map(|k| (1.0 + beta * (k - 1.0)).recip()).collect();
+    let beta_factor: Vec<_> = k
+        .iter()
+        .zip(&inv_d)
+        .map(|(k, inv)| (k - 1.0) * inv)
+        .collect();
+    let slope: f64 = z.iter().zip(&beta_factor).map(|(z, f)| z * f * f).sum();
+    if slope <= f64::EPSILON || !slope.is_finite() {
+        return None;
+    }
+    let beta_slopes: Vec<_> = z
+        .iter()
+        .zip(k)
+        .zip(&inv_d)
+        .map(|((z, k), inv)| z * k * inv * inv / slope)
+        .collect();
+    let mut jacobian = vec![vec![0.0; active.len()]; active.len()];
+    for (row, &i) in jacobian.iter_mut().zip(active) {
+        let l = &liquid[i];
+        let v = &vapor[i];
+        let beta_term: f64 = active
+            .iter()
+            .enumerate()
+            .map(|(q, &j)| (l[j] * rr.liquid[q] - v[j] * rr.vapor[q]) * beta_factor[q])
+            .sum();
+        for (q, &j) in active.iter().enumerate() {
+            row[q] = f64::from(i == j)
+                + beta_term * beta_slopes[q]
+                + inv_d[q]
+                    * (l[j] * rr.liquid[q] * beta * k[q] + v[j] * rr.vapor[q] * (1.0 - beta));
+        }
+    }
+    jacobian
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite())
+        .then_some(jacobian)
+}
+
+fn safeguarded_newton(
+    point: &[f64],
+    residual: &[f64],
+    current_g: f64,
+    jacobian: Option<Vec<Vec<f64>>>,
+    evaluate: impl Fn(&[f64]) -> Result<(Vec<f64>, f64), Error>,
+) -> Option<Vec<f64>> {
+    jacobian
+        .and_then(|jacobian| search_newton(point, residual, current_g, jacobian, &evaluate))
+        .or_else(|| newton_step(point, residual, current_g, &evaluate))
+}
+
 /// Newton on active ln K, differentiating the complete residual (including the
 /// implicit RR phase fraction) with central differences. Failed probes, singular
 /// Jacobians and failed line searches leave the caller's SS update available.
@@ -632,6 +715,11 @@ pub(crate) fn newton_step(
             jacobian[i][j] = (plus[i] - minus[i]) / (2.0 * h);
         }
     }
+    search_newton(point, residual, current_g, jacobian, &evaluate)
+}
+
+pub(crate) fn linear_step(mut jacobian: Vec<Vec<f64>>, residual: &[f64]) -> Option<Vec<f64>> {
+    let n = residual.len();
     let mut step: Vec<f64> = residual.iter().map(|r| -r).collect();
     // Small dense system with partial pivoting; no inverse is formed.
     for j in 0..n {
@@ -660,6 +748,17 @@ pub(crate) fn newton_step(
     if step.iter().any(|s| !s.is_finite()) {
         return None;
     }
+    Some(step)
+}
+
+fn search_newton(
+    point: &[f64],
+    residual: &[f64],
+    current_g: f64,
+    jacobian: Vec<Vec<f64>>,
+    evaluate: &impl Fn(&[f64]) -> Result<(Vec<f64>, f64), Error>,
+) -> Option<Vec<f64>> {
+    let step = linear_step(jacobian, residual)?;
     // Limit each ln K change to one, preserving direction. Backtrack for strict
     // sufficient decrease in the infinity norm of the fugacity residual and
     // no Gibbs increase beyond roundoff (dimensionless, per mole of feed).
@@ -852,6 +951,79 @@ mod tests {
         .unwrap();
         assert!((candidate[0] - 3.0).abs() < 1e-9);
         assert!((candidate[1] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_rejected_analytic_trial_retries_central_differences() {
+        let point = [1.0, -1.0];
+        let residual = [0.2, -0.3];
+        let evaluate = |candidate: &[f64]| Ok((vec![candidate[0] - 0.8, candidate[1] + 0.7], 0.0));
+        let wrong_jacobian = vec![vec![-1.0, 0.0], vec![0.0, -1.0]];
+        assert!(search_newton(&point, &residual, 0.0, wrong_jacobian.clone(), &evaluate).is_none());
+        let fd = safeguarded_newton(&point, &residual, 0.0, None, evaluate).unwrap();
+        let fallback =
+            safeguarded_newton(&point, &residual, 0.0, Some(wrong_jacobian), evaluate).unwrap();
+        assert_eq!(fallback, fd);
+        assert!((fallback[0] - 0.8).abs() < 1e-10);
+        assert!((fallback[1] + 0.7).abs() < 1e-10);
+    }
+
+    #[test]
+    fn analytic_flash_jacobian_includes_the_rachford_rice_root_motion() {
+        let model = methane_propane();
+        let (t, p) = (
+            Temperature::new(260.0).unwrap(),
+            Pressure::new(2e6).unwrap(),
+        );
+        let z = model.fractions();
+        let active = [0, 1];
+        let ln_k = [3.0_f64.ln(), 0.2_f64.ln()];
+        let k = ln_k.map(f64::exp);
+        let solve = |k: &[f64]| rachford_rice_negative(z, k, RACHFORD_RICE_MAX_ITERATIONS).unwrap();
+        let rr = solve(&k);
+        let liquid = RootSelection::SmallestVolume;
+        let vapor = RootSelection::LargestVolume;
+        let derivatives = |x, root| {
+            model
+                .with_fractions(x)
+                .unwrap()
+                .ln_fugacity_composition_derivatives(t, p, root)
+                .unwrap()
+        };
+        let l = derivatives(&rr.liquid, liquid);
+        let v = derivatives(&rr.vapor, vapor);
+        let jacobian = rr_log_k_jacobian(z, &k, &rr, &active, &l, &v).unwrap();
+        let residual = |point: [f64; 2]| {
+            let rr = solve(&point.map(f64::exp));
+            let l = model
+                .with_fractions(&rr.liquid)
+                .unwrap()
+                .ln_fugacity(t, p, liquid)
+                .unwrap();
+            let v = model
+                .with_fractions(&rr.vapor)
+                .unwrap()
+                .ln_fugacity(t, p, vapor)
+                .unwrap();
+            active.map(|i| {
+                rr.vapor[i].ln() - rr.liquid[i].ln() + v.ln_fugacity_coefficients[i]
+                    - l.ln_fugacity_coefficients[i]
+            })
+        };
+        let h = 2e-6;
+        for j in 0..k.len() {
+            let (mut plus, mut minus) = (ln_k, ln_k);
+            plus[j] += h;
+            minus[j] -= h;
+            let (plus, minus) = (residual(plus), residual(minus));
+            for i in active {
+                let central = (plus[i] - minus[i]) / (2.0 * h);
+                assert!(
+                    (jacobian[i][j] - central).abs() < 1e-8,
+                    "row {i}, column {j}"
+                );
+            }
+        }
     }
 
     #[test]

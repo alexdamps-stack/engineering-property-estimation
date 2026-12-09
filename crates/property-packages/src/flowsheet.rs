@@ -3,7 +3,7 @@ use std::{fmt::Debug, sync::Arc};
 use thermo_data::{AqueousHenryDatabase, Component};
 use thermo_models::{
     ACTIVITY_TEMPERATURE_RANGE_K, ActivityModel, CubicModel, CubicVariant, GergModel,
-    HENRY_TEMPERATURE_RANGE_K, RootSelection,
+    HENRY_TEMPERATURE_RANGE_K, PhaseCompositionDerivatives, RootSelection,
 };
 use thermo_solvers::{
     ActivityFlashPhase, ActivityOptions, ActivitySaturation, GergPhFlashOptions,
@@ -177,6 +177,18 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         _root: RootSelection,
     ) -> Result<Vec<f64>, CalculationError> {
         Err(unsupported("fugacity coefficients"))
+    }
+
+    /// Fixed-T,p Jacobians of homogeneous ln φ and molar enthalpy.
+    /// Column j differentiates along e_j - x on the package mole basis.
+    fn phase_composition_derivatives(
+        &self,
+        _fractions: &[f64],
+        _temperature_k: f64,
+        _pressure_pa: f64,
+        _root: RootSelection,
+    ) -> Result<PhaseCompositionDerivatives, CalculationError> {
+        Err(unsupported("phase composition derivatives"))
     }
 
     /// Equilibrium ratios K_i = φ_i(x, liquid root) / φ_i(y, vapor root) at T
@@ -625,6 +637,29 @@ impl FlowsheetPackage for NrtlPackage {
             .ln_fugacity_coefficients)
     }
 
+    fn phase_composition_derivatives(
+        &self,
+        fractions: &[f64],
+        temperature_k: f64,
+        pressure_pa: f64,
+        root: RootSelection,
+    ) -> Result<PhaseCompositionDerivatives, CalculationError> {
+        let model = self.model.with_fractions(fractions)?;
+        let (t, p) = (
+            Temperature::new(temperature_k)?,
+            Pressure::new(pressure_pa)?,
+        );
+        let phase = match root {
+            RootSelection::SmallestVolume => Phase::Liquid,
+            RootSelection::LargestVolume => Phase::Vapor,
+            RootSelection::MinimumGibbs => {
+                self.homogeneous_phase(fractions, temperature_k, pressure_pa, root)?
+                    .phase
+            }
+        };
+        model.phase_composition_derivatives(t, p, phase)
+    }
+
     fn saturation_temperature_interval(&self) -> Result<[f64; 2], CalculationError> {
         Ok(self.temperature_interval())
     }
@@ -894,6 +929,23 @@ impl FlowsheetPackage for CubicPackage {
                 root,
             )?
             .ln_fugacity_coefficients)
+    }
+
+    fn phase_composition_derivatives(
+        &self,
+        fractions: &[f64],
+        temperature_k: f64,
+        pressure_pa: f64,
+        root: RootSelection,
+    ) -> Result<PhaseCompositionDerivatives, CalculationError> {
+        self.validate_composition(fractions)?;
+        self.model()
+            .with_fractions(fractions)?
+            .phase_composition_derivatives(
+                Temperature::new(temperature_k)?,
+                Pressure::new(pressure_pa)?,
+                root,
+            )
     }
 
     fn saturation_temperature_interval(&self) -> Result<[f64; 2], CalculationError> {
