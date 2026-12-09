@@ -925,7 +925,11 @@ impl Flowsheet {
                 });
             }
             for issue in invalid {
-                let message = if issue.problem == SpecProblem::IncompleteModuleAssembly
+                let message = if let SpecProblem::ParticlePopulation(issue) = issue.problem
+                    && let UnitSpec::ParticleFeed(feed) = &unit.spec
+                {
+                    format!("{} · {}", unit.name, issue.message(feed))
+                } else if issue.problem == SpecProblem::IncompleteModuleAssembly
                     && let UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(
                         UserUnitSpec::ModuleAssembly(assembly),
                     )) = &unit.spec

@@ -16,6 +16,7 @@ use flowsheet_core::{
 };
 use flowsheet_project::PackageSelection;
 
+use super::messages::MessageTarget;
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay, starting_value};
 
@@ -39,7 +40,7 @@ pub(super) use simple_logical::{adjustable_quantity, difference_quantity, measur
 /// render for the active mode. More than one match is ambiguous.
 #[derive(Clone, Default)]
 pub(super) struct FieldLookup {
-    name: &'static str,
+    target: Option<MessageTarget>,
     matches: Vec<(Id, Rect, Option<Id>)>,
     section: Option<Id>,
     probe: bool,
@@ -48,12 +49,12 @@ pub(super) struct FieldLookup {
 }
 
 impl FieldLookup {
-    pub(super) fn begin(ui: &Ui, name: &'static str, probe: bool) {
+    pub(super) fn begin(ui: &Ui, target: MessageTarget, probe: bool) {
         ui.data_mut(|data| {
             data.insert_temp(
                 Id::NULL,
                 Self {
-                    name,
+                    target: Some(target),
                     probe,
                     ..Self::default()
                 },
@@ -107,14 +108,24 @@ impl FieldLookup {
     }
 
     pub(super) fn record_names(ui: &Ui, label: &str, name: &str, response: &Response) {
+        Self::record_match(ui, response, |target| {
+            matches!(target, MessageTarget::Specification(field)
+                if label.eq_ignore_ascii_case(field) || name.eq_ignore_ascii_case(field))
+        });
+    }
+
+    fn record_target(ui: &Ui, target: MessageTarget, response: &Response) {
+        Self::record_match(ui, response, |current| current == target);
+    }
+
+    fn record_match(ui: &Ui, response: &Response, matches: impl FnOnce(MessageTarget) -> bool) {
         let sizing = ui.is_sizing_pass();
         if !response.enabled() && !sizing {
             return;
         }
         ui.data_mut(|data| {
             if let Some(mut lookup) = data.get_temp::<Self>(Id::NULL)
-                && (label.eq_ignore_ascii_case(lookup.name)
-                    || name.eq_ignore_ascii_case(lookup.name))
+                && lookup.target.is_some_and(matches)
             {
                 lookup
                     .matches

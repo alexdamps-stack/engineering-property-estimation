@@ -8063,16 +8063,61 @@ fn particle_feeds_can_be_entered_inspected_and_recalculated_after_reopening() {
             key(h, Key::Enter);
         };
         if mixed {
+            enter(
+                &mut h,
+                "Bulk dry mass flow for calcium_oxide, constituent 1 in population 1",
+                "1.25",
+            );
             h.get_by_label("Set mesh").scroll_to_me();
             h.run();
             h.get_by_label("Set mesh").click();
             h.run();
+            let population = |h: &Harness<FlowsheetApp>| {
+                let UnitSpec::ParticleFeed(feed) = &h.state().editor().fs.unit(feed).unwrap().spec
+                else {
+                    panic!("expected a particle feed");
+                };
+                feed.populations[0].clone()
+            };
+            let bulk = population(&h);
+            assert!(bulk.mesh_edges_m.is_empty());
+            enter(&mut h, "First bin lower bound", "100 um");
+            enter(&mut h, "First bin upper bound", "0.2 mm");
+            h.get_by_label("Confirm range").click_accesskit();
+            h.run();
+            let sized = population(&h);
+            assert_eq!(sized.mesh_edges_m, vec![0.0001, 0.0002]);
+            assert_eq!(sized.dry_constituents, bulk.dry_constituents);
+            key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+            assert_eq!(population(&h), bulk);
+            key_with_modifiers(&mut h, Key::Y, Modifiers::COMMAND);
+            assert_eq!(population(&h), sized);
             h.get_by_label("Add size bin").scroll_to_me();
             h.run();
             h.get_by_label("Add size bin").click();
             h.run();
-            enter(&mut h, "Bin 1 dry mass flow", "0.25");
-            enter(&mut h, "Bin 2 dry mass flow", "0.75");
+            enter(
+                &mut h,
+                "Bin 1 dry mass flow for calcium_oxide, constituent 1 in population 1",
+                "0.25",
+            );
+            enter(
+                &mut h,
+                "Bin 2 dry mass flow for calcium_oxide, constituent 1 in population 1",
+                "0.75",
+            );
+            h.get_by_label("100–200 µm");
+            h.get_by_label("Bin total 0.25 kg/s");
+            h.get_by_label("0.250000 kg/kg");
+            let distribution = population(&h);
+            h.get_by_label("Combine bins into bulk").click_accesskit();
+            h.run();
+            let combined = population(&h);
+            assert!(combined.mesh_edges_m.is_empty());
+            assert_eq!(combined.dry_constituents[0].class_mass_kg_s, vec![1.0]);
+            key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+            h.run();
+            assert_eq!(population(&h), distribution);
             let chooser = dropdown_trigger(&h, "Retained liquid");
             chooser.scroll_to_me();
             h.run();
@@ -8081,9 +8126,22 @@ fn particle_feeds_can_be_entered_inspected_and_recalculated_after_reopening() {
             h.get_by_role_and_label(Role::ListBoxOption, "water")
                 .click();
             h.run();
-            enter(&mut h, "Retained water", "0.01");
+            enter(&mut h, "Retained water, population 1", "0.01");
+            open_units_preferences(&mut h);
+            choose_preference(&mut h, "Quantity", "Particle diameter");
+            choose_preference(&mut h, "Display unit", "mm");
+            h.get_by_label("Close").click();
+            h.run();
+            h.get_by_label("0.1–0.2 mm").scroll_to_me();
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, "particle_feed_distribution_light");
         } else {
-            enter(&mut h, "Bulk dry mass flow", "1.25");
+            enter(
+                &mut h,
+                "Bulk dry mass flow for calcium_oxide, constituent 1 in population 1",
+                "1.25",
+            );
         }
 
         let check_stream = |h: &Harness<FlowsheetApp>| {
@@ -8104,6 +8162,9 @@ fn particle_feeds_can_be_entered_inspected_and_recalculated_after_reopening() {
                 population.bin_mass_fractions,
                 mixed.then_some(vec![0.25, 0.75])
             );
+            if mixed {
+                assert_eq!(population.inventory.mesh_edges_m[..2], [0.0001, 0.0002]);
+            }
         };
         let solve = |h: &mut Harness<FlowsheetApp>| {
             h.get_by_label("Solve (F5)").click();
@@ -8118,6 +8179,11 @@ fn particle_feeds_can_be_entered_inspected_and_recalculated_after_reopening() {
             h.get_by_label("Particles 1").click();
             h.run();
             h.get_by_label("Dry mass flow");
+            if mixed {
+                h.get_by_label("Share of population dry mass");
+                h.get_by_label("Bin 1 (0.1–0.2 mm)");
+                h.get_by_label("0.250000 kg/kg");
+            }
         }
         let path = std::env::temp_dir().join(format!(
             "thermo-particles-ui-{}-{mixed}.flowsheet.json",
@@ -8134,6 +8200,280 @@ fn particle_feeds_can_be_entered_inspected_and_recalculated_after_reopening() {
         solve(&mut h);
         check_stream(&h);
     }
+}
+
+#[test]
+fn particle_property_fields_have_constituent_names_and_accept_keyboard_input() {
+    use egui::accesskit::Role;
+    use flowsheet_core::{
+        DryConstituentSpec, ParticleFeedSpec, ParticlePopulationSpec, SolidPropertyInput,
+    };
+    use flowsheet_project::DisplayUnitSet;
+
+    for (preset, theme, units, enthalpy) in [
+        (
+            "LightClassic",
+            egui::Theme::Light,
+            DisplayUnitSet::Si,
+            "-1200000",
+        ),
+        (
+            "DarkClassic",
+            egui::Theme::Dark,
+            DisplayUnitSet::ProcessMetric,
+            "-1200",
+        ),
+        (
+            "Blueprint",
+            egui::Theme::Dark,
+            DisplayUnitSet::ProcessMetric,
+            "-1200",
+        ),
+        (
+            "DraftingPaper",
+            egui::Theme::Light,
+            DisplayUnitSet::Si,
+            "-1200000",
+        ),
+        (
+            "HighContrast",
+            egui::Theme::Dark,
+            DisplayUnitSet::Si,
+            "-1200000",
+        ),
+    ] {
+        let mut app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(
+            &LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), preset.into())])),
+        ));
+        let ed = app.editor_mut();
+        ed.units = units;
+        let unit = ed.add_unit_at(UnitKind::Feed, Pos2::ZERO);
+        let mut population = ParticlePopulationSpec::bulk("Powder".into());
+        population.mesh_edges_m = vec![0.0001, 0.0002, 0.0003];
+        for (component, masses) in [("sorbent", vec![0.25, 0.5]), ("ash", vec![0.75, 0.5])] {
+            population.dry_constituents.push(DryConstituentSpec {
+                component: component.into(),
+                class_mass_kg_s: masses,
+                properties: Some(SolidPropertyInput {
+                    source: "Test material data".into(),
+                    cp_j_kg_k: 1000.0,
+                    temperature_range_k: [298.15, 700.0],
+                    density_kg_m3: None,
+                    formation_enthalpy_j_kg: None,
+                }),
+            });
+        }
+        assert!(ed.fs.set_spec(
+            unit,
+            UnitSpec::ParticleFeed(ParticleFeedSpec {
+                carrier_temperature_k: None,
+                pressure_pa: None,
+                carrier_molar_flow_mol_s: 0.0,
+                populations: vec![population],
+            })
+        ));
+        ed.select(Some(Selection::Unit(unit)));
+
+        let mut h = harness(app, theme);
+        assert_eq!(
+            h.query_all_by_label(if units == DisplayUnitSet::Si {
+                "Bin total 1 kg/s"
+            } else {
+                "Bin total 3600 kg/h"
+            })
+            .count(),
+            2
+        );
+        for (i, id) in [(1, "sorbent"), (2, "ash")] {
+            let owner = format!("{id}, constituent {i} in population 1");
+            let cp = format!("Heat capacity for {owner}");
+            let enter = format!("Enter formation enthalpy for {owner}");
+            let clear = format!("Clear formation enthalpy for {owner}");
+            let value = format!("Formation enthalpy for {owner}");
+            h.get_by_role_and_label(
+                Role::CheckBox,
+                &format!("Specify material data for {owner}"),
+            );
+            h.get_by_role_and_label(Role::SpinButton, &cp).focus();
+            h.run();
+            assert!(h.get_by_role_and_label(Role::SpinButton, &cp).is_focused());
+            key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+            type_and_accept(&mut h, "1100 J/(kg K)");
+            h.get_by_role_and_label(Role::Button, &enter).focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.run();
+            assert!(
+                h.get_by_role_and_label(Role::SpinButton, &value)
+                    .is_focused()
+            );
+            type_and_accept(&mut h, enthalpy);
+            h.run();
+            let UnitSpec::ParticleFeed(feed) = &h.state().editor().fs.unit(unit).unwrap().spec
+            else {
+                panic!("expected a particle feed");
+            };
+            let properties = feed.populations[0].dry_constituents[i - 1]
+                .properties
+                .as_ref()
+                .unwrap();
+            assert_eq!(properties.cp_j_kg_k, 1100.0);
+            assert_eq!(properties.formation_enthalpy_j_kg, Some(-1_200_000.0));
+            h.get_by_role_and_label(Role::Button, &clear).focus();
+            h.run();
+            key(&mut h, Key::Enter);
+            h.run();
+            h.get_by_role_and_label(Role::Button, &enter);
+        }
+    }
+}
+
+#[test]
+fn particle_messages_focus_the_offending_row_and_clear_after_edits() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::{DryConstituentSpec, ParticleFeedSpec, ParticlePopulationSpec};
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    ed.units = flowsheet_project::DisplayUnitSet::Si;
+    let unit = ed.add_unit_at(UnitKind::Feed, Pos2::ZERO);
+    let mut first = ParticlePopulationSpec::bulk("Powder".into());
+    first.mesh_edges_m = vec![0.0001, 0.0002];
+    first.dry_constituents.push(DryConstituentSpec {
+        component: "calcium_oxide".into(),
+        class_mass_kg_s: vec![1.0],
+        properties: None,
+    });
+    let mut second = first.clone();
+    second.mesh_edges_m[1] = 0.0001;
+    second.dry_constituents[0].class_mass_kg_s[0] = -1.0;
+    second.retained_liquid_kg_s.insert("methane".into(), -0.5);
+    assert!(ed.fs.set_spec(
+        unit,
+        UnitSpec::ParticleFeed(ParticleFeedSpec {
+            carrier_temperature_k: None,
+            pressure_pa: Some(100_000.0),
+            carrier_molar_flow_mol_s: 0.0,
+            populations: vec![first, second],
+        })
+    ));
+    ed.select(None);
+    let mut h = harness(app, egui::Theme::Dark);
+    for (location, reason, role, control, value) in [
+        (
+            "name.",
+            "Use a unique population name.",
+            Role::TextInput,
+            "Population 2 name",
+            "Fine powder",
+        ),
+        (
+            "size edge 2.",
+            "Enter a diameter larger than the preceding edge.",
+            Role::SpinButton,
+            "Size edge 2, population 2",
+            "200 µm",
+        ),
+        (
+            "constituent 1 (calcium_oxide), bin 1 dry mass flow.",
+            "Enter a finite, nonnegative dry mass flow.",
+            Role::SpinButton,
+            "Bin 1 dry mass flow for calcium_oxide, constituent 1 in population 2",
+            "0.5",
+        ),
+        (
+            "retained liquid row 1 (methane).",
+            "Enter a finite, nonnegative retained liquid mass flow.",
+            Role::SpinButton,
+            "Retained methane, population 2",
+            "0",
+        ),
+    ] {
+        let message = format!(
+            "Population 2 ({}) · {location} {reason}",
+            if role == Role::TextInput {
+                "Powder"
+            } else {
+                "Fine powder"
+            }
+        );
+        h.get_by_label_contains(&message).focus();
+        h.run();
+        key(&mut h, Key::Enter);
+        h.run();
+        let entry = h.get_by_role_and_label(role, control);
+        assert!(entry.is_focused(), "{control}");
+        assert_eq!(entry.accesskit_node().data().description(), Some(reason));
+        h.get_by_label(reason);
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        type_and_accept(&mut h, value);
+        h.run();
+        assert!(h.query_by_label(reason).is_none());
+        assert!(h.query_by_label_contains(&message).is_none());
+    }
+}
+
+#[test]
+fn crusher_matrix_flags_and_undoes_invalid_row_totals_in_both_bases() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use flowsheet_core::units::{SolidsSpec, solids::CrusherSpec};
+    use flowsheet_project::DisplayUnitSet;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let unit = ed.add_unit_at(UnitKind::Crusher, Pos2::ZERO);
+    let mesh_edges_m = vec![0.0001, 0.0002, 0.0003];
+    let daughter_mass_fractions = vec![vec![1.0, 0.0], vec![0.5, 0.5]];
+    let spec = UnitSpec::Solids(SolidsSpec::Crusher(CrusherSpec {
+        mesh_edges_m,
+        daughter_mass_fractions,
+        jaw_rating: None,
+    }));
+    assert!(ed.fs.set_spec(unit, spec.clone()));
+    ed.select(Some(Selection::Unit(unit)));
+
+    let mut h = harness(app, egui::Theme::Light);
+    let cell = "Parent 2 to daughter 1";
+    let edge = |h: &Harness<FlowsheetApp>| {
+        h.get_by_role_and_label(Role::SpinButton, "Size edge 2")
+            .accesskit_node()
+            .data()
+            .numeric_value()
+    };
+    assert_eq!(edge(&h), Some(200.0));
+    for (units, text, warning) in [
+        (
+            DisplayUnitSet::ProcessMetric,
+            "49",
+            "99% · Invalid row (target 100%)",
+        ),
+        (DisplayUnitSet::Si, "0.51", "1.01 · Invalid row (target 1)"),
+    ] {
+        h.state_mut().editor_mut().units = units;
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, cell).focus();
+        h.run();
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        type_and_accept(&mut h, text);
+        h.run();
+        h.get_by_label("Parent 2 row total");
+        h.get_by_label(warning);
+        h.get_by_role_and_label(Role::RadioButton, "Specified pass matrix")
+            .focus();
+        h.run();
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        h.run();
+        assert_eq!(h.state().editor().fs.unit(unit).unwrap().spec, spec);
+        assert!(h.query_by_label(warning).is_none());
+    }
+    open_units_preferences(&mut h);
+    choose_preference(&mut h, "Quantity", "Particle diameter");
+    choose_preference(&mut h, "Display unit", "mm");
+    h.get_by_label("Close").click();
+    h.run();
+    assert_eq!(edge(&h), Some(0.2));
 }
 
 #[test]
@@ -14057,8 +14397,7 @@ fn solids_outlet_readouts_show_particles_and_preserve_absent_phase() {
             .with_size(WINDOW)
             .with_theme(egui::Theme::Light)
             .with_max_steps(8)
-            // The Fresh CaO feed has existing unnamed material-data controls (#632).
-            .with_accessibility_check(outlets[0].0 != "Fresh CaO makeup")
+            .with_accessibility_check(true)
             .build_eframe(|_| FlowsheetApp::with_file(examples.join(file)));
         h.run();
         key(&mut h, Key::F5);

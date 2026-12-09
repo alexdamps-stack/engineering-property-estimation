@@ -2,7 +2,9 @@
 
 use eframe::egui::{Color32, RichText, ScrollArea, TextFormat, TextStyle, Ui, text::LayoutJob};
 use flowsheet_core::units::simple_logical::module_assembly::ModuleTarget;
-use flowsheet_core::{CalculationStatus, DiagnosticKind, StreamId, UnitId};
+use flowsheet_core::{
+    CalculationStatus, DiagnosticKind, ParticleField, SpecProblem, StreamId, UnitId,
+};
 use flowsheet_project::{Currency, InputTarget};
 
 use super::status_style;
@@ -24,6 +26,7 @@ pub(crate) struct Message {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MessageTarget {
     Specification(&'static str),
+    ParticlePopulation(usize, ParticleField),
     FeedComposition,
 }
 
@@ -340,14 +343,21 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             | DiagnosticKind::EnergyUnderspecified(s)
             | DiagnosticKind::EnergyAgainstFlow(s) => ed.fs.stream(*s).map(|s| s.to.unit),
         };
-        let field = match &d.kind {
-            DiagnosticKind::MissingSpecification(_, fields) if fields.len() == 1 => Some(fields[0]),
-            DiagnosticKind::InvalidSpecification(_, issue) => Some(issue.field),
+        let target = match &d.kind {
+            DiagnosticKind::MissingSpecification(_, fields) if fields.len() == 1 => {
+                Some(MessageTarget::Specification(fields[0]))
+            }
+            DiagnosticKind::InvalidSpecification(_, issue) => Some(match issue.problem {
+                SpecProblem::ParticlePopulation(issue) => {
+                    MessageTarget::ParticlePopulation(issue.population, issue.field)
+                }
+                _ => MessageTarget::Specification(issue.field),
+            }),
             _ => None,
         };
         out.push(Message {
             unit,
-            target: field.map(MessageTarget::Specification),
+            target,
             module_target: match d.kind {
                 DiagnosticKind::InvalidSpecification(unit, issue)
                     if issue.problem == flowsheet_core::SpecProblem::IncompleteModuleAssembly =>

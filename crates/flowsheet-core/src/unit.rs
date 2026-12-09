@@ -1494,6 +1494,8 @@ pub enum SpecProblem {
     OutOfRange,
     /// The module graph cannot be compiled for calculation.
     IncompleteModuleAssembly,
+    /// An invalid field in a particle feed population.
+    ParticlePopulation(crate::ParticlePopulationIssue),
 }
 
 impl fmt::Display for SpecProblem {
@@ -1521,6 +1523,7 @@ impl fmt::Display for SpecProblem {
             SpecProblem::CountOutOfRange => "is outside the admissible range",
             SpecProblem::OutOfRange => "is outside the admissible range",
             SpecProblem::IncompleteModuleAssembly => "is incomplete or invalid",
+            SpecProblem::ParticlePopulation(issue) => issue.reason,
         })
     }
 }

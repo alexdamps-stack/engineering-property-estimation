@@ -14,13 +14,14 @@ pub use engineering_units::format_value;
 pub(crate) use engineering_units::{DEFAULT_TABLE_FIGURES, format_table_value, table_decimals};
 
 // Only quantities with distinct display choices need an override control.
-pub(crate) const OVERRIDABLE: [(Quantity, &str); 13] = [
+pub(crate) const OVERRIDABLE: [(Quantity, &str); 14] = [
     (Quantity::Temperature, "Temperature"),
     (Quantity::Pressure, "Pressure"),
     (Quantity::PressureDrop, "Pressure drop"),
     (Quantity::PressureGradient, "Pressure gradient"),
     (Quantity::MolarFlow, "Molar flow"),
     (Quantity::MassFlow, "Mass flow"),
+    (Quantity::ParticleDiameter, "Particle diameter"),
     (Quantity::VolumeFlow, "Volumetric flow"),
     (Quantity::Duty, "Duty"),
     (Quantity::ThermalConductance, "Thermal conductance"),
@@ -140,6 +141,16 @@ impl UnitDisplay {
 
     pub(crate) fn value(self, value: f64) -> String {
         self.decimal().format(format_value(value))
+    }
+
+    pub(crate) fn compact_value(self, value: f64) -> String {
+        let text = format_value(value);
+        let number = if text.contains('.') && !text.contains('e') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text
+        };
+        self.decimal().format(number)
     }
 
     pub(crate) fn table_decimals(self, values: impl Iterator<Item = f64>) -> i32 {
@@ -320,6 +331,7 @@ impl UnitDisplay {
             Quantity::Duty
             | Quantity::TemperatureDifference
             | Quantity::ElevationChange
+            | Quantity::SpecificEnthalpy
             | Quantity::ActivationEnergy => f64::NEG_INFINITY,
             _ => self.si_to_display(quantity, 0.0),
         }
@@ -358,6 +370,7 @@ pub fn starting_value(q: Quantity) -> f64 {
         | Quantity::ActivationEnergy
         | Quantity::MolarEntropy
         | Quantity::SpecificEnthalpy
+        | Quantity::SpecificHeatCapacity
         | Quantity::Density
         | Quantity::DustConcentration => 0.0,
         Quantity::GasViscosity => 1.81e-5,
@@ -390,6 +403,16 @@ pub fn format_residual(v: f64) -> String {
 pub fn format_quantity(u: impl Into<UnitDisplay>, q: Quantity, si: f64) -> String {
     let u = u.into();
     format!("{} {}", u.value(u.si_to_display(q, si)), u.symbol(q))
+}
+
+pub(crate) fn particle_bounds(units: UnitDisplay, lower: f64, upper: f64) -> String {
+    let diameter = Quantity::ParticleDiameter;
+    format!(
+        "{}–{} {}",
+        units.compact_value(units.si_to_display(diameter, lower)),
+        units.compact_value(units.si_to_display(diameter, upper)),
+        units.symbol(diameter),
+    )
 }
 
 #[cfg(test)]

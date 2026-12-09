@@ -91,15 +91,10 @@ impl CrusherSpec {
         let rows = &self.daughter_mass_fractions;
         if rows.is_empty()
             || rows.len() != bins
-            || rows.iter().enumerate().any(|(parent, row)| {
-                row.len() != bins
-                    || row.iter().enumerate().any(|(daughter, &value)| {
-                        !value.is_finite()
-                            || !(0.0..=1.0).contains(&value)
-                            || (daughter > parent && value != 0.0)
-                    })
-                    || (row.iter().sum::<f64>() - 1.0).abs() > 1e-10
-            })
+            || rows
+                .iter()
+                .enumerate()
+                .any(|(parent, row)| !Self::valid_matrix_row(parent, row, bins))
         {
             issues.push(SpecIssue {
                 field: "daughter mass fractions",
@@ -111,6 +106,15 @@ impl CrusherSpec {
             });
         }
         issues
+    }
+
+    /// Validate one parent row of the specified pass matrix.
+    pub fn valid_matrix_row(parent: usize, row: &[f64], bins: usize) -> bool {
+        row.len() == bins
+            && row.iter().enumerate().all(|(daughter, &value)| {
+                (0.0..=1.0).contains(&value) && (daughter <= parent || value == 0.0)
+            })
+            && (row.iter().sum::<f64>() - 1.0).abs() <= 1e-10
     }
 
     pub(super) fn calculate(&self, inlet: &MaterialStream) -> Result<UnitOutput, String> {
