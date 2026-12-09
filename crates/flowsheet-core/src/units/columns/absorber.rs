@@ -5,7 +5,7 @@ use thermo_types::Phase;
 use super::ColumnInternals;
 use super::mesh::{self, TEMPERATURE_SCALE};
 use super::packing::{PackedCalculation, PackedSectionBasis, PackedSectionSpec};
-use super::rate_based::{RateBasedProfile, RateColumn, RateInputs};
+use super::rate_based::{RateBasedProfile, RateColumn, RateInputs, RateStart};
 use super::stages::{
     ColumnEnds, PlacedPackedSection, Stage, StageCascade, StageFeed, StageProperties,
 };
@@ -362,8 +362,32 @@ pub(super) fn calculate(
             .pressure_pa;
         return rate_based(spec, rate, column, gas_inlet_pressure_pa);
     }
-    let (solved, iterations) = column.solve(column.initial()?)?;
-    let cascade = column.decode(&solved);
+    let accept = |solved: Vec<f64>, iterations| {
+        let result = finish_equilibrium(&column, bed, &solved, iterations)?;
+        Ok((solved, result))
+    };
+    super::solve_with_warm_start(
+        ctx,
+        &column.active,
+        |start| {
+            let (solved, iterations) = column.solve(start)?;
+            accept(solved, iterations)
+        },
+        || {
+            let (solved, iterations) = column.solve(column.initial()?)?;
+            accept(solved, iterations)
+        },
+    )
+}
+
+fn finish_equilibrium(
+    column: &Absorber<'_, '_>,
+    bed: Option<super::packing::PackedStages>,
+    solved: &[f64],
+    iterations: usize,
+) -> Result<(UnitOutput, AbsorberResult), String> {
+    let ctx = column.ctx;
+    let cascade = column.decode(solved);
     let warnings = mesh::check_liquid_liquid(ctx, &cascade)?;
     mesh::verify_phases(ctx, &cascade)?;
     ColumnEnds::NONE.check(&cascade)?;
@@ -375,7 +399,7 @@ pub(super) fn calculate(
         .check(&cascade, ColumnEnds::NONE)?;
     }
     let top = &cascade.stages[0];
-    let bottom = &cascade.stages[stage_count - 1];
+    let bottom = &cascade.stages[column.stage_count - 1];
     let outlets = vec![
         mesh::product(ctx, top, top.vapor_mol_s, Phase::Vapor)?,
         mesh::product(ctx, bottom, bottom.liquid_mol_s, Phase::Liquid)?,
@@ -408,26 +432,35 @@ fn rate_based(
             .initial_at(start)
             .and_then(|initial| column.solve(initial))
     };
-    let (solved, _) = solve(None)
-        .or_else(|_| solve(Some(column.blend_temperature_k)))
-        .map_err(|e| format!("rate-based seed (one equilibrium stage per segment): {e}"))?;
-    let seed = column.decode(&solved);
     let height_m = match &rate.sieve_tray {
         Some(tray) => tray.spacing_m * f64::from(rate.segments),
         None => spec.rate_based_height().expect("checked packed height"),
     };
-    let rate_column = RateColumn::new(RateInputs {
-        ctx: column.ctx,
-        spec: rate,
-        pressure: column.pressure,
-        temperature_range: column.temperature_range,
-        height_m,
-        gas: column.gas,
-        liquid: column.liquid,
-        active: column.active,
-        total_flow: column.total_flow,
-    })?;
-    let (outlets, profile, warnings) = rate_column.solve(&seed, gas_inlet_pressure_pa)?;
+    let solve_rate = |start| {
+        RateColumn::new(RateInputs {
+            ctx: column.ctx,
+            spec: rate,
+            pressure: column.pressure,
+            temperature_range: column.temperature_range,
+            height_m,
+            gas: column.gas.clone(),
+            liquid: column.liquid.clone(),
+            active: column.active.clone(),
+            total_flow: column.total_flow,
+        })?
+        .solve(start, gas_inlet_pressure_pa)
+    };
+    let (outlets, profile, warnings) = super::solve_with_warm_start(
+        column.ctx,
+        &column.active,
+        |variables| solve_rate(RateStart::Profile(variables)),
+        || {
+            let (solved, _) = solve(None)
+                .or_else(|_| solve(Some(column.blend_temperature_k)))
+                .map_err(|e| format!("rate-based seed (one equilibrium stage per segment): {e}"))?;
+            solve_rate(RateStart::Equilibrium(column.decode(&solved)))
+        },
+    )?;
     Ok((
         UnitOutput::new(outlets, 0.0, warnings),
         AbsorberResult {
@@ -521,7 +554,54 @@ mod published_boundary {
         let diagnostic = calculate(&spec, &[tp_gas, liquid.clone()], &ctx).unwrap_err();
         assert!(diagnostic.contains("gas inlet requires a single Vapor phase"));
         let feeds = [gas, liquid];
-        let (output, _) = calculate(&spec, &feeds, &ctx).unwrap();
+        let (output, cold) = calculate(&spec, &feeds, &ctx).unwrap();
+        if oxygen_fraction_of_air == 0.21 {
+            use super::super::ColumnWarmStart;
+            use crate::units::UnitWarmStart;
+            use std::sync::OnceLock;
+
+            let saved = OnceLock::new();
+            calculate(&spec, &feeds, &ctx.with_warm_start(None, &saved)).unwrap();
+            let start = saved.get().unwrap();
+            let profile = start.downcast_ref::<ColumnWarmStart>().unwrap();
+            let (_, warm) = calculate(
+                &spec,
+                &feeds,
+                &ctx.with_warm_start(Some(start), &OnceLock::new()),
+            )
+            .unwrap();
+            assert_eq!(warm.stage_temperatures_k, cold.stage_temperatures_k);
+            assert!(warm.iterations < cold.iterations);
+
+            let mut unusable = ColumnWarmStart {
+                active: profile.active.clone(),
+                variables: profile.variables.clone(),
+            };
+            // The profile matches the layout, but its temperatures are
+            // outside the package domain. Newton must retry the cold start.
+            let (stages, _) = spec.internals.resolve().unwrap();
+            unusable.variables[stages] = -1.0;
+            let unusable: UnitWarmStart = Box::new(unusable);
+            let (_, fallback) = calculate(
+                &spec,
+                &feeds,
+                &ctx.with_warm_start(Some(&unusable), &OnceLock::new()),
+            )
+            .unwrap();
+            assert_eq!(fallback, cold);
+
+            let incompatible: UnitWarmStart = Box::new(ColumnWarmStart {
+                active: vec![0, 1, 2],
+                variables: Vec::new(),
+            });
+            let (_, restarted) = calculate(
+                &spec,
+                &feeds,
+                &ctx.with_warm_start(Some(&incompatible), &OnceLock::new()),
+            )
+            .unwrap();
+            assert_eq!(restarted, cold);
+        }
         let [overhead, bottoms] = output.outlets.as_slice() else {
             panic!("expected two products");
         };

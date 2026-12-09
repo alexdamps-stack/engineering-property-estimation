@@ -249,6 +249,11 @@ type Evaluation = (Vec<Segment>, Vec<Props>, Vec<f64>);
 /// Outlets, profile and warnings of a solved section.
 pub(super) type Solved = (Vec<MaterialStream>, RateBasedProfile, Vec<String>);
 
+pub(super) enum RateStart {
+    Equilibrium(StageCascade),
+    Profile(Vec<f64>),
+}
+
 struct Unknowns {
     c: usize,
 }
@@ -1048,9 +1053,9 @@ impl RateColumn<'_, '_> {
 
     pub(super) fn solve(
         mut self,
-        seed: &StageCascade,
+        start: RateStart,
         gas_inlet_pressure_pa: f64,
-    ) -> Result<Solved, String> {
+    ) -> Result<(Vec<f64>, Solved), String> {
         let vendor_drop = self.spec.sieve_tray.is_none()
             && self.spec.pressure_drop_correlation == PressureDropCorrelation::VendorRating;
         if vendor_drop && self.spec.couple_pressure_drop {
@@ -1080,26 +1085,32 @@ impl RateColumn<'_, '_> {
             .map_err(|e| format!("rate-based hydraulics: {e}"))?;
         }
         let target = self.spec.interfacial_area_factor;
-        let initial = self.seed(seed);
-        let (mut values, mut iterations) = match self.solve_at(initial.clone(), target) {
-            Ok(solved) => solved,
-            Err(direct) => continue_area_factor(initial, target, |values, factor| {
-                self.solve_at(values, factor)
-            })
-            .map_err(|error| format!("{error}; direct solve: {direct}"))?,
+        let (mut values, mut iterations) = match start {
+            RateStart::Profile(values) => self.solve_at(values, target)?,
+            RateStart::Equilibrium(seed) => {
+                let initial = self.seed(&seed);
+                match self.solve_at(initial.clone(), target) {
+                    Ok(solved) => solved,
+                    Err(direct) => continue_area_factor(initial, target, |values, factor| {
+                        self.solve_at(values, factor)
+                    })
+                    .map_err(|error| format!("{error}; direct solve: {direct}"))?,
+                }
+            }
         };
         let mut pressure_updates = 0;
         loop {
             let (segments, props, _) = self.evaluate(&values, target)?;
             let hydraulics = self.hydraulics(&props)?;
             if vendor_drop && self.spec.couple_pressure_drop {
-                return self.finish(
+                let result = self.finish(
                     &segments,
                     &props,
                     hydraulics,
                     self.boundary_pressures_pa.clone(),
                     iterations,
-                );
+                )?;
+                return Ok((values, result));
             }
             let mut pressures = Vec::with_capacity(segments.len() + 1);
             pressures.push(self.pressure);
@@ -1110,7 +1121,8 @@ impl RateColumn<'_, '_> {
                 pressures.push(self.pressure + cumulative_drop);
             }
             if !self.spec.couple_pressure_drop {
-                return self.finish(&segments, &props, hydraulics, pressures, iterations);
+                let result = self.finish(&segments, &props, hydraulics, pressures, iterations)?;
+                return Ok((values, result));
             }
             let bottom = *pressures.last().expect("bed boundary");
             let applicability = self.check_pressure_applicability(&pressures);
@@ -1125,13 +1137,14 @@ impl RateColumn<'_, '_> {
             if change <= PRESSURE_TOLERANCE_PA {
                 applicability?;
                 check_gas_inlet_pressure(bottom, gas_inlet_pressure_pa)?;
-                return self.finish(
+                let result = self.finish(
                     &segments,
                     &props,
                     hydraulics,
                     self.boundary_pressures_pa.clone(),
                     iterations,
-                );
+                )?;
+                return Ok((values, result));
             }
             if pressure_updates == MAX_PRESSURE_ITERATIONS {
                 return Err(format!(

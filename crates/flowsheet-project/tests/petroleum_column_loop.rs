@@ -9,8 +9,8 @@ use flowsheet_core::units::columns::{
     PetroleumFractionatorSpec, TopSpecification,
 };
 use flowsheet_core::{
-    EnergySourceDuty, MaterialStream, PortRef, RecycleOptions, RecycleSolver, StreamId, UnitId,
-    UnitKind, UnitSpec,
+    Calculation, EnergySourceDuty, MaterialStream, PortRef, RecycleOptions, RecycleSolver,
+    StreamId, UnitId, UnitKind, UnitSpec,
 };
 use flowsheet_project::{PackageChoice, PackageSelection, Project, ResultSet, solve_project};
 use serde_json::Value;
@@ -336,8 +336,9 @@ fn coupled_fractionators_match_the_simultaneous_reference_and_once_through_case(
                     )
                     .unwrap_or_else(|e| panic!("{}: {}", solver.label(), e.message));
                 eprintln!(
-                    "{}: {:?}, {:.3} s",
+                    "{}: {} passes, {:?}, {:.3} s",
                     solver.label(),
+                    report.recycle.as_ref().unwrap().iterations,
                     report.performance.work,
                     report.performance.elapsed.as_secs_f64()
                 );
@@ -345,8 +346,7 @@ fn coupled_fractionators_match_the_simultaneous_reference_and_once_through_case(
                 report
             };
             let wegstein = solve(RecycleSolver::Wegstein);
-            let broyden = solve(RecycleSolver::Broyden);
-            let to_results = |report, solver| {
+            let to_results = |report: &Calculation, solver| {
                 ResultSet::from_calculation(
                     report,
                     &rig.project.flowsheet,
@@ -355,36 +355,39 @@ fn coupled_fractionators_match_the_simultaneous_reference_and_once_through_case(
                     0,
                 )
             };
-            rig.check(
-                &to_results(&broyden, RecycleSolver::Broyden),
-                &fixture[case],
-                number(&fixture, "pressure"),
-            );
-            for (id, actual) in &broyden.streams {
-                let expected = &wegstein.streams[id];
-                let tolerance = 1e-10;
-                let check = |a: f64, b: f64, floor: f64| {
-                    near(a, b, tolerance * a.abs().max(b.abs()).max(floor), 0.0);
-                };
-                check(actual.molar_flow_mol_s, expected.molar_flow_mol_s, 1.0);
-                check(
-                    actual.enthalpy_flow_w(),
-                    expected.enthalpy_flow_w(),
-                    actual
-                        .thermal_scale_w()
-                        .max(expected.thermal_scale_w())
-                        .max(1.0),
+            for solver in [RecycleSolver::DirectSubstitution, RecycleSolver::Broyden] {
+                let candidate = solve(solver);
+                rig.check(
+                    &to_results(&candidate, solver),
+                    &fixture[case],
+                    number(&fixture, "pressure"),
                 );
-                if let (Some(a), Some(b)) = (&actual.state, &expected.state) {
-                    check(a.temperature_k, b.temperature_k, 1.0);
-                    check(a.pressure_pa, b.pressure_pa, 1.0);
-                    for (&x, &y) in a.mole_fractions.iter().zip(&b.mole_fractions) {
-                        check(x, y, 1.0);
-                        check(
-                            x * actual.molar_flow_mol_s,
-                            y * expected.molar_flow_mol_s,
-                            1.0,
-                        );
+                for (id, actual) in &candidate.streams {
+                    let expected = &wegstein.streams[id];
+                    let tolerance = 1e-10;
+                    let check = |a: f64, b: f64, floor: f64| {
+                        near(a, b, tolerance * a.abs().max(b.abs()).max(floor), 0.0);
+                    };
+                    check(actual.molar_flow_mol_s, expected.molar_flow_mol_s, 1.0);
+                    check(
+                        actual.enthalpy_flow_w(),
+                        expected.enthalpy_flow_w(),
+                        actual
+                            .thermal_scale_w()
+                            .max(expected.thermal_scale_w())
+                            .max(1.0),
+                    );
+                    if let (Some(a), Some(b)) = (&actual.state, &expected.state) {
+                        check(a.temperature_k, b.temperature_k, 1.0);
+                        check(a.pressure_pa, b.pressure_pa, 1.0);
+                        for (&x, &y) in a.mole_fractions.iter().zip(&b.mole_fractions) {
+                            check(x, y, 1.0);
+                            check(
+                                x * actual.molar_flow_mol_s,
+                                y * expected.molar_flow_mol_s,
+                                1.0,
+                            );
+                        }
                     }
                 }
             }

@@ -9,7 +9,7 @@ use crate::units::simple_logical::{
     AdjustResult, BalanceSolveResult, BalanceSolveSpec, BalanceSpec, PackageRegions, SetSpec,
     SpreadsheetResults, SpreadsheetSpec, audit,
 };
-use crate::units::{self, CalcContext, UnitInputs, UnitOutput};
+use crate::units::{self, CalcContext, UnitInputs, UnitOutput, UnitWarmStart};
 use crate::{
     CalculationStatus, Diagnostic, DiagnosticKind, EnergySourceDuty, ExchangerSpec, Flowsheet,
     MixerPressure, PortDirection, PortMedium, PortRef, PressureSpec, ResolvedReactions,
@@ -20,6 +20,7 @@ use property_packages::{EquilibriumState, FlowsheetPackage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::ControlFlow;
+use std::sync::OnceLock;
 use std::time::Instant;
 use thermo_types::{Composition, CompositionBasis, Phase};
 
@@ -359,9 +360,13 @@ impl RecyclePassCache {
     }
 }
 
+/// Profiles belong to a unit's effective specification, including linked writes.
+pub(crate) type WarmStarts = BTreeMap<UnitId, (UnitSpec, UnitWarmStart)>;
+
 pub(crate) struct PassInputs<'a> {
     pub(crate) tears: &'a BTreeMap<StreamId, MaterialStream>,
     pub(crate) cache: Option<&'a mut RecyclePassCache>,
+    pub(crate) warm_starts: Option<&'a mut WarmStarts>,
 }
 
 impl SolveError {
@@ -639,6 +644,7 @@ impl Flowsheet {
             PassInputs {
                 tears: &BTreeMap::new(),
                 cache: None,
+                warm_starts: None,
             },
             &mut progress,
         )?;
@@ -722,7 +728,11 @@ impl Flowsheet {
         regions: &PackageRegions<'_>,
         feeds: &FeedCompositions,
         order: &[UnitId],
-        PassInputs { tears, mut cache }: PassInputs<'_>,
+        PassInputs {
+            tears,
+            mut cache,
+            warm_starts,
+        }: PassInputs<'_>,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
         let fail = |id: UnitId, message: String| SolveError {
@@ -746,6 +756,7 @@ impl Flowsheet {
             performance: crate::SolvePerformance::default(),
         };
         let mut previous = cache.as_deref_mut().and_then(|c| c.previous.take());
+        let mut next_starts = WarmStarts::new();
         let total = order.len();
         for &id in order {
             let u = self.unit(id).expect("checked topology");
@@ -848,7 +859,20 @@ impl Flowsheet {
                 energy: &energy_in,
             };
             let package = regions.for_unit(id);
-            let ctx = CalcContext::new(package, feeds.get(&id));
+            let mut ctx = CalcContext::new(package, feeds.get(&id));
+            let next_start = OnceLock::new();
+            let starts = warm_starts.as_deref().filter(|_| {
+                matches!(
+                    u.kind,
+                    UnitKind::DistillationColumn
+                        | UnitKind::PetroleumFractionator
+                        | UnitKind::Absorber
+                )
+            });
+            if let Some(starts) = starts {
+                let previous = starts.get(&id).filter(|(saved, _)| saved == spec);
+                ctx = ctx.with_warm_start(previous.map(|(_, state)| state), &next_start);
+            }
             let reactions = self
                 .reactions()
                 .resolve(spec)
@@ -905,6 +929,9 @@ impl Flowsheet {
                 }
                 failure
             })?;
+            if let Some(state) = next_start.into_inner() {
+                next_starts.insert(id, (spec.clone(), state));
+            }
             if tears.is_empty() {
                 validate_empty_thermal_spec(spec, &inlets, &outlets, package, &reactions)
                     .map_err(|e| fail(id, e))?;
@@ -1012,6 +1039,9 @@ impl Flowsheet {
                 },
             );
             crate::performance::unit_finished(id, start);
+        }
+        if let Some(starts) = warm_starts {
+            *starts = next_starts;
         }
         Ok(report)
     }

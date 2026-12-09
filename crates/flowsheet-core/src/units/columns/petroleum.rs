@@ -648,8 +648,19 @@ pub(super) fn calculate(
     if spec.include_light_ends {
         data.validate_light_end_inlets(inlets, &ctx.component_ids())?;
     }
+    // The curve and volume solvers evaluate changing specifications within
+    // this unit call. Only fixed-specification fractionators exchange profiles.
+    let nested = matches!(spec.top, FractionatorTop::DistillateCutPoint(_))
+        || matches!(spec.bottom, FractionatorBottom::ReboilerCutPoint(_))
+        || (0..usize::from(spec.side_draws))
+            .any(|k| !matches!(spec.product(k).rate, DrawRate::Molar(_)));
+    let calculation_ctx = if nested {
+        ctx.without_warm_start()
+    } else {
+        *ctx
+    };
     let (mut output, mut result) =
-        petroleum_curves::solve(spec, inlets, ctx, &data, calculate_rates)?;
+        petroleum_curves::solve(spec, inlets, &calculation_ctx, &data, calculate_rates)?;
     result.product_curves = petroleum_curves::product_curves(spec, &mut output, &data);
     if let Some(&basis) = spec.sizing.as_deref() {
         let stages = result.sizing_stages.take();

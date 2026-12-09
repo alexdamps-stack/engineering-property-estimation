@@ -20,6 +20,8 @@ use property_packages::{
     CubicPackage, EquilibriumState, FlowsheetPackage, PhaseProperties, RootSelection,
     SaturationKind, SaturationState,
 };
+use std::any::Any;
+use std::sync::OnceLock;
 use thermo_types::Composition;
 
 use crate::engine::{MaterialExchange, MaterialStream};
@@ -211,6 +213,8 @@ pub fn numbered(port: PortSpec, count: u16) -> impl Iterator<Item = PortSpec> {
 pub(crate) const DRAWN_ONLY: crate::CalculationStatus =
     crate::CalculationStatus::DrawnOnly("is drawn only; its calculation is not implemented yet");
 
+pub(crate) type UnitWarmStart = Box<dyn Any + Send + Sync>;
+
 /// Property access for unit calculations: one immutable property package and,
 /// for feeds, the feed composition. Methods return `Err(String)` with the
 /// property error, so calculations can use `?` and fail explicitly.
@@ -220,12 +224,45 @@ pub(crate) const DRAWN_ONLY: crate::CalculationStatus =
 pub struct CalcContext<'a> {
     package: &'a dyn FlowsheetPackage,
     feed: Option<&'a Composition>,
+    previous_start: Option<&'a UnitWarmStart>,
+    next_start: Option<&'a OnceLock<UnitWarmStart>>,
 }
 
 impl<'a> CalcContext<'a> {
     /// Context for one unit calculation.
     pub fn new(package: &'a dyn FlowsheetPackage, feed: Option<&'a Composition>) -> Self {
-        Self { package, feed }
+        Self {
+            package,
+            feed,
+            previous_start: None,
+            next_start: None,
+        }
+    }
+
+    pub(crate) fn with_warm_start(
+        mut self,
+        previous: Option<&'a UnitWarmStart>,
+        next: &'a OnceLock<UnitWarmStart>,
+    ) -> Self {
+        self.previous_start = previous;
+        self.next_start = Some(next);
+        self
+    }
+
+    fn without_warm_start(mut self) -> Self {
+        self.previous_start = None;
+        self.next_start = None;
+        self
+    }
+
+    fn warm_start<T: Any>(&self) -> Option<&T> {
+        self.previous_start?.downcast_ref()
+    }
+
+    fn save_warm_start<T: Any + Send + Sync>(&self, state: impl FnOnce() -> T) {
+        if let Some(next) = self.next_start {
+            next.get_or_init(|| Box::new(state()));
+        }
     }
 
     /// The property package.

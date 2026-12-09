@@ -1,4 +1,4 @@
-//! Measure the A10 recycle and its acyclic control, A8 and two standalone columns.
+//! Measure recycle, acyclic, A8 and column reference cases.
 mod solver_cases;
 
 use flowsheet_core::units::columns::MAX_DISTILLATION_INTERNAL_STAGES;
@@ -119,10 +119,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("distillation") => solver_cases::distillation(6),
         Some("distillation-long") => solver_cases::distillation(MAX_DISTILLATION_INTERNAL_STAGES),
+        Some("distillation-recycle") => solver_cases::distillation_recycle(),
         Some("rate-based") => solver_cases::rate_based(),
         _ => {
             return Err(
-                "expected recycle, acyclic, a8, distillation, distillation-long, or rate-based"
+                "expected recycle, acyclic, a8, distillation, distillation-long, distillation-recycle, or rate-based"
                     .into(),
             );
         }

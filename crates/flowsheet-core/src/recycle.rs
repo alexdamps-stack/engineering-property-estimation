@@ -1,6 +1,6 @@
 //! Explicit tear streams and convergence updates for cyclic networks.
 use crate::engine::{
-    BalanceReaction, PassInputs, RecyclePassCache, empty, molar_thermal_scale,
+    BalanceReaction, PassInputs, RecyclePassCache, WarmStarts, empty, molar_thermal_scale,
     validate_empty_thermal_spec,
 };
 use crate::units::simple_logical::PackageRegions;
@@ -375,6 +375,7 @@ impl Flowsheet {
                     PassInputs {
                         tears: &guesses,
                         cache: None,
+                        warm_starts: None,
                     },
                     &mut progress,
                 )?;
@@ -645,6 +646,7 @@ impl Flowsheet {
         }
         let invariant = self.recycle_invariants(&ids);
         let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant));
+        let mut warm_starts = WarmStarts::new();
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
         // Keep the direct iterate until the speculative one completes a pass
@@ -664,6 +666,7 @@ impl Flowsheet {
                 PassInputs {
                     tears: &tears,
                     cache: cache.as_mut(),
+                    warm_starts: Some(&mut warm_starts),
                 },
                 |mut p| {
                     p.iteration = iteration;

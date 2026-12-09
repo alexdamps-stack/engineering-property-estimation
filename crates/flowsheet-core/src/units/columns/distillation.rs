@@ -1474,12 +1474,70 @@ pub(super) fn calculate_sections(
         }
     }
 
+    let column = Column {
+        ctx,
+        pressures,
+        temperature_range,
+        feeds,
+        feed_by_stage,
+        feed_components,
+        liquid_draws,
+        vapor_draws,
+        active_components,
+        flow,
+        available,
+        condenser: spec.condenser.stage_condenser(),
+        liquid_distillate,
+        distillate: distillate.map_or(DistillateFlow::Free, DistillateFlow::Fixed),
+        reflux,
+        equations,
+        sections,
+    };
+    let accept = |solved: Vec<f64>, iterations| {
+        let result = finish_column(&column, spec, packed, options, &solved, iterations)?;
+        Ok((solved, result))
+    };
+    super::solve_with_warm_start(
+        ctx,
+        &column.active_components,
+        |start| {
+            let (solved, iterations) = column.solve(start)?;
+            accept(solved, iterations)
+        },
+        || {
+            let (solved, iterations) = cold_column_solve(
+                &column,
+                options.seed_inlets.is_some(),
+                &seed_components,
+                &feed_composition,
+                &all_composition,
+            )?;
+            accept(solved, iterations)
+        },
+    )
+}
+
+fn cold_column_solve(
+    column: &Column<'_, '_>,
+    separate_seed: bool,
+    seed_components: &[f64],
+    feed_composition: &[f64],
+    all_composition: &[f64],
+) -> Result<(Vec<f64>, usize), String> {
+    let ctx = column.ctx;
+    let pressures = &column.pressures;
+    let n = pressures.len();
+    let condenser = column.condenser;
+    let available = column.available;
+    let liquid_distillate = column.liquid_distillate;
+    let reflux = column.reflux;
+    let flow = column.flow;
     let seed_pressure = pressures[1];
     let seed_total: f64 = seed_components.iter().sum();
-    let seed_composition: Vec<f64> = if options.seed_inlets.is_some() && seed_total > 0.0 {
+    let seed_composition: Vec<f64> = if separate_seed && seed_total > 0.0 {
         seed_components.iter().map(|z| z / seed_total).collect()
     } else {
-        feed_composition.clone()
+        feed_composition.to_vec()
     };
     let seed = ctx
         .saturation_temperature(&seed_composition, seed_pressure, SaturationKind::Bubble)
@@ -1489,7 +1547,6 @@ pub(super) fn calculate_sections(
     // When that liquid has no single-liquid bubble point (it splits into two
     // liquids), the condenser starts at the feed bubble point instead; the
     // converged column is then rejected by the stage liquid–liquid check.
-    let condenser = spec.condenser.stage_condenser();
     let condenser_seed = match ctx.package().saturation_temperature(
         &seed.vapor_composition,
         pressures[0],
@@ -1530,35 +1587,19 @@ pub(super) fn calculate_sections(
             vapor: seed.vapor_composition.clone(),
         },
     };
-    let column = Column {
-        ctx,
-        pressures: pressures.clone(),
-        temperature_range,
-        feeds,
-        feed_by_stage,
-        feed_components,
-        liquid_draws,
-        vapor_draws,
-        active_components,
-        flow,
-        available,
-        condenser,
-        liquid_distillate,
-        distillate: distillate.map_or(DistillateFlow::Free, DistillateFlow::Fixed),
-        reflux,
-        equations,
-        sections,
-    };
     // Starting flows: a free distillate starts at half the available
     // product (or above the liquid distillate), a free reflux at L/D = 2.
-    let d0 = distillate.unwrap_or_else(|| {
-        let half = 0.5 * available;
-        if half > liquid_distillate {
-            half
-        } else {
-            0.5 * (liquid_distillate + available)
+    let d0 = match column.distillate {
+        DistillateFlow::Fixed(d) => d,
+        DistillateFlow::Free => {
+            let half = 0.5 * available;
+            if half > liquid_distillate {
+                half
+            } else {
+                0.5 * (liquid_distillate + available)
+            }
         }
-    });
+    };
     let l0 = match reflux {
         RefluxFlow::Fixed(l) => l,
         RefluxFlow::Ratio(r) => r * d0,
@@ -1572,7 +1613,7 @@ pub(super) fn calculate_sections(
     let fill = |phase: &[f64], scale: f64| {
         let phase: Vec<f64> = phase
             .iter()
-            .zip(&all_composition)
+            .zip(all_composition)
             .map(|(&p, &z)| if p > 0.0 { p } else { z * scale })
             .collect();
         mesh::log_ratios(&phase, &column.active_components)
@@ -1636,15 +1677,31 @@ pub(super) fn calculate_sections(
             column.solve(start).ok()
         })
         .flatten();
-    let (solved, iterations) = match warm_solve {
-        Some(solved) => solved,
-        None => column_solve(&column, initial, d_start, l_start)?,
-    };
+    match warm_solve {
+        Some(solved) => Ok(solved),
+        None => column_solve(column, initial, d_start, l_start),
+    }
+}
+
+fn finish_column(
+    column: &Column<'_, '_>,
+    spec: &DistillationColumnSpec,
+    packed: Option<PlacedPackedSection>,
+    options: ColumnOptions,
+    solved: &[f64],
+    iterations: usize,
+) -> Result<(UnitOutput, DistillationColumnResult), String> {
+    let ctx = column.ctx;
+    let n = column.pressures.len();
+    let reboiled = options.bottom == BottomEnd::Reboiler;
+    let liquid_distillate = column.liquid_distillate;
+    let liquid = &spec.liquid_draws[..usize::from(spec.side_draws)];
+    let vapor = &spec.vapor_draws[..usize::from(spec.vapor_side_draws)];
     let Evaluated {
         decoded,
         properties,
         stripper_properties,
-    } = column.evaluate(&solved, None)?;
+    } = column.evaluate(solved, None)?;
     let ends = column.ends();
     let mut cascade = decoded.cascade;
     let mut warnings = mesh::check_liquid_liquid(ctx, &cascade)?;
@@ -1793,7 +1850,7 @@ pub(super) fn calculate_sections(
         output,
         DistillationColumnResult {
             stage_temperatures_k: cascade.stages.iter().map(|s| s.temperature_k).collect(),
-            stage_pressures_pa: pressures,
+            stage_pressures_pa: column.pressures.clone(),
             condenser_duty_w: condenser,
             reboiler_duty_w: reboiler,
             distillate_mol_s: decoded.distillate,
