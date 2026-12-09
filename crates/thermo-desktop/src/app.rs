@@ -1588,3 +1588,10 @@ fn status_bar(
     })
     .inner
 }
+
+impl FlowsheetApp {
+    #[doc(hidden)]
+    pub fn prepare_study_preview(&mut self, worker: &std::path::Path, results: bool) {
+        self.studies.prepare_preview(&self.editor, worker, results);
+    }
+}

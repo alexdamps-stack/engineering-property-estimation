@@ -20170,3 +20170,27 @@ fn rate_based_absorber_form_and_segment_results() {
     h.run();
     h.get_by_label("Top tray pressure");
 }
+
+#[test]
+#[ignore = "generates the hosted Flowsheet Simulator screenshots"]
+fn capture_ordered_continuation_preview() {
+    let output = std::path::PathBuf::from(std::env::var_os("STUDY_SCREENSHOT_DIR").unwrap());
+    std::fs::create_dir_all(&output).unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests/hydrogen-tight.flowsheet.json");
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_thermo-desktop"));
+    let _gpu = RENDER.lock().unwrap_or_else(|error| error.into_inner());
+    for (results, name) in [(false, "ordered-continuation-setup"), (true, "ordered-continuation-results")] {
+        let mut app = FlowsheetApp::with_file(source.clone());
+        app.prepare_study_preview(worker, results);
+        let mut h = harness_at_size(app, egui::Theme::Light, vec2(1500.0, 920.0));
+        if results {
+            h.get_by_label("Study setup").click();
+            h.run();
+            h.get_by_label("Study results");
+        } else {
+            h.get_by_label("Ordered Continuation");
+        }
+        h.render().unwrap().save(output.join(format!("{name}.png"))).unwrap();
+    }
+}

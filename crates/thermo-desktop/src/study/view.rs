@@ -755,3 +755,52 @@ fn output_available(editor: &Editor, output: &Output) -> bool {
         _ => false,
     }
 }
+
+impl Studies {
+    pub(crate) fn prepare_preview(&mut self, editor: &Editor, worker: &std::path::Path, results: bool) {
+        use std::sync::atomic::AtomicBool;
+
+        let snapshot = editor.study_project().unwrap();
+        let feed = editor.fs.units().find(|u| u.kind == flowsheet_core::UnitKind::Feed).unwrap().id;
+        let product = editor.fs.material_streams().find(|s| s.name == "Hydrogen product").unwrap().id;
+        let input = Input::Unit(feed.0, Field::MolarFlow);
+        let output = Output::StreamFraction(product.0, "hydrogen".into());
+        self.open(false);
+        self.generation = Some(editor.project_generation);
+        self.flowsheet_draft = Draft {
+            ordered: true,
+            unit: Some(feed),
+            output_stream: Some(product),
+            inputs: vec![input],
+            outputs: vec![output.clone(), Output::RecycleResidual],
+            start: "13".into(),
+            end: "65".into(),
+            ..Draft::default()
+        };
+        if !results { return; }
+        let package = execution::prepare(&snapshot.package, false).unwrap();
+        let plan = Manifest {
+            version: 1,
+            captured_at: execution::now(),
+            baseline: Baseline::Flowsheet {
+                fingerprint: execution::fingerprint(&snapshot, &package),
+                revision: snapshot.flowsheet.revision(),
+                input_values: vec![input_value(&editor.fs, input).unwrap()],
+            },
+            provenance: package.provenance().clone(),
+            inputs: vec![Binding { key: input, label: input_label(input, Some(editor)) }],
+            outputs: self.flowsheet_draft.outputs.iter().map(|key| Binding {
+                label: output_label(key, Some(editor)),
+                key: key.clone(),
+            }).collect(),
+            rows: grid(13.0, 65.0, 5).unwrap(),
+            timeout_seconds: 30,
+            workers: 1,
+            mode: StudyMode::OrderedContinuation { on_failure: OnFailure::Continue },
+        };
+        let dir = execution::create_run(&std::env::temp_dir().join("flowsheet-study-preview"), &plan, Some(&snapshot)).unwrap();
+        let summary = execution::coordinate(worker, &dir, &plan, &AtomicBool::new(false), &|_| {}).unwrap();
+        assert_eq!(summary.status, RunStatus::Completed);
+        self.run = Some(Run::load(&dir.join(MANIFEST)).unwrap());
+    }
+}

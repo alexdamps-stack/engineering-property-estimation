@@ -264,7 +264,7 @@ fn spawn_job(
     Ok(Job { receiver, cancel })
 }
 
-fn create_run(
+pub(super) fn create_run(
     root: &Path,
     manifest: &Manifest,
     project: Option<&Project>,
@@ -304,7 +304,7 @@ pub(super) fn terminal_path(dir: &Path) -> PathBuf {
     dir.join("status.json")
 }
 
-fn coordinate(
+pub(super) fn coordinate(
     executable: &Path,
     dir: &Path,
     manifest: &Manifest,
