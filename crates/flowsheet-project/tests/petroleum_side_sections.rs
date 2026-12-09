@@ -332,6 +332,46 @@ fn standard_volumes(case: &Value) -> Vec<Option<f64>> {
 }
 
 #[test]
+#[ignore = "release benchmark"]
+fn benchmark_side_sections() {
+    let fixture = fixture();
+    for case in fixture["cases"].as_array().unwrap() {
+        let rig = Rig::from_case(case);
+        let package = rig.project.package.prepare().unwrap();
+        let feeds = rig.project.feed_compositions().unwrap();
+        let work = rig
+            .project
+            .flowsheet
+            .solve_network(package.package(), &feeds)
+            .unwrap()
+            .performance
+            .work;
+        let solve =
+            || solve_project(&rig.project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+        let report = solve();
+        if std::env::var_os("MESH_BENCH_REPORT").is_some() {
+            println!(
+                "report {} {}",
+                case["id"],
+                serde_json::to_string(&report).unwrap()
+            );
+        }
+        let mut seconds: Vec<_> = (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(solve());
+                start.elapsed().as_secs_f64()
+            })
+            .collect();
+        seconds.sort_by(f64::total_cmp);
+        println!(
+            "{}: Newton {}, Jacobians {}, seconds {:?}",
+            case["id"], work.column_newton_iterations, work.column_jacobian_builds, seconds
+        );
+    }
+}
+
+#[test]
 fn pump_arounds_and_side_strippers_match_independent_references() {
     let fixture = fixture();
     let compare = |id: &Value, field: &str, actual: f64, expected: f64| {

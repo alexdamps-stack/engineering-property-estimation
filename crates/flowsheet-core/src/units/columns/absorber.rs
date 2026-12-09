@@ -150,8 +150,23 @@ impl Absorber<'_, '_> {
     }
 
     fn solve(&self, initial: Vec<f64>) -> Result<(Vec<f64>, usize), String> {
+        let n = self.stage_count;
+        let width = 2 * self.active.len();
+        let rows = mesh::stage_ranges(0, std::iter::repeat_n(width, n));
+        let states = mesh::stage_ranges(n, std::iter::repeat_n(width - 1, n));
+        let mut pattern = mesh::Pattern::new(initial.len());
+        // Gas outlet flow sets the offset of every cut. Each remaining
+        // flow variable sets the countercurrent pair on one cut only.
+        pattern.add(0..1, 0..n * width);
+        for (j, cols) in states.into_iter().enumerate() {
+            pattern.add(cols, mesh::stage_stencil(&rows, j));
+            if j > 0 {
+                pattern.add(j..j + 1, rows[j - 1].start..rows[j].end);
+            }
+        }
         mesh::solve(
             initial,
+            pattern,
             |values,
              baseline: mesh::ProbeBaseline<
                 '_,

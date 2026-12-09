@@ -46,9 +46,10 @@ fn products(project: &mut Project, column: UnitId, ports: [usize; 2]) {
     }
 }
 
-/// Six trays, total condenser and reboiler. Inputs match the existing
-/// independent purity-boilup-PR-BM reference in specs-v1.json.
-pub fn distillation() -> Project {
+/// Total condenser and reboiler. At six trays inputs match the existing
+/// independent purity-boilup-PR-BM reference in specs-v1.json. A longer
+/// column keeps the same product specifications and a mid-column feed.
+pub fn distillation(trays: u16) -> Project {
     let mut project = project(
         CubicVariantChoice::PengRobinsonBostonMathias,
         &["ethane", "propane"],
@@ -58,8 +59,8 @@ pub fn distillation() -> Project {
     assert!(project.flowsheet.set_spec(
         column,
         UnitSpec::Columns(ColumnSpec::Distillation(DistillationColumnSpec {
-            internals: ColumnInternals::Trays(6),
-            feed_stages: vec![4],
+            internals: ColumnInternals::Trays(trays),
+            feed_stages: vec![trays / 2 + 1],
             pressure_pa: Some(2e6),
             top: TopSpecification::DistillatePurity(ComponentTarget {
                 component: Some("ethane".into()),

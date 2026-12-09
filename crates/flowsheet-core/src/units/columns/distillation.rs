@@ -1029,9 +1029,75 @@ impl Column<'_, '_> {
         Ok(r[r.len() - self.equations.len()..].to_vec())
     }
 
+    fn jacobian_pattern(&self, size: usize) -> mesh::Pattern {
+        let n = self.pressures.len();
+        let c = self.active_components.len();
+        let width = 2 * c;
+        let top = if self.partial() { width - 1 } else { c };
+        let main_rows = mesh::stage_ranges(
+            0,
+            (0..n).map(|j| match j {
+                0 => top,
+                j if j + 1 == n => width - 1,
+                _ => width,
+            }),
+        );
+        let main_cols = mesh::stage_ranges(
+            0,
+            (0..n).map(|j| match j {
+                0 => top,
+                1 => width - 1,
+                _ => width,
+            }),
+        );
+        let mut pattern = mesh::Pattern::new(size);
+        for (j, cols) in main_cols.iter().enumerate() {
+            pattern.add(cols.clone(), mesh::stage_stencil(&main_rows, j));
+        }
+        // A total condenser inherits the tray below's vapor as its liquid.
+        // Both the condenser and the tray balances already lie in that
+        // variable block's stencil.
+        for pump in &self.sections.pump_arounds {
+            // Pump flow is fixed. Only the return composition and enthalpy
+            // depend on the draw-stage variables.
+            pattern.add(main_cols[pump.draw].clone(), main_rows[pump.ret].clone());
+        }
+        let mut offset = self.main_profile_len();
+        for stripper in &self.sections.strippers {
+            // A reboiled stripper appends one specification in place of
+            // its last energy row. Both layouts have the same block widths.
+            let blocks = mesh::stage_ranges(offset, std::iter::repeat_n(width, stripper.stages));
+            for (j, cols) in blocks.iter().enumerate() {
+                pattern.add(cols.clone(), mesh::stage_stencil(&blocks, j));
+            }
+            pattern.add(main_cols[stripper.draw].clone(), blocks[0].clone());
+            pattern.add(blocks[0].clone(), main_rows[stripper.ret].clone());
+            // The stripper top vapor sets its main-column return and draw
+            // flow. Those affect cumulative offsets starting at the first
+            // of the two stages. Preserve floating-point dependence even
+            // downstream of the draw, where the flow cancels algebraically.
+            let top_flow = blocks[0].end - 1;
+            pattern.add(
+                top_flow..top_flow + 1,
+                main_rows[stripper.ret.min(stripper.draw)].start..main_rows[n - 1].end,
+            );
+            offset += stripper.stages * width;
+        }
+        // Free distillate affects bottoms and every cut offset. Free reflux
+        // only affects the top pair, but both are small border columns.
+        pattern.add(offset..size, 0..main_rows[n - 1].end);
+        // Duty specs use neighboring streams and section feeds; purity,
+        // recovery and boilup specs also use boundary states and flows.
+        // Keep all possible columns for these (at most two) border rows.
+        pattern.add(0..size, offset..size);
+        pattern
+    }
+
     fn solve(&self, start: Vec<f64>) -> Result<(Vec<f64>, usize), String> {
+        let pattern = self.jacobian_pattern(start.len());
         mesh::solve(
             start,
+            pattern,
             |values, baseline| self.evaluate(values, baseline),
             |evaluated| self.composition_jacobian(&evaluated.decoded),
             |evaluated, scale| self.residual(evaluated, scale),
