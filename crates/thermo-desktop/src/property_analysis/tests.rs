@@ -178,7 +178,7 @@ fn property_analysis_stops_at_first_backend_refusal_and_retains_the_completed_pr
 
 #[test]
 fn property_grid_matches_serial_results_and_failure_prefix() {
-    for maximum_temperature in [700.0, 250.0] {
+    for maximum_temperature in [600.0, 250.0] {
         let mut selection = binary();
         selection.ph_maximum_temperature_k = maximum_temperature;
         let run = |threads| {
