@@ -311,8 +311,10 @@ impl Run {
         if !running && let Some(reason) = self.resume_reason() {
             ui.label(reason);
         }
+        let units = editor.display();
+        let (input_labels, output_labels) = self.labels(units);
         if let Some(output) = self.plot {
-            self.show_plot(ui, output);
+            self.show_plot(ui, output, units, &input_labels, &output_labels[output]);
         }
         ScrollArea::horizontal()
             .id_salt("study_table")
@@ -322,11 +324,11 @@ impl Run {
                     .show(ui, |ui| {
                         ui.strong("Point");
                         ui.strong("Status");
-                        for input in &self.manifest.inputs {
-                            ui.strong(&input.label);
+                        for label in &input_labels {
+                            ui.strong(label);
                         }
-                        for output in &self.manifest.outputs {
-                            ui.strong(&output.label);
+                        for label in &output_labels {
+                            ui.strong(label);
                         }
                         ui.strong("Diagnostics");
                         ui.end_row();
@@ -340,31 +342,27 @@ impl Run {
                                     .as_ref()
                                     .and_then(|point| point.applied.get(binding))
                                     .copied();
-                                let value = applied
-                                    .or(*value)
-                                    .map_or_else(|| "Baseline".into(), display);
-                                result_cell(
-                                    ui,
-                                    number,
-                                    &self.manifest.inputs[binding].label,
-                                    &value,
+                                let quantity = self.manifest.inputs[binding].key.field().quantity();
+                                let value = applied.or(*value).map_or_else(
+                                    || "Baseline".into(),
+                                    |si| display(units, quantity, si),
                                 );
+                                result_cell(ui, number, &input_labels[binding], &value);
                             }
-                            for output in 0..self.manifest.outputs.len() {
+                            for (output, label) in output_labels.iter().enumerate() {
                                 let value = match point
                                     .as_ref()
                                     .and_then(|point| point.outputs.get(output))
                                 {
-                                    Some(Some(value)) => display(*value),
+                                    Some(Some(value)) => display(
+                                        units,
+                                        self.manifest.outputs[output].key.quantity(),
+                                        *value,
+                                    ),
                                     Some(None) => "Unavailable".into(),
                                     None => "—".into(),
                                 };
-                                result_cell(
-                                    ui,
-                                    number,
-                                    &self.manifest.outputs[output].label,
-                                    &value,
-                                );
+                                result_cell(ui, number, label, &value);
                             }
                             if let Some(point) = point {
                                 ui.push_id(index, |ui| {
@@ -417,23 +415,27 @@ impl Run {
         }
     }
 
-    pub(super) fn plot_picker(&mut self, ui: &mut Ui) {
+    pub(super) fn plot_picker(&mut self, ui: &mut Ui, units: UnitDisplay) {
+        let (_, outputs) = self.labels(units);
         let picker = ComboBox::from_id_salt("study_plot_output")
             .width(140.0)
             .truncate()
-            .selected_text(self.plot.map_or("Plot output…", |index| {
-                &self.manifest.outputs[index].label
-            }))
+            .selected_text(self.plot.map_or("Plot output…", |index| &outputs[index]))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.plot, None, "Hide plot");
-                for (index, output) in self.manifest.outputs.iter().enumerate() {
-                    ui.selectable_value(&mut self.plot, Some(index), &output.label);
+                for (index, label) in outputs.iter().enumerate() {
+                    ui.selectable_value(&mut self.plot, Some(index), label);
                 }
             });
         name_control(ui, &picker.response, "Output to plot".into());
     }
 
-    pub(super) fn export(&self, error: &mut Option<String>) {
+    pub(super) fn export(
+        &self,
+        units: UnitDisplay,
+        decimal: DecimalSeparator,
+        error: &mut Option<String>,
+    ) {
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name("study-results.csv")
             .add_filter("CSV", &["csv"])
@@ -443,7 +445,7 @@ impl Run {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
             {
-                flowsheet_project::write_atomically(&path, self.csv().as_bytes())
+                flowsheet_project::write_atomically(&path, self.csv(units, decimal).as_bytes())
                     .err()
                     .map(|e| e.to_string())
             } else {
@@ -495,16 +497,19 @@ impl Run {
             }
             Capture::Matching | Capture::Property => {}
         }
+        let units = editor.display();
         for ((binding, captured), requested) in
             self.manifest.inputs.iter().zip(input_values).zip(values)
         {
             let current = input_value(&editor.fs, binding.key);
+            let quantity = binding.key.field().quantity();
+            let show = |si| display(units, quantity, si);
             ui.label(format!(
                 "{} · captured {} · current {} · proposed {}",
-                input_label(binding.key, Some(editor)),
-                display(*captured),
-                current.map_or_else(|| "Unavailable".into(), display),
-                display(*requested)
+                display_input_label(binding.key, Some(editor), units),
+                show(*captured),
+                current.map_or_else(|| "Unavailable".into(), show),
+                show(*requested)
             ));
             conflict |= current != Some(*captured) && current != Some(*requested);
         }
@@ -533,73 +538,207 @@ impl Run {
         });
     }
 
-    fn show_plot(&self, ui: &mut Ui, output: usize) {
+    fn labels(&self, units: UnitDisplay) -> (Vec<String>, Vec<String>) {
+        let inputs = self
+            .manifest
+            .inputs
+            .iter()
+            .map(|binding| quantity_label(&binding.label, binding.key.field().quantity(), units))
+            .collect();
+        let outputs = self
+            .manifest
+            .outputs
+            .iter()
+            .map(|binding| quantity_label(&binding.label, binding.key.quantity(), units))
+            .collect();
+        (inputs, outputs)
+    }
+
+    fn sweep_axis(&self, units: UnitDisplay) -> Option<Vec<f64>> {
+        let [input] = self.manifest.inputs.as_slice() else {
+            return None;
+        };
+        if self.manifest.grid != Some(true) {
+            return None;
+        }
+        let quantity = input.key.field().quantity();
+        let xs: Vec<_> = self
+            .manifest
+            .rows
+            .iter()
+            .map(|row| {
+                row[0]
+                    .map(|si| units.si_to_display(quantity, si))
+                    .filter(|x| x.is_finite())
+            })
+            .collect::<Option<_>>()?;
+        let (min, max) = bounds(xs.iter().copied())?;
+        (min != max).then_some(xs)
+    }
+
+    fn show_plot(
+        &self,
+        ui: &mut Ui,
+        output: usize,
+        units: UnitDisplay,
+        inputs: &[String],
+        output_label: &str,
+    ) {
+        let quantity = self.manifest.outputs[output].key.quantity();
         let ys: Vec<_> = self
             .points
             .iter()
             .map(|point| {
                 let point = point.as_ref()?;
+                if !point.converged() {
+                    return None;
+                }
                 point
                     .outputs
                     .get(output)
                     .copied()
                     .flatten()
-                    .filter(|v| v.is_finite())
+                    .map(|si| units.si_to_display(quantity, si))
+                    .filter(|value| value.is_finite())
             })
             .collect();
-        let (min, max) = ys
-            .iter()
-            .flatten()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), &y| {
-                (min.min(y), max.max(y))
-            });
-        if !min.is_finite() {
+        let y_bounds = bounds(ys.iter().flatten().copied());
+        let xs = self.sweep_axis(units);
+        let x_bounds = xs
+            .as_ref()
+            .and_then(|values| bounds(values.iter().copied()));
+        let case_label = if self.manifest.grid == Some(false) {
+            "Case"
+        } else {
+            "Point"
+        };
+        ui.label(output_label);
+        if let Some((min, max)) = y_bounds {
+            ui.label(format!(
+                "{} to {}",
+                units.table_scalar(min),
+                units.table_scalar(max)
+            ));
+        } else {
             ui.label("No recorded values for this output.");
-            return;
         }
-        ui.label(&self.manifest.outputs[output].label);
-        let (rect, painter) = ui.allocate_painter(
-            egui::vec2(ui.available_width(), 145.0),
-            egui::Sense::hover(),
-        );
-        let plot = rect.rect.shrink2(egui::vec2(12.0, 12.0));
-        let color = ui.visuals().widgets.active.fg_stroke.color;
-        painter.line_segment(
-            [plot.left_bottom(), plot.right_bottom()],
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
-        let scale = min.abs().max(max.abs()).max(f64::MIN_POSITIVE);
-        let spread = max / scale - min / scale;
-        let mut previous = None;
-        let count = ys.len().saturating_sub(1).max(1) as f32;
-        for (index, value) in ys.into_iter().enumerate() {
-            let current = value.map(|value| {
-                let y = if spread > 0.0 {
-                    ((value / scale - min / scale) / spread) as f32
+        let axis = if x_bounds.is_some() {
+            &inputs[0]
+        } else {
+            case_label
+        };
+        ui.label(format!("X-axis · {axis}"));
+        ScrollArea::horizontal()
+            .id_salt("study_plot")
+            .show(ui, |ui| {
+                let count = ys.len();
+                let width = if x_bounds.is_some() {
+                    ui.available_width()
                 } else {
-                    0.5
+                    ui.available_width().max(count as f32 * 72.0)
                 };
-                egui::pos2(
-                    plot.left() + plot.width() * index as f32 / count,
-                    plot.bottom() - plot.height() * y,
-                )
-            });
-            if let Some(position) = current {
-                painter.circle_filled(position, 3.0, color);
-                if let Some(prior) = previous {
-                    painter.line_segment([prior, position], (1.5, color));
+                let (response, painter) =
+                    ui.allocate_painter(egui::vec2(width, 152.0), egui::Sense::hover());
+                let plot = response.rect.shrink2(egui::vec2(34.0, 18.0));
+                let theme = crate::symbols::Theme::for_ui(ui);
+                let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+                let color = ui.visuals().text_color();
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                painter.line_segment([plot.left_bottom(), plot.right_bottom()], stroke);
+                let mut previous = None;
+                let mut hovered = None;
+                let mut nearest = 14.0_f32;
+                for (index, value) in ys.iter().enumerate() {
+                    let t = if let (Some(xs), Some(limits)) = (&xs, x_bounds) {
+                        axis_position(xs[index], limits)
+                    } else {
+                        (index as f32 + 0.5) / count as f32
+                    };
+                    let x = egui::lerp(plot.x_range(), t);
+                    let label = format!("{case_label} {}", index + 1);
+                    if x_bounds.is_none() {
+                        painter.text(
+                            egui::pos2(x, plot.bottom() + 4.0),
+                            egui::Align2::CENTER_TOP,
+                            &label,
+                            font.clone(),
+                            color,
+                        );
+                    }
+                    let current = value.zip(y_bounds).map(|(value, limits)| {
+                        egui::pos2(
+                            x,
+                            egui::lerp(plot.y_range(), 1.0 - axis_position(value, limits)),
+                        )
+                    });
+                    if let Some(position) = current {
+                        if x_bounds.is_some()
+                            && let Some(prior) = previous
+                        {
+                            painter.line_segment([prior, position], (1.5, color));
+                        }
+                        painter.circle_filled(position, 3.0, color);
+                    } else {
+                        // Show a tick on the axis so the missing sample can still be located.
+                        painter.line_segment(
+                            [
+                                egui::pos2(x, plot.bottom() - 6.0),
+                                egui::pos2(x, plot.bottom()),
+                            ],
+                            (1.5, theme.error),
+                        );
+                    }
+                    let distance = response
+                        .hover_pos()
+                        .map_or(f32::INFINITY, |pos| (pos.x - x).abs());
+                    if distance < nearest {
+                        nearest = distance;
+                        let reading = value.map_or_else(
+                            || "No recorded value".into(),
+                            |value| units.table_scalar(value),
+                        );
+                        let coordinate = xs.as_ref().map_or_else(String::new, |xs| {
+                            format!(" · {}", units.table_scalar(xs[index]))
+                        });
+                        hovered = Some(format!(
+                            "{label}{coordinate} · {} · {reading}",
+                            self.point_status(index)
+                        ));
+                    }
+                    previous = current;
                 }
-            }
-            previous = current;
+                if let Some((min, max)) = x_bounds {
+                    for (i, tick) in [min, min.midpoint(max), max].into_iter().enumerate() {
+                        let x = egui::lerp(plot.x_range(), i as f32 * 0.5);
+                        painter.text(
+                            egui::pos2(x, plot.bottom() + 4.0),
+                            egui::Align2::CENTER_TOP,
+                            units.table_scalar(tick),
+                            font.clone(),
+                            color,
+                        );
+                    }
+                }
+                if let Some(text) = hovered {
+                    response.on_hover_text(text);
+                }
+            });
+        if ys.iter().any(Option::is_none) {
+            ui.label("Gaps indicate missing values. See the table for each point’s status.");
         }
-        ui.label(format!(
-            "Point order · values {} to {}",
-            display(min),
-            display(max)
-        ));
     }
 
-    fn csv(&self) -> String {
+    fn csv(&self, units: UnitDisplay, decimal: DecimalSeparator) -> String {
+        let (input_labels, output_labels) = self.labels(units);
+        let separator = decimal.csv_separator();
+        let number = |quantity, value: f64| {
+            let shown = units.si_to_display(quantity, value);
+            if shown.is_finite() {
+                decimal.format(shown.to_string())
+            } else {
+                String::new()
+            }
+        };
         let mut records = String::from('\u{feff}');
         let header = [
             "Point".into(),
@@ -610,25 +749,14 @@ impl Run {
         .into_iter()
         .chain(self.legacy.then_some("Study verification".into()))
         .chain(
-            self.manifest
-                .inputs
+            input_labels
                 .iter()
-                .map(|binding| format!("Requested {}", binding.label)),
+                .map(|label| format!("Requested {label}")),
         )
-        .chain(
-            self.manifest
-                .inputs
-                .iter()
-                .map(|binding| format!("Applied {}", binding.label)),
-        )
-        .chain(
-            self.manifest
-                .outputs
-                .iter()
-                .map(|binding| binding.label.clone()),
-        )
+        .chain(input_labels.iter().map(|label| format!("Applied {label}")))
+        .chain(output_labels)
         .collect::<Vec<_>>();
-        write_delimited_row(&mut records, ',', header.iter().map(String::as_str));
+        write_delimited_row(&mut records, separator, header.iter().map(String::as_str));
         for (index, row) in self.manifest.rows.iter().enumerate() {
             let point = self.points[index].as_ref();
             let info = [
@@ -654,20 +782,24 @@ impl Run {
                         .join("\n")
                 }),
             ];
-            let requested = row
-                .iter()
-                .map(|value| value.map_or_else(String::new, |value| value.to_string()));
-            let applied = (0..row.len()).map(|i| {
+            let requested = row.iter().zip(&self.manifest.inputs).map(|(value, input)| {
+                value.map_or_else(String::new, |value| {
+                    number(input.key.field().quantity(), value)
+                })
+            });
+            let applied = self.manifest.inputs.iter().enumerate().map(|(i, input)| {
                 point
                     .and_then(|point| point.applied.get(i))
-                    .map_or_else(String::new, f64::to_string)
+                    .map_or_else(String::new, |&value| {
+                        number(input.key.field().quantity(), value)
+                    })
             });
-            let outputs = (0..self.manifest.outputs.len()).map(|i| {
+            let outputs = self.manifest.outputs.iter().enumerate().map(|(i, output)| {
                 point
                     .and_then(|point| point.outputs.get(i))
                     .copied()
                     .flatten()
-                    .map_or_else(String::new, |value| value.to_string())
+                    .map_or_else(String::new, |value| number(output.key.quantity(), value))
             });
             let cells: Vec<_> = info
                 .into_iter()
@@ -676,21 +808,33 @@ impl Run {
                 .chain(applied)
                 .chain(outputs)
                 .collect();
-            write_delimited_row(&mut records, ',', cells.iter().map(String::as_str));
+            write_delimited_row(&mut records, separator, cells.iter().map(String::as_str));
         }
         records
     }
 }
 
-fn display(value: f64) -> String {
-    if value != 0.0 && !(0.001..1e7).contains(&value.abs()) {
-        format!("{value:.6e}")
-    } else {
-        format!("{value:.6}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
+fn bounds(mut values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
+    let first = values.next()?;
+    Some(values.fold((first, first), |(min, max), value| {
+        (min.min(value), max.max(value))
+    }))
+}
+
+fn axis_position(value: f64, (min, max): (f64, f64)) -> f32 {
+    if min == max {
+        return 0.5;
     }
+    let spread = max - min;
+    if spread.is_finite() {
+        ((value - min) / spread) as f32
+    } else {
+        ((value * 0.5 - min * 0.5) / (max * 0.5 - min * 0.5)) as f32
+    }
+}
+
+fn display(units: UnitDisplay, quantity: Quantity, si: f64) -> String {
+    units.table_scalar(units.si_to_display(quantity, si))
 }
 
 fn result_cell(ui: &mut Ui, point: usize, quantity: &str, value: &str) {
@@ -714,6 +858,97 @@ mod tests {
     use flowsheet_core::{RecycleSolver, UnitKind};
 
     use super::*;
+
+    #[test]
+    fn sweep_axis_and_csv_use_display_units_and_keep_missing_rows() {
+        let selection = PackageSelection::zero_interactions(
+            flowsheet_project::PackageChoice::PengRobinson,
+            vec!["methane".into()],
+            "study test",
+        );
+        let value = 1.2345678901234567;
+        let mut run = Run::new(
+            Arc::new(Manifest {
+                version: 1,
+                captured_at: 0,
+                source_project: None,
+                provenance: selection.provenance().unwrap(),
+                baseline: Baseline::Property {
+                    package: selection,
+                    fractions: vec![1.0],
+                    temperature_k: 300.0,
+                    pressure_pa: 1e5,
+                },
+                inputs: vec![Binding {
+                    key: Input::Property(Field::Temperature),
+                    label: "Temperature (K)".into(),
+                }],
+                outputs: vec![Binding {
+                    key: Output::RecycleResidual,
+                    label: "Recycle closure residual (scaled)".into(),
+                }],
+                rows: vec![vec![Some(273.15)], vec![Some(275.65)], vec![Some(283.15)]],
+                grid: Some(true),
+                timeout_seconds: 30,
+                workers: 1,
+                mode: StudyMode::Independent,
+            }),
+            None,
+        );
+        run.committed(
+            0,
+            Point {
+                applied: vec![273.15],
+                outputs: vec![Some(value)],
+                attempts: vec![Attempt {
+                    status: Status::Solved,
+                    elapsed_ms: 0,
+                    detail: String::new(),
+                    start: None,
+                }],
+            },
+        );
+        run.committed(
+            1,
+            Point {
+                applied: vec![],
+                outputs: vec![],
+                attempts: vec![Attempt {
+                    status: Status::SolveFailed,
+                    elapsed_ms: 0,
+                    detail: "Unit failed".into(),
+                    start: None,
+                }],
+            },
+        );
+        let units = UnitDisplay::from(crate::units::DisplayUnits::ProcessMetric);
+        let xs = run.sweep_axis(units).unwrap();
+        assert_eq!(xs, [0.0, 2.5, 10.0]);
+        assert_eq!(axis_position(xs[1], (xs[0], xs[2])), 0.25);
+        let dot = run.csv(units, DecimalPreference::Dot.resolve());
+        let comma = run.csv(units, DecimalPreference::Comma.resolve());
+        assert!(dot.contains("Requested Temperature (°C),Applied Temperature (°C)"));
+        assert!(comma.contains("Requested Temperature (°C);Applied Temperature (°C)"));
+        assert!(dot.contains(&format!(",{value}\r\n")) || dot.contains(&format!(",{value}\n")));
+        assert!(comma.contains(&format!(";{}", value.to_string().replace('.', ","))));
+        assert!(comma.contains("2;Solve failed;"));
+        assert!(comma.contains(";2,5;;"));
+
+        let (inputs, outputs) = run.labels(units);
+        let grid_chart = Harness::builder().build_ui(|ui| {
+            run.show_plot(ui, 0, units, &inputs, &outputs[0]);
+        });
+        grid_chart.get_by_label("X-axis · Temperature (°C)");
+        grid_chart
+            .get_by_label("Gaps indicate missing values. See the table for each point’s status.");
+        drop(grid_chart);
+        Arc::get_mut(&mut run.manifest).unwrap().grid = Some(false);
+        assert!(run.sweep_axis(units).is_none());
+        let case_chart = Harness::builder().build_ui(|ui| {
+            run.show_plot(ui, 0, units, &inputs, &outputs[0]);
+        });
+        case_chart.get_by_label("X-axis · Case");
+    }
 
     #[test]
     fn capture_tracks_calculation_changes_and_the_apply_preview() {
@@ -751,6 +986,7 @@ mod tests {
                     label: "Recycle residual (unitless)".into(),
                 }],
                 rows: vec![vec![None]],
+                grid: None,
                 timeout_seconds: 30,
                 workers: 1,
                 mode: StudyMode::Independent,
@@ -785,6 +1021,9 @@ mod tests {
             committed_points: Some(1),
         });
         run.apply = Some(0);
+        let units = editor.display();
+        let label = quantity_label("Feed flow (mol/s)", Quantity::MolarFlow, units);
+        let shown = display(units, Quantity::MolarFlow, captured);
         {
             let h = Harness::builder()
                 .with_size(egui::vec2(1000.0, 600.0))
@@ -793,7 +1032,7 @@ mod tests {
                 });
             h.get_by_label("Point 1, status: Converged · outputs unavailable");
             h.get_by_label("Point 1, Recycle residual (unitless): Unavailable");
-            h.get_by_label(format!("Point 1, Feed flow (mol/s): {}", display(captured)).as_str());
+            h.get_by_label(format!("Point 1, {label}: {shown}").as_str());
             h.get_by_label("Attempts for point 1");
             h.get_by_label("Preview inputs for point 1");
             h.get_by_label("The study outcome came from a different baseline. Recalculate the flowsheet after applying these inputs.");

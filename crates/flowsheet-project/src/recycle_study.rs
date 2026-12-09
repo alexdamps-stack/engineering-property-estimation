@@ -188,6 +188,7 @@ impl RecycleStudySeed {
                 .is_break()
                 {
                     return Err(SolveFailure {
+                        recycle: None,
                         cancelled: true,
                         ..failure("Calculation cancelled; no results were produced.")
                     });
@@ -270,6 +271,7 @@ fn failure(message: impl Into<String>) -> SolveFailure {
         field: None,
         module_target: None,
         message: message.into(),
+        recycle: None,
         cancelled: false,
     }
 }

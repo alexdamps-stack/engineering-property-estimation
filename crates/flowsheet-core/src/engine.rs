@@ -325,6 +325,7 @@ pub struct SolveError {
     pub unit: Option<UnitId>,
     pub message: String,
     pub diagnostics: Vec<Diagnostic>,
+    pub recycle: Option<Box<crate::RecycleFailure>>,
     /// The caller stopped the solve through [`Flowsheet::solve_with_progress`];
     /// no numerical failure occurred and no result is returned.
     pub cancelled: bool,
@@ -379,6 +380,7 @@ impl SolveError {
                 .collect::<Vec<_>>()
                 .join("\n"),
             diagnostics,
+            recycle: None,
             cancelled: false,
         }
     }
@@ -389,6 +391,7 @@ impl SolveError {
             unit: None,
             message: "Calculation cancelled; no results were produced.".into(),
             diagnostics: Vec::new(),
+            recycle: None,
             cancelled: true,
         }
     }
@@ -609,6 +612,7 @@ impl Flowsheet {
                     .map(|u| u.id),
                 message: "Projects with stream cutters require an acyclic flowsheet.".into(),
                 diagnostics: vec![],
+                recycle: None,
                 cancelled: false,
             });
         }
@@ -662,6 +666,7 @@ impl Flowsheet {
             unit: Some(id),
             message: format!("{}: {message}", self.unit(id).expect("unit exists").name),
             diagnostics: Vec::new(),
+            recycle: None,
             cancelled: false,
         };
         // Complete preflight before invoking any property calculation.
@@ -712,6 +717,7 @@ impl Flowsheet {
                 unit: None,
                 message: "composition supplied for an unknown or non-feed unit".into(),
                 diagnostics: Vec::new(),
+                recycle: None,
                 cancelled: false,
             });
         }
@@ -739,6 +745,7 @@ impl Flowsheet {
             unit: Some(id),
             message: format!("{}: {message}", self.unit(id).expect("unit exists").name),
             diagnostics: Vec::new(),
+            recycle: None,
             cancelled: false,
         };
         let mut report = Calculation {
@@ -1061,6 +1068,7 @@ impl Flowsheet {
                 unit: Some(unit.id),
                 message: format!("{}: {message}", unit.name),
                 diagnostics: vec![],
+                recycle: None,
                 cancelled: false,
             })?;
             report.order.push(unit.id);

@@ -51,6 +51,7 @@ impl<'a> PackageRegions<'a> {
             unit: Some(id),
             message: format!("{}: {message}", fs.unit(id).expect("known unit").name),
             diagnostics: vec![],
+            recycle: None,
             cancelled: false,
         };
         let unsupported = || {

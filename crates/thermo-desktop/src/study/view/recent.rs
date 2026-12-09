@@ -186,6 +186,7 @@ mod tests {
                 label: "Molar enthalpy (J/mol)".into(),
             }],
             rows: vec![vec![None]],
+            grid: None,
             timeout_seconds: 30,
             workers: 1,
             mode: StudyMode::Independent,

@@ -8,9 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::Ordering};
 
 use egui::{ComboBox, Context, Grid, Id, ScrollArea, TextEdit, Ui, Window};
+use flowsheet_project::SpreadsheetCsvDialect;
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
-use crate::{app::commands::CommandId, dialog_focus, editor::Editor};
+use crate::{
+    app::commands::CommandId,
+    dialog_focus,
+    editor::Editor,
+    panels::QuantityText,
+    units::{DecimalPreference, DecimalSeparator},
+};
 
 use super::{
     execution::{self, Event, Job, MANIFEST, RunStatus, RunSummary},
@@ -27,9 +34,10 @@ pub(crate) struct Studies {
     roster: Vec<String>,
     flowsheet_draft: Draft,
     property_draft: Draft,
-    fractions: Vec<String>,
-    temperature: String,
-    pressure: String,
+    fractions: Vec<QuantityText>,
+    temperature: QuantityText,
+    pressure: QuantityText,
+    csv_format: Option<SpreadsheetCsvDialect>,
     job: Option<Job>,
     run: Option<Run>,
     error: Option<String>,
@@ -55,9 +63,9 @@ struct Draft {
 
 struct InputDraft {
     key: Input,
-    start: String,
-    end: String,
-    cells: Vec<String>,
+    start: QuantityText,
+    end: QuantityText,
+    cells: Vec<QuantityText>,
 }
 
 impl Default for Draft {
@@ -240,9 +248,10 @@ impl Studies {
         }
         if self.roster != roster {
             self.roster = roster.to_vec();
-            self.fractions = vec![String::new(); roster.len()];
+            self.fractions = roster.iter().map(|_| QuantityText::default()).collect();
             if self.fractions.len() == 1 {
-                self.fractions[0] = "1".into();
+                self.fractions[0] =
+                    QuantityText::from_si(1.0, editor.display(), Quantity::Fraction);
             }
         }
     }
@@ -272,9 +281,36 @@ impl Studies {
                 }
                 if self.run.is_some() {
                     self.action_button(ui, editor, StudyAction::Export);
+                    let format = self.csv_format.unwrap_or_else(|| {
+                        if editor.display().decimal().csv_separator() == ';' {
+                            SpreadsheetCsvDialect::SemicolonComma
+                        } else {
+                            SpreadsheetCsvDialect::CommaDot
+                        }
+                    });
+                    let picker = ComboBox::from_id_salt("study_csv_format")
+                        .selected_text(format.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.csv_format,
+                                None,
+                                "Follow decimal preference",
+                            );
+                            for format in [
+                                SpreadsheetCsvDialect::CommaDot,
+                                SpreadsheetCsvDialect::SemicolonComma,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.csv_format,
+                                    Some(format),
+                                    format.label(),
+                                );
+                            }
+                        });
+                    name_control(ui, &picker.response, "Study CSV format".into());
                 }
                 if let Some(run) = &mut self.run {
-                    run.plot_picker(ui);
+                    run.plot_picker(ui, editor.display());
                 }
                 let close = ui.button("Close study window");
                 let first = if primary_button.enabled() {
@@ -334,7 +370,7 @@ impl Studies {
                 });
                 let property = self.property;
                 if property {
-                    self.property_setup(ui);
+                    self.property_setup(ui, editor.display());
                 } else {
                     self.flowsheet_draft.flowsheet_setup(ui, editor);
                 }
@@ -344,7 +380,7 @@ impl Studies {
                     &mut self.flowsheet_draft
                 };
                 let mode = draft.study_mode(property);
-                draft.show_plan(ui, mode, (!property).then_some(&*editor));
+                draft.show_plan(ui, mode, (!property).then_some(&*editor), editor.display());
                 if let Err(reason) = self.validated_plan(editor) {
                     ui.label(reason);
                 }
@@ -491,35 +527,65 @@ impl Studies {
             }
             StudyAction::Export => {
                 if let Some(run) = &self.run {
-                    run.export(&mut self.error);
+                    let units = editor.display();
+                    let decimal = match self.csv_format {
+                        None => units.decimal(),
+                        Some(SpreadsheetCsvDialect::CommaDot) => DecimalPreference::Dot.resolve(),
+                        Some(SpreadsheetCsvDialect::SemicolonComma) => {
+                            DecimalPreference::Comma.resolve()
+                        }
+                    };
+                    run.export(units, decimal, &mut self.error);
                 }
             }
         }
     }
 
-    fn property_setup(&mut self, ui: &mut Ui) {
+    fn property_setup(&mut self, ui: &mut Ui, units: UnitDisplay) {
         ui.label("Baseline for TP equilibrium");
         Grid::new("property_study_baseline").show(ui, |ui| {
-            text_row(ui, "Temperature (K)", &mut self.temperature);
-            text_row(ui, "Absolute pressure (Pa)", &mut self.pressure);
+            for (field, value) in [
+                (Field::Temperature, &mut self.temperature),
+                (Field::Pressure, &mut self.pressure),
+            ] {
+                quantity_row(
+                    ui,
+                    &field.display_label(units),
+                    value,
+                    units,
+                    field.quantity(),
+                    false,
+                );
+            }
             for (id, fraction) in self.roster.iter().zip(&mut self.fractions) {
-                text_row(ui, &format!("{id} (mol/mol)"), fraction);
+                quantity_row(
+                    ui,
+                    &format!("{id} ({})", units.mole_fraction_symbol()),
+                    fraction,
+                    units,
+                    Quantity::Fraction,
+                    true,
+                );
             }
         });
         let draft = &mut self.property_draft;
         draft.mode(ui);
         ui.menu_button("Add input…", |ui| {
             for field in [Field::Temperature, Field::Pressure] {
-                draft.offer_input(ui, Input::Property(field), field.label());
+                draft.offer_input(ui, Input::Property(field), &field.display_label(units));
             }
         });
         ui.menu_button("Add output…", |ui| {
             for output in [Output::Enthalpy, Output::Entropy, Output::VaporFraction] {
                 let label = output_label(&output, None);
-                draft.offer_output(ui, output, &label);
+                draft.offer_output(
+                    ui,
+                    output.clone(),
+                    &quantity_label(&label, output.quantity(), units),
+                );
             }
         });
-        draft.bindings(ui, None);
+        draft.bindings(ui, None, units);
     }
 
     fn draft(&self) -> &Draft {
@@ -542,7 +608,7 @@ impl Studies {
         if draft.outputs.is_empty() {
             return Err("Add at least one output.".into());
         }
-        let rows = draft.rows((!self.property).then_some(editor))?;
+        let rows = draft.rows((!self.property).then_some(editor), editor.display())?;
         draft.timeout_seconds()?;
         execution::check_selection(selection, self.property)?;
         let package = editor
@@ -598,20 +664,16 @@ impl Studies {
             .fractions
             .iter()
             .map(|value| {
-                number(value, "Mole fraction").and_then(|fraction| {
-                    if (0.0..=1.0).contains(&fraction) {
-                        Ok(fraction)
-                    } else {
-                        Err("Each mole fraction must be between 0 and 1.".into())
-                    }
-                })
+                value
+                    .si()?
+                    .ok_or_else(|| "Enter each baseline mole fraction.".to_owned())
             })
             .collect::<Result<_, _>>()?;
         if (fractions.iter().sum::<f64>() - 1.0).abs() > COMPOSITION_SUM_TOLERANCE {
             return Err("Baseline mole fractions must sum to 1.".into());
         }
-        let temperature_k = number(&self.temperature, "Baseline temperature")?;
-        let pressure_pa = number(&self.pressure, "Baseline pressure")?;
+        let temperature_k = required(&self.temperature, "Baseline temperature")?;
+        let pressure_pa = required(&self.pressure, "Baseline pressure")?;
         if temperature_k <= 0.0 || pressure_pa <= 0.0 {
             return Err("Enter a positive baseline temperature and absolute pressure.".into());
         }
@@ -688,6 +750,7 @@ impl Studies {
             },
             mode,
             rows,
+            grid: Some(!draft.explicit),
             timeout_seconds: draft.timeout_seconds()?,
         });
         execution::validate(&manifest)?;
@@ -724,6 +787,7 @@ impl Draft {
     }
 
     fn flowsheet_setup(&mut self, ui: &mut Ui, editor: &Editor) {
+        let units = editor.display();
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.ordered, false, "Independent points");
             ui.selectable_value(&mut self.ordered, true, "Ordered Continuation");
@@ -767,7 +831,11 @@ impl Draft {
                     let mut spec = unit.spec.clone();
                     for field in Field::ALL {
                         if field.slot(&mut spec).is_some_and(|slot| slot.is_some()) {
-                            self.offer_input(ui, Input::Unit(unit.id.0, field), field.label());
+                            self.offer_input(
+                                ui,
+                                Input::Unit(unit.id.0, field),
+                                &field.display_label(units),
+                            );
                         }
                     }
                 });
@@ -795,7 +863,7 @@ impl Draft {
                     for (key, label) in [
                         (Output::StreamFlow(id), "Molar flow"),
                         (Output::StreamTemperature(id), "Temperature"),
-                        (Output::StreamPressure(id), "Absolute pressure"),
+                        (Output::StreamPressure(id), units.pressure_label()),
                     ] {
                         self.offer_output(ui, key, label);
                     }
@@ -835,7 +903,7 @@ impl Draft {
                 }
             });
         });
-        self.bindings(ui, Some(editor));
+        self.bindings(ui, Some(editor), units);
     }
 
     fn offer_input(&mut self, ui: &mut Ui, key: Input, label: &str) {
@@ -849,9 +917,11 @@ impl Draft {
         {
             self.inputs.push(InputDraft {
                 key,
-                start: String::new(),
-                end: String::new(),
-                cells: vec![String::new(); self.case_count],
+                start: QuantityText::default(),
+                end: QuantityText::default(),
+                cells: (0..self.case_count)
+                    .map(|_| QuantityText::default())
+                    .collect(),
             });
             ui.close();
         }
@@ -870,10 +940,10 @@ impl Draft {
         }
     }
 
-    fn bindings(&mut self, ui: &mut Ui, editor: Option<&Editor>) {
+    fn bindings(&mut self, ui: &mut Ui, editor: Option<&Editor>, units: UnitDisplay) {
         let mut remove_input = None;
         for (index, input) in self.inputs.iter().enumerate() {
-            let label = input_label(input.key, editor);
+            let label = display_input_label(input.key, editor, units);
             ui.push_id(("study_input", input.key), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(&label);
@@ -890,7 +960,7 @@ impl Draft {
         }
         let mut remove_output = None;
         for (index, output) in self.outputs.iter().enumerate() {
-            let label = output_label(output, editor);
+            let label = quantity_label(&output_label(output, editor), output.quantity(), units);
             ui.push_id(("study_output", index), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(format!("Output  {label}"));
@@ -907,12 +977,12 @@ impl Draft {
         }
     }
 
-    fn case_rows(&mut self, ui: &mut Ui, editor: Option<&Editor>) {
+    fn case_rows(&mut self, ui: &mut Ui, editor: Option<&Editor>, units: UnitDisplay) {
         ui.label("Leave a cell blank to use its captured baseline value.");
         let labels: Vec<_> = self
             .inputs
             .iter()
-            .map(|input| input_label(input.key, editor))
+            .map(|input| display_input_label(input.key, editor, units))
             .collect();
         let mut remove_row = None;
         ScrollArea::horizontal()
@@ -929,12 +999,18 @@ impl Draft {
                         let case = index + 1;
                         ui.label(case.to_string());
                         for (input, label) in self.inputs.iter_mut().zip(&labels) {
+                            let cell = &mut input.cells[index];
+                            let quantity = input.key.field().quantity();
+                            cell.redisplay(units, quantity);
                             let response = ui.add(
-                                TextEdit::singleline(&mut input.cells[index])
+                                TextEdit::singleline(&mut cell.text)
                                     .id_salt(("case_cell", input.key, index))
                                     .hint_text("Baseline")
                                     .desired_width(115.0),
                             );
+                            if response.changed() {
+                                cell.parse_edit(units, quantity, quantity == Quantity::Fraction);
+                            }
                             name_control(ui, &response, format!("Case {case} · {label}"));
                         }
                         ui.push_id(index, |ui| {
@@ -961,12 +1037,16 @@ impl Draft {
         {
             self.case_count += 1;
             for input in &mut self.inputs {
-                input.cells.push(String::new());
+                input.cells.push(QuantityText::default());
             }
         }
     }
 
-    fn rows(&self, editor: Option<&Editor>) -> Result<Vec<Vec<Option<f64>>>, String> {
+    fn rows(
+        &self,
+        editor: Option<&Editor>,
+        units: UnitDisplay,
+    ) -> Result<Vec<Vec<Option<f64>>>, String> {
         match self.inputs.as_slice() {
             [] => Err("Add an input to plan the study.".into()),
             inputs if self.explicit => (0..self.case_count)
@@ -974,8 +1054,12 @@ impl Draft {
                     inputs
                         .iter()
                         .map(|input| {
-                            case_value(&input.cells[index]).map_err(|error| {
-                                let label = input_label(input.key, editor);
+                            let cell = &input.cells[index];
+                            if cell.text.trim().eq_ignore_ascii_case("baseline") {
+                                return Ok(None);
+                            }
+                            cell.si().map_err(|error| {
+                                let label = display_input_label(input.key, editor, units);
                                 format!("Case {}, {label}. {error}", index + 1)
                             })
                         })
@@ -983,8 +1067,8 @@ impl Draft {
                 })
                 .collect(),
             [input] => {
-                let start = number(&input.start, "Grid start")?;
-                let end = number(&input.end, "Grid end")?;
+                let start = required(&input.start, "Grid start")?;
+                let end = required(&input.end, "Grid end")?;
                 let count = self
                     .count
                     .trim()
@@ -1008,14 +1092,38 @@ impl Draft {
         Ok(seconds)
     }
 
-    fn show_plan(&mut self, ui: &mut Ui, mode: StudyMode, editor: Option<&Editor>) {
+    fn show_plan(
+        &mut self,
+        ui: &mut Ui,
+        mode: StudyMode,
+        editor: Option<&Editor>,
+        units: UnitDisplay,
+    ) {
         if self.explicit && !self.inputs.is_empty() {
-            self.case_rows(ui, editor);
+            self.case_rows(ui, editor, units);
         } else if let [input] = self.inputs.as_mut_slice() {
-            ui.label(format!("Grid input · {}", input_label(input.key, editor)));
+            ui.label(format!(
+                "Grid input · {}",
+                display_input_label(input.key, editor, units)
+            ));
             Grid::new(("study_grid", input.key)).show(ui, |ui| {
-                text_row(ui, "Start", &mut input.start);
-                text_row(ui, "End", &mut input.end);
+                let quantity = input.key.field().quantity();
+                quantity_row(
+                    ui,
+                    "Start",
+                    &mut input.start,
+                    units,
+                    quantity,
+                    quantity == Quantity::Fraction,
+                );
+                quantity_row(
+                    ui,
+                    "End",
+                    &mut input.end,
+                    units,
+                    quantity,
+                    quantity == Quantity::Fraction,
+                );
                 text_row(ui, "Point count", &mut self.count);
             });
         }
@@ -1037,7 +1145,7 @@ impl Draft {
                 ui.end_row();
             }
         });
-        if let Ok(rows) = self.rows(editor) {
+        if let Ok(rows) = self.rows(editor, units) {
             ui.label(format!("{} planned points", rows.len()));
         }
     }
@@ -1059,12 +1167,33 @@ fn text_row(ui: &mut Ui, label: &str, value: &mut String) {
     ui.end_row();
 }
 
-fn number(text: &str, name: &str) -> Result<f64, String> {
-    text.trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
+fn quantity_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut QuantityText,
+    units: UnitDisplay,
+    quantity: Quantity,
+    molar: bool,
+) {
+    value.redisplay(units, quantity);
+    let label = ui.label(label);
+    let edit = ui
+        .add(TextEdit::singleline(&mut value.text).min_size(egui::vec2(115.0, 0.0)))
+        .labelled_by(label.id);
+    if edit.changed() {
+        value.parse_edit(units, quantity, molar);
+    }
+    ui.end_row();
+}
+
+fn required(value: &QuantityText, name: &str) -> Result<f64, String> {
+    value
+        .si()?
         .ok_or_else(|| format!("Enter a finite number for {name}."))
+}
+
+fn display_input_label(input: Input, editor: Option<&Editor>, units: UnitDisplay) -> String {
+    quantity_label(&input_label(input, editor), input.field().quantity(), units)
 }
 
 fn unit_name(editor: Option<&Editor>, id: u64) -> String {
@@ -1151,6 +1280,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn case_drafts_store_si_and_redisplay_using_the_new_units() {
+        use crate::units::{DisplayOptions, DisplayUnits, UnitOverride};
+        use std::collections::BTreeMap;
+
+        let mut draft = Draft {
+            explicit: true,
+            ..Default::default()
+        };
+        let units = UnitDisplay {
+            set: DisplayUnits::Si,
+            options: DisplayOptions::new(
+                &BTreeMap::from([
+                    (Quantity::Temperature, UnitOverride::ProcessMetric),
+                    (Quantity::Pressure, UnitOverride::BarGauge),
+                ]),
+                100_000.0,
+                DecimalPreference::Comma.resolve(),
+                4,
+            ),
+        };
+        for (field, text) in [
+            (Field::Temperature, "26,85"),
+            (Field::Pressure, "50,0 kPa(a)"),
+        ] {
+            let mut cell = QuantityText::default();
+            cell.text = text.into();
+            cell.parse_edit(units, field.quantity(), false);
+            draft.inputs.push(InputDraft {
+                key: Input::Property(field),
+                start: QuantityText::default(),
+                end: QuantityText::default(),
+                cells: vec![cell],
+            });
+        }
+        let values = vec![vec![Some(300.0), Some(50_000.0)]];
+        assert_eq!(draft.rows(None, units).unwrap(), values);
+        assert_eq!(units.si_to_display(Quantity::Pressure, 50_000.0), -0.5);
+
+        let mut editor = Editor::default();
+        editor.load_demonstration();
+        let feed = editor
+            .fs
+            .units()
+            .find(|unit| unit.kind == flowsheet_core::UnitKind::Feed)
+            .unwrap()
+            .id;
+        let bindings: Vec<_> = draft
+            .inputs
+            .iter()
+            .map(|input| {
+                let key = Input::Unit(feed.0, input.key.field());
+                Binding {
+                    key,
+                    label: input_label(key, Some(&editor)),
+                }
+            })
+            .collect();
+        apply_row(&mut editor.fs, &bindings, &values[0]).unwrap();
+        let temperature = input_value(&editor.fs, bindings[0].key).unwrap();
+        assert_eq!(
+            units.decimal().format(engineering_units::format_edit_value(
+                units.si_to_display(Quantity::Temperature, temperature)
+            )),
+            "26,85"
+        );
+        let pressure = input_value(&editor.fs, bindings[1].key).unwrap();
+        assert_eq!(units.si_to_display(Quantity::Pressure, pressure), -0.5);
+
+        let si = UnitDisplay::from(DisplayUnits::Si);
+        for input in &mut draft.inputs {
+            input.cells[0].redisplay(si, input.key.field().quantity());
+        }
+        assert_eq!(draft.inputs[0].cells[0].text, "300");
+        assert_eq!(draft.rows(None, si).unwrap(), values);
+        let field = &mut draft.inputs[0].cells[0];
+        field.text = "baseline".into();
+        field.parse_edit(si, Quantity::Temperature, false);
+        assert_eq!(
+            draft.rows(None, si).unwrap(),
+            vec![vec![None, Some(50_000.0)]]
+        );
+    }
+
+    #[test]
     fn study_announces_cancel_and_terminal_status_without_progress_updates() {
         let ctx = Context::default();
         let (sender, receiver) = mpsc::channel();
@@ -1212,6 +1425,7 @@ mod tests {
                 label: "Molar enthalpy (J/mol)".into(),
             }],
             rows: vec![vec![None]; MAX_POINTS],
+            grid: None,
             timeout_seconds: 30,
             workers: 1,
             mode: StudyMode::Independent,

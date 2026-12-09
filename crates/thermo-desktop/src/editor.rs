@@ -107,6 +107,7 @@ pub struct Failure {
     pub inputs: Fingerprint,
     /// Completion time of this session's failed attempt, when observed.
     pub completed_at_unix_s: Option<u64>,
+    pub recycle: Option<Box<flowsheet_core::RecycleFailure>>,
 }
 
 impl Failure {
@@ -1302,6 +1303,7 @@ impl Editor {
                     module_target: f.module_target,
                     unit_fingerprint: f.unit.and_then(|u| job.inputs.units.get(&u).copied()),
                     message: f.message,
+                    recycle: f.recycle,
                     inputs: job.inputs.combined(),
                     completed_at_unix_s,
                 });

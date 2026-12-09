@@ -3,12 +3,12 @@
 use eframe::egui::{Color32, RichText, ScrollArea, TextFormat, TextStyle, Ui, text::LayoutJob};
 use flowsheet_core::units::simple_logical::module_assembly::ModuleTarget;
 use flowsheet_core::{
-    CalculationStatus, DiagnosticKind, ParticleField, SpecProblem, StreamId, UnitId,
+    CalculationStatus, DiagnosticKind, ParticleField, RecycleSolver, SpecProblem, StreamId, UnitId,
 };
 use flowsheet_project::{Currency, InputTarget};
 
-use super::status_style;
 use super::stream_table::write_delimited_row;
+use super::{BottomPanelAction, status_style};
 use crate::editor::{Editor, ItemStatus};
 use crate::symbols::Theme;
 
@@ -21,6 +21,7 @@ pub(crate) struct Message {
     status: ItemStatus,
     currency: Option<Currency>,
     pub(crate) text: String,
+    tears: Vec<(StreamId, String, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,19 +226,63 @@ pub(crate) fn messages_tsv(items: &[Message], filter: MessageFilter) -> String {
             Some(Currency::Stale) => "Stale (recalculate)",
             _ => "",
         };
+        let text = if item.tears.is_empty() {
+            item.text.clone()
+        } else {
+            let tags: Vec<_> = item.tears.iter().map(|(_, tag, _)| tag.as_str()).collect();
+            format!("{} Tear streams: {}", item.text, tags.join(", "))
+        };
         write_delimited_row(
             &mut out,
             '\t',
-            [MessageSeverity::of(item.status).label(), status, &item.text],
+            [MessageSeverity::of(item.status).label(), status, &text],
         );
     }
     out
 }
 
+fn recycle_methods(
+    requested: Option<RecycleSolver>,
+    final_solver: Option<RecycleSolver>,
+    fallbacks: &[RecycleSolver],
+    before_acceleration: bool,
+) -> String {
+    let label = |solver: Option<RecycleSolver>| solver.map_or("Unavailable", RecycleSolver::label);
+    let mut text = format!(
+        " Requested {}. Final method {}.",
+        label(requested),
+        label(final_solver)
+    );
+    if before_acceleration {
+        text.push_str(" Closed before acceleration.");
+    }
+    if !fallbacks.is_empty() {
+        let labels: Vec<_> = fallbacks.iter().map(|solver| solver.label()).collect();
+        text.push_str(&format!(" Fallbacks to {}.", labels.join(", then ")));
+    }
+    text
+}
+
+fn tear_links(ed: &Editor, ids: impl Iterator<Item = StreamId>) -> Vec<(StreamId, String, bool)> {
+    ids.map(|id| {
+        let stream = ed.fs.stream(id);
+        (
+            id,
+            stream.map_or_else(|| id.to_string(), |stream| stream.name.clone()),
+            stream.is_some(),
+        )
+    })
+    .collect()
+}
+
 pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
     let mut out = Vec::new();
     let fps = ed.fingerprints();
-    if let Some(results) = &ed.results
+    if ed
+        .failure
+        .as_ref()
+        .is_none_or(|failure| failure.recycle.is_none())
+        && let Some(results) = &ed.results
         && let Some(r) = &results.recycle
     {
         // An unrelated deleted unit can be ignored, but the tear streams
@@ -250,15 +295,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             && r.tears.iter().all(|(id, _)| {
                 results.stream_currency(&ed.fs, StreamId(*id), &fps) == Currency::Current
             });
-        let solver = r
-            .solver
-            .map_or_else(String::new, |solver| format!(" with {}", solver.label()));
-        let fallbacks = if r.fallbacks.is_empty() {
-            String::new()
-        } else {
-            let labels: Vec<_> = r.fallbacks.iter().map(|solver| solver.label()).collect();
-            format!(". Fallbacks to {}.", labels.join(", then "))
-        };
+        let methods = recycle_methods(r.requested, r.solver, &r.fallbacks, r.before_acceleration);
         out.push(Message {
             unit: None,
             target: None,
@@ -270,26 +307,35 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 Currency::Stale
             }),
             text: format!(
-                "Recycle {}{solver} in {} iterations. Max scaled residual {:.2e} on tears {:?}{fallbacks}",
+                "Recycle {} in {} iterations. Max scaled residual {:.2e}.{methods}",
                 if current { "converged" } else { "result" },
                 r.iterations,
                 r.max_scaled_residual,
-                r.tears
-                    .iter()
-                    .map(|(id, _)| format!("S{id}"))
-                    .collect::<Vec<_>>()
             ),
+            tears: tear_links(ed, r.tears.iter().map(|(id, _)| StreamId(*id))),
         });
     }
     if let Some(f) = &ed.failure {
         let currency = f.currency(&fps);
+        let mut text = format!("Solve failed: {}", f.message);
+        let mut tears = Vec::new();
+        if let Some(recycle) = &f.recycle {
+            text.push_str(&recycle_methods(
+                Some(recycle.requested),
+                Some(recycle.solver),
+                &recycle.fallbacks,
+                false,
+            ));
+            tears = tear_links(ed, recycle.tears.iter().copied());
+        }
         out.push(Message {
             unit: f.unit,
             target: f.field.map(MessageTarget::Specification),
             module_target: f.module_target,
             status: ItemStatus::Failed,
             currency: Some(currency),
-            text: format!("Solve failed: {}", f.message),
+            text,
+            tears,
         });
     }
     if let Some(reason) = ed.package_solve_blocker() {
@@ -297,6 +343,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             unit: None,
             target: None,
             module_target: None,
+            tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
             text: reason,
@@ -319,6 +366,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 unit: Some(*unit),
                 target: Some(MessageTarget::Specification(field)),
                 module_target: None,
+                tears: Vec::new(),
                 status: ItemStatus::Underspecified,
                 currency: None,
                 text: format!("{name}: missing {field}."),
@@ -369,6 +417,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 DiagnosticKind::ModuleAssembly(_, target) => Some(target),
                 _ => None,
             },
+            tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
             text: d.message,
@@ -386,6 +435,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                 unit: Some(u.id),
                 target: None,
                 module_target: None,
+                tears: Vec::new(),
                 status: ItemStatus::Warning,
                 currency: None,
                 text: format!(
@@ -401,6 +451,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
             target: (i.target == InputTarget::FeedComposition)
                 .then_some(MessageTarget::FeedComposition),
             module_target: None,
+            tears: Vec::new(),
             status: ItemStatus::Underspecified,
             currency: None,
             text: i.message,
@@ -417,6 +468,7 @@ pub(crate) fn messages_of(ed: &mut Editor) -> Vec<Message> {
                     unit: Some(*id),
                     target: None,
                     module_target: None,
+                    tears: Vec::new(),
                     status: ItemStatus::Warning,
                     currency: Some(if current {
                         Currency::Current
@@ -435,7 +487,7 @@ pub(super) fn messages(
     ui: &mut Ui,
     items: &[Message],
     filter: &mut MessageFilter,
-) -> Option<Message> {
+) -> Option<BottomPanelAction> {
     let theme = Theme::for_ui(ui);
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut filter.errors, "Errors");
@@ -471,20 +523,39 @@ pub(super) fn messages(
                     _ => format!("{glyph} {}", m.text),
                 };
                 let text = RichText::new(text).color(color);
-                match m.unit {
-                    Some(_) => {
-                        let link = ui.link(text);
-                        theme.focus_outline(ui, &link, -2.0);
-                        if link.gained_focus() {
-                            link.scroll_to_me(None);
-                        }
-                        if link.clicked() {
-                            activated = Some(m.clone());
-                        }
+                if m.unit.is_some() {
+                    let link = ui.link(text);
+                    theme.focus_outline(ui, &link, -2.0);
+                    if link.gained_focus() {
+                        link.scroll_to_me(None);
                     }
-                    None => {
-                        ui.label(text);
+                    if link.clicked() {
+                        activated = Some(BottomPanelAction::Message(m.clone()));
                     }
+                } else {
+                    ui.label(text);
+                }
+                if !m.tears.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Tear streams");
+                        for (id, tag, exists) in &m.tears {
+                            if *exists {
+                                let link = ui.link(tag);
+                                ui.ctx().accesskit_node_builder(link.id, |node| {
+                                    node.set_label(format!("Locate tear stream {tag}"));
+                                });
+                                theme.focus_outline(ui, &link, -2.0);
+                                if link.gained_focus() {
+                                    link.scroll_to_me(None);
+                                }
+                                if link.clicked() {
+                                    activated = Some(BottomPanelAction::Tear(*id));
+                                }
+                            } else {
+                                ui.label(tag);
+                            }
+                        }
+                    });
                 }
             }
             activated

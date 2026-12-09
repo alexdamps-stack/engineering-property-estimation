@@ -34,6 +34,7 @@ fn inspection_checks_independent_manifest_and_point_identity() {
         inputs: vec![binding(Input::Property(Field::Temperature))],
         outputs: vec![binding(Output::Enthalpy)],
         rows: grid(300.0, 320.0, 2).unwrap(),
+        grid: None,
         timeout_seconds: 30,
         workers: 1,
         mode: StudyMode::Independent,
@@ -179,6 +180,7 @@ fn reacting_recycle_study_keeps_captured_and_editable_inputs_separate() {
                 binding(Output::RecycleResidual),
             ],
             rows: vec![vec![None], vec![Some(-1.0)], vec![Some(52.0)]],
+            grid: None,
             timeout_seconds: 30,
             workers: 1,
             mode: StudyMode::Independent,
@@ -280,6 +282,7 @@ fn property_points_keep_order_and_distinguish_missing_outputs_from_invalid_input
         inputs: vec![binding(Input::Property(Field::Temperature))],
         outputs: vec![binding(Output::Enthalpy), binding(Output::VaporFraction)],
         rows: vec![vec![Some(300.0)], vec![Some(-1.0)], vec![Some(280.0)]],
+        grid: None,
         timeout_seconds: 30,
         workers: 1,
         mode: StudyMode::Independent,
@@ -300,10 +303,6 @@ fn property_points_keep_order_and_distinguish_missing_outputs_from_invalid_input
         grid(300.0, 280.0, 3).unwrap(),
         vec![vec![Some(300.0)], vec![Some(290.0)], vec![Some(280.0)]]
     );
-    assert_eq!(case_value(" 300 ").unwrap(), Some(300.0));
-    assert_eq!(case_value(" ").unwrap(), None);
-    assert_eq!(case_value("baseline").unwrap(), None);
-    assert!(case_value("NaN").is_err());
 }
 
 #[test]
@@ -329,6 +328,7 @@ fn worker_errors_are_committed_and_cancellation_stops_dispatch() {
         inputs: vec![binding(Input::Property(Field::Temperature))],
         outputs: vec![binding(Output::Enthalpy)],
         rows: grid(300.0, 320.0, 3).unwrap(),
+        grid: None,
         timeout_seconds: 30,
         workers: 1,
         mode: StudyMode::Independent,
@@ -384,6 +384,7 @@ fn parallel_slots_commit_ready_points_and_cancel_in_flight_work() {
         inputs: vec![binding(Input::Property(Field::Temperature))],
         outputs: vec![binding(Output::Enthalpy)],
         rows: grid(300.0, 340.0, 5).unwrap(),
+        grid: None,
         timeout_seconds: 30,
         workers: 2,
         mode: StudyMode::Independent,

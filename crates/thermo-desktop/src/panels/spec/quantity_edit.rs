@@ -117,6 +117,58 @@ pub(crate) fn committed_quantity_focused(ctx: &Context) -> bool {
         .is_some_and(|id| ctx.data(|data| data.get_temp(committed_focus(id))) == Some(true))
 }
 
+fn parse_quantity(
+    units: UnitDisplay,
+    quantity: Quantity,
+    molar: bool,
+    text: &str,
+) -> Result<f64, String> {
+    if molar {
+        units.validate_mole_fraction(text)
+    } else {
+        units.validate_quantity(quantity, text)
+    }
+}
+
+/// Text cells that validate while typing, including optional study inputs.
+#[derive(Default)]
+pub(crate) struct QuantityText {
+    pub(crate) text: String,
+    units: Option<UnitDisplay>,
+    parsed: Option<Result<f64, String>>,
+}
+
+impl QuantityText {
+    pub(crate) fn from_si(value: f64, units: UnitDisplay, quantity: Quantity) -> Self {
+        Self {
+            text: units.decimal().format(engineering_units::format_edit_value(
+                units.si_to_display(quantity, value),
+            )),
+            units: Some(units),
+            parsed: Some(Ok(value)),
+        }
+    }
+
+    pub(crate) fn redisplay(&mut self, units: UnitDisplay, quantity: Quantity) {
+        if self.units != Some(units) {
+            if let Some(Ok(value)) = self.parsed {
+                *self = Self::from_si(value, units, quantity);
+            }
+            self.units = Some(units);
+        }
+    }
+
+    pub(crate) fn parse_edit(&mut self, units: UnitDisplay, quantity: Quantity, molar: bool) {
+        self.units = Some(units);
+        self.parsed = (!self.text.trim().is_empty())
+            .then(|| parse_quantity(units, quantity, molar, &self.text));
+    }
+
+    pub(crate) fn si(&self) -> Result<Option<f64>, String> {
+        self.parsed.clone().transpose()
+    }
+}
+
 impl Field {
     fn show(
         self,
@@ -215,11 +267,7 @@ impl Field {
         {
             return parsed.clone();
         }
-        if self.molar {
-            self.units.validate_mole_fraction(&draft.text)
-        } else {
-            self.units.validate_quantity(self.quantity, &draft.text)
-        }
+        parse_quantity(self.units, self.quantity, self.molar, &draft.text)
     }
 
     fn text(self, si: f64) -> String {

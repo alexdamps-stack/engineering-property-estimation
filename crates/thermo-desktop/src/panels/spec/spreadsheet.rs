@@ -108,12 +108,12 @@ fn show_csv_dialog(ui: &Ui, ed: &mut Editor, id: UnitId) {
         let first = ui.radio_value(
             &mut pending.format,
             SpreadsheetCsvDialect::CommaDot,
-            "Comma fields, decimal dots",
+            SpreadsheetCsvDialect::CommaDot.label(),
         );
         let second = ui.radio_value(
             &mut pending.format,
             SpreadsheetCsvDialect::SemicolonComma,
-            "Semicolon fields, decimal commas",
+            SpreadsheetCsvDialect::SemicolonComma.label(),
         );
         let theme = Theme::for_ui(ui);
         for response in [&first, &second] {

@@ -118,6 +118,7 @@ impl Flowsheet {
             unit: Some(unit.id),
             message: format!("{}: {message}", unit.name),
             diagnostics: Vec::new(),
+            recycle: None,
             cancelled: false,
         };
         let mut sample = |input, evaluations| {
@@ -149,6 +150,7 @@ impl Flowsheet {
                 } else {
                     SolveError {
                         diagnostics: error.diagnostics,
+                        recycle: error.recycle,
                         ..fail(format!("{label}: {}", error.message))
                     }
                 }

@@ -8,6 +8,7 @@ use eframe::egui::{
     Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, UiBuilder, accesskit::Role,
     style::ScrollAnimation,
 };
+use flowsheet_core::StreamId;
 
 use crate::app::commands::{Check, Command, CommandId, CsvSeparator, solve_disabled_reason};
 use crate::editor::{Editor, ItemStatus, Selection, SolveBlocker};
@@ -43,7 +44,9 @@ pub(crate) use reaction::ReactionEditor;
 pub(crate) use spec::columns::{
     catalog_reason as column_catalog_reason, open_catalog as open_column_catalog,
 };
-pub(crate) use spec::quantity_edit::{committed_quantity_focused, composition_fraction};
+pub(crate) use spec::quantity_edit::{
+    QuantityText, committed_quantity_focused, composition_fraction,
+};
 pub(crate) use spec::spreadsheet::{
     command_reason as worksheet_command_reason, execute_command as execute_worksheet_command,
     preview_csv as preview_worksheet_csv,
@@ -71,6 +74,7 @@ pub enum BottomTab {
 
 pub(crate) enum BottomPanelAction {
     Message(Message),
+    Tear(StreamId),
     Command(CommandId),
 }
 
@@ -583,9 +587,7 @@ pub(crate) fn bottom_panel(
             None
         }
     };
-    command
-        .map(BottomPanelAction::Command)
-        .or_else(|| message.map(BottomPanelAction::Message))
+    command.map(BottomPanelAction::Command).or(message)
 }
 
 fn table_tools(ui: &mut Ui, ed: &mut Editor, tab: BottomTab) -> Option<CommandId> {

@@ -294,6 +294,12 @@ impl PreferencesWindow {
                     &mut preferences.auto_solve,
                     "Auto-solve after edits in new projects",
                 );
+                crate::ui_style::section_heading(ui, "Parallel property sweeps");
+                ui.label(
+                    "Property analysis and phase envelopes evaluate samples serially by default.",
+                );
+                ui.label("To run sample evaluations in parallel, set THERMO_EVALUATION_THREADS before launching the app. Use a thread count from 1 to 8, including the calling thread, or auto to leave one logical CPU free where available, up to 8 threads.");
+                ui.label("The study setting Concurrent workers controls how many independent study points can run at once.");
             }
             Page::Keyboard => crate::app::commands::show_shortcuts(ui),
         }

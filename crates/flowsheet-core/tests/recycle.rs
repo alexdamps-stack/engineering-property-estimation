@@ -1156,6 +1156,49 @@ fn failed_broyden_and_wegstein_passes_retry_with_direct_substitution() {
         closure.iterations,
         direct.recycle.as_ref().unwrap().iterations + 2
     );
+    assert_eq!(closure.requested, RecycleSolver::Broyden);
+    assert!(!closure.before_acceleration);
+    let error = fs
+        .solve_network_with_recycle_options(
+            &package,
+            &feeds,
+            RecycleOptions {
+                method: RecycleMethod::Broyden,
+                maximum_iterations: 6,
+                ..Default::default()
+            },
+            |step| {
+                if (4..=5).contains(&step.iteration) && step.unit == mixer {
+                    package.reject_next_ph.store(true, Ordering::Relaxed);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap_err();
+    let failure = error.recycle.unwrap();
+    assert_eq!(failure.requested, RecycleSolver::Broyden);
+    assert_eq!(failure.solver, RecycleSolver::DirectSubstitution);
+    assert_eq!(failure.fallbacks, closure.fallbacks);
+    assert_eq!(failure.tears, [tear]);
+
+    let early = fs
+        .solve_recycles(
+            &package,
+            &feeds,
+            &[(tear, direct.streams[&tear].clone())].into(),
+            RecycleOptions {
+                method: RecycleMethod::Broyden,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap()
+        .recycle
+        .unwrap();
+    assert_eq!(early.requested, RecycleSolver::Broyden);
+    assert_eq!(early.solver, RecycleSolver::DirectSubstitution);
+    assert!(early.before_acceleration);
+    assert!(early.fallbacks.is_empty());
     check_recycle_solution(&fallback, &direct);
 }
 

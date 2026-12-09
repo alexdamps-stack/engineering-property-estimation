@@ -134,6 +134,7 @@ fn eligibility_explains_unsolved_stale_failed_and_unsupported_states() {
         unit_fingerprint: fps.units.get(&feed).copied(),
         inputs: fps.combined(),
         message: "Failed test solve".into(),
+        recycle: None,
         completed_at_unix_s: None,
     });
     assert!(reason(&mut ed, id, &fps).contains("latest solve failed"));

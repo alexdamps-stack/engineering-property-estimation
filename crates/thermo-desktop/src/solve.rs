@@ -137,6 +137,7 @@ impl SolveJob {
                 message:
                     "The calculation stopped unexpectedly (worker thread ended without a result)."
                         .into(),
+                recycle: None,
                 cancelled: false,
             }, None)),
         }

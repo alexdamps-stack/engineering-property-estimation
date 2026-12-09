@@ -250,6 +250,14 @@ fn preferences_pages_open_from_file_and_keyboard_and_restore_focus() {
         assert_eq!(tab.accesskit_node().is_selected(), Some(true));
         h.get_by_role_and_label(Role::TabPanel, page);
     }
+    key(&mut h, Key::ArrowLeft);
+    let behaviour = h.get_by_role_and_label(Role::TabPanel, "Behaviour");
+    behaviour.get_by_label("Parallel property sweeps");
+    behaviour.get_by_label(
+        "Property analysis and phase envelopes evaluate samples serially by default.",
+    );
+    behaviour.get_by_label("The study setting Concurrent workers controls how many independent study points can run at once.");
+    key(&mut h, Key::ArrowRight);
     for shortcut in ["Ctrl+,", "Ctrl+= / Ctrl++", "Ctrl+−", "Ctrl+0", "F2"] {
         h.get_by_role_and_label(Role::TabPanel, "Keyboard")
             .get_by_label(shortcut);
@@ -2310,7 +2318,7 @@ fn recycle_method_commands_are_keyboard_accessible_and_undoable() {
     finish_solve(&mut h);
     h.get_by_label_contains("Messages, ").click();
     h.run();
-    h.get_by_label_contains("Recycle converged with Direct substitution");
+    h.get_by_label_contains("Requested Direct substitution. Final method Direct substitution.");
 }
 
 #[test]
@@ -2377,12 +2385,11 @@ fn desktop_recycle_block_places_connects_solves_and_reloads() {
     let results = h.state().editor().results.as_ref().unwrap();
     let closure = results.recycle.as_ref().unwrap();
     h.get_by_label_contains(&format!(
-        "Recycle converged with {} in {} iterations. Max scaled residual {:.2e} on tears [\"S{}\"]",
-        closure.solver.unwrap().label(),
-        closure.iterations,
-        closure.max_scaled_residual,
-        tear.0
+        "Recycle converged in {} iterations. Max scaled residual {:.2e}.",
+        closure.iterations, closure.max_scaled_residual,
     ));
+    let tag = &h.state().editor().fs.stream(tear).unwrap().name;
+    h.get_by_label(&format!("Locate tear stream {tag}"));
     assert!((results.streams[&tear].molar_flow_mol_s - 100.0).abs() < 1e-7);
 
     let path = std::env::temp_dir().join(format!(
@@ -2500,6 +2507,58 @@ fn snapshot_solved_recycle_demonstration() {
     h.get_by_label("Stream table").click();
     h.run();
     check_snapshot(&mut h, "recycle_solved_dark");
+}
+
+#[test]
+fn recycle_message_links_to_the_tagged_tear_stream() {
+    use egui::accesskit::Role;
+    use flowsheet_core::{RecycleFailure, RecycleSolver};
+    use thermo_desktop::editor::Failure;
+
+    let mut app = FlowsheetApp::with_recycle_demonstration();
+    app.editor_mut().recycle_solver = RecycleSolver::Broyden;
+    solve_now(&mut app);
+    let tear = app
+        .editor()
+        .results
+        .as_ref()
+        .unwrap()
+        .recycle
+        .as_ref()
+        .unwrap()
+        .tears[0]
+        .0;
+    let tear = flowsheet_core::StreamId(tear);
+    let tag = app.editor().fs.stream(tear).unwrap().name.clone();
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label_contains("Messages, ").click();
+    h.run();
+    let link = format!("Locate tear stream {tag}");
+    h.get_by_role_and_label(Role::Link, &link).focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().selection, Some(Selection::Stream(tear)));
+
+    let editor = h.state_mut().editor_mut();
+    editor.failure = Some(Failure {
+        unit: None,
+        field: None,
+        module_target: None,
+        unit_fingerprint: None,
+        message: "Recycle did not converge after 6 iterations.".into(),
+        inputs: editor.fingerprints().combined(),
+        completed_at_unix_s: None,
+        recycle: Some(Box::new(RecycleFailure {
+            requested: RecycleSolver::Broyden,
+            solver: RecycleSolver::DirectSubstitution,
+            fallbacks: vec![RecycleSolver::Wegstein, RecycleSolver::DirectSubstitution],
+            tears: vec![tear],
+        })),
+    });
+    h.run();
+    h.get_by_label_contains("Requested Broyden. Final method Direct substitution. Fallbacks to Wegstein, then Direct substitution.");
+    assert!(h.query_by_label_contains("Recycle converged").is_none());
+    h.get_by_role_and_label(Role::Link, &link);
 }
 
 fn harness(app: FlowsheetApp, theme: egui::Theme) -> Harness<'static, FlowsheetApp> {
@@ -3895,7 +3954,9 @@ fn tools_opens_independent_studies_for_both_workspaces() {
 fn case_study_window_enters_and_returns_focus_from_tools_and_search() {
     use egui::accesskit::Role;
 
-    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let mut app = FlowsheetApp::with_demonstration();
+    app.editor_mut().units = thermo_desktop::units::DisplayUnits::Si;
+    let mut h = harness(app, egui::Theme::Dark);
     let title = "Sensitivity and case studies";
     let launcher = "Sensitivity and case studies…";
     let open = "Open saved study run…";
@@ -4019,14 +4080,15 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
     use engineering_desktop_style::theme::ThemePreset;
 
     for theme in ThemePreset::ALL {
-        let storage = LayoutStorage(BTreeMap::from([(
-            "desktop_theme_v1".into(),
-            format!("{theme:?}"),
-        )]));
-        let mut h = harness(
-            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
-            theme.base(),
-        );
+        let storage = LayoutStorage(BTreeMap::from([
+            ("desktop_theme_v1".into(), format!("{theme:?}")),
+            (
+                "desktop_units_and_numbers_v1".into(),
+                "(overrides: {temperature: si, pressure: bar_gauge}, decimal: Comma)".into(),
+            ),
+        ]));
+        let app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        let mut h = harness(app, theme.base());
         open_menu_path(&mut h, &["Tools"]);
         h.get_by_role_and_label(Role::MenuItem, "Sensitivity and case studies…")
             .click();
@@ -4055,9 +4117,9 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
             assert_eq!(field.accesskit_node().data().value(), Some(expected));
         };
         let temperature = "Temperature (K)";
-        let pressure = "Absolute pressure (Pa)";
-        type_value(&mut h, temperature, "300");
-        type_value(&mut h, pressure, "100000");
+        let pressure = "Gauge pressure (bar(g))";
+        type_value(&mut h, temperature, "300,25 K");
+        type_value(&mut h, pressure, "1,5 bar(g)");
         let components = h
             .state()
             .editor()
@@ -4069,20 +4131,20 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         for (index, component) in components.iter().enumerate() {
             type_value(
                 &mut h,
-                &format!("{component} (mol/mol)"),
-                if index == 0 { "1" } else { "0" },
+                &format!("{component} (mol%)"),
+                if index == 0 { "100" } else { "0" },
             );
         }
         choose(&mut h, "Add input…", temperature);
-        choose(&mut h, "Add output…", "Molar enthalpy (J/mol)");
-        type_value(&mut h, "Start", "300");
-        type_value(&mut h, "End", "320");
+        choose(&mut h, "Add output…", "Molar enthalpy (kJ/kmol)");
+        type_value(&mut h, "Start", "300,25 K");
+        type_value(&mut h, "End", "320,5 K");
         h.get_by_label("5 planned points");
         h.get_by_label("Remove input Temperature (K)")
             .click_accesskit();
         h.run();
         choose(&mut h, "Add input…", pressure);
-        h.get_by_label("Grid input · Absolute pressure (Pa)");
+        h.get_by_label("Grid input · Gauge pressure (bar(g))");
         assert_value(&h, "Start", "");
         assert_value(&h, "End", "");
         h.get_by_label("Enter a finite number for Grid start.");
@@ -4094,17 +4156,17 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         h.run();
         h.get_by_label("Add case").click_accesskit();
         h.run();
-        type_value(&mut h, "Case 1 · Absolute pressure (Pa)", "100000");
-        type_value(&mut h, "Case 1 · Temperature (K)", "300");
-        type_value(&mut h, "Case 2 · Temperature (K)", "320");
-        h.get_by_label("Remove input Absolute pressure (Pa)")
+        type_value(&mut h, "Case 1 · Gauge pressure (bar(g))", "1,5 bar(g)");
+        type_value(&mut h, "Case 1 · Temperature (K)", "300,25 K");
+        type_value(&mut h, "Case 2 · Temperature (K)", "320,5 K");
+        h.get_by_label("Remove input Gauge pressure (bar(g))")
             .click_accesskit();
         h.run();
         choose(&mut h, "Add input…", pressure);
-        assert_value(&h, "Case 1 · Temperature (K)", "300");
-        assert_value(&h, "Case 2 · Temperature (K)", "320");
-        assert_value(&h, "Case 1 · Absolute pressure (Pa)", "");
-        assert_value(&h, "Case 2 · Absolute pressure (Pa)", "");
+        assert_value(&h, "Case 1 · Temperature (K)", "300,25 K");
+        assert_value(&h, "Case 2 · Temperature (K)", "320,5 K");
+        assert_value(&h, "Case 1 · Gauge pressure (bar(g))", "");
+        assert_value(&h, "Case 2 · Gauge pressure (bar(g))", "");
         h.get_by_label("2 planned points");
         h.get_by_label("Add case").click_accesskit();
         h.run();
@@ -19002,6 +19064,7 @@ fn severity_counts_open_matching_messages_and_filters_can_be_combined() {
         unit_fingerprint: None,
         message: "Count this error".into(),
         inputs: ed.fingerprints().combined(),
+        recycle: None,
         completed_at_unix_s: None,
     });
     let missing = format!("{}: port", ed.fs.unit(disconnected).unwrap().name);
