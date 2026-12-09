@@ -115,6 +115,30 @@ pub struct RecycleConvergence {
 
 type TearStates = BTreeMap<StreamId, MaterialStream>;
 
+struct RecyclePlan<'a> {
+    saved: &'a Flowsheet,
+    package: &'a dyn FlowsheetPackage,
+    feeds: &'a FeedCompositions,
+    order: &'a [UnitId],
+    options: RecycleOptions,
+    bounds: Option<(f64, f64)>,
+    invariant: BTreeSet<UnitId>,
+    has_iterative_profiles: bool,
+}
+
+// Two bounded accuracy levels keep the fixed-point map stable long enough
+// to take useful secants. Tighten before the tear mismatch reaches the
+// numerical noise of either exploratory level, and never loosen again.
+fn exploratory_tolerance(residual: f64, recycle_tolerance: f64) -> f64 {
+    if residual <= (100.0 * recycle_tolerance).max(1e-6) {
+        0.0
+    } else if residual <= 1e-3 {
+        1e-8
+    } else {
+        1e-6
+    }
+}
+
 struct BroydenRetry {
     input: TearStates,
     output: TearStates,
@@ -376,6 +400,7 @@ impl Flowsheet {
                         tears: &guesses,
                         cache: None,
                         warm_starts: None,
+                        tolerance_floor: 0.0,
                     },
                     &mut progress,
                 )?;
@@ -528,8 +553,6 @@ impl Flowsheet {
                 "Recycle options require positive iterations and a finite tolerance in (0, 1e-8].",
             ));
         }
-        let mut broyden =
-            matches!(options.method, RecycleMethod::Broyden).then(BroydenUpdate::default);
         let bounds = match options.method {
             RecycleMethod::DirectSubstitution => None,
             RecycleMethod::Broyden => Some(RecycleMethod::WEGSTEIN_BOUNDS),
@@ -542,13 +565,6 @@ impl Flowsheet {
                 return Err(error("Wegstein bounds require finite q_min <= q_max <= 0."));
             }
         };
-        let mut wegstein = bounds.map(|(q_min, q_max)| WegsteinUpdate {
-            q_min,
-            q_max,
-            history: BTreeMap::new(),
-            first_accelerated_update: 3,
-            restarted: false,
-        });
         let ids = guesses.keys().copied().collect();
         let order = self.tear_order(&ids)?;
         if let Some(id) = guesses
@@ -645,7 +661,86 @@ impl Flowsheet {
             );
         }
         let invariant = self.recycle_invariants(&ids);
-        let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant));
+        let has_iterative_profiles = order.iter().any(|&id| {
+            !invariant.contains(&id)
+                && self.unit(id).is_some_and(|unit| {
+                    matches!(
+                        unit.kind,
+                        UnitKind::DistillationColumn
+                            | UnitKind::Absorber
+                            | UnitKind::PetroleumFractionator
+                            | UnitKind::ThreePhaseColumn
+                            | UnitKind::LiquidExtractor
+                    )
+                })
+        });
+        let plan = RecyclePlan {
+            saved,
+            package,
+            feeds,
+            order: &order,
+            options,
+            bounds,
+            invariant,
+            has_iterative_profiles,
+        };
+        let mut passes = 0;
+        if options.maximum_iterations < 4
+            || !(package.supports_relaxed_flash() || has_iterative_profiles)
+        {
+            return self.iterate_tears(&plan, tears, 0.0, &mut passes, progress);
+        }
+        let initial_floor = exploratory_tolerance(f64::INFINITY, options.tolerance);
+        let result = self.iterate_tears(
+            &plan,
+            tears.clone(),
+            initial_floor,
+            &mut passes,
+            &mut progress,
+        );
+        // A relaxed unit solve can hit an ordinary safeguard. Restart from
+        // the original tears at configured accuracy within the same pass limit.
+        if matches!(&result, Err(error) if !error.cancelled) && passes < options.maximum_iterations
+        {
+            self.iterate_tears(&plan, tears, 0.0, &mut passes, progress)
+        } else {
+            result
+        }
+    }
+
+    fn iterate_tears(
+        &self,
+        plan: &RecyclePlan<'_>,
+        mut tears: TearStates,
+        initial_floor: f64,
+        passes: &mut usize,
+        mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    ) -> Result<Calculation, SolveError> {
+        let RecyclePlan {
+            saved,
+            package,
+            feeds,
+            order,
+            options,
+            bounds,
+            invariant,
+            has_iterative_profiles,
+        } = plan;
+        let package = *package;
+        let regions = PackageRegions::single(package);
+        let mut floor = initial_floor;
+        let mut tears_are_relaxed = false;
+        let mut use_full_accuracy = false;
+        let mut broyden =
+            matches!(options.method, RecycleMethod::Broyden).then(BroydenUpdate::default);
+        let mut wegstein = bounds.map(|(q_min, q_max)| WegsteinUpdate {
+            q_min,
+            q_max,
+            history: BTreeMap::new(),
+            first_accelerated_update: 3,
+            restarted: false,
+        });
+        let mut cache = (!invariant.is_empty()).then(|| RecyclePassCache::new(invariant.clone()));
         let mut warm_starts = WarmStarts::new();
         let mut last = f64::INFINITY;
         let mut balance_failure = None;
@@ -656,20 +751,63 @@ impl Flowsheet {
         let mut solver = RecycleSolver::DirectSubstitution;
         let mut fallbacks = Vec::new();
         let count = package.component_ids().len();
-        for iteration in 1..=options.maximum_iterations {
-            let _timer = crate::performance::RecyclePassTimer::start(iteration);
+        let remaining = options.maximum_iterations - *passes;
+        for iteration in 1..=remaining {
+            *passes += 1;
+            let _timer = crate::performance::RecyclePassTimer::start(*passes);
+            // Compare speculative steps only against a residual at the same accuracy.
+            if floor > 0.0 && direct_fallback.is_none() && broyden_retry.is_none() {
+                let next_floor = if use_full_accuracy || iteration == remaining {
+                    0.0
+                } else {
+                    floor.min(exploratory_tolerance(last, options.tolerance))
+                };
+                if next_floor != floor {
+                    last = f64::INFINITY;
+                    if let Some(update) = &mut wegstein {
+                        update.history.clear();
+                        update.first_accelerated_update = update
+                            .first_accelerated_update
+                            .max(iteration.saturating_add(1));
+                    }
+                    if let Some(update) = &mut broyden {
+                        *update = BroydenUpdate::default();
+                    }
+                }
+                if next_floor == 0.0 && tears_are_relaxed {
+                    // A unit can forward its inlet state verbatim. Refresh the
+                    // tear carrier at its current P, h and z before it can enter
+                    // full-accuracy unit reports or the connected-stream audit.
+                    for (&id, tear) in &mut tears {
+                        if let Some(state) = &mut tear.state {
+                            *state = package
+                                .ph_from(
+                                    &state.mole_fractions,
+                                    state.pressure_pa,
+                                    state.enthalpy(),
+                                    state.temperature_k,
+                                )
+                                .map_err(|e| {
+                                    error(format!("{id}: refreshing recycle tear: {e}"))
+                                })?;
+                        }
+                    }
+                }
+                floor = next_floor;
+            }
             let result = self.solve_pass(
                 saved,
                 &regions,
                 feeds,
-                &order,
+                order,
                 PassInputs {
                     tears: &tears,
                     cache: cache.as_mut(),
                     warm_starts: Some(&mut warm_starts),
+                    tolerance_floor: floor,
                 },
                 |mut p| {
-                    p.iteration = iteration;
+                    p.iteration = *passes;
                     progress(p)
                 },
             );
@@ -702,11 +840,33 @@ impl Flowsheet {
                 .collect();
             let previous_residual = last;
             last = residuals.values().copied().fold(0.0_f64, f64::max);
+            if floor > 0.0 && last <= options.tolerance {
+                // Check the same iterate at full accuracy before accepting
+                // closure. Any speculative retry data belongs to the old map.
+                broyden_retry = None;
+                direct_fallback = None;
+                if let Some(cache) = &mut cache {
+                    cache.previous = Some(report);
+                }
+                continue;
+            }
+            // A stalled exploratory map can be limited by its own flash accuracy.
+            use_full_accuracy |= floor > 0.0 && last >= previous_residual;
+            // Start the full-accuracy secant before the first acceleration
+            // on a single-phase loop or a loop with expensive profile solves.
+            if floor > 0.0 && iteration == 1 && bounds.is_some() {
+                use_full_accuracy |= *has_iterative_profiles
+                    || !report.streams.iter().any(|(&id, stream)| {
+                        !invariant.contains(&self.stream(id).expect("reported stream").from.unit)
+                            && stream.state.as_ref().is_some_and(|s| s.phases.len() > 1)
+                    });
+            }
+            tears_are_relaxed = floor > 0.0;
             if last <= options.tolerance {
                 match self.close_balances(&mut report, package) {
                     Ok(None) => {
                         report.recycle = Some(RecycleConvergence {
-                            iterations: iteration,
+                            iterations: *passes,
                             max_scaled_residual: last,
                             tear_residuals: residuals,
                             solver,
@@ -757,11 +917,17 @@ impl Flowsheet {
                 }
                 last = previous_residual;
             } else if let Some(update) = &mut wegstein {
+                // Resolve a speculative pass at the same accuracy as its
+                // source. Use a direct step when the next pass should tighten.
+                let tighten = floor > 0.0
+                    && (use_full_accuracy
+                        || exploratory_tolerance(last, options.tolerance) < floor);
                 // Leave a pass to retry the direct iterate after a rejection.
-                let accelerate = iteration >= update.first_accelerated_update
-                    && iteration < options.maximum_iterations - 1;
+                let accelerate = !tighten
+                    && iteration >= update.first_accelerated_update
+                    && iteration < remaining - 1;
                 // Reserve two retry passes after a Broyden trial.
-                let try_broyden = accelerate && iteration < options.maximum_iterations - 2;
+                let try_broyden = accelerate && iteration < remaining - 2;
                 let mut rejected_broyden = false;
                 if let Some(broyden_update) = &mut broyden
                     && try_broyden
@@ -806,7 +972,7 @@ impl Flowsheet {
             "Recycle did not converge after {} iterations; maximum scaled tear residual {last:.6e} (target {:.6e}); tears: {:?}. {}No results were produced.",
             options.maximum_iterations,
             options.tolerance,
-            guesses.keys().collect::<Vec<_>>(),
+            tears.keys().collect::<Vec<_>>(),
             balance_failure.map_or_else(String::new, |e| format!(
                 "Final connected-stream balance: {e}. "
             ))

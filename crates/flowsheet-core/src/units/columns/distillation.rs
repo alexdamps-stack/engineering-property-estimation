@@ -1097,6 +1097,7 @@ impl Column<'_, '_> {
     fn solve(&self, start: Vec<f64>) -> Result<(Vec<f64>, usize), String> {
         let pattern = self.jacobian_pattern(start.len());
         mesh::solve(
+            self.ctx.iterative_tolerance(mesh::RESIDUAL_TOLERANCE),
             start,
             pattern,
             |values, baseline| self.evaluate(values, baseline),

@@ -165,6 +165,7 @@ impl Absorber<'_, '_> {
             }
         }
         mesh::solve(
+            self.ctx.iterative_tolerance(mesh::RESIDUAL_TOLERANCE),
             initial,
             pattern,
             |values,
@@ -572,6 +573,32 @@ mod published_boundary {
             .unwrap();
             assert_eq!(warm.stage_temperatures_k, cold.stage_temperatures_k);
             assert!(warm.iterations < cold.iterations);
+
+            // Start close enough for the exploratory tolerance, but outside
+            // the configured residual tolerance on the first stage.
+            let mut variables = profile.variables.clone();
+            variables[0] += 1e-10;
+            let nearby: UnitWarmStart = Box::new(ColumnWarmStart {
+                active: profile.active.clone(),
+                variables,
+            });
+            let relaxed_start = OnceLock::new();
+            let (_, relaxed) = calculate(
+                &spec,
+                &feeds,
+                &ctx.with_tolerance_floor(1e-6)
+                    .with_warm_start(Some(&nearby), &relaxed_start),
+            )
+            .unwrap();
+            assert_eq!(relaxed.iterations, 0);
+            let (_, verified) = calculate(
+                &spec,
+                &feeds,
+                &ctx.with_warm_start(relaxed_start.get(), &OnceLock::new()),
+            )
+            .unwrap();
+            assert!(verified.iterations > 0);
+            assert!(verified.iterations < cold.iterations);
 
             let mut unusable = ColumnWarmStart {
                 active: profile.active.clone(),

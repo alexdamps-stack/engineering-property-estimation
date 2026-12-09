@@ -367,6 +367,7 @@ pub(crate) struct PassInputs<'a> {
     pub(crate) tears: &'a BTreeMap<StreamId, MaterialStream>,
     pub(crate) cache: Option<&'a mut RecyclePassCache>,
     pub(crate) warm_starts: Option<&'a mut WarmStarts>,
+    pub(crate) tolerance_floor: f64,
 }
 
 impl SolveError {
@@ -645,6 +646,7 @@ impl Flowsheet {
                 tears: &BTreeMap::new(),
                 cache: None,
                 warm_starts: None,
+                tolerance_floor: 0.0,
             },
             &mut progress,
         )?;
@@ -732,6 +734,7 @@ impl Flowsheet {
             tears,
             mut cache,
             warm_starts,
+            tolerance_floor,
         }: PassInputs<'_>,
         mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     ) -> Result<Calculation, SolveError> {
@@ -859,7 +862,14 @@ impl Flowsheet {
                 energy: &energy_in,
             };
             let package = regions.for_unit(id);
-            let mut ctx = CalcContext::new(package, feeds.get(&id));
+            // Compute invariant results at full accuracy before caching them.
+            let mut ctx = CalcContext::new(package, feeds.get(&id)).with_tolerance_floor(
+                if reusable.is_some() {
+                    0.0
+                } else {
+                    tolerance_floor
+                },
+            );
             let next_start = OnceLock::new();
             let starts = warm_starts.as_deref().filter(|_| {
                 matches!(
@@ -870,6 +880,8 @@ impl Flowsheet {
                 )
             });
             if let Some(starts) = starts {
+                // Warm profiles seed the unit solve. The current context's
+                // tolerance still governs convergence and acceptance.
                 let previous = starts.get(&id).filter(|(saved, _)| saved == spec);
                 ctx = ctx.with_warm_start(previous.map(|(_, state)| state), &next_start);
             }
@@ -1442,12 +1454,8 @@ fn calculate_unit(
     let pass_through =
         |count: usize| UnitOutput::new(vec![empty(); count], 0.0, vec![ZERO_FLOW_WARNING.into()]);
     let pressure = |p, drop| outlet_pressure_after_drop(p, drop, "pressure drop");
-    let ph = |s: &EquilibriumState, p, h| {
-        pkg.ph_from(&s.mole_fractions, p, h, s.temperature_k)
-            .map_err(|e| e.to_string())
-    };
-    let tp =
-        |s: &EquilibriumState, p, t| pkg.tp(&s.mole_fractions, t, p).map_err(|e| e.to_string());
+    let ph = |s: &EquilibriumState, p, h| ctx.ph_from(&s.mole_fractions, p, h, s.temperature_k);
+    let tp = |s: &EquilibriumState, p, t| ctx.tp(&s.mole_fractions, t, p);
     let stream = |flow, state| MaterialStream {
         particles: Vec::new(),
         molar_flow_mol_s: flow,
@@ -1466,7 +1474,7 @@ fn calculate_unit(
                 .map(|(_, x)| *x)
                 .collect();
             Ok(UnitOutput::new(
-                vec![stream(n, pkg.tp(&z, t, p).map_err(|e| e.to_string())?)],
+                vec![stream(n, ctx.tp(&z, t, p)?)],
                 0.0,
                 vec![],
             ))
@@ -1534,14 +1542,12 @@ fn calculate_unit(
             };
             let mut out = empty();
             if n > 0.0 {
-                let carrier = pkg
-                    .ph_from(
-                        &z,
-                        p.expect("flowing fluid supplies pressure"),
-                        h,
-                        temperature_hint,
-                    )
-                    .map_err(|e| e.to_string())?;
+                let carrier = ctx.ph_from(
+                    &z,
+                    p.expect("flowing fluid supplies pressure"),
+                    h,
+                    temperature_hint,
+                )?;
                 if flowing_particles {
                     crate::particles::require_particle_carrier_reference(&carrier)
                         .map_err(|e| e.to_string())?;
@@ -1886,7 +1892,7 @@ fn calculate_unit(
                 Vec::new(),
                 thermal,
                 pressure(a.pressure_pa, pressure_drop_pa)?,
-                pkg,
+                ctx,
             )?)
         }
         UnitSpec::YieldReactor {
@@ -1908,7 +1914,7 @@ fn calculate_unit(
                 warnings,
                 thermal,
                 pressure(a.pressure_pa, pressure_drop_pa)?,
-                pkg,
+                ctx,
             )?)
         }
         UnitSpec::EquilibriumReactor {
@@ -2186,7 +2192,7 @@ pub(crate) fn react(
     warnings: Vec<String>,
     thermal: SeparatorThermal,
     pressure: f64,
-    pkg: &dyn FlowsheetPackage,
+    ctx: &CalcContext<'_>,
 ) -> Result<UnitOutput, String> {
     let a = inlet
         .state
@@ -2201,9 +2207,9 @@ pub(crate) fn react(
     let formation = terms.standard_reaction_enthalpy_w;
     let target = |q: f64| (n_in * a.enthalpy() + q - formation) / n_out;
     let out = match thermal {
-        SeparatorThermal::Adiabatic => pkg.ph(&z, pressure, target(0.0)),
-        SeparatorThermal::Duty(Some(q)) => pkg.ph(&z, pressure, target(q)),
-        SeparatorThermal::OutletTemperature(Some(t)) => pkg.tp(&z, t, pressure),
+        SeparatorThermal::Adiabatic => ctx.ph(&z, pressure, target(0.0)),
+        SeparatorThermal::Duty(Some(q)) => ctx.ph(&z, pressure, target(q)),
+        SeparatorThermal::OutletTemperature(Some(t)) => ctx.tp(&z, t, pressure),
         _ => return Err("missing reactor thermal specification".into()),
     }
     .map_err(|e| format!("reactor outlet: {e}"))?;

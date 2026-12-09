@@ -920,7 +920,7 @@ impl RateColumn<'_, '_> {
         let mut reuse = NewtonReuse::new();
         for iteration in 0..=MAX_ITERATIONS {
             let error = norm(&current.2);
-            if error <= RESIDUAL_TOLERANCE {
+            if error <= self.ctx.iterative_tolerance(RESIDUAL_TOLERANCE) {
                 return Ok((values, iteration));
             }
             if iteration == MAX_ITERATIONS {

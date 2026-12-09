@@ -20,7 +20,7 @@ pub(super) const TEMPERATURE_SCALE: f64 = 100.0;
 const ENTHALPY_SCALE: f64 = 10_000.0;
 const MIN_VAPOR_LIQUID_VOLUME_RATIO: f64 = 1.05;
 const MAX_ITERATIONS: usize = 40;
-const RESIDUAL_TOLERANCE: f64 = 2e-11;
+pub(super) const RESIDUAL_TOLERANCE: f64 = 2e-11;
 /// Largest feed-scaled residual from which a first phase of [`solve`] that
 /// stopped short of its tolerance still hands its iterate to the
 /// component-scaled phase.
@@ -471,9 +471,11 @@ pub(super) fn check_liquid_liquid(
 pub(super) fn verify_phases(ctx: &CalcContext<'_>, cascade: &StageCascade) -> Result<(), String> {
     for (j, stage) in cascade.stages.iter().enumerate() {
         // The midpoint of each tie line must independently flash to both
-        // solved phases. Forced phase roots alone do not certify VLE.
+        // solved phases. Use configured flash accuracy for this stability
+        // check even when the profile Newton solve uses a looser tolerance.
         let midpoint = tie_line_midpoint(stage);
         let flashed = ctx
+            .package()
             .tp(&midpoint, stage.temperature_k, stage.pressure_pa)
             .map_err(|e| format!("stage {} phase check: {e}", j + 1))?;
         let matches = |phase: &EquilibriumPhase, expected: &[f64]| {
@@ -826,7 +828,7 @@ struct Stopped {
 }
 
 /// Damped Newton iteration from `variables`, where the residual is `r`, to
-/// [`RESIDUAL_TOLERANCE`] in the max norm. Rebuilds use forward differences.
+/// the supplied tolerance in the max norm. Rebuilds use forward differences.
 /// On a singular matrix or a step that cannot reduce the residual, retry
 /// with central differences and equilibrated rows before stopping (#276).
 /// `label` names the residual in messages.
@@ -837,6 +839,7 @@ fn newton<E, D>(
     composition: &impl Fn(&E) -> Option<CompositionJacobian<D>>,
     label: &str,
     pattern: &Pattern,
+    tolerance: f64,
 ) -> Result<(Vec<f64>, usize), Box<Stopped>> {
     let stop = |message: String, variables: Vec<f64>, error: f64, iterations: usize| {
         Box::new(Stopped {
@@ -850,7 +853,7 @@ fn newton<E, D>(
     for iteration in 0..=MAX_ITERATIONS {
         let (baseline, r) = &evaluation;
         let error = norm(r);
-        if error <= RESIDUAL_TOLERANCE {
+        if error <= tolerance {
             return Ok((variables, iteration));
         }
         if iteration == MAX_ITERATIONS {
@@ -961,6 +964,7 @@ fn newton<E, D>(
 /// feed-scaled merit cannot resolve trace rows there. The iteration count is
 /// the total of both phases.
 pub(super) fn solve<E, D>(
+    tolerance: f64,
     variables: Vec<f64>,
     mut pattern: Pattern,
     evaluate: impl Fn(&[f64], ProbeBaseline<'_, E, D>) -> Result<E, String>,
@@ -984,6 +988,7 @@ pub(super) fn solve<E, D>(
         &composition,
         "scaled residual",
         &pattern,
+        tolerance,
     ) {
         Ok(solved) => solved,
         Err(stopped) if stopped.error <= FINISH_START => (stopped.variables, stopped.iterations),
@@ -1000,6 +1005,7 @@ pub(super) fn solve<E, D>(
         &composition,
         "component-scaled residual",
         &pattern,
+        tolerance,
     )
     .map(|(solved, second)| (solved, first + second))
     .map_err(|stopped| stopped.message)
@@ -1017,6 +1023,7 @@ mod tests {
         let mut pattern = Pattern::new(1, 1);
         pattern.add(0..1, 0..1);
         let (solution, _) = solve(
+            RESIDUAL_TOLERANCE,
             vec![0.0],
             pattern,
             |values, baseline: ProbeBaseline<'_, f64, ()>| {

@@ -711,7 +711,7 @@ impl Column<'_, '_> {
                     "three-phase column stage residuals are not finite".into(),
                 ));
             }
-            if error <= TOLERANCE {
+            if error <= self.ctx.iterative_tolerance(TOLERANCE) {
                 return Ok((v, iteration));
             }
             if iteration == MAX_NEWTON {

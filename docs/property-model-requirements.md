@@ -63,6 +63,16 @@ a local bracket search. An unusable hint returns to the ordinary search.
 The default implementations forward to `ph` and `ps`, including their
 capability and validity errors.
 
+The recycle solver can request exploratory TP, PH and PS accuracy through
+`tp_with_tolerance`, `ph_with_tolerance` and `ps_with_tolerance`. Packages opt in
+and bound the requested residual floors by their solver ranges. Caloric and
+fugacity residuals have separate floors. These calls retain the phase stability,
+validity and error checks of the ordinary flashes. The recycle solver evaluates
+its final pass at the configured tolerances, refreshes any carried tear state
+obtained with relaxed accuracy, and caches tear-invariant units only at
+configured accuracy. Reported stream and unit convergence evidence comes from
+configured-accuracy calculations.
+
 Every unit in the core palette needs TP and PH: mixer, splitter, heater,
 cooler, heat exchanger, valve, separator, tank, fired heater, air cooler,
 multi-stream exchanger and component splitter.

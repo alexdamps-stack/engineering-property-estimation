@@ -21,7 +21,7 @@ use crate::engine::{MaterialStream, react};
 use crate::numerics::{bracketed_root, integrate, minimize_gibbs, null_space, rank, solve_dense};
 use crate::reaction::{Chemistry, ReactionTerms};
 use crate::unit::{arrhenius_issues, equilibrium_reaction_issues};
-use crate::units::UnitOutput;
+use crate::units::{CalcContext, UnitOutput};
 use crate::{
     BatchThermal, ConcentrationBasis, EquilibriumConstant, EquilibriumOptions, EquilibriumReaction,
     FugacityBasis, KineticReaction, Kinetics, LiquidVolumeBasis, PlugFlowThermal, RateBasis,
@@ -357,7 +357,7 @@ impl Feed<'_> {
             std::mem::take(&mut warnings),
             thermal,
             self.pressure,
-            self.pkg,
+            &CalcContext::new(self.pkg, None),
         )?;
         Ok(out)
     }
@@ -869,7 +869,7 @@ pub(crate) fn plug_flow(
         Vec::new(),
         spec,
         feed_out.pressure,
-        feed.pkg,
+        &CalcContext::new(feed.pkg, None),
     )
 }
 
@@ -925,7 +925,15 @@ pub(crate) fn batch(
         BatchThermal::Isothermal(t) => SeparatorThermal::OutletTemperature(t),
         BatchThermal::Adiabatic => SeparatorThermal::Adiabatic,
     };
-    let mut output = react(feed.inlet, flows, terms, Vec::new(), spec, p, feed.pkg)?;
+    let mut output = react(
+        feed.inlet,
+        flows,
+        terms,
+        Vec::new(),
+        spec,
+        p,
+        &CalcContext::new(feed.pkg, None),
+    )?;
     output.batch_sizing = sizing.map(|basis| {
         batch_sizing::estimate(basis, f, reaction_time, || {
             batch_sizing::sampled_peak(feed, &points, isothermal)

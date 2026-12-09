@@ -9,6 +9,7 @@ use property_packages::{
 };
 use std::hint::black_box;
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -121,9 +122,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("distillation-long") => solver_cases::distillation(MAX_DISTILLATION_INTERNAL_STAGES),
         Some("distillation-recycle") => solver_cases::distillation_recycle(),
         Some("rate-based") => solver_cases::rate_based(),
-        _ => {
+        Some(path) => Project::load(Path::new(path))?,
+        None => {
             return Err(
-                "expected recycle, acyclic, a8, distillation, distillation-long, distillation-recycle, or rate-based"
+                "expected recycle, acyclic, a8, distillation, distillation-long, distillation-recycle, rate-based, or a project path"
                     .into(),
             );
         }

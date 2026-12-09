@@ -226,6 +226,7 @@ pub struct CalcContext<'a> {
     feed: Option<&'a Composition>,
     previous_start: Option<&'a UnitWarmStart>,
     next_start: Option<&'a OnceLock<UnitWarmStart>>,
+    tolerance_floor: f64,
 }
 
 impl<'a> CalcContext<'a> {
@@ -236,6 +237,7 @@ impl<'a> CalcContext<'a> {
             feed,
             previous_start: None,
             next_start: None,
+            tolerance_floor: 0.0,
         }
     }
 
@@ -262,6 +264,25 @@ impl<'a> CalcContext<'a> {
     fn save_warm_start<T: Any + Send + Sync>(&self, state: impl FnOnce() -> T) {
         if let Some(next) = self.next_start {
             next.get_or_init(|| Box::new(state()));
+        }
+    }
+
+    pub(crate) fn with_tolerance_floor(mut self, tolerance_floor: f64) -> Self {
+        self.tolerance_floor = tolerance_floor;
+        self
+    }
+
+    pub(crate) fn iterative_tolerance(&self, configured: f64) -> f64 {
+        // Unit residuals can feed stricter specification and balance checks.
+        configured.max((0.01 * self.tolerance_floor).min(1e-9))
+    }
+
+    fn caloric_flash_tolerance(&self) -> property_packages::CaloricFlashTolerance {
+        // Caloric error also enters the pass energy balance. Keep a tighter
+        // budget for that residual and for the TP samples inside the search.
+        property_packages::CaloricFlashTolerance {
+            fugacity: self.tolerance_floor.min(1e-8),
+            caloric: 0.001 * self.tolerance_floor,
         }
     }
 
@@ -293,12 +314,24 @@ impl<'a> CalcContext<'a> {
 
     /// TP equilibrium of overall composition `z`.
     pub fn tp(&self, z: &[f64], t_k: f64, p_pa: f64) -> Result<EquilibriumState, String> {
+        if self.tolerance_floor > 0.0 {
+            return self
+                .package
+                .tp_with_tolerance(z, t_k, p_pa, self.tolerance_floor)
+                .map_err(|e| e.to_string());
+        }
         self.package.tp(z, t_k, p_pa).map_err(|e| e.to_string())
     }
 
     /// PH equilibrium of overall composition `z` (molar enthalpy in J/mol on
     /// the package caloric reference).
     pub fn ph(&self, z: &[f64], p_pa: f64, h_j_mol: f64) -> Result<EquilibriumState, String> {
+        if self.tolerance_floor > 0.0 {
+            return self
+                .package
+                .ph_with_tolerance(z, p_pa, h_j_mol, None, self.caloric_flash_tolerance())
+                .map_err(|e| e.to_string());
+        }
         self.package.ph(z, p_pa, h_j_mol).map_err(|e| e.to_string())
     }
 
@@ -310,6 +343,18 @@ impl<'a> CalcContext<'a> {
         h_j_mol: f64,
         hint_k: f64,
     ) -> Result<EquilibriumState, String> {
+        if self.tolerance_floor > 0.0 {
+            return self
+                .package
+                .ph_with_tolerance(
+                    z,
+                    p_pa,
+                    h_j_mol,
+                    Some(hint_k),
+                    self.caloric_flash_tolerance(),
+                )
+                .map_err(|e| e.to_string());
+        }
         self.package
             .ph_from(z, p_pa, h_j_mol, hint_k)
             .map_err(|e| e.to_string())
@@ -318,6 +363,12 @@ impl<'a> CalcContext<'a> {
     /// PS equilibrium of overall composition `z` (molar entropy in J/(mol K)
     /// on the package caloric reference).
     pub fn ps(&self, z: &[f64], p_pa: f64, s_j_mol_k: f64) -> Result<EquilibriumState, String> {
+        if self.tolerance_floor > 0.0 {
+            return self
+                .package
+                .ps_with_tolerance(z, p_pa, s_j_mol_k, None, self.caloric_flash_tolerance())
+                .map_err(|e| e.to_string());
+        }
         self.package
             .ps(z, p_pa, s_j_mol_k)
             .map_err(|e| e.to_string())
@@ -331,6 +382,18 @@ impl<'a> CalcContext<'a> {
         s_j_mol_k: f64,
         hint_k: f64,
     ) -> Result<EquilibriumState, String> {
+        if self.tolerance_floor > 0.0 {
+            return self
+                .package
+                .ps_with_tolerance(
+                    z,
+                    p_pa,
+                    s_j_mol_k,
+                    Some(hint_k),
+                    self.caloric_flash_tolerance(),
+                )
+                .map_err(|e| e.to_string());
+        }
         self.package
             .ps_from(z, p_pa, s_j_mol_k, hint_k)
             .map_err(|e| e.to_string())

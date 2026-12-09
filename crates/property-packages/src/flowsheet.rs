@@ -27,6 +27,32 @@ use crate::{
 mod multiphase;
 pub use multiphase::{MultiphaseEquilibrium, PhaseRole};
 
+// Preserve invalid configured options for the solver's validation.
+pub(super) fn relaxed_tolerance(configured: f64, requested: f64, limit: f64) -> f64 {
+    if configured > 0.0 && configured <= limit && requested.is_finite() {
+        configured.max(requested.min(limit))
+    } else {
+        configured
+    }
+}
+
+/// Residual floors for an exploratory PH or PS calculation. A package
+/// preserves any configured tolerance looser than the corresponding floor.
+#[derive(Debug, Clone, Copy)]
+pub struct CaloricFlashTolerance {
+    /// Floor for the active-component log-fugacity residual tolerance.
+    pub fugacity: f64,
+    /// Floor for the scaled enthalpy (PH) or entropy (PS) residual tolerance.
+    pub caloric: f64,
+}
+
+impl CaloricFlashTolerance {
+    pub(crate) const CONFIGURED: Self = Self {
+        fugacity: 0.0,
+        caloric: 0.0,
+    };
+}
+
 /// Equilibrium operations required by a sequential flowsheet.
 pub trait FlowsheetPackage: Debug + Send + Sync {
     /// Independent, pressure-invariant dry-solid caloric method. The constituent
@@ -78,6 +104,55 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         _temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
         self.ph(fractions, pressure_pa, enthalpy)
+    }
+
+    /// Whether TP, PH or PS can use an exploratory recycle tolerance.
+    fn supports_relaxed_flash(&self) -> bool {
+        false
+    }
+
+    /// TP at exploratory recycle accuracy. Packages may retain their configured
+    /// accuracy. Final results require the configured accuracy.
+    fn tp_with_tolerance(
+        &self,
+        fractions: &[f64],
+        temperature_k: f64,
+        pressure_pa: f64,
+        _tolerance_floor: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
+        self.tp(fractions, temperature_k, pressure_pa)
+    }
+
+    /// PH at exploratory recycle accuracy. Packages may retain their configured
+    /// accuracy. Final results require the configured accuracy.
+    fn ph_with_tolerance(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: Option<f64>,
+        _tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
+        match temperature_hint_k {
+            Some(hint) => self.ph_from(fractions, pressure_pa, enthalpy, hint),
+            None => self.ph(fractions, pressure_pa, enthalpy),
+        }
+    }
+
+    /// PS at exploratory recycle accuracy. Packages may retain their configured
+    /// accuracy. Final results require the configured accuracy.
+    fn ps_with_tolerance(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: Option<f64>,
+        _tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
+        match temperature_hint_k {
+            Some(hint) => self.ps_from(fractions, pressure_pa, entropy, hint),
+            None => self.ps(fractions, pressure_pa, entropy),
+        }
     }
 
     /// Mass fraction of dissolved KCl at solid/liquid saturation in binary KCl brine.
@@ -463,6 +538,10 @@ impl NrtlPackage {
 }
 
 impl FlowsheetPackage for NrtlPackage {
+    fn supports_relaxed_flash(&self) -> bool {
+        true
+    }
+
     fn supports_multiphase_flash(&self) -> bool {
         !self.model.is_aqueous_henry()
     }
@@ -492,7 +571,19 @@ impl FlowsheetPackage for NrtlPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.tp_with_tolerance(fractions, temperature_k, pressure_pa, 0.0)
+    }
+
+    fn tp_with_tolerance(
+        &self,
+        fractions: &[f64],
+        temperature_k: f64,
+        pressure_pa: f64,
+        tolerance_floor: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::TpRequest.record();
+        let mut options = self.options;
+        options.tolerance = relaxed_tolerance(options.tolerance, tolerance_floor, 1e-6);
         let [lo, hi] = self.temperature_interval();
         if !(lo..=hi).contains(&temperature_k) {
             return Err(CalculationError::OutsideValidityDomain(
@@ -503,7 +594,7 @@ impl FlowsheetPackage for NrtlPackage {
             &self.model.with_fractions(fractions)?,
             Temperature::new(temperature_k)?,
             Pressure::new(pressure_pa)?,
-            self.options,
+            options,
         )?;
         Ok(EquilibriumState {
             temperature_k: r.temperature_k,
@@ -541,13 +632,34 @@ impl FlowsheetPackage for NrtlPackage {
         enthalpy: f64,
         temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ph_with_tolerance(
+            fractions,
+            pressure_pa,
+            enthalpy,
+            Some(temperature_hint_k),
+            CaloricFlashTolerance::CONFIGURED,
+        )
+    }
+
+    fn ph_with_tolerance(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: Option<f64>,
+        tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PhRequest.record();
+        let mut options = self.options;
+        options.tolerance = relaxed_tolerance(options.tolerance, tolerance.fugacity, 1e-6);
+        options.energy_tolerance =
+            relaxed_tolerance(options.energy_tolerance, tolerance.caloric, 1e-6);
         let r = activity_ph_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             enthalpy,
-            self.options,
-            temperature_hint_k,
+            options,
+            temperature_hint_k.unwrap_or(f64::NAN),
         )?;
         Ok(EquilibriumState {
             temperature_k: r.temperature_k,
@@ -623,13 +735,34 @@ impl FlowsheetPackage for NrtlPackage {
         entropy: f64,
         temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ps_with_tolerance(
+            fractions,
+            pressure_pa,
+            entropy,
+            Some(temperature_hint_k),
+            CaloricFlashTolerance::CONFIGURED,
+        )
+    }
+
+    fn ps_with_tolerance(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: Option<f64>,
+        tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PsRequest.record();
+        let mut options = self.options;
+        options.tolerance = relaxed_tolerance(options.tolerance, tolerance.fugacity, 1e-6);
+        options.energy_tolerance =
+            relaxed_tolerance(options.energy_tolerance, tolerance.caloric, 1e-6);
         let r = activity_ps_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             entropy,
-            self.options,
-            temperature_hint_k,
+            options,
+            temperature_hint_k.unwrap_or(f64::NAN),
         )?;
         Ok(EquilibriumState {
             temperature_k: r.temperature_k,
@@ -837,6 +970,10 @@ impl NrtlPackage {
 }
 
 impl FlowsheetPackage for CubicPackage {
+    fn supports_relaxed_flash(&self) -> bool {
+        true
+    }
+
     fn supports_engineering_liquid_density(&self) -> bool {
         self.liquid_density.is_some()
     }
@@ -904,6 +1041,16 @@ impl FlowsheetPackage for CubicPackage {
         self.tp(fractions, temperature_k, pressure_pa)
     }
 
+    fn tp_with_tolerance(
+        &self,
+        fractions: &[f64],
+        temperature_k: f64,
+        pressure_pa: f64,
+        tolerance_floor: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
+        self.tp_with_floor(fractions, temperature_k, pressure_pa, tolerance_floor)
+    }
+
     fn ph(
         &self,
         fractions: &[f64],
@@ -921,6 +1068,23 @@ impl FlowsheetPackage for CubicPackage {
         temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
         CubicPackage::ph_from(self, fractions, pressure_pa, enthalpy, temperature_hint_k)
+    }
+
+    fn ph_with_tolerance(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: Option<f64>,
+        tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
+        self.ph_with_floor(
+            fractions,
+            pressure_pa,
+            enthalpy,
+            temperature_hint_k.unwrap_or(f64::NAN),
+            tolerance,
+        )
     }
 
     fn vlle_tp(
@@ -964,6 +1128,23 @@ impl FlowsheetPackage for CubicPackage {
         temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
         CubicPackage::ps_from(self, fractions, pressure_pa, entropy, temperature_hint_k)
+    }
+
+    fn ps_with_tolerance(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: Option<f64>,
+        tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
+        self.ps_with_floor(
+            fractions,
+            pressure_pa,
+            entropy,
+            temperature_hint_k.unwrap_or(f64::NAN),
+            tolerance,
+        )
     }
 
     fn homogeneous(
@@ -1107,6 +1288,10 @@ impl GergPackage {
 }
 
 impl FlowsheetPackage for GergPackage {
+    fn supports_relaxed_flash(&self) -> bool {
+        true
+    }
+
     fn identity(&self) -> &Arc<()> {
         &self.identity
     }
@@ -1132,7 +1317,19 @@ impl FlowsheetPackage for GergPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.tp_with_tolerance(fractions, temperature_k, pressure_pa, 0.0)
+    }
+
+    fn tp_with_tolerance(
+        &self,
+        fractions: &[f64],
+        temperature_k: f64,
+        pressure_pa: f64,
+        tolerance_floor: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::TpRequest.record();
+        let mut options = self.options;
+        options.tp.tolerance = relaxed_tolerance(options.tp.tolerance, tolerance_floor, 1e-7);
         let [lo, hi] = self.temperature_interval();
         if !(lo..=hi).contains(&temperature_k) {
             return Err(CalculationError::OutsideValidityDomain(
@@ -1143,7 +1340,7 @@ impl FlowsheetPackage for GergPackage {
             &self.model.with_fractions(fractions)?,
             Temperature::new(temperature_k)?,
             Pressure::new(pressure_pa)?,
-            self.options.tp,
+            options.tp,
         )?;
         Ok(EquilibriumState::from_tp(result, fractions))
     }
@@ -1164,13 +1361,34 @@ impl FlowsheetPackage for GergPackage {
         enthalpy: f64,
         temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ph_with_tolerance(
+            fractions,
+            pressure_pa,
+            enthalpy,
+            Some(temperature_hint_k),
+            CaloricFlashTolerance::CONFIGURED,
+        )
+    }
+
+    fn ph_with_tolerance(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: Option<f64>,
+        tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PhRequest.record();
+        let mut options = self.options;
+        options.tp.tolerance = relaxed_tolerance(options.tp.tolerance, tolerance.fugacity, 1e-7);
+        options.energy_tolerance =
+            relaxed_tolerance(options.energy_tolerance, tolerance.caloric, 1e-6);
         let result = gerg_ph_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             enthalpy,
-            self.options,
-            temperature_hint_k,
+            options,
+            temperature_hint_k.unwrap_or(f64::NAN),
         )?;
         Ok(EquilibriumState::from_ph(result, fractions))
     }
@@ -1198,13 +1416,34 @@ impl FlowsheetPackage for GergPackage {
         entropy: f64,
         temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ps_with_tolerance(
+            fractions,
+            pressure_pa,
+            entropy,
+            Some(temperature_hint_k),
+            CaloricFlashTolerance::CONFIGURED,
+        )
+    }
+
+    fn ps_with_tolerance(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: Option<f64>,
+        tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PsRequest.record();
+        let mut options = self.options;
+        options.tp.tolerance = relaxed_tolerance(options.tp.tolerance, tolerance.fugacity, 1e-7);
+        options.energy_tolerance =
+            relaxed_tolerance(options.energy_tolerance, tolerance.caloric, 1e-6);
         let result = gerg_ps_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             entropy,
-            self.options,
-            temperature_hint_k,
+            options,
+            temperature_hint_k.unwrap_or(f64::NAN),
         )?;
         Ok(EquilibriumState::from_ps(result, fractions))
     }

@@ -10,7 +10,10 @@ pub use eos_cg::EosCgPackage;
 mod kcl_brine;
 pub use kcl_brine::KclBrinePackage;
 mod flowsheet;
-pub use flowsheet::{FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage, PhaseRole};
+pub use flowsheet::{
+    CaloricFlashTolerance, FlowsheetPackage, GergPackage, MultiphaseEquilibrium, NrtlPackage,
+    PhaseRole,
+};
 mod selection;
 pub mod utility;
 pub use selection::{
@@ -355,8 +358,24 @@ impl CubicPackage {
         temperature_k: f64,
         pressure_pa: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.tp_with_floor(fractions, temperature_k, pressure_pa, 0.0)
+    }
+
+    fn tp_with_floor(
+        &self,
+        fractions: &[f64],
+        temperature_k: f64,
+        pressure_pa: f64,
+        tolerance_floor: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::TpRequest.record();
         self.validate_options()?;
+        let mut options = self.options;
+        options.tp.tolerance = flowsheet::relaxed_tolerance(
+            options.tp.tolerance,
+            tolerance_floor,
+            thermo_solvers::MAX_FLASH_TOLERANCE,
+        );
         if temperature_k < self.options.minimum_temperature_k
             || temperature_k > self.options.maximum_temperature_k
         {
@@ -368,7 +387,7 @@ impl CubicPackage {
             &self.model.with_fractions(fractions)?,
             Temperature::new(temperature_k)?,
             Pressure::new(pressure_pa)?,
-            self.options.tp,
+            options.tp,
         )?;
         Ok(EquilibriumState::from_tp(r, fractions))
     }
@@ -391,13 +410,38 @@ impl CubicPackage {
         enthalpy: f64,
         temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ph_with_floor(
+            fractions,
+            pressure_pa,
+            enthalpy,
+            temperature_hint_k,
+            CaloricFlashTolerance::CONFIGURED,
+        )
+    }
+
+    fn ph_with_floor(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: f64,
+        tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PhRequest.record();
         self.validate_options()?;
+        let mut options = self.options;
+        options.tp.tolerance = flowsheet::relaxed_tolerance(
+            options.tp.tolerance,
+            tolerance.fugacity,
+            thermo_solvers::MAX_FLASH_TOLERANCE,
+        );
+        options.energy_tolerance =
+            flowsheet::relaxed_tolerance(options.energy_tolerance, tolerance.caloric, 1e-6);
         let r = ph_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             enthalpy,
-            self.options,
+            options,
             temperature_hint_k,
         )?;
         Ok(EquilibriumState::from_ph(r, fractions))
@@ -421,13 +465,38 @@ impl CubicPackage {
         entropy: f64,
         temperature_hint_k: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ps_with_floor(
+            fractions,
+            pressure_pa,
+            entropy,
+            temperature_hint_k,
+            CaloricFlashTolerance::CONFIGURED,
+        )
+    }
+
+    fn ps_with_floor(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: f64,
+        tolerance: CaloricFlashTolerance,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PsRequest.record();
         self.validate_options()?;
+        let mut options = self.options;
+        options.tp.tolerance = flowsheet::relaxed_tolerance(
+            options.tp.tolerance,
+            tolerance.fugacity,
+            thermo_solvers::MAX_FLASH_TOLERANCE,
+        );
+        options.energy_tolerance =
+            flowsheet::relaxed_tolerance(options.energy_tolerance, tolerance.caloric, 1e-6);
         let r = ps_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             entropy,
-            self.options,
+            options,
             temperature_hint_k,
         )?;
         Ok(EquilibriumState::from_ps(r, fractions))

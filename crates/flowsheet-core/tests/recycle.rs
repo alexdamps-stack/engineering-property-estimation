@@ -90,6 +90,15 @@ struct CountingPackage {
     reject_next_ph: AtomicBool,
     cool_next_ph: AtomicBool,
     rejected_ph_calls: AtomicUsize,
+    exploratory_heater: Option<ExploratoryHeater>,
+    exploratory_tp_calls: AtomicUsize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ExploratoryHeater {
+    AppearClosed,
+    KeepTemperature,
+    Fail,
 }
 
 impl CountingPackage {
@@ -102,6 +111,8 @@ impl CountingPackage {
             reject_next_ph: false.into(),
             cool_next_ph: false.into(),
             rejected_ph_calls: 0.into(),
+            exploratory_heater: None,
+            exploratory_tp_calls: 0.into(),
         }
     }
 
@@ -111,6 +122,37 @@ impl CountingPackage {
 }
 
 impl FlowsheetPackage for CountingPackage {
+    fn supports_relaxed_flash(&self) -> bool {
+        self.exploratory_heater.is_some()
+    }
+
+    fn tp_with_tolerance(
+        &self,
+        fractions: &[f64],
+        temperature: f64,
+        pressure: f64,
+        tolerance_floor: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
+        assert_eq!(temperature, 350.0, "the fresh feed is tear invariant");
+        assert!(tolerance_floor > 1e-10);
+        self.exploratory_tp_calls.fetch_add(1, Ordering::Relaxed);
+        match self.exploratory_heater.unwrap() {
+            mode @ (ExploratoryHeater::AppearClosed | ExploratoryHeater::KeepTemperature) => {
+                let t = if matches!(mode, ExploratoryHeater::AppearClosed) {
+                    349.0
+                } else {
+                    temperature
+                };
+                let mut state = self.tp(fractions, t, pressure)?;
+                state.convergence.max_ln_fugacity_residual = 1e-7;
+                Ok(state)
+            }
+            ExploratoryHeater::Fail => Err(CalculationError::NonConvergence(
+                "injected exploratory TP failure".into(),
+            )),
+        }
+    }
+
     fn identity(&self) -> &Arc<()> {
         self.inner.identity()
     }
@@ -159,6 +201,112 @@ impl FlowsheetPackage for CountingPackage {
         self.transport_calls.fetch_add(1, Ordering::Relaxed);
         self.inner.transport(phase)
     }
+}
+
+#[test]
+fn apparent_exploratory_closure_requires_a_new_full_tolerance_pass() {
+    let (fs, pkg, feeds, tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let tears = [(tear, start(&pkg, 100.0, 349.0))].into();
+    let mut exploratory = CountingPackage::new(pkg.clone());
+    exploratory.exploratory_heater = Some(ExploratoryHeater::AppearClosed);
+    let full = CountingPackage::new(pkg);
+
+    for solver in RecycleSolver::ALL {
+        let options = RecycleOptions {
+            method: solver.method(),
+            ..Default::default()
+        };
+        let solve = |package: &CountingPackage| {
+            fs.solve_recycles(package, &feeds, &tears, options, |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap()
+        };
+        let baseline = solve(&full);
+        let report = solve(&exploratory);
+        assert_eq!(
+            exploratory.exploratory_tp_calls.swap(0, Ordering::Relaxed),
+            1
+        );
+        assert_eq!(report.performance.work.recycle_passes, 3);
+        assert_eq!(baseline.performance.work.recycle_passes, 2);
+        let convergence = report.recycle.as_ref().unwrap();
+        assert_eq!(convergence.iterations, 3);
+        assert!(convergence.max_scaled_residual <= options.tolerance);
+        assert_eq!(
+            report.streams[&tear].state.as_ref().unwrap().temperature_k,
+            350.0
+        );
+        assert!(
+            report
+                .streams
+                .values()
+                .filter_map(|s| s.state.as_ref())
+                .all(|state| { state.convergence.max_ln_fugacity_residual <= 1e-10 })
+        );
+        let feed = *feeds.keys().next().unwrap();
+        assert_eq!(report.performance.units[&feed].executions, 1);
+        check_recycle_solution(&report, &baseline);
+    }
+}
+
+#[test]
+fn full_pass_refreshes_a_relaxed_tear_before_a_splitter_forwards_it() {
+    let (mut fs, pkg, feeds, tear) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let original_tear = fs.disconnect(tear).unwrap();
+    let splitter = fs.add_unit(UnitKind::Splitter);
+    fs.set_spec(
+        splitter,
+        UnitSpec::Splitter {
+            fraction_to_first: Some(0.5),
+        },
+    );
+    let tear = fs
+        .connect(original_tear.from, PortRef::new(splitter, 0))
+        .unwrap();
+    fs.connect(PortRef::new(splitter, 1), original_tear.to)
+        .unwrap();
+    let product = fs.add_unit(UnitKind::Product);
+    let product = fs
+        .connect(PortRef::new(splitter, 2), PortRef::new(product, 0))
+        .unwrap();
+
+    let mut package = CountingPackage::new(pkg.clone());
+    package.exploratory_heater = Some(ExploratoryHeater::KeepTemperature);
+    let report = fs
+        .solve_recycles(
+            &package,
+            &feeds,
+            &[(tear, start(&pkg, 200.0 / 3.0, 349.0))].into(),
+            RecycleOptions {
+                method: RecycleMethod::DirectSubstitution,
+                ..Default::default()
+            },
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
+    assert_eq!(package.exploratory_tp_calls.load(Ordering::Relaxed), 2);
+    assert_eq!(report.recycle.as_ref().unwrap().iterations, 3);
+    let state = report.streams[&product].state.as_ref().unwrap();
+    assert!((state.temperature_k - 350.0).abs() <= 2e-6);
+    assert!(state.convergence.max_ln_fugacity_residual <= 1e-10);
+}
+
+#[test]
+fn failed_exploratory_pass_retries_with_the_full_tolerance_map() {
+    let (fs, pkg, feeds, _) = network(CubicVariant::PengRobinson, 0.5, 1.0);
+    let mut exploratory = CountingPackage::new(pkg.clone());
+    exploratory.exploratory_heater = Some(ExploratoryHeater::Fail);
+    let baseline = fs
+        .solve_network(&CountingPackage::new(pkg), &feeds)
+        .unwrap();
+    let report = fs.solve_network(&exploratory, &feeds).unwrap();
+    assert_eq!(exploratory.exploratory_tp_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        report.performance.work.recycle_passes,
+        baseline.performance.work.recycle_passes + 1
+    );
+    check_recycle_solution(&report, &baseline);
 }
 
 #[test]
