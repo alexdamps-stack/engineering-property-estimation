@@ -3270,6 +3270,19 @@ fn key_with_modifiers(h: &mut Harness<FlowsheetApp>, key: Key, modifiers: Modifi
     h.step();
 }
 
+// Keep the worker at a progress notification until the returned sender drops.
+// The detached context keeps its repaint observer off the harness thread.
+fn start_held_solve(h: &mut Harness<FlowsheetApp>) -> std::sync::mpsc::Sender<()> {
+    let repaint = egui::Context::default();
+    let (release, hold) = std::sync::mpsc::channel();
+    let hold = std::sync::Mutex::new(hold);
+    repaint.set_repaint_observer(move |_| {
+        let _ = hold.lock().unwrap().recv();
+    });
+    h.state_mut().editor_mut().start_solve(Some(repaint));
+    release
+}
+
 #[test]
 fn menu_bar_arrows_move_between_triggers_and_open_menus() {
     use egui::accesskit::{HasPopup, Role};
@@ -9126,7 +9139,7 @@ fn canvas_escape_gives_popup_drag_and_selection_priority_over_solve() {
     assert!(h.state().editor().drag.is_none());
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(unit)));
 
-    h.state_mut().editor_mut().start_solve(None);
+    let _hold = start_held_solve(&mut h);
     key(&mut h, Key::Escape);
     assert_eq!(h.state().editor().selection, None);
     assert!(h.state().editor().is_solving());
@@ -15106,12 +15119,11 @@ fn cancel_stops_a_running_solve_without_changing_results() {
     use egui::accesskit::{Live, Role};
     use egui_kittest::kittest::NodeT;
 
-    // Keep the solve running across the two UI frames needed to click Cancel.
     let mut h = harness(
         FlowsheetApp::with_recycle_demonstration(),
         egui::Theme::Dark,
     );
-    h.state_mut().editor_mut().start_solve(None);
+    let _hold = start_held_solve(&mut h);
     h.step();
     assert!(h.state().editor().is_solving());
     let status = h
