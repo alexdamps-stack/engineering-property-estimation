@@ -21,6 +21,7 @@ pub(crate) mod presentation;
 mod project;
 mod pump_sizing;
 mod reaction;
+mod solids_method;
 mod spec;
 mod stream;
 mod stream_rows;

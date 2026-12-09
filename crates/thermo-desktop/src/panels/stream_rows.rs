@@ -22,7 +22,7 @@ impl StreamRowKey {
             Self::From => "From".into(),
             Self::To => "To".into(),
             Self::Status => "Status".into(),
-            Self::Property(property) => property.label().into(),
+            Self::Property(property) => property.table_label().into(),
             Self::Fraction(name) => format!("x {name}"),
         }
     }
@@ -116,9 +116,15 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
             }
             let components = component_names(ed);
             let preferences = &mut ed.stream_table_rows;
-            for key in StreamTableRows::defaults(&components) {
+            let rows = StreamTableRows::defaults(&components)
+                .map(|key| (key, true))
+                .chain(
+                    StreamProperty::PARTICLE_MASS_ROWS
+                        .map(|property| (StreamRowKey::Property(property), false)),
+                );
+            for (key, visible) in rows {
                 if !preferences.0.iter().any(|choice| choice.key == key) {
-                    preferences.0.push(RowChoice { key, visible: true });
+                    preferences.0.push(RowChoice { key, visible });
                 }
             }
             let positions = preferences
@@ -144,6 +150,9 @@ pub(super) fn rows_menu(ui: &mut Ui, ed: &mut Editor) {
                                 })
                                 .inner;
                             crate::dialog_focus::initial(ui, &checkbox, &mut focus_first);
+                            if checkbox.gained_focus() {
+                                checkbox.scroll_to_me(None);
+                            }
                             for (button, direction, neighbor) in [
                                 ("Up", "up", position.checked_sub(1)),
                                 ("Down", "down", Some(position + 1)),
@@ -248,6 +257,10 @@ mod tests {
                 key: StreamRowKey::Property(StreamProperty::Temperature),
                 visible: true,
             },
+            RowChoice {
+                key: StreamRowKey::Property(StreamProperty::FreeCarrierMassFlow),
+                visible: true,
+            },
         ]);
         let separator = ed.display().decimal().csv_separator();
         assert_eq!(separator, ';');
@@ -293,5 +306,8 @@ mod tests {
         assert_eq!(rows[3][2], "321,1234567890123");
         assert!(rows[3][6].replace(',', ".").parse::<f64>().is_ok());
         assert_eq!(rows[3][9], "");
+        assert_eq!(&rows[4][..2], &["Free-carrier mass flow", "kg/s"]);
+        assert!(rows[4][6].replace(',', ".").parse::<f64>().is_ok());
+        assert_eq!(rows[4][9], "");
     }
 }

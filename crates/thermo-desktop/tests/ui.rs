@@ -4245,6 +4245,115 @@ fn command_search_lists_layout_presets_and_reset() {
 }
 
 #[test]
+fn example_picker_opens_bundled_cases_and_saves_an_independent_copy() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::default(), egui::Theme::Light);
+    open_menu_path(&mut h, &["File"]);
+    h.get_by_role_and_label(Role::MenuItem, "Open example…")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Dialog, "Open example");
+    h.get_by_label_contains("In Dispatch routing");
+    h.get_by_label_contains("99.588 mol%");
+    h.get_by_role_and_label(Role::Link, "Read the full evidence");
+    key(&mut h, Key::Escape);
+
+    for (case, expected, target) in [
+        (
+            "Methanol synthesis and dispatch",
+            "99.588 mol%",
+            "Dispatch routing",
+        ),
+        ("Kerosene finishing", "48.44 t/h", "Interface cut"),
+        ("Calcium looping", "95.102%", "Hydrogen supply"),
+        (
+            "KCl brine crystallizer",
+            "0.01295 kg/s",
+            "Isothermal KCl crystallizer",
+        ),
+    ] {
+        open_command_search(&mut h);
+        search_for(&mut h, "open example");
+        h.get_by_role_and_label(Role::ListItem, "Open example…");
+        key(&mut h, Key::Enter);
+        h.run();
+        dropdown_trigger(&h, "Case").focus();
+        key(&mut h, Key::Enter);
+        h.get_by_role_and_label(Role::ListBoxOption, case)
+            .click_accesskit();
+        h.run();
+        h.get_by_label_contains(expected);
+        if case == "Kerosene finishing" {
+            dropdown_trigger(&h, "Operating mode").focus();
+            key(&mut h, Key::Enter);
+            h.get_by_role_and_label(Role::ListBoxOption, "Skid-priority finishing")
+                .click_accesskit();
+            h.run();
+            h.get_by_label_contains("46.89 t/h");
+        }
+        h.get_by_role_and_label(Role::Button, "Open selected example")
+            .focus();
+        key(&mut h, Key::Enter);
+        h.run();
+        let ed = h.state().editor();
+        assert!(ed.path.is_none());
+        assert!(!ed.is_modified());
+        assert!(ed.fs.units().any(|unit| unit.name == target));
+    }
+
+    let saved = std::env::temp_dir().join(format!(
+        "thermo-ui-bundled-example-{}.flowsheet.json",
+        std::process::id(),
+    ));
+    h.state_mut().editor_mut().save_to(&saved).unwrap();
+    let copy = FlowsheetApp::with_file(saved.clone());
+    std::fs::remove_file(saved).unwrap();
+    assert!(
+        copy.editor()
+            .fs
+            .units()
+            .any(|unit| unit.name == "Isothermal KCl crystallizer")
+    );
+    assert!(copy.editor().path.is_some());
+}
+
+#[test]
+fn example_picker_controls_fit_in_each_theme_at_large_interface_scale() {
+    use egui::accesskit::Role;
+
+    for theme in [
+        "LightClassic",
+        "DarkClassic",
+        "Blueprint",
+        "DraftingPaper",
+        "HighContrast",
+    ] {
+        let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), theme.into())]));
+        let app = FlowsheetApp::default().with_saved_workspace_layout(Some(&storage));
+        let mut h = harness_at_scale(app, egui::Theme::Light, vec2(800.0, 500.0), 2.0);
+        open_command_search(&mut h);
+        search_for(&mut h, "open example");
+        key(&mut h, Key::Enter);
+        h.run();
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Open example");
+        let case = dropdown_trigger(&h, "Case");
+        assert!(case.is_focused(), "{theme}");
+        let viewport = h.ctx.content_rect();
+        assert!(viewport.contains_rect(case.rect()), "{theme}: Case");
+        for label in ["Cancel", "Open selected example"] {
+            let button = dialog.get_by_role_and_label(Role::Button, label);
+            assert!(viewport.contains_rect(button.rect()), "{theme}: {label}");
+        }
+        key(&mut h, Key::Escape);
+        assert!(
+            h.query_by_role_and_label(Role::Dialog, "Open example")
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn canvas_only_toggle_matches_menu_search_and_f11() {
     use egui::accesskit::Role;
 
@@ -14605,6 +14714,17 @@ fn kcl_crystallizer_opens_solves_saves_and_resolves_in_desktop() {
     let mut reopened = harness(app, egui::Theme::Light);
     std::fs::remove_file(saved).unwrap();
     reopened.get_by_label("Mother liquor KCl mass fraction");
+    reopened
+        .get_by_role_and_label(
+            egui::accesskit::Role::DisclosureTriangle,
+            "Method, evidence and duty basis",
+        )
+        .click_accesskit();
+    reopened.run();
+    reopened.get_by_label_contains("Already-cooled binary KCl brine");
+    reopened.get_by_label_contains("geometric volume allocation");
+    reopened.get_by_label_contains("Isothermal precipitation duty");
+    reopened.get_by_role_and_label(egui::accesskit::Role::Link, "Read the method guide");
     assert_eq!(
         reopened.state().editor().results.as_ref().unwrap().units[&unit].crystallization,
         Some(result)
@@ -14662,6 +14782,26 @@ fn solids_and_legacy_examples_reopen_current_and_resolve_in_desktop() {
         );
         assert_eq!(loaded.results.unwrap().solved_at_unix_s, 1, "{name}");
         assert_eq!(editor.count_stale(), 0, "{name}");
+        if name == "calcium-looping-explicit-standard.flowsheet.json" {
+            use egui::accesskit::Role;
+
+            let carbonator = editor
+                .fs
+                .units()
+                .find(|unit| unit.kind == UnitKind::Carbonator)
+                .unwrap()
+                .id;
+            editor.select(Some(Selection::Unit(carbonator)));
+            reopened.run();
+            reopened
+                .get_by_role_and_label(Role::DisclosureTriangle, "Method, evidence and duty basis")
+                .click_accesskit();
+            reopened.run();
+            reopened.get_by_label_contains("0.8–2 bar absolute");
+            reopened.get_by_label_contains("utilization and calcination conversion are prescribed");
+            reopened.get_by_label_contains("Sorbent ageing and attrition are omitted");
+            reopened.get_by_role_and_label(Role::Link, "Read the method guide");
+        }
         key(&mut reopened, Key::F5);
         finish_solve(&mut reopened);
         let editor = reopened.state_mut().editor_mut();
@@ -17731,6 +17871,35 @@ fn snapshot_project_properties_reference_data() {
 }
 
 #[test]
+fn reference_data_identifies_terminal_property_families() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    h.get_by_role_and_label(Role::Tab, "Properties").click();
+    h.run();
+    select_property_section(&mut h, "Reference data");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Pure-component database")
+        .click();
+    h.run();
+    for (component, source) in [
+        ("ammonia", "ChemSep v8.3 via DWSIM"),
+        ("1-dodecene", "PSRK Revision 4 appendix"),
+    ] {
+        dropdown_trigger(&h, "Canonical ID").click();
+        h.run();
+        h.get_by_role_and_label(Role::ListBoxOption, component)
+            .click_accesskit();
+        h.run();
+        h.get_by_label_contains(source);
+        h.get_by_label_contains("Terminal extract revision · 2026-12-07.1");
+        h.get_by_label_contains("NASA7 · simulator range 200–1000 K");
+        h.get_by_label_contains("Poling polynomial cp/R · source fit");
+        h.get_by_label_contains("Yaws, Thermophysical Properties");
+        h.get_by_label_contains("unavailable in this extract");
+    }
+}
+
+#[test]
 fn eos_cg_properties_distinguishes_roster_scope_and_missing_pure_data() {
     use egui::accesskit::Role;
     use flowsheet_project::{PackageChoice, PackageSelection};
@@ -18151,6 +18320,68 @@ fn stream_inspector_and_table_use_localized_molar_readings() {
 }
 
 #[test]
+fn stream_table_exports_selectable_solids_and_carrier_mass_bases() {
+    use egui::accesskit::Role;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests/calcium-looping-purge-standard.flowsheet.json");
+    let mut app = FlowsheetApp::with_file(path);
+    solve_now(&mut app);
+    app.editor_mut().units = thermo_desktop::units::DisplayUnits::Si;
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_label("Rows").focus();
+    key(&mut h, Key::Enter);
+    for label in [
+        "Dry-solids mass flow",
+        "Retained-liquid mass flow",
+        "Free-carrier mass flow",
+    ] {
+        h.get_by_role_and_label(Role::CheckBox, label).focus();
+        key(&mut h, Key::Space);
+    }
+    key(&mut h, Key::Escape);
+    h.get_by_role_and_label(Role::RowHeader, "Total mass flow");
+    h.get_by_role_and_label(Role::RowHeader, "Free-carrier mass flow");
+    let tsv = thermo_desktop::panels::stream_table_tsv(h.state_mut().editor_mut());
+    let value = |quantity: &str, stream: &str, units: &str| {
+        let mut lines = tsv.lines();
+        let column = lines
+            .next()
+            .unwrap()
+            .split('\t')
+            .position(|name| name == stream)
+            .unwrap();
+        let row: Vec<_> = lines
+            .find(|line| line.split('\t').next() == Some(quantity))
+            .unwrap()
+            .split('\t')
+            .collect();
+        assert_eq!(row[1], units);
+        row[column].parse::<f64>().unwrap()
+    };
+    for stream in ["Filter cake", "Purge slurry", "Fresh CaO makeup"] {
+        let total = value("Total mass flow", stream, "kg/s");
+        let dry = value("Dry-solids mass flow", stream, "kg/s");
+        let retained = value("Retained-liquid mass flow", stream, "kg/s");
+        let carrier = value("Free-carrier mass flow", stream, "kg/s");
+        assert!(dry > 0.0);
+        assert!((dry + retained + carrier - total).abs() < 1e-12);
+    }
+    assert!(value("Retained-liquid mass flow", "Filter cake", "kg/s") > 0.0);
+    assert!(value("Free-carrier mass flow", "Purge slurry", "kg/s") > 0.0);
+    assert_eq!(
+        value("Free-carrier mass flow", "Fresh CaO makeup", "kg/s"),
+        0.0
+    );
+    assert_eq!(
+        value("Free-carrier molar flow", "Fresh CaO makeup", "mol/s"),
+        0.0
+    );
+}
+
+#[test]
 fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
     use egui::accesskit::{Action, Role};
     use egui_kittest::kittest::NodeT;
@@ -18360,8 +18591,8 @@ fn stream_table_announces_missing_stale_and_failed_results() {
     for row in [
         "Temperature",
         "Pressure",
-        "Molar flow",
-        "Mass flow",
+        "Free-carrier molar flow",
+        "Total mass flow",
         "Vapor mole fraction",
         "Molar enthalpy",
         "Molar entropy",
@@ -18621,21 +18852,21 @@ fn result_tables_keep_small_nonzero_readings_visible_across_units() {
     h.run();
     h.get_by_role_and_label(
         Role::GridCell,
-        "Stream A, Molar flow, 12300 kmol/h. Current result",
+        "Stream A, Free-carrier molar flow, 12300 kmol/h. Current result",
     );
     h.get_by_role_and_label(
         Role::GridCell,
-        "Stream B, Molar flow, 1,20e0 kmol/h. Current result",
+        "Stream B, Free-carrier molar flow, 1,20e0 kmol/h. Current result",
     );
     h.get_by_role_and_label(
         Role::GridCell,
-        "Stream mix, Molar flow, 0 kmol/h. Current result",
+        "Stream mix, Free-carrier molar flow, 0 kmol/h. Current result",
     );
     h.get_by_label("Copy").click();
     h.step();
     assert!(h.output().platform_output.commands.iter().any(|command| {
         matches!(command, egui::OutputCommand::CopyText(text)
-            if text.contains("Molar flow\tkmol/h\t12345\t1,2\t0\t") && text.contains("Status\t\tSolved"))
+            if text.contains("Free-carrier molar flow\tkmol/h\t12345\t1,2\t0\t") && text.contains("Status\t\tSolved"))
     }));
     h.run();
 
@@ -18676,7 +18907,7 @@ fn result_tables_keep_small_nonzero_readings_visible_across_units() {
     h.run();
     h.get_by_role_and_label(
         Role::GridCell,
-        "Stream B, Molar flow, 3,33e-1 mol/s. Current result",
+        "Stream B, Free-carrier molar flow, 3,33e-1 mol/s. Current result",
     );
 }
 

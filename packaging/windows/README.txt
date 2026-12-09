@@ -9,8 +9,11 @@ Start
 -----
 - Start menu: "Property Estimation Flowsheet" opens an empty editor.
 - File > New project: add components from the database, then choose a property model.
-- File > Open: select demonstration.flowsheet.json or recycle.flowsheet.json
-  from the examples folder next to this README. Use Save as to keep your own copy.
+- File > Open example (also available from Ctrl+K) includes reacting, fuel,
+  calcium and KCl cases. The picker shows a short exercise for each case and
+  works offline. Use Save as to keep your own copy.
+- Use File > Open to browse the examples folder next to this README. It includes
+  the case files, the demonstration and recycle projects, and the stress-test guide.
 - F5 solves in the background; Cancel (Esc) stops a running calculation.
 - Ctrl+S saves a versioned *.flowsheet.json project file; Ctrl+O opens one.
 

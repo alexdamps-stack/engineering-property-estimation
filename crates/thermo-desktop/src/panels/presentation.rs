@@ -15,6 +15,9 @@ pub(super) enum StreamProperty {
     Pressure,
     MolarFlow,
     MassFlow,
+    DrySolidsMassFlow,
+    RetainedLiquidMassFlow,
+    FreeCarrierMassFlow,
     VaporFraction,
     MolarEnthalpy,
     MolarEntropy,
@@ -31,6 +34,20 @@ impl StreamProperty {
         StreamProperty::MolarEnthalpy,
         StreamProperty::MolarEntropy,
     ];
+
+    pub(super) const PARTICLE_MASS_ROWS: [Self; 3] = [
+        Self::DrySolidsMassFlow,
+        Self::RetainedLiquidMassFlow,
+        Self::FreeCarrierMassFlow,
+    ];
+
+    pub(super) fn table_label(self) -> &'static str {
+        match self {
+            Self::MolarFlow => "Free-carrier molar flow",
+            Self::MassFlow => "Total mass flow",
+            _ => self.label(),
+        }
+    }
 
     /// Flow rows of the stream properties panel, shown for every result.
     pub(super) const PANEL_FLOWS: [StreamProperty; 2] =
@@ -53,6 +70,9 @@ impl StreamProperty {
             StreamProperty::Pressure => "Pressure",
             StreamProperty::MolarFlow => "Molar flow",
             StreamProperty::MassFlow => "Mass flow",
+            StreamProperty::DrySolidsMassFlow => "Dry-solids mass flow",
+            StreamProperty::RetainedLiquidMassFlow => "Retained-liquid mass flow",
+            StreamProperty::FreeCarrierMassFlow => "Free-carrier mass flow",
             StreamProperty::VaporFraction => "Vapor mole fraction",
             StreamProperty::MolarEnthalpy => "Molar enthalpy",
             StreamProperty::MolarEntropy => "Molar entropy",
@@ -65,7 +85,10 @@ impl StreamProperty {
             StreamProperty::Temperature => Quantity::Temperature,
             StreamProperty::Pressure => Quantity::Pressure,
             StreamProperty::MolarFlow => Quantity::MolarFlow,
-            StreamProperty::MassFlow => Quantity::MassFlow,
+            Self::MassFlow
+            | Self::DrySolidsMassFlow
+            | Self::RetainedLiquidMassFlow
+            | Self::FreeCarrierMassFlow => Quantity::MassFlow,
             StreamProperty::VaporFraction => Quantity::Fraction,
             StreamProperty::MolarEnthalpy => Quantity::MolarEnthalpy,
             StreamProperty::MolarEntropy => Quantity::MolarEntropy,
@@ -89,6 +112,28 @@ impl StreamProperty {
             StreamProperty::Pressure => state.map(|s| s.pressure_pa),
             StreamProperty::MolarFlow => Some(r.molar_flow_mol_s),
             StreamProperty::MassFlow => Some(r.mass_flow_kg_s),
+            Self::DrySolidsMassFlow => Some(
+                r.particle_populations
+                    .iter()
+                    .map(|p| p.dry_mass_flow_kg_s)
+                    .sum(),
+            ),
+            Self::RetainedLiquidMassFlow => Some(
+                r.particle_populations
+                    .iter()
+                    .map(|p| p.retained_mass_flow_kg_s)
+                    .sum(),
+            ),
+            Self::FreeCarrierMassFlow if r.molar_flow_mol_s == 0.0 => Some(0.0),
+            Self::FreeCarrierMassFlow => {
+                // Use the same grouping as MaterialStream::mass_flow_kg_s.
+                let particle_mass: f64 = r
+                    .particle_populations
+                    .iter()
+                    .map(|p| p.dry_mass_flow_kg_s + p.retained_mass_flow_kg_s)
+                    .sum();
+                Some(r.mass_flow_kg_s - particle_mass)
+            }
             StreamProperty::VaporFraction => state.and_then(|s| s.vapor_fraction),
             StreamProperty::MolarEnthalpy => state.map(|s| s.enthalpy_j_mol),
             StreamProperty::MolarEntropy => state.map(|s| s.entropy_j_mol_k),

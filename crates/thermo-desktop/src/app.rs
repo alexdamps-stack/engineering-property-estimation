@@ -37,6 +37,7 @@ use crate::ui_style;
 use crate::workspace_layout::{LayoutPreset, WorkspaceLayout};
 
 pub(crate) mod commands;
+mod examples;
 mod toolbar;
 use commands::{CommandDialog, CommandId, CsvSeparator};
 mod palette;
@@ -56,6 +57,7 @@ pub const DIALOG_INTERACTIONS: &str = "explicit synthetic zero-kij approximation
 enum Pending {
     CreateProject(PackageSelection),
     Open,
+    OpenExample(&'static examples::Mode),
     Close,
 }
 
@@ -117,6 +119,7 @@ pub struct FlowsheetApp {
     canvas_dialog: Option<CanvasDialog>,
     command_dialog: Option<CommandDialog>,
     search_dialog: Option<commands::SearchDialog>,
+    example_picker: Option<examples::ExamplePicker>,
     properties_section: PropertiesSection,
     reveal_properties_section: bool,
     allow_close: bool,
@@ -241,6 +244,25 @@ impl FlowsheetApp {
                     self.open_project_path(&path);
                 }
             }
+            Pending::OpenExample(mode) => match mode.project() {
+                Ok(project) => {
+                    self.editor.load_project(project);
+                    let saved = self
+                        .editor
+                        .to_project()
+                        .and_then(|project| project.to_json().ok());
+                    self.editor.set_saved(saved);
+                    self.reset_after_open();
+                    self.set_project_feedback(
+                        FeedbackAction::Open,
+                        format!("Opened bundled example. {}.", mode.name()),
+                        false,
+                    );
+                }
+                Err(error) => {
+                    self.set_project_feedback(FeedbackAction::Open, error.to_string(), true)
+                }
+            },
             Pending::Close => self.allow_close = true,
         }
     }
@@ -248,17 +270,21 @@ impl FlowsheetApp {
     fn open_project_path(&mut self, path: &Path) {
         match self.editor.open_path(path) {
             Ok(()) => {
-                self.clear_project_feedback();
+                self.reset_after_open();
                 self.collect_editor_feedback();
-                self.reaction_editor = panels::ReactionEditor::default();
-                self.project_setup = None;
-                self.component_editor = None;
-                self.model_editor = None;
-                self.model_builder = None;
-                self.workspace_tab = WorkspaceTab::Flowsheet;
             }
             Err(error) => self.set_project_feedback(FeedbackAction::Open, error, true),
         }
+    }
+
+    fn reset_after_open(&mut self) {
+        self.clear_project_feedback();
+        self.reaction_editor = panels::ReactionEditor::default();
+        self.project_setup = None;
+        self.component_editor = None;
+        self.model_editor = None;
+        self.model_builder = None;
+        self.workspace_tab = WorkspaceTab::Flowsheet;
     }
 
     fn clear_project_feedback(&mut self) {
@@ -421,6 +447,7 @@ impl FlowsheetApp {
                 .search_dialog
                 .as_ref()
                 .is_some_and(commands::SearchDialog::is_open)
+            || self.example_picker.is_some()
     }
 
     fn editing_project_properties(&self) -> bool {
@@ -485,6 +512,7 @@ impl eframe::App for FlowsheetApp {
             self.canvas_dialog = None;
             self.command_dialog = None;
             self.search_dialog = None;
+            self.example_picker = None;
             self.preferences_window = None;
             self.component_editor = None;
             self.model_editor = None;
@@ -617,6 +645,16 @@ impl eframe::App for FlowsheetApp {
             && dialog.show(&ctx, &mut self.editor)
         {
             self.command_dialog = None;
+        }
+        if let Some(picker) = &mut self.example_picker
+            && let Some(choice) = picker.show(&ctx)
+        {
+            let opener = picker.opener;
+            self.example_picker = None;
+            if let Some(mode) = choice {
+                self.request(Pending::OpenExample(mode), opener);
+            }
+            dialog_focus::restore(&ctx, opener);
         }
         commands::show_search(self, &ctx);
         if self.inventory_control_open
@@ -1253,7 +1291,7 @@ impl FlowsheetApp {
                 };
                 match menu {
                     Menu::File => {
-                        rows(ui, &[New, Open, Save, SaveAs]);
+                        rows(ui, &[New, Open, OpenExample, Save, SaveAs]);
                         ui.separator();
                         rows(ui, &[Preferences, Exit]);
                     }
