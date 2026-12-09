@@ -84,7 +84,14 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
     const DRYER: [PortSpec; 4] = contact("wet solids", "gas in", "dry solids", "gas out");
     const WASHER: [PortSpec; 4] = contact("solids in", "wash in", "solids out", "wash out");
     const DUTY: [PortSpec; 1] = [PortSpec::energy_inlet("duty")];
-    const POWER: [PortSpec; 1] = [PortSpec::energy_inlet("power")];
+    const CENTRIFUGE_POWER: [PortSpec; 1] = [PortSpec::energy_inlet("power")
+        .unavailable("The specified cake separation method does not calculate centrifuge power")];
+    const ESP_POWER: [PortSpec; 1] = [PortSpec::energy_inlet("power").unavailable(
+        "The specified grade efficiency and pressure drop method does not calculate ESP power",
+    )];
+    const CRUSHER_POWER: [PortSpec; 1] = [PortSpec::energy_inlet("power").unavailable(
+        "The breakage matrix and calibrated jaw gradation methods do not calculate crusher power",
+    )];
     const LOOP_GASES: [PortSpec; 3] = split("stack gas", "recovered CO₂");
     const LOOP_HEAT: [PortSpec; 3] = [
         PortSpec::energy_outlet("carbonator heat"),
@@ -117,16 +124,16 @@ pub(crate) fn info(kind: UnitKind) -> KindInfo {
         UnitKind::RotaryFilter => solids("Rotary vacuum filter", "F", &FILTER, &[], 201),
         UnitKind::SolidsSeparator => solids("Solids separator", "SS", &SEPARATOR, &[], 202),
         UnitKind::Crystallizer => solids("Crystallizer", "CR", &CRYSTALLIZER, &DUTY, 203),
-        UnitKind::Centrifuge => solids("Centrifuge", "CF", &CENTRIFUGE, &POWER, 204),
+        UnitKind::Centrifuge => solids("Centrifuge", "CF", &CENTRIFUGE, &CENTRIFUGE_POWER, 204),
         UnitKind::ElectrostaticPrecipitator => solids(
             "Electrostatic precipitator",
             "ESP",
             &GAS_SOLIDS,
-            &POWER,
+            &ESP_POWER,
             205,
         ),
         UnitKind::VenturiScrubber => solids("Venturi scrubber", "VS", &VENTURI, &DUTY, 206),
-        UnitKind::Crusher => solids("Crusher", "CRU", &SINGLE, &POWER, 207),
+        UnitKind::Crusher => solids("Crusher", "CRU", &SINGLE, &CRUSHER_POWER, 207),
         UnitKind::Screen => solids("Screen", "SCR", &SCREEN, &[], 208),
         UnitKind::Dryer => solids("Dryer", "DR", &DRYER, &DUTY, 209),
         UnitKind::Granulator => solids("Granulator", "GR", &SINGLE, &[], 210),

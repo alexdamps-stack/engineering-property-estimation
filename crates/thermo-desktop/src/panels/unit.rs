@@ -31,7 +31,7 @@ use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
 use super::inspector::{Section, Sections};
 use super::messages::{Message, MessageTarget};
-use super::presentation::{ReactorTable, ReactorTables, StreamProperty};
+use super::presentation::{ReactorTable, ReactorTables, material_readout};
 use super::reaction::{Chemistry, extent_form, inerts_form, set_picker, yields_form};
 use super::spec::{
     FieldLookup, adjustable_quantity, columns, difference_quantity, measurement_quantity,
@@ -292,14 +292,17 @@ pub(super) fn unit_properties(
                     };
                     ui.label(label);
                     let endpoint = PortRef::new(id, i);
-                    match ed.fs.stream_at(endpoint) {
-                        Some(s) => {
+                    match (ed.fs.stream_at(endpoint), port.unavailable_reason) {
+                        (Some(s), _) => {
                             let sid = s.id;
                             if ui.link(s.name.clone()).clicked() {
                                 selected_link = Some(Selection::Stream(sid));
                             }
                         }
-                        None if port.medium == PortMedium::Energy => {
+                        (None, Some(reason)) => {
+                            ui.label(format!("Unavailable. {reason}."));
+                        }
+                        (None, None) if port.medium == PortMedium::Energy => {
                             let label = if updated.spec.requires_connection(port) {
                                 "Required · connect energy…"
                             } else {
@@ -316,10 +319,10 @@ pub(super) fn unit_properties(
                                 ));
                             }
                         }
-                        None if port.optional => {
+                        (None, None) if port.optional => {
                             ui.label(RichText::new("optional, not connected").weak());
                         }
-                        None => {
+                        (None, None) => {
                             ui.label(RichText::new("not connected").color(theme.warning));
                         }
                     }
@@ -1508,25 +1511,30 @@ fn unit_results(ui: &mut Ui, ed: &mut Editor, id: UnitId, status: ItemStatus, fp
                             continue;
                         };
                         let result = ed.stream_presentation(s.id, fps);
-                        let Some(sr) = result.material else {
+                        let Some(status) = result.status else {
                             continue;
                         };
-                        let st = result.status == Some(ItemStatus::Stale) || stale;
+                        let st = status == ItemStatus::Stale;
                         result_value(ui, format!("{} ({})", port.label(), s.name), st);
-                        if sr.state.is_some() {
+                        if let Some(readout) = material_readout(&result) {
                             ui.vertical(|ui| {
-                                for property in [
-                                    StreamProperty::Temperature,
-                                    StreamProperty::Pressure,
-                                    StreamProperty::MolarFlow,
-                                ] {
-                                    if let Some(value) = property.si_value(sr) {
+                                for &property in readout.properties {
+                                    if let Some(value) = property.si_value(readout.material) {
                                         quantity_readout(ui, u, property.quantity(), value, st);
                                     }
                                 }
+                                if let Some(detail) = readout.detail {
+                                    result_value(ui, RichText::new(detail).weak(), st);
+                                }
                             });
                         } else {
-                            ui.label(RichText::new("no flow (absent phase)").weak());
+                            let (_, label, color) = status_style(status, &theme);
+                            ui.vertical(|ui| {
+                                ui.colored_label(color, label);
+                                if let Some(reason) = result.diagnostic {
+                                    ui.label(reason);
+                                }
+                            });
                         }
                         ui.end_row();
                     }

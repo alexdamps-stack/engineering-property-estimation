@@ -307,6 +307,69 @@ fn dryer_matches_water_evaporation_and_independent_latent_heat() {
 }
 
 #[test]
+fn legacy_centrifuge_power_link_loads_without_a_duty_and_blocks_solving() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/stress-tests/calcium-looping-purge-standard.flowsheet.json");
+    let mut project = Project::load(&path).unwrap();
+    project.results = Some(solve(&project));
+    let source = project.flowsheet.add_unit(UnitKind::EnergySource);
+    let base = project.flowsheet.unit(UnitId(32)).unwrap();
+    assert_eq!(base.kind, UnitKind::Centrifuge);
+    let mut file: serde_json::Value = serde_json::from_str(&project.to_json().unwrap()).unwrap();
+    file["streams"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": 999,
+            "name": "Legacy centrifuge power",
+            "from": {"unit": source.0, "port": 0},
+            "to": {"unit": base.id.0, "port": 3},
+        }));
+    file["results"]["energy_streams"]["999"] = serde_json::json!({
+        "fingerprint": "0000000000000000",
+        "duty_w": 0.0,
+    });
+
+    let mut loaded = Project::from_json(&file.to_string()).unwrap();
+    let legacy = StreamId(999);
+    assert!(loaded.flowsheet.stream(legacy).is_some());
+    assert!(
+        !loaded
+            .results
+            .as_ref()
+            .unwrap()
+            .energy_streams
+            .contains_key(&legacy)
+    );
+    let diagnostics = loaded.flowsheet.recycle_diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let message = &diagnostics[0].message;
+    assert!(
+        message.contains("specified cake separation method"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Disconnect energy stream Legacy centrifuge power"),
+        "{message}"
+    );
+
+    let error = solve_project(
+        &loaded,
+        &loaded.package.prepare().unwrap(),
+        |_| panic!("The legacy link must block solving before calculation starts"),
+        0,
+    )
+    .unwrap_err();
+    assert!(error.message.contains(message), "{error:?}");
+
+    loaded.flowsheet.remove_unit(source);
+    let solved = solve(&loaded);
+    assert!(solved.units[&base.id].solids_separation.is_some());
+    assert!(!solved.energy_streams.contains_key(&legacy));
+    assert!(solved.units[&UnitId(39)].duty_w > 0.0);
+}
+
+#[test]
 fn reacting_purge_projects_close_and_meet_grades_at_three_rates() {
     for (mode, co_grade, cake_water_limit, hydro_capture) in
         [("standard", 0.98, 0.14, 0.94), ("tight", 0.99, 0.03, 0.98)]

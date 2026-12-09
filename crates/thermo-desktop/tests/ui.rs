@@ -3970,6 +3970,63 @@ fn canvas_only_toggle_matches_menu_search_and_f11() {
 }
 
 #[test]
+fn connect_dialog_explains_unavailable_solids_power_in_each_theme() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    for (kind, name) in [
+        (UnitKind::Centrifuge, "Centrifuge"),
+        (UnitKind::ElectrostaticPrecipitator, "ESP"),
+        (UnitKind::Crusher, "Crusher"),
+        (UnitKind::Dryer, "Dryer"),
+        (UnitKind::Crystallizer, "Crystallizer"),
+    ] {
+        let ed = app.editor_mut();
+        let id = ed.add_unit_at(kind, egui::pos2(430.0, 350.0));
+        ed.fs.rename_unit(id, name);
+    }
+    app.editor_mut().select(None);
+    let mut h = harness(app, egui::Theme::Light);
+    for theme in [
+        "Light Classic",
+        "Dark Classic",
+        "Blueprint",
+        "Drafting Paper",
+        "High Contrast",
+    ] {
+        open_command_search(&mut h);
+        search_for(&mut h, theme);
+        h.get_by_role_and_label(Role::ListItem, theme)
+            .click_accesskit();
+        h.run();
+        open_canvas_command(&mut h, "Connect…");
+        dropdown_trigger(&h, "Destination inlet").click();
+        h.run();
+        for (port, reason) in [
+            ("Centrifuge", "specified cake separation"),
+            ("ESP", "specified grade efficiency and pressure drop"),
+            ("Crusher", "breakage matrix and calibrated jaw gradation"),
+        ] {
+            let label = format!("{port} power (energy)");
+            let option = h.get_by_role_and_label(Role::ListBoxOption, &label);
+            let node = option.accesskit_node();
+            assert!(node.is_disabled());
+            assert!(node.data().description().unwrap().contains(reason));
+        }
+        for port in ["Dryer duty (energy)", "Crystallizer duty (energy)"] {
+            assert!(
+                !h.get_by_role_and_label(Role::ListBoxOption, port)
+                    .accesskit_node()
+                    .is_disabled()
+            );
+        }
+        key(&mut h, Key::Escape);
+        key(&mut h, Key::Escape);
+    }
+}
+
+#[test]
 fn unit_context_seeds_energy_connection_with_the_selected_port() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -13787,6 +13844,105 @@ fn solids_and_legacy_examples_reopen_current_and_resolve_in_desktop() {
             "{name}"
         );
         assert_eq!(editor.count_stale(), 0, "{name}");
+    }
+}
+
+#[test]
+fn solids_outlet_readouts_show_particles_and_preserve_absent_phase() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use thermo_desktop::units::{Quantity, format_quantity};
+
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for (file, outlets) in [
+        (
+            "stress-tests/calcium-looping-explicit-standard.flowsheet.json",
+            &[("Fresh CaO makeup", "Particle-only stream.")][..],
+        ),
+        (
+            "stress-tests/calcium-looping-dusty-standard.flowsheet.json",
+            &[("Cyclone dry catch", "Particle-only stream.")][..],
+        ),
+        (
+            "kcl-brine-crystallizer.flowsheet.json",
+            &[
+                (
+                    "Absent vapor",
+                    "Absent phase. Temperature and pressure are unavailable.",
+                ),
+                ("Crystallizer slurry", "Carrier and particles."),
+            ][..],
+        ),
+    ] {
+        let mut h = Harness::builder()
+            .with_size(WINDOW)
+            .with_theme(egui::Theme::Light)
+            .with_max_steps(8)
+            // The Fresh CaO feed has existing unnamed material-data controls (#632).
+            .with_accessibility_check(outlets[0].0 != "Fresh CaO makeup")
+            .build_eframe(|_| FlowsheetApp::with_file(examples.join(file)));
+        h.run();
+        key(&mut h, Key::F5);
+        finish_solve(&mut h);
+        for &(name, detail) in outlets {
+            let ed = h.state().editor();
+            assert!(ed.failure.is_none(), "{:?}", ed.failure);
+            let stream = ed.fs.streams().find(|stream| stream.name == name).unwrap();
+            let (id, unit) = (stream.id, stream.from.unit);
+            let material = &ed.results.as_ref().unwrap().streams[&id];
+            let mass = material.mass_flow_kg_s;
+            if name == "Fresh CaO makeup" {
+                assert!((mass - 0.04710468).abs() < 1e-8, "{mass}");
+            }
+            if name == "Absent vapor" {
+                assert_eq!(mass, 0.0);
+            } else {
+                assert!(mass > 0.0);
+            }
+            let value = format_quantity(ed.units, Quantity::MassFlow, mass);
+            h.state_mut()
+                .editor_mut()
+                .select(Some(Selection::Unit(unit)));
+            h.run();
+            h.get_by_label(detail);
+            assert!(h.query_all_by_label(&value).count() > 0, "{value}");
+
+            h.state_mut()
+                .editor_mut()
+                .select(Some(Selection::Stream(id)));
+            h.run();
+            let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
+            let description = canvas.accesskit_node().data().description().unwrap();
+            assert!(description.contains(detail), "{description}");
+            assert!(description.contains(&value), "{description}");
+            if name == "Absent vapor" {
+                assert!(description.contains(". Solved."), "{description}");
+            }
+
+            if name == "Fresh CaO makeup" {
+                let editor = h.state_mut().editor_mut();
+                let UnitSpec::ParticleFeed(mut feed) = editor.fs.unit(unit).unwrap().spec.clone()
+                else {
+                    panic!("expected a particle feed");
+                };
+                feed.populations[0].dry_constituents[0].class_mass_kg_s[0] *= 1.1;
+                assert!(editor.fs.set_spec(unit, UnitSpec::ParticleFeed(feed)));
+                h.run();
+                let canvas = h.get_by_role_and_label(Role::Pane, "Flowsheet canvas");
+                let description = canvas.accesskit_node().data().description().unwrap();
+                assert!(description.contains("Stale (recalculate)"), "{description}");
+                assert!(!description.contains(detail), "{description}");
+                h.state_mut()
+                    .editor_mut()
+                    .select(Some(Selection::Unit(unit)));
+                h.run();
+                assert_eq!(
+                    h.get_by_label(detail).accesskit_node().data().description(),
+                    Some("Stale")
+                );
+                h.get_by_label("Inputs changed since the last solve");
+            }
+        }
     }
 }
 
