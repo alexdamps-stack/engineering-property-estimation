@@ -140,3 +140,22 @@ to compare complete results and work counts.
 
 The initial WSL2 Property analysis measurement took 3.895 ms with one
 thread and 3.359 ms with four threads, a 14% wall-time reduction.
+
+The sweep-only implementation was remeasured in a Rust 1.99.1 release
+build on a GitHub Ubuntu runner with four vCPUs on an AMD EPYC 9V74. Each
+median uses seven alternating batches. Each batch starts with a warmup
+and times 40 grids or four envelopes. Brackets give the minimum and
+maximum batch averages.
+
+| Sweep | Serial ms [min, max] | Four threads ms [min, max] | Median wall-time reduction |
+| --- | ---: | ---: | ---: |
+| Property analysis TP grid | 3.529 [3.516, 3.538] | 1.631 [1.553, 1.820] | 54% |
+| Bubble-pressure envelope | 43.624 [43.506, 44.047] | 16.920 [16.865, 17.530] | 61% |
+
+Both sweeps produced byte-identical reports and identical work counters.
+The grid used 41 TP samples, 3,411 fugacity evaluations and 369 TPD trials.
+The envelope used 47,803 fugacity evaluations and 2,152 TPD trials. All
+six flowsheet cases matched the serial `main` build byte for byte and
+agreed on work counters and unit execution counts with either sweep
+setting. Recycle and acyclic progress visit counts also matched.
+[Hosted release measurements](https://github.com/alexdamps-stack/engineering-property-estimation/actions/runs/48291538761/job/148259989042)
