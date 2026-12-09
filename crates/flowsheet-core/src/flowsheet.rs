@@ -70,6 +70,8 @@ pub enum ConnectError {
     DestinationNotInlet(PortRef),
     /// The port already carries a stream.
     PortOccupied(PortRef),
+    /// The model does not support a connection on this port.
+    PortUnavailable(PortRef, &'static str),
     /// Source and destination belong to the same unit.
     SelfConnection(UnitId),
     /// No unused stream identifier remains.
@@ -116,6 +118,7 @@ impl fmt::Display for ConnectError {
             ConnectError::SourceNotOutlet(_) => f.write_str("a stream must start at an outlet"),
             ConnectError::DestinationNotInlet(_) => f.write_str("a stream must end at an inlet"),
             ConnectError::PortOccupied(_) => f.write_str("the port is already connected"),
+            ConnectError::PortUnavailable(_, reason) => f.write_str(reason),
             ConnectError::SelfConnection(_) => f.write_str("a unit cannot be connected to itself"),
             ConnectError::StreamIdsExhausted => f.write_str("no unused stream identifier remains"),
             ConnectError::MediumMismatch(..) => {
@@ -534,14 +537,22 @@ impl Flowsheet {
         to: PortRef,
     ) -> Result<PortMedium, ConnectError> {
         let medium = self.check_connection(from, to, |port| self.stream_at(port).is_some())?;
+        for port in [from, to] {
+            if let Some(reason) = self
+                .port_spec(port)
+                .and_then(|spec| spec.unavailable_reason)
+            {
+                return Err(ConnectError::PortUnavailable(port, reason));
+            }
+        }
         if self.next_stream >= MAX_IDENTIFIER {
             return Err(ConnectError::StreamIdsExhausted);
         }
         Ok(medium)
     }
 
-    /// The port checks of [`Self::connect`], with occupancy supplied by the
-    /// caller so [`Self::restore`] can use an index instead of a scan.
+    /// Structural port checks shared by new connections and [`Self::restore`].
+    /// Restored links to unavailable ports are diagnosed during preflight.
     fn check_connection(
         &self,
         from: PortRef,
@@ -748,10 +759,11 @@ impl Flowsheet {
         plan: &LinkPlan,
         connected: impl Fn(PortRef) -> bool,
     ) -> UnitStatus {
-        let open_port =
-            unit.ports().iter().enumerate().any(|(i, p)| {
-                unit.spec.requires_connection(p) && !connected(PortRef::new(unit.id, i))
-            });
+        let invalid_port = unit.ports().iter().enumerate().any(|(i, p)| {
+            let connected = connected(PortRef::new(unit.id, i));
+            (unit.spec.requires_connection(p) && !connected)
+                || (p.unavailable_reason.is_some() && connected)
+        });
         let invalid_spec = self
             .spec_issues(unit)
             .iter()
@@ -760,7 +772,7 @@ impl Flowsheet {
         let invalid_audit = BalanceSpec::of(&unit.spec)
             .and_then(|s| s.reference_error(self))
             .is_some();
-        if open_port || invalid_spec || invalid_link || invalid_audit {
+        if invalid_port || invalid_spec || invalid_link || invalid_audit {
             UnitStatus::Underspecified
         } else {
             UnitStatus::Ready
@@ -789,6 +801,26 @@ impl Flowsheet {
             Some(unit.spec.energy_role(&spec))
         };
         for s in self.energy_streams() {
+            if let Some((port, spec, reason)) = [s.from, s.to].into_iter().find_map(|port| {
+                let spec = self.port_spec(port)?;
+                Some((port, spec, spec.unavailable_reason?))
+            }) {
+                out.push(Diagnostic {
+                    kind: DiagnosticKind::InvalidSpecification(
+                        port.unit,
+                        SpecIssue {
+                            field: spec.name,
+                            problem: SpecProblem::NotAvailableForKind,
+                        },
+                    ),
+                    message: format!(
+                        "{}: {reason}. Disconnect energy stream {} from the {spec} port before solving.",
+                        name(port.unit),
+                        s.name,
+                    ),
+                });
+                continue;
+            }
             let (Some(from), Some(to)) = (role(s.from), role(s.to)) else {
                 continue;
             };

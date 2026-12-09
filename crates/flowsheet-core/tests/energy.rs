@@ -65,6 +65,48 @@ fn outlet_temperature(fs: &Flowsheet, r: &Calculation, unit: UnitId) -> f64 {
 }
 
 #[test]
+fn solids_connections_require_a_model_for_the_energy_port() {
+    let mut fs = Flowsheet::new();
+    for (kind, expected_reason) in [
+        (UnitKind::Centrifuge, Some("specified cake separation")),
+        (
+            UnitKind::ElectrostaticPrecipitator,
+            Some("specified grade efficiency"),
+        ),
+        (
+            UnitKind::Crusher,
+            Some("breakage matrix and calibrated jaw gradation"),
+        ),
+        (UnitKind::Dryer, None),
+        (UnitKind::Crystallizer, None),
+    ] {
+        let source = fs.add_unit(UnitKind::EnergySource);
+        let unit = fs.add_unit(kind);
+        let index = fs
+            .unit(unit)
+            .unwrap()
+            .ports()
+            .iter()
+            .position(|port| {
+                port.medium == PortMedium::Energy && port.direction == PortDirection::Inlet
+            })
+            .unwrap();
+        let destination = PortRef::new(unit, index);
+        let result = fs.connect(PortRef::new(source, 0), destination);
+        if let Some(expected_reason) = expected_reason {
+            let Err(ConnectError::PortUnavailable(port, reason)) = result else {
+                panic!("{kind}: {result:?}");
+            };
+            assert_eq!(port, destination);
+            assert!(reason.contains(expected_reason), "{reason}");
+            assert!(fs.stream_at(port).is_none());
+        } else {
+            assert!(result.is_ok(), "{kind}: {result:?}");
+        }
+    }
+}
+
+#[test]
 fn heater_and_energy_ports_are_optional_and_typed() {
     let (mut fs, _, _, heater) = heater_line(ThermalSpec::OutletTemperature(Some(320.0)));
     assert!(fs.diagnostics().is_empty(), "{:?}", fs.diagnostics());

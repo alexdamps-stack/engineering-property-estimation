@@ -331,9 +331,11 @@ fn port_selector(
             .filter(move |(_, spec)| {
                 spec.direction == direction && medium.is_none_or(|medium| spec.medium == medium)
             })
-            .map(move |(index, _)| {
+            .map(move |(index, spec)| {
                 let port = PortRef::new(unit.id, index);
-                let refusal = if fs.stream_at(port).is_some() {
+                let refusal = if let Some(reason) = spec.unavailable_reason {
+                    Some(ed.connection_reason(ConnectError::PortUnavailable(port, reason)))
+                } else if fs.stream_at(port).is_some() {
                     Some(ed.connection_reason(ConnectError::PortOccupied(port)))
                 } else {
                     opposite.and_then(|other| ed.connection_rejection(port, other))

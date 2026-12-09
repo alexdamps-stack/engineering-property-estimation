@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use flowsheet_core::{
-    Flowsheet, PortDirection, PortMedium, PortRef, Stream, StreamId, UnitId, UnitKind,
+    ConnectError, Flowsheet, PortDirection, PortMedium, PortRef, Stream, StreamId, UnitId, UnitKind,
 };
 use flowsheet_project::Fingerprints;
 
@@ -221,12 +221,15 @@ pub(crate) fn show_revealing(
     };
     let idle = ed.drag.is_none();
     let hovered_port = hover.and_then(|p| port_at(ed, canvas, p, targets.port_radius));
-    let connection_rejection = match (ed.drag, hovered_port) {
-        (Some(Drag::Connecting { from }), Some(to)) if from != to => {
-            ed.connection_rejection(from, to)
+    let connection_rejection = hovered_port.and_then(|port| {
+        if let Some(reason) = ed.fs.port_spec(port)?.unavailable_reason {
+            return Some(ed.connection_reason(ConnectError::PortUnavailable(port, reason)));
         }
-        _ => None,
-    };
+        match ed.drag {
+            Some(Drag::Connecting { from }) if from != port => ed.connection_rejection(from, port),
+            _ => None,
+        }
+    });
     let routes: Vec<_> = ed
         .fs
         .streams()
@@ -618,7 +621,9 @@ pub(crate) fn show_revealing(
                 matches!(ed.drag, Some(Drag::Connecting { from }) if ed.can_connect(from, port));
             let hovered = hovered_port == Some(port);
             let rejected = hovered && connection_rejection.is_some();
-            if (free && (!spec.optional || show_optional)) || hovered {
+            if (free && spec.unavailable_reason.is_none() && (!spec.optional || show_optional))
+                || hovered
+            {
                 let size = if hovered || target { 10.0 } else { 7.0 };
                 let marker = Rect::from_center_size(p, Vec2::splat(size));
                 let fill = if target {

@@ -824,18 +824,6 @@ impl Flowsheet {
             }
             let start = Instant::now();
             let spec = report.effective_spec(u);
-            if u.kind == UnitKind::ElectrostaticPrecipitator
-                && ports.energy.iter().any(|port| port.stream.is_some())
-            {
-                return Err(fail(id, "Specified ESP grade and pressure drop require the power port to be unconnected".into()));
-            }
-            if u.kind == UnitKind::Crusher && ports.energy.iter().any(|port| port.stream.is_some())
-            {
-                return Err(fail(
-                    id,
-                    "Crusher gradation models require an unconnected power port".into(),
-                ));
-            }
             let inlets: Vec<MaterialStream> = ports
                 .material_inlets
                 .iter()

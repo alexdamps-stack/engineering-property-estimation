@@ -575,6 +575,19 @@ impl Project {
                 )));
             }
         }
+        let results = file.results.map(|mut results| {
+            // Older versions could calculate a false zero on an unsupported power link.
+            for stream in flowsheet.energy_streams() {
+                if [stream.from, stream.to].into_iter().any(|port| {
+                    flowsheet
+                        .port_spec(port)
+                        .is_some_and(|spec| spec.unavailable_reason.is_some())
+                }) {
+                    results.energy_streams.remove(&stream.id);
+                }
+            }
+            results
+        });
         Ok(Self {
             flowsheet,
             package: file.package,
@@ -583,7 +596,7 @@ impl Project {
             layout,
             module_layout,
             display_units: file.display.unit_set,
-            results: file.results,
+            results,
             inventory_control: file.inventory_control,
             utilities: file.utilities,
             control_valve_sizing,

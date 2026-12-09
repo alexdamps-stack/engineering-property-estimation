@@ -115,6 +115,53 @@ pub(super) fn duty_text(duty_w: f64, units: UnitDisplay) -> String {
     format_quantity(units, Quantity::Duty, duty_w)
 }
 
+pub(super) struct MaterialReadout<'a> {
+    pub(super) material: &'a StreamResult,
+    pub(super) properties: &'static [StreamProperty],
+    pub(super) detail: Option<&'static str>,
+    has_particles: bool,
+}
+
+pub(super) fn material_readout<'a>(result: &StreamPresentation<'a>) -> Option<MaterialReadout<'a>> {
+    use StreamProperty::{MassFlow, MolarFlow, Pressure, Temperature};
+
+    let material = result.material?;
+    let has_particles = material.particle_populations.iter().any(|population| {
+        population.dry_mass_flow_kg_s > 0.0 || population.retained_mass_flow_kg_s > 0.0
+    });
+    let (properties, detail): (&[_], _) = match (material.state.is_some(), has_particles) {
+        (true, false) => (&[Temperature, Pressure, MolarFlow], None),
+        (true, true) => (
+            &[Temperature, Pressure, MolarFlow, MassFlow],
+            Some("Carrier and particles."),
+        ),
+        (false, true) => (&[MassFlow], Some("Particle-only stream.")),
+        (false, false) => (
+            &StreamProperty::PANEL_FLOWS,
+            Some("Absent phase. Temperature and pressure are unavailable."),
+        ),
+    };
+    Some(MaterialReadout {
+        material,
+        properties,
+        detail,
+        has_particles,
+    })
+}
+
+impl MaterialReadout<'_> {
+    pub(super) fn label(&self, property: StreamProperty) -> &'static str {
+        if !self.has_particles {
+            return property.label();
+        }
+        match property {
+            StreamProperty::MolarFlow => "Carrier molar flow",
+            StreamProperty::MassFlow => "Total mass flow",
+            _ => property.label(),
+        }
+    }
+}
+
 /// The canvas only presents values that are current. A missing status means
 /// there are no available results for this readout.
 pub(crate) struct StreamReadout<'a> {
@@ -142,23 +189,16 @@ pub(crate) fn stream_readout<'a>(
             readout
                 .values
                 .push(("Duty", duty_text(energy.duty_w, ed.display())));
-        } else if let Some(material) = result.material {
-            let properties: &[StreamProperty] = if material.state.is_some() {
-                &[
-                    StreamProperty::Temperature,
-                    StreamProperty::Pressure,
-                    StreamProperty::MolarFlow,
-                ]
-            } else {
-                readout.detail = Some("Absent phase. Temperature and pressure are unavailable.");
-                &StreamProperty::PANEL_FLOWS
-            };
-            readout.values.extend(properties.iter().map(|property| {
-                (
-                    property.label(),
-                    property.panel_text(material, ed.display()),
-                )
-            }));
+        } else if let Some(material) = material_readout(&result) {
+            readout.detail = material.detail;
+            readout
+                .values
+                .extend(material.properties.iter().map(|&property| {
+                    (
+                        material.label(property),
+                        property.panel_text(material.material, ed.display()),
+                    )
+                }));
         }
     }
     readout

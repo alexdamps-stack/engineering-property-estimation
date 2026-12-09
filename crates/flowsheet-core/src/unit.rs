@@ -67,6 +67,9 @@ pub struct PortSpec {
     /// An optional port may stay unconnected without a diagnostic. Every
     /// energy port of the A17 scaffolding is optional.
     pub optional: bool,
+    /// Why the port cannot accept a connection, if the model lacks support.
+    /// The port keeps its index so older projects can still be opened.
+    pub unavailable_reason: Option<&'static str>,
 }
 
 impl PortSpec {
@@ -78,6 +81,7 @@ impl PortSpec {
             direction: PortDirection::Inlet,
             medium: PortMedium::Material,
             optional: false,
+            unavailable_reason: None,
         }
     }
 
@@ -118,6 +122,14 @@ impl PortSpec {
     pub const fn optional(self) -> Self {
         Self {
             optional: true,
+            ..self
+        }
+    }
+
+    /// The same port, with connections disabled for this model.
+    pub const fn unavailable(self, reason: &'static str) -> Self {
+        Self {
+            unavailable_reason: Some(reason),
             ..self
         }
     }
