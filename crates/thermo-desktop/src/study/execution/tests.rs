@@ -23,6 +23,7 @@ fn inspection_checks_independent_manifest_and_point_identity() {
     let mut manifest = Manifest {
         version: 1,
         captured_at: now(),
+        source_project: None,
         provenance: package.provenance().unwrap(),
         baseline: Baseline::Property {
             package,
@@ -160,6 +161,7 @@ fn reacting_recycle_study_keeps_captured_and_editable_inputs_separate() {
         let mut manifest = Manifest {
             version: 1,
             captured_at: now(),
+            source_project: None,
             baseline: Baseline::Flowsheet {
                 fingerprint: fingerprint(&snapshot, &package),
                 revision: snapshot.flowsheet.revision(),
@@ -267,6 +269,7 @@ fn property_points_keep_order_and_distinguish_missing_outputs_from_invalid_input
     let manifest = Manifest {
         version: 1,
         captured_at: now(),
+        source_project: None,
         baseline: Baseline::Property {
             package: selection,
             fractions: vec![1.0],
@@ -315,6 +318,7 @@ fn worker_errors_are_committed_and_cancellation_stops_dispatch() {
     let manifest = Manifest {
         version: 1,
         captured_at: now(),
+        source_project: None,
         provenance: package.provenance().unwrap(),
         baseline: Baseline::Property {
             package,
@@ -369,6 +373,7 @@ fn parallel_slots_commit_ready_points_and_cancel_in_flight_work() {
     let manifest = Manifest {
         version: 1,
         captured_at: now(),
+        source_project: None,
         provenance: package.provenance().unwrap(),
         baseline: Baseline::Property {
             package,

@@ -322,6 +322,12 @@ impl FlowsheetApp {
         };
         // Progress and recycle iterations leave the solve live node unchanged.
         live_status(ui, "application_status", label, Live::Polite);
+        live_status(
+            ui,
+            "study_status",
+            self.studies.announcement(),
+            Live::Polite,
+        );
         let feedback = self
             .project_feedback
             .iter()
@@ -505,7 +511,7 @@ impl eframe::App for FlowsheetApp {
         self.property_analysis
             .sync_project(self.editor.project_generation, self.editor.package.as_ref());
         self.property_analysis.poll();
-        self.studies.poll();
+        self.studies.poll(&ctx);
         self.editor.poll_stream_phase();
         if self
             .model_editor
@@ -1365,6 +1371,9 @@ impl FlowsheetApp {
                             rows(ui, &commands::ColumnCatalogAction::ALL.map(ColumnCatalog));
                         });
                         rows(ui, &[CaseStudies, InventoryStudy]);
+                        menu_bar::submenu(ui, "Study actions", |ui| {
+                            rows(ui, &crate::study::StudyAction::ALL.map(Study));
+                        });
                     }
                     Menu::Help => rows(
                         ui,

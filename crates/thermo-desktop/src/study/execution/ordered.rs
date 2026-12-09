@@ -14,6 +14,14 @@ struct PlanIdentity {
 }
 
 impl PlanIdentity {
+    fn checked(dir: &Path, manifest: &Manifest) -> Result<Self, String> {
+        let identity: Self = read(&dir.join(PIN))?;
+        identity.check_manifest(dir, manifest)?;
+        let (project, _) = identity.load_project(dir, manifest)?;
+        recycle_study_support(&project)?;
+        Ok(identity)
+    }
+
     fn check_manifest(self, dir: &Path, manifest: &Manifest) -> Result<(), String> {
         let captured = read_bytes(&dir.join(MANIFEST), LIMIT)?;
         let current = serialize_record(manifest)?;
@@ -156,6 +164,31 @@ pub(super) fn load_points(
     Ok(Progress::read(dir, manifest, identity)?.points)
 }
 
+pub(super) fn check_resume(dir: &Path, manifest: &Manifest) -> Result<(), String> {
+    if let Some(summary) = load_summary(dir)?
+        && !matches!(
+            summary.status,
+            RunStatus::Cancelled | RunStatus::Interrupted
+        )
+    {
+        return Err(format!(
+            "The saved run is {}.",
+            summary.status.label().to_lowercase()
+        ));
+    }
+    let lock_path = dir.join("ordered.lock");
+    match File::options().write(true).open(&lock_path) {
+        Ok(file) => {
+            file.try_lock()
+                .map_err(|error| format!("Could not lock the ordered run. {error}"))?;
+            file.unlock().map_err(|error| error.to_string())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Could not open the ordered run lock. {error}")),
+    }
+    PlanIdentity::checked(dir, manifest).map(|_| ())
+}
+
 pub(super) fn coordinate(
     executable: &Path,
     dir: &Path,
@@ -212,10 +245,7 @@ fn coordinate_with_worker(
     if !can_start {
         return Err("Only interrupted or cancelled ordered runs can be resumed.".into());
     }
-    let identity: PlanIdentity = read(&dir.join(PIN))?;
-    identity.check_manifest(dir, manifest)?;
-    let (project, _) = identity.load_project(dir, manifest)?;
-    recycle_study_support(&project)?;
+    let identity = PlanIdentity::checked(dir, manifest)?;
     let progress = Progress::read(dir, manifest, identity)?;
     if let Some(expected) = prior.and_then(|summary| summary.committed_points)
         && progress.points.len() < expected

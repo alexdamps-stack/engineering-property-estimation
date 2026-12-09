@@ -36,9 +36,11 @@ pub(super) struct Run {
     points: Vec<Option<Point>>,
     active: Vec<bool>,
     pub(super) summary: Option<RunSummary>,
+    resume_error: Option<String>,
     legacy: bool,
     plot: Option<usize>,
     apply: Option<usize>,
+    reveal: bool,
 }
 
 impl Run {
@@ -52,9 +54,11 @@ impl Run {
             points,
             active,
             summary: None,
+            resume_error: None,
             legacy: false,
             plot: None,
             apply: None,
+            reveal: false,
         }
     }
 
@@ -63,9 +67,10 @@ impl Run {
         let saved = execution::inspect(path, dir)?;
         let mut run = Self::new(Arc::new(saved.manifest), None);
         run.dir = Some(dir.to_path_buf());
-        run.summary = Some(saved.summary);
         run.points = saved.points;
         run.legacy = saved.legacy;
+        run.finish(saved.summary);
+        run.reveal = true;
         Ok(run)
     }
 
@@ -73,29 +78,71 @@ impl Run {
         !self.manifest.mode.is_independent()
     }
 
-    pub(super) fn resume_plan(&self) -> Option<(PathBuf, Arc<Manifest>)> {
-        if self.is_ordered()
-            && self.summary.is_some_and(|summary| {
-                matches!(
-                    summary.status,
-                    RunStatus::Cancelled | RunStatus::Interrupted
-                )
-            })
-        {
-            Some((self.dir.clone()?, self.manifest.clone()))
-        } else {
-            None
+    pub(super) fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    pub(super) fn recorded_points(&self) -> usize {
+        self.points.iter().flatten().count()
+    }
+
+    pub(super) fn resume_reason(&self) -> Option<String> {
+        if !self.is_ordered() {
+            return Some("Only Ordered Continuation runs can resume.".into());
+        }
+        let Some(summary) = self.summary else {
+            return Some("The ordered study is running.".into());
+        };
+        match summary.status {
+            RunStatus::Completed | RunStatus::CompletedWithFailures => {
+                Some("All study points have been recorded.".into())
+            }
+            RunStatus::StoppedOnFailure => {
+                Some("The run stopped under its point failure policy.".into())
+            }
+            RunStatus::Failed => {
+                Some("The run failed before a resumable checkpoint was available.".into())
+            }
+            RunStatus::Cancelled | RunStatus::Interrupted => self.resume_error.clone(),
         }
     }
 
-    pub(super) fn begin_resume(&mut self) {
+    pub(super) fn export_reason(&self) -> Option<String> {
+        self.points
+            .iter()
+            .all(Option::is_none)
+            .then(|| "No study points have been recorded.".into())
+    }
+
+    pub(super) fn resume(&mut self, ctx: &Context) -> Result<Job, String> {
+        let dir = self
+            .dir
+            .as_ref()
+            .ok_or("The study has no saved checkpoint.")?;
+        execution::inspect(&dir.join(MANIFEST), dir)?;
+        execution::check_resume(dir, &self.manifest)?;
+        let job = execution::resume(dir.clone(), self.manifest.clone(), ctx.clone())?;
         self.summary = None;
         self.apply = None;
+        Ok(job)
     }
 
     pub(super) fn finish(&mut self, summary: RunSummary) {
         self.active.fill(false);
         self.summary = Some(summary);
+        self.resume_error = if self.is_ordered()
+            && matches!(
+                summary.status,
+                RunStatus::Cancelled | RunStatus::Interrupted
+            ) {
+            self.dir
+                .as_deref()
+                .ok_or_else(|| "The study has no saved checkpoint.".into())
+                .and_then(|dir| execution::check_resume(dir, &self.manifest))
+                .err()
+        } else {
+            None
+        };
     }
 
     pub(super) fn finish_after_error(&mut self) {
@@ -156,39 +203,15 @@ impl Run {
         }
     }
 
-    pub(super) fn show(
-        &mut self,
-        ui: &mut Ui,
-        editor: &mut Editor,
-        running: bool,
-        error: &mut Option<String>,
-    ) -> bool {
-        ui.separator();
-        ui.heading("Study results");
-        let capture = self.capture(editor);
-        ui.strong(capture.label());
-        if self.legacy {
-            ui.strong("Legacy independent run. The point files have no study plan identity.");
-        }
-        let completed = self.points.iter().flatten().count();
-        let failures = self
-            .points
-            .iter()
-            .flatten()
-            .filter(|point| !point.converged() && point.status() != Status::Cancelled)
-            .count();
-        let incomplete = self
-            .points
-            .iter()
-            .flatten()
-            .filter(|point| point.status() == Status::IncompleteOutput)
-            .count();
-        let status = match self.summary.map(|summary| summary.status) {
+    pub(super) fn status_label(&self, running: bool) -> &'static str {
+        match self.summary.map(|summary| summary.status) {
             None if running => "Running",
             None => "Failed",
             Some(RunStatus::CompletedWithFailures)
-                if completed == self.points.len()
-                    && self.points.iter().flatten().all(Point::converged) =>
+                if self
+                    .points
+                    .iter()
+                    .all(|point| point.as_ref().is_some_and(Point::converged)) =>
             {
                 RunStatus::Completed.label()
             }
@@ -203,7 +226,40 @@ impl Run {
                 "Stopped on unavailable output"
             }
             Some(status) => status.label(),
-        };
+        }
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        editor: &mut Editor,
+        running: bool,
+        error: &mut Option<String>,
+    ) {
+        ui.separator();
+        let heading = ui.heading("Study results");
+        if !ui.is_sizing_pass() && std::mem::take(&mut self.reveal) {
+            heading.scroll_to_me(Some(egui::Align::TOP));
+        }
+        let capture = self.capture(editor);
+        ui.strong(capture.label());
+        if self.legacy {
+            ui.strong("Legacy independent run. The point files have no study plan identity.");
+        }
+        let completed = self.recorded_points();
+        let failures = self
+            .points
+            .iter()
+            .flatten()
+            .filter(|point| !point.converged() && point.status() != Status::Cancelled)
+            .count();
+        let incomplete = self
+            .points
+            .iter()
+            .flatten()
+            .filter(|point| point.status() == Status::IncompleteOutput)
+            .count();
+        let status = self.status_label(running);
         ui.label(format!(
             "{status} · {completed}/{} points recorded · {failures} failed",
             self.points.len()
@@ -252,45 +308,9 @@ impl Run {
         if let Some(dir) = &self.dir {
             ui.label(dir.join(MANIFEST).display().to_string());
         }
-        let resume = ui
-            .horizontal(|ui| {
-                let resume = !running
-                    && self.resume_plan().is_some()
-                    && ui.button("Resume ordered run").clicked();
-                if ui.button("Export CSV…").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("study-results.csv")
-                        .add_filter("CSV", &["csv"])
-                        .save_file()
-                {
-                    *error = if path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
-                    {
-                        flowsheet_project::write_atomically(&path, self.csv().as_bytes())
-                            .err()
-                            .map(|e| e.to_string())
-                    } else {
-                        Some("Choose a filename ending in .csv.".into())
-                    };
-                }
-                let plot_picker = ComboBox::from_id_salt("study_plot_output")
-                    .selected_text(self.plot.map_or("Plot output…", |index| {
-                        &self.manifest.outputs[index].label
-                    }))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.plot, None, "Hide plot");
-                        for (index, output) in self.manifest.outputs.iter().enumerate() {
-                            ui.selectable_value(&mut self.plot, Some(index), &output.label);
-                        }
-                    });
-                ui.ctx()
-                    .accesskit_node_builder(plot_picker.response.id, |node| {
-                        node.set_label("Output to plot");
-                    });
-                resume
-            })
-            .inner;
+        if !running && let Some(reason) = self.resume_reason() {
+            ui.label(reason);
+        }
         if let Some(output) = self.plot {
             self.show_plot(ui, output);
         }
@@ -311,32 +331,44 @@ impl Run {
                         ui.strong("Diagnostics");
                         ui.end_row();
                         for (index, point) in self.points.iter().enumerate() {
-                            ui.label((index + 1).to_string());
-                            ui.label(self.point_status(index));
+                            let number = index + 1;
+                            result_label(ui, &number.to_string(), format!("Point {number}"));
+                            let status = self.point_status(index);
+                            result_label(ui, status, format!("Point {number}, status: {status}"));
                             for (binding, value) in self.manifest.rows[index].iter().enumerate() {
                                 let applied = point
                                     .as_ref()
                                     .and_then(|point| point.applied.get(binding))
                                     .copied();
-                                ui.label(
-                                    applied
-                                        .or(*value)
-                                        .map_or_else(|| "Baseline".into(), display),
+                                let value = applied
+                                    .or(*value)
+                                    .map_or_else(|| "Baseline".into(), display);
+                                result_cell(
+                                    ui,
+                                    number,
+                                    &self.manifest.inputs[binding].label,
+                                    &value,
                                 );
                             }
                             for output in 0..self.manifest.outputs.len() {
-                                ui.label(
-                                    match point.as_ref().and_then(|point| point.outputs.get(output))
-                                    {
-                                        Some(Some(value)) => display(*value),
-                                        Some(None) => "Unavailable".into(),
-                                        None => "—".into(),
-                                    },
+                                let value = match point
+                                    .as_ref()
+                                    .and_then(|point| point.outputs.get(output))
+                                {
+                                    Some(Some(value)) => display(*value),
+                                    Some(None) => "Unavailable".into(),
+                                    None => "—".into(),
+                                };
+                                result_cell(
+                                    ui,
+                                    number,
+                                    &self.manifest.outputs[output].label,
+                                    &value,
                                 );
                             }
                             if let Some(point) = point {
                                 ui.push_id(index, |ui| {
-                                    ui.menu_button("Attempts", |ui| {
+                                    let attempts = ui.menu_button("Attempts", |ui| {
                                         for attempt in &point.attempts {
                                             ui.label(format!(
                                                 "{} · {} ms",
@@ -351,6 +383,11 @@ impl Run {
                                             }
                                         }
                                     });
+                                    name_control(
+                                        ui,
+                                        &attempts.response,
+                                        format!("Attempts for point {number}"),
+                                    );
                                     if self.generation == Some(editor.project_generation)
                                         && matches!(
                                             self.manifest.baseline,
@@ -358,9 +395,16 @@ impl Run {
                                         )
                                         && point.converged()
                                         && !running
-                                        && ui.button("Preview inputs").clicked()
                                     {
-                                        self.apply = Some(index);
+                                        let preview = ui.button("Preview inputs");
+                                        name_control(
+                                            ui,
+                                            &preview,
+                                            format!("Preview inputs for point {number}"),
+                                        );
+                                        if preview.clicked() {
+                                            self.apply = Some(index);
+                                        }
                                     }
                                 });
                             }
@@ -371,7 +415,41 @@ impl Run {
         if let Some(index) = self.apply {
             self.preview(ui, editor, index, capture, error);
         }
-        resume
+    }
+
+    pub(super) fn plot_picker(&mut self, ui: &mut Ui) {
+        let picker = ComboBox::from_id_salt("study_plot_output")
+            .width(140.0)
+            .truncate()
+            .selected_text(self.plot.map_or("Plot output…", |index| {
+                &self.manifest.outputs[index].label
+            }))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.plot, None, "Hide plot");
+                for (index, output) in self.manifest.outputs.iter().enumerate() {
+                    ui.selectable_value(&mut self.plot, Some(index), &output.label);
+                }
+            });
+        name_control(ui, &picker.response, "Output to plot".into());
+    }
+
+    pub(super) fn export(&self, error: &mut Option<String>) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name("study-results.csv")
+            .add_filter("CSV", &["csv"])
+            .save_file()
+        {
+            *error = if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+            {
+                flowsheet_project::write_atomically(&path, self.csv().as_bytes())
+                    .err()
+                    .map(|e| e.to_string())
+            } else {
+                Some("Choose a filename ending in .csv.".into())
+            };
+        }
     }
 
     fn point_status(&self, index: usize) -> &'static str {
@@ -615,6 +693,21 @@ fn display(value: f64) -> String {
     }
 }
 
+fn result_cell(ui: &mut Ui, point: usize, quantity: &str, value: &str) {
+    let spoken = if value == "—" {
+        "No recorded value"
+    } else {
+        value
+    };
+    result_label(ui, value, format!("Point {point}, {quantity}: {spoken}"));
+}
+
+fn result_label(ui: &mut Ui, text: &str, accessible_text: String) {
+    let response = ui.label(text);
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_value(accessible_text));
+}
+
 #[cfg(test)]
 mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
@@ -642,6 +735,7 @@ mod tests {
             Arc::new(Manifest {
                 version: 1,
                 captured_at: 0,
+                source_project: None,
                 baseline: Baseline::Flowsheet {
                     fingerprint: execution::fingerprint(&project, &package),
                     revision: project.flowsheet.revision(),
@@ -650,11 +744,11 @@ mod tests {
                 provenance: package.provenance().clone(),
                 inputs: vec![Binding {
                     key,
-                    label: "Feed flow".into(),
+                    label: "Feed flow (mol/s)".into(),
                 }],
                 outputs: vec![Binding {
                     key: Output::RecycleResidual,
-                    label: "Recycle residual".into(),
+                    label: "Recycle residual (unitless)".into(),
                 }],
                 rows: vec![vec![None]],
                 timeout_seconds: 30,
@@ -697,8 +791,11 @@ mod tests {
                 .build_ui(|ui| {
                     run.show(ui, &mut editor, false, &mut None);
                 });
-            h.get_by_label("Converged · outputs unavailable");
-            h.get_by_label("Unavailable");
+            h.get_by_label("Point 1, status: Converged · outputs unavailable");
+            h.get_by_label("Point 1, Recycle residual (unitless): Unavailable");
+            h.get_by_label(format!("Point 1, Feed flow (mol/s): {}", display(captured)).as_str());
+            h.get_by_label("Attempts for point 1");
+            h.get_by_label("Preview inputs for point 1");
             h.get_by_label("The study outcome came from a different baseline. Recalculate the flowsheet after applying these inputs.");
         }
         editor.open_path(&path).unwrap();

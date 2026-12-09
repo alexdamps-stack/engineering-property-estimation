@@ -323,10 +323,12 @@ fn ordered_continuation_controls_are_available_only_for_flowsheet_studies() {
         .click();
     h.run();
 
-    h.get_by_label("Run independent points");
+    h.get_by_label("Run study");
+    h.get_by_label("Point timeout (s)");
     h.get_by_label("Ordered Continuation").click();
     h.run();
-    h.get_by_label("Run Ordered Continuation");
+    h.get_by_label("Run study");
+    h.get_by_label("Attempt timeout (s)");
     h.get_by_label("Continue with last accepted seed");
     h.get_by_label("Stop the run");
 
@@ -334,7 +336,8 @@ fn ordered_continuation_controls_are_available_only_for_flowsheet_studies() {
         .get_by_label("Properties")
         .click();
     h.run();
-    h.get_by_label("Run independent points");
+    h.get_by_label("Run study");
+    h.get_by_label("Point timeout (s)");
     assert!(h.query_by_label("Ordered Continuation").is_none());
     assert!(h.query_by_label("Stop the run").is_none());
 }
@@ -3887,6 +3890,127 @@ fn tools_opens_independent_studies_for_both_workspaces() {
 }
 
 #[test]
+fn case_study_window_enters_and_returns_focus_from_tools_and_search() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    let title = "Sensitivity and case studies";
+    let launcher = "Sensitivity and case studies…";
+    let open = "Open saved study run…";
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_role_and_label(Role::MenuItem, launcher).focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::Dialog, title)
+            .get_by_label(open)
+            .is_focused()
+    );
+
+    h.get_by_role_and_label(Role::Dialog, title)
+        .get_by_label("Properties")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Temperature (K)")
+        .focus();
+    h.run();
+    key(&mut h, Key::Escape);
+    h.get_by_role_and_label(Role::Dialog, title);
+    assert!(h.get_by_label("Close study window").is_focused());
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_role_and_label(Role::Dialog, title).is_none());
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Tools")
+            .is_focused()
+    );
+
+    let canvas = "Flowsheet canvas";
+    h.get_by_role_and_label(Role::Pane, canvas).focus();
+    h.run();
+    open_command_search(&mut h);
+    search_for(&mut h, title);
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::Dialog, title)
+            .get_by_label(open)
+            .is_focused()
+    );
+    h.get_by_label("Input unit").click();
+    h.run();
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    key(&mut h, Key::Escape);
+    h.get_by_role_and_label(Role::Dialog, title);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    key(&mut h, Key::Escape);
+    assert!(h.query_by_role_and_label(Role::Dialog, title).is_none());
+    assert!(h.get_by_role_and_label(Role::Pane, canvas).is_focused());
+}
+
+#[test]
+fn study_actions_share_command_reasons_and_stay_docked_at_large_scale() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness_at_scale(
+        FlowsheetApp::with_demonstration(),
+        egui::Theme::Light,
+        vec2(900.0, 550.0),
+        2.0,
+    );
+    open_command_search(&mut h);
+    search_for(&mut h, "Sensitivity and case studies");
+    key(&mut h, Key::Enter);
+    h.run();
+    let run = h.get_by_role_and_label(Role::Button, "Run study");
+    let reason = "Add an input to plan the study.";
+    assert!(run.accesskit_node().is_disabled());
+    assert_eq!(run.accesskit_node().data().description(), Some(reason));
+    let dock = run.rect();
+    assert!(h.ctx.content_rect().contains_rect(dock));
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label("Recent study runs").rect())
+    );
+    h.get_by_label("Point timeout (s)").scroll_to_me();
+    h.run();
+    assert_eq!(
+        h.get_by_role_and_label(Role::Button, "Run study").rect(),
+        dock
+    );
+
+    open_command_search(&mut h);
+    for (label, disabled) in [
+        ("Open saved study run…", None),
+        ("Run study", Some(reason)),
+        ("Cancel study", Some("No study is running.")),
+        (
+            "Resume ordered study",
+            Some("Open a saved ordered study first."),
+        ),
+        (
+            "Export study CSV…",
+            Some("Run a study or open a saved study first."),
+        ),
+    ] {
+        search_for(&mut h, label.trim_end_matches('…'));
+        let item = h.get_by_role_and_label(Role::ListItem, label);
+        assert_eq!(
+            item.accesskit_node().is_disabled(),
+            disabled.is_some(),
+            "{label}"
+        );
+        if let Some(disabled) = disabled {
+            assert_eq!(
+                item.accesskit_node().data().description(),
+                Some(format!("Commands. {disabled}").as_str())
+            );
+        }
+    }
+}
+
+#[test]
 fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
@@ -3910,12 +4034,15 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
             .click();
         h.run();
         let choose = |h: &mut Harness<FlowsheetApp>, menu, item| {
-            h.get_by_label(menu).click();
+            h.get_by_label(menu).scroll_to_me();
             h.run();
-            h.get_by_role_and_label(Role::Button, item).click();
+            h.get_by_label(menu).click_accesskit();
+            h.run();
+            h.get_by_role_and_label(Role::Button, item)
+                .click_accesskit();
             h.run();
         };
-        let type_value = |h: &mut Harness<FlowsheetApp>, name, value: &str| {
+        let type_value = |h: &mut Harness<FlowsheetApp>, name: &str, value: &str| {
             h.get_by_role_and_label(Role::TextInput, name).focus();
             h.run();
             h.event(Event::Text(value.into()));
@@ -3927,12 +4054,30 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         };
         let temperature = "Temperature (K)";
         let pressure = "Absolute pressure (Pa)";
+        type_value(&mut h, temperature, "300");
+        type_value(&mut h, pressure, "100000");
+        let components = h
+            .state()
+            .editor()
+            .package
+            .as_ref()
+            .unwrap()
+            .components
+            .clone();
+        for (index, component) in components.iter().enumerate() {
+            type_value(
+                &mut h,
+                &format!("{component} (mol/mol)"),
+                if index == 0 { "1" } else { "0" },
+            );
+        }
         choose(&mut h, "Add input…", temperature);
         choose(&mut h, "Add output…", "Molar enthalpy (J/mol)");
         type_value(&mut h, "Start", "300");
         type_value(&mut h, "End", "320");
         h.get_by_label("5 planned points");
-        h.get_by_label("Remove input Temperature (K)").click();
+        h.get_by_label("Remove input Temperature (K)")
+            .click_accesskit();
         h.run();
         choose(&mut h, "Add input…", pressure);
         h.get_by_label("Grid input · Absolute pressure (Pa)");
@@ -3951,7 +4096,7 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         type_value(&mut h, "Case 1 · Temperature (K)", "300");
         type_value(&mut h, "Case 2 · Temperature (K)", "320");
         h.get_by_label("Remove input Absolute pressure (Pa)")
-            .click();
+            .click_accesskit();
         h.run();
         choose(&mut h, "Add input…", pressure);
         assert_value(&h, "Case 1 · Temperature (K)", "300");
@@ -3959,8 +4104,17 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         assert_value(&h, "Case 1 · Absolute pressure (Pa)", "");
         assert_value(&h, "Case 2 · Absolute pressure (Pa)", "");
         h.get_by_label("2 planned points");
+        h.get_by_label("Add case").click_accesskit();
+        h.run();
+        h.get_by_label("3 planned points");
+        let run = h.get_by_role_and_label(Role::Button, "Run study");
+        assert!(!run.accesskit_node().is_disabled());
+        assert!(h.ctx.content_rect().contains_rect(run.rect()));
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Sensitivity and case studies");
+        let last = dialog.get_by_role_and_label(Role::TextInput, "Case 3 · Temperature (K)");
+        assert!(dialog.rect().contains_rect(last.rect()));
         if theme == ThemePreset::DarkClassic {
-            h.get_by_label("Run independent points").scroll_to_me();
+            h.get_by_label("Run study").scroll_to_me();
             h.event(Event::PointerGone);
             h.run();
             check_snapshot(&mut h, "study_case_inputs_dark");

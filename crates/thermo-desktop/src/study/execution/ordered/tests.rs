@@ -54,6 +54,7 @@ fn captured(mode: &str, on_failure: OnFailure) -> (Scratch, PathBuf, Manifest) {
     let manifest = Manifest {
         version: 2,
         captured_at: now(),
+        source_project: None,
         baseline: Baseline::Flowsheet {
             fingerprint: fingerprint(&project, &package),
             revision: project.flowsheet.revision(),
@@ -146,6 +147,7 @@ fn ordered_checkpoint_resumes_with_last_accepted_seed_and_baseline_fallback() {
     )
     .unwrap();
     assert_eq!(summary.status, RunStatus::Cancelled);
+    check_resume(&dir, &manifest).unwrap();
     assert_eq!(*dispatched.borrow(), [0, 1, 2]);
     assert!(!point_path(&dir, 2).exists());
     assert!(!point_path(&dir, 3).exists());
@@ -191,6 +193,11 @@ fn ordered_checkpoint_resumes_with_last_accepted_seed_and_baseline_fallback() {
     )
     .unwrap();
     assert_eq!(summary.status, RunStatus::CompletedWithFailures);
+    assert!(
+        check_resume(&dir, &manifest)
+            .unwrap_err()
+            .contains("completed with failures")
+    );
     assert_eq!(*starts.borrow(), [(2, true), (2, false), (3, true)]);
     assert_eq!(*restored.borrow(), [0, 1, 2, 3]);
     let progress = Progress::read(&dir, &manifest, identity).unwrap();
@@ -268,12 +275,23 @@ fn resume_rejects_changed_plan_or_baseline_before_dispatch() {
         .unwrap_err()
     };
     manifest.rows.swap(0, 1);
+    assert!(
+        check_resume(&dir, &manifest)
+            .unwrap_err()
+            .contains("study plan changed")
+    );
     assert!(resume(&manifest).contains("study plan changed"));
     manifest.rows.swap(0, 1);
     let mut project = fs::read(dir.join(BASELINE)).unwrap();
     project.push(b'\n');
     fs::write(dir.join(BASELINE), project).unwrap();
-    assert!(resume(&manifest).contains("snapshot changed"));
+    assert!(
+        check_resume(&dir, &manifest)
+            .unwrap_err()
+            .contains("snapshot changed")
+    );
+    let error = resume(&manifest);
+    assert!(error.contains("snapshot changed"), "{error}");
     assert!(!point_path(&dir, 0).exists());
     assert!(!terminal_path(&dir).exists());
 }
