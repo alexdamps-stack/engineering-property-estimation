@@ -80,8 +80,8 @@ pub(super) fn calculate(
     let (outlet, duty) = match spec.thermal {
         // Preserve the inlet's phase fractions when the conditions are unchanged.
         SeparatorThermal::Adiabatic if spec.pressure_drop_pa == 0.0 => (state.clone(), 0.0),
-        SeparatorThermal::Adiabatic => (ctx.ph(z, p, h)?, 0.0),
-        SeparatorThermal::Duty(Some(q)) => (ctx.ph(z, p, h + q / n)?, q),
+        SeparatorThermal::Adiabatic => (ctx.ph_from(z, p, h, state.temperature_k)?, 0.0),
+        SeparatorThermal::Duty(Some(q)) => (ctx.ph_from(z, p, h + q / n, state.temperature_k)?, q),
         SeparatorThermal::OutletTemperature(Some(t)) => {
             let out = ctx.tp(z, t, p)?;
             let q = n * (out.enthalpy() - h);

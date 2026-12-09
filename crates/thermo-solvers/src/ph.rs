@@ -119,13 +119,31 @@ pub fn ph_flash(
     target_enthalpy: f64,
     options: PhFlashOptions,
 ) -> Result<PhFlash, Error> {
+    ph_flash_from(model, pressure, target_enthalpy, options, f64::NAN)
+}
+
+/// PH equilibrium with a starting temperature (K). Invalid hints
+/// and failed local searches use the ordinary package bracket.
+pub fn ph_flash_from(
+    model: &CubicModel,
+    pressure: Pressure,
+    target_enthalpy: f64,
+    options: PhFlashOptions,
+    temperature_hint_k: f64,
+) -> Result<PhFlash, Error> {
     if !target_enthalpy.is_finite() {
         return Err(thermo_types::InputError::NonFinite("target enthalpy").into());
     }
     // A single active component stored as 1 − ε must take the pure lever-rule path;
     // bisection alone cannot resolve the enthalpy jump at the saturation temperature.
     if let Some(canonical) = crate::saturation::canonical_single_component(model)? {
-        return ph_flash(&canonical, pressure, target_enthalpy, options);
+        return ph_flash_from(
+            &canonical,
+            pressure,
+            target_enthalpy,
+            options,
+            temperature_hint_k,
+        );
     }
     let lo = options.minimum_temperature_k;
     let hi = options.maximum_temperature_k;
@@ -156,6 +174,21 @@ pub fn ph_flash(
             "PH bounds do not overlap an ordered caloric interval within {minimum}..={maximum} K"
         )));
     }
+    let bounds = [lo, hi];
+    if (lo..=hi).contains(&temperature_hint_k)
+        && crate::saturation::single_active_component(model.fractions()).is_none()
+        && let Ok(result) = solve_ph(
+            model,
+            pressure,
+            target_enthalpy,
+            options,
+            bounds,
+            SplitStability::Defer,
+            Some(temperature_hint_k),
+        )
+    {
+        return Ok(result);
+    }
     // On any failure of the shortcut, rebuild the bracket from full equilibrium
     // samples, using the ordinary TP starts and VLLE enthalpy where required.
     solve_ph(
@@ -163,9 +196,9 @@ pub fn ph_flash(
         pressure,
         target_enthalpy,
         options,
-        lo,
-        hi,
+        bounds,
         SplitStability::Defer,
+        None,
     )
     .or_else(|_| {
         solve_ph(
@@ -173,9 +206,9 @@ pub fn ph_flash(
             pressure,
             target_enthalpy,
             options,
-            lo,
-            hi,
+            bounds,
             SplitStability::Check,
+            None,
         )
     })
 }
@@ -185,9 +218,9 @@ fn solve_ph(
     pressure: Pressure,
     target_enthalpy: f64,
     options: PhFlashOptions,
-    lo: f64,
-    hi: f64,
+    [mut lo, mut hi]: [f64; 2],
     split_stability: SplitStability,
+    temperature_hint_k: Option<f64>,
 ) -> Result<PhFlash, Error> {
     let sample = |temperature,
                   seed: Option<&TpFlashSeed>,
@@ -237,9 +270,31 @@ fn solve_ph(
             None,
         )
     };
-    // Validate pressure and the inner solver before the separate saturation path.
-    let (mut h_lo, low) = sample(lo, None, SplitStability::Check)?;
-    let (mut h_hi, high) = sample(hi, None, SplitStability::Check)?;
+    use crate::caloric_bracket::{Bracket, from_hint};
+    let ((mut h_lo, low), (mut h_hi, high)) = if let Some(hint) = temperature_hint_k {
+        match from_hint([lo, hi], hint, |t| {
+            let (h, flash) = sample(t, None, SplitStability::Check)?;
+            Ok((h - target_enthalpy, (h, flash)))
+        }) {
+            Some(Bracket::Exact(point)) => return accept(point.state.1, 0),
+            Some(Bracket::Between([low, high])) => {
+                lo = low.temperature;
+                hi = high.temperature;
+                (low.state, high.state)
+            }
+            None => {
+                return Err(Error::NonConvergence(
+                    "PH hint did not bracket the target".into(),
+                ));
+            }
+        }
+    } else {
+        // Validate pressure and the inner solver before the separate saturation path.
+        (
+            sample(lo, None, SplitStability::Check)?,
+            sample(hi, None, SplitStability::Check)?,
+        )
+    };
     let mut seed = high.as_ref().and_then(TpFlashSeed::from_flash);
     if let Some(index) = crate::saturation::single_active_component(model.fractions()) {
         let top = hi.min(0.95 * model.components()[index].critical_temperature());
@@ -539,9 +594,9 @@ mod tests {
             pressure,
             tp.enthalpy(),
             options,
-            200.0,
-            600.0,
+            [200.0, 600.0],
             SplitStability::Defer,
+            None,
         )
         .unwrap();
         assert!(ph.iterations > 1);
@@ -566,13 +621,20 @@ mod tests {
         assert!(cold.phase_stability.is_empty());
         let metastable_target = cold.enthalpy();
         assert!(matches!(
-            solve_ph(&model, pressure, metastable_target, options, 200.0, 600.0, SplitStability::Defer),
+            solve_ph(&model, pressure, metastable_target, options, [200.0, 600.0], SplitStability::Defer, None),
             Err(Error::UnsupportedCapability(message)) if message == ADDITIONAL_PHASE
         ));
+        let regular_error = ph_flash(&model, pressure, metastable_target, options).unwrap_err();
         assert!(matches!(
-            ph_flash(&model, pressure, metastable_target, options),
-            Err(Error::UnsupportedCapability(message)) if message.contains("vlle_ph")
+            &regular_error,
+            Error::UnsupportedCapability(message) if message.contains("vlle_ph")
         ));
+        assert_eq!(
+            ph_flash_from(&model, pressure, metastable_target, options, 225.0)
+                .unwrap_err()
+                .to_string(),
+            regular_error.to_string()
+        );
     }
 
     #[test]
@@ -596,18 +658,18 @@ mod tests {
             pressure,
             target,
             options,
-            lo,
-            hi,
+            [lo, hi],
             SplitStability::Defer,
+            None,
         );
         let full = solve_ph(
             &model,
             pressure,
             target,
             options,
-            lo,
-            hi,
+            [lo, hi],
             SplitStability::Check,
+            None,
         );
         assert!(fast.is_err());
         assert_eq!(

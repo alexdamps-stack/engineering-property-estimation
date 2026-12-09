@@ -9,9 +9,9 @@ use thermo_solvers::{
     ActivityFlashPhase, ActivityOptions, ActivitySaturation, GergPhFlashOptions,
     QUALIFIED_DRY_COMPONENTS, SaturationOptions, activity_bubble_pressure,
     activity_bubble_temperature, activity_dew_pressure, activity_dew_temperature,
-    activity_ph_flash, activity_ps_flash, activity_tp_flash, gerg_homogeneous, gerg_ln_fugacity,
-    gerg_ph_flash, gerg_ps_flash, gerg_saturation_pressure, gerg_saturation_temperature,
-    gerg_tp_flash, liquid_stability,
+    activity_ph_flash_from, activity_ps_flash_from, activity_tp_flash, gerg_homogeneous,
+    gerg_ln_fugacity, gerg_ph_flash_from, gerg_ps_flash_from, gerg_saturation_pressure,
+    gerg_saturation_temperature, gerg_tp_flash, liquid_stability,
 };
 use thermo_types::{
     CalculationError, CaloricReference, Diagnostic, DiagnosticSeverity, MOLAR_GAS_CONSTANT, Phase,
@@ -68,6 +68,17 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError>;
+
+    /// PH with a starting temperature in K. Packages may ignore the hint.
+    fn ph_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        _temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
+        self.ph(fractions, pressure_pa, enthalpy)
+    }
 
     /// Mass fraction of dissolved KCl at solid/liquid saturation in binary KCl brine.
     fn kcl_saturation_mass_fraction(
@@ -153,6 +164,17 @@ pub trait FlowsheetPackage: Debug + Send + Sync {
     ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PsRequest.record();
         Err(unsupported("PS flash"))
+    }
+
+    /// PS with a starting temperature in K. The existing PS capability applies.
+    fn ps_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        _temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
+        self.ps(fractions, pressure_pa, entropy)
     }
 
     /// Properties of one homogeneous phase of composition `fractions` at T, p
@@ -509,12 +531,23 @@ impl FlowsheetPackage for NrtlPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ph_from(fractions, pressure_pa, enthalpy, f64::NAN)
+    }
+
+    fn ph_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PhRequest.record();
-        let r = activity_ph_flash(
+        let r = activity_ph_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             enthalpy,
             self.options,
+            temperature_hint_k,
         )?;
         Ok(EquilibriumState {
             temperature_k: r.temperature_k,
@@ -580,12 +613,23 @@ impl FlowsheetPackage for NrtlPackage {
         pressure_pa: f64,
         entropy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ps_from(fractions, pressure_pa, entropy, f64::NAN)
+    }
+
+    fn ps_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PsRequest.record();
-        let r = activity_ps_flash(
+        let r = activity_ps_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             entropy,
             self.options,
+            temperature_hint_k,
         )?;
         Ok(EquilibriumState {
             temperature_k: r.temperature_k,
@@ -869,6 +913,16 @@ impl FlowsheetPackage for CubicPackage {
         self.ph(fractions, pressure_pa, enthalpy)
     }
 
+    fn ph_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
+        CubicPackage::ph_from(self, fractions, pressure_pa, enthalpy, temperature_hint_k)
+    }
+
     fn vlle_tp(
         &self,
         fractions: &[f64],
@@ -900,6 +954,16 @@ impl FlowsheetPackage for CubicPackage {
         entropy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
         self.ps(fractions, pressure_pa, entropy)
+    }
+
+    fn ps_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
+        CubicPackage::ps_from(self, fractions, pressure_pa, entropy, temperature_hint_k)
     }
 
     fn homogeneous(
@@ -1090,12 +1154,23 @@ impl FlowsheetPackage for GergPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ph_from(fractions, pressure_pa, enthalpy, f64::NAN)
+    }
+
+    fn ph_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PhRequest.record();
-        let result = gerg_ph_flash(
+        let result = gerg_ph_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             enthalpy,
             self.options,
+            temperature_hint_k,
         )?;
         Ok(EquilibriumState::from_ph(result, fractions))
     }
@@ -1113,12 +1188,23 @@ impl FlowsheetPackage for GergPackage {
         pressure_pa: f64,
         entropy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ps_from(fractions, pressure_pa, entropy, f64::NAN)
+    }
+
+    fn ps_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PsRequest.record();
-        let result = gerg_ps_flash(
+        let result = gerg_ps_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             entropy,
             self.options,
+            temperature_hint_k,
         )?;
         Ok(EquilibriumState::from_ps(result, fractions))
     }

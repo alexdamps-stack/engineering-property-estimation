@@ -537,7 +537,12 @@ impl Flowsheet {
                 Some(s) => {
                     validate_reference(s)?;
                     let state = package
-                        .ph(&s.mole_fractions, s.pressure_pa, s.enthalpy())
+                        .ph_from(
+                            &s.mole_fractions,
+                            s.pressure_pa,
+                            s.enthalpy(),
+                            s.temperature_k,
+                        )
                         .map_err(|e| error(format!("{id}: invalid tear starting state: {e}")))?;
                     validate_reference(&state)?;
                     Some(state)
@@ -971,7 +976,14 @@ impl WegsteinUpdate {
             }
             *n = fraction;
         }
-        let state = package.ph(&components, pressure, h).ok()?;
+        let state = package
+            .ph_from(
+                &components,
+                pressure,
+                h,
+                output.state.as_ref()?.temperature_k,
+            )
+            .ok()?;
         if output.has_flowing_particles() {
             crate::particles::require_particle_carrier_reference(&state).ok()?;
         }

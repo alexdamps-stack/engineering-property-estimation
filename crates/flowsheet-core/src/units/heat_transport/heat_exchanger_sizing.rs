@@ -302,7 +302,12 @@ impl<'a> Profile<'a> {
         let pressure = interpolate(self.cold.pressure_pa, self.hot.pressure_pa, at);
         let enthalpy = interpolate(self.cold.enthalpy(), self.hot.enthalpy(), at);
         let state = package
-            .ph(&self.cold.mole_fractions, pressure, enthalpy)
+            .ph_from(
+                &self.cold.mole_fractions,
+                pressure,
+                enthalpy,
+                interpolate(self.cold.temperature_k, self.hot.temperature_k, at),
+            )
             .map_err(|error| {
                 let message = format!(
                     "{} PH profile at {:.2}% of duty from the cold end: {error}",

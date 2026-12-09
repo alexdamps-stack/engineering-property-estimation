@@ -57,10 +57,11 @@ impl FullSpanPass<'_> {
         } else {
             let interpolate = |a, b| (1.0 - fraction) * a + fraction * b;
             flashed = ctx
-                .ph(
+                .ph_from(
                     &cold.mole_fractions,
                     interpolate(cold.pressure_pa, hot.pressure_pa),
                     interpolate(h_cold, h_hot),
+                    interpolate(cold.temperature_k, hot.temperature_k),
                 )
                 .map_err(|error| format!("PH flash failed ({error})"))?;
             &flashed

@@ -3,6 +3,7 @@
 //! temperatures, a two-phase mixture range, and a lever rule at the saturation
 //! temperature of a single active component.
 
+use crate::caloric_bracket::{Bracket, from_hint};
 use thermo_models::{ActivityModel, ActivityPhaseState};
 use thermo_types::{
     CalculationError as Error, Diagnostic, DiagnosticSeverity, InputError, Phase, Pressure,
@@ -145,7 +146,25 @@ pub fn activity_ph_flash(
     target_enthalpy: f64,
     options: ActivityOptions,
 ) -> Result<ActivityPhFlash, Error> {
-    let r = caloric_flash(model, pressure, target_enthalpy, options, Spec::Enthalpy)?;
+    activity_ph_flash_from(model, pressure, target_enthalpy, options, f64::NAN)
+}
+
+/// Gamma–phi PH with a starting temperature (K) on the appropriate branch.
+pub fn activity_ph_flash_from(
+    model: &ActivityModel,
+    pressure: Pressure,
+    target_enthalpy: f64,
+    options: ActivityOptions,
+    temperature_hint_k: f64,
+) -> Result<ActivityPhFlash, Error> {
+    let r = caloric_flash(
+        model,
+        pressure,
+        target_enthalpy,
+        options,
+        Spec::Enthalpy,
+        temperature_hint_k,
+    )?;
     Ok(ActivityPhFlash {
         temperature_k: r.temperature_k,
         pressure_pa: r.pressure_pa,
@@ -177,7 +196,25 @@ pub fn activity_ps_flash(
     target_entropy: f64,
     options: ActivityOptions,
 ) -> Result<ActivityPsFlash, Error> {
-    let r = caloric_flash(model, pressure, target_entropy, options, Spec::Entropy)?;
+    activity_ps_flash_from(model, pressure, target_entropy, options, f64::NAN)
+}
+
+/// Gamma–phi PS with a starting temperature (K) on the appropriate branch.
+pub fn activity_ps_flash_from(
+    model: &ActivityModel,
+    pressure: Pressure,
+    target_entropy: f64,
+    options: ActivityOptions,
+    temperature_hint_k: f64,
+) -> Result<ActivityPsFlash, Error> {
+    let r = caloric_flash(
+        model,
+        pressure,
+        target_entropy,
+        options,
+        Spec::Entropy,
+        temperature_hint_k,
+    )?;
     let enthalpy = Spec::Enthalpy.mixture(&r.phases);
     Ok(ActivityPsFlash {
         temperature_k: r.temperature_k,
@@ -203,6 +240,7 @@ fn caloric_flash(
     target: f64,
     options: ActivityOptions,
     spec: Spec,
+    hint: f64,
 ) -> Result<CaloricFlash, Error> {
     if !target.is_finite() {
         return Err(InputError::NonFinite(match spec {
@@ -335,27 +373,69 @@ fn caloric_flash(
         if !inside {
             continue;
         }
+        let finish_single = |t, iterations, s, diagnostics| {
+            if phase == Phase::Liquid {
+                require_stable_liquid(model, t, &z, options)?;
+            }
+            finish(t, one(phase, s), iterations, None, diagnostics, scale)
+        };
+        let what = format!("{flash} single-phase temperature");
+        let evaluate = |t| {
+            let s = state(t)?;
+            Ok(((spec.of(&s) - target) / scale, spec.slope(&s) / scale))
+        };
+        if !pure_feed
+            && ((spec.of(&edge) - target) / scale).abs() > options.energy_tolerance
+            && let Some(local) = from_hint([lo, hi], hint, |t| {
+                let s = if t == edge_t { edge.clone() } else { state(t)? };
+                Ok(((spec.of(&s) - target) / scale, s))
+            })
+        {
+            let trial = match local {
+                Bracket::Exact(point) => Ok((point.temperature, 0, point.state)),
+                Bracket::Between([low, high]) => solve_temperature(
+                    low.temperature,
+                    high.temperature,
+                    options,
+                    options.energy_tolerance,
+                    |t| {
+                        let s = if t == low.temperature {
+                            &low.state
+                        } else if t == high.temperature {
+                            &high.state
+                        } else {
+                            return evaluate(t);
+                        };
+                        Ok(((spec.of(s) - target) / scale, spec.slope(s) / scale))
+                    },
+                    &what,
+                )
+                .and_then(|(t, iterations)| {
+                    let s = if t == low.temperature {
+                        low.state
+                    } else if t == high.temperature {
+                        high.state
+                    } else {
+                        state(t)?
+                    };
+                    Ok((t, iterations, s))
+                }),
+            };
+            if let Ok((t, iterations, s)) = trial
+                && let Ok(result) = finish_single(t, iterations, s, diagnostics.clone())
+            {
+                return Ok(result);
+            }
+        }
         let (t, iterations, s) =
             if ((spec.of(&edge) - target) / scale).abs() <= options.energy_tolerance {
                 (edge_t, 0, edge)
             } else {
-                let (t, iterations) = solve_temperature(
-                    lo,
-                    hi,
-                    options,
-                    options.energy_tolerance,
-                    |t| {
-                        let s = state(t)?;
-                        Ok(((spec.of(&s) - target) / scale, spec.slope(&s) / scale))
-                    },
-                    &format!("{flash} single-phase temperature"),
-                )?;
+                let (t, iterations) =
+                    solve_temperature(lo, hi, options, options.energy_tolerance, evaluate, &what)?;
                 (t, iterations, state(t)?)
             };
-        if phase == Phase::Liquid {
-            require_stable_liquid(model, t, &z, options)?;
-        }
-        return finish(t, one(phase, s), iterations, None, diagnostics, scale);
+        return finish_single(t, iterations, s, diagnostics);
     }
     let outside = || {
         Error::OutsideValidityDomain(format!(
@@ -406,7 +486,7 @@ fn caloric_flash(
         return finish(t, phases, sat.iterations, None, diagnostics, scale);
     }
     // Two-phase mixture: the split enthalpy and entropy increase with T over [lo, hi].
-    let (mut a, mut b) = (liquid_top.unwrap_or(t_min), vapor_bottom.unwrap_or(t_max));
+    let (a, b) = (liquid_top.unwrap_or(t_min), vapor_bottom.unwrap_or(t_max));
     if a >= b {
         return Err(outside());
     }
@@ -416,7 +496,7 @@ fn caloric_flash(
                 - target,
         )
     };
-    let (mut fa, mut fb) = (split(a)?, split(b)?);
+    let (fa, fb) = (split(a)?, split(b)?);
     let scale = target.abs().max(fb - fa).max(1.0);
     let tolerance = options.energy_tolerance * scale;
     if fa > tolerance || fb < -tolerance {
@@ -439,8 +519,63 @@ fn caloric_flash(
     if fb.abs() <= tolerance {
         return accept(b, 0, diagnostics);
     }
+    // Keep the full two-phase span for the caloric tolerance. Seed the
+    // interpolation from a local bracket while reusing those endpoint samples.
+    if let Some(local) = from_hint([a, b], hint, |t| {
+        let residual = if t == a {
+            fa
+        } else if t == b {
+            fb
+        } else {
+            split(t)?
+        };
+        Ok((residual, ()))
+    }) {
+        let trial = match local {
+            Bracket::Exact(point) => Ok((point.temperature, 0)),
+            Bracket::Between([low, high]) => refine_split(
+                [low.temperature, high.temperature],
+                [low.residual, high.residual],
+                tolerance,
+                options.max_temperature_iterations,
+                spec,
+                split,
+            ),
+        };
+        if let Ok((t, iterations)) = trial
+            && let Ok(result) = accept(t, iterations, diagnostics.clone())
+        {
+            return Ok(result);
+        }
+    }
+    let (t, iterations) = refine_split(
+        [a, b],
+        [fa, fb],
+        tolerance,
+        options.max_temperature_iterations,
+        spec,
+        split,
+    )?;
+    accept(t, iterations, diagnostics)
+}
+
+fn refine_split(
+    [mut a, mut b]: [f64; 2],
+    [mut fa, mut fb]: [f64; 2],
+    tolerance: f64,
+    max_iterations: usize,
+    spec: Spec,
+    split: impl Fn(f64) -> Result<f64, Error>,
+) -> Result<(f64, usize), Error> {
+    let flash = spec.flash();
+    if fa.abs() <= tolerance {
+        return Ok((a, 0));
+    }
+    if fb.abs() <= tolerance {
+        return Ok((b, 0));
+    }
     let mut side = 0;
-    for iteration in 1..=options.max_temperature_iterations {
+    for iteration in 1..=max_iterations {
         let secant = (a * fb - b * fa) / (fb - fa);
         let c = if secant > a && secant < b {
             secant
@@ -458,7 +593,7 @@ fn caloric_flash(
         }
         let fc = split(c)?;
         if fc.abs() <= tolerance {
-            return accept(c, iteration, diagnostics);
+            return Ok((c, iteration));
         }
         if fc < 0.0 {
             a = c;
@@ -482,6 +617,6 @@ fn caloric_flash(
             Spec::Enthalpy => "energy",
             Spec::Entropy => "entropy",
         },
-        options.max_temperature_iterations
+        max_iterations
     )))
 }

@@ -117,12 +117,30 @@ pub fn ps_flash(
     target_entropy: f64,
     options: PsFlashOptions,
 ) -> Result<PsFlash, Error> {
+    ps_flash_from(model, pressure, target_entropy, options, f64::NAN)
+}
+
+/// PS equilibrium using a starting temperature (K) when it brackets a regular
+/// caloric branch. Failed local searches use the ordinary package bracket.
+pub fn ps_flash_from(
+    model: &CubicModel,
+    pressure: Pressure,
+    target_entropy: f64,
+    options: PsFlashOptions,
+    temperature_hint_k: f64,
+) -> Result<PsFlash, Error> {
     if !target_entropy.is_finite() {
         return Err(thermo_types::InputError::NonFinite("target entropy").into());
     }
     // A single active component stored as 1 − ε takes the pure lever-rule path.
     if let Some(canonical) = crate::saturation::canonical_single_component(model)? {
-        return ps_flash(&canonical, pressure, target_entropy, options);
+        return ps_flash_from(
+            &canonical,
+            pressure,
+            target_entropy,
+            options,
+            temperature_hint_k,
+        );
     }
     let lo = options.minimum_temperature_k;
     let hi = options.maximum_temperature_k;
@@ -153,10 +171,34 @@ pub fn ps_flash(
             "PS bounds do not overlap an ordered caloric interval within {minimum}..={maximum} K"
         )));
     }
+    let bounds = [lo, hi];
+    if (lo..=hi).contains(&temperature_hint_k)
+        && crate::saturation::single_active_component(model.fractions()).is_none()
+        && let Ok(result) = solve_ps(
+            model,
+            pressure,
+            target_entropy,
+            options,
+            bounds,
+            true,
+            Some(temperature_hint_k),
+        )
+    {
+        return Ok(result);
+    }
     // Warm starts can change which TP iterates first meet the fugacity
     // tolerance. Retry with independent samples if the caloric search fails.
-    solve_ps(model, pressure, target_entropy, options, lo, hi, true)
-        .or_else(|_| solve_ps(model, pressure, target_entropy, options, lo, hi, false))
+    solve_ps(model, pressure, target_entropy, options, bounds, true, None).or_else(|_| {
+        solve_ps(
+            model,
+            pressure,
+            target_entropy,
+            options,
+            bounds,
+            false,
+            None,
+        )
+    })
 }
 
 fn solve_ps(
@@ -164,13 +206,36 @@ fn solve_ps(
     pressure: Pressure,
     target_entropy: f64,
     options: PsFlashOptions,
-    lo: f64,
-    hi: f64,
+    [mut lo, mut hi]: [f64; 2],
     warm_start: bool,
+    temperature_hint_k: Option<f64>,
 ) -> Result<PsFlash, Error> {
-    // Validate pressure and the inner solver before the separate saturation path.
-    let low = tp_flash(model, Temperature::new(lo)?, pressure, options.tp)?;
-    let high = tp_flash(model, Temperature::new(hi)?, pressure, options.tp)?;
+    use crate::caloric_bracket::{Bracket, from_hint};
+    let sample = |t| tp_flash(model, Temperature::new(t)?, pressure, options.tp);
+    let (low, high) = if let Some(hint) = temperature_hint_k {
+        match from_hint([lo, hi], hint, |t| {
+            let flash = sample(t)?;
+            Ok((flash.entropy() - target_entropy, flash))
+        }) {
+            Some(Bracket::Exact(point)) => {
+                let flash = point.state;
+                return result(target_entropy, flash.phases.clone(), 0, Some(flash), None);
+            }
+            Some(Bracket::Between([low, high])) => {
+                lo = low.temperature;
+                hi = high.temperature;
+                (low.state, high.state)
+            }
+            None => {
+                return Err(Error::NonConvergence(
+                    "PS hint did not bracket the target".into(),
+                ));
+            }
+        }
+    } else {
+        // Validate pressure and the inner solver before the separate saturation path.
+        (sample(lo)?, sample(hi)?)
+    };
     let mut seed = TpFlashSeed::from_flash(&high);
     if let Some(index) = crate::saturation::single_active_component(model.fractions()) {
         let top = hi.min(0.95 * model.components()[index].critical_temperature());

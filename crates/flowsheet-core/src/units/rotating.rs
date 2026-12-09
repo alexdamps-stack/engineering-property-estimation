@@ -393,7 +393,7 @@ fn stage(
         (inlet.clone(), inlet.clone())
     } else {
         let ideal = ctx
-            .ps(z, p_out, inlet.entropy())
+            .ps_from(z, p_out, inlet.entropy(), inlet.temperature_k)
             .map_err(|e| format!("{name} isentropic outlet: {e}"))?;
         let dh_s = ideal.enthalpy() - h_in;
         // The PS solve meets its entropy target to a relative 1e-10; T Δs of
@@ -422,7 +422,7 @@ fn stage(
             } else {
                 dh_s * efficiency
             };
-            ctx.ph(z, p_out, h_in + dh)
+            ctx.ph_from(z, p_out, h_in + dh, ideal.temperature_k)
                 .map_err(|e| format!("{name} outlet: {e}"))?
         };
         (ideal, out)

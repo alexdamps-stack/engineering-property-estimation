@@ -110,7 +110,12 @@ pub(super) fn calculate(
             // Preserve the inlet phase fractions when neither pressure nor enthalpy changes.
             (_, Some(0.0)) if spec.pressure_drop_pa == 0.0 => (state.clone(), 0.0),
             (_, Some(q)) => (
-                ctx.ph(&state.mole_fractions, p, state.enthalpy() + q / flow)?,
+                ctx.ph_from(
+                    &state.mole_fractions,
+                    p,
+                    state.enthalpy() + q / flow,
+                    state.temperature_k,
+                )?,
                 q,
             ),
             (ThermalSpec::OutletTemperature(Some(t)), None) => {

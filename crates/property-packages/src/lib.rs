@@ -40,7 +40,7 @@ use thermo_models::{CubicModel, HomogeneousState};
 // without depending on `thermo-models` directly.
 pub use thermo_models::{CUBIC_PRESSURE_RANGE_PA, CUBIC_TEMPERATURE_RANGE_K};
 pub use thermo_solvers::{CubicSaturationKind, EnvelopeStop, PhaseEnvelope, SaturationOptions};
-use thermo_solvers::{FlashPhase, PhFlashOptions, ph_flash, ps_flash, tp_flash};
+use thermo_solvers::{FlashPhase, PhFlashOptions, ph_flash_from, ps_flash_from, tp_flash};
 use thermo_types::{
     CalculationError, CaloricReference, DataMetadata, Diagnostic, ModelMetadata, Phase, Pressure,
     Temperature, ValidityStatus,
@@ -380,13 +380,25 @@ impl CubicPackage {
         pressure_pa: f64,
         enthalpy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ph_from(fractions, pressure_pa, enthalpy, f64::NAN)
+    }
+
+    /// PH equilibrium with a starting temperature in K.
+    pub fn ph_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        enthalpy: f64,
+        temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PhRequest.record();
         self.validate_options()?;
-        let r = ph_flash(
+        let r = ph_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             enthalpy,
             self.options,
+            temperature_hint_k,
         )?;
         Ok(EquilibriumState::from_ph(r, fractions))
     }
@@ -398,13 +410,25 @@ impl CubicPackage {
         pressure_pa: f64,
         entropy: f64,
     ) -> Result<EquilibriumState, CalculationError> {
+        self.ps_from(fractions, pressure_pa, entropy, f64::NAN)
+    }
+
+    /// PS equilibrium with a starting temperature in K.
+    pub fn ps_from(
+        &self,
+        fractions: &[f64],
+        pressure_pa: f64,
+        entropy: f64,
+        temperature_hint_k: f64,
+    ) -> Result<EquilibriumState, CalculationError> {
         thermo_types::performance::Work::PsRequest.record();
         self.validate_options()?;
-        let r = ps_flash(
+        let r = ps_flash_from(
             &self.model.with_fractions(fractions)?,
             Pressure::new(pressure_pa)?,
             entropy,
             self.options,
+            temperature_hint_k,
         )?;
         Ok(EquilibriumState::from_ps(r, fractions))
     }

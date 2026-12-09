@@ -380,7 +380,7 @@ fn calculate_pass(
             let outlet = if duty == 0.0 && pass.pressure_drop_pa == 0.0 {
                 state.clone()
             } else {
-                ctx.ph(z, pressure, h_in + duty / flow)
+                ctx.ph_from(z, pressure, h_in + duty / flow, state.temperature_k)
                     .map_err(|e| format!("PH flash failed ({e})"))?
             };
             (outlet, duty)
