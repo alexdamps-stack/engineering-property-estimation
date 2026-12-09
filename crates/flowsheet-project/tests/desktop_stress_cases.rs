@@ -2,7 +2,10 @@
 use std::{ops::ControlFlow, path::Path};
 
 use flowsheet_core::{UnitId, UnitKind, UnitSpec};
-use flowsheet_project::{Project, ResultSet, StreamResult, solve_project};
+use flowsheet_project::{
+    Project, RecycleStudySeed, ResultSet, StreamResult, solve_project,
+    solve_project_with_recycle_seed,
+};
 
 fn stream<'a>(project: &Project, result: &'a ResultSet, name: &str) -> &'a StreamResult {
     let edge = project
@@ -248,6 +251,82 @@ fn hydrogen() {
         load_limit: 56.0, // bulk-stage inlet including recycle, mol/s
         load: |project, result| stream(project, result, "Combined feed").molar_flow_mol_s,
     });
+}
+
+#[test]
+fn hydrogen_ordered_continuation_across_feed_rates_and_purity_targets() {
+    let standard = include_str!("../../../examples/stress-tests/hydrogen-standard.flowsheet.json");
+    let tight = include_str!("../../../examples/stress-tests/hydrogen-tight.flowsheet.json");
+    let package = Project::from_json(standard)
+        .unwrap()
+        .package
+        .prepare()
+        .unwrap();
+    let mut previous: Option<RecycleStudySeed> = None;
+    for (recipe, factor, target) in [
+        (standard, 0.25, 0.985),
+        (standard, 1.0, 0.985),
+        (tight, 1.0, 0.998),
+        (tight, 2.0, 0.998),
+    ] {
+        let mut project = Project::from_json(recipe).unwrap();
+        let fresh = scale_feeds(&mut project, factor);
+        let (continued, next) = solve_project_with_recycle_seed(
+            &project,
+            &package,
+            previous.as_ref(),
+            |_| ControlFlow::Continue(()),
+            123,
+        )
+        .unwrap();
+        let saved_guess = serde_json::to_string(&next.unwrap()).unwrap();
+        previous = Some(serde_json::from_str(&saved_guess).unwrap());
+        let independent =
+            solve_project(&project, &package, |_| ControlFlow::Continue(()), 123).unwrap();
+        let reactor = &continued.units[&UnitId(11)];
+        assert!(reactor.scaled_energy_residual.unwrap().abs() <= 2e-9);
+        let reaction = reactor.reaction.as_ref().unwrap();
+        let reference_reaction = independent.units[&UnitId(11)].reaction.as_ref().unwrap();
+        let extent = reaction.extents_mol_s[0];
+        assert!(extent > 0.0);
+        let details = reaction.details.as_ref().unwrap();
+        assert!(details.max_scaled_element_residual < 1e-9);
+        assert!((details.reactions[0].key_conversion.unwrap() - 0.75).abs() < 1e-8);
+        assert!((extent - reference_reaction.extents_mol_s[0]).abs() < 1e-8 * extent);
+        let available: Vec<_> = fresh
+            .iter()
+            .zip(&reaction.generation_mol_s)
+            .map(|(feed, generation)| feed + generation)
+            .collect();
+        check_balance(&project, &continued, &available);
+        assert!(continued.recycle.as_ref().unwrap().max_scaled_residual <= 1e-10);
+        assert!(stream(&project, &continued, "Recycle").molar_flow_mol_s > 0.0);
+        let product = stream(&project, &continued, "Hydrogen product");
+        assert!(product.state.as_ref().unwrap().mole_fractions[0] >= target);
+        for (&id, actual) in &continued.streams {
+            let expected = &independent.streams[&id];
+            assert_eq!(actual.fingerprint, expected.fingerprint);
+            assert!(
+                (actual.molar_flow_mol_s - expected.molar_flow_mol_s).abs()
+                    < 1e-8 * expected.molar_flow_mol_s.max(1.0)
+            );
+            let enthalpy_flow = |stream: &StreamResult| {
+                stream
+                    .state
+                    .as_ref()
+                    .map_or(0.0, |state| state.enthalpy_j_mol * stream.molar_flow_mol_s)
+            };
+            let actual_energy = enthalpy_flow(actual);
+            let expected_energy = enthalpy_flow(expected);
+            assert!(
+                (actual_energy - expected_energy).abs() < 1e-7 * expected_energy.abs().max(1.0)
+            );
+            assert_eq!(
+                actual.engineering_liquid_volume_flow_m3_s.is_some(),
+                expected.engineering_liquid_volume_flow_m3_s.is_some()
+            );
+        }
+    }
 }
 
 fn terminal_mode(
