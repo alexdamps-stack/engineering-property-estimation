@@ -471,55 +471,44 @@ impl Cascade<'_, '_> {
         let mut lower = vec![zero_block(w); n];
         let mut diag = vec![zero_block(w); n];
         let mut upper = vec![zero_block(w); n];
-        let probe = |index: usize| {
-            let (color, k) = (index / w, index % w);
-            let group = (color..n).step_by(3);
-            let base = if k < 2 * m { 1e-7 } else { 1e-5 };
-            let mut attempt = None;
-            for h in [base, -base] {
-                let mut trial = v.to_vec();
-                for j in group.clone() {
-                    trial[j * w + k] += h;
+        for color in 0..3.min(n) {
+            let group: Vec<usize> = (color..n).step_by(3).collect();
+            for k in 0..w {
+                let base = if k < 2 * m { 1e-7 } else { 1e-5 };
+                let mut attempt = None;
+                for h in [base, -base] {
+                    let mut trial = v.to_vec();
+                    for &j in &group {
+                        trial[j * w + k] += h;
+                    }
+                    let mut perturbed = props.to_vec();
+                    let ok = group.iter().try_for_each(|&j| {
+                        perturbed[j] = self.properties(&trial, j)?;
+                        Ok::<(), String>(())
+                    });
+                    if ok.is_ok() {
+                        attempt = Some((h, self.residual(&trial, &perturbed)));
+                        break;
+                    }
                 }
-                let mut perturbed = props.to_vec();
-                let ok = group.clone().try_for_each(|j| {
-                    perturbed[j] = self.properties(&trial, j)?;
-                    Ok::<(), String>(())
-                });
-                if ok.is_ok() {
-                    attempt = Some((h, self.residual(&trial, &perturbed)));
-                    break;
-                }
-            }
-            attempt.ok_or("liquid-liquid extractor Jacobian evaluation failed")
-        };
-        let consume = |index: usize, result: Result<(f64, Vec<f64>), &str>| {
-            let (h, shifted) = match result {
-                Ok(probe) => probe,
-                Err(error) => return std::ops::ControlFlow::Break(error.to_owned()),
-            };
-            let (color, k) = (index / w, index % w);
-            for j in (color..n).step_by(3) {
-                for row_stage in j.saturating_sub(1)..=(j + 1).min(n - 1) {
-                    for row in 0..w {
-                        let index = row_stage * w + row;
-                        let d = (shifted[index] - r[index]) / h;
-                        if row_stage + 1 == j {
-                            upper[row_stage][row][k] = d;
-                        } else if row_stage == j {
-                            diag[j][row][k] = d;
-                        } else {
-                            lower[row_stage][row][k] = d;
+                let (h, shifted) =
+                    attempt.ok_or("liquid-liquid extractor Jacobian evaluation failed")?;
+                for &j in &group {
+                    for row_stage in j.saturating_sub(1)..=(j + 1).min(n - 1) {
+                        for row in 0..w {
+                            let index = row_stage * w + row;
+                            let d = (shifted[index] - r[index]) / h;
+                            if row_stage + 1 == j {
+                                upper[row_stage][row][k] = d;
+                            } else if row_stage == j {
+                                diag[j][row][k] = d;
+                            } else {
+                                lower[row_stage][row][k] = d;
+                            }
                         }
                     }
                 }
             }
-            std::ops::ControlFlow::Continue(())
-        };
-        if let std::ops::ControlFlow::Break(error) =
-            thermo_types::parallel::ordered(3.min(n) * w, probe, consume)
-        {
-            return Err(error);
         }
         Ok((lower, diag, upper))
     }

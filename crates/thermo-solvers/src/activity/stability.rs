@@ -39,8 +39,7 @@ pub fn liquid_stability(
             |w| Ok((nrtl.excess_at(temperature, w)?.ln_activity_coefficients, ())),
         )
     };
-    result.trials = thermo_types::parallel::try_collect(act.len(), |position| {
-        let j = act[position];
+    for (position, &j) in act.iter().enumerate() {
         thermo_types::performance::Work::TpdTrial.record();
         let others = (act.len() - 1) as f64;
         let mut ln_w: Vec<f64> = (0..act.len())
@@ -98,17 +97,16 @@ pub fn liquid_stability(
                 options.max_iterations
             )));
         };
-        Ok(LiquidStabilityTrial {
+        if tm < options.tm_threshold && !trivial {
+            result.stable_in_trials = false;
+        }
+        result.trials.push(LiquidStabilityTrial {
             component: j,
             tangent_plane_distance: tm,
             composition,
             iterations,
             trivial,
-        })
-    })?;
-    result.stable_in_trials = result
-        .trials
-        .iter()
-        .all(|trial| trial.trivial || trial.tangent_plane_distance >= options.tm_threshold);
+        });
+    }
     Ok(result)
 }

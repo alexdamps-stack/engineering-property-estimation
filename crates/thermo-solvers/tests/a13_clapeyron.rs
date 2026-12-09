@@ -294,7 +294,17 @@ fn sampled_mixture_envelopes_match_independent_native_points() {
             maximum_pressure_pa: if group == "ng-dew" { 4e6 } else { 1e7 },
             ..Default::default()
         };
-        let trace = trace_phase_envelope(&m, kind, step, 100, o).unwrap();
+        let run = |threads| {
+            thermo_types::parallel::with_threads(threads, || {
+                thermo_types::performance::measure_work(|| {
+                    trace_phase_envelope(&m, kind, step, 100, o).unwrap()
+                })
+            })
+        };
+        let (trace, work) = run(1);
+        let (parallel, parallel_work) = run(4);
+        assert_eq!(format!("{trace:?}"), format!("{parallel:?}"));
+        assert_eq!(work, parallel_work);
         assert!(
             matches!(trace.stop, EnvelopeStop::RequestedRangeComplete),
             "{group}: {:?}",

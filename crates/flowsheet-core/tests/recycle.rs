@@ -279,13 +279,12 @@ fn reuse_preserves_energy_writers_and_tear_driven_logical_branches() {
     );
     let package = CountingPackage::new(inner);
     let mut visits = Vec::new();
-    let report = thermo_types::parallel::with_threads(1, || {
-        fs.solve_network_with_progress(&package, &feeds, |step| {
+    let report = fs
+        .solve_network_with_progress(&package, &feeds, |step| {
             visits.push(step);
             ControlFlow::Continue(())
         })
-    })
-    .unwrap();
+        .unwrap();
     let passes = report.recycle.as_ref().unwrap().iterations;
     assert!(passes > 2);
     assert_eq!(report.order.len(), fs.units().count());
@@ -374,34 +373,6 @@ fn reuse_preserves_energy_writers_and_tear_driven_logical_branches() {
         .flat_map(|s| &s.phases);
     package.assert_transport_calls(phases.clone().count());
     assert!(phases.all(|p| p.state.transport.is_some()));
-
-    let mut parallel_visits = Vec::new();
-    let parallel = thermo_types::parallel::with_threads(4, || {
-        fs.solve_network_with_progress(&package, &feeds, |step| {
-            parallel_visits.push(step);
-            ControlFlow::Continue(())
-        })
-    })
-    .unwrap();
-    assert_eq!(visits, &parallel_visits[1..]);
-    assert_eq!(report.order, parallel.order);
-    assert_eq!(
-        format!("{:?}", report.units),
-        format!("{:?}", parallel.units)
-    );
-    assert_eq!(
-        format!("{:?}", report.streams),
-        format!("{:?}", parallel.streams)
-    );
-    assert_eq!(
-        format!("{:?}", report.energy_streams),
-        format!("{:?}", parallel.energy_streams)
-    );
-    assert_eq!(
-        format!("{:?}", report.recycle),
-        format!("{:?}", parallel.recycle)
-    );
-    assert_eq!(report.performance.work, parallel.performance.work);
 
     package.transport_calls.store(0, Ordering::Relaxed);
     let failure = fs

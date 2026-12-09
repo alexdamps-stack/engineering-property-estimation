@@ -641,60 +641,49 @@ impl Column<'_, '_> {
         let mut lower = vec![zero.clone(); n];
         let mut diag = vec![zero.clone(); n];
         let mut upper = vec![zero; n];
-        let probe = |index: usize| {
-            let (color, k) = (index / w, index % w);
-            let group = (color..n).step_by(3);
-            let base = if k < 3 * m { 1e-7 } else { 1e-6 };
-            // A second-liquid variable changes the properties only on a
-            // three-phase stage.
-            let second_liquid = (2 * m..3 * m).contains(&k);
-            let mut attempt = None;
-            for h in [base, -base] {
-                let mut trial = v.to_vec();
-                for j in group.clone() {
-                    trial[j * w + k] += h;
-                }
-                let mut perturbed = props.to_vec();
-                let ok = group.clone().try_for_each(|j| {
-                    if !second_liquid || self.split[j] {
-                        perturbed[j] = self.properties(&trial, j)?;
+        for color in 0..3.min(n) {
+            let group: Vec<usize> = (color..n).step_by(3).collect();
+            for k in 0..w {
+                let base = if k < 3 * m { 1e-7 } else { 1e-6 };
+                // A second-liquid variable changes the properties only on a
+                // three-phase stage.
+                let second_liquid = (2 * m..3 * m).contains(&k);
+                let mut attempt = None;
+                for h in [base, -base] {
+                    let mut trial = v.to_vec();
+                    for &j in &group {
+                        trial[j * w + k] += h;
                     }
-                    Ok::<(), String>(())
-                });
-                if ok.is_ok() {
-                    attempt = Some((h, self.residual(&trial, &perturbed)));
-                    break;
+                    let mut perturbed = props.to_vec();
+                    let ok = group.iter().try_for_each(|&j| {
+                        if !second_liquid || self.split[j] {
+                            perturbed[j] = self.properties(&trial, j)?;
+                        }
+                        Ok::<(), String>(())
+                    });
+                    if ok.is_ok() {
+                        attempt = Some((h, self.residual(&trial, &perturbed)));
+                        break;
+                    }
                 }
-            }
-            attempt.ok_or("three-phase column Jacobian evaluation failed")
-        };
-        let consume = |index: usize, result: Result<(f64, Vec<f64>), &str>| {
-            let (h, shifted) = match result {
-                Ok(probe) => probe,
-                Err(error) => return std::ops::ControlFlow::Break(error.to_owned()),
-            };
-            let (color, k) = (index / w, index % w);
-            for j in (color..n).step_by(3) {
-                for row_block in j.saturating_sub(1)..=(j + 1).min(n - 1) {
-                    for row in 0..w {
-                        let index = row_block * w + row;
-                        let d = (shifted[index] - r[index]) / h;
-                        if row_block + 1 == j {
-                            upper[row_block][row][k] = d;
-                        } else if row_block == j {
-                            diag[j][row][k] = d;
-                        } else {
-                            lower[row_block][row][k] = d;
+                let (h, shifted) =
+                    attempt.ok_or("three-phase column Jacobian evaluation failed")?;
+                for &j in &group {
+                    for row_block in j.saturating_sub(1)..=(j + 1).min(n - 1) {
+                        for row in 0..w {
+                            let index = row_block * w + row;
+                            let d = (shifted[index] - r[index]) / h;
+                            if row_block + 1 == j {
+                                upper[row_block][row][k] = d;
+                            } else if row_block == j {
+                                diag[j][row][k] = d;
+                            } else {
+                                lower[row_block][row][k] = d;
+                            }
                         }
                     }
                 }
             }
-            std::ops::ControlFlow::Continue(())
-        };
-        if let std::ops::ControlFlow::Break(error) =
-            thermo_types::parallel::ordered(3.min(n) * w, probe, consume)
-        {
-            return Err(error);
         }
         Ok((lower, diag, upper))
     }

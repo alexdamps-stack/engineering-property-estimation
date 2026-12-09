@@ -3,8 +3,7 @@
 use std::cell::RefCell;
 
 /// Work performed in one measurement scope. Parallel evaluations merge
-/// worker counters in serial order. Work beyond an ordered stop, such as a
-/// TPD duplicate or the first rejected grid point, is omitted.
+/// worker counters in sample order. Work beyond the first rejected sample is omitted.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WorkCounters {
@@ -61,8 +60,7 @@ pub fn without_work<T>(call: impl FnOnce() -> T) -> T {
     call()
 }
 
-#[doc(hidden)]
-pub fn add_work(work: WorkCounters) {
+pub(crate) fn add_work(work: WorkCounters) {
     ACTIVE.with(|active| {
         if let Some(total) = active.borrow_mut().as_mut() {
             total.tp_requests += work.tp_requests;
@@ -78,11 +76,6 @@ pub fn add_work(work: WorkCounters) {
             total.recycle_passes += work.recycle_passes;
         }
     });
-}
-
-#[doc(hidden)]
-pub fn work_so_far() -> WorkCounters {
-    ACTIVE.with(|active| active.borrow().unwrap_or_default())
 }
 
 pub(crate) fn measuring_work() -> bool {

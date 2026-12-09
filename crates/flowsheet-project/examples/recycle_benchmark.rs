@@ -1,4 +1,4 @@
-//! Measure recycle, acyclic, A8 and column reference cases.
+//! Measure flowsheet reference cases and property sweeps.
 mod solver_cases;
 
 use flowsheet_core::units::columns::MAX_DISTILLATION_INTERNAL_STAGES;
@@ -14,6 +14,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+use thermo_solvers::{CubicSaturationKind, EnvelopeStop, SaturationOptions};
 use thermo_types::CalculationError;
 
 fn case(cyclic: bool) -> Project {
@@ -113,8 +114,8 @@ impl FlowsheetPackage for Counted<'_> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let case_name = args.next();
-    if case_name.as_deref() == Some("property-grid") {
-        return property_grid(args);
+    if let Some("property-grid" | "phase-envelope") = case_name.as_deref() {
+        return property_sweep(case_name.as_deref() == Some("phase-envelope"), args);
     }
     let mut project = match case_name.as_deref() {
         Some("recycle") => case(true),
@@ -128,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("rate-based") => solver_cases::rate_based(),
         _ => {
             return Err(
-                "expected recycle, acyclic, a8, distillation, distillation-long, distillation-recycle, or rate-based"
+                "expected recycle, acyclic, a8, distillation, distillation-long, distillation-recycle, rate-based, property-grid, or phase-envelope"
                     .into(),
             );
         }
@@ -233,21 +234,54 @@ fn time<T, E: Into<Box<dyn std::error::Error>>>(
     Ok(())
 }
 
-fn property_grid(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::error::Error>> {
+fn property_sweep(
+    envelope: bool,
+    args: impl Iterator<Item = String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let package = PackageSelection::zero_interactions(
         CubicVariantChoice::PengRobinson,
         vec!["methane".into(), "propane".into()],
-        "Property analysis binary fixture",
+        "Binary property sweep reference",
     )
     .prepare()?;
-    // The desktop's maximum grid size, over the conditions in its binary
+    if envelope {
+        return sweep_command(args, || {
+            let trace = package.package().a13_trace(
+                &[0.5, 0.5],
+                CubicSaturationKind::Bubble,
+                2.0,
+                21,
+                SaturationOptions {
+                    minimum_temperature_k: 250.0,
+                    maximum_temperature_k: 290.0,
+                    ..SaturationOptions::default()
+                },
+            )?;
+            if trace.points.len() != 21
+                || !matches!(trace.stop, EnvelopeStop::RequestedRangeComplete)
+            {
+                return Err(CalculationError::NonConvergence(format!(
+                    "incomplete benchmark envelope: {:?}",
+                    trace.stop
+                )));
+            }
+            Ok(trace)
+        });
+    }
+    // The desktop's maximum grid size and the conditions in its binary
     // Property analysis reference test. Time the TP kernel of that grid.
-    let solve = || {
+    sweep_command(args, || {
         thermo_types::parallel::try_collect(41, |i| {
-            let temperature = 250.0 + 20.0 * (i as f64 / 40.0);
+            let temperature = 0.5_f64.mul_add(i as f64, 250.0);
             package.package().tp(&[0.5, 0.5], temperature, 3e6)
         })
-    };
+    })
+}
+
+fn sweep_command<T: std::fmt::Debug>(
+    mut args: impl Iterator<Item = String>,
+    solve: impl Fn() -> Result<T, CalculationError>,
+) -> Result<(), Box<dyn std::error::Error>> {
     match args.next().as_deref() {
         Some("report") => println!("{:#?}", solve()?),
         Some("performance") => {
@@ -256,7 +290,7 @@ fn property_grid(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn s
             println!("{work:#?}");
         }
         Some("time") => time(
-            args.next().ok_or("expected number of grids")?.parse()?,
+            args.next().ok_or("expected number of sweeps")?.parse()?,
             solve,
         )?,
         _ => return Err("expected report, performance, or time".into()),

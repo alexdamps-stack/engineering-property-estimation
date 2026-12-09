@@ -508,38 +508,6 @@ fn stability_trials_report_evidence_not_proof() {
     assert_eq!(assess_stability(&m, t, p, no_pure).unwrap().trials.len(), 2);
 }
 
-#[test]
-fn ordered_tpd_starts_keep_the_same_report_and_measured_work() {
-    let m = model(
-        &["methane", "propane"],
-        &[0.5, 0.5],
-        CubicVariant::PengRobinson,
-        zeros(2),
-    );
-    for (temperature, pressure, options) in [
-        (200.0, 4e6, StabilityOptions::default()),
-        (295.0, 7.08e6, StabilityOptions::default()),
-        (
-            330.0,
-            2e6,
-            StabilityOptions {
-                max_iterations: 1,
-                ..Default::default()
-            },
-        ),
-    ] {
-        let (t, p) = tp(temperature, pressure);
-        let run = |threads| {
-            thermo_types::parallel::with_threads(threads, || {
-                thermo_types::performance::measure_work(|| {
-                    format!("{:?}", assess_stability(&m, t, p, options))
-                })
-            })
-        };
-        assert_eq!(run(1), run(4));
-    }
-}
-
 /// Issue #88: the Wilson-vapor trial proves instability quickly while the
 /// Wilson-liquid trial creeps toward the trivial point beyond the iteration limit.
 /// The slow trial must not discard the proven instability.

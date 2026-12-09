@@ -330,8 +330,7 @@ pub struct SolveError {
     pub cancelled: bool,
 }
 
-/// Progress of a running solve, reported in calculation order before accepting
-/// each unit's result and between module assembly trials.
+/// Progress of a running solve, reported before each unit and between module assembly trials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SolveProgress {
     /// Recycle pass (1-based), or zero for an acyclic solve/initialization.
@@ -368,12 +367,6 @@ pub(crate) struct PassInputs<'a> {
     pub(crate) tears: &'a BTreeMap<StreamId, MaterialStream>,
     pub(crate) cache: Option<&'a mut RecyclePassCache>,
     pub(crate) warm_starts: Option<&'a mut WarmStarts>,
-}
-
-struct ParallelPass {
-    ranks: Vec<usize>,
-    ready_at: Vec<usize>,
-    by_rank: BTreeMap<usize, Vec<usize>>,
 }
 
 impl SolveError {
@@ -508,12 +501,10 @@ impl Flowsheet {
         self.solve_with_progress(package, feeds, |_| ControlFlow::Continue(()))
     }
 
-    /// [`Self::solve`] with a callback before each unit result is accepted. Returning
+    /// [`Self::solve`] with a callback before each unit calculation. Returning
     /// [`ControlFlow::Break`] stops the solve between units or module assembly trials and returns a
     /// [`SolveError`] with `cancelled` set; no partial result is returned.
-    /// The callback cannot interrupt a property calculation in progress. When
-    /// parallel evaluation is enabled, later independent units may have already
-    /// evaluated by the time the callback visits them.
+    /// The callback cannot interrupt a property calculation in progress.
     pub fn solve_with_progress(
         &self,
         package: &dyn FlowsheetPackage,
@@ -727,7 +718,7 @@ impl Flowsheet {
         Ok(())
     }
 
-    /// Publish one pass in `order`. Callers must have run
+    /// One sequential pass over `order`. Callers must have run
     /// [`Self::validate_inputs`] once for these inputs; recycle iterations
     /// reuse the same inputs and do not repeat it.
     /// Spreadsheet specification cells read `saved`, even during an outer trial.
@@ -767,11 +758,70 @@ impl Flowsheet {
         let mut previous = cache.as_deref_mut().and_then(|c| c.previous.take());
         let mut next_starts = WarmStarts::new();
         let total = order.len();
-        let evaluate = |report: &Calculation,
-                        u: &Unit,
-                        ports: &UnitPorts,
-                        poll: &mut dyn FnMut() -> bool| {
-            let id = u.id;
+        for &id in order {
+            let u = self.unit(id).expect("checked topology");
+            if u.kind == UnitKind::Balance {
+                continue;
+            }
+            let step = SolveProgress {
+                iteration: 0,
+                completed: report.order.len(),
+                total,
+                unit: id,
+            };
+            if progress(step).is_break() {
+                return Err(SolveError::cancelled());
+            }
+            report.order.push(id);
+            // Repeat specification writes in their original order, including
+            // interleaved writes to different fields of the same target.
+            for (source, target) in SetSpec::writes(u) {
+                let Some(source) = source else { continue };
+                let value = source.read(&report).map_err(|e| fail(id, e))?;
+                let linked = report.linked_units.entry(target.unit).or_insert_with(|| {
+                    self.unit(target.unit)
+                        .expect("checked write target")
+                        .clone()
+                });
+                *target
+                    .field
+                    .slot(&mut linked.spec)
+                    .expect("checked writable field") = Some(value);
+                if let Some(issue) = linked
+                    .issues()
+                    .into_iter()
+                    .find(|i| i.field == target.field.label())
+                {
+                    return Err(fail(
+                        id,
+                        format!("{}: linked {} {}", linked.name, issue.field, issue.problem),
+                    ));
+                }
+            }
+            let ports = self.unit_ports(u);
+            let reusable = cache.as_deref_mut().filter(|c| c.invariant.contains(&id));
+            if let (Some(cache), Some(previous)) = (reusable.as_deref(), previous.as_mut()) {
+                let result = previous.units.remove(&id).expect("invariant unit result");
+                let energy = cache.energy_values.get(&id).map_or(&[][..], Vec::as_slice);
+                // Replay the original port values. A calculated source leaves
+                // the stream write to its receiver.
+                transfer_energy(
+                    &ports.energy,
+                    result.duty_w,
+                    energy,
+                    &mut report.energy_streams,
+                )
+                .map_err(|e| fail(id, e))?;
+                for s in ports.material_outlets.iter().flatten() {
+                    let result = previous
+                        .streams
+                        .remove(s)
+                        .expect("invariant material outlet");
+                    report.streams.insert(*s, result);
+                }
+                report.units.insert(id, result);
+                continue;
+            }
             let start = Instant::now();
             let spec = report.effective_spec(u);
             if u.kind == UnitKind::ElectrostaticPrecipitator
@@ -827,161 +877,14 @@ impl Flowsheet {
                 .reactions()
                 .resolve(spec)
                 .map_err(|issue| fail(id, format!("{} {}", issue.field, issue.problem)))?;
-            let output = calculate_unit(u.kind, spec, &inputs, &ctx, &reactions, poll);
-            let output = output.map_err(|e| {
-                let mut failure = fail(id, e.message);
-                if let Some(issue) = e.issue {
-                    failure.diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::InvalidSpecification(id, issue),
-                        message: failure.message.clone(),
-                    });
-                }
-                if let Some(target) = e.module_target {
-                    failure.diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::ModuleAssembly(id, target),
-                        message: failure.message.clone(),
-                    });
-                }
-                failure
-            })?;
-            Ok::<_, SolveError>((
-                output,
-                inlets,
-                reactions,
-                next_start.into_inner(),
-                start.elapsed(),
-            ))
-        };
-        let width = thermo_types::parallel::threads();
-        let schedule = (width > 1).then(|| self.parallel_pass(order, tears));
-        let has_previous = previous.is_some();
-        let can_batch = |id| {
-            let u = self.unit(id).expect("checked topology");
-            // Module assemblies also call progress between their trials.
-            !matches!(u.kind, UnitKind::Balance)
-                && !matches!(
-                    u.spec,
-                    UnitSpec::SimpleLogical(units::simple_logical::SimpleLogicalSpec::UserUnit(
-                        units::simple_logical::UserUnitSpec::ModuleAssembly(_)
-                    ))
-                )
-                && SetSpec::writes(u).next().is_none()
-        };
-        let mut pending = BTreeMap::new();
-        for (index, &id) in order.iter().enumerate() {
-            let u = self.unit(id).expect("checked topology");
-            if u.kind == UnitKind::Balance {
-                continue;
-            }
-            let step = SolveProgress {
-                iteration: 0,
-                completed: report.order.len(),
-                total,
-                unit: id,
-            };
-            if progress(step).is_break() {
+            let mut cancelled = false;
+            let output = calculate_unit(u.kind, spec, &inputs, &ctx, &reactions, &mut || {
+                cancelled = cancelled || progress(step).is_break();
+                cancelled
+            });
+            if cancelled {
                 return Err(SolveError::cancelled());
             }
-            let eligible = |position: usize| {
-                can_batch(order[position])
-                    && cache
-                        .as_deref()
-                        .is_none_or(|c| !has_previous || !c.invariant.contains(&order[position]))
-            };
-            if let Some(schedule) = &schedule
-                && pending.len() + 1 < width
-                && !pending.contains_key(&index)
-                && schedule.ready_at[index] <= index
-                && eligible(index)
-            {
-                let peers = &schedule.by_rank[&schedule.ranks[index]];
-                let batch: Vec<_> = peers[peers.partition_point(|&position| position < index)..]
-                    .iter()
-                    .copied()
-                    .filter(|&position| {
-                        schedule.ready_at[position] <= index
-                            && !pending.contains_key(&position)
-                            && eligible(position)
-                    })
-                    .take(width - pending.len())
-                    .collect();
-                if batch.len() > 1 {
-                    let results = thermo_types::parallel::batch(batch.len(), |offset| {
-                        let unit = self.unit(order[batch[offset]]).expect("checked topology");
-                        evaluate(&report, unit, &self.unit_ports(unit), &mut || false)
-                    });
-                    pending.extend(batch.into_iter().zip(results));
-                }
-            }
-            report.order.push(id);
-            // Repeat specification writes in their original order, including
-            // interleaved writes to different fields of the same target.
-            for (source, target) in SetSpec::writes(u) {
-                let Some(source) = source else { continue };
-                let value = source.read(&report).map_err(|e| fail(id, e))?;
-                let linked = report.linked_units.entry(target.unit).or_insert_with(|| {
-                    self.unit(target.unit)
-                        .expect("checked write target")
-                        .clone()
-                });
-                *target
-                    .field
-                    .slot(&mut linked.spec)
-                    .expect("checked writable field") = Some(value);
-                if let Some(issue) = linked
-                    .issues()
-                    .into_iter()
-                    .find(|i| i.field == target.field.label())
-                {
-                    return Err(fail(
-                        id,
-                        format!("{}: linked {} {}", linked.name, issue.field, issue.problem),
-                    ));
-                }
-            }
-            let ports = self.unit_ports(u);
-            let reusable = cache.as_deref_mut().filter(|c| c.invariant.contains(&id));
-            if let (Some(cache), Some(previous)) = (reusable.as_deref(), previous.as_mut()) {
-                let result = previous.units.remove(&id).expect("invariant unit result");
-                let energy = cache.energy_values.get(&id).map_or(&[][..], Vec::as_slice);
-                // Replay the original port values. A calculated source leaves
-                // the stream write to its receiver.
-                transfer_energy(
-                    &ports.energy,
-                    result.duty_w,
-                    energy,
-                    &mut report.energy_streams,
-                )
-                .map_err(|e| fail(id, e))?;
-                for s in ports.material_outlets.iter().flatten() {
-                    let result = previous
-                        .streams
-                        .remove(s)
-                        .expect("invariant material outlet");
-                    report.streams.insert(*s, result);
-                }
-                report.units.insert(id, result);
-                continue;
-            }
-            let (output, inlets, reactions, next_start, evaluated) =
-                if let Some(outcome) = pending.remove(&index) {
-                    let (result, work) = outcome.into_parts();
-                    thermo_types::performance::add_work(work);
-                    result?
-                } else {
-                    let mut cancelled = false;
-                    let output = evaluate(&report, u, &ports, &mut || {
-                        cancelled = cancelled || progress(step).is_break();
-                        cancelled
-                    });
-                    if cancelled {
-                        return Err(SolveError::cancelled());
-                    }
-                    output?
-                };
-            let start = Instant::now();
-            let spec = report.effective_spec(u);
-            let package = regions.for_unit(id);
             let UnitOutput {
                 outlets,
                 duty_w,
@@ -1010,8 +913,23 @@ impl Flowsheet {
                 reaction,
                 particle_reaction,
                 energy,
-            } = output;
-            if let Some(state) = next_start {
+            } = output.map_err(|e| {
+                let mut failure = fail(id, e.message);
+                if let Some(issue) = e.issue {
+                    failure.diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::InvalidSpecification(id, issue),
+                        message: failure.message.clone(),
+                    });
+                }
+                if let Some(target) = e.module_target {
+                    failure.diagnostics.push(Diagnostic {
+                        kind: DiagnosticKind::ModuleAssembly(id, target),
+                        message: failure.message.clone(),
+                    });
+                }
+                failure
+            })?;
+            if let Some(state) = next_start.into_inner() {
                 next_starts.insert(id, (spec.clone(), state));
             }
             if tears.is_empty() {
@@ -1120,55 +1038,12 @@ impl Flowsheet {
                     warnings,
                 },
             );
-            crate::performance::unit_finished_after(id, evaluated + start.elapsed());
+            crate::performance::unit_finished(id, start);
         }
         if let Some(starts) = warm_starts {
             *starts = next_starts;
         }
         Ok(report)
-    }
-
-    /// Rank units over the same physical and implicit edges used for solving.
-    /// Also compute the first position in the serial order at which each
-    /// unit can read all of its inputs. The order can interleave ranks.
-    fn parallel_pass(
-        &self,
-        order: &[UnitId],
-        tears: &BTreeMap<StreamId, MaterialStream>,
-    ) -> ParallelPass {
-        let mut incoming = BTreeMap::<UnitId, Vec<UnitId>>::new();
-        for (from, to) in self
-            .streams()
-            .filter(|s| !tears.contains_key(&s.id))
-            .map(|s| (s.from.unit, s.to.unit))
-            .chain(self.link_plan().edges)
-        {
-            incoming.entry(to).or_default().push(from);
-        }
-        let mut schedule = ParallelPass {
-            ranks: Vec::with_capacity(order.len()),
-            ready_at: Vec::with_capacity(order.len()),
-            by_rank: BTreeMap::new(),
-        };
-        let positions: BTreeMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-        for (index, id) in order.iter().enumerate() {
-            let mut rank = 0;
-            let mut ready_at = 0;
-            for from in incoming.get(id).into_iter().flatten() {
-                if let Some(&predecessor) = positions.get(from)
-                    && predecessor < index
-                {
-                    rank = rank.max(schedule.ranks[predecessor] + 1);
-                    ready_at = ready_at.max(predecessor + 1);
-                } else {
-                    ready_at = usize::MAX;
-                }
-            }
-            schedule.ranks.push(rank);
-            schedule.ready_at.push(ready_at);
-            schedule.by_rank.entry(rank).or_default().push(index);
-        }
-        schedule
     }
 
     pub(crate) fn audit_balances(

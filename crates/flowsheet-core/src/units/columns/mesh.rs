@@ -566,7 +566,7 @@ pub(super) fn stage_stencil(rows: &[Range<usize>], stage: usize) -> Range<usize>
 fn jacobian(
     variables: &[f64],
     r: &[f64],
-    residual: &(impl Fn(&[f64]) -> Result<Vec<f64>, String> + Sync),
+    residual: &impl Fn(&[f64]) -> Result<Vec<f64>, String>,
     central: bool,
     pattern: &Pattern,
 ) -> Result<Jacobian, String> {
@@ -577,30 +577,28 @@ fn jacobian(
     } else {
         Jacobian::Dense(vec![vec![0.0; n]; n])
     };
-    let probe = |k: usize| {
-        let value = variables[k];
-        let mut trial = variables.to_vec();
-        let mut evaluate = |shifted| {
-            trial[k] = shifted;
-            residual(&trial).map(|result| (shifted, result))
-        };
+    let mut trial = variables.to_vec();
+    let mut evaluate = |k: usize, value: f64| {
+        trial[k] = value;
+        let shifted = residual(&trial);
+        trial[k] = variables[k];
+        shifted.map(|shifted| (value, shifted))
+    };
+    for (k, &value) in variables.iter().enumerate() {
         let h = 1e-6 * value.abs().max(1.0);
-        let upper = evaluate(value + h);
+        let upper = evaluate(k, value + h);
         let lower = if central || upper.is_err() {
-            Some(evaluate(value - h))
+            Some(evaluate(k, value - h))
         } else {
             None
         };
-        (upper, lower)
-    };
-    let assembled = thermo_types::parallel::ordered(n, probe, |k, (upper, lower)| {
-        let base = (variables[k], r);
+        let base = (value, r);
         let ((high, r_high), (low, r_low)) = match (&upper, &lower) {
             (Ok((hi, rh)), Some(Ok((lo, rl)))) => ((*hi, rh.as_slice()), (*lo, rl.as_slice())),
             (Ok((hi, rh)), _) => ((*hi, rh.as_slice()), base),
             (Err(_), Some(Ok((lo, rl)))) => (base, (*lo, rl.as_slice())),
             (Err(e), None) | (Err(_), Some(Err(e))) => {
-                return std::ops::ControlFlow::Break(format!("column Jacobian: {e}"));
+                return Err(format!("column Jacobian: {e}"));
             }
         };
         let delta = high - low;
@@ -628,12 +626,8 @@ fn jacobian(
                 }
             }
         }
-        std::ops::ControlFlow::Continue(())
-    });
-    match assembled {
-        std::ops::ControlFlow::Continue(()) => Ok(jacobian),
-        std::ops::ControlFlow::Break(error) => Err(error),
     }
+    Ok(jacobian)
 }
 
 enum Jacobian {
@@ -836,10 +830,10 @@ struct Stopped {
 /// On a singular matrix or a step that cannot reduce the residual, retry
 /// with central differences and equilibrated rows before stopping (#276).
 /// `label` names the residual in messages.
-fn newton<E: Sync, D: Sync>(
+fn newton<E, D>(
     mut variables: Vec<f64>,
     mut evaluation: Evaluation<E>,
-    evaluate: &(impl Fn(&[f64], ProbeBaseline<'_, E, D>) -> Result<Evaluation<E>, String> + Sync),
+    evaluate: &impl Fn(&[f64], ProbeBaseline<'_, E, D>) -> Result<Evaluation<E>, String>,
     composition: &impl Fn(&E) -> Option<CompositionJacobian<D>>,
     label: &str,
     pattern: &Pattern,
@@ -966,12 +960,12 @@ fn newton<E: Sync, D: Sync>(
 /// [`FINISH_START`] hands its iterate to the second phase, since the
 /// feed-scaled merit cannot resolve trace rows there. The iteration count is
 /// the total of both phases.
-pub(super) fn solve<E: Sync, D: Sync>(
+pub(super) fn solve<E, D>(
     variables: Vec<f64>,
     mut pattern: Pattern,
-    evaluate: impl Fn(&[f64], ProbeBaseline<'_, E, D>) -> Result<E, String> + Sync,
+    evaluate: impl Fn(&[f64], ProbeBaseline<'_, E, D>) -> Result<E, String>,
     composition: impl Fn(&E) -> Option<CompositionJacobian<D>>,
-    residual: impl Fn(&E, BalanceScale) -> Result<Vec<f64>, String> + Sync,
+    residual: impl Fn(&E, BalanceScale) -> Result<Vec<f64>, String>,
 ) -> Result<(Vec<f64>, usize), String> {
     pattern.finish();
     let at_scale = |values: &[f64], baseline: ProbeBaseline<'_, E, D>, scale| {
@@ -1015,58 +1009,11 @@ pub(super) fn solve<E: Sync, D: Sync>(
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn parallel_mesh_probes_keep_bits_fallback_and_first_error() {
-        let run = |threads, fail| {
-            thermo_types::parallel::with_threads(threads, || {
-                thermo_types::performance::measure_work(|| {
-                    let mut pattern = Pattern::new(4, 1);
-                    pattern.add(0..4, 0..4);
-                    let probe = |x: &[f64]| {
-                        thermo_types::performance::Work::FugacityEvaluation.record();
-                        // The first forward probe always fails. The backward
-                        // probe can recover it, or fail before another column.
-                        if x[0] > 1.0 || (fail && x[0] < 1.0) {
-                            return Err("column zero".to_string());
-                        }
-                        if fail && x[1] != 2.0 {
-                            return Err("column one".to_string());
-                        }
-                        Ok(x.iter().map(|value| value * value).collect())
-                    };
-                    jacobian(
-                        &[1.0, 2.0, 3.0, 4.0],
-                        &[1.0, 4.0, 9.0, 16.0],
-                        &probe,
-                        false,
-                        &pattern,
-                    )
-                    .map(|matrix| match matrix {
-                        Jacobian::Dense(rows) => rows
-                            .into_iter()
-                            .flatten()
-                            .map(f64::to_bits)
-                            .collect::<Vec<_>>(),
-                        Jacobian::Sparse(_) => unreachable!(),
-                    })
-                })
-            })
-        };
-        assert!(run(1, false).0.is_ok());
-        assert_eq!(run(1, false), run(4, false));
-        assert_eq!(
-            run(4, true).0.err().as_deref(),
-            Some("column Jacobian: column zero")
-        );
-        assert_eq!(run(1, true), run(4, true));
-    }
 
     #[test]
     fn rejected_composition_step_retries_the_unmodified_probes() {
-        let fd_probes = AtomicUsize::new(0);
-        let analytic_probes = AtomicUsize::new(0);
+        let fd_probes = Cell::new(0);
+        let analytic_probes = Cell::new(0);
         let mut pattern = Pattern::new(1, 1);
         pattern.add(0..1, 0..1);
         let (solution, _) = solve(
@@ -1075,11 +1022,11 @@ mod tests {
             |values, baseline: ProbeBaseline<'_, f64, ()>| {
                 Ok(match baseline {
                     Some((base, Some(()))) => {
-                        analytic_probes.fetch_add(1, Ordering::Relaxed);
+                        analytic_probes.set(analytic_probes.get() + 1);
                         2.0 * base - values[0]
                     }
                     Some((_, None)) => {
-                        fd_probes.fetch_add(1, Ordering::Relaxed);
+                        fd_probes.set(fd_probes.get() + 1);
                         values[0]
                     }
                     None => values[0],
@@ -1094,8 +1041,8 @@ mod tests {
             |value, _| Ok(vec![value - 1.0]),
         )
         .unwrap();
-        assert!(analytic_probes.load(Ordering::Relaxed) > 0);
-        assert!(fd_probes.load(Ordering::Relaxed) > 0);
+        assert!(analytic_probes.get() > 0);
+        assert!(fd_probes.get() > 0);
         assert!((solution[0] - 1.0).abs() <= RESIDUAL_TOLERANCE);
     }
 

@@ -1,4 +1,4 @@
-//! Ordered, opt-in concurrency for independent numerical evaluations.
+//! Ordered, opt-in concurrency for independent property samples.
 
 use crate::performance::{WorkCounters, add_work, measure_work, measuring_work};
 use std::cell::Cell;
@@ -44,8 +44,7 @@ pub fn with_threads<T>(limit: usize, calculate: impl FnOnce() -> T) -> T {
     calculate()
 }
 
-#[doc(hidden)]
-pub fn threads() -> usize {
+fn threads() -> usize {
     THREADS.get().unwrap_or_else(default_threads)
 }
 
@@ -65,60 +64,27 @@ pub fn ordered<T: Send, B>(
         }
         return ControlFlow::Continue(());
     }
-    evaluate_batches(len, width, evaluate, |i, outcome| {
-        let (result, work) = outcome.into_parts();
-        add_work(work);
-        consume(i, result)
-    })
-}
-
-/// One evaluation and its uncommitted measurement.
-#[doc(hidden)]
-pub struct Evaluation<T>(thread::Result<(T, WorkCounters)>);
-
-impl<T> Evaluation<T> {
-    pub fn into_parts(self) -> (T, WorkCounters) {
-        self.0
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    }
-}
-
-/// Evaluate one bounded batch against shared inputs. The caller publishes
-/// results and merges counters only after releasing the shared input borrow.
-#[doc(hidden)]
-pub fn batch<T: Send>(len: usize, evaluate: impl Fn(usize) -> T + Sync) -> Vec<Evaluation<T>> {
-    assert!((1..=threads()).contains(&len));
-    let mut results = Vec::with_capacity(len);
-    let _: ControlFlow<()> = evaluate_batches(len, len, evaluate, |_, result| {
-        results.push(result);
-        ControlFlow::Continue(())
-    });
-    results
-}
-
-fn evaluate_batches<T: Send, B>(
-    len: usize,
-    width: usize,
-    evaluate: impl Fn(usize) -> T + Sync,
-    mut consume: impl FnMut(usize, Evaluation<T>) -> ControlFlow<B>,
-) -> ControlFlow<B> {
     let measured = measuring_work();
     let run = |i| {
-        Evaluation(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            || {
-                if measured {
-                    measure_work(|| evaluate(i))
-                } else {
-                    (evaluate(i), WorkCounters::default())
-                }
-            },
-        )))
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if measured {
+                measure_work(|| evaluate(i))
+            } else {
+                (evaluate(i), WorkCounters::default())
+            }
+        }))
+    };
+    let mut publish = |i, outcome: thread::Result<(T, WorkCounters)>| {
+        let (result, work) = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        if measured {
+            add_work(work);
+        }
+        consume(i, result)
     };
     thread::scope(|scope| {
         // Reuse a worker for one position in each batch. A one-slot result
-        // channel lets it finish the current probe if the consumer stops.
-        let workers: Vec<_> = (1..len)
-            .take(width - 1)
+        // channel lets it finish the current sample if the consumer stops.
+        let workers: Vec<_> = (1..width)
             .map(|_| {
                 let (send_job, jobs) = sync_channel(1);
                 let (results, receive_result) = sync_channel(1);
@@ -145,13 +111,13 @@ fn evaluate_batches<T: Send, B>(
                 }
             }
             let first = with_threads(1, || run(start));
-            consume(start, first)?;
+            publish(start, first)?;
             for (i, worker) in jobs {
                 let result = match worker {
                     Some((_, receive)) => receive.recv().expect("scoped worker returns a result"),
                     None => with_threads(1, || run(i)),
                 };
-                consume(i, result)?;
+                publish(i, result)?;
             }
         }
         ControlFlow::Continue(())

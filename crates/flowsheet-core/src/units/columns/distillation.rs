@@ -1207,15 +1207,12 @@ impl Column<'_, '_> {
                 thermo_types::performance::Work::ColumnJacobianBuild.record();
                 let k = flows.len();
                 jacobian = vec![vec![0.0; k]; k];
-                let columns = thermo_types::parallel::try_collect(k, |col| {
+                for col in 0..k {
                     let mut shifted = flows.clone();
                     let h = 1e-5 * flows[col].abs().max(1.0);
                     shifted[col] += h;
                     let solved = self.solve_profile(&profile, &shifted)?;
-                    self.spec_residuals(&solved, &shifted)
-                        .map(|residual| (h, residual))
-                })?;
-                for (col, (h, gs)) in columns.into_iter().enumerate() {
+                    let gs = self.spec_residuals(&solved, &shifted)?;
                     for (row, (new, old)) in jacobian.iter_mut().zip(gs.iter().zip(&g)) {
                         row[col] = (new - old) / h;
                     }

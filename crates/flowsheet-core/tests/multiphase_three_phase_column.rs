@@ -418,13 +418,10 @@ fn failure(
     spec: ThreePhaseColumnSpec,
 ) -> String {
     let rig = rig(ids, feed, spec);
-    let run = |threads| {
-        thermo_types::parallel::with_threads(threads, || rig.flowsheet.solve(package, &rig.feeds))
-            .expect_err("the column should fail")
-    };
-    let error = run(1);
-    assert_eq!(format!("{error:?}"), format!("{:?}", run(4)));
-    error.message
+    match rig.flowsheet.solve(package, &rig.feeds) {
+        Ok(_) => panic!("the column should fail"),
+        Err(e) => e.message,
+    }
 }
 
 #[test]
@@ -615,20 +612,10 @@ fn vlle_stage_columns_match_the_independent_references() {
             ),
             fixture_spec(case),
         );
-        let calc = thermo_types::parallel::with_threads(1, || {
-            rig.flowsheet
-                .solve(package, &rig.feeds)
-                .unwrap_or_else(|e| panic!("{id}: {e:?}"))
-        });
-        let parallel = thermo_types::parallel::with_threads(4, || {
-            rig.flowsheet.solve(package, &rig.feeds).unwrap()
-        });
-        assert_eq!(format!("{:?}", calc.units), format!("{:?}", parallel.units));
-        assert_eq!(
-            format!("{:?}", calc.streams),
-            format!("{:?}", parallel.streams)
-        );
-        assert_eq!(calc.performance.work, parallel.performance.work);
+        let calc = rig
+            .flowsheet
+            .solve(package, &rig.feeds)
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
         closed(&calc, rig.unit);
         let r = calc.units[&rig.unit].three_phase_column.as_ref().unwrap();
         let profile = case["profile"].as_array().unwrap();

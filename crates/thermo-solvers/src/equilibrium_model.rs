@@ -2,7 +2,7 @@
 use thermo_models::{CubicModel, FugacityState, HomogeneousState, RootSelection};
 use thermo_types::{CalculationError, Phase, Pressure, Temperature};
 
-pub(crate) trait EquilibriumModel: Sized + Sync {
+pub(crate) trait EquilibriumModel: Sized {
     fn fractions(&self) -> &[f64];
     fn with_fractions(&self, fractions: &[f64]) -> Result<Self, CalculationError>;
     fn ln_fugacity(

@@ -190,35 +190,21 @@ pub(crate) fn stability_with<A: VlleAdapter>(
         return Ok(result);
     }
     let d: Vec<f64> = act.iter().map(|&i| x[i].ln() + ln_phi[i]).collect();
-    let starts = trial_starts(a, x, &act);
-    crate::stability::ordered_trials(
-        starts.len(),
-        &mut result.trials,
-        |i, duplicate| {
-            let (trial, kind, w0) = &starts[i];
-            run_trial(
-                a,
-                x,
-                &act,
-                &d,
-                reference_kind,
-                *trial,
-                *kind,
-                w0,
-                options,
-                duplicate,
-            )
-        },
-        |earlier, point| {
-            earlier.iter().position(|t| {
-                t.outcome == TrialOutcome::Converged
-                    && t.kind == point.kind
-                    && distance(&t.composition, &point.composition) <= DUPLICATE_DISTANCE
-            })
-        },
-        |point, index| point.outcome = TrialOutcome::DuplicateOf(index),
-        |_| false,
-    )?;
+    for (trial, kind, w0) in trial_starts(a, x, &act) {
+        let r = run_trial(
+            a,
+            x,
+            &act,
+            &d,
+            reference_kind,
+            trial,
+            kind,
+            &w0,
+            options,
+            &result.trials,
+        )?;
+        result.trials.push(r);
+    }
     result.stable_in_trials = result.unstable_trials(options.tm_threshold).is_empty();
     if result.stable_in_trials
         && let Some(slow) = result
@@ -245,7 +231,7 @@ fn run_trial<A: VlleAdapter>(
     kind: FluidKind,
     w0: &[f64],
     options: MultiphaseOptions,
-    duplicate: &mut dyn FnMut(&MultiphaseTrialResult) -> Option<usize>,
+    earlier: &[MultiphaseTrialResult],
 ) -> Result<MultiphaseTrialResult, Error> {
     thermo_types::performance::Work::TpdTrial.record();
     let n = x.len();
@@ -282,10 +268,13 @@ fn run_trial<A: VlleAdapter>(
         }
         let trivial = kind == reference_kind && act.iter().all(|&i| (w[i] - x[i]).abs() <= 1e-6);
         if !trivial && change <= DUPLICATE_DISTANCE {
-            let mut point = result(TrialOutcome::Converged, tm, w.clone(), iteration);
-            if let Some(index) = duplicate(&point) {
-                point.outcome = TrialOutcome::DuplicateOf(index);
-                return Ok(point);
+            let duplicate = earlier.iter().position(|t| {
+                t.outcome == TrialOutcome::Converged
+                    && t.kind == kind
+                    && distance(&t.composition, &w) <= DUPLICATE_DISTANCE
+            });
+            if let Some(index) = duplicate {
+                return Ok(result(TrialOutcome::DuplicateOf(index), tm, w, iteration));
             }
         }
         if change <= options.trial_tolerance || (trivial && change <= 1e-8) {
