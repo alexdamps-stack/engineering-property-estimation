@@ -2,7 +2,7 @@
 
 use property_packages::EquilibriumPhase;
 use property_packages::{Convergence, EquilibriumState, PhaseRole};
-use thermo_models::RootSelection;
+use thermo_models::{PhaseCompositionDerivatives, RootSelection};
 use thermo_types::{CalculationError, Phase};
 
 use super::stages::{ColumnEnds, Condenser, Stage, StageCascade, StageProperties};
@@ -121,8 +121,144 @@ pub(super) fn fractions(log_ratios: &[f64], active: &[usize], count: usize) -> V
     result
 }
 
-/// Stage properties from an evaluation of the same cascade and column ends.
-pub(super) type PropertyBaseline<'a> = (&'a StageCascade, &'a [StageProperties]);
+/// Per-stage thermodynamic blocks for a Jacobian at the accepted state.
+pub(super) type CompositionBlocks =
+    Vec<Option<(PhaseCompositionDerivatives, PhaseCompositionDerivatives)>>;
+
+/// Exact equilibrium blocks, with enthalpy slopes for assembling the coupled
+/// energy and specification rows.
+pub(super) struct CompositionJacobian<D> {
+    pub(super) properties: D,
+    pub(super) equilibrium: Vec<EquilibriumBlock>,
+}
+
+pub(super) struct EquilibriumBlock {
+    first_row: usize,
+    phase_columns: [usize; 2],
+    values: [Vec<Vec<f64>>; 2],
+}
+
+impl EquilibriumBlock {
+    fn insert(&self, jacobian: &mut [Vec<f64>]) {
+        for (&first, block) in self.phase_columns.iter().zip(&self.values) {
+            for (row, values) in jacobian[self.first_row..].iter_mut().zip(block) {
+                row[first..first + values.len()].copy_from_slice(values);
+            }
+        }
+    }
+}
+
+/// Assemble the two analytic composition blocks of each equilibrium equation.
+/// The caller supplies the first liquid and vapor log-ratio columns per
+/// stage, including the composition inherited by a total condenser.
+pub(super) fn equilibrium_blocks(
+    cascade: &StageCascade,
+    derivatives: &CompositionBlocks,
+    active: &[usize],
+    ends: ColumnEnds,
+    first_row: usize,
+    phase_columns: impl IntoIterator<Item = [usize; 2]>,
+) -> Vec<EquilibriumBlock> {
+    let m = active.len() - 1;
+    let mut row = first_row;
+    let mut out = Vec::new();
+    for (j, ((stage, derivatives), phase_columns)) in cascade
+        .stages
+        .iter()
+        .zip(derivatives)
+        .zip(phase_columns)
+        .enumerate()
+    {
+        if let Some((liquid, vapor)) = derivatives {
+            let block = |fractions: &[f64], phi: &[Vec<f64>], sign| {
+                active
+                    .iter()
+                    .map(|&i| {
+                        active[..m]
+                            .iter()
+                            .map(|&k| {
+                                // ∂x/∂log(x_k/x_ref) = x_k(e_k - x).
+                                sign * (f64::from(i == k) + fractions[k] * (phi[i][k] - 1.0))
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
+            out.push(EquilibriumBlock {
+                first_row: row,
+                phase_columns,
+                values: [
+                    block(&stage.x, &liquid.ln_fugacity, -1.0),
+                    block(&stage.y, &vapor.ln_fugacity, 1.0),
+                ],
+            });
+        }
+        row += active.len();
+        if j != 0 || ends.condenser != Some(Condenser::Total) {
+            row += m;
+        }
+        if !is_duty_stage(j, cascade.len(), ends) {
+            row += 1;
+        }
+    }
+    out
+}
+
+fn is_duty_stage(j: usize, stage_count: usize, ends: ColumnEnds) -> bool {
+    (j == 0 && ends.condenser.is_some()) || (j + 1 == stage_count && ends.reboiler)
+}
+
+pub(super) fn composition_blocks(
+    ctx: &CalcContext<'_>,
+    cascade: &StageCascade,
+) -> CompositionBlocks {
+    let package = ctx.package();
+    cascade
+        .stages
+        .iter()
+        .map(|stage| {
+            let derivatives = |x, root| {
+                package
+                    .phase_composition_derivatives(x, stage.temperature_k, stage.pressure_pa, root)
+                    .ok()
+            };
+            let liquid = derivatives(&stage.x, RootSelection::SmallestVolume)?;
+            let vapor = derivatives(&stage.y, RootSelection::LargestVolume)?;
+            Some((liquid, vapor))
+        })
+        .collect()
+}
+
+/// Stage properties from an evaluation of the same cascade and column ends,
+/// optionally with fixed-T,p composition blocks for Jacobian assembly.
+pub(super) struct PropertyBaseline<'a> {
+    pub(super) cascade: &'a StageCascade,
+    pub(super) properties: &'a [StageProperties],
+    pub(super) composition: Option<&'a CompositionBlocks>,
+}
+
+fn linearized_properties(
+    stage: &Stage,
+    previous: &Stage,
+    base: &StageProperties,
+    liquid: &PhaseCompositionDerivatives,
+    vapor: &PhaseCompositionDerivatives,
+) -> StageProperties {
+    let correction = |row: &[f64], from: &[f64], to: &[f64]| {
+        row.iter()
+            .zip(from.iter().zip(to))
+            .map(|(d, (a, b))| d * (b - a))
+            .sum::<f64>()
+    };
+    StageProperties {
+        // The corresponding equilibrium rows are filled analytically.
+        k: base.k.clone(),
+        liquid_enthalpy_j_mol: base.liquid_enthalpy_j_mol
+            + correction(&liquid.enthalpy, &previous.x, &stage.x),
+        vapor_enthalpy_j_mol: base.vapor_enthalpy_j_mol
+            + correction(&vapor.enthalpy, &previous.y, &stage.y),
+    }
+}
 
 pub(super) fn properties(
     ctx: &CalcContext<'_>,
@@ -154,14 +290,25 @@ pub(super) fn properties(
             }
             // A total condenser inherits x from the tray below. A flow
             // variable can change flows alone.
-            if let Some((previous, properties)) = baseline {
-                let previous = &previous.stages[j];
-                if t == previous.temperature_k
-                    && p == previous.pressure_pa
-                    && stage.x == previous.x
-                    && stage.y == previous.y
-                {
-                    return Ok(properties[j].clone());
+            if let Some(base) = &baseline {
+                let previous = &base.cascade.stages[j];
+                if t == previous.temperature_k && p == previous.pressure_pa {
+                    if stage.x == previous.x && stage.y == previous.y {
+                        return Ok(base.properties[j].clone());
+                    }
+                    // This is a Jacobian probe only. All accepted points and
+                    // line-search trials use full properties and phase checks.
+                    if let Some(blocks) = base.composition
+                        && let Some((liquid, vapor)) = &blocks[j]
+                    {
+                        return Ok(linearized_properties(
+                            stage,
+                            previous,
+                            &base.properties[j],
+                            liquid,
+                            vapor,
+                        ));
+                    }
                 }
             }
             let liquid = ctx.homogeneous(&stage.x, t, p, RootSelection::SmallestVolume)?;
@@ -206,8 +353,7 @@ pub(super) fn residuals(
         .enumerate()
     {
         let total_condenser = j == 0 && ends.condenser == Some(Condenser::Total);
-        let end_duty =
-            (j == 0 && ends.condenser.is_some()) || (j + 1 == cascade.len() && ends.reboiler);
+        let end_duty = is_duty_stage(j, cascade.len(), ends);
         out.extend(
             active
                 .iter()
@@ -452,6 +598,7 @@ impl MeshFactor {
 }
 
 type Evaluation<E> = (E, Vec<f64>);
+pub(super) type ProbeBaseline<'a, E, D> = Option<(&'a E, Option<&'a D>)>;
 type Accepted<E> = (Vec<f64>, Evaluation<E>);
 
 /// Backtracking line search along the Newton step.
@@ -490,10 +637,11 @@ struct Stopped {
 /// On a singular matrix or a step that cannot reduce the residual, retry
 /// with central differences and equilibrated rows before stopping (#276).
 /// `label` names the residual in messages.
-fn newton<E>(
+fn newton<E, D>(
     mut variables: Vec<f64>,
     mut evaluation: Evaluation<E>,
-    evaluate: &impl Fn(&[f64], Option<&E>) -> Result<Evaluation<E>, String>,
+    evaluate: &impl Fn(&[f64], ProbeBaseline<'_, E, D>) -> Result<Evaluation<E>, String>,
+    composition: &impl Fn(&E) -> Option<CompositionJacobian<D>>,
     label: &str,
 ) -> Result<(Vec<f64>, usize), Box<Stopped>> {
     let stop = |message: String, variables: Vec<f64>, error: f64, iterations: usize| {
@@ -515,10 +663,10 @@ fn newton<E>(
             break;
         }
         thermo_types::performance::Work::ColumnNewtonIteration.record();
-        let probe = |values: &[f64]| {
-            let cached = evaluate(values, Some(baseline)).map(|(_, r)| r);
+        let probe = |values: &[f64], blocks: Option<&D>| {
+            let cached = evaluate(values, Some((baseline, blocks))).map(|(_, r)| r);
             #[cfg(debug_assertions)]
-            {
+            if blocks.is_none() {
                 // Check the cache with the same perturbation and balance scale.
                 // The absorber, column specification and petroleum side-section
                 // reference tests exercise this path.
@@ -555,8 +703,20 @@ fn newton<E>(
             |factor| search(factor, 0.5 * error, 1),
             || {
                 let mut failure = String::new();
-                for refined in [false, true] {
-                    let jacobian = jacobian(&variables, r, &probe, refined)?;
+                let blocks = composition(baseline);
+                let analytic = blocks.as_ref().map(|blocks| (Some(blocks), false));
+                for (blocks, refined) in analytic.into_iter().chain([(None, false), (None, true)]) {
+                    let probe = |values: &[f64]| probe(values, blocks.map(|data| &data.properties));
+                    let mut jacobian = match jacobian(&variables, r, &probe, refined) {
+                        Ok(jacobian) => jacobian,
+                        Err(_) if blocks.is_some() => continue,
+                        Err(error) => return Err(error),
+                    };
+                    if let Some(blocks) = blocks {
+                        for block in &blocks.equilibrium {
+                            block.insert(&mut jacobian);
+                        }
+                    }
                     let Some(factor) = MeshFactor::new(jacobian, refined) else {
                         failure = "column MESH Jacobian is singular".into();
                         continue;
@@ -608,28 +768,76 @@ fn newton<E>(
 /// [`FINISH_START`] hands its iterate to the second phase, since the
 /// feed-scaled merit cannot resolve trace rows there. The iteration count is
 /// the total of both phases.
-pub(super) fn solve<E>(
+pub(super) fn solve<E, D>(
     variables: Vec<f64>,
-    evaluate: impl Fn(&[f64], Option<&E>) -> Result<E, String>,
+    evaluate: impl Fn(&[f64], ProbeBaseline<'_, E, D>) -> Result<E, String>,
+    composition: impl Fn(&E) -> Option<CompositionJacobian<D>>,
     residual: impl Fn(&E, BalanceScale) -> Result<Vec<f64>, String>,
 ) -> Result<(Vec<f64>, usize), String> {
-    let at_scale = |values: &[f64], baseline: Option<&E>, scale| {
+    let at_scale = |values: &[f64], baseline: ProbeBaseline<'_, E, D>, scale| {
         let state = evaluate(values, baseline)?;
         let r = residual(&state, scale)?;
         Ok((state, r))
     };
-    let feed =
-        |values: &[f64], baseline: Option<&E>| at_scale(values, baseline, BalanceScale::Feed);
+    let feed = |values: &[f64], baseline: ProbeBaseline<'_, E, D>| {
+        at_scale(values, baseline, BalanceScale::Feed)
+    };
     let initial = feed(&variables, None).map_err(|e| format!("column initialization: {e}"))?;
-    let (start, first) = match newton(variables, initial, &feed, "scaled residual") {
+    let (start, first) = match newton(variables, initial, &feed, &composition, "scaled residual") {
         Ok(solved) => solved,
         Err(stopped) if stopped.error <= FINISH_START => (stopped.variables, stopped.iterations),
         Err(stopped) => return Err(stopped.message),
     };
-    let component =
-        |values: &[f64], baseline: Option<&E>| at_scale(values, baseline, BalanceScale::Component);
+    let component = |values: &[f64], baseline: ProbeBaseline<'_, E, D>| {
+        at_scale(values, baseline, BalanceScale::Component)
+    };
     let initial = component(&start, None)?;
-    newton(start, initial, &component, "component-scaled residual")
-        .map(|(solved, second)| (solved, first + second))
-        .map_err(|stopped| stopped.message)
+    newton(
+        start,
+        initial,
+        &component,
+        &composition,
+        "component-scaled residual",
+    )
+    .map(|(solved, second)| (solved, first + second))
+    .map_err(|stopped| stopped.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn rejected_composition_step_retries_the_unmodified_probes() {
+        let fd_probes = Cell::new(0);
+        let analytic_probes = Cell::new(0);
+        let (solution, _) = solve(
+            vec![0.0],
+            |values, baseline: ProbeBaseline<'_, f64, ()>| {
+                Ok(match baseline {
+                    Some((base, Some(()))) => {
+                        analytic_probes.set(analytic_probes.get() + 1);
+                        2.0 * base - values[0]
+                    }
+                    Some((_, None)) => {
+                        fd_probes.set(fd_probes.get() + 1);
+                        values[0]
+                    }
+                    None => values[0],
+                })
+            },
+            |_| {
+                Some(CompositionJacobian {
+                    properties: (),
+                    equilibrium: Vec::new(),
+                })
+            },
+            |value, _| Ok(vec![value - 1.0]),
+        )
+        .unwrap();
+        assert!(analytic_probes.get() > 0);
+        assert!(fd_probes.get() > 0);
+        assert!((solution[0] - 1.0).abs() <= RESIDUAL_TOLERANCE);
+    }
 }

@@ -17,6 +17,8 @@ pub struct WorkCounters {
     pub tp_samples: u64,
     /// Nonideal coefficient vectors evaluated (per EOS root or NRTL composition).
     pub fugacity_evaluations: u64,
+    /// Newton iterations attempted for the fixed-T/p flash split.
+    pub flash_newton_iterations: u64,
     /// Tangent-plane minimizations started.
     pub tpd_trials: u64,
     /// Iterations attempted across all tangent-plane trials.
@@ -66,6 +68,7 @@ pub enum Work {
     PsRequest,
     TpSample,
     FugacityEvaluation,
+    FlashNewtonIteration,
     TpdTrial,
     TpdIteration,
     ColumnNewtonIteration,
@@ -84,6 +87,7 @@ impl Work {
                     Self::PsRequest => &mut work.ps_requests,
                     Self::TpSample => &mut work.tp_samples,
                     Self::FugacityEvaluation => &mut work.fugacity_evaluations,
+                    Self::FlashNewtonIteration => &mut work.flash_newton_iterations,
                     Self::TpdTrial => &mut work.tpd_trials,
                     Self::TpdIteration => &mut work.tpd_iterations,
                     Self::ColumnNewtonIteration => &mut work.column_newton_iterations,

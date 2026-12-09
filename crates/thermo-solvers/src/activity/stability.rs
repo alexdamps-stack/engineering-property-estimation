@@ -4,7 +4,7 @@ use thermo_models::ActivityModel;
 use thermo_types::{CalculationError as Error, Temperature};
 
 use super::{ActivityOptions, LiquidStability, LiquidStabilityTrial, active};
-use crate::stability::{TpdAcceleration, TpdPoint, model_fractions_of, tpd_point};
+use crate::stability::{TpdAcceleration, model_fractions_of, tpd_point};
 
 /// Finite NRTL tangent-plane trials of a liquid at T: one near-pure start per active
 /// component. A TPD below the threshold indicates a liquid–liquid split.
@@ -54,23 +54,42 @@ pub fn liquid_stability(
         let mut done = None;
         let mut acceleration = TpdAcceleration::new();
         for iteration in 1..=options.max_iterations {
-            let TpdPoint {
-                composition: w,
-                tm,
-                change,
-                next,
-                extra: (),
-            } = acceleration.point(&ln_w, &evaluate)?;
+            let point = acceleration.point(&ln_w, &evaluate)?;
+            let w = &point.composition;
+            let (tm, change) = (point.tm, point.change);
             let trivial = act.iter().all(|&i| (w[i] - x[i]).abs() <= 1e-6);
             if tm < options.tm_threshold && !trivial {
-                done = Some((tm, w, iteration, false));
+                done = Some((tm, point.composition, iteration, false));
                 break;
             }
             if change <= 1e-10 {
-                done = Some((tm, w, iteration, trivial));
+                done = Some((tm, point.composition, iteration, trivial));
                 break;
             }
-            ln_w = acceleration.advance(iteration, options.max_iterations, next, tm, &evaluate);
+            if iteration < options.max_iterations
+                && iteration.is_multiple_of(5)
+                && let Some(candidate) = acceleration.newton(
+                    &ln_w,
+                    &act,
+                    &point,
+                    || {
+                        nrtl.excess_with_composition_derivatives(temperature, w)
+                            .ok()
+                            .map(|(_, jac)| jac)
+                    },
+                    &evaluate,
+                )
+            {
+                ln_w = candidate;
+            } else {
+                ln_w = acceleration.advance(
+                    iteration,
+                    options.max_iterations,
+                    point.next,
+                    tm,
+                    &evaluate,
+                );
+            }
         }
         let Some((tm, composition, iterations, trivial)) = done else {
             return Err(Error::NonConvergence(format!(

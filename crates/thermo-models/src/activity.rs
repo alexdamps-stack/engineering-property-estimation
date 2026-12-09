@@ -583,6 +583,58 @@ impl ActivityModel {
         )
     }
 
+    /// Fixed-T,p derivatives in the normalized mole-amount basis.
+    pub fn phase_composition_derivatives(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+        phase: Phase,
+    ) -> Result<crate::PhaseCompositionDerivatives, Error> {
+        self.check_domain(temperature, pressure)?;
+        let x = &self.fractions;
+        let (ln_fugacity, liquid_slopes) = match phase {
+            Phase::Liquid => {
+                self.validate_liquid_fractions(x)?;
+                let (state, jacobian) = self
+                    .nrtl
+                    .excess_with_composition_derivatives(temperature, x)?;
+                (jacobian, Some(state.d_ln_activity_coefficients_dt))
+            }
+            Phase::Vapor => (vec![vec![0.0; x.len()]; x.len()], None),
+            _ => {
+                return Err(Error::UnsupportedCapability(
+                    "gamma-phi phase composition derivatives".into(),
+                ));
+            }
+        };
+        let scale = R * temperature.value().powi(2);
+        let partial_h = self
+            .components
+            .iter()
+            .enumerate()
+            .map(|(i, component)| {
+                let ideal_h = component.ideal_gas(temperature)?.enthalpy;
+                Ok(if let Some(slopes) = &liquid_slopes {
+                    let standard = self.standard_pressure(&self.standards[i], temperature)?;
+                    ideal_h - scale * (standard.d_ln_pressure_dt + slopes[i])
+                } else {
+                    ideal_h
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let h: f64 = partial_h.iter().zip(x).map(|(h, x)| h * x).sum();
+        let enthalpy: Vec<_> = partial_h.iter().map(|hi| hi - h).collect();
+        if enthalpy.iter().any(|value| !value.is_finite()) {
+            return Err(Error::NumericalFailure(
+                "nonfinite gamma-phi enthalpy derivative".into(),
+            ));
+        }
+        Ok(crate::PhaseCompositionDerivatives {
+            ln_fugacity,
+            enthalpy,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn finish(
         &self,

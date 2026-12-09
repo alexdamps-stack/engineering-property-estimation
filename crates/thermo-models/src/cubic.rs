@@ -122,6 +122,8 @@ struct Parameters {
     b: f64,
     bi: Vec<f64>,
     cross: Vec<f64>,
+    g: Vec<f64>,
+    dg: Vec<f64>,
 }
 
 impl Parameters {
@@ -278,6 +280,8 @@ impl CubicModel {
             b,
             bi,
             cross,
+            g,
+            dg,
         })
     }
 
@@ -510,6 +514,196 @@ impl CubicModel {
         })
     }
 
+    /// Jacobian of ln φ on a mechanically stable root at fixed T and p.
+    /// Row i, column j differentiates in the mole-fraction direction e_j - x.
+    /// This equals n_total times the derivative with respect to n_j at fixed
+    /// amounts of the other components. At zero x_j it is a one-sided limit.
+    ///
+    /// For minimum Gibbs selection this is the local derivative of the
+    /// selected branch. A change of branch need not be differentiable.
+    pub fn ln_fugacity_composition_derivatives(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+        selection: RootSelection,
+    ) -> Result<Vec<Vec<f64>>, Error> {
+        let (par, v, pv) = self.derivative_root(temperature, pressure, selection)?;
+        self.composition_derivatives_at_root(&par, temperature.value(), pressure.value(), v, pv)
+    }
+
+    /// Same composition Jacobian at a previously evaluated local root.
+    /// The caller must pass the root at this composition, temperature and
+    /// pressure. The volume must satisfy the EOS and mechanical acceptance.
+    pub fn ln_fugacity_composition_derivatives_at_volume(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+        molar_volume: f64,
+    ) -> Result<Vec<Vec<f64>>, Error> {
+        let (t, p) = (temperature.value(), pressure.value());
+        Self::check_domain(t, p)?;
+        let par = self.parameters(t)?;
+        let v = molar_volume;
+        if !v.is_finite() || v <= par.b {
+            return Err(InputError::NotPositive("molar volume minus b").into());
+        }
+        let repulsion = R * t / (v - par.b);
+        let attraction = par.a / par.attraction_denominator(v);
+        if (repulsion - attraction - p).abs() > 1e-8 * repulsion.abs().max(p) {
+            return Err(Error::NumericalFailure(
+                "volume does not satisfy the cubic EOS".into(),
+            ));
+        }
+        let pv = accepted_root_slope(&par, t, v)?;
+        self.composition_derivatives_at_root(&par, t, p, v, pv)
+    }
+
+    /// Temperature derivative of ln φ on the selected root at fixed p and x.
+    pub fn ln_fugacity_temperature_derivatives(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+        selection: RootSelection,
+    ) -> Result<Vec<f64>, Error> {
+        let (par, v, pv) = self.derivative_root(temperature, pressure, selection)?;
+        self.temperature_derivatives_at_root(&par, temperature.value(), pressure.value(), v, pv)
+    }
+
+    /// Composition derivatives of ln φ and molar enthalpy in the e_j - x
+    /// basis at fixed T and p.
+    pub fn phase_composition_derivatives(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+        selection: RootSelection,
+    ) -> Result<crate::PhaseCompositionDerivatives, Error> {
+        let (par, v, pv) = self.derivative_root(temperature, pressure, selection)?;
+        let t = temperature.value();
+        let p = pressure.value();
+        let ln_fugacity = self.composition_derivatives_at_root(&par, t, p, v, pv)?;
+        // Gibbs–Helmholtz gives the residual partial molar enthalpies.
+        let partial_h = self
+            .temperature_derivatives_at_root(&par, t, p, v, pv)?
+            .into_iter()
+            .zip(&self.mixture.components)
+            .map(|(slope, component)| {
+                Ok(component.ideal_gas(temperature)?.enthalpy - R * t * t * slope)
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let h: f64 = partial_h
+            .iter()
+            .zip(&self.fractions)
+            .map(|(h, x)| h * x)
+            .sum();
+        let enthalpy: Vec<_> = partial_h.iter().map(|hi| hi - h).collect();
+        check_derivatives(enthalpy.iter().copied())?;
+        Ok(crate::PhaseCompositionDerivatives {
+            ln_fugacity,
+            enthalpy,
+        })
+    }
+
+    fn derivative_root(
+        &self,
+        temperature: Temperature,
+        pressure: Pressure,
+        selection: RootSelection,
+    ) -> Result<(Parameters, f64, f64), Error> {
+        let (t, p) = (temperature.value(), pressure.value());
+        Self::check_domain(t, p)?;
+        let par = self.parameters(t)?;
+        let roots = Self::roots_with(&par, t, p)?;
+        let z = match selection {
+            RootSelection::SmallestVolume => roots[0],
+            RootSelection::LargestVolume => roots[roots.len() - 1],
+            RootSelection::MinimumGibbs if roots.len() == 1 => roots[0],
+            RootSelection::MinimumGibbs => self.select_root(&roots, selection, &par, t, p).0,
+        };
+        let v = z * R * t / p;
+        let pv = accepted_root_slope(&par, t, v)?;
+        Ok((par, v, pv))
+    }
+
+    fn composition_derivatives_at_root(
+        &self,
+        par: &Parameters,
+        t: f64,
+        p: f64,
+        v: f64,
+        pv: f64,
+    ) -> Result<Vec<Vec<f64>>, Error> {
+        let n = self.fractions.len();
+        let rt = R * t;
+        let denom = par.attraction_denominator(v);
+        let q = par.attraction_integral(v);
+        let z = p * v / rt;
+        let denom_b = match par.variant {
+            CubicVariant::SoaveRedlichKwong => v,
+            _ => 2.0 * (v - par.b),
+        };
+        let pressure_b = rt / (v - par.b).powi(2) + par.a * denom_b / denom.powi(2);
+        let mut jacobian = vec![vec![0.0; n]; n];
+        for j in 0..n {
+            let db = par.bi[j] - par.b;
+            let da = 2.0 * (par.cross[j] - par.a);
+            // Implicit root sensitivity from p(T, v, x) = p_spec. The
+            // attraction integral is homogeneous of degree -1 in (v,b).
+            let dv = (da / denom - pressure_b * db) / pv;
+            let dz = p * dv / rt;
+            let dq = -dv / denom + (v / denom - q) * (db / par.b);
+            let log_free_volume_slope = (dv - db) / (v - par.b);
+            for (i, row) in jacobian.iter_mut().enumerate() {
+                let bi_over_b = par.bi[i] / par.b;
+                let db_ratio = -bi_over_b * db / par.b;
+                let dcross = (1.0 - self.mixture.kij[i][j]) * par.g[i] * par.g[j] - par.cross[i];
+                let attraction = 2.0 * par.cross[i] - par.a * bi_over_b;
+                let d_attraction = 2.0 * dcross - da * bi_over_b - par.a * db_ratio;
+                row[j] = db_ratio * (z - 1.0) + bi_over_b * dz
+                    - log_free_volume_slope
+                    - (d_attraction * q + attraction * dq) / rt;
+            }
+        }
+        check_derivatives(jacobian.iter().flatten().copied())?;
+        Ok(jacobian)
+    }
+
+    fn temperature_derivatives_at_root(
+        &self,
+        par: &Parameters,
+        t: f64,
+        p: f64,
+        v: f64,
+        pv: f64,
+    ) -> Result<Vec<f64>, Error> {
+        let rt = R * t;
+        let denom = par.attraction_denominator(v);
+        let q = par.attraction_integral(v);
+        let dv = -(R / (v - par.b) - par.da / denom) / pv;
+        let dz = p * (dv - v / t) / rt;
+        let dq_over_rt = (-dv / denom - q / t) / rt;
+        let log_free_volume_slope = dv / (v - par.b) - 1.0 / t;
+        let derivatives = (0..self.fractions.len())
+            .map(|i| {
+                let d_cross: f64 = self
+                    .fractions
+                    .iter()
+                    .enumerate()
+                    .map(|(j, x)| {
+                        x * (1.0 - self.mixture.kij[i][j])
+                            * (par.dg[i] * par.g[j] + par.g[i] * par.dg[j])
+                    })
+                    .sum();
+                let bi_over_b = par.bi[i] / par.b;
+                bi_over_b * dz
+                    - log_free_volume_slope
+                    - (2.0 * d_cross - par.da * bi_over_b) * q / rt
+                    - (2.0 * par.cross[i] - par.a * bi_over_b) * dq_over_rt
+            })
+            .collect::<Vec<_>>();
+        check_derivatives(derivatives.iter().copied())?;
+        Ok(derivatives)
+    }
+
     fn reduced_residual_gibbs(&self, ln_phi: &[f64]) -> f64 {
         ln_phi.iter().zip(&self.fractions).map(|(l, x)| l * x).sum()
     }
@@ -613,6 +807,15 @@ impl CubicModel {
         }
         Ok(result)
     }
+}
+
+fn check_derivatives(values: impl IntoIterator<Item = f64>) -> Result<(), Error> {
+    if values.into_iter().any(|value| !value.is_finite()) {
+        return Err(Error::NumericalFailure(
+            "nonfinite cubic phase derivative".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn ln_phi(par: &Parameters, t: f64, p: f64, z: f64) -> Vec<f64> {

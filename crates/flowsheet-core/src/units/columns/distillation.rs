@@ -614,6 +614,11 @@ struct Evaluated {
     stripper_properties: Vec<Vec<StageProperties>>,
 }
 
+struct CompositionBlocks {
+    main: mesh::CompositionBlocks,
+    strippers: Vec<mesh::CompositionBlocks>,
+}
+
 #[derive(Clone)]
 struct Column<'a, 'p> {
     ctx: &'a CalcContext<'p>,
@@ -883,14 +888,22 @@ impl Column<'_, '_> {
     /// its side strippers, setting the enthalpy of every coupling feed: a
     /// side stripper's liquid feed at its draw-stage liquid, its vapor return
     /// at its top-stage vapor and a pump-around return from its cooling.
-    fn evaluate(&self, values: &[f64], baseline: Option<&Evaluated>) -> Result<Evaluated, String> {
+    fn evaluate(
+        &self,
+        values: &[f64],
+        baseline: mesh::ProbeBaseline<'_, Evaluated, CompositionBlocks>,
+    ) -> Result<Evaluated, String> {
         let mut decoded = self.decode(values)?;
         let properties = mesh::properties(
             self.ctx,
             &decoded.cascade,
             self.ends(),
             self.temperature_range,
-            baseline.map(|previous| (&previous.decoded.cascade, previous.properties.as_slice())),
+            baseline.map(|(previous, blocks)| mesh::PropertyBaseline {
+                cascade: &previous.decoded.cascade,
+                properties: &previous.properties,
+                composition: blocks.map(|blocks| &blocks.main),
+            }),
         )?;
         let mut stripper_properties = Vec::with_capacity(decoded.strippers.len());
         for (index, (stripper, cascade)) in self
@@ -906,11 +919,10 @@ impl Column<'_, '_> {
                 cascade,
                 stripper.ends(),
                 self.temperature_range,
-                baseline.map(|previous| {
-                    (
-                        &previous.decoded.strippers[index],
-                        previous.stripper_properties[index].as_slice(),
-                    )
+                baseline.map(|(previous, blocks)| mesh::PropertyBaseline {
+                    cascade: &previous.decoded.strippers[index],
+                    properties: &previous.stripper_properties[index],
+                    composition: blocks.map(|blocks| &blocks.strippers[index]),
                 }),
             )?);
         }
@@ -920,7 +932,7 @@ impl Column<'_, '_> {
                 self.ctx,
                 &decoded.cascade,
                 &properties,
-                baseline.map(|previous| (&previous.decoded.cascade, external + k)),
+                baseline.map(|(previous, _)| (&previous.decoded.cascade, external + k)),
             )?;
             decoded.cascade.feeds[external + k].molar_enthalpy_j_mol = h;
         }
@@ -1021,8 +1033,56 @@ impl Column<'_, '_> {
         mesh::solve(
             start,
             |values, baseline| self.evaluate(values, baseline),
+            |evaluated| self.composition_jacobian(&evaluated.decoded),
             |evaluated, scale| self.residual(evaluated, scale),
         )
+    }
+
+    fn composition_jacobian(
+        &self,
+        decoded: &Decoded,
+    ) -> Option<mesh::CompositionJacobian<CompositionBlocks>> {
+        let active = &self.active_components;
+        let m = active.len() - 1;
+        let mut offset = 0;
+        let mut columns: Vec<_> = (0..decoded.cascade.len())
+            .map(|j| {
+                let x = offset + 1;
+                let y = x + if j == 0 && !self.partial() { 0 } else { m };
+                offset = y + m + usize::from(j >= 2);
+                [x, y]
+            })
+            .collect();
+        if !self.partial() {
+            // Condenser liquid inherits the second stage's vapor.
+            columns[0][0] = columns[1][1];
+        }
+        debug_assert_eq!(offset, self.main_profile_len());
+        let main = mesh::composition_blocks(self.ctx, &decoded.cascade);
+        let mut equilibrium =
+            mesh::equilibrium_blocks(&decoded.cascade, &main, active, self.ends(), 0, columns);
+        let mut strippers = Vec::with_capacity(decoded.strippers.len());
+        for (stripper, cascade) in self.sections.strippers.iter().zip(&decoded.strippers) {
+            let blocks = mesh::composition_blocks(self.ctx, cascade);
+            let columns = (0..cascade.len()).map(|j| {
+                let x = offset + j * (2 * m + 2) + 1;
+                [x, x + m]
+            });
+            equilibrium.extend(mesh::equilibrium_blocks(
+                cascade,
+                &blocks,
+                active,
+                stripper.ends(),
+                offset,
+                columns,
+            ));
+            strippers.push(blocks);
+            offset += stripper.variable_len(m);
+        }
+        (!equilibrium.is_empty()).then_some(mesh::CompositionJacobian {
+            properties: CompositionBlocks { main, strippers },
+            equilibrium,
+        })
     }
 
     /// Solves the profile at the flows of `flows`, starting from `profile`.

@@ -11,6 +11,16 @@ pub(crate) trait EquilibriumModel: Sized {
         p: Pressure,
         selection: RootSelection,
     ) -> Result<FugacityState, CalculationError>;
+    /// Optional local ln(phi) Jacobian in the normalized mole-amount basis.
+    fn ln_fugacity_composition_derivatives(
+        &self,
+        _fractions: &[f64],
+        _t: Temperature,
+        _p: Pressure,
+        _molar_volume: f64,
+    ) -> Result<Option<Vec<Vec<f64>>>, CalculationError> {
+        Ok(None)
+    }
     fn evaluate(
         &self,
         t: Temperature,
@@ -35,6 +45,17 @@ impl EquilibriumModel for CubicModel {
         s: RootSelection,
     ) -> Result<FugacityState, CalculationError> {
         self.ln_fugacity(t, p, s)
+    }
+    fn ln_fugacity_composition_derivatives(
+        &self,
+        fractions: &[f64],
+        t: Temperature,
+        p: Pressure,
+        molar_volume: f64,
+    ) -> Result<Option<Vec<Vec<f64>>>, CalculationError> {
+        self.with_fractions(fractions)?
+            .ln_fugacity_composition_derivatives_at_volume(t, p, molar_volume)
+            .map(Some)
     }
     fn evaluate(
         &self,

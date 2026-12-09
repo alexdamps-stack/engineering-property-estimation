@@ -353,6 +353,28 @@ impl NrtlModel {
     /// nonnegative and sum to one within 1e-10; zero entries give infinite-dilution
     /// ln γ.
     pub fn excess_at(&self, temperature: Temperature, x: &[f64]) -> Result<ExcessState, Error> {
+        self.excess_impl(temperature, x, None)
+    }
+
+    /// Excess state and Jacobian of ln γ at fixed T. Row i, column j
+    /// differentiates along e_j - x in mole fractions, including the
+    /// infinite-dilution limit at x_j = 0.
+    pub fn excess_with_composition_derivatives(
+        &self,
+        temperature: Temperature,
+        x: &[f64],
+    ) -> Result<(ExcessState, Vec<Vec<f64>>), Error> {
+        let mut derivatives = Vec::new();
+        let excess = self.excess_impl(temperature, x, Some(&mut derivatives))?;
+        Ok((excess, derivatives))
+    }
+
+    fn excess_impl(
+        &self,
+        temperature: Temperature,
+        x: &[f64],
+        derivatives: Option<&mut Vec<Vec<f64>>>,
+    ) -> Result<ExcessState, Error> {
         thermo_types::performance::Work::FugacityEvaluation.record();
         let n = self.parameters.ids.len();
         if x.len() != n {
@@ -409,6 +431,9 @@ impl NrtlModel {
         {
             return Err(Error::NumericalFailure("nonfinite NRTL result".into()));
         }
+        if let Some(derivatives) = derivatives {
+            *derivatives = ln_gamma_composition(x, &tau, &g, &s, &c)?;
+        }
         let (validity, inferred_regression_interval) = self.validity(t, x);
         Ok(ExcessState {
             temperature_k: t,
@@ -458,6 +483,45 @@ impl NrtlModel {
         };
         (status, inferred)
     }
+}
+
+fn ln_gamma_composition(
+    x: &[f64],
+    tau: &JetMatrix,
+    g: &JetMatrix,
+    s: &[Jet],
+    c: &[Jet],
+) -> Result<Vec<Vec<f64>>, Error> {
+    let n = x.len();
+    let ratio: Vec<_> = (0..n).map(|i| c[i].v / s[i].v).collect();
+    let mut weights = vec![vec![0.0; n]; n];
+    let mut ratio_slopes = vec![vec![0.0; n]; n];
+    for (i, (weight_row, slope_row)) in weights.iter_mut().zip(&mut ratio_slopes).enumerate() {
+        for j in 0..n {
+            weight_row[j] = g[i][j].v / s[j].v;
+            slope_row[j] = weight_row[j] * (tau[i][j].v - ratio[j]);
+        }
+    }
+    // Both C_i/S_i and x_i/S_i are homogeneous of degree zero.
+    // Their ordinary partials already eliminate the radial x direction.
+    let mut jacobian = vec![vec![0.0; n]; n];
+    for (i, row) in jacobian.iter_mut().enumerate() {
+        for (k, value) in row.iter_mut().enumerate() {
+            *value = ratio_slopes[k][i] + ratio_slopes[i][k]
+                - (0..n)
+                    .map(|j| {
+                        x[j] * (ratio_slopes[i][j] * weights[k][j]
+                            + weights[i][j] * ratio_slopes[k][j])
+                    })
+                    .sum::<f64>();
+        }
+    }
+    if jacobian.iter().flatten().any(|value| !value.is_finite()) {
+        return Err(Error::NumericalFailure(
+            "nonfinite NRTL composition derivative".into(),
+        ));
+    }
+    Ok(jacobian)
 }
 
 #[cfg(test)]

@@ -26,6 +26,15 @@ mod gerg;
 pub use gerg::*;
 pub use nrtl::*;
 
+/// Fixed-T,p phase derivatives in the normalized mole-amount basis.
+/// Column j differentiates along e_j - x. Fugacity rows follow component order.
+#[derive(Debug, Clone)]
+pub struct PhaseCompositionDerivatives {
+    pub ln_fugacity: Vec<Vec<f64>>,
+    /// Molar enthalpy derivatives in J/mol, on the phase's caloric reference.
+    pub enthalpy: Vec<f64>,
+}
+
 /// NASA7 caloric zero shared by the cubic and gamma–phi models.
 pub const IDEAL_GAS_CALORIC_REFERENCE_ID: &str = "ideal-pure-zero-298.15K-1bar-cp-integrated-v1";
 
