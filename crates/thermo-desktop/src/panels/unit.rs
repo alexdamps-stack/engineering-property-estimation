@@ -29,7 +29,7 @@ use flowsheet_core::{
 use flowsheet_project::{Currency, Fingerprints, ReactionResult};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
-use super::inspector::{Section, Sections};
+use super::inspector::{Section, Sections, handoff_button};
 use super::messages::{Message, MessageTarget};
 use super::presentation::{ReactorTable, ReactorTables, material_readout};
 use super::reaction::{Chemistry, extent_form, inerts_form, set_picker, yields_form};
@@ -382,7 +382,7 @@ fn reactor_reactions(
     u: UnitDisplay,
 ) -> Option<ProjectAction> {
     let command = CommandId::EditReactions;
-    let button = ui.button(ui_style::button_text(ui, command.command().label));
+    let button = handoff_button(ui, command.command().label, None);
     if button.clicked() {
         return Some(ProjectAction::SelectionCommand(command, button));
     }
@@ -2309,7 +2309,7 @@ fn three_phase_stage_rows(
         );
         ui.end_row();
     }
-    let basis = units.fraction_symbol("mol/mol");
+    let basis = units.mole_fraction_symbol();
     for (j, split) in c.stage_liquid_splits.iter().enumerate().skip(1) {
         let Some(s) = split else { continue };
         ui.label(format!("Stage {} light / heavy liquid", j + 1));
@@ -2791,7 +2791,12 @@ mod tests {
         };
         for (set, basis, light, heavy) in [
             (DisplayUnits::Si, "mol/mol", "0,877; 0,123", "0,250; 0,750"),
-            (DisplayUnits::ProcessMetric, "%", "87,7; 12,3", "25,0; 75,0"),
+            (
+                DisplayUnits::ProcessMetric,
+                "mol%",
+                "87,7; 12,3",
+                "25,0; 75,0",
+            ),
         ] {
             let mut units = UnitDisplay::from(set);
             units.options.decimal = DecimalPreference::Comma.resolve();

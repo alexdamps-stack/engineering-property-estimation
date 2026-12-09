@@ -20,7 +20,7 @@ pub(super) fn header(
     kind: &str,
     status: ItemStatus,
     items: &[(Command, Option<String>)],
-    focus: bool,
+    (focus, scrolls): (bool, bool),
 ) -> Option<ProjectAction> {
     let selection = ed.selection?;
     let theme = Theme::for_ui(ui);
@@ -64,12 +64,12 @@ pub(super) fn header(
                         draft.text.clone_from(&draft.original);
                         ui.request_repaint();
                     }
-                    if ui_style::short_workspace(ui) && tag.gained_focus() {
+                    if scrolls && tag.gained_focus() {
                         tag.scroll_to_me(None);
                     }
                     let id = tag.id;
                     tag.on_hover_text(&draft.text);
-                    (actions_menu(ui, items, &theme, focus), id)
+                    (actions_menu(ui, items, &theme, focus, scrolls), id)
                 })
                 .inner;
             if let Some(message) = draft.error {
@@ -115,12 +115,13 @@ fn actions_menu(
     items: &[(Command, Option<String>)],
     theme: &Theme,
     focus: bool,
+    scrolls: bool,
 ) -> Option<ProjectAction> {
     let trigger = ui.button("···").accessible_name("Inspector actions");
     if focus {
         trigger.request_focus();
     }
-    if ui_style::short_workspace(ui) && (focus || trigger.gained_focus()) {
+    if scrolls && (focus || trigger.gained_focus()) {
         trigger.scroll_to_me(None);
     }
     theme.focus_outline(ui, &trigger, -1.0);
@@ -146,6 +147,30 @@ fn actions_menu(
         }
         popup.inner
     })
+}
+
+pub(super) fn handoff_button(ui: &mut Ui, label: &str, disabled: Option<&str>) -> Response {
+    let response = ui
+        .scope(|ui| {
+            ui.set_max_width(ui.available_width().min(ui.clip_rect().width()));
+            ui.add_enabled(
+                disabled.is_none(),
+                Button::new(ui_style::button_text(ui, label)).wrap(),
+            )
+        })
+        .inner
+        .accessible_name(label);
+    if response.gained_focus() {
+        response.scroll_to_me_animation(None, ScrollAnimation::none());
+    }
+    Theme::for_ui(ui).focus_outline(ui, &response, -1.0);
+    if let Some(reason) = disabled {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(reason));
+        response.on_disabled_hover_text(reason)
+    } else {
+        response
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -179,7 +204,12 @@ pub(super) struct Sections {
 }
 
 impl Sections {
-    pub(super) fn navigation(ui: &mut Ui, kind: UnitKind, sections: &[Section]) -> Self {
+    pub(super) fn navigation(
+        ui: &mut Ui,
+        kind: UnitKind,
+        sections: &[Section],
+        scrolls: bool,
+    ) -> Self {
         let mut jump = None;
         if !sections.is_empty() {
             let theme = Theme::for_ui(ui);
@@ -189,7 +219,7 @@ impl Sections {
                         .button(RichText::new(section.title).small())
                         .accessible_name(format!("Jump to {}", section.title));
                     theme.focus_outline(ui, &chip, -1.0);
-                    if ui_style::short_workspace(ui) && chip.gained_focus() {
+                    if scrolls && chip.gained_focus() {
                         chip.scroll_to_me(None);
                     }
                     if chip.clicked() {
@@ -229,8 +259,17 @@ impl Sections {
         if jump || header.changed() {
             ui.data_mut(|data| data.insert_persisted(id, open));
         }
-        if !jump && header.gained_focus() {
-            header.scroll_to_me(None);
+        if header.has_focus() && !jump {
+            let clip = ui.clip_rect();
+            let key = header.id.with("focus viewport");
+            let resized = ui.data_mut(|data| {
+                let previous = data.get_temp(key);
+                data.insert_temp(key, clip);
+                previous != Some(clip)
+            });
+            if header.gained_focus() || (resized && !clip.contains_rect(header.rect)) {
+                header.scroll_to_me_animation(None, ScrollAnimation::none());
+            }
         }
         let lookup = editable && FieldLookup::enter_section(ui, id, !open);
         if open || lookup {

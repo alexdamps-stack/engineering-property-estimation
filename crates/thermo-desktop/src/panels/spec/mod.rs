@@ -477,7 +477,14 @@ fn named_choice(
                 node.set_labelled_by(vec![caption.id.accesskit_id()]);
             });
             for (i, text) in options.iter().enumerate() {
-                ui.radio_value(&mut picked, i, *text);
+                let radio = ui.radio_value(&mut picked, i, *text);
+                if radio.gained_focus() {
+                    ui.scroll_to_rect_animation(
+                        radio.rect.union(caption.rect),
+                        None,
+                        egui::style::ScrollAnimation::none(),
+                    );
+                }
             }
         },
     );
@@ -643,6 +650,7 @@ fn optional_field_impl(
         response
     };
     let draft_id = caption.id.with(("open quantity draft", label, q as u8));
+    let return_id = draft_id.with("activation focus");
     let opening = ui.data_mut(|data| data.remove_temp::<bool>(draft_id));
     ui.horizontal(|ui| match value {
         Some(si) => {
@@ -661,10 +669,13 @@ fn optional_field_impl(
             let placeholder = initial_si.unwrap_or_else(|| starting_value(q));
             let (response, active) =
                 quantity_edit::input(ui, caption.id, value, q, u, placeholder, focus);
-            record(ui, response);
+            let response = record(ui, response);
             if active {
                 ui.data_mut(|data| data.insert_temp(draft_id, false));
             } else {
+                if value.is_none() && response.has_focus() {
+                    ui.data_mut(|data| data.insert_temp(return_id, true));
+                }
                 ui.request_repaint();
             }
         }
@@ -679,9 +690,19 @@ fn optional_field_impl(
             let button = |ui: &mut Ui| {
                 let enter = ui.button("Enter value").on_hover_text("Enter a value");
                 let enter = record(ui, enter).accessible_name(field_action_name("Enter", name));
-                if enter.gained_focus() {
-                    enter.scroll_to_me(None);
+                let returning = !ui.is_sizing_pass()
+                    && ui.data_mut(|data| data.remove_temp::<bool>(return_id)) == Some(true);
+                if returning {
+                    enter.request_focus();
                 }
+                if returning || enter.gained_focus() {
+                    ui.scroll_to_rect_animation(
+                        enter.rect.union(caption.rect),
+                        None,
+                        egui::style::ScrollAnimation::none(),
+                    );
+                }
+                Theme::for_ui(ui).focus_outline(ui, &enter, -1.0);
                 enter.clicked()
             };
             let clicked = if crate::ui_style::short_workspace(ui) {

@@ -29,10 +29,7 @@ fn measure(text: &str, units: impl Into<UnitDisplay>, quantity: Quantity) -> Mea
 fn binary_draft() -> Draft {
     let units = DisplayUnits::Si;
     Draft {
-        fractions: vec![
-            measure("0.5", units, Quantity::Fraction),
-            measure("0.5", units, Quantity::Fraction),
-        ],
+        fractions: vec![Some(0.5), Some(0.5)],
         pressure: measure("3000000", units, Quantity::Pressure),
         first_temperature: measure("250", units, Quantity::Temperature),
         last_temperature: measure("270", units, Quantity::Temperature),
@@ -87,11 +84,11 @@ fn property_analysis_validates_mole_fractions_conditions_and_sample_count() {
     let roster = binary().components;
     for bad in ["", "-0.01", "1.01", "NaN", "inf"] {
         let mut draft = binary_draft();
-        draft.fractions[0] = measure(bad, DisplayUnits::Si, Quantity::Fraction);
+        draft.fractions[0] = draft.units.validate_mole_fraction(bad).ok();
         assert!(draft.validate(&roster).err().unwrap().contains("methane"));
     }
     let mut draft = binary_draft();
-    draft.fractions[1] = measure("0.4", DisplayUnits::Si, Quantity::Fraction);
+    draft.fractions[1] = Some(0.4);
     assert!(
         draft
             .validate(&roster)
@@ -99,9 +96,7 @@ fn property_analysis_validates_mole_fractions_conditions_and_sample_count() {
             .unwrap()
             .contains("Sum 0.9 mol/mol")
     );
-    draft.fractions = [0.0, 1.0]
-        .map(|si| Measurement::from_si(Some(si), draft.units, Quantity::Fraction))
-        .into();
+    draft.fractions = vec![Some(0.0), Some(1.0)];
     assert!(draft.validate(&roster).is_ok());
 
     for bad in ["0", "-1", "inf", "NaN", "1e308"] {
@@ -226,34 +221,25 @@ fn property_analysis_redisplays_units_and_versions_only_analysis_inputs() {
     let mut changed_model = selection.clone();
     changed_model.variant = PackageChoice::PengRobinsonBostonMathias;
     analysis.sync_project(1, Some(&changed_model));
-    assert!(
-        analysis
-            .draft
-            .fractions
-            .iter()
-            .all(|value| value.text == "50" && value.si == Some(0.5))
-    );
+    assert_eq!(analysis.draft.fractions, [Some(0.5), Some(0.5)]);
     assert!(!analysis.is_current(analysis.result.as_ref().unwrap()));
     analysis.sync_project(1, Some(&selection));
     assert!(!analysis.is_current(analysis.result.as_ref().unwrap()));
     let mut reordered = selection.clone();
     reordered.components.reverse();
-    analysis.draft.fractions[0].text = "50 mol%".into();
+    analysis.draft.fractions[0] = Some(0.4);
     analysis.sync_project(1, Some(&reordered));
     assert_eq!(analysis.draft.fractions.len(), 2);
-    assert_eq!(analysis.draft.fractions[0].text, "50");
-    assert_eq!(analysis.draft.fractions[1].text, "50 mol%");
+    assert_eq!(analysis.draft.fractions, [Some(0.5), Some(0.4)]);
     let mut expanded = reordered.clone();
     expanded.components.insert(1, "ethane".into());
     analysis.sync_project(1, Some(&expanded));
-    assert_eq!(analysis.draft.fractions[0].text, "50");
-    assert!(analysis.draft.fractions[1].text.is_empty());
-    assert_eq!(analysis.draft.fractions[2].text, "50 mol%");
+    assert_eq!(analysis.draft.fractions, [Some(0.5), None, Some(0.4)]);
     assert!(analysis.draft.new_fractions.contains("ethane"));
     expanded.components.pop();
     analysis.sync_project(1, Some(&expanded));
     assert!(analysis.draft.review_sum);
-    assert_eq!(analysis.draft.fractions[0].si, Some(0.5));
+    assert_eq!(analysis.draft.fractions[0], Some(0.5));
     assert_eq!(analysis.draft.pressure.text, "30");
     assert_eq!(
         analysis.result.as_ref().unwrap().package.selection(),

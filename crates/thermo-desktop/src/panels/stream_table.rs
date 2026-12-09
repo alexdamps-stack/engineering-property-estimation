@@ -603,7 +603,7 @@ impl StreamRowKey {
         match self {
             Self::From | Self::To | Self::Status => "",
             Self::Property(p) => p.unit_symbol(units),
-            Self::Fraction(_) => units.fraction_symbol("mol/mol"),
+            Self::Fraction(_) => units.mole_fraction_symbol(),
         }
     }
 
@@ -889,7 +889,7 @@ mod tests {
         state.vapor_fraction = Some(0.425);
         state.mole_fractions[0] = 0.425;
         for (choice, symbol, value) in [
-            (UnitOverride::ProcessMetric, "%", "42,5"),
+            (UnitOverride::ProcessMetric, "mol%", "42,5"),
             (UnitOverride::Si, "mol/mol", "0,425"),
         ] {
             ed.display_options = DisplayOptions::new(
@@ -978,7 +978,7 @@ mod tests {
         let tsv = stream_table_tsv(&mut ed);
         let extra = tsv
             .lines()
-            .find_map(|line| line.strip_prefix("x extra\t%\t"))
+            .find_map(|line| line.strip_prefix("x extra\tmol%\t"))
             .unwrap();
         assert!(extra.split('\t').all(str::is_empty), "{tsv}");
     }

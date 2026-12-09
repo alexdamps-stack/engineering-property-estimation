@@ -118,7 +118,7 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) -> Optio
         }
     });
     let command = CommandId::Workbench(Workbench::Utilities);
-    let button = command.command().button(
+    let button = super::inspector::handoff_button(
         ui,
         "Open Utilities",
         ed.package

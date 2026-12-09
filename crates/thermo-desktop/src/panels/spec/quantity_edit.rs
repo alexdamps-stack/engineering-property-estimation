@@ -1,6 +1,7 @@
 use eframe::egui::{
-    DragValue, Id, Key, Modifiers, Response, RichText, TextEdit, Ui,
+    Context, DragValue, Id, Key, Modifiers, Response, RichText, TextEdit, Ui,
     accesskit::{Action, ActionData, Live, Role},
+    style::ScrollAnimation,
     text::{CCursor, CCursorRange},
     vec2,
 };
@@ -83,16 +84,37 @@ pub(in crate::panels) fn mole_fraction(
     units: UnitDisplay,
 ) -> Response {
     let mut value = Some(*si);
-    let response = Field {
+    let response = composition_fraction(ui, label, &mut value, units, false, false).0;
+    *si = value.unwrap_or(*si);
+    response
+}
+
+/// Draw the shared mole-fraction field and report whether it is missing or invalid.
+pub(crate) fn composition_fraction(
+    ui: &mut Ui,
+    label: Id,
+    value: &mut Option<f64>,
+    units: UnitDisplay,
+    focus: bool,
+    show_required: bool,
+) -> (Response, bool) {
+    let field = Field {
         quantity: Quantity::Fraction,
         units,
         molar: true,
         integer: None,
-    }
-    .show(ui, label, &mut value, *si, false)
-    .0;
-    *si = value.unwrap_or(*si);
-    response
+    };
+    let (response, _, invalid) = field.number_row(ui, label, value, 0.0, focus, show_required);
+    (response, invalid)
+}
+
+fn committed_focus(id: Id) -> Id {
+    id.with("committed quantity focus")
+}
+
+pub(crate) fn committed_quantity_focused(ctx: &Context) -> bool {
+    ctx.memory(|mem| mem.focused())
+        .is_some_and(|id| ctx.data(|data| data.get_temp(committed_focus(id))) == Some(true))
 }
 
 impl Field {
@@ -104,6 +126,19 @@ impl Field {
         placeholder: f64,
         focus: bool,
     ) -> (Response, bool) {
+        let (response, open, _) = self.number_row(ui, label, value, placeholder, focus, false);
+        (response, open)
+    }
+
+    fn number_row(
+        self,
+        ui: &mut Ui,
+        label: Id,
+        value: &mut Option<f64>,
+        placeholder: f64,
+        focus: bool,
+        show_required: bool,
+    ) -> (Response, bool, bool) {
         let symbol = if self.molar {
             self.units.mole_fraction_symbol()
         } else {
@@ -125,8 +160,15 @@ impl Field {
                     control
                 })
                 .inner;
-            let description = if let Some(message) = control.error {
+            let mut field_rect = control.response.rect;
+            let error = control.error.or_else(|| {
+                (show_required && value.is_none())
+                    .then(|| self.units.validate_mole_fraction("").unwrap_err())
+            });
+            let invalid = error.is_some() || value.is_none();
+            let description = if let Some(message) = error {
                 let notice = ui.colored_label(Theme::for_ui(ui).error, &message);
+                field_rect = field_rect.union(notice.rect);
                 ui.ctx()
                     .accesskit_node_builder(notice.id, |node| node.set_live(Live::Polite));
                 message
@@ -135,11 +177,18 @@ impl Field {
             } else {
                 "Press Enter to apply or Escape to cancel.".into()
             };
+            if focus || control.response.gained_focus() {
+                if let Some(caption) = ui.ctx().read_response(label) {
+                    field_rect = field_rect.union(caption.rect);
+                }
+                ui.scroll_to_rect_animation(field_rect, None, ScrollAnimation::none());
+            }
+            Theme::for_ui(ui).focus_outline(ui, &control.response, -1.0);
             ui.ctx()
                 .accesskit_node_builder(control.response.id, |node| {
                     node.set_description(description)
                 });
-            (control.response, control.draft_open)
+            (control.response, control.draft_open, invalid)
         })
         .inner
     }
@@ -174,11 +223,16 @@ impl Field {
     }
 
     fn text(self, si: f64) -> String {
+        self.display_text(self.units.si_to_display(self.quantity, si))
+    }
+
+    fn display_text(self, shown: f64) -> String {
         if self.integer.is_some() {
-            return si.to_string();
+            return shown.to_string();
         }
-        let shown = self.units.si_to_display(self.quantity, si);
-        self.units.decimal().format(format!("{shown:?}"))
+        self.units
+            .decimal()
+            .format(engineering_units::format_edit_value(shown))
     }
 
     fn show_control(
@@ -191,10 +245,23 @@ impl Field {
         let id = ui.next_auto_id();
         let key = id.with(("quantity draft", self.quantity as u8));
         let original = *value;
-        let focused = ui.memory(|mem| mem.has_focus(id));
+        let had_focus = ui.memory(|mem| mem.has_focus(id));
+        // A committed field keeps keyboard focus, but a new pointer press
+        // should be able to start a drag just as on an unfocused reading.
+        let starting_drag = had_focus
+            && original.is_some()
+            && ui.data(|data| data.get_temp(committed_focus(id))) == Some(true)
+            && ui
+                .ctx()
+                .read_response(id)
+                .is_some_and(|response| response.is_pointer_button_down_on());
+        if starting_drag {
+            ui.memory_mut(|mem| mem.surrender_focus(id));
+        }
+        let focused = had_focus && !starting_drag;
         let existing = ui
             .data_mut(|data| data.remove_temp::<Draft>(key))
-            .filter(|draft| draft.original == original)
+            .filter(|draft| !starting_drag && draft.original == original)
             .map(|mut draft| {
                 if draft.units != self.units {
                     let parsed = (Self {
@@ -246,12 +313,15 @@ impl Field {
                 .min_size(size)
                 .speed(speed)
                 .range(min..=max)
-                .clamp_existing_to_range(false);
-            let response = ui.add(if self.integer.is_some() {
-                drag.fixed_decimals(0)
+                .clamp_existing_to_range(false)
+                .custom_formatter(move |shown, _| self.display_text(shown));
+            let response = ui.add(drag);
+            if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+                response.request_focus();
+                ui.request_repaint();
             } else {
-                drag.max_decimals(if self.molar { 12 } else { 6 })
-            });
+                ui.data_mut(|data| data.remove::<bool>(committed_focus(id)));
+            }
             if response.changed() {
                 if self.integer.is_some() {
                     shown = shown.round();
@@ -279,7 +349,7 @@ impl Field {
         });
         let mut field = TextEdit::singleline(&mut draft.text)
             .id(id)
-            .hint_text(if original.is_none() {
+            .hint_text(if original.is_none() && !self.molar {
                 self.text(placeholder)
             } else {
                 String::new()
@@ -292,9 +362,6 @@ impl Field {
             .show(ui);
         if focus {
             field.response.request_focus();
-        }
-        if focus || field.response.gained_focus() {
-            field.response.scroll_to_me(None);
         }
         if new_draft && focused && !field.response.changed() {
             field.state.cursor.set_char_range(Some(CCursorRange::two(
@@ -336,10 +403,11 @@ impl Field {
             )
         });
         let changed = draft.text != initial_text;
-        let accepting = enter || adjustment.is_some() || (blurred && original.is_some());
+        let accepting =
+            enter || adjustment.is_some() || (blurred && (original.is_some() || self.molar));
         let dismiss = cancel
             || (enter && (!changed || draft.text.trim().is_empty()))
-            || (blurred && (original.is_none() || !changed));
+            || (blurred && (!changed || (original.is_none() && !self.molar)));
         let parsed = changed.then(|| self.parse(&draft));
         let mut control = Control {
             response: field.response.response,
@@ -347,16 +415,25 @@ impl Field {
             draft_open: false,
         };
         if dismiss {
-            control.response.surrender_focus();
+            if cancel || enter {
+                control.response.request_focus();
+                ui.data_mut(|data| data.insert_temp(committed_focus(id), true));
+                ui.request_repaint();
+            }
         } else if accepting && let Some(Ok(si)) = parsed {
             *value = Some(si);
-            if original.is_none() || adjustment.is_none() {
-                control.response.surrender_focus();
+            if enter {
+                control.response.request_focus();
+                ui.data_mut(|data| data.insert_temp(committed_focus(id), true));
+                ui.request_repaint();
             }
         } else {
             control.error = parsed.and_then(Result::err);
             control.draft_open = true;
             ui.data_mut(|data| data.insert_temp(key, draft));
+        }
+        if (blurred && !cancel) || (changed && control.draft_open) {
+            ui.data_mut(|data| data.remove::<bool>(committed_focus(id)));
         }
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_role(Role::SpinButton);

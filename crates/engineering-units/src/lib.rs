@@ -5,7 +5,9 @@ mod result_grid;
 
 pub use DisplayUnitSet as DisplayUnits;
 pub use decimal::{DecimalPreference, DecimalSeparator};
-pub use result_grid::{DEFAULT_TABLE_FIGURES, format_table_value, format_value, table_decimals};
+pub use result_grid::{
+    DEFAULT_TABLE_FIGURES, format_edit_value, format_table_value, format_value, table_decimals,
+};
 use serde::{Deserialize, Serialize};
 
 /// Display unit set stored with the project. Calculations are always SI.

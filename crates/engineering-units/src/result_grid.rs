@@ -1,5 +1,29 @@
 pub const DEFAULT_TABLE_FIGURES: u8 = 5;
 
+/// Format an editable reading with 15 significant digits. Round away typical
+/// binary conversion noise and retain trace values in scientific notation.
+/// Callers keep the original value until the user changes the text.
+pub fn format_edit_value(value: f64) -> String {
+    if !value.is_finite() || value == 0.0 {
+        return format_value(value);
+    }
+    let trim = |number: &str| {
+        number
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    };
+    let magnitude = value.abs().log10().floor() as i32;
+    if uses_exponent(magnitude) {
+        let scientific = format!("{value:.14e}");
+        let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
+        format!("{}e{exponent}", trim(mantissa))
+    } else {
+        let decimals = (14 - magnitude) as usize;
+        trim(&format!("{value:.decimals$}"))
+    }
+}
+
 /// Formats a calculated value for display with about six significant
 /// digits. Nonfinite values are never shown as numbers.
 pub fn format_value(v: f64) -> String {
@@ -63,5 +87,21 @@ pub fn format_table_value(value: f64, decimals: i32, significant_figures: u8) ->
         scientific()
     } else {
         fixed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editable_values_hide_conversion_noise_and_keep_trace_readings() {
+        assert_eq!(format_edit_value(0.25425 * 100.0), "25.425");
+        assert_eq!(format_edit_value(100.0), "100");
+        assert_eq!(
+            format_edit_value(0.123_456_789_012_345),
+            "0.123456789012345"
+        );
+        assert_eq!(format_edit_value(1e-20), "1e-20");
     }
 }

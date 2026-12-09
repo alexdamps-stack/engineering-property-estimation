@@ -2027,13 +2027,15 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     h.get_by_label("Close").click();
     h.run();
     assert!(h.query_by_label("Experimental result").is_none());
+    fill(&mut h, "Temperature (°C)", "80");
     for (field, value) in [
-        ("Temperature (°C)", "80"),
         ("water mole fraction (mol%)", "85,4234703366011"),
         ("monoethanolamine mole fraction (mol%)", "10,7974293802955"),
         ("carbon-dioxide mole fraction (mol%)", "3,7791002831034"),
     ] {
-        fill(&mut h, field, value);
+        h.get_by_role_and_label(Role::SpinButton, field).focus();
+        h.run();
+        type_and_accept(&mut h, value);
     }
     open_command_search(&mut h);
     search_for(&mut h, "estimate co");
@@ -4463,7 +4465,11 @@ fn specialist_actions_use_search_and_selected_target_menus() {
     open_command_search(&mut h);
     search_for(&mut h, "run analysis");
     key(&mut h, Key::Enter);
-    h.get_by_label_contains("Enter a mole fraction from 0 to 100 mol% for");
+    assert!(
+        h.query_all_by_label("Enter a mole fraction from 0 to 100 mol%.")
+            .count()
+            > 0
+    );
 }
 
 #[test]
@@ -10200,6 +10206,11 @@ fn valve_specification_is_edited_from_the_properties_panel() {
             pressure: PressureSpec::OutletPressure(None)
         }
     );
+    h.event(Event::Text("123 kPa".into()));
+    h.step();
+    key(&mut h, Key::Escape);
+    assert!(h.get_by_label("Enter outlet pressure").is_focused());
+    key(&mut h, Key::Enter);
     type_and_accept(&mut h, "101325 Pa");
     assert_eq!(
         h.state().editor().fs.unit(valve).unwrap().spec,
@@ -10207,8 +10218,18 @@ fn valve_specification_is_edited_from_the_properties_panel() {
             pressure: PressureSpec::OutletPressure(Some(101_325.0))
         }
     );
-    h.get_by_label("Clear outlet pressure").focus();
-    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+            .is_focused()
+    );
+    key(&mut h, Key::Tab);
+    assert!(h.get_by_label("Clear outlet pressure").is_focused());
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+            .is_focused()
+    );
+    key(&mut h, Key::Tab);
     key(&mut h, Key::Enter);
     h.get_by_label("Enter outlet pressure");
 
@@ -10225,6 +10246,7 @@ fn valve_specification_is_edited_from_the_properties_panel() {
 #[test]
 fn splitter_rejects_bad_drafts_and_commits_a_localized_fraction_once() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_project::DisplayUnitSet;
 
     for (basis, invalid, range, theme, preset) in [
@@ -10269,7 +10291,7 @@ fn splitter_rejects_bad_drafts_and_commits_a_localized_fraction_once() {
         ed.units = basis;
         let splitter = ed.add_unit_at(UnitKind::Splitter, Pos2::ZERO);
         let original = UnitSpec::Splitter {
-            fraction_to_first: Some(0.25),
+            fraction_to_first: Some(0.25425),
         };
         assert!(ed.fs.set_spec(splitter, original.clone()));
         let storage = LayoutStorage(BTreeMap::from([("desktop_theme_v1".into(), preset.into())]));
@@ -10278,9 +10300,33 @@ fn splitter_rejects_bad_drafts_and_commits_a_localized_fraction_once() {
         choose_preference(&mut h, "Decimal separator", "Comma (,)");
         key(&mut h, Key::Escape);
 
-        h.get_by_role_and_label(Role::SpinButton, "Fraction to out 1")
-            .focus();
+        let label = "Fraction to out 1";
+        let shown = if basis == DisplayUnitSet::Si {
+            "0,25425"
+        } else {
+            "25,425"
+        };
+        let reading = |h: &Harness<FlowsheetApp>| {
+            h.get_by_role_and_label(Role::SpinButton, label)
+                .accesskit_node()
+                .data()
+                .value()
+                .map(str::to_owned)
+        };
+        assert_eq!(reading(&h).as_deref(), Some(shown));
+        let revision = h.state().editor().fs.revision();
+        h.get_by_role_and_label(Role::SpinButton, label).focus();
         h.run();
+        assert_eq!(reading(&h).as_deref(), Some(shown));
+        for keypress in [Key::Enter, Key::Escape] {
+            key(&mut h, keypress);
+            assert!(
+                h.get_by_role_and_label(Role::SpinButton, label)
+                    .is_focused()
+            );
+            assert_eq!(reading(&h).as_deref(), Some(shown));
+            assert_eq!(h.state().editor().fs.revision(), revision);
+        }
         for (text, error) in [
             (invalid, format!("Enter a value from {range}.")),
             ("40 kPa", "Enter a fraction or percentage.".into()),
@@ -10303,6 +10349,24 @@ fn splitter_rejects_bad_drafts_and_commits_a_localized_fraction_once() {
         );
         key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
         assert_eq!(h.state().editor().fs.unit(splitter).unwrap().spec, original);
+        h.get_by_label("Clear fraction to out 1").focus();
+        h.run();
+        h.state_mut().editor_mut().fs.set_spec(
+            splitter,
+            UnitSpec::Splitter {
+                fraction_to_first: Some(1e-20),
+            },
+        );
+        h.run();
+        let trace = if basis == DisplayUnitSet::Si {
+            "1e-20"
+        } else {
+            "1e-18"
+        };
+        assert_eq!(reading(&h).as_deref(), Some(trace));
+        h.get_by_role_and_label(Role::SpinButton, label).focus();
+        h.run();
+        assert_eq!(reading(&h).as_deref(), Some(trace));
     }
 }
 
@@ -12082,6 +12146,96 @@ fn check_comfortable_workspace(width: u16, height: u16, scale: f32) {
     h.get_by_label("Property analysis…").click();
     h.run();
     focus_and_click(&mut h, "Temperature (°C)");
+}
+
+#[test]
+fn comfortable_inspector_reveals_focused_rows_and_handoffs_above_results() {
+    use egui::accesskit::Role;
+
+    for scale in [1.5, 2.0] {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_appearance_v1".into(),
+            "(density: Comfortable)".into(),
+        )]));
+        let mut app =
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        let column = add_packed_column(&mut app);
+        let ed = app.editor_mut();
+        let reactor = ed.add_unit_at(UnitKind::ConversionReactor, Pos2::ZERO);
+        let source = ed.add_unit_at(UnitKind::EnergySource, Pos2::ZERO);
+        let sink = ed.add_unit_at(UnitKind::EnergySink, Pos2::ZERO);
+        let energy = ed
+            .fs
+            .connect(PortRef::new(source, 0), PortRef::new(sink, 0))
+            .unwrap();
+        ed.select(Some(Selection::Unit(column)));
+        ed.status = Some(
+            "Review the column specifications and select a packing before calculating. Open the catalog to find a packing."
+                .into(),
+        );
+        let mut h = harness_at_scale(app, egui::Theme::Light, vec2(1024.0, 768.0), scale);
+        let panel_rect = |h: &Harness<FlowsheetApp>| {
+            let id = h.ctx.viewport_id().root_ui_id().with("properties");
+            egui::panel::PanelState::load(&h.ctx, id)
+                .unwrap()
+                .outer_rect
+        };
+        let visible = |h: &Harness<FlowsheetApp>, role, label| {
+            let node = h.get_by_role_and_label(role, label);
+            assert!(node.is_focused(), "{label} at scale {scale}");
+            let rect = node.rect();
+            let panel = panel_rect(h);
+            assert!(
+                panel.contains_rect(rect),
+                "{label} at scale {scale}: {rect:?} outside {panel:?}"
+            );
+        };
+        let jump_to_packing = |h: &mut Harness<FlowsheetApp>| {
+            h.get_by_label("Jump to Packing").focus();
+            h.run();
+            key(h, Key::Enter);
+            h.run();
+            visible(h, Role::Button, "Packing");
+        };
+        jump_to_packing(&mut h);
+        key(&mut h, Key::Tab);
+        h.run();
+        visible(&h, Role::RadioButton, "Ideal trays");
+        assert!(
+            panel_rect(&h).contains_rect(h.get_by_role_and_label(Role::Label, "Internals").rect())
+        );
+
+        for (selection, label, destination) in [
+            (Selection::Stream(energy), "Open Utilities", "Utilities"),
+            (
+                Selection::Unit(reactor),
+                "Edit in Properties → Reactions",
+                "Reactions",
+            ),
+        ] {
+            h.state_mut().editor_mut().select(Some(selection));
+            h.run();
+            h.get_by_role_and_label(Role::Button, label).focus();
+            h.run();
+            visible(&h, Role::Button, label);
+            key(&mut h, Key::Enter);
+            h.get_by_role_and_label(Role::TabPanel, destination);
+            h.get_by_role_and_label(Role::Tab, "Flowsheet")
+                .click_accesskit();
+            h.run();
+        }
+
+        h.state_mut()
+            .editor_mut()
+            .select(Some(Selection::Unit(column)));
+        h.run();
+        jump_to_packing(&mut h);
+        // Verify the same section keeps focus when the inspector has room to
+        // pin the header again.
+        h.set_size(vec2(1024.0 / scale, 768.0 / scale + 120.0))
+            .run();
+        visible(&h, Role::Button, "Packing");
+    }
 }
 
 #[test]
@@ -15993,7 +16147,7 @@ fn exchanger_shows_transferred_duty_in_display_units() {
             assert_eq!(field.accesskit_node().data().numeric_value(), Some(0.0));
             assert_eq!(
                 field.accesskit_node().data().description(),
-                Some(format!("0.0 {symbol}").as_str())
+                Some(format!("0 {symbol}").as_str())
             );
         }
         h.get_by_label(transferred);
@@ -17097,7 +17251,10 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     h.get_by_label("Run analysis").focus();
     h.run();
     key(&mut h, Key::Enter);
-    h.get_by_label("Enter a mole fraction from 0 to 100 mol% for methane.");
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, "methane mole fraction (mol%)")
+            .is_focused()
+    );
 
     let fill = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
         h.get_by_role_and_label(Role::TextInput, label).focus();
@@ -17105,6 +17262,12 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
         key_with_modifiers(h, Key::A, Modifiers::COMMAND);
         h.event(Event::Text(value.into()));
         h.step();
+    };
+    let fill_fraction = |h: &mut Harness<FlowsheetApp>, label, value: &str| {
+        h.get_by_role_and_label(Role::SpinButton, label).focus();
+        h.run();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        type_and_accept(h, value);
     };
     h.get_by_label("Temperature sweep").focus();
     h.run();
@@ -17114,11 +17277,39 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
         ("Start temperature (°C)", "-23.15"),
         ("End temperature (°C)", "-3.15"),
         ("Samples (2–41)", "3"),
-        ("methane mole fraction (mol%)", "40 mol%"),
-        ("propane mole fraction (mol%)", "40"),
     ] {
         fill(&mut h, label, value);
     }
+    let methane = "methane mole fraction (mol%)";
+    fill_fraction(&mut h, methane, "40 mol%");
+    fill_fraction(&mut h, "propane mole fraction (mol%)", "0.4 mol/mol");
+    fill_fraction(&mut h, methane, "120 mol%");
+    h.get_by_label("Enter a mole fraction from 0 to 100 mol%.");
+    h.get_by_label("Run analysis").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, methane)
+            .is_focused()
+    );
+    key(&mut h, Key::Escape);
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, methane)
+            .is_focused()
+    );
+    assert!(
+        h.query_by_label("Enter a mole fraction from 0 to 100 mol%.")
+            .is_none()
+    );
+    h.get_by_label("! Sum 80 mol%");
+    h.get_by_label("Normalize composition to 100 mol%").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label("Sum 100 mol%");
+    h.get_by_label("Undo composition edit").focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().to_project().unwrap(), baseline);
     h.get_by_label("! Sum 80 mol%");
     h.get_by_label("Normalize composition to 100 mol%").focus();
     h.run();
@@ -17150,8 +17341,8 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     key(&mut h, Key::Enter);
     let table = h.get_by_role_and_label(Role::Table, "Property analysis results");
     table.get_by_role_and_label(Role::ColumnHeader, "Molar enthalpy (kJ/kmol)");
-    table.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (%)");
-    table.get_by_role_and_label(Role::Cell, "38.997 %");
+    table.get_by_role_and_label(Role::ColumnHeader, "Vapor mole fraction (mol%)");
+    table.get_by_role_and_label(Role::Cell, "38.997 mol%");
     let first = table.get_by_role_and_label(Role::RowHeader, "Temperature -23.150 °C");
     first.focus();
     h.step();
@@ -17208,8 +17399,8 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
         h.get_by_role_and_label(Role::RowHeader, temperature);
     }
 
-    fill(&mut h, "methane mole fraction (mol/mol)", "0,6 mol/mol");
-    fill(&mut h, "propane mole fraction (mol/mol)", "0,4");
+    fill_fraction(&mut h, "methane mole fraction (mol/mol)", "0,6 mol/mol");
+    fill_fraction(&mut h, "propane mole fraction (mol/mol)", "0,4");
     for roster in [
         vec!["propane", "methane"],
         vec!["propane", "ethane", "methane"],
@@ -17222,13 +17413,13 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
         ));
         h.run();
         let fraction = |id| {
-            h.get_by_role_and_label(Role::TextInput, &format!("{id} mole fraction (mol/mol)"))
+            h.get_by_role_and_label(Role::SpinButton, &format!("{id} mole fraction (mol/mol)"))
                 .accesskit_node()
                 .data()
                 .value()
                 .map(str::to_owned)
         };
-        assert_eq!(fraction("methane").as_deref(), Some("0,6 mol/mol"));
+        assert_eq!(fraction("methane").as_deref(), Some("0,6"));
         if roster.contains(&"propane") {
             assert_eq!(fraction("propane").as_deref(), Some("0,4"));
         } else {
@@ -17894,8 +18085,69 @@ fn stream_table_copies_values_with_units_and_status() {
     assert!(lines[2].starts_with("To\t\t"));
     assert!(lines[3].starts_with("Status\t\tSolved"));
     assert!(lines[4].starts_with("Temperature\t°C\t56.85"));
-    assert!(tsv.contains("\nx methane\t%\t87.999"), "{tsv}");
+    assert!(tsv.contains("\nx methane\tmol%\t87.999"), "{tsv}");
     assert!(!tsv.contains("NaN"));
+}
+
+#[test]
+fn stream_inspector_and_table_use_localized_molar_readings() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = FlowsheetApp::with_demonstration();
+    solve_now(&mut app);
+    let ed = app.editor_mut();
+    let stream = ed
+        .fs
+        .material_streams()
+        .find(|stream| stream.name == "A")
+        .unwrap()
+        .id;
+    ed.select(Some(Selection::Stream(stream)));
+    let mut h = harness(app, egui::Theme::Dark);
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(Role::Splitter, "Results height")
+        .focus();
+    h.run();
+    for _ in 0..6 {
+        key(&mut h, Key::ArrowUp);
+    }
+    for (figures, number) in [("3", "88,0"), ("8", "88,000000")] {
+        open_units_preferences(&mut h);
+        choose_preference(&mut h, "Decimal separator", "Comma (,)");
+        choose_preference(&mut h, "Result table significant figures", figures);
+        h.get_by_label("Close").click();
+        h.run();
+        h.get_by_label("methane mole fraction (mol%)");
+        h.get_by_role_and_label(
+            Role::GridCell,
+            &format!("Stream A, Mole fraction of methane, {number} mol%. Current result"),
+        );
+        assert!(
+            h.query_all_by_label(number)
+                .any(|cell| cell.accesskit_node().role() == Role::Label),
+            "{number}"
+        );
+    }
+    switch_to_si(&mut h);
+    h.get_by_label("methane mole fraction (mol/mol)");
+    assert!(h.query_all_by_label("0,88000000").count() > 0);
+    let tsv = thermo_desktop::panels::stream_table_tsv(h.state_mut().editor_mut());
+    assert!(tsv.contains("\nx methane\tmol/mol\t0,87999"), "{tsv}");
+
+    let ed = h.state_mut().editor_mut();
+    let feed = ed.fs.stream(stream).unwrap().from.unit;
+    ed.feeds.get_mut(&feed).unwrap().reverse();
+    h.run();
+    h.get_by_role_and_label(
+        Role::GridCell,
+        "Stream A, Mole fraction of methane, 0,88000000 mol/mol. Stale result. Recalculation needed",
+    );
+    assert!(
+        h.query_all_by_label("0,88000000")
+            .any(|cell| { cell.accesskit_node().data().description() == Some("Stale") })
+    );
 }
 
 #[test]
@@ -19171,6 +19423,7 @@ fn feed_composition_diagnostics_and_edits_follow_the_display_basis() {
     h.get_by_label("Sum 100 mol%");
 
     let component = h.state().editor().package.as_ref().unwrap().components[0].clone();
+    let next_component = h.state().editor().package.as_ref().unwrap().components[1].clone();
     h.get_by_role_and_label(Role::SpinButton, &component)
         .focus();
     h.run();
@@ -19178,6 +19431,16 @@ fn feed_composition_diagnostics_and_edits_follow_the_display_basis() {
     type_and_accept(&mut h, "40 mol%");
     h.run();
     assert_eq!(h.state().editor().feeds[&feed][0], 0.4);
+    key(&mut h, Key::Tab);
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, &next_component)
+            .is_focused()
+    );
+    key_with_modifiers(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, &component)
+            .is_focused()
+    );
     h.get_by_label_contains("mole fractions sum to").focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -19186,6 +19449,17 @@ fn feed_composition_diagnostics_and_edits_follow_the_display_basis() {
         h.get_by_role_and_label(Role::SpinButton, &component)
             .is_focused()
     );
+
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("120 mol%".into()));
+    h.run();
+    h.get_by_label("Enter a mole fraction from 0 to 100 mol%.");
+    key(&mut h, Key::Escape);
+    assert!(
+        h.get_by_role_and_label(Role::SpinButton, &component)
+            .is_focused()
+    );
+    assert_eq!(h.state().editor().feeds[&feed][0], 0.4);
 
     key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
     h.event(Event::Text("30".into()));

@@ -5,7 +5,8 @@
 //! the stream views and the stream table export read results through.
 
 use eframe::egui::{
-    Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, accesskit::Role,
+    Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, UiBuilder, accesskit::Role,
+    style::ScrollAnimation,
 };
 
 use crate::app::commands::{Check, Command, CommandId, CsvSeparator, solve_disabled_reason};
@@ -41,6 +42,7 @@ pub(crate) use reaction::ReactionEditor;
 pub(crate) use spec::columns::{
     catalog_reason as column_catalog_reason, open_catalog as open_column_catalog,
 };
+pub(crate) use spec::quantity_edit::{committed_quantity_focused, composition_fraction};
 pub(crate) use spec::spreadsheet::{
     command_reason as worksheet_command_reason, execute_command as execute_worksheet_command,
     preview_csv as preview_worksheet_csv,
@@ -197,8 +199,21 @@ pub(crate) fn properties(
 
     let mut action = None;
     let mut selected_unit = None;
-    let header_in_scroll = ui_style::short_workspace(ui);
-    let roster_focus_id = ui.make_persistent_id("selection_roster_focus");
+    // The short-workspace layout gives the panel a different parent UI.
+    // Keep inspector widget IDs stable when that layout changes.
+    let inspector_id = ui.ctx().viewport_id().root_ui_id().with("properties");
+    let header_id = inspector_id.with("selection header");
+    let header_height_id = header_id.with(ed.selection);
+    let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let available_height = ui.available_height();
+    let header_height = ui
+        .data(|data| data.get_temp::<f32>(header_height_id))
+        .unwrap_or(4.0 * row_height);
+    // Keep room for several body rows and their captions before pinning the
+    // header. The Results panel and feedback can both reduce this space.
+    let header_in_scroll = available_height < header_height + 5.0 * row_height;
+    let body_id = inspector_id.with("selection body");
+    let roster_focus_id = inspector_id.with("selection_roster_focus");
     let roster_focus = if ui.is_sizing_pass() {
         None
     } else {
@@ -211,7 +226,7 @@ pub(crate) fn properties(
     let return_to_canvas = |ui: &mut Ui| {
         let canvas_id = ui.data(|data| data.get_temp::<egui::Id>(return_id));
         if let Some(canvas_id) = canvas_id
-            && ui.button("Back to canvas").clicked()
+            && inspector::handoff_button(ui, "Back to canvas", None).clicked()
         {
             ui.input_mut(|input| {
                 input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
@@ -221,7 +236,7 @@ pub(crate) fn properties(
             ui.request_repaint();
         }
     };
-    let selected_header = |ui: &mut Ui, ed: &mut Editor| {
+    let selection_header = |ui: &mut Ui, ed: &mut Editor| {
         let mut action = None;
         let mut selected_unit = None;
         if ed.selection.is_some() {
@@ -243,10 +258,11 @@ pub(crate) fn properties(
                             unit.kind.label(),
                             status,
                             items,
-                            focus_inspector,
+                            (focus_inspector, header_in_scroll),
                         );
                         let list = unit::section_list(&unit.spec);
-                        let sections = inspector::Sections::navigation(ui, unit.kind, &list);
+                        let sections =
+                            inspector::Sections::navigation(ui, unit.kind, &list, header_in_scroll);
                         selected_unit = Some(unit::UnitInspector {
                             unit,
                             status,
@@ -273,7 +289,7 @@ pub(crate) fn properties(
                             kind,
                             status,
                             items,
-                            focus_inspector,
+                            (focus_inspector, header_in_scroll),
                         );
                         ui.separator();
                     }
@@ -281,6 +297,27 @@ pub(crate) fn properties(
             }
         }
         (action, selected_unit)
+    };
+    let selected_header = |ui: &mut Ui, ed: &mut Editor| {
+        if ed.selection.is_none()
+            || (ed.selection_count() != 1
+                && ui
+                    .data(|data| data.get_temp::<egui::Id>(return_id))
+                    .is_none())
+        {
+            return (None, None);
+        }
+        let header = ui.scope_builder(UiBuilder::new().scope_id(header_id), |ui| {
+            selection_header(ui, ed)
+        });
+        let height = header.response.rect.height();
+        if !ui.is_sizing_pass() && ed.selection_count() == 1 {
+            ui.data_mut(|data| data.insert_temp(header_height_id, height));
+            if header_in_scroll != (available_height < height + 5.0 * row_height) {
+                ui.request_repaint();
+            }
+        }
+        header.inner
     };
     if !header_in_scroll {
         (action, selected_unit) = selected_header(ui, ed);
@@ -290,34 +327,49 @@ pub(crate) fn properties(
     ScrollArea::new([width_limited, true])
         .min_scrolled_height(0.0)
         .auto_shrink([!width_limited, true])
+        .animated(false)
         .show(ui, |ui| {
             if header_in_scroll {
                 (action, selected_unit) = selected_header(ui, ed);
             }
-            if ed.selection_count() != 1 {
-                ui.add_space(ui_style::PANEL_TOP_SPACE);
-            }
-            let count = ed.selection_count();
-            if count > 1 {
-                ui.heading(format!("{count} items selected"));
-                for (kind, count) in ed.selection_kinds() {
-                    ui.label(format!("{kind} ({count})"));
+            ui.scope_builder(UiBuilder::new().scope_id(body_id), |ui| {
+                if ed.selection_count() != 1 {
+                    ui.add_space(ui_style::PANEL_TOP_SPACE);
                 }
-                action = group_actions(ui, items);
-                ui.separator();
-                selection_roster(ui, ed, roster_focus_id, roster_focus, focus_inspector);
-                return;
-            }
-            if let Some(inspector) = selected_unit {
-                let unit_action = unit_properties(ui, ed, &inspector, activated, notice);
-                action = action.take().or(unit_action);
-                return;
-            }
-            match ed.selection {
-                Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
-                    action = action.take().or(stream_properties(ui, ed, id));
+                let count = ed.selection_count();
+                if count > 1 {
+                    ui.heading(format!("{count} items selected"));
+                    for (kind, count) in ed.selection_kinds() {
+                        ui.label(format!("{kind} ({count})"));
+                    }
+                    action = group_actions(ui, items);
+                    ui.separator();
+                    selection_roster(ui, ed, roster_focus_id, roster_focus, focus_inspector);
+                } else if let Some(inspector) = selected_unit {
+                    let unit_action = unit_properties(ui, ed, &inspector, activated, notice);
+                    action = action.take().or(unit_action);
+                } else {
+                    match ed.selection {
+                        Some(Selection::Stream(id)) if ed.fs.stream(id).is_some() => {
+                            action = action.take().or(stream_properties(ui, ed, id));
+                        }
+                        _ => action = action.take().or_else(|| project_shortcuts(ui, ed)),
+                    }
                 }
-                _ => action = action.take().or_else(|| project_shortcuts(ui, ed)),
+            });
+            let clip = ui.clip_rect();
+            let previous = ui.data_mut(|data| {
+                let previous = data.get_temp(body_id);
+                data.insert_temp(body_id, clip);
+                previous
+            });
+            if previous != Some(clip)
+                && let Some(id) = ui.memory(|mem| mem.focused())
+                && let Some(response) = ui.ctx().read_response(id)
+                && ui.min_rect().contains_rect(response.rect)
+                && !clip.contains_rect(response.rect)
+            {
+                ui.scroll_to_rect_animation(response.rect, None, ScrollAnimation::none());
             }
         });
     action
