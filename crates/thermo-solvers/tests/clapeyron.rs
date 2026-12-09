@@ -5,7 +5,7 @@ mod common;
 use serde_json::Value;
 use thermo_data::ComponentDatabase;
 use thermo_models::{CubicModel, CubicVariant, HomogeneousState, RootSelection};
-use thermo_solvers::{PhFlashOptions, ph_flash};
+use thermo_solvers::{PhFlashOptions, ph_flash_from};
 use thermo_types::{ComponentId, Composition, CompositionBasis, NormalizationPolicy, Pressure};
 
 fn fixture() -> Value {
@@ -145,6 +145,15 @@ fn homogeneous_properties_match_clapeyron() {
 
 #[test]
 fn ph_equilibrium_matches_native_clapeyron_solver() {
+    check_ph_equilibrium(f64::NAN);
+}
+
+#[test]
+fn hinted_ph_equilibrium_matches_native_clapeyron_solver() {
+    check_ph_equilibrium(1.0);
+}
+
+fn check_ph_equilibrium(hint_offset_k: f64) {
     let f = fixture();
     let mut max_temperature: f64 = 0.0;
     let mut max_fraction: f64 = 0.0;
@@ -153,9 +162,16 @@ fn ph_equilibrium_matches_native_clapeyron_solver() {
         let m = model(case, "z");
         let p = Pressure::new(case["p"].as_f64().unwrap()).unwrap();
         let target = case["target_h"].as_f64().unwrap();
-        let r = ph_flash(&m, p, target, PhFlashOptions::default()).unwrap();
-        let context = format!("{} {}", case["variant"], case["id"]);
         let expected_t = case["T"].as_f64().unwrap();
+        let r = ph_flash_from(
+            &m,
+            p,
+            target,
+            PhFlashOptions::default(),
+            expected_t + hint_offset_k,
+        )
+        .unwrap();
+        let context = format!("{} {}", case["variant"], case["id"]);
         close(&f, "temperature", r.temperature_k, expected_t, &context);
         close(&f, "h", r.enthalpy, case["h"].as_f64().unwrap(), &context);
         max_enthalpy = max_enthalpy.max((r.enthalpy - case["h"].as_f64().unwrap()).abs());

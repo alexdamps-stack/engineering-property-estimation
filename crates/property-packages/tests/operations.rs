@@ -11,8 +11,8 @@
 //! declared tolerances, except where stated below.
 
 use property_packages::{
-    CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage, NrtlPackage, RootSelection,
-    SaturationKind,
+    AminePackage, CubicPackage, EosCgPackage, FlowsheetPackage, GergPackage, NrtlPackage,
+    RootSelection, SaturationKind,
 };
 use serde_json::Value;
 use thermo_data::{ComponentDatabase, LiquidDatabase};
@@ -138,6 +138,22 @@ fn nrtl_ps_reproduces_independent_tp_states_and_pure_saturation() {
             number(&case["h"]),
             budget(&fixture, "h"),
         );
+        let hinted_ps = package.ps_from(&z, p, entropy, t - 0.1).unwrap();
+        let hinted_ph = package.ph_from(&z, p, number(&case["h"]), t + 0.1).unwrap();
+        close(&what, hinted_ps.temperature_k, t, PS_TEMPERATURE);
+        close(&what, vapor_fraction(&hinted_ps.phases), beta, PS_FRACTION);
+        close(
+            &what,
+            hinted_ph.temperature_k,
+            t,
+            budget(&fixture, "temperature"),
+        );
+        close(
+            &what,
+            vapor_fraction(&hinted_ph.phases),
+            beta,
+            budget(&fixture, "fraction"),
+        );
     }
     // Saturated pure liquid (lever-rule endpoint): s_liquid at p = psat(T).
     for pure in fixture["pure"].as_array().unwrap() {
@@ -151,7 +167,9 @@ fn nrtl_ps_reproduces_independent_tp_states_and_pure_saturation() {
         } else {
             [0.0, 1.0]
         };
-        let r = package.ps(&z, p, number(&pure["s_liquid"])).unwrap();
+        let r = package
+            .ps_from(&z, p, number(&pure["s_liquid"]), t + 1.0)
+            .unwrap();
         close(
             &format!("NRTL pure {} PS T", pure["id"]),
             r.temperature_k,
@@ -315,6 +333,22 @@ fn gerg_ps_reproduces_independent_tp_states() {
             number(&case["enthalpy"]),
             budget(&fixture, "h"),
         );
+        if matches!(id, "binary-split" | "binary-liquid") {
+            let hinted_ps = package.ps_from(&z, p, entropy, t - 0.1).unwrap();
+            let hinted_ph = package
+                .ph_from(&z, p, number(&case["enthalpy"]), t + 0.1)
+                .unwrap();
+            for hinted in [hinted_ps, hinted_ph] {
+                close(id, hinted.temperature_k, t, budget(&fixture, "temperature"));
+                assert_eq!(hinted.phases.len(), r.phases.len(), "{id}");
+                close(
+                    id,
+                    vapor_fraction(&hinted.phases),
+                    vapor_fraction(&r.phases),
+                    budget(&fixture, "vapor_fraction"),
+                );
+            }
+        }
     }
 }
 
@@ -330,7 +364,9 @@ fn gerg_pure_ps_and_saturation_reproduce_independent_coexistence() {
         let beta = number(&case["vapor_fraction"]);
         let entropy = beta * number(&sat["vapor_properties"]["s"])
             + (1.0 - beta) * number(&sat["liquid_properties"]["s"]);
-        let r = propane.ps(&[1.0], number(&sat["p"]), entropy).unwrap();
+        let r = propane
+            .ps_from(&[1.0], number(&sat["p"]), entropy, number(&sat["T"]) - 1.0)
+            .unwrap();
         close(
             &format!("GERG PS {id} T"),
             r.temperature_k,
@@ -511,6 +547,20 @@ fn eos_cg_ps_round_trips_on_its_gas_branch_and_rejects_other_operations() {
         let ps = package.ps(&z, p, tp.entropy()).unwrap();
         assert!((ps.temperature_k - t).abs() < 1e-6, "{t} {p}");
         assert!(ps.convergence.scaled_entropy_residual.unwrap().abs() <= 1e-10);
+        assert_eq!(
+            package
+                .ps_from(&z, p, tp.entropy(), t)
+                .unwrap()
+                .temperature_k,
+            ps.temperature_k
+        );
+        assert_eq!(
+            package
+                .ph_from(&z, p, tp.enthalpy(), t)
+                .unwrap()
+                .temperature_k,
+            package.ph(&z, p, tp.enthalpy()).unwrap().temperature_k
+        );
         let gas = package
             .homogeneous(&z, t, p, RootSelection::LargestVolume)
             .unwrap();
@@ -556,6 +606,26 @@ fn eos_cg_ps_round_trips_on_its_gas_branch_and_rejects_other_operations() {
         package.ps(&z, 5e6, 0.0),
         Err(CalculationError::OutsideValidityDomain(_))
     ));
+}
+
+#[test]
+fn caloric_hints_preserve_unsupported_capabilities() {
+    let package = AminePackage::new(AminePackage::COMPONENTS.map(str::to_owned).to_vec()).unwrap();
+    let z = [0.8, 0.1, 0.1];
+    for (ordinary, hinted) in [
+        (
+            package.ph(&z, 1e5, 0.0),
+            package.ph_from(&z, 1e5, 0.0, 313.15),
+        ),
+        (
+            package.ps(&z, 1e5, 0.0),
+            package.ps_from(&z, 1e5, 0.0, 313.15),
+        ),
+    ] {
+        let error = ordinary.unwrap_err();
+        assert!(matches!(error, CalculationError::UnsupportedCapability(_)));
+        assert_eq!(error.to_string(), hinted.unwrap_err().to_string());
+    }
 }
 
 #[test]
@@ -621,4 +691,75 @@ fn cubic_package_operations_delegate_to_the_cubic_model() {
         package.ln_fugacity_coefficients(&z, 300.0, 1e6).unwrap()
     );
     assert_eq!(dynamic.formation_components().unwrap().len(), 2);
+}
+
+#[test]
+fn caloric_hints_reuse_tp_and_preserve_fallback_errors() {
+    use thermo_types::performance::measure_work;
+
+    let ids = ["methane".to_owned(), "propane".to_owned()];
+    let z = [0.5, 0.5];
+    let model = CubicModel::new(
+        &ComponentDatabase::embedded().unwrap(),
+        &composition(&ids, &z),
+        CubicVariant::PengRobinsonBostonMathias,
+        vec![vec![0.0; 2]; 2],
+        "explicit zero interactions",
+    )
+    .unwrap();
+    let cubic = CubicPackage::new(model, Default::default());
+    let gerg = gerg(&ids);
+    for (package, t, p) in [
+        (&cubic as &dyn FlowsheetPackage, 250.0, 3e6),
+        (&gerg, 250.0, 3e6),
+        (&nrtl(), 330.0, 101_325.0),
+    ] {
+        let state = package.tp(&z, t, p).unwrap();
+        for entropy in [false, true] {
+            let target = if entropy {
+                state.entropy()
+            } else {
+                state.enthalpy()
+            };
+            let ordinary = |target| {
+                if entropy {
+                    package.ps(&z, p, target)
+                } else {
+                    package.ph(&z, p, target)
+                }
+            };
+            let hinted = |target, hint| {
+                if entropy {
+                    package.ps_from(&z, p, target, hint)
+                } else {
+                    package.ph_from(&z, p, target, hint)
+                }
+            };
+            let (regular, regular_work) = measure_work(|| ordinary(target));
+            let (local, local_work) = measure_work(|| hinted(target, t));
+            assert!(local_work.tp_samples < regular_work.tp_samples);
+            close(
+                "hint at TP temperature",
+                local.unwrap().temperature_k,
+                t,
+                PS_TEMPERATURE,
+            );
+            let resolved_t = regular.unwrap().temperature_k;
+            for invalid in [f64::NAN, 1.0] {
+                let (fallback, work) = measure_work(|| hinted(target, invalid));
+                assert_eq!(fallback.unwrap().temperature_k, resolved_t);
+                assert_eq!(work.tp_samples, regular_work.tp_samples);
+            }
+            let unreachable = if entropy { 1e12 } else { -1e12 };
+            let expected = ordinary(unreachable).unwrap_err();
+            assert!(matches!(
+                expected,
+                CalculationError::OutsideValidityDomain(_)
+            ));
+            assert_eq!(
+                hinted(unreachable, t).unwrap_err().to_string(),
+                expected.to_string()
+            );
+        }
+    }
 }

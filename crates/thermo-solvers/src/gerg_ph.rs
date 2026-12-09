@@ -85,7 +85,25 @@ pub fn gerg_ph_flash(
     target: f64,
     options: GergPhFlashOptions,
 ) -> Result<PhFlash, Error> {
-    let s = solve(model, p, target, options, Spec::Enthalpy)?;
+    gerg_ph_flash_from(model, p, target, options, f64::NAN)
+}
+
+/// GERG PH with a starting temperature (K) for the bracket search.
+pub fn gerg_ph_flash_from(
+    model: &GergModel,
+    p: Pressure,
+    target: f64,
+    options: GergPhFlashOptions,
+    temperature_hint_k: f64,
+) -> Result<PhFlash, Error> {
+    let s = solve_from(
+        model,
+        p,
+        target,
+        options,
+        Spec::Enthalpy,
+        temperature_hint_k,
+    )?;
     let mut r = crate::ph::result(target, s.phases, s.iterations, s.tp, s.sat)?;
     if r.scaled_energy_residual.abs() > options.energy_tolerance {
         return Err(Error::NonConvergence(
@@ -109,7 +127,18 @@ pub fn gerg_ps_flash(
     target: f64,
     options: GergPsFlashOptions,
 ) -> Result<PsFlash, Error> {
-    let s = solve(model, p, target, options, Spec::Entropy)?;
+    gerg_ps_flash_from(model, p, target, options, f64::NAN)
+}
+
+/// GERG PS with a starting temperature (K) for the bracket search.
+pub fn gerg_ps_flash_from(
+    model: &GergModel,
+    p: Pressure,
+    target: f64,
+    options: GergPsFlashOptions,
+    temperature_hint_k: f64,
+) -> Result<PsFlash, Error> {
+    let s = solve_from(model, p, target, options, Spec::Entropy, temperature_hint_k)?;
     let mut r = crate::ps::result(target, s.phases, s.iterations, s.tp, s.sat)?;
     if r.scaled_entropy_residual.abs() > options.energy_tolerance {
         return Err(Error::NonConvergence(
@@ -124,12 +153,30 @@ pub fn gerg_ps_flash(
     Ok(r)
 }
 
+fn solve_from(
+    model: &GergModel,
+    p: Pressure,
+    target: f64,
+    options: GergPhFlashOptions,
+    spec: Spec,
+    hint: f64,
+) -> Result<Solved, Error> {
+    if (options.minimum_temperature_k..=options.maximum_temperature_k).contains(&hint)
+        && model.pure_critical_temperature().is_none()
+        && let Ok(result) = solve(model, p, target, options, spec, Some(hint))
+    {
+        return Ok(result);
+    }
+    solve(model, p, target, options, spec, None)
+}
+
 fn solve(
     model: &GergModel,
     p: Pressure,
     target: f64,
     options: GergPhFlashOptions,
     spec: Spec,
+    hint: Option<f64>,
 ) -> Result<Solved, Error> {
     let name = spec.name();
     if !target.is_finite() {
@@ -201,8 +248,34 @@ fn solve(
             }
         }
     }
-    let low = gerg_tp_flash(model, Temperature::new(lo)?, p, options.tp)?;
-    let high = gerg_tp_flash(model, Temperature::new(hi)?, p, options.tp)?;
+    use crate::caloric_bracket::{Bracket, from_hint};
+    let sample = |t| gerg_tp_flash(model, Temperature::new(t)?, p, options.tp);
+    let finish = |flash: TpFlash, iterations| Solved {
+        phases: flash.phases.clone(),
+        iterations,
+        tp: Some(flash),
+        sat: None,
+    };
+    let (low, high) = if let Some(hint) = hint {
+        match from_hint([lo, hi], hint, |t| {
+            let flash = sample(t)?;
+            Ok((spec.mixture(&flash) - target, flash))
+        }) {
+            Some(Bracket::Exact(point)) => return Ok(finish(point.state, 0)),
+            Some(Bracket::Between([low, high])) => {
+                lo = low.temperature;
+                hi = high.temperature;
+                (low.state, high.state)
+            }
+            None => {
+                return Err(Error::NonConvergence(format!(
+                    "GERG {name} hint did not bracket the target"
+                )));
+            }
+        }
+    } else {
+        (sample(lo)?, sample(hi)?)
+    };
     let (mut vlo, mut vhi) = (spec.mixture(&low), spec.mixture(&high));
     let scale = target.abs().max(1.);
     if target < vlo - options.energy_tolerance * scale
@@ -218,18 +291,17 @@ fn solve(
     }
     for endpoint in [low, high] {
         if (spec.mixture(&endpoint) - target).abs() / scale <= options.energy_tolerance {
-            return Ok(Solved {
-                phases: endpoint.phases.clone(),
-                iterations: 0,
-                tp: Some(endpoint),
-                sat: None,
-            });
+            return Ok(finish(endpoint, 0));
         }
     }
+    let mut local =
+        hint.map(|_| crate::ph::TemperatureBracket::new(lo, hi, vlo - target, vhi - target));
     for iteration in 1..=options.max_iterations {
         let secant = lo + (target - vlo) / (vhi - vlo) * (hi - lo);
         let margin = 0.1 * (hi - lo);
-        let mid = if secant > lo + margin && secant < hi - margin {
+        let mid = if let Some(bracket) = &mut local {
+            bracket.next(iteration).unwrap_or(lo)
+        } else if secant > lo + margin && secant < hi - margin {
             secant
         } else {
             lo + 0.5 * (hi - lo)
@@ -239,15 +311,13 @@ fn solve(
                 "GERG {name} bracket collapsed without convergence"
             )));
         }
-        let flash = gerg_tp_flash(model, Temperature::new(mid)?, p, options.tp)?;
+        let flash = sample(mid)?;
         let value = spec.mixture(&flash);
         if (value - target).abs() / scale <= options.energy_tolerance {
-            return Ok(Solved {
-                phases: flash.phases.clone(),
-                iterations: iteration,
-                tp: Some(flash),
-                sat: None,
-            });
+            return Ok(finish(flash, iteration));
+        }
+        if let Some(bracket) = &mut local {
+            bracket.update(mid, value - target);
         }
         if value < target {
             lo = mid;

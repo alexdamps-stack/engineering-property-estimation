@@ -10,6 +10,7 @@
 //! volume label) and report an additional phase indicated after the split as
 //! unsupported; `multiphase` adds VLLE/LLE stability and TP/PH flash (#224).
 mod activity;
+mod caloric_bracket;
 mod equilibrium_model;
 mod flash;
 mod gerg_density;

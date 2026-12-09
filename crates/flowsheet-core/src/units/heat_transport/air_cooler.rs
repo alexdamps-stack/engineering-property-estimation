@@ -303,7 +303,10 @@ pub(super) fn calculate(
             }
             // Unchanged pressure and enthalpy fix the PH state exactly.
             Duty(Some(q)) if q == 0.0 && spec.pressure_drop_pa == 0.0 => (state.clone(), 0.0),
-            Duty(Some(q)) => (ctx.ph(z, pressure, h_in + q / flow)?, q),
+            Duty(Some(q)) => (
+                ctx.ph_from(z, pressure, h_in + q / flow, state.temperature_k)?,
+                q,
+            ),
             Ua(Some(ua)) => rate_ua(&air, ctx, state, pressure, flow, ua)?,
             _ => return Err("missing air cooler thermal specification".into()),
         };
@@ -386,7 +389,8 @@ fn rate_ua(
     let zero_duty_outlet_k = if pressure == inlet.pressure_pa {
         inlet.temperature_k
     } else {
-        ctx.ph(z, pressure, h_in)?.temperature_k
+        ctx.ph_from(z, pressure, h_in, inlet.temperature_k)?
+            .temperature_k
     };
     let cold_gap = zero_duty_outlet_k - ambient;
     if cold_gap <= 0.0 {
@@ -409,12 +413,14 @@ fn rate_ua(
 
     // Solve in heat rejection so PH can represent a two-phase process outlet.
     // Crossing either terminal is on the high-duty side of the bracket.
+    let mut temperature_hint = zero_duty_outlet_k;
     for _ in 0..96 {
         let heat = low.midpoint(high);
         if heat <= low || heat >= high {
             break;
         }
-        let outlet = ctx.ph(z, pressure, h_in - heat / flow)?;
+        let outlet = ctx.ph_from(z, pressure, h_in - heat / flow, temperature_hint)?;
+        temperature_hint = outlet.temperature_k;
         let air_out = air
             .pre_fan_air_outlet_temperature_k(-heat)
             .ok_or("air cooler exchanger air outlet temperature is nonfinite")?;

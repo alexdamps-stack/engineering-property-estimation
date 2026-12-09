@@ -100,6 +100,7 @@ struct Absorber<'a, 'p> {
     liquid: StageFeed,
     active: Vec<usize>,
     total_flow: f64,
+    blend_temperature_k: f64,
 }
 
 fn logistic(value: f64) -> f64 {
@@ -228,7 +229,9 @@ impl Absorber<'_, '_> {
             .collect();
         let h = l * self.liquid.molar_enthalpy_j_mol + v * self.gas.molar_enthalpy_j_mol;
         let seed = match temperature_k {
-            None => self.ctx.ph(&z, self.pressure, h),
+            None => self
+                .ctx
+                .ph_from(&z, self.pressure, h, self.blend_temperature_k),
             Some(t) => self.ctx.tp(&z, t, self.pressure),
         }
         .map_err(|e| format!("absorber feed-blend PH initialization: {e}"))?;
@@ -316,6 +319,15 @@ pub(super) fn calculate(
     if !total_flow.is_finite() {
         return Err("absorber total feed flow is not finite".into());
     }
+    let blend_temperature_k = inputs[..2]
+        .iter()
+        .filter_map(|s| {
+            s.state
+                .as_ref()
+                .map(|st| s.molar_flow_mol_s * st.temperature_k)
+        })
+        .sum::<f64>()
+        / total_flow;
     let column = Absorber {
         ctx,
         pressure,
@@ -325,25 +337,15 @@ pub(super) fn calculate(
         liquid,
         active,
         total_flow,
+        blend_temperature_k,
     };
     if let PackedCalculation::RateBased(rate) = &spec.calculation {
-        // Flow-weighted inlet temperature, a fallback starting point of the
-        // seed only.
-        let blend_t = inputs[..2]
-            .iter()
-            .filter_map(|s| {
-                s.state
-                    .as_ref()
-                    .map(|st| s.molar_flow_mol_s * st.temperature_k)
-            })
-            .sum::<f64>()
-            / total_flow;
         let gas_inlet_pressure_pa = inputs[0]
             .state
             .as_ref()
             .expect("checked gas inlet")
             .pressure_pa;
-        return rate_based(spec, rate, column, blend_t, gas_inlet_pressure_pa);
+        return rate_based(spec, rate, column, gas_inlet_pressure_pa);
     }
     let (solved, iterations) = column.solve(column.initial()?)?;
     let cascade = column.decode(&solved);
@@ -384,7 +386,6 @@ fn rate_based(
     spec: &AbsorberSpec,
     rate: &super::packing::RateBasedSpec,
     column: Absorber<'_, '_>,
-    blend_temperature_k: f64,
     gas_inlet_pressure_pa: f64,
 ) -> Result<(UnitOutput, AbsorberResult), String> {
     let solve = |start: Option<f64>| {
@@ -393,7 +394,7 @@ fn rate_based(
             .and_then(|initial| column.solve(initial))
     };
     let (solved, _) = solve(None)
-        .or_else(|_| solve(Some(blend_temperature_k)))
+        .or_else(|_| solve(Some(column.blend_temperature_k)))
         .map_err(|e| format!("rate-based seed (one equilibrium stage per segment): {e}"))?;
     let seed = column.decode(&solved);
     let height_m = match &rate.sieve_tray {

@@ -16,7 +16,9 @@ mod saturation;
 mod stability;
 
 pub use flash::activity_tp_flash;
-pub use ph::{activity_ph_flash, activity_ps_flash};
+pub use ph::{
+    activity_ph_flash, activity_ph_flash_from, activity_ps_flash, activity_ps_flash_from,
+};
 pub use saturation::{
     activity_bubble_pressure, activity_bubble_temperature, activity_dew_pressure,
     activity_dew_temperature,

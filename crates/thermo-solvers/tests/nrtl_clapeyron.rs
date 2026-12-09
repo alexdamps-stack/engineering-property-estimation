@@ -8,7 +8,7 @@ use thermo_data::{AlphaTerms, ComponentDatabase, LiquidDatabase, TauTerms};
 use thermo_models::{ActivityModel, NrtlModel, NrtlParameters, VaporModel};
 use thermo_solvers::{
     ActivityOptions, activity_bubble_pressure, activity_bubble_temperature, activity_dew_pressure,
-    activity_dew_temperature, activity_ph_flash, activity_tp_flash,
+    activity_dew_temperature, activity_ph_flash_from, activity_tp_flash,
 };
 use thermo_types::{
     ComponentId, Composition, CompositionBasis, NormalizationPolicy, Phase, Pressure, Temperature,
@@ -362,26 +362,31 @@ fn tp_flash_matches_independent_split_and_caloric_assembly() {
 
 #[test]
 fn ph_flash_recovers_independent_states_including_pure_coexistence() {
+    check_ph_flash(f64::NAN);
+}
+
+#[test]
+fn hinted_ph_flash_recovers_independent_states_including_pure_coexistence() {
+    check_ph_flash(-1.0);
+}
+
+fn check_ph_flash(hint_offset_k: f64) {
     let f = fixture();
     for case in f["ph"].as_array().unwrap() {
         let z = numbers(&case["z"]);
         let p = case["p"].as_f64().unwrap();
         let target = case["target_h"].as_f64().unwrap();
         let c = format!("PH {}", case["id"]);
-        let ph = activity_ph_flash(
+        let expected_t = case["T"].as_f64().unwrap();
+        let ph = activity_ph_flash_from(
             &model(&z),
             Pressure::new(p).unwrap(),
             target,
             ActivityOptions::default(),
+            expected_t + hint_offset_k,
         )
         .unwrap_or_else(|e| panic!("{c}: {e}"));
-        close(
-            &f,
-            "temperature",
-            ph.temperature_k,
-            case["T"].as_f64().unwrap(),
-            &c,
-        );
+        close(&f, "temperature", ph.temperature_k, expected_t, &c);
         let vapor: f64 = ph
             .phases
             .iter()

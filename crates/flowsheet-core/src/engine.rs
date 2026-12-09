@@ -1412,8 +1412,10 @@ fn calculate_unit(
     let pass_through =
         |count: usize| UnitOutput::new(vec![empty(); count], 0.0, vec![ZERO_FLOW_WARNING.into()]);
     let pressure = |p, drop| outlet_pressure_after_drop(p, drop, "pressure drop");
-    let ph =
-        |s: &EquilibriumState, p, h| pkg.ph(&s.mole_fractions, p, h).map_err(|e| e.to_string());
+    let ph = |s: &EquilibriumState, p, h| {
+        pkg.ph_from(&s.mole_fractions, p, h, s.temperature_k)
+            .map_err(|e| e.to_string())
+    };
     let tp =
         |s: &EquilibriumState, p, t| pkg.tp(&s.mole_fractions, t, p).map_err(|e| e.to_string());
     let stream = |flow, state| MaterialStream {
@@ -1476,6 +1478,7 @@ fn calculate_unit(
                 .fold(f64::INFINITY, f64::min);
             let mut z = vec![0.0; ctx.component_count()];
             let mut h = 0.0;
+            let mut temperature_hint = 0.0;
             for s in active {
                 let a = state(s)?;
                 if flowing_particles {
@@ -1487,6 +1490,7 @@ fn calculate_unit(
                     *out += s.molar_flow_mol_s / n * x;
                 }
                 h += s.molar_flow_mol_s / n * a.enthalpy();
+                temperature_hint += s.molar_flow_mol_s / n * a.temperature_k;
             }
             let p = match outlet_pressure {
                 MixerPressure::LowestInlet => pmin.is_finite().then_some(pmin),
@@ -1501,7 +1505,12 @@ fn calculate_unit(
             let mut out = empty();
             if n > 0.0 {
                 let carrier = pkg
-                    .ph(&z, p.expect("flowing fluid supplies pressure"), h)
+                    .ph_from(
+                        &z,
+                        p.expect("flowing fluid supplies pressure"),
+                        h,
+                        temperature_hint,
+                    )
                     .map_err(|e| e.to_string())?;
                 if flowing_particles {
                     crate::particles::require_particle_carrier_reference(&carrier)

@@ -57,6 +57,12 @@ Every flowsheet package implements `property_packages::FlowsheetPackage`:
 | `tp` | Equilibrium at T, p and overall composition. |
 | `ph` | Equilibrium at p and molar enthalpy on the package's caloric reference, including the pure-component and narrow-boiling saturation path (phase fraction at saturation temperature). |
 
+`ph_from` and `ps_from` accept a starting temperature in K for the same
+operations. Cubic, NRTL-IG, Aqueous-Henry-IG and GERG-2008 can use it to start
+a local bracket search. An unusable hint returns to the ordinary search.
+The default implementations forward to `ph` and `ps`, including their
+capability and validity errors.
+
 Every unit in the core palette needs TP and PH: mixer, splitter, heater,
 cooler, heat exchanger, valve, separator, tank, fired heater, air cooler,
 multi-stream exchanger and component splitter.

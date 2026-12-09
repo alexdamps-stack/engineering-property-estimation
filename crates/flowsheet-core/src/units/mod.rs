@@ -265,11 +265,37 @@ impl<'a> CalcContext<'a> {
         self.package.ph(z, p_pa, h_j_mol).map_err(|e| e.to_string())
     }
 
+    /// PH equilibrium with a starting temperature in K.
+    pub fn ph_from(
+        &self,
+        z: &[f64],
+        p_pa: f64,
+        h_j_mol: f64,
+        hint_k: f64,
+    ) -> Result<EquilibriumState, String> {
+        self.package
+            .ph_from(z, p_pa, h_j_mol, hint_k)
+            .map_err(|e| e.to_string())
+    }
+
     /// PS equilibrium of overall composition `z` (molar entropy in J/(mol K)
     /// on the package caloric reference).
     pub fn ps(&self, z: &[f64], p_pa: f64, s_j_mol_k: f64) -> Result<EquilibriumState, String> {
         self.package
             .ps(z, p_pa, s_j_mol_k)
+            .map_err(|e| e.to_string())
+    }
+
+    /// PS equilibrium with a starting temperature in K.
+    pub fn ps_from(
+        &self,
+        z: &[f64],
+        p_pa: f64,
+        s_j_mol_k: f64,
+        hint_k: f64,
+    ) -> Result<EquilibriumState, String> {
+        self.package
+            .ps_from(z, p_pa, s_j_mol_k, hint_k)
             .map_err(|e| e.to_string())
     }
 

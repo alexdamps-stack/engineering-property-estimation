@@ -183,7 +183,12 @@ pub(super) fn calculate(
     // The downstream flowsheet stream represents bulk equilibrium after the
     // jet dissipates, with negligible bulk kinetic and potential energy changes.
     let outlet = ctx
-        .ph(&state.mole_fractions, back_pressure_pa, state.enthalpy())
+        .ph_from(
+            &state.mole_fractions,
+            back_pressure_pa,
+            state.enthalpy(),
+            state.temperature_k,
+        )
         .map_err(|err| format!("relief discharge PH flash: {err}"))?;
     check_vapor(&outlet, "bulk discharge")?;
 
