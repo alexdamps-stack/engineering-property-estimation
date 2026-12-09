@@ -1,0 +1,74 @@
+name: Sweep release measurements
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.event.pull_request.number == 617
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Compare release sweeps and the serial flowsheet baseline
+        run: |
+          set -euo pipefail
+          lscpu | awk -F: '/^CPU\(s\)|^Model name/ {print}'
+          rustc --version
+          base="$RUNNER_TEMP/sweep-base"
+          results="$RUNNER_TEMP/sweep-results"
+          mkdir -p "$base" "$results"
+          git fetch --depth=1 origin "$BASE_SHA"
+          git archive "$BASE_SHA" | tar -xf - -C "$base"
+          # Match the #269 benchmark-only stage limit in both builds.
+          for tree in "$PWD" "$base"; do
+            sed -i 's/pub const MAX_COLUMN_STAGES: u16 = 24;/pub const MAX_COLUMN_STAGES: u16 = 100;/' "$tree/crates/flowsheet-core/src/units/columns.rs"
+            (cd "$tree" && cargo build --locked --release -p flowsheet-project --example recycle_benchmark)
+          done
+          bench="$PWD/target/release/examples/recycle_benchmark"
+          baseline="$base/target/release/examples/recycle_benchmark"
+          capture() {
+            local binary="$1" case="$2" threads="$3" label="$4"
+            THERMO_EVALUATION_THREADS="$threads" "$binary" "$case" report > "$results/$label.report"
+            THERMO_EVALUATION_THREADS="$threads" "$binary" "$case" performance > "$results/$label.performance"
+            sed -n '/WorkCounters {/,/^}/p; s/^\(.*: [0-9][0-9]* executions\),.*$/\1/p' "$results/$label.performance" > "$results/$label.work"
+          }
+          for case in recycle acyclic a8 distillation rate-based distillation-long; do
+            capture "$baseline" "$case" 1 "$case-base"
+            for threads in 1 4; do
+              capture "$bench" "$case" "$threads" "$case-$threads"
+              cmp "$results/$case-base.report" "$results/$case-$threads.report"
+              cmp "$results/$case-base.work" "$results/$case-$threads.work"
+            done
+            echo "FLOW MATCH $case main 1 4"
+            if [[ "$case" == recycle || "$case" == acyclic ]]; then
+              THERMO_EVALUATION_THREADS=1 "$baseline" "$case" work > "$results/$case-base.visits"
+              THERMO_EVALUATION_THREADS=4 "$bench" "$case" work > "$results/$case-4.visits"
+              cmp "$results/$case-base.visits" "$results/$case-4.visits"
+            fi
+          done
+          for case in property-grid phase-envelope; do
+            capture "$bench" "$case" 1 "$case-1"
+            capture "$bench" "$case" 4 "$case-4"
+            cmp "$results/$case-1.report" "$results/$case-4.report"
+            cmp "$results/$case-1.work" "$results/$case-4.work"
+            echo "SWEEP MATCH $case"
+            cat "$results/$case-1.work"
+            runs=40
+            if [[ "$case" == phase-envelope ]]; then runs=4; fi
+            for round in {1..7}; do
+              order=(1 4)
+              if (( round % 2 == 0 )); then order=(4 1); fi
+              for threads in "${order[@]}"; do
+                seconds=$(THERMO_EVALUATION_THREADS="$threads" "$bench" "$case" time "$runs")
+                echo "SWEEP TIME $case $round $threads $seconds"
+              done
+            done
+          done
