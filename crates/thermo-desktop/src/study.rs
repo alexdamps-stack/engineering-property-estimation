@@ -165,8 +165,8 @@ enum StudyMode {
 }
 
 impl StudyMode {
-    fn is_independent(self) -> bool {
-        self == Self::Independent
+    fn is_independent(&self) -> bool {
+        *self == Self::Independent
     }
 
     fn label(self) -> &'static str {

@@ -254,7 +254,7 @@ fn ordered_stop_policy_is_preserved_if_interrupted_after_committing_failure() {
 #[test]
 fn resume_rejects_changed_plan_or_baseline_before_dispatch() {
     let (_root, dir, mut manifest) = captured("tight", OnFailure::Continue);
-    let resume = |manifest| {
+    let resume = |manifest: &Manifest| {
         coordinate(
             &dir.join("missing-worker"),
             &dir,
