@@ -43,6 +43,8 @@ struct Draft {
     cases: String,
     timeout: String,
     workers: usize,
+    ordered: bool,
+    on_failure: OnFailure,
 }
 
 impl Default for Draft {
@@ -59,6 +61,8 @@ impl Default for Draft {
             cases: String::new(),
             timeout: "120".into(),
             workers: serial_workers(),
+            ordered: false,
+            on_failure: OnFailure::Continue,
         }
     }
 }
@@ -94,7 +98,7 @@ impl Studies {
                     match result {
                         Ok(summary) => {
                             if let Some(run) = &mut self.run {
-                                run.summary = Some(summary);
+                                run.finish(summary);
                             }
                         }
                         Err(error) => self.fail(error),
@@ -115,10 +119,7 @@ impl Studies {
     fn fail(&mut self, error: String) {
         self.error = Some(error);
         if let Some(run) = &mut self.run {
-            run.summary = Some(RunSummary {
-                status: RunStatus::Failed,
-                elapsed_ms: None,
-            });
+            run.finish_after_error();
         }
     }
 
@@ -191,10 +192,16 @@ impl Studies {
                     } else {
                         &mut self.flowsheet_draft
                     };
-                    let rows = draft.plan(ui);
+                    let mode = draft.study_mode(self.property);
+                    let rows = draft.plan(ui, mode);
                     let ready = rows.as_ref().is_ok_and(|_| !draft.outputs.is_empty());
+                    let start_label = if mode.is_independent() {
+                        "Run independent points"
+                    } else {
+                        "Run Ordered Continuation"
+                    };
                     if ui
-                        .add_enabled(ready, egui::Button::new("Run independent points"))
+                        .add_enabled(ready, egui::Button::new(start_label))
                         .clicked()
                     {
                         self.error = self
@@ -211,6 +218,8 @@ impl Studies {
                 let cancelling = job.cancel.load(Ordering::Relaxed);
                 ui.label(if cancelling {
                     "Cancelling…"
+                } else if self.run.as_ref().is_some_and(Run::is_ordered) {
+                    "Running Ordered Continuation…"
                 } else {
                     "Running independent points…"
                 });
@@ -225,8 +234,18 @@ impl Studies {
         if let Some(error) = &self.error {
             ui.colored_label(crate::symbols::Theme::for_ui(ui).error, error);
         }
-        if let Some(run) = &mut self.run {
-            run.show(ui, editor, self.job.is_some(), &mut self.error);
+        if let Some(run) = &mut self.run
+            && run.show(ui, editor, self.job.is_some(), &mut self.error)
+            && let Some((dir, manifest)) = run.resume_plan()
+        {
+            match execution::resume(dir, manifest, ui.ctx().clone()) {
+                Ok(job) => {
+                    self.job = Some(job);
+                    run.begin_resume();
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
         }
     }
 
@@ -271,6 +290,7 @@ impl Studies {
             &self.flowsheet_draft
         };
         let mut project = None;
+        let mode = draft.study_mode(self.property);
         let package = execution::prepare(selection, self.property)?;
         let baseline = if self.property {
             let fractions: Vec<_> = self
@@ -304,6 +324,9 @@ impl Studies {
             let snapshot = editor
                 .study_project()
                 .ok_or("Select a property package first.")?;
+            if !mode.is_independent() {
+                flowsheet_project::recycle_study_support(&snapshot)?;
+            }
             for output in &draft.outputs {
                 if !output_available(editor, output) {
                     return Err(format!(
@@ -334,7 +357,7 @@ impl Studies {
             }
         };
         let manifest = Arc::new(Manifest {
-            version: 1,
+            version: if mode.is_independent() { 1 } else { 2 },
             baseline,
             captured_at: execution::now(),
             provenance: package.provenance().clone(),
@@ -354,7 +377,12 @@ impl Studies {
                     label: output_label(key, Some(editor)),
                 })
                 .collect(),
-            workers: draft.workers.min(execution::worker_limit()).min(rows.len()),
+            workers: if mode.is_independent() {
+                draft.workers.min(execution::worker_limit()).min(rows.len())
+            } else {
+                serial_workers()
+            },
+            mode,
             rows,
             timeout_seconds: draft
                 .timeout
@@ -376,6 +404,16 @@ impl Studies {
 }
 
 impl Draft {
+    fn study_mode(&self, property: bool) -> StudyMode {
+        if self.ordered && !property {
+            StudyMode::OrderedContinuation {
+                on_failure: self.on_failure,
+            }
+        } else {
+            StudyMode::Independent
+        }
+    }
+
     fn mode(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(self.inputs.len() <= 1, |ui| {
@@ -386,6 +424,22 @@ impl Draft {
     }
 
     fn flowsheet_setup(&mut self, ui: &mut Ui, editor: &Editor) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.ordered, false, "Independent points");
+            ui.selectable_value(&mut self.ordered, true, "Ordered Continuation");
+        });
+        if self.ordered {
+            ui.label("Runs one point at a time in the planned order, using the last accepted recycle seed.");
+            ui.horizontal(|ui| {
+                ui.label("After a point fails");
+                ui.selectable_value(
+                    &mut self.on_failure,
+                    OnFailure::Continue,
+                    "Continue with last accepted seed",
+                );
+                ui.selectable_value(&mut self.on_failure, OnFailure::Stop, "Stop the run");
+            });
+        }
         self.mode(ui);
         ui.horizontal(|ui| {
             let unit_picker = ComboBox::from_id_salt("study_input_unit")
@@ -544,7 +598,7 @@ impl Draft {
         }
     }
 
-    fn plan(&mut self, ui: &mut Ui) -> Result<Vec<Vec<Option<f64>>>, String> {
+    fn plan(&mut self, ui: &mut Ui, mode: StudyMode) -> Result<Vec<Vec<Option<f64>>>, String> {
         let rows = if self.explicit {
             let label = ui.label("Case rows in input order");
             ui.label("Enter comma-separated values, one case per line. Use a decimal point. Leave a field empty or enter baseline to keep its captured value.");
@@ -572,15 +626,22 @@ impl Draft {
             })
         };
         Grid::new("study_execution").show(ui, |ui| {
-            text_row(ui, "Point timeout (s)", &mut self.timeout);
-            let label = ui.label("Concurrent workers");
-            let limit = execution::worker_limit();
-            ui.add_enabled(
-                limit > 1,
-                egui::DragValue::new(&mut self.workers).range(1..=limit),
-            )
-            .labelled_by(label.id);
-            ui.end_row();
+            let timeout_label = if mode.is_independent() {
+                "Point timeout (s)"
+            } else {
+                "Attempt timeout (s)"
+            };
+            text_row(ui, timeout_label, &mut self.timeout);
+            if mode.is_independent() {
+                let label = ui.label("Concurrent workers");
+                let limit = execution::worker_limit();
+                ui.add_enabled(
+                    limit > 1,
+                    egui::DragValue::new(&mut self.workers).range(1..=limit),
+                )
+                .labelled_by(label.id);
+                ui.end_row();
+            }
         });
         if self.inputs.is_empty() {
             ui.label("Add an input to plan the study.");

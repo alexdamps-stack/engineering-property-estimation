@@ -314,6 +314,32 @@ fn new_project_restores_menu_and_command_search_openers() {
 }
 
 #[test]
+fn ordered_continuation_controls_are_available_only_for_flowsheet_studies() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
+    open_menu_path(&mut h, &["Tools"]);
+    h.get_by_role_and_label(Role::MenuItem, "Sensitivity and case studies…")
+        .click();
+    h.run();
+
+    h.get_by_label("Run independent points");
+    h.get_by_label("Ordered Continuation").click();
+    h.run();
+    h.get_by_label("Run Ordered Continuation");
+    h.get_by_label("Continue with last accepted seed");
+    h.get_by_label("Stop the run");
+
+    h.get_by_role_and_label(Role::Dialog, "Sensitivity and case studies")
+        .get_by_label("Properties")
+        .click();
+    h.run();
+    h.get_by_label("Run independent points");
+    assert!(h.query_by_label("Ordered Continuation").is_none());
+    assert!(h.query_by_label("Stop the run").is_none());
+}
+
+#[test]
 fn pi_inventory_study_names_and_returns_focus_to_the_tools_menu() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;

@@ -892,7 +892,9 @@ impl Command {
                 }
                 app.inventory_control_open = true;
             }
-            CaseStudies => app.studies.open(app.workspace_tab == WorkspaceTab::Properties),
+            CaseStudies => app
+                .studies
+                .open(app.workspace_tab == WorkspaceTab::Properties),
             Shortcuts | About => {
                 app.command_dialog = Some(CommandDialog::information(self.id, return_focus));
             }

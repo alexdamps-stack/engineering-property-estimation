@@ -11,13 +11,17 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flowsheet_project::{
-    Fingerprints, PackageChoice, PreparedPackage, Project, ResultSet, solve_project,
-    write_atomically,
+    Fingerprints, PackageChoice, PreparedPackage, Project, RecycleStudySeed, ResultSet,
+    solve_project, solve_project_with_recycle_seed, write_atomically,
 };
 use serde::de::DeserializeOwned;
 
 use super::*;
 
+pub(super) mod ordered;
+
+#[cfg(target_os = "linux")]
+pub(super) mod process_tests;
 #[cfg(test)]
 mod tests;
 
@@ -31,19 +35,32 @@ const GRACE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(25);
 
 pub(super) fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let data = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    let data = serialize_record(value)?;
     write_atomically(path, &data).map_err(|error| error.to_string())
 }
 
-pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    if bytes.len() as u64 > LIMIT {
+fn serialize_record<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
+    let data = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    if data.len() as u64 > LIMIT {
         return Err("Study record is too large.".into());
     }
+    Ok(data)
+}
+
+pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let bytes = read_bytes(path, LIMIT)?;
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
+fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() as u64 > limit {
+        return Err("Study record is too large.".into());
+    }
+    Ok(bytes)
 }
 
 pub(super) fn now() -> u64 {
@@ -55,7 +72,15 @@ pub(super) fn now() -> u64 {
 
 pub(super) fn validate(manifest: &Manifest) -> Result<(), String> {
     let input_count = manifest.inputs.len();
-    if manifest.version != 1
+    let supported = match manifest.mode {
+        StudyMode::Independent => manifest.version == 1,
+        StudyMode::OrderedContinuation { .. } => {
+            manifest.version == 2
+                && matches!(manifest.baseline, Baseline::Flowsheet { .. })
+                && manifest.workers == 1
+        }
+    };
+    if !supported
         || !(1..=MAX_INPUTS).contains(&input_count)
         || !(1..=MAX_OUTPUTS).contains(&manifest.outputs.len())
         || !(1..=MAX_POINTS).contains(&manifest.rows.len())
@@ -104,6 +129,7 @@ pub(super) fn prepare(
 
 pub(super) fn fingerprint(project: &Project, package: &PreparedPackage) -> String {
     Fingerprints::compute_prepared(&project.flowsheet, &project.feeds, Some(package))
+        .with_recycle_solver(project.recycle_solver)
         .combined()
         .to_string()
 }
@@ -121,6 +147,7 @@ pub(super) enum RunStatus {
     CompletedWithFailures,
     Cancelled,
     Interrupted,
+    StoppedOnFailure,
     Failed,
 }
 
@@ -131,6 +158,7 @@ impl RunStatus {
             Self::CompletedWithFailures => "Completed with failures",
             Self::Cancelled => "Cancelled",
             Self::Interrupted => "Interrupted",
+            Self::StoppedOnFailure => "Stopped on point failure",
             Self::Failed => "Failed",
         }
     }
@@ -187,6 +215,37 @@ pub(super) fn launch(
     project: Option<Project>,
     repaint: egui::Context,
 ) -> Result<Job, String> {
+    spawn_job(repaint, move |executable, token, notify| {
+        let dir = create_run(&root, &manifest, project.as_ref())?;
+        notify(Event::Started(dir.clone()));
+        let result = coordinate(executable, &dir, &manifest, token, notify);
+        if manifest.mode.is_independent() && result.is_err() {
+            let _ = write(
+                &terminal_path(&dir),
+                &RunSummary {
+                    status: RunStatus::Failed,
+                    elapsed_ms: None,
+                },
+            );
+        }
+        result
+    })
+}
+
+pub(super) fn resume(
+    dir: PathBuf,
+    manifest: Arc<Manifest>,
+    repaint: egui::Context,
+) -> Result<Job, String> {
+    spawn_job(repaint, move |executable, token, notify| {
+        ordered::coordinate(executable, &dir, &manifest, token, notify, true)
+    })
+}
+
+fn spawn_job(
+    repaint: egui::Context,
+    run: impl FnOnce(&Path, &AtomicBool, &dyn Fn(Event)) -> Result<RunSummary, String> + Send + 'static,
+) -> Result<Job, String> {
     let (sender, receiver) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let token = cancel.clone();
@@ -198,20 +257,7 @@ pub(super) fn launch(
                 let _ = sender.send(event);
                 repaint.request_repaint();
             };
-            let result = create_run(&root, &manifest, project.as_ref()).and_then(|dir| {
-                notify(Event::Started(dir.clone()));
-                let result = coordinate(&executable, &dir, &manifest, &token, &notify);
-                if result.is_err() {
-                    let _ = write(
-                        &terminal_path(&dir),
-                        &RunSummary {
-                            status: RunStatus::Failed,
-                            elapsed_ms: None,
-                        },
-                    );
-                }
-                result
-            });
+            let result = run(&executable, &token, &notify);
             notify(Event::End(result));
         })
         .map_err(|error| error.to_string())?;
@@ -224,6 +270,10 @@ fn create_run(
     project: Option<&Project>,
 ) -> Result<PathBuf, String> {
     validate(manifest)?;
+    if !manifest.mode.is_independent() {
+        flowsheet_project::recycle_study_support(project.ok_or("No flowsheet was captured.")?)?;
+    }
+    let plan = serialize_record(manifest)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -239,7 +289,10 @@ fn create_run(
         }
         write_atomically(&dir.join(BASELINE), snapshot.as_bytes()).map_err(|e| e.to_string())?;
     }
-    write(&dir.join(MANIFEST), manifest)?;
+    if !manifest.mode.is_independent() {
+        ordered::pin(&dir, &plan)?;
+    }
+    write_atomically(&dir.join(MANIFEST), &plan).map_err(|error| error.to_string())?;
     Ok(dir)
 }
 
@@ -256,8 +309,11 @@ fn coordinate(
     dir: &Path,
     manifest: &Manifest,
     cancel: &AtomicBool,
-    notify: &impl Fn(Event),
+    notify: &dyn Fn(Event),
 ) -> Result<RunSummary, String> {
+    if !manifest.mode.is_independent() {
+        return ordered::coordinate(executable, dir, manifest, cancel, notify, false);
+    }
     schedule(dir, manifest, cancel, notify, &|index, attempt| {
         run_attempt(
             executable,
@@ -274,7 +330,7 @@ fn schedule(
     dir: &Path,
     manifest: &Manifest,
     cancel: &AtomicBool,
-    notify: &impl Fn(Event),
+    notify: &dyn Fn(Event),
     attempt: &(impl Fn(usize, usize) -> Result<Point, String> + Sync + std::panic::RefUnwindSafe),
 ) -> Result<RunSummary, String> {
     let started = Instant::now();
@@ -327,6 +383,7 @@ fn schedule(
                         status: Status::Cancelled,
                         elapsed_ms: 0,
                         detail: "Cancelled before the result was committed.".into(),
+                        start: None,
                     });
                     point.outputs.clear();
                 }
@@ -390,6 +447,22 @@ fn solve_point(
 #[derive(Serialize, Deserialize)]
 struct Request {
     index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ordered: Option<ordered::RequestContext>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Evaluation {
+    #[serde(flatten)]
+    point: Point,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed: Option<RecycleStudySeed>,
+}
+
+impl From<Point> for Evaluation {
+    fn from(point: Point) -> Self {
+        Self { point, seed: None }
+    }
 }
 
 fn run_attempt(
@@ -400,9 +473,35 @@ fn run_attempt(
     timeout: u64,
     cancel: &AtomicBool,
 ) -> Result<Point, String> {
-    let scratch = dir.join(format!("attempt-{}-{number}", index + 1));
-    fs::create_dir(&scratch).map_err(|e| e.to_string())?;
-    let result = child_attempt(executable, &scratch, index, timeout, cancel);
+    let request = Request {
+        index,
+        ordered: None,
+    };
+    Ok(run_worker_attempt(executable, dir, &request, number, timeout, cancel)?.point)
+}
+
+fn run_worker_attempt(
+    executable: &Path,
+    dir: &Path,
+    request: &Request,
+    number: usize,
+    timeout: u64,
+    cancel: &AtomicBool,
+) -> Result<Evaluation, String> {
+    let name = format!("attempt-{}-{number}", request.index + 1);
+    let mut scratch = dir.join(&name);
+    // An interrupted coordinator may leave an attempt directory behind.
+    // Give each retry its own files so old workers and replies cannot be reused.
+    for suffix in 1.. {
+        match fs::create_dir(&scratch) {
+            Ok(()) => break,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                scratch = dir.join(format!("{name}-{suffix}"));
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let result = child_attempt(executable, &scratch, request, timeout, cancel);
     let _ = fs::remove_dir_all(&scratch);
     result
 }
@@ -410,13 +509,13 @@ fn run_attempt(
 fn child_attempt(
     executable: &Path,
     scratch: &Path,
-    index: usize,
+    request: &Request,
     timeout: u64,
     cancel: &AtomicBool,
-) -> Result<Point, String> {
-    write(&scratch.join(REQUEST), &Request { index })?;
+) -> Result<Evaluation, String> {
+    write(&scratch.join(REQUEST), request)?;
     let start = Instant::now();
-    let failure = |status, detail| point(status, detail, vec![], vec![], start);
+    let failure = |status, detail| Evaluation::from(point(status, detail, vec![], vec![], start));
     let mut command = Command::new(executable);
     command
         .arg("--study-worker")
@@ -504,8 +603,13 @@ pub fn worker() -> bool {
             .rows
             .get(request.index)
             .ok_or("Unknown study point.")?;
-        let point = evaluate(&manifest, row, dir, &|| scratch.join(CANCEL).exists())?;
-        write(&scratch.join(REPLY), &point)
+        if manifest.mode.is_independent() != request.ordered.is_none() {
+            return Err("The worker request does not match the study mode.".into());
+        }
+        let evaluation = evaluate_attempt(&manifest, row, dir, request.ordered, &|| {
+            scratch.join(CANCEL).exists()
+        })?;
+        write(&scratch.join(REPLY), &evaluation)
     })();
     if let Err(error) = &result {
         let _ = write(Path::new(REPLY), error);
@@ -513,52 +617,85 @@ pub fn worker() -> bool {
     result.is_ok()
 }
 
+#[cfg(test)]
 fn evaluate(
     manifest: &Manifest,
     row: &[Option<f64>],
     dir: &Path,
     cancel: &impl Fn() -> bool,
 ) -> Result<Point, String> {
+    Ok(evaluate_attempt(manifest, row, dir, None, cancel)?.point)
+}
+
+fn load_flowsheet(
+    manifest: &Manifest,
+    project: Project,
+) -> Result<(Project, PreparedPackage), String> {
+    let Baseline::Flowsheet {
+        fingerprint: captured,
+        ..
+    } = &manifest.baseline
+    else {
+        return Err("Expected a captured flowsheet.".into());
+    };
+    let package = prepare(&project.package, false)?;
+    if package.provenance() != &manifest.provenance || fingerprint(&project, &package) != *captured
+    {
+        return Err("The captured flowsheet or its property data changed.".into());
+    }
+    Ok((project, package))
+}
+
+fn evaluate_attempt(
+    manifest: &Manifest,
+    row: &[Option<f64>],
+    dir: &Path,
+    ordered: Option<ordered::RequestContext>,
+    cancel: &impl Fn() -> bool,
+) -> Result<Evaluation, String> {
     let start = Instant::now();
-    let invalid = |error| point(Status::InvalidInput, error, vec![], vec![], start);
+    let invalid =
+        |error| Evaluation::from(point(Status::InvalidInput, error, vec![], vec![], start));
+    let mut accepted_seed = None;
     let (applied, outputs, detail) = match &manifest.baseline {
-        Baseline::Flowsheet {
-            fingerprint: captured,
-            ..
-        } => {
-            let mut project = Project::load(&dir.join(BASELINE)).map_err(|e| e.to_string())?;
-            let package = prepare(&project.package, false)?;
-            if package.provenance() != &manifest.provenance
-                || fingerprint(&project, &package) != *captured
-            {
-                return Err("The captured flowsheet or its property data changed.".into());
-            }
+        Baseline::Flowsheet { .. } => {
+            let continuation = ordered.is_some();
+            let ((mut project, package), seed) = match ordered {
+                Some(context) => (context.project(dir, manifest)?, context.seed),
+                None => {
+                    let project = Project::load(&dir.join(BASELINE)).map_err(|e| e.to_string())?;
+                    (load_flowsheet(manifest, project)?, None)
+                }
+            };
             let applied = match apply_row(&mut project.flowsheet, &manifest.inputs, row) {
                 Ok(applied) => applied,
                 Err(error) => return Ok(invalid(error)),
             };
-            let results = solve_project(
-                &project,
-                &package,
-                |_| {
-                    if cancel() {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    }
-                },
-                now(),
-            );
+            let progress = |_| {
+                if cancel() {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
+            let results = if continuation {
+                solve_project_with_recycle_seed(&project, &package, seed.as_ref(), progress, now())
+            } else {
+                solve_project(&project, &package, progress, now()).map(|result| (result, None))
+            };
             match results {
-                Ok(results) => (
-                    applied,
-                    manifest
-                        .outputs
-                        .iter()
-                        .map(|binding| flow_output(&binding.key, &project, &results))
-                        .collect(),
-                    flow_warnings(&manifest.outputs, &results),
-                ),
+                Ok((results, seed)) => {
+                    accepted_seed = seed;
+                    (
+                        applied,
+                        manifest
+                            .outputs
+                            .iter()
+                            .map(|binding| flow_output(&binding.key, &project, &results))
+                            .collect(),
+                        flow_warnings(&manifest.outputs, &results),
+                    )
+                }
                 Err(error) => {
                     return Ok(point(
                         if error.cancelled {
@@ -572,7 +709,8 @@ fn evaluate(
                         applied,
                         vec![],
                         start,
-                    ));
+                    )
+                    .into());
                 }
             }
         }
@@ -604,13 +742,7 @@ fn evaluate(
                 return Err("The captured property data changed.".into());
             }
             if cancel() {
-                return Ok(point(
-                    Status::Cancelled,
-                    String::new(),
-                    applied,
-                    vec![],
-                    start,
-                ));
+                return Ok(point(Status::Cancelled, String::new(), applied, vec![], start).into());
             }
             match package.package().tp(fractions, temperature, pressure) {
                 Ok(state) => {
@@ -640,7 +772,8 @@ fn evaluate(
                         applied,
                         vec![],
                         start,
-                    ));
+                    )
+                    .into());
                 }
             }
         }
@@ -654,7 +787,10 @@ fn evaluate(
     } else {
         Status::IncompleteOutput
     };
-    Ok(point(status, detail, applied, outputs, start))
+    Ok(Evaluation {
+        point: point(status, detail, applied, outputs, start),
+        seed: accepted_seed.filter(|_| status == Status::Solved),
+    })
 }
 
 fn point(
@@ -674,6 +810,7 @@ fn point(
             status,
             elapsed_ms: start.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
             detail,
+            start: None,
         }],
     }
 }

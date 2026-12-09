@@ -87,6 +87,7 @@ fn reacting_recycle_study_keeps_captured_and_editable_inputs_separate() {
             rows: vec![vec![None], vec![Some(-1.0)], vec![Some(52.0)]],
             timeout_seconds: 30,
             workers: 1,
+            mode: StudyMode::Independent,
         };
         let dir = create_run(&scratch.0, &manifest, Some(&snapshot)).unwrap();
         edit_feed(&mut editor, 104.0);
@@ -186,6 +187,7 @@ fn property_points_keep_order_and_distinguish_missing_outputs_from_invalid_input
         rows: cases("300\n-1\n280", 1).unwrap(),
         timeout_seconds: 30,
         workers: 1,
+        mode: StudyMode::Independent,
     };
     for (row, expected) in manifest.rows.iter().zip([
         Status::IncompleteOutput,
@@ -233,6 +235,7 @@ fn worker_errors_are_committed_and_cancellation_stops_dispatch() {
         rows: grid(300.0, 320.0, 3).unwrap(),
         timeout_seconds: 30,
         workers: 1,
+        mode: StudyMode::Independent,
     };
     let dir = create_run(&scratch.0, &manifest, None).unwrap();
     let cancel = AtomicBool::new(false);
@@ -286,6 +289,7 @@ fn parallel_slots_commit_ready_points_and_cancel_in_flight_work() {
         rows: grid(300.0, 340.0, 5).unwrap(),
         timeout_seconds: 30,
         workers: 2,
+        mode: StudyMode::Independent,
     };
     let dir = create_run(&scratch.0, &manifest, None).unwrap();
     let cancel = AtomicBool::new(false);

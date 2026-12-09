@@ -43,13 +43,70 @@ impl Run {
             status: RunStatus::Interrupted,
             elapsed_ms: None,
         }));
-        for (index, point) in run.points.iter_mut().enumerate() {
-            let path = execution::point_path(dir, index);
-            if path.exists() {
-                *point = Some(execution::read(&path)?);
+        if run.is_ordered() {
+            let points = execution::ordered::load_points(dir, &run.manifest)?;
+            for (index, point) in points.into_iter().enumerate() {
+                run.committed(index, point);
+            }
+        } else {
+            for (index, point) in run.points.iter_mut().enumerate() {
+                let path = execution::point_path(dir, index);
+                if path.exists() {
+                    *point = Some(execution::read(&path)?);
+                }
             }
         }
         Ok(run)
+    }
+
+    pub(super) fn is_ordered(&self) -> bool {
+        !self.manifest.mode.is_independent()
+    }
+
+    pub(super) fn resume_plan(&self) -> Option<(PathBuf, Arc<Manifest>)> {
+        if self.is_ordered()
+            && self.summary.is_some_and(|summary| {
+                matches!(
+                    summary.status,
+                    RunStatus::Cancelled | RunStatus::Interrupted
+                )
+            })
+        {
+            Some((self.dir.clone()?, self.manifest.clone()))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn begin_resume(&mut self) {
+        self.summary = None;
+        self.apply = None;
+    }
+
+    pub(super) fn finish(&mut self, summary: RunSummary) {
+        self.active.fill(false);
+        self.summary = Some(summary);
+    }
+
+    pub(super) fn finish_after_error(&mut self) {
+        let failed = RunSummary {
+            status: RunStatus::Failed,
+            elapsed_ms: None,
+        };
+        let summary = if self.is_ordered() {
+            self.dir.as_deref().map_or(failed, |dir| {
+                execution::load_summary(dir)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(RunSummary {
+                        status: RunStatus::Interrupted,
+                        elapsed_ms: None,
+                    })
+            })
+        } else {
+            failed
+        };
+        self.finish(summary);
     }
 
     pub(super) fn dispatched(&mut self, index: usize) {
@@ -67,7 +124,7 @@ impl Run {
         editor: &mut Editor,
         running: bool,
         error: &mut Option<String>,
-    ) {
+    ) -> bool {
         ui.separator();
         ui.heading("Study results");
         let completed = self.points.iter().flatten().count();
@@ -101,6 +158,13 @@ impl Run {
             format!("{workers} worker slots")
         };
         ui.label(execution);
+        if let StudyMode::OrderedContinuation { on_failure } = self.manifest.mode {
+            ui.label(self.manifest.mode.label());
+            ui.label(match on_failure {
+                OnFailure::Continue => "Continue with last accepted seed on failure",
+                OnFailure::Stop => "Stop on point failure",
+            });
+        }
         ui.label(format!(
             "{} · {} · data {}",
             self.manifest.provenance.model,
@@ -120,39 +184,45 @@ impl Run {
         if let Some(dir) = &self.dir {
             ui.label(dir.join(MANIFEST).display().to_string());
         }
-        ui.horizontal(|ui| {
-            if ui.button("Export CSV…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("study-results.csv")
-                    .add_filter("CSV", &["csv"])
-                    .save_file()
-            {
-                *error = if path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        let resume = ui
+            .horizontal(|ui| {
+                let resume = !running
+                    && self.resume_plan().is_some()
+                    && ui.button("Resume ordered run").clicked();
+                if ui.button("Export CSV…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("study-results.csv")
+                        .add_filter("CSV", &["csv"])
+                        .save_file()
                 {
-                    flowsheet_project::write_atomically(&path, self.csv().as_bytes())
-                        .err()
-                        .map(|e| e.to_string())
-                } else {
-                    Some("Choose a filename ending in .csv.".into())
-                };
-            }
-            let plot_picker = ComboBox::from_id_salt("study_plot_output")
-                .selected_text(self.plot.map_or("Plot output…", |index| {
-                    &self.manifest.outputs[index].label
-                }))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.plot, None, "Hide plot");
-                    for (index, output) in self.manifest.outputs.iter().enumerate() {
-                        ui.selectable_value(&mut self.plot, Some(index), &output.label);
-                    }
-                });
-            ui.ctx()
-                .accesskit_node_builder(plot_picker.response.id, |node| {
-                    node.set_label("Output to plot");
-                });
-        });
+                    *error = if path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+                    {
+                        flowsheet_project::write_atomically(&path, self.csv().as_bytes())
+                            .err()
+                            .map(|e| e.to_string())
+                    } else {
+                        Some("Choose a filename ending in .csv.".into())
+                    };
+                }
+                let plot_picker = ComboBox::from_id_salt("study_plot_output")
+                    .selected_text(self.plot.map_or("Plot output…", |index| {
+                        &self.manifest.outputs[index].label
+                    }))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.plot, None, "Hide plot");
+                        for (index, output) in self.manifest.outputs.iter().enumerate() {
+                            ui.selectable_value(&mut self.plot, Some(index), &output.label);
+                        }
+                    });
+                ui.ctx()
+                    .accesskit_node_builder(plot_picker.response.id, |node| {
+                        node.set_label("Output to plot");
+                    });
+                resume
+            })
+            .inner;
         if let Some(output) = self.plot {
             self.show_plot(ui, output);
         }
@@ -203,6 +273,9 @@ impl Run {
                                                 attempt.status.label(),
                                                 attempt.elapsed_ms
                                             ));
+                                            if let Some(start) = attempt.start {
+                                                ui.label(start.label());
+                                            }
                                             if !attempt.detail.is_empty() {
                                                 ui.label(&attempt.detail);
                                             }
@@ -231,6 +304,7 @@ impl Run {
         if let Some(index) = self.apply {
             self.preview(ui, editor, index, error);
         }
+        resume
     }
 
     fn point_status(&self, index: usize) -> &'static str {
@@ -408,7 +482,17 @@ impl Run {
                     point
                         .attempts
                         .iter()
-                        .map(|a| format!("{} ({} ms) {}", a.status.label(), a.elapsed_ms, a.detail))
+                        .map(|attempt| {
+                            let start = attempt
+                                .start
+                                .map_or_else(String::new, |start| format!("{} · ", start.label()));
+                            format!(
+                                "{start}{} ({} ms) {}",
+                                attempt.status.label(),
+                                attempt.elapsed_ms,
+                                attempt.detail
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("\n")
                 }),

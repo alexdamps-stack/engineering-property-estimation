@@ -1,4 +1,4 @@
-//! Independent case studies using the normal project and property solve APIs.
+//! Sensitivity and case studies using the project and property solve APIs.
 
 mod execution;
 mod view;
@@ -9,6 +9,9 @@ use flowsheet_core::{
 use flowsheet_project::{PackageSelection, Provenance};
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use execution::process_tests::coordinate_test_run;
 pub use execution::worker;
 pub(crate) use view::Studies;
 
@@ -152,6 +155,35 @@ enum Baseline {
     },
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum StudyMode {
+    #[default]
+    Independent,
+    OrderedContinuation {
+        on_failure: OnFailure,
+    },
+}
+
+impl StudyMode {
+    fn is_independent(self) -> bool {
+        self == Self::Independent
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Independent => "Independent points",
+            Self::OrderedContinuation { .. } => "Ordered Continuation",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum OnFailure {
+    #[default]
+    Continue,
+    Stop,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Manifest {
     version: u32,
@@ -164,6 +196,8 @@ struct Manifest {
     timeout_seconds: u64,
     #[serde(default = "serial_workers")]
     workers: usize,
+    #[serde(default, skip_serializing_if = "StudyMode::is_independent")]
+    mode: StudyMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,14 +225,31 @@ impl Status {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Attempt {
     status: Status,
     elapsed_ms: u64,
     detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<AttemptStart>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum AttemptStart {
+    Baseline,
+    Point(usize),
+}
+
+impl AttemptStart {
+    fn label(self) -> String {
+        match self {
+            Self::Baseline => "Baseline recycle guesses".into(),
+            Self::Point(index) => format!("Recycle seed from point {}", index + 1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Point {
     applied: Vec<f64>,
     outputs: Vec<Option<f64>>,
