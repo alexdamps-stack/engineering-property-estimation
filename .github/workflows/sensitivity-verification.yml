@@ -1,0 +1,30 @@
+name: Focused sensitivity verification
+on:
+  push:
+    branches: [alexdamps-stack/sensitivity-preview]
+permissions:
+  contents: read
+jobs:
+  study:
+    name: Study verification (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 903bd2b06752a892b6ad38033f253a1cc0a26c3a
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Recycle seed adapter and reacting hydrogen cases
+        run: cargo test --locked -p flowsheet-project --test recycle --test desktop_stress_cases continuation
+      - name: Desktop continuation, checkpoint, and subprocess regression tests
+        run: |
+          cargo test --locked -p thermo-desktop --lib study::
+          cargo test --locked -p thermo-desktop --test study_worker
+          cargo test --locked -p thermo-desktop --test ui ordered_continuation_controls_are_available_only_for_flowsheet_studies
+          cargo test --locked -p thermo-desktop --test ui tools_opens_independent_studies_for_both_workspaces
