@@ -10,8 +10,8 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::SpreadsheetSpec;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    ConnectError, EditHistory, Flowsheet, PortMedium, PortRef, SpecChangeError, StreamId, UnitId,
-    UnitKind, UnitSpec, UnitStatus,
+    ConnectError, EditHistory, Flowsheet, PortMedium, PortRef, RecycleSolver, SpecChangeError,
+    StreamId, UnitId, UnitKind, UnitSpec, UnitStatus,
 };
 use flowsheet_project::{
     ControlValveSizingBasis, CubicVariantChoice, Currency, EditInputs, EnergyStreamResult,
@@ -126,6 +126,7 @@ pub(crate) enum SolveActivity {
 struct ModifiedCache {
     revision: u64,
     package: Option<PackageSelection>,
+    recycle_solver: RecycleSolver,
     feeds: FeedFractions,
     layout: HashMap<UnitId, Pos2>,
     module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
@@ -142,6 +143,7 @@ impl ModifiedCache {
         self.revision == ed.fs.revision()
             && self.units == ed.units
             && self.package == ed.package
+            && self.recycle_solver == ed.recycle_solver
             && self.feeds == ed.feeds
             && self.layout == ed.layout
             && self.module_layout == ed.module_layout
@@ -156,6 +158,7 @@ impl ModifiedCache {
 struct FingerprintCache {
     revision: u64,
     package: Option<PackageSelection>,
+    recycle_solver: RecycleSolver,
     feeds: FeedFractions,
     fingerprints: Fingerprints,
 }
@@ -175,6 +178,8 @@ pub struct Editor {
     pub fs: Flowsheet,
     /// Property package of the project; `None` until a project is created.
     pub package: Option<PackageSelection>,
+    /// Project method used to close material recycles.
+    pub recycle_solver: RecycleSolver,
     /// Feed mole fractions in package component order.
     pub feeds: FeedFractions,
     /// Most recent successful results (check currency before showing them).
@@ -240,6 +245,7 @@ impl Default for Editor {
             project_generation: 0,
             fs: Flowsheet::new(),
             package: None,
+            recycle_solver: RecycleSolver::default(),
             feeds: FeedFractions::new(),
             results: None,
             result_revision: 0,
@@ -710,6 +716,7 @@ impl Editor {
         self.fs = project.flowsheet;
         self.module_layout = project.module_layout;
         self.package = Some(project.package);
+        self.recycle_solver = project.recycle_solver;
         self.feeds = project.feeds;
         self.results = project.results;
         self.inventory_control = project.inventory_control;
@@ -724,6 +731,7 @@ impl Editor {
         Some(Project {
             flowsheet: self.fs.clone(),
             package: self.package.clone()?,
+            recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             layout: self
                 .layout
@@ -881,6 +889,7 @@ impl Editor {
         *self.modified_cache.borrow_mut() = Some(ModifiedCache {
             revision: self.fs.revision(),
             package: self.package.clone(),
+            recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             layout: self.layout.clone(),
             module_layout: self.module_layout.clone(),
@@ -895,11 +904,12 @@ impl Editor {
     }
 
     /// Current input fingerprints (none without a package). Cached on the
-    /// flowsheet revision, the feed compositions and the package.
+    /// flowsheet revision, feed compositions, package and recycle method.
     pub fn fingerprints(&mut self) -> Fingerprints {
         if let Some(c) = &self.fingerprint_cache
             && c.revision == self.fs.revision()
             && c.package == self.package
+            && c.recycle_solver == self.recycle_solver
             && c.feeds == self.feeds
         {
             return c.fingerprints.clone();
@@ -908,10 +918,12 @@ impl Editor {
             Some(p) => self.package_cache.get(p).built.as_ref().ok(),
             None => None,
         };
-        let fingerprints = Fingerprints::compute_prepared(&self.fs, &self.feeds, package);
+        let fingerprints = Fingerprints::compute_prepared(&self.fs, &self.feeds, package)
+            .with_recycle_solver(self.recycle_solver);
         self.fingerprint_cache = Some(FingerprintCache {
             revision: self.fs.revision(),
             package: self.package.clone(),
+            recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             fingerprints: fingerprints.clone(),
         });

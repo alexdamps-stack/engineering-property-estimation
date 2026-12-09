@@ -15,6 +15,7 @@ impl CommandId {
             Self::Analysis(AnalysisAction::Estimate) => "amine mea screening",
             Self::CalculatePhasePlot => "stream phase envelope",
             Self::ColumnCatalog(_) => "column internals",
+            Self::RecycleMethod(_) => "recycle method",
             Self::CopyTable | Self::CopyMessages | Self::CopyEnergyStreams | Self::StreamRows => {
                 "results"
             }

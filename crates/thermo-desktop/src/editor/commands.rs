@@ -1,7 +1,7 @@
 //! Adapter between desktop state and the GUI-independent edit history.
 
 use eframe::egui::{Id, Pos2, Rect, Vec2, pos2};
-use flowsheet_core::{ReactionLibrary, UnitId};
+use flowsheet_core::{ReactionLibrary, RecycleSolver, UnitId};
 use flowsheet_project::{EditInputs, InventoryControlStudy, ProjectClipboard};
 
 use super::{Editor, Selection};
@@ -90,6 +90,7 @@ impl Editor {
         EditInputs {
             flowsheet: self.fs.clone(),
             package: self.package.clone(),
+            recycle_solver: self.recycle_solver,
             feeds: self.feeds.clone(),
             layout: self
                 .layout
@@ -115,6 +116,7 @@ impl Editor {
             self.fs = inputs.flowsheet;
         }
         self.package = inputs.package;
+        self.recycle_solver = inputs.recycle_solver;
         self.feeds = inputs.feeds;
         self.layout = inputs
             .layout
@@ -167,6 +169,17 @@ impl Editor {
         self.edit_infallible(label.into(), group, |inputs| {
             inputs.inventory_control = Some(study);
         });
+    }
+
+    pub(crate) fn set_recycle_solver(&mut self, solver: RecycleSolver) {
+        if self.recycle_solver != solver {
+            self.edit_infallible("recycle method".into(), None, |inputs| {
+                inputs.recycle_solver = solver;
+            });
+            self.cancel_solve();
+            self.last_attempt = None;
+            self.failure = None;
+        }
     }
 
     pub(crate) fn replace_reactions(
@@ -223,7 +236,8 @@ impl Editor {
     fn restore_history(&mut self, inputs: EditInputs) {
         let calculation_changed = !self.fs.same_calculation_inputs(&inputs.flowsheet)
             || self.feeds != inputs.feeds
-            || self.package != inputs.package;
+            || self.package != inputs.package
+            || self.recycle_solver != inputs.recycle_solver;
         let before = calculation_changed.then(|| {
             let fps = self.fingerprints();
             (self.fs.clone(), fps)

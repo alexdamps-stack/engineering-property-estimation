@@ -1,4 +1,4 @@
-use flowsheet_core::{PortRef, ThermalSpec, UnitKind, UnitSpec};
+use flowsheet_core::{PortRef, RecycleSolver, ThermalSpec, UnitKind, UnitSpec};
 use flowsheet_project::{
     CubicVariantChoice, Currency, Project, recycle_demonstration, solve_project,
 };
@@ -12,6 +12,64 @@ fn solve(project: &Project) -> flowsheet_project::ResultSet {
         0,
     )
     .unwrap()
+}
+
+#[test]
+fn recycle_method_defaults_for_legacy_projects_and_round_trips() {
+    let legacy = include_str!("../../../examples/recycle.flowsheet.json");
+    let mut project = Project::from_json(legacy).unwrap();
+    assert_eq!(project.recycle_solver, RecycleSolver::Wegstein);
+    let baseline = solve(&project);
+    project.results = Some(baseline.clone());
+    let mut legacy_result: serde_json::Value =
+        serde_json::from_str(&project.to_json().unwrap()).unwrap();
+    legacy_result["results"]["recycle"]
+        .as_object_mut()
+        .unwrap()
+        .remove("solver");
+    let reopened = Project::from_json(&legacy_result.to_string()).unwrap();
+    let saved = reopened.results.as_ref().unwrap();
+    assert!(saved.recycle.as_ref().unwrap().solver.is_none());
+    let fingerprints = reopened.fingerprints();
+    assert!(
+        saved
+            .units
+            .keys()
+            .all(|id| saved.unit_currency(*id, &fingerprints) == Currency::Current)
+    );
+    project.results = None;
+    for (solver, token) in [
+        (RecycleSolver::DirectSubstitution, "direct_substitution"),
+        (RecycleSolver::Broyden, "broyden"),
+        (RecycleSolver::Wegstein, ""),
+    ] {
+        project.recycle_solver = solver;
+        let saved = project.to_json().unwrap();
+        let record: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            record["recycle_solver"].as_str(),
+            (!token.is_empty()).then_some(token)
+        );
+        let mut loaded = Project::from_json(&saved).unwrap();
+        assert_eq!(loaded.recycle_solver, solver);
+        let fingerprints = loaded.fingerprints();
+        assert_eq!(fingerprints, project.fingerprints());
+        if solver != RecycleSolver::Wegstein {
+            assert!(
+                baseline
+                    .units
+                    .keys()
+                    .all(|id| { baseline.unit_currency(*id, &fingerprints) == Currency::Stale })
+            );
+        }
+        let results = solve(&loaded);
+        let closure = results.recycle.as_ref().unwrap();
+        assert_eq!(closure.solver, Some(solver));
+        assert!(closure.max_scaled_residual <= 1e-10);
+        loaded.results = Some(results);
+        let reopened = Project::from_json(&loaded.to_json().unwrap()).unwrap();
+        assert_eq!(reopened.results, loaded.results);
+    }
 }
 
 #[test]

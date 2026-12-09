@@ -8,8 +8,9 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::heat_transport::size_heat_exchanger;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    Calculation, FeedCompositions, Flowsheet, PortRef, ReactionLibrary, SolveProgress, Stream,
-    StreamId, Unit, UnitId, UnitKind, UnitSpec, UtilityService,
+    Calculation, FeedCompositions, Flowsheet, PortRef, ReactionLibrary, RecycleOptions,
+    RecycleSolver, SolveProgress, Stream, StreamId, Unit, UnitId, UnitKind, UnitSpec,
+    UtilityService,
 };
 use serde::{Deserialize, Serialize};
 use thermo_types::{
@@ -99,6 +100,8 @@ pub struct Project {
     pub flowsheet: Flowsheet,
     /// Default property package and component roster for the project.
     pub package: PackageSelection,
+    /// Method used to close material recycles.
+    pub recycle_solver: RecycleSolver,
     /// Feed mole fractions in package order.
     pub feeds: FeedFractions,
     /// Canvas position (world coordinates) of each unit.
@@ -182,6 +185,8 @@ struct ProjectFile {
     format_version: u64,
     generator: String,
     package: PackageSelection,
+    #[serde(default, skip_serializing_if = "RecycleSolver::is_default")]
+    recycle_solver: RecycleSolver,
     #[serde(default, skip_serializing_if = "ReactionLibraryRecord::is_empty")]
     reaction_library: ReactionLibraryRecord,
     units: Vec<UnitRecord>,
@@ -204,6 +209,7 @@ impl Project {
         Self {
             flowsheet: Flowsheet::new(),
             package,
+            recycle_solver: RecycleSolver::default(),
             feeds: FeedFractions::new(),
             layout: BTreeMap::new(),
             module_layout: BTreeMap::new(),
@@ -248,6 +254,7 @@ impl Project {
             format_version: FORMAT_VERSION,
             generator: concat!("thermo-desktop ", env!("CARGO_PKG_VERSION")).into(),
             package: self.package.clone(),
+            recycle_solver: self.recycle_solver,
             reaction_library,
             units: fs
                 .units()
@@ -571,6 +578,7 @@ impl Project {
         Ok(Self {
             flowsheet,
             package: file.package,
+            recycle_solver: file.recycle_solver,
             feeds,
             layout,
             module_layout,
@@ -609,6 +617,7 @@ impl Project {
     /// Current input fingerprints.
     pub fn fingerprints(&self) -> Fingerprints {
         Fingerprints::compute(&self.flowsheet, &self.feeds, &self.package)
+            .with_recycle_solver(self.recycle_solver)
     }
 
     /// Input problems that depend on the selected package.
@@ -953,7 +962,8 @@ pub(crate) fn solve_with_postprocessing<T>(
         })
         .transpose()?;
     let fingerprints =
-        Fingerprints::compute_prepared(&project.flowsheet, &project.feeds, Some(package));
+        Fingerprints::compute_prepared(&project.flowsheet, &project.feeds, Some(package))
+            .with_recycle_solver(project.recycle_solver);
     let calc = match alternate {
         Some(alternate) => project.flowsheet.solve_with_stream_cutters(
             package.package(),
@@ -961,11 +971,15 @@ pub(crate) fn solve_with_postprocessing<T>(
             &feeds,
             &mut progress,
         ),
-        None => {
-            project
-                .flowsheet
-                .solve_network_with_progress(package.package(), &feeds, &mut progress)
-        }
+        None => project.flowsheet.solve_network_with_recycle_options(
+            package.package(),
+            &feeds,
+            RecycleOptions {
+                method: project.recycle_solver.method(),
+                ..RecycleOptions::default()
+            },
+            &mut progress,
+        ),
     }
     .map_err(|e| SolveFailure {
         unit: e.unit,

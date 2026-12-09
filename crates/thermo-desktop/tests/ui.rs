@@ -2194,6 +2194,58 @@ fn desktop_pi_inventory_study_steps_saves_reopens_and_resumes() {
 }
 
 #[test]
+fn recycle_method_commands_are_keyboard_accessible_and_undoable() {
+    use egui::accesskit::Role;
+    use flowsheet_core::RecycleSolver;
+
+    let mut h = harness(
+        FlowsheetApp::with_recycle_demonstration(),
+        egui::Theme::Light,
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    assert!(
+        statuses(&mut h)
+            .iter()
+            .all(|(_, status)| *status == ItemStatus::Solved)
+    );
+
+    open_menu_path(&mut h, &["Flowsheet", "Recycle method"]);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Broyden")
+        .focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().editor().recycle_solver, RecycleSolver::Broyden);
+    assert!(
+        statuses(&mut h)
+            .iter()
+            .all(|(_, status)| *status == ItemStatus::Stale)
+    );
+
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().recycle_solver, RecycleSolver::Wegstein);
+    key_with_modifiers(&mut h, Key::Y, Modifiers::COMMAND);
+    assert_eq!(h.state().editor().recycle_solver, RecycleSolver::Broyden);
+
+    open_command_search(&mut h);
+    search_for(&mut h, "recycle method");
+    for label in ["Direct substitution", "Wegstein", "Broyden"] {
+        h.get_by_role_and_label(Role::ListItem, label);
+    }
+    search_for(&mut h, "direct substitution");
+    key(&mut h, Key::Enter);
+    assert_eq!(
+        h.state().editor().recycle_solver,
+        RecycleSolver::DirectSubstitution
+    );
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_label_contains("Messages, ").click();
+    h.run();
+    h.get_by_label_contains("Recycle converged with Direct substitution");
+}
+
+#[test]
 fn desktop_recycle_block_places_connects_solves_and_reloads() {
     let mut h = harness(
         FlowsheetApp::with_recycle_demonstration(),
@@ -2257,8 +2309,11 @@ fn desktop_recycle_block_places_connects_solves_and_reloads() {
     let results = h.state().editor().results.as_ref().unwrap();
     let closure = results.recycle.as_ref().unwrap();
     h.get_by_label_contains(&format!(
-        "Recycle converged: {} iterations, max scaled residual {:.2e}; tears [\"S{}\"]",
-        closure.iterations, closure.max_scaled_residual, tear.0
+        "Recycle converged with {} in {} iterations. Max scaled residual {:.2e} on tears [\"S{}\"]",
+        closure.solver.unwrap().label(),
+        closure.iterations,
+        closure.max_scaled_residual,
+        tear.0
     ));
     assert!((results.streams[&tear].molar_flow_mol_s - 100.0).abs() < 1e-7);
 

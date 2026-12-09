@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use flowsheet_core::{Flowsheet, UnitClipboard, UnitId};
+use flowsheet_core::{Flowsheet, RecycleSolver, UnitClipboard, UnitId};
 
 use crate::{FeedFractions, InventoryControlStudy, PackageSelection, UtilityCatalog};
 
@@ -12,6 +12,7 @@ use crate::{FeedFractions, InventoryControlStudy, PackageSelection, UtilityCatal
 pub struct EditInputs {
     pub flowsheet: Flowsheet,
     pub package: Option<PackageSelection>,
+    pub recycle_solver: RecycleSolver,
     pub feeds: FeedFractions,
     pub layout: BTreeMap<UnitId, [f32; 2]>,
     pub module_layout: BTreeMap<UnitId, BTreeMap<u32, [f32; 2]>>,
@@ -91,6 +92,7 @@ mod tests {
         let mut inputs = EditInputs {
             flowsheet: Flowsheet::new(),
             package: None,
+            recycle_solver: RecycleSolver::default(),
             feeds: BTreeMap::new(),
             layout: BTreeMap::new(),
             module_layout: BTreeMap::new(),
