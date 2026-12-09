@@ -41,6 +41,7 @@ mod project;
 mod pump_sizing;
 mod reactor_records;
 mod records;
+mod recycle_study;
 mod results;
 mod spreadsheet_csv;
 mod time;
@@ -94,6 +95,7 @@ pub use project::{
 };
 pub use pump_sizing::{PumpSizingBasis, PumpSizingEstimate};
 pub use records::particles::{DryConstituentRecord, ParticlePopulationRecord};
+pub use recycle_study::{RecycleStudySeed, recycle_study_support, solve_project_with_recycle_seed};
 pub use results::{
     AbsorberProfile, AdjustSolution, AuditResiduals, BalanceSolution, CalciumLoopingPerformance,
     CalciumStagePerformance, CrystallizationPerformance, Currency, DistillationColumnEstimate,

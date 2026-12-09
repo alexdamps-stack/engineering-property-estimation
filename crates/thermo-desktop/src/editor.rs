@@ -728,6 +728,12 @@ impl Editor {
 
     /// The current project, or `None` before a package is chosen.
     pub fn to_project(&self) -> Option<Project> {
+        let mut project = self.study_project()?;
+        project.results = self.result_values().cloned();
+        Some(project)
+    }
+
+    pub(crate) fn study_project(&self) -> Option<Project> {
         Some(Project {
             flowsheet: self.fs.clone(),
             package: self.package.clone()?,
@@ -741,7 +747,7 @@ impl Editor {
                 .collect(),
             module_layout: self.module_layout.clone(),
             display_units: self.units,
-            results: self.result_values().cloned(),
+            results: None,
             inventory_control: self.inventory_control,
             utilities: self.utilities.clone(),
             control_valve_sizing: self.control_valve_sizing.clone(),

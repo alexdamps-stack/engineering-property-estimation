@@ -183,6 +183,7 @@ command_ids! {
     ColumnCatalog(ColumnCatalogAction) => ColumnCatalogAction::ALL,
     Utility(UtilityAction) => UtilityAction::GENERAL,
     InventoryStudy,
+    CaseStudies,
     Shortcuts,
     SymbolReference,
     Units,
@@ -303,6 +304,7 @@ impl CommandId {
             Self::ColumnCatalog(action) => (action.label(), None),
             Self::Utility(action) => (action.label(), None),
             Self::InventoryStudy => ("PI inventory study…", None),
+            Self::CaseStudies => ("Sensitivity and case studies…", None),
             Self::Shortcuts => ("Keyboard shortcuts", cmd(Slash)),
             Self::SymbolReference => ("Symbol reference (ISO 10628)", None),
             Self::Units => ("Units and conventions", None),
@@ -890,6 +892,9 @@ impl Command {
                 }
                 app.inventory_control_open = true;
             }
+            CaseStudies => app
+                .studies
+                .open(app.workspace_tab == WorkspaceTab::Properties),
             Shortcuts | About => {
                 app.command_dialog = Some(CommandDialog::information(self.id, return_focus));
             }

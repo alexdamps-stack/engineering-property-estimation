@@ -910,6 +910,24 @@ pub fn solve_project(
 pub(crate) fn solve_with_postprocessing<T>(
     project: &Project,
     package: &PreparedPackage,
+    progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
+    solved_at_unix_s: u64,
+    postprocess: impl FnOnce(&Calculation, Option<&PreparedPackage>) -> T,
+) -> Result<(ResultSet, T), SolveFailure> {
+    solve_with_seed_and_postprocessing(
+        project,
+        package,
+        None,
+        progress,
+        solved_at_unix_s,
+        postprocess,
+    )
+}
+
+pub(crate) fn solve_with_seed_and_postprocessing<T>(
+    project: &Project,
+    package: &PreparedPackage,
+    seed: Option<&crate::RecycleStudySeed>,
     mut progress: impl FnMut(SolveProgress) -> ControlFlow<()>,
     solved_at_unix_s: u64,
     postprocess: impl FnOnce(&Calculation, Option<&PreparedPackage>) -> T,
@@ -964,20 +982,28 @@ pub(crate) fn solve_with_postprocessing<T>(
     let fingerprints =
         Fingerprints::compute_prepared(&project.flowsheet, &project.feeds, Some(package))
             .with_recycle_solver(project.recycle_solver);
-    let calc = match alternate {
-        Some(alternate) => project.flowsheet.solve_with_stream_cutters(
+    let recycle_options = RecycleOptions {
+        method: project.recycle_solver.method(),
+        ..RecycleOptions::default()
+    };
+    let calc = match (alternate, seed) {
+        (Some(alternate), _) => project.flowsheet.solve_with_stream_cutters(
             package.package(),
             alternate.package(),
             &feeds,
             &mut progress,
         ),
-        None => project.flowsheet.solve_network_with_recycle_options(
+        (None, Some(seed)) => project.flowsheet.solve_recycles(
             package.package(),
             &feeds,
-            RecycleOptions {
-                method: project.recycle_solver.method(),
-                ..RecycleOptions::default()
-            },
+            &seed.guesses(project, package, &mut progress)?,
+            recycle_options,
+            &mut progress,
+        ),
+        (None, None) => project.flowsheet.solve_network_with_recycle_options(
+            package.package(),
+            &feeds,
+            recycle_options,
             &mut progress,
         ),
     }

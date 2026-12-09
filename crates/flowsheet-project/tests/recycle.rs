@@ -1,6 +1,7 @@
 use flowsheet_core::{PortRef, RecycleSolver, ThermalSpec, UnitKind, UnitSpec};
 use flowsheet_project::{
-    CubicVariantChoice, Currency, Project, recycle_demonstration, solve_project,
+    CubicVariantChoice, Currency, Project, demonstration, recycle_demonstration,
+    recycle_study_support, solve_project, solve_project_with_recycle_seed,
 };
 use std::ops::ControlFlow;
 
@@ -12,6 +13,101 @@ fn solve(project: &Project) -> flowsheet_project::ResultSet {
         0,
     )
     .unwrap()
+}
+
+#[test]
+fn continuation_uses_the_previous_tear_and_validates_its_dependencies() {
+    let mut project = recycle_demonstration(CubicVariantChoice::PengRobinson);
+    let package = project.package.prepare().unwrap();
+    let progress = |_| ControlFlow::Continue(());
+    let (cold, seed) =
+        solve_project_with_recycle_seed(&project, &package, None, progress, 1).unwrap();
+    assert_eq!(
+        cold,
+        solve_project(&project, &package, progress, 1).unwrap()
+    );
+    let seed = seed.unwrap();
+    let (warm, _) =
+        solve_project_with_recycle_seed(&project, &package, Some(&seed), progress, 2).unwrap();
+    assert!(warm.recycle.unwrap().iterations < cold.recycle.unwrap().iterations);
+    let cancelled = solve_project_with_recycle_seed(
+        &project,
+        &package,
+        Some(&seed),
+        |_| ControlFlow::Break(()),
+        2,
+    )
+    .unwrap_err();
+    assert!(cancelled.cancelled);
+
+    let another_package = recycle_demonstration(CubicVariantChoice::PengRobinsonBostonMathias);
+    let different = another_package.package.prepare().unwrap();
+    let failure =
+        solve_project_with_recycle_seed(&another_package, &different, Some(&seed), progress, 2)
+            .unwrap_err();
+    assert!(failure.message.contains("different property package"));
+
+    let mut different_mode = project.clone();
+    let heater = different_mode
+        .flowsheet
+        .units()
+        .find(|unit| unit.kind == UnitKind::Heater)
+        .unwrap()
+        .id;
+    different_mode.flowsheet.set_spec(
+        heater,
+        UnitSpec::HeatExchange {
+            thermal: ThermalSpec::Duty(Some(1_000.0)),
+            pressure_drop_pa: 0.0,
+        },
+    );
+    let failure =
+        solve_project_with_recycle_seed(&different_mode, &package, Some(&seed), progress, 2)
+            .unwrap_err();
+    assert!(failure.message.contains("process dependencies"));
+
+    let tear = *project.flowsheet.automatic_tears().first().unwrap();
+    let connection = project.flowsheet.disconnect(tear).unwrap();
+    let block = project.flowsheet.add_unit(UnitKind::RecycleBlock);
+    project
+        .flowsheet
+        .connect(connection.from, PortRef::new(block, 0))
+        .unwrap();
+    project
+        .flowsheet
+        .connect(PortRef::new(block, 1), connection.to)
+        .unwrap();
+    let failure =
+        solve_project_with_recycle_seed(&project, &package, Some(&seed), progress, 2).unwrap_err();
+    assert!(failure.message.contains("tear layout"));
+}
+
+#[test]
+fn continuation_reports_ineligible_project_configurations() {
+    let acyclic = demonstration(CubicVariantChoice::PengRobinson);
+    assert!(
+        recycle_study_support(&acyclic)
+            .unwrap_err()
+            .contains("material recycle")
+    );
+
+    let particles = Project::from_json(include_str!(
+        "../../../examples/stress-tests/calcium-looping-explicit-standard.flowsheet.json"
+    ))
+    .unwrap();
+    assert!(
+        recycle_study_support(&particles)
+            .unwrap_err()
+            .contains("particle tear")
+    );
+
+    let mut project = recycle_demonstration(CubicVariantChoice::PengRobinson);
+    project.flowsheet.add_unit(UnitKind::StreamCutter);
+    assert!(
+        recycle_study_support(&project)
+            .unwrap_err()
+            .contains("stream cutters")
+    );
 }
 
 #[test]

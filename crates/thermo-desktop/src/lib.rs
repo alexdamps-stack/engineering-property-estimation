@@ -34,6 +34,8 @@ mod property_analysis;
 mod solve;
 mod stream_overlay;
 mod stream_phase;
+#[doc(hidden)]
+pub mod study;
 pub mod symbols;
 mod ui_style;
 pub mod units;

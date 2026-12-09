@@ -12,8 +12,10 @@ use flowsheet_core::{
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::reactor_records::LegacyReactorSpec;
-use crate::records::{CellRecord, KindRecord, SpecRecord};
+use crate::reactor_records::{LegacyReactorSpec, ReactionLibraryRecord};
+use crate::records::{
+    CellRecord, KindRecord, PressureRecord, SimpleLogicalRecord, SpecRecord, ThermalRecord,
+};
 use crate::{FeedFractions, PackageSelection, PreparedPackage, Provenance};
 
 /// 64-bit FNV-1a digest of a canonical input description. It detects
@@ -269,6 +271,71 @@ pub(crate) fn package_fingerprint(package: &PackageSelection, prov: &Provenance)
     let text = serde_json::to_string(&(package, prov.fingerprint_identity()))
         .expect("serializable selection");
     Fnv::new().field("package").field(&text).finish()
+}
+
+/// Dependency identity for a starting guess. Preserve references, operating
+/// modes and unset inputs while allowing the study's scalar edits.
+pub(crate) fn recycle_study_layout(fs: &Flowsheet, tears: &BTreeSet<StreamId>) -> Fingerprint {
+    let mut h = Fnv::new();
+    h.field("ordered-recycle-study-v1").field(
+        &serde_json::to_string(&ReactionLibraryRecord::from(fs.reactions()))
+            .expect("serializable reaction library"),
+    );
+    for unit in fs.units() {
+        let mut spec = SpecRecord::from(&unit.spec);
+        let clear_value = |slot: &mut Option<f64>| {
+            if let Some(value) = slot {
+                *value = 0.0;
+            }
+        };
+        match &mut spec {
+            SpecRecord::Feed {
+                temperature_k,
+                pressure_pa,
+                molar_flow_mol_s,
+            } => {
+                for slot in [temperature_k, pressure_pa, molar_flow_mol_s] {
+                    clear_value(slot);
+                }
+            }
+            SpecRecord::HeatExchange {
+                thermal: ThermalRecord::OutletTemperatureK(value) | ThermalRecord::DutyW(value),
+                ..
+            }
+            | SpecRecord::Separator {
+                thermal: ThermalRecord::OutletTemperatureK(value) | ThermalRecord::DutyW(value),
+                ..
+            }
+            | SpecRecord::Valve {
+                pressure: PressureRecord::OutletPressurePa(value),
+            }
+            | SpecRecord::Splitter {
+                fraction_to_first: value,
+            } => clear_value(value),
+            SpecRecord::SimpleLogical {
+                unit: SimpleLogicalRecord::ComponentSplitter { overhead_recovery },
+            } => overhead_recovery
+                .values_mut()
+                .for_each(|value| *value = 0.0),
+            _ => {}
+        }
+        h.field("unit")
+            .number(unit.id.0)
+            .field(&serde_json::to_string(&KindRecord::from(unit.kind)).expect("serializable kind"))
+            .field(&serde_json::to_string(&spec).expect("serializable specification"));
+    }
+    for stream in fs.streams() {
+        h.field("stream")
+            .number(stream.id.0)
+            .number(stream.from.unit.0)
+            .number(stream.from.port as u64)
+            .number(stream.to.unit.0)
+            .number(stream.to.port as u64);
+    }
+    for id in tears {
+        h.field("tear").number(id.0);
+    }
+    h.finish()
 }
 
 struct InputNode {
