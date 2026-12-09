@@ -335,9 +335,7 @@ impl StageCascade {
 
     /// MESH residuals of every stage with `props[j]` evaluated at stage `j`.
     pub fn residuals(&self, props: &[StageProperties]) -> Result<Vec<StageResiduals>, String> {
-        let c = self.components()?;
-        self.validate(c)?;
-        self.check_properties(props, c)?;
+        let c = self.validate_with_properties(props)?;
         let n = self.len();
         Ok((0..n)
             .map(|j| {
@@ -361,21 +359,50 @@ impl StageCascade {
                         eta * props[j].k[i] * s.x[i] + (1.0 - eta) * entering - s.y[i]
                     })
                     .collect();
-                let energy_w = above.map_or(0.0, |(a, p)| a.liquid_mol_s * p.liquid_enthalpy_j_mol)
-                    + below.map_or(0.0, |(b, p)| b.vapor_mol_s * p.vapor_enthalpy_j_mol)
-                    + feed_h
-                    + s.duty_w
-                    - s.liquid_out_mol_s() * props[j].liquid_enthalpy_j_mol
-                    - s.vapor_out_mol_s() * props[j].vapor_enthalpy_j_mol;
                 StageResiduals {
                     component_mol_s,
                     equilibrium,
                     liquid_summation: s.x.iter().sum::<f64>() - 1.0,
                     vapor_summation: s.y.iter().sum::<f64>() - 1.0,
-                    energy_w,
+                    energy_w: self.energy_residual_with_feed(props, j, feed_h),
                 }
             })
             .collect())
+    }
+
+    pub(super) fn validate_with_properties(
+        &self,
+        props: &[StageProperties],
+    ) -> Result<usize, String> {
+        let components = self.components()?;
+        self.validate(components)?;
+        self.check_properties(props, components)?;
+        Ok(components)
+    }
+
+    /// Energy balance of one zero-based stage in an already validated cascade.
+    pub(super) fn energy_residual(&self, props: &[StageProperties], j: usize) -> f64 {
+        let feed_h = self
+            .feeds
+            .iter()
+            .filter(|feed| feed.stage == j + 1)
+            .fold(0.0, |h, feed| {
+                h + feed.molar_flow_mol_s * feed.molar_enthalpy_j_mol
+            });
+        self.energy_residual_with_feed(props, j, feed_h)
+    }
+
+    fn energy_residual_with_feed(&self, props: &[StageProperties], j: usize, feed_h: f64) -> f64 {
+        let s = &self.stages[j];
+        let above = j.checked_sub(1).map_or(0.0, |i| {
+            self.stages[i].liquid_mol_s * props[i].liquid_enthalpy_j_mol
+        });
+        let below = self.stages.get(j + 1).map_or(0.0, |stage| {
+            stage.vapor_mol_s * props[j + 1].vapor_enthalpy_j_mol
+        });
+        above + below + feed_h + s.duty_w
+            - s.liquid_out_mol_s() * props[j].liquid_enthalpy_j_mol
+            - s.vapor_out_mol_s() * props[j].vapor_enthalpy_j_mol
     }
 
     /// Overall balance around the cascade. Its residuals equal the sums of

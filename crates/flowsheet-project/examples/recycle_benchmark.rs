@@ -1,6 +1,7 @@
 //! Measure the A10 recycle and its acyclic control, A8 and two standalone columns.
 mod solver_cases;
 
+use flowsheet_core::units::columns::MAX_DISTILLATION_INTERNAL_STAGES;
 use flowsheet_core::{PortRef, RecycleOptions, RecycleSolver, ThermalSpec, UnitKind, UnitSpec};
 use flowsheet_project::{CubicVariantChoice, Project, recycle_demonstration, solve_project};
 use property_packages::{
@@ -116,9 +117,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("a8") => {
             flowsheet_project::demonstration(CubicVariantChoice::PengRobinsonBostonMathias)
         }
-        Some("distillation") => solver_cases::distillation(),
+        Some("distillation") => solver_cases::distillation(6),
+        Some("distillation-long") => solver_cases::distillation(MAX_DISTILLATION_INTERNAL_STAGES),
         Some("rate-based") => solver_cases::rate_based(),
-        _ => return Err("expected recycle, acyclic, a8, distillation, or rate-based".into()),
+        _ => {
+            return Err(
+                "expected recycle, acyclic, a8, distillation, distillation-long, or rate-based"
+                    .into(),
+            );
+        }
     };
     project.recycle_solver = match std::env::var("RECYCLE_BENCHMARK_METHOD").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("wegstein") => RecycleSolver::Wegstein,
