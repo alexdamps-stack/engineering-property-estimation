@@ -20,7 +20,9 @@ use crate::canvas;
 use crate::canvas_dialog::{CanvasDialog, CanvasDialogOutcome};
 use crate::component_editor::ComponentEditor;
 use crate::dialog_focus;
-use crate::editor::{Arrangement, Editor, Selection, SolveActivity};
+use crate::editor::{
+    ActionFeedback, Arrangement, Editor, FeedbackAction, Selection, SolveActivity,
+};
 use crate::inventory_control;
 use crate::menu_bar::{self, Menu};
 use crate::model_builder::ModelBuilder;
@@ -91,8 +93,9 @@ pub struct FlowsheetApp {
     focus_inspector: bool,
     message_filter: panels::MessageFilter,
     diagnostic_notice: Option<panels::Message>,
-    project_feedback: Option<ProjectFeedback>,
-    announcement: Option<StatusAnnouncement>,
+    project_feedback: Vec<ActionFeedback>,
+    feedback_announcement: Option<FeedbackAction>,
+    solve_announcement: Option<SolveActivity>,
     reveal_target: Option<Selection>,
     workspace_tab: WorkspaceTab,
     project_setup: Option<ProjectSetup>,
@@ -131,16 +134,6 @@ pub struct FlowsheetApp {
     zoom_draft: Option<String>,
 }
 
-struct ProjectFeedback {
-    message: String,
-    is_error: bool,
-}
-
-enum StatusAnnouncement {
-    Feedback,
-    Solve(SolveActivity),
-}
-
 impl FlowsheetApp {
     /// Starts with the demonstration flowsheet loaded.
     pub fn with_demonstration() -> Self {
@@ -163,7 +156,7 @@ impl FlowsheetApp {
     pub fn with_file(path: PathBuf) -> Self {
         let mut app = Self::default();
         if let Err(error) = app.editor.open_path(&path) {
-            app.show_project_error(error);
+            app.set_project_feedback(FeedbackAction::Open, error, true);
         }
         app
     }
@@ -229,8 +222,7 @@ impl FlowsheetApp {
     fn perform(&mut self, action: Pending) {
         match action {
             Pending::CreateProject(package) => {
-                self.project_feedback = None;
-                self.announcement = None;
+                self.clear_project_feedback();
                 self.reaction_editor = panels::ReactionEditor::default();
                 self.editor.new_project(package);
                 self.editor.units = self.preferences.units.default_set;
@@ -256,8 +248,7 @@ impl FlowsheetApp {
     fn open_project_path(&mut self, path: &Path) {
         match self.editor.open_path(path) {
             Ok(()) => {
-                self.project_feedback = None;
-                self.announcement = None;
+                self.clear_project_feedback();
                 self.collect_editor_feedback();
                 self.reaction_editor = panels::ReactionEditor::default();
                 self.project_setup = None;
@@ -266,66 +257,85 @@ impl FlowsheetApp {
                 self.model_builder = None;
                 self.workspace_tab = WorkspaceTab::Flowsheet;
             }
-            Err(error) => self.show_project_error(error),
+            Err(error) => self.set_project_feedback(FeedbackAction::Open, error, true),
         }
     }
 
-    fn show_project_error(&mut self, message: String) {
-        self.set_project_feedback(message, true);
+    fn clear_project_feedback(&mut self) {
+        self.project_feedback.clear();
+        self.feedback_announcement = None;
+        self.solve_announcement = None;
     }
 
-    fn set_project_feedback(&mut self, message: String, is_error: bool) {
-        self.project_feedback = Some(ProjectFeedback { message, is_error });
-        self.announcement = Some(StatusAnnouncement::Feedback);
+    fn set_project_feedback(&mut self, action: FeedbackAction, message: String, is_error: bool) {
+        self.project_feedback.retain(|entry| entry.action != action);
+        self.project_feedback.push(ActionFeedback {
+            action,
+            message,
+            is_error,
+        });
+        self.feedback_announcement = Some(action);
     }
 
     fn collect_editor_feedback(&mut self) {
         if let Some(message) = self.editor.status.take() {
-            self.set_project_feedback(message, false);
+            self.set_project_feedback(FeedbackAction::General, message, false);
+        }
+        for feedback in std::mem::take(&mut self.editor.action_feedback) {
+            self.set_project_feedback(feedback.action, feedback.message, feedback.is_error);
         }
         if let Some(activity) = self.editor.solve_activity.take() {
-            self.announcement = Some(StatusAnnouncement::Solve(activity));
+            self.solve_announcement = Some(activity);
         }
     }
 
-    fn announce_status(&self, ui: &Ui) {
-        let label = match self.announcement {
-            Some(StatusAnnouncement::Feedback) => self
-                .project_feedback
-                .as_ref()
-                .map_or("", |feedback| feedback.message.as_str()),
-            Some(StatusAnnouncement::Solve(activity)) => match activity {
-                SolveActivity::Started => "Solving flowsheet.",
-                SolveActivity::Solved => "Flowsheet solved.",
-                SolveActivity::Cancelled => "Solve cancelled.",
-                SolveActivity::Failed => "Solve failed. See Messages for details.",
-                SolveActivity::FailedAfterUnitRemoval => "Solve failed on a unit that was removed.",
-            },
-            None => "",
+    fn announce_status(&mut self, ui: &Ui) {
+        let attempt = self.solve_announcement;
+        let inputs = matches!(attempt, Some(SolveActivity::Solved | SolveActivity::Failed))
+            .then(|| self.editor.fingerprints());
+        let label = match attempt {
+            Some(SolveActivity::Started) => "Solving flowsheet.",
+            Some(SolveActivity::Solved)
+                if self.editor.last_attempt != inputs.as_ref().map(|fps| fps.combined()) =>
+            {
+                "Inputs changed since the last successful solve."
+            }
+            Some(SolveActivity::Solved) => "Flowsheet solved.",
+            Some(SolveActivity::Cancelled) => "Solve cancelled.",
+            Some(SolveActivity::Failed)
+                if self
+                    .editor
+                    .failure
+                    .as_ref()
+                    .zip(inputs.as_ref())
+                    .is_some_and(|(f, fps)| f.currency(fps) == Currency::Stale) =>
+            {
+                "Inputs changed since the earlier failed solve. See Messages for details."
+            }
+            Some(SolveActivity::Failed) if self.editor.failure.is_some() => {
+                "Solve failed. See Messages for details."
+            }
+            Some(SolveActivity::FailedAfterUnitRemoval) => {
+                "Solve failed on a unit that was removed."
+            }
+            Some(SolveActivity::Failed) | None => "",
         };
-        let live = if matches!(self.announcement, Some(StatusAnnouncement::Feedback))
-            && self
-                .project_feedback
-                .as_ref()
-                .is_some_and(|feedback| feedback.is_error)
-        {
-            Live::Assertive
-        } else {
-            Live::Polite
-        };
-        // Keep one live node across workspaces. Progress and recycle iterations
-        // can update the visual status bar without generating live events.
-        let id = ui.make_persistent_id("application_status");
-        ui.interact(
-            egui::Rect::from_min_size(ui.max_rect().left_bottom(), egui::Vec2::ZERO),
-            id,
-            egui::Sense::hover(),
-        );
-        ui.ctx().accesskit_node_builder(id, |node| {
-            node.set_role(Role::Status);
-            node.set_live(live);
-            node.set_label(label);
-        });
+        // Progress and recycle iterations leave the solve live node unchanged.
+        live_status(ui, "application_status", label, Live::Polite);
+        let feedback = self
+            .project_feedback
+            .iter()
+            .find(|entry| Some(entry.action) == self.feedback_announcement);
+        match feedback {
+            Some(entry) if entry.is_error => live_status(
+                ui,
+                "action_status",
+                &format!("Error. {}", entry.message),
+                Live::Assertive,
+            ),
+            Some(entry) => live_status(ui, "action_status", &entry.message, Live::Polite),
+            None => live_status(ui, "action_status", "", Live::Polite),
+        }
     }
 
     /// Saves to the current file, or asks for one. Returns `true` if saved.
@@ -333,8 +343,10 @@ impl FlowsheetApp {
         let has_source_draft = self.has_source_draft();
         let ed = &mut self.editor;
         if ed.package.is_none() {
-            self.show_project_error(
+            self.set_project_feedback(
+                FeedbackAction::Save,
                 "Choose a property package in Properties before saving.".into(),
+                true,
             );
             return false;
         }
@@ -355,14 +367,27 @@ impl FlowsheetApp {
                 if has_source_draft {
                     message.push_str("\nIn the model builder, choose Save to module library to save the source draft, then save the project again.");
                 }
-                self.set_project_feedback(message, false);
+                self.set_project_feedback(FeedbackAction::Save, message, false);
                 true
             }
             Err(error) => {
-                self.show_project_error(error);
+                self.set_project_feedback(FeedbackAction::Save, error, true);
                 false
             }
         }
+    }
+
+    fn export_stream_table(&mut self, path: &Path, separator: char) {
+        let csv = panels::stream_table_export(&mut self.editor, separator);
+        let result = flowsheet_project::write_atomically(path, csv.as_bytes());
+        self.set_project_feedback(
+            FeedbackAction::ExportStreamTable,
+            match &result {
+                Ok(()) => format!("Stream table exported to {}.", path.display()),
+                Err(error) => format!("Could not export stream table. {error}"),
+            },
+            result.is_err(),
+        );
     }
 
     /// Whether a modal dialog is open.
@@ -515,12 +540,15 @@ impl eframe::App for FlowsheetApp {
         }
         Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         self.collect_editor_feedback();
-        if let Some(feedback) = &self.project_feedback {
-            let dismiss = Panel::bottom("project_feedback")
-                .show(ui, |ui| project_feedback(ui, feedback))
+        if !self.project_feedback.is_empty() {
+            let dismissed = Panel::bottom("project_feedback")
+                .show(ui, |ui| project_feedback(ui, &self.project_feedback))
                 .inner;
-            if dismiss {
-                self.project_feedback = None;
+            if let Some(action) = dismissed {
+                self.project_feedback.retain(|entry| entry.action != action);
+                if self.feedback_announcement == Some(action) {
+                    self.feedback_announcement = None;
+                }
             }
         }
         let builder_return_focus =
@@ -665,7 +693,7 @@ impl eframe::App for FlowsheetApp {
         {
             self.editor.auto_solve_if_due(Some(ctx.clone()));
         }
-        if self.editor.status.is_some() {
+        if self.editor.status.is_some() || !self.editor.action_feedback.is_empty() {
             ctx.request_repaint();
         }
         self.collect_editor_feedback();
@@ -1050,8 +1078,19 @@ impl FlowsheetApp {
         let enabled = !self.dialog_open()
             && !self.editing_project_properties()
             && (self.workspace_tab == WorkspaceTab::Flowsheet || self.model_editor.is_none());
+        let show_count_scope = self.project_feedback.iter().any(|entry| entry.is_error);
+        let cancelled = matches!(self.solve_announcement, Some(SolveActivity::Cancelled));
         if let Some(severity) = Panel::bottom("status_bar")
-            .show(ui, |ui| status_bar(ui, &mut self.editor, counts, enabled))
+            .show(ui, |ui| {
+                status_bar(
+                    ui,
+                    &mut self.editor,
+                    counts,
+                    enabled,
+                    show_count_scope,
+                    cancelled,
+                )
+            })
             .inner
         {
             self.select_workspace_tab(WorkspaceTab::Flowsheet);
@@ -1171,7 +1210,7 @@ impl FlowsheetApp {
                 );
                 if let Some(error) = connection_error {
                     self.editor.status = None;
-                    self.show_project_error(error);
+                    self.set_project_feedback(FeedbackAction::Connect, error, true);
                 }
                 commands::canvas_menu(self, &response, menu, dialog_open);
                 response
@@ -1432,7 +1471,39 @@ impl FlowsheetApp {
     }
 }
 
-fn project_feedback(ui: &mut Ui, feedback: &ProjectFeedback) -> bool {
+fn live_status(ui: &Ui, name: &str, label: &str, live: Live) {
+    let id = ui.make_persistent_id(name);
+    ui.interact(
+        egui::Rect::from_min_size(ui.max_rect().left_bottom(), egui::Vec2::ZERO),
+        id,
+        egui::Sense::hover(),
+    );
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(Role::Status);
+        node.set_live(live);
+        node.set_label(label);
+    });
+}
+
+fn project_feedback(ui: &mut Ui, entries: &[ActionFeedback]) -> Option<FeedbackAction> {
+    let max_height = (ui.ctx().content_rect().height() * 0.26).max(28.0);
+    if let [feedback] = entries {
+        return feedback_entry(ui, feedback, Some(max_height)).then_some(feedback.action);
+    }
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            entries.iter().rev().find_map(|feedback| {
+                ui.push_id(feedback.action, |ui| {
+                    feedback_entry(ui, feedback, None).then_some(feedback.action)
+                })
+                .inner
+            })
+        })
+        .inner
+}
+
+fn feedback_entry(ui: &mut Ui, feedback: &ActionFeedback, max_height: Option<f32>) -> bool {
     let theme = Theme::for_ui(ui);
     let dismiss = ui
         .horizontal_wrapped(|ui| {
@@ -1443,32 +1514,48 @@ fn project_feedback(ui: &mut Ui, feedback: &ProjectFeedback) -> bool {
             });
             let dismiss = ui
                 .button("Dismiss")
-                .accessible_name("Dismiss project feedback");
+                .accessible_name(if max_height.is_some() {
+                    "Dismiss project feedback".into()
+                } else {
+                    format!("Dismiss feedback for {}", feedback.action.label())
+                });
             theme.focus_outline(ui, &dismiss, -2.0);
             dismiss.clicked()
         })
         .inner;
-    egui::ScrollArea::vertical()
-        .id_salt(&feedback.message)
-        .max_height((ui.ctx().content_rect().height() * 0.26).max(28.0))
-        .show_viewport(ui, |ui, viewport| {
-            let message = ui.add(
-                egui::Label::new(&feedback.message)
-                    .wrap()
-                    .selectable(true)
-                    .sense(egui::Sense::focusable_noninteractive()),
-            );
-            if message.has_focus() {
-                let pages = ui.input_mut(|input| {
-                    input.count_and_consume_key(Modifiers::NONE, Key::PageUp) as f32
-                        - input.count_and_consume_key(Modifiers::NONE, Key::PageDown) as f32
-                });
-                if pages != 0.0 {
-                    ui.scroll_with_delta(vec2(0.0, pages * viewport.height() * 0.8));
-                }
-            }
-        });
+    let message = |ui: &mut Ui, height| {
+        let response = ui.add(
+            egui::Label::new(&feedback.message)
+                .wrap()
+                .selectable(true)
+                .sense(egui::Sense::focusable_noninteractive()),
+        );
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        if response.has_focus() {
+            scroll_feedback(ui, height);
+        }
+    };
+    if let Some(max_height) = max_height {
+        egui::ScrollArea::vertical()
+            .id_salt(&feedback.message)
+            .max_height(max_height)
+            .show_viewport(ui, |ui, viewport| message(ui, viewport.height()));
+    } else {
+        message(ui, ui.clip_rect().height());
+    }
     dismiss
+}
+
+fn scroll_feedback(ui: &Ui, height: f32) {
+    let pages = ui.input_mut(|input| {
+        input.count_and_consume_key(Modifiers::NONE, Key::PageUp) as f32
+            - input.count_and_consume_key(Modifiers::NONE, Key::PageDown) as f32
+    });
+    if pages != 0.0 {
+        ui.scroll_with_delta(vec2(0.0, pages * height * 0.8));
+    }
 }
 
 fn status_bar(
@@ -1476,11 +1563,13 @@ fn status_bar(
     ed: &mut Editor,
     counts: panels::MessageCounts,
     messages_enabled: bool,
+    show_count_scope: bool,
+    cancelled: bool,
 ) -> Option<panels::MessageSeverity> {
     let theme = Theme::for_ui(ui);
     let fps = ed.fingerprints();
     let failure = ed.failure.as_ref();
-    let failed = failure.is_some_and(|f| f.inputs == fps.combined());
+    let failed = failure.is_some_and(|f| f.currency(&fps) == Currency::Current);
     let status = if ed
         .package
         .as_ref()
@@ -1544,9 +1633,17 @@ fn status_bar(
                         .color(color),
                 ),
             )
-            .accessible_name(format!("Show {name}"));
+            .accessible_name(format!("Show {name} in Messages"));
         theme.focus_outline(ui, &link, -2.0);
-        link.on_hover_text(name).clicked().then_some(severity)
+        link.on_hover_text(format!("{name} in Messages"))
+            .clicked()
+            .then_some(severity)
+    };
+    let cancel_note = |ui: &mut Ui| {
+        if cancelled {
+            ui.label("Solve cancelled")
+                .on_hover_text("Press F5 to solve again.");
+        }
     };
     if ui_style::short_workspace(ui) {
         ui.spacing_mut().interact_size.y = 22.0;
@@ -1558,6 +1655,9 @@ fn status_bar(
                         let count = label.split_whitespace().next().unwrap_or(&label);
                         selected = count_link(ui, severity, count, &name).or(selected);
                     }
+                    if show_count_scope {
+                        ui.label(RichText::new("Messages").small());
+                    }
                     ui.separator();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.label(RichText::new(model).small())
@@ -1566,6 +1666,7 @@ fn status_bar(
                         if let Some(timestamp) = timestamp {
                             label.on_hover_text(timestamp);
                         }
+                        cancel_note(ui);
                     });
                     selected
                 })
@@ -1577,10 +1678,14 @@ fn status_bar(
         ui.label(RichText::new(format!("Default package · {model}")).small());
         ui.separator();
         ui.label(status);
+        cancel_note(ui);
         if let Some(timestamp) = timestamp {
             ui.label(RichText::new(timestamp).small());
         }
         let mut selected = None;
+        if show_count_scope {
+            ui.label(RichText::new("Messages").small());
+        }
         for (severity, label, name) in counts.groups() {
             selected = count_link(ui, severity, &label, &name).or(selected);
         }

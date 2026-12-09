@@ -748,16 +748,7 @@ impl Command {
                     .save_file()
                 {
                     let preferred = app.editor.display().decimal().csv_separator();
-                    let csv = panels::stream_table_export(
-                        &mut app.editor,
-                        separator.character(preferred),
-                    );
-                    app.editor.status = Some(
-                        match flowsheet_project::write_atomically(&path, csv.as_bytes()) {
-                            Ok(()) => format!("Stream table exported to {}.", path.display()),
-                            Err(error) => format!("Could not export stream table. {error}"),
-                        },
-                    );
+                    app.export_stream_table(&path, separator.character(preferred));
                     ctx.request_repaint();
                 }
             }

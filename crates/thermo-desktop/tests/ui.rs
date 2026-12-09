@@ -1178,6 +1178,43 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
         ed.utilities.assignment(id),
         UtilityAssignment::Profile(profile)
     );
+    // A profile may no longer agree with the stream service when an action
+    // is submitted. The catalog rejection reaches the shared error strip.
+    h.state_mut()
+        .editor_mut()
+        .fs
+        .set_stream_utility(id, Some(UtilityService::SteamMp));
+    h.run();
+    dropdown_trigger(&h, "Service").click_accesskit();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "MP steam")
+        .click_accesskit();
+    h.run();
+    let message = "clear the explicit utility profile before changing the service";
+    feedback_text(&h, message);
+    let error = h.get(By::new().role(Role::Status).label_contains("Error."));
+    assert!(
+        error
+            .accesskit_node()
+            .data()
+            .label()
+            .unwrap()
+            .contains(message)
+    );
+    assert_eq!(
+        error.accesskit_node().data().live(),
+        Some(egui::accesskit::Live::Assertive)
+    );
+    h.get_by_role_and_label(
+        Role::Button,
+        &format!("Dismiss feedback for {id} utility service"),
+    )
+    .click_accesskit();
+    h.state_mut()
+        .editor_mut()
+        .fs
+        .set_stream_utility(id, Some(UtilityService::SteamLp));
+    h.run();
     let path = std::env::temp_dir().join(format!(
         "thermo-utility-profile-{}.json",
         std::process::id()
@@ -2728,6 +2765,53 @@ fn feedback_text(h: &Harness<FlowsheetApp>, text: &str) {
             .role(egui::accesskit::Role::Label)
             .label_contains(text),
     );
+}
+
+#[test]
+fn failed_save_survives_solving_cancelling_and_completing() {
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let path = std::env::temp_dir().join(format!(
+        "thermo-save-during-solve-{}.json",
+        std::process::id()
+    ));
+    let mut app = FlowsheetApp::with_demonstration();
+    app.editor_mut().save_to(&path).unwrap();
+    app.editor_mut().status = None;
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let mut h = harness(app, egui::Theme::Light);
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    let check_failure = |h: &Harness<FlowsheetApp>| {
+        feedback_text(h, "Saving failed:");
+        let error = h.get(
+            By::new()
+                .role(Role::Status)
+                .label_contains("Error. Saving failed:"),
+        );
+        assert_eq!(error.accesskit_node().data().live(), Some(Live::Assertive));
+    };
+    check_failure(&h);
+    let hold = start_held_solve(&mut h);
+    h.run();
+    let solving = h.get_by_role_and_label(Role::Status, "Solving flowsheet.");
+    assert_eq!(solving.accesskit_node().data().live(), Some(Live::Polite));
+    check_failure(&h);
+    key(&mut h, Key::Escape);
+    drop(hold);
+    h.get_by_role_and_label(Role::Status, "Solve cancelled.");
+    check_failure(&h);
+    key(&mut h, Key::F5);
+    finish_solve(&mut h);
+    h.get_by_role_and_label(Role::Status, "Flowsheet solved.");
+    check_failure(&h);
+
+    std::fs::remove_dir(&path).unwrap();
+    key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
+    feedback_text(&h, "Project saved to");
+    assert!(h.query_by_label_contains("Saving failed:").is_none());
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -8059,6 +8143,19 @@ fn spreadsheet_imports_csv_and_fixed_input_then_exports_via_set_and_csv() {
     );
     assert_eq!(std::fs::read(&output).unwrap(), b"0.01,300,3\r\n");
     std::fs::remove_file(output).unwrap();
+    h.run();
+    feedback_text(
+        &h,
+        "Solve to update the spreadsheet's stream values before exporting.",
+    );
+    let error = h.get_by_role_and_label(
+        egui::accesskit::Role::Status,
+        "Error. Solve to update the spreadsheet's stream values before exporting.",
+    );
+    assert_eq!(
+        error.accesskit_node().data().live(),
+        Some(egui::accesskit::Live::Assertive)
+    );
 }
 
 #[test]
@@ -15300,7 +15397,8 @@ fn shared_live_status_announces_solve_and_feedback_without_taking_focus() {
 
     h.state_mut().editor_mut().status = Some("Project components updated.".into());
     h.run();
-    check(&h, "Project components updated.", "Properties");
+    h.get_by_role_and_label(Role::Status, "Project components updated.");
+    check(&h, "Solve failed. See Messages for details.", "Properties");
     h.get_by_role_and_label(Role::Button, "Dismiss project feedback");
 }
 
@@ -16819,6 +16917,12 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
     h.get_by_label("Unsolved");
     h.get_by_label("Default package · PR-BM");
     let valve = unit_of_kind(&h, UnitKind::Valve);
+    let UnitSpec::Valve {
+        pressure: PressureSpec::OutletPressure(Some(original_pressure)),
+    } = h.state().editor().fs.unit(valve).unwrap().spec
+    else {
+        panic!("expected an outlet pressure");
+    };
     h.get_by_role_and_label(Role::Button, "Results").click();
     h.run();
     h.get_by_role_and_label(Role::Tab, "Properties").click();
@@ -16860,7 +16964,7 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
     finish_solve(&mut h);
     h.get(By::new().role(Role::Label).label_contains("Solve failed"));
     h.get_by_label_contains("Last attempt (this session)");
-    h.get_by_label("Show 1 error").focus();
+    h.get_by_label("Show 1 error in Messages").focus();
     h.run();
     key(&mut h, Key::Enter);
     assert!(h.get_by_label_contains("Messages, ").is_focused());
@@ -16869,6 +16973,27 @@ fn shared_status_tracks_solve_currency_and_reopens_existing_diagnostics() {
     h.run();
     key(&mut h, Key::Enter);
     assert_eq!(h.state().editor().selection, Some(Selection::Unit(valve)));
+    h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
+        .focus();
+    h.run();
+    key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text(format!("{original_pressure} Pa")));
+    key(&mut h, Key::Enter);
+    h.get_by_label("Solved · Current");
+    h.get_by_label("Show 0 errors in Messages");
+    h.get_by_label_contains("Earlier failed solve (this session)");
+    h.get_by_role_and_label(
+        Role::Status,
+        "Inputs changed since the earlier failed solve. See Messages for details.",
+    );
+    h.get_by_label_contains("Earlier attempt · Solve failed:");
+    h.get_by_role_and_label(Role::Button, "Copy")
+        .click_accesskit();
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text)
+            if text.contains("Error\tEarlier attempt\tSolve failed:"))
+    }));
     h.state_mut().editor_mut().load_project(project);
     h.run();
     h.get_by_label("Solved · Current");
@@ -17655,6 +17780,7 @@ fn severity_counts_open_matching_messages_and_filters_can_be_combined() {
         .unwrap()
         .warnings
         .push("Count this warning".into());
+    let disconnected = ed.add_unit_at(UnitKind::Product, Pos2::ZERO);
     ed.failure = Some(Failure {
         unit: None,
         field: None,
@@ -17664,7 +17790,6 @@ fn severity_counts_open_matching_messages_and_filters_can_be_combined() {
         inputs: ed.fingerprints().combined(),
         completed_at_unix_s: None,
     });
-    let disconnected = ed.add_unit_at(UnitKind::Product, Pos2::ZERO);
     let missing = format!("{}: port", ed.fs.unit(disconnected).unwrap().name);
     let mut h = harness(app, egui::Theme::Dark);
     let tab = "Messages, 1 error, 1 warning, 1 missing input";
@@ -17672,9 +17797,9 @@ fn severity_counts_open_matching_messages_and_filters_can_be_combined() {
     h.get_by_label("Stream table").click();
     h.run();
     let groups = [
-        ("Show 1 error", "Count this error"),
-        ("Show 1 warning", "Count this warning"),
-        ("Show 1 missing input", &missing),
+        ("Show 1 error in Messages", "Count this error"),
+        ("Show 1 warning in Messages", "Count this warning"),
+        ("Show 1 missing input in Messages", &missing),
     ];
     for (severity, shown) in groups {
         h.get_by_label(severity).focus();
@@ -19561,6 +19686,98 @@ fn distillation_form_offers_condenser_pressure_drop_and_specification_choices() 
     h.run();
     h.get_by_label_contains("Distillate rate and Bottoms rate both fix the product split.");
     h.get_by_label_contains("Choose Reflux ratio for the top specification");
+}
+
+#[test]
+fn typed_column_stages_validate_before_committing() {
+    for theme in engineering_desktop_style::theme::ThemePreset::ALL {
+        check_column_stage_drafts(theme);
+    }
+}
+
+fn check_column_stage_drafts(theme: engineering_desktop_style::theme::ThemePreset) {
+    use egui::accesskit::Role;
+    use flowsheet_core::units::{
+        ColumnSpec,
+        columns::{ColumnInternals, DistillationColumnSpec, LiquidSideDraw},
+    };
+
+    let mut app = FlowsheetApp::with_demonstration();
+    let ed = app.editor_mut();
+    let column = ed.add_unit_at(UnitKind::DistillationColumn, egui::pos2(220.0, 150.0));
+    ed.select(Some(Selection::Unit(column)));
+    ed.fs.set_spec(
+        column,
+        UnitSpec::Columns(ColumnSpec::Distillation(DistillationColumnSpec {
+            internals: ColumnInternals::Trays(8),
+            feed_stages: vec![5],
+            side_draws: 1,
+            liquid_draws: vec![LiquidSideDraw {
+                stage: 9,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })),
+    );
+    let storage = LayoutStorage(BTreeMap::from([(
+        "desktop_theme_v1".into(),
+        format!("{theme:?}"),
+    )]));
+    let mut h = harness(
+        app.with_saved_workspace_layout(Some(&storage)),
+        theme.base(),
+    );
+    h.get_by_label("Jump to Stages").click_accesskit();
+    h.run();
+    let applied = |h: &Harness<FlowsheetApp>| {
+        let UnitSpec::Columns(ColumnSpec::Distillation(spec)) =
+            &h.state().editor().fs.unit(column).unwrap().spec
+        else {
+            panic!("expected distillation");
+        };
+        (spec.feed_stages[0], spec.liquid_draws[0].stage)
+    };
+    let type_value = |h: &mut Harness<FlowsheetApp>, field, text: &str| {
+        h.get_by_role_and_label(Role::SpinButton, field).focus();
+        h.run();
+        key_with_modifiers(h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text(text.into()));
+        h.run();
+    };
+    for text in ["99", "5.5"] {
+        type_value(&mut h, "Feed 1 stage", text);
+        key(&mut h, Key::Enter);
+        h.get_by_label("Enter a whole-number stage from 2 to 10.");
+        assert_eq!(applied(&h), (5, 9));
+    }
+    type_value(&mut h, "Draw 1 stage", "10");
+    key(&mut h, Key::Enter);
+    h.get_by_label("Enter a whole-number stage from 2 to 9.");
+    assert_eq!(applied(&h), (5, 9));
+    key(&mut h, Key::ArrowUp);
+    assert_eq!(applied(&h), (5, 9));
+    key(&mut h, Key::Escape);
+
+    type_value(&mut h, "Feed 1 stage", "6");
+    assert_eq!(applied(&h), (5, 9));
+    key(&mut h, Key::Enter);
+    assert_eq!(applied(&h), (6, 9));
+    key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(applied(&h), (5, 9));
+
+    let start = h
+        .get_by_role_and_label(Role::SpinButton, "Feed 1 stage")
+        .rect()
+        .center();
+    h.event(Event::PointerMoved(start));
+    press(&mut h, start, true);
+    h.step();
+    let end = start - vec2(0.0, 170.0);
+    h.event(Event::PointerMoved(end));
+    h.step();
+    press(&mut h, end, false);
+    h.run();
+    assert_eq!(applied(&h), (10, 9));
 }
 
 #[test]

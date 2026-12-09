@@ -13,7 +13,7 @@ use super::stream::endpoint;
 use super::{ProjectAction, finish_row, set_cell_role, status_style};
 use crate::app::commands::{CommandId, Workbench};
 use crate::dropdown::dropdown;
-use crate::editor::{Editor, ItemStatus, Selection};
+use crate::editor::{Editor, FeedbackAction, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
 use crate::units::{Quantity, UnitDisplay};
@@ -48,15 +48,21 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) -> Optio
                 }),
         );
         if let Some(selected) = selected {
-            match ed.edit(None, |inputs| {
+            let result = ed.edit(None, |inputs| {
                 inputs
                     .utilities
                     .set_service(&mut inputs.flowsheet, id, selected)?;
                 Ok::<_, flowsheet_project::ProjectError>(((), format!("edit {id} utility service")))
-            }) {
-                Ok(()) => service = selected,
-                Err(error) => ed.status = Some(error.to_string()),
+            });
+            if result.is_ok() {
+                service = selected;
             }
+            ed.report_action(
+                FeedbackAction::UtilityService(id),
+                result
+                    .map(|()| "Utility service updated.".into())
+                    .map_err(|error| error.to_string()),
+            );
         }
         let Some(service) = service else { return };
         let label = |assignment| match assignment {
@@ -89,13 +95,19 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) -> Optio
             assigned,
             label,
             choices.map(|choice| (choice, None)),
-        ) && let Err(error) = ed.edit(None, |inputs| {
-            inputs
-                .utilities
-                .set_assignment(&inputs.flowsheet, id, selected)?;
-            Ok::<_, flowsheet_project::ProjectError>(((), format!("edit {id} utility profile")))
-        }) {
-            ed.status = Some(error.to_string());
+        ) {
+            let result = ed.edit(None, |inputs| {
+                inputs
+                    .utilities
+                    .set_assignment(&inputs.flowsheet, id, selected)?;
+                Ok::<_, flowsheet_project::ProjectError>(((), format!("edit {id} utility profile")))
+            });
+            ed.report_action(
+                FeedbackAction::UtilityProfile(id),
+                result
+                    .map(|()| "Utility profile updated.".into())
+                    .map_err(|error| error.to_string()),
+            );
         }
         ui.label(format!(
             "Required package · {}",

@@ -28,7 +28,7 @@ use crate::ui_style;
 
 use super::{
     FieldLookup, choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
-    port_counts, quantity_input, section_row, value_field,
+    port_counts, quantity_input, section_row, stage_input, value_field,
 };
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay};
@@ -465,7 +465,7 @@ fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitD
 }
 
 fn distillation_stage_field(ui: &mut Ui, label: &str, stage: &mut u16, last: Option<u16>) -> bool {
-    let changed = count_field(
+    let (changed, invalid_draft) = stage_input(
         ui,
         label,
         stage,
@@ -484,7 +484,7 @@ fn distillation_stage_field(ui: &mut Ui, label: &str, stage: &mut u16, last: Opt
                 format!("{label} is {stage}. Use {range}."),
             );
             ui.end_row();
-        } else {
+        } else if !invalid_draft {
             note_row(ui, &format!("Allowed {range}."));
         }
     }
@@ -609,12 +609,14 @@ fn petroleum_stages(ui: &mut Ui, s: &mut PetroleumFractionatorSpec, units: UnitD
     let stage_range = 2..=MAX_DISTILLATION_INTERNAL_STAGES + 2;
     for i in 0..usize::from(s.feeds.min(MAX_COLUMN_PORTS)) {
         let mut stage = s.feed_stages.get(i).copied().unwrap_or(2);
-        if count_field(
+        if stage_input(
             ui,
             &format!("Feed {} stage", i + 1),
             &mut stage,
             stage_range.clone(),
-        ) {
+        )
+        .0
+        {
             s.feed_stages.resize(s.feed_stages.len().max(i + 1), 2);
             s.feed_stages[i] = stage;
         }
@@ -622,7 +624,7 @@ fn petroleum_stages(ui: &mut Ui, s: &mut PetroleumFractionatorSpec, units: UnitD
     for i in 0..usize::from(s.side_draws.min(MAX_COLUMN_PORTS)) {
         let original = s.products.get(i).copied().unwrap_or_default();
         let mut product = original;
-        count_field(
+        stage_input(
             ui,
             &format!("Product {} stage", i + 1),
             &mut product.stage,
@@ -703,13 +705,13 @@ fn pump_around_form(
     for (i, pump) in s.pump_arounds.iter_mut().enumerate() {
         let n = i + 1;
         {
-            count_field(
+            stage_input(
                 ui,
                 &format!("Pump-around {n} draw stage"),
                 &mut pump.draw_stage,
                 stage_range.clone(),
             );
-            count_field(
+            stage_input(
                 ui,
                 &format!("Pump-around {n} return stage"),
                 &mut pump.return_stage,
@@ -795,7 +797,7 @@ fn side_stripper_form(
                 &mut stripper.stages,
                 1..=MAX_COLUMN_STAGES,
             );
-            count_field(
+            stage_input(
                 ui,
                 &format!("Stripper {n} vapor return stage"),
                 &mut stripper.return_stage,

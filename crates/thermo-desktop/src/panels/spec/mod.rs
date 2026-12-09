@@ -762,6 +762,30 @@ fn count_input(
     (response, edited)
 }
 
+fn stage_input(
+    ui: &mut Ui,
+    label: &str,
+    stage: &mut u16,
+    range: std::ops::RangeInclusive<u16>,
+) -> (bool, bool) {
+    let caption = ui.label(label);
+    let previous = *stage;
+    let (response, error) =
+        quantity_edit::stage(ui, caption.id, stage, *range.start(), *range.end());
+    FieldLookup::record(ui, label, &response);
+    ui.end_row();
+    let invalid_draft = error.is_some();
+    if let Some(error) = error {
+        ui.label("");
+        let notice = ui.colored_label(Theme::for_ui(ui).error, error);
+        ui.ctx().accesskit_node_builder(notice.id, |node| {
+            node.set_live(eframe::egui::accesskit::Live::Polite);
+        });
+        ui.end_row();
+    }
+    (*stage != previous, invalid_draft)
+}
+
 /// Note shown in the form of a kind that is drawn only.
 fn drawn_only_note(ui: &mut Ui, kind: UnitKind) {
     if let CalculationStatus::DrawnOnly(reason) = kind.calculation_status() {
