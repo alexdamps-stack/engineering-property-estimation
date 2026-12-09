@@ -197,8 +197,10 @@ and expected solve result. Use **Save as** to keep an editable project file.
 ### 4.2 Result presentation
 
 - **Messages** shows errors, warnings, and missing inputs, with filters for
-  each. **Energy streams** lists duty and utility service, including the
-  effective utility profile where applicable.
+  each. The recycle message records the requested and final methods, early
+  closure and fallbacks when applicable, and links to the tear streams by tag.
+- **Energy streams** lists duty and utility service, including the effective
+  utility profile where applicable.
 - **Stream table** shows streams as columns and quantities as rows. Quantity
   and Units stay in view when scrolling across streams. Use **Rows** to show,
   hide, or reorder quantities. The app remembers this row layout. Total mass
@@ -288,6 +290,21 @@ remembered across restarts.
   the import. Worksheet formulas accept typed decimal commas and store them
   as dots.
 - The interface is in English. German interface translation remains proposed.
+
+Under **Preferences → Behaviour → Parallel property sweeps**, the launch
+option applies to sample evaluations in **Property analysis** and **Phase
+envelopes**. The default is serial. Set `THERMO_EVALUATION_THREADS` before
+launching the app to a count from 1 to 8 (including the calling thread), or
+to `auto` to reserve one logical CPU where possible, capped at 8 threads.
+Samples and the prefix reported on failure appear in the same order as in
+serial mode. The study **Concurrent workers** setting controls how many
+independent study points can run at once.
+
+Study setup and results use the project's display units, unit overrides and
+decimal preference. Results and plots use the configured significant figures.
+Study CSV identifies the display units and writes full-precision values with
+comma fields and decimal dots or semicolon fields and decimal commas. Saved
+study inputs and results use SI.
 
 ### 4.6 Status and error display
 

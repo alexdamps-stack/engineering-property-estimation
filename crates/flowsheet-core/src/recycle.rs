@@ -69,6 +69,14 @@ impl RecycleSolver {
 }
 
 impl RecycleMethod {
+    fn solver(self) -> RecycleSolver {
+        match self {
+            Self::DirectSubstitution => RecycleSolver::DirectSubstitution,
+            Self::Wegstein { .. } => RecycleSolver::Wegstein,
+            Self::Broyden => RecycleSolver::Broyden,
+        }
+    }
+
     const WEGSTEIN_BOUNDS: (f64, f64) = (-5.0, 0.0);
 
     /// Bounded Wegstein with the standard interval of −5 to 0.
@@ -107,10 +115,23 @@ pub struct RecycleConvergence {
     pub iterations: usize,
     pub max_scaled_residual: f64,
     pub tear_residuals: BTreeMap<StreamId, f64>,
+    pub requested: RecycleSolver,
+    /// Closure occurred during direct substitution before any acceleration attempt.
+    pub before_acceleration: bool,
     /// The update that supplied the final accepted tear inputs.
     pub solver: RecycleSolver,
     /// Methods retried after an unsuccessful acceleration, in retry order.
     pub fallbacks: Vec<RecycleSolver>,
+}
+
+/// Method history for a recycle solve that failed after initializing its tears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecycleFailure {
+    pub requested: RecycleSolver,
+    /// Method supplying the tear inputs for the last attempted pass.
+    pub solver: RecycleSolver,
+    pub fallbacks: Vec<RecycleSolver>,
+    pub tears: Vec<StreamId>,
 }
 
 type TearStates = BTreeMap<StreamId, MaterialStream>;
@@ -125,6 +146,7 @@ fn error(message: impl Into<String>) -> SolveError {
         unit: None,
         message: message.into(),
         diagnostics: vec![],
+        recycle: None,
         cancelled: false,
     }
 }
@@ -654,9 +676,24 @@ impl Flowsheet {
         let mut direct_fallback = None;
         let mut broyden_retry: Option<BroydenRetry> = None;
         let mut solver = RecycleSolver::DirectSubstitution;
+        let requested = options.method.solver();
+        let mut final_solver = solver;
+        let mut acceleration_started = false;
         let mut fallbacks = Vec::new();
+        let recycle_failure = |mut error: SolveError, solver, fallbacks| {
+            if !error.cancelled {
+                error.recycle = Some(Box::new(RecycleFailure {
+                    requested,
+                    solver,
+                    fallbacks,
+                    tears: ids.iter().copied().collect(),
+                }));
+            }
+            error
+        };
         let count = package.component_ids().len();
         for iteration in 1..=options.maximum_iterations {
+            final_solver = solver;
             let _timer = crate::performance::RecyclePassTimer::start(iteration);
             let result = self.solve_pass(
                 saved,
@@ -694,7 +731,7 @@ impl Flowsheet {
                     record_fallback(&mut fallbacks, solver);
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(recycle_failure(e, solver, fallbacks)),
             };
             let residuals: BTreeMap<_, _> = tears
                 .iter()
@@ -709,6 +746,9 @@ impl Flowsheet {
                             iterations: iteration,
                             max_scaled_residual: last,
                             tear_residuals: residuals,
+                            requested,
+                            before_acceleration: requested != RecycleSolver::DirectSubstitution
+                                && !acceleration_started,
                             solver,
                             fallbacks,
                         });
@@ -719,7 +759,7 @@ impl Flowsheet {
                     Ok(Some(_)) | Err(_)
                         if direct_fallback.is_some() || broyden_retry.is_some() => {}
                     Ok(Some(e)) => balance_failure = Some(e),
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(recycle_failure(e, solver, fallbacks)),
                 }
             }
             if let Some(retry) = broyden_retry.take() {
@@ -766,6 +806,7 @@ impl Flowsheet {
                 if let Some(broyden_update) = &mut broyden
                     && try_broyden
                 {
+                    acceleration_started = true;
                     if let Some(proposal) =
                         broyden_update.propose(update, &tears, &report.streams, package, count)
                     {
@@ -788,6 +829,7 @@ impl Flowsheet {
                 }
                 let (fallback, invalid) =
                     update.advance(&mut tears, &report.streams, package, count, accelerate);
+                acceleration_started |= fallback.is_some() || invalid;
                 solver = substitution(fallback.is_some());
                 if invalid || (rejected_broyden && fallback.is_none()) {
                     record_fallback(&mut fallbacks, RecycleSolver::DirectSubstitution);
@@ -802,15 +844,18 @@ impl Flowsheet {
                 cache.previous = Some(report);
             }
         }
-        Err(error(format!(
-            "Recycle did not converge after {} iterations; maximum scaled tear residual {last:.6e} (target {:.6e}); tears: {:?}. {}No results were produced.",
-            options.maximum_iterations,
-            options.tolerance,
-            guesses.keys().collect::<Vec<_>>(),
-            balance_failure.map_or_else(String::new, |e| format!(
-                "Final connected-stream balance: {e}. "
-            ))
-        )))
+        Err(recycle_failure(
+            error(format!(
+                "Recycle did not converge after {} iterations. Maximum scaled tear residual {last:.6e} (target {:.6e}). {}No results were produced.",
+                options.maximum_iterations,
+                options.tolerance,
+                balance_failure.map_or_else(String::new, |e| format!(
+                    "Final connected-stream balance: {e}. "
+                ))
+            )),
+            final_solver,
+            fallbacks,
+        ))
     }
 
     /// Follow the same physical and logical inputs as a pass. Physical tear

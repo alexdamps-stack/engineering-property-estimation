@@ -18,6 +18,13 @@ pub enum SpreadsheetCsvDialect {
 }
 
 impl SpreadsheetCsvDialect {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CommaDot => "Comma fields, decimal dots",
+            Self::SemicolonComma => "Semicolon fields, decimal commas",
+        }
+    }
+
     fn delimiter(self) -> char {
         match self {
             Self::CommaDot => ',',

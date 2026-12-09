@@ -90,6 +90,7 @@ pub struct SolveFailure {
     pub message: String,
     /// The solve was cancelled by the caller rather than failing.
     pub cancelled: bool,
+    pub recycle: Option<Box<flowsheet_core::RecycleFailure>>,
 }
 
 /// Complete editable project: inputs, layout, display settings and the most
@@ -953,6 +954,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
             message: "The property package was prepared for a different package selection \
                       than the project's; prepare it again from the project's selection."
                 .into(),
+            recycle: None,
             cancelled: false,
         });
     }
@@ -964,6 +966,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
             field: None,
             module_target: None,
             message: error.to_string(),
+            recycle: None,
             cancelled: false,
         })?;
     let feeds = project.feed_compositions().map_err(|issues| SolveFailure {
@@ -975,6 +978,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
             .map(|i| i.message.as_str())
             .collect::<Vec<_>>()
             .join("\n"),
+        recycle: None,
         cancelled: false,
     })?;
     let cutter = project
@@ -988,6 +992,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
                 field: None,
                 module_target: None,
                 message: format!("{}: {e}", u.name),
+                recycle: None,
                 cancelled: false,
             })
         })
@@ -1040,6 +1045,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
         }),
         message: e.message,
         cancelled: e.cancelled,
+        recycle: e.recycle,
     })?;
     let mut results = ResultSet::from_calculation(
         &calc,
@@ -1095,6 +1101,7 @@ pub(crate) fn solve_with_seed_and_postprocessing<T>(
                     field: None,
                     module_target: None,
                     message: "Calculation cancelled; no results were produced.".into(),
+                    recycle: None,
                     cancelled: true,
                 });
             }

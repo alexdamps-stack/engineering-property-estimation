@@ -9,6 +9,8 @@ use flowsheet_core::{
 use flowsheet_project::{PackageSelection, Provenance};
 use serde::{Deserialize, Serialize};
 
+use crate::units::{Quantity, UnitDisplay};
+
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use execution::process_tests::coordinate_test_run;
@@ -87,6 +89,20 @@ impl Field {
         }
     }
 
+    fn quantity(self) -> Quantity {
+        match self {
+            Self::Temperature | Self::OutletTemperature => Quantity::Temperature,
+            Self::Pressure | Self::OutletPressure => Quantity::Pressure,
+            Self::MolarFlow => Quantity::MolarFlow,
+            Self::Duty => Quantity::Duty,
+            Self::SplitFraction => Quantity::Fraction,
+        }
+    }
+
+    fn display_label(self, units: UnitDisplay) -> String {
+        quantity_label(self.label(), self.quantity(), units)
+    }
+
     fn slot(self, spec: &mut UnitSpec) -> Option<&mut Option<f64>> {
         match (self, spec) {
             (Self::Temperature, UnitSpec::Feed { temperature_k, .. }) => Some(temperature_k),
@@ -149,6 +165,14 @@ enum Input {
     Property(Field),
 }
 
+impl Input {
+    fn field(self) -> Field {
+        match self {
+            Self::Unit(_, field) | Self::Property(field) => field,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Output {
     StreamFlow(u64),
@@ -161,6 +185,48 @@ enum Output {
     Enthalpy,
     Entropy,
     VaporFraction,
+}
+
+impl Output {
+    fn quantity(&self) -> Quantity {
+        match self {
+            Self::StreamFlow(_) | Self::ReactionExtent(..) => Quantity::MolarFlow,
+            Self::StreamTemperature(_) => Quantity::Temperature,
+            Self::StreamPressure(_) => Quantity::Pressure,
+            Self::StreamFraction(..) | Self::VaporFraction => Quantity::Fraction,
+            Self::Duty(_) => Quantity::Duty,
+            Self::RecycleResidual => Quantity::Factor,
+            Self::Enthalpy => Quantity::MolarEnthalpy,
+            Self::Entropy => Quantity::MolarEntropy,
+        }
+    }
+}
+
+/// Saved labels retain the captured tags and the original SI suffix.
+fn quantity_label(label: &str, quantity: Quantity, units: UnitDisplay) -> String {
+    if quantity == Quantity::Factor {
+        return label.into();
+    }
+    let label = label
+        .rsplit_once(" (")
+        .filter(|(_, suffix)| suffix.ends_with(')'))
+        .map_or(label, |(name, _)| name);
+    let symbol = match quantity {
+        Quantity::Fraction => units.mole_fraction_symbol(),
+        _ => units.symbol(quantity),
+    };
+    let label = if quantity == Quantity::Pressure && units.pressure_label() == "Gauge pressure" {
+        if let Some(prefix) = label.strip_suffix("Absolute pressure") {
+            format!("{prefix}Gauge pressure")
+        } else if let Some(prefix) = label.strip_suffix("absolute pressure") {
+            format!("{prefix}gauge pressure")
+        } else {
+            label.into()
+        }
+    } else {
+        label.into()
+    };
+    format!("{label} ({symbol})")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +290,9 @@ struct Manifest {
     inputs: Vec<Binding<Input>>,
     outputs: Vec<Binding<Output>>,
     rows: Vec<Vec<Option<f64>>>,
+    // Absent in older runs, whose plan type cannot always be recovered from the rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grid: Option<bool>,
     timeout_seconds: u64,
     #[serde(default = "serial_workers")]
     workers: usize,
@@ -384,17 +453,4 @@ fn grid(start: f64, end: f64, count: usize) -> Result<Vec<Vec<Option<f64>>>, Str
         return Err("The requested grid cannot be represented at this spacing.".into());
     }
     Ok(values.into_iter().map(|value| vec![Some(value)]).collect())
-}
-
-fn case_value(text: &str) -> Result<Option<f64>, String> {
-    let cell = text.trim();
-    if cell.is_empty() || cell.eq_ignore_ascii_case("baseline") {
-        Ok(None)
-    } else {
-        cell.parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite())
-            .map(Some)
-            .ok_or_else(|| "Enter a finite number or leave the field blank for baseline.".into())
-    }
 }

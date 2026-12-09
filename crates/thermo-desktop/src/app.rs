@@ -1185,6 +1185,13 @@ impl FlowsheetApp {
         });
         let activated = match action {
             Some(panels::BottomPanelAction::Message(message)) => Some(message),
+            Some(panels::BottomPanelAction::Tear(id)) => {
+                let selection = Selection::Stream(id);
+                self.editor.select(Some(selection));
+                self.workspace_layout.panels.inspector.visible = true;
+                self.reveal_target = Some(selection);
+                None
+            }
             Some(panels::BottomPanelAction::Command(command)) => {
                 command.command().execute(self, ctx, None);
                 None

@@ -86,6 +86,7 @@ fn captured(mode: &str, on_failure: OnFailure) -> (Scratch, PathBuf, Manifest) {
         rows: [13.0, -1.0, 26.0, 52.0]
             .map(|value| vec![Some(value)])
             .to_vec(),
+        grid: None,
         timeout_seconds: 30,
         workers: 1,
         mode: StudyMode::OrderedContinuation { on_failure },

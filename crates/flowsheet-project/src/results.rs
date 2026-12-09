@@ -1587,6 +1587,10 @@ pub struct RecycleResult {
     pub solver: Option<flowsheet_core::RecycleSolver>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<flowsheet_core::RecycleSolver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<flowsheet_core::RecycleSolver>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_acceleration: bool,
 }
 
 /// Snapshot of one successful flowsheet calculation.
@@ -1805,6 +1809,8 @@ impl ResultSet {
                 tears: r.tear_residuals.iter().map(|(id, r)| (id.0, *r)).collect(),
                 solver: Some(r.solver),
                 fallbacks: r.fallbacks.clone(),
+                requested: Some(r.requested),
+                before_acceleration: r.before_acceleration,
             }),
             provenance,
             solved_at_unix_s,
