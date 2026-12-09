@@ -303,6 +303,18 @@ pub(super) fn prepare(
     selection: &PackageSelection,
     property: bool,
 ) -> Result<PreparedPackage, String> {
+    check_selection(selection, property)?;
+    let package = selection.prepare().map_err(|error| error.to_string())?;
+    if !property {
+        package
+            .package()
+            .require_flowsheet_equilibrium()
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(package)
+}
+
+pub(super) fn check_selection(selection: &PackageSelection, property: bool) -> Result<(), String> {
     if selection
         .components
         .iter()
@@ -318,14 +330,7 @@ pub(super) fn prepare(
     {
         return Err("Select a model that supports TP equilibrium in Properties.".into());
     }
-    let package = selection.prepare().map_err(|error| error.to_string())?;
-    if !property {
-        package
-            .package()
-            .require_flowsheet_equilibrium()
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(package)
+    Ok(())
 }
 
 pub(super) fn fingerprint(project: &Project, package: &PreparedPackage) -> String {
@@ -445,6 +450,10 @@ pub(super) fn resume(
     spawn_job(repaint, move |executable, token, notify| {
         ordered::coordinate(executable, &dir, &manifest, token, notify, true)
     })
+}
+
+pub(super) fn check_resume(dir: &Path, manifest: &Manifest) -> Result<(), String> {
+    ordered::check_resume(dir, manifest)
 }
 
 fn spawn_job(

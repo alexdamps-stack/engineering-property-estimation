@@ -184,6 +184,7 @@ command_ids! {
     Utility(UtilityAction) => UtilityAction::GENERAL,
     InventoryStudy,
     CaseStudies,
+    Study(crate::study::StudyAction) => crate::study::StudyAction::ALL,
     Shortcuts,
     SymbolReference,
     Units,
@@ -305,6 +306,7 @@ impl CommandId {
             Self::Utility(action) => (action.label(), None),
             Self::InventoryStudy => ("PI inventory study…", None),
             Self::CaseStudies => ("Sensitivity and case studies…", None),
+            Self::Study(action) => (action.label(), None),
             Self::Shortcuts => ("Keyboard shortcuts", cmd(Slash)),
             Self::SymbolReference => ("Symbol reference (ISO 10628)", None),
             Self::Units => ("Units and conventions", None),
@@ -394,6 +396,9 @@ impl Command {
 
     pub(crate) fn disabled_reason(&self, app: &mut FlowsheetApp) -> Option<String> {
         use CommandId::*;
+        if let Study(action) = self.id {
+            return app.studies.disabled_reason(action, &mut app.editor);
+        }
         if matches!(
             self.id,
             Analysis(_) | Utility(_) | EditComponents | ChangeModel
@@ -885,7 +890,18 @@ impl Command {
             }
             CaseStudies => app
                 .studies
-                .open(app.workspace_tab == WorkspaceTab::Properties),
+                .open(app.workspace_tab == WorkspaceTab::Properties, return_focus),
+            Study(action) => {
+                use crate::study::StudyAction;
+                match action {
+                    StudyAction::Open => app
+                        .studies
+                        .open(app.workspace_tab == WorkspaceTab::Properties, return_focus),
+                    StudyAction::Run | StudyAction::Resume => app.studies.show_window(return_focus),
+                    _ => {}
+                }
+                app.studies.execute(action, &mut app.editor, ctx);
+            }
             Shortcuts | About => {
                 app.command_dialog = Some(CommandDialog::information(self.id, return_focus));
             }

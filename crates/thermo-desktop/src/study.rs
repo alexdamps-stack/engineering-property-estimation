@@ -15,6 +15,35 @@ pub use execution::process_tests::coordinate_test_run;
 pub use execution::worker;
 pub(crate) use view::Studies;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StudyAction {
+    Open,
+    Run,
+    Cancel,
+    Resume,
+    Export,
+}
+
+impl StudyAction {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Open,
+        Self::Run,
+        Self::Cancel,
+        Self::Resume,
+        Self::Export,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open saved study run…",
+            Self::Run => "Run study",
+            Self::Cancel => "Cancel study",
+            Self::Resume => "Resume ordered study",
+            Self::Export => "Export study CSV…",
+        }
+    }
+}
+
 const MAX_POINTS: usize = 100;
 const MAX_INPUTS: usize = 4;
 const MAX_OUTPUTS: usize = 8;
@@ -188,6 +217,8 @@ enum OnFailure {
 struct Manifest {
     version: u32,
     captured_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_project: Option<String>,
     baseline: Baseline,
     provenance: Provenance,
     inputs: Vec<Binding<Input>>,

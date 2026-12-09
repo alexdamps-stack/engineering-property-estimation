@@ -1,14 +1,16 @@
+mod recent;
 mod results;
 
 use results::Run;
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::Ordering};
 
-use egui::{ComboBox, Context, Grid, ScrollArea, TextEdit, Ui, Window};
+use egui::{ComboBox, Context, Grid, Id, ScrollArea, TextEdit, Ui, Window};
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
-use crate::editor::Editor;
+use crate::{app::commands::CommandId, dialog_focus, editor::Editor};
 
 use super::{
     execution::{self, Event, Job, MANIFEST, RunStatus, RunSummary},
@@ -18,6 +20,8 @@ use super::{
 #[derive(Default)]
 pub(crate) struct Studies {
     open: bool,
+    focus: dialog_focus::DialogFocus,
+    popup_opened_here: bool,
     property: bool,
     generation: Option<u64>,
     roster: Vec<String>,
@@ -29,6 +33,10 @@ pub(crate) struct Studies {
     job: Option<Job>,
     run: Option<Run>,
     error: Option<String>,
+    recent: Option<recent::Recent>,
+    recent_limit: usize,
+    announcements: VecDeque<String>,
+    announcement: String,
 }
 
 struct Draft {
@@ -71,14 +79,38 @@ impl Default for Draft {
 }
 
 impl Studies {
-    pub(crate) fn open(&mut self, property: bool) {
-        self.open = true;
-        if self.job.is_none() {
+    pub(crate) fn open(&mut self, property: bool, opener: Option<Id>) {
+        if self.open {
+            self.focus = dialog_focus::DialogFocus::new(self.focus.opener());
+        } else if self.job.is_none() {
             self.property = property;
         }
+        self.show_window(opener);
     }
 
-    pub(crate) fn poll(&mut self) {
+    pub(crate) fn show_window(&mut self, opener: Option<Id>) {
+        if !self.open {
+            self.focus = dialog_focus::DialogFocus::new(opener);
+            self.recent = None;
+            self.recent_limit = recent::PAGE_SIZE;
+        }
+        self.open = true;
+    }
+
+    pub(crate) fn announcement(&self) -> &str {
+        &self.announcement
+    }
+
+    fn announce(&mut self, ctx: &Context, message: impl Into<String>) {
+        self.announcements.push_back(message.into());
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn poll(&mut self, ctx: &Context) {
+        if let Some(message) = self.announcements.pop_front() {
+            self.announcement = message;
+            ctx.request_repaint();
+        }
         let Some(job) = &self.job else { return };
         loop {
             match job.receiver.try_recv() {
@@ -100,18 +132,24 @@ impl Studies {
                 Ok(Event::End(result)) => {
                     match result {
                         Ok(summary) => {
-                            if let Some(run) = &mut self.run {
+                            let status = if let Some(run) = &mut self.run {
                                 run.finish(summary);
-                            }
+                                run.status_label(false)
+                            } else {
+                                summary.status.label()
+                            };
+                            self.announce(ctx, format!("Study {}.", status.to_lowercase()));
                         }
-                        Err(error) => self.fail(error),
+                        Err(error) => self.fail(ctx, error),
                     }
                     self.job = None;
+                    self.recent = None;
                     break;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.fail("The study coordinator stopped unexpectedly.".into());
+                    self.fail(ctx, "The study coordinator stopped unexpectedly.".into());
                     self.job = None;
+                    self.recent = None;
                     break;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -119,11 +157,19 @@ impl Studies {
         }
     }
 
-    fn fail(&mut self, error: String) {
-        self.error = Some(error);
+    fn fail(&mut self, ctx: &Context, error: String) {
+        let mut status = RunStatus::Failed;
         if let Some(run) = &mut self.run {
             run.finish_after_error();
+            if let Some(summary) = run.summary {
+                status = summary.status;
+            }
         }
+        self.announce(
+            ctx,
+            format!("Study {}. {error}", status.label().to_lowercase()),
+        );
+        self.error = Some(error);
     }
 
     pub(crate) fn show(&mut self, ctx: &Context, editor: &mut Editor, enabled: bool) {
@@ -132,19 +178,58 @@ impl Studies {
         }
         let mut open = self.open;
         let title = "Sensitivity and case studies";
+        let popup_was_open = egui::Popup::is_any_open(ctx);
+        let previous_text_edit = dialog_focus::previous_focus(ctx)
+            .filter(|&id| egui::text_edit::TextEditState::load(ctx, id).is_some());
+        let text_edit_owned_escape = ctx.text_edit_focused() || previous_text_edit.is_some();
+        let escape_pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let size = ctx.content_rect().size();
+        let height = (size.y - 32.0).max(0.0);
         let window = Window::new(title)
             .open(&mut open)
             .enabled(enabled)
-            .default_width(730.0)
-            .vscroll(true)
+            .collapsible(false)
+            .resizable(egui::Vec2b::new(true, false))
+            .default_width((size.x - 24.0).clamp(120.0, 730.0))
+            .default_height(height)
+            .min_height(height)
+            .max_height(height)
+            .min_width(0.0)
             .show(ctx, |ui| self.content(ui, editor));
+        let popup_is_open = egui::Popup::is_any_open(ctx);
+        let study_popup_closed = self.popup_opened_here && !popup_is_open;
+        if !popup_was_open || study_popup_closed {
+            self.popup_opened_here = popup_is_open;
+        }
         if let Some(window) = window {
-            crate::dialog_focus::name_window(ctx, window.response.id, title);
+            dialog_focus::name_window(ctx, window.response.id, title);
+            if window.inner.as_ref().is_some_and(egui::Response::clicked)
+                || enabled
+                    && !text_edit_owned_escape
+                    && dialog_focus::window_escape(ctx, window.response.layer_id, popup_was_open)
+            {
+                open = false;
+            } else if enabled
+                && escape_pressed
+                && (study_popup_closed
+                    || (!popup_was_open
+                        && previous_text_edit
+                            .and_then(|id| ctx.read_response(id))
+                            .is_some_and(|response| response.layer_id == window.response.layer_id)))
+                && ctx.memory(|mem| mem.focused().is_none())
+                && let Some(close) = window.inner
+            {
+                close.request_focus();
+            }
+        }
+        if !open {
+            dialog_focus::restore(ctx, self.focus.opener());
+            self.popup_opened_here = false;
         }
         self.open = open;
     }
 
-    fn content(&mut self, ui: &mut Ui, editor: &mut Editor) {
+    fn sync_project(&mut self, editor: &Editor) {
         let roster = editor
             .package
             .as_ref()
@@ -160,94 +245,254 @@ impl Studies {
                 self.fractions[0] = "1".into();
             }
         }
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(self.job.is_none(), |ui| {
-                ui.selectable_value(&mut self.property, false, "Flowsheet");
-                ui.selectable_value(&mut self.property, true, "Properties");
-                if ui.button("Open saved run…").clicked() {
-                    let mut dialog = rfd::FileDialog::new().add_filter("Study manifest", &["json"]);
-                    if let Some(root) = root() {
-                        dialog = dialog.set_directory(root);
-                    }
-                    if let Some(path) = dialog.pick_file() {
-                        match Run::load(&path) {
-                            Ok(run) => {
-                                self.run = Some(run);
-                                self.error = None;
-                            }
-                            Err(error) => self.error = Some(error),
+    }
+
+    fn content(&mut self, ui: &mut Ui, editor: &mut Editor) -> egui::Response {
+        self.sync_project(editor);
+        let running = self.job.is_some();
+        let close = ui
+            .horizontal_wrapped(|ui| {
+                let primary = if running {
+                    StudyAction::Cancel
+                } else if self
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.resume_reason().is_none())
+                {
+                    StudyAction::Resume
+                } else {
+                    StudyAction::Run
+                };
+                let primary_button = self.action_button(ui, editor, primary);
+                let open = self.action_button(ui, editor, StudyAction::Open);
+                if primary == StudyAction::Resume {
+                    self.action_button(ui, editor, StudyAction::Run);
+                } else if !running && self.run.as_ref().is_some_and(Run::is_ordered) {
+                    self.action_button(ui, editor, StudyAction::Resume);
+                }
+                if self.run.is_some() {
+                    self.action_button(ui, editor, StudyAction::Export);
+                }
+                if let Some(run) = &mut self.run {
+                    run.plot_picker(ui);
+                }
+                let close = ui.button("Close study window");
+                let first = if primary_button.enabled() {
+                    &primary_button
+                } else if open.enabled() {
+                    &open
+                } else {
+                    &close
+                };
+                self.focus.initial(ui, first);
+                close
+            })
+            .inner;
+        ui.separator();
+        ScrollArea::vertical()
+            .id_salt("study_content")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(error) = &self.error {
+                    ui.colored_label(crate::symbols::Theme::for_ui(ui).error, error);
+                }
+                if let Some(job) = &self.job {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(if job.cancel.load(Ordering::Relaxed) {
+                            "Cancelling…"
+                        } else if self.run.as_ref().is_some_and(Run::is_ordered) {
+                            "Running Ordered Continuation…"
+                        } else {
+                            "Running independent points…"
+                        });
+                    });
+                } else {
+                    egui::CollapsingHeader::new("Recent study runs").show(ui, |ui| {
+                        self.show_recent(ui);
+                    });
+                    self.show_setup(ui, editor);
+                }
+                if let Some(run) = &mut self.run {
+                    run.show(ui, editor, self.job.is_some(), &mut self.error);
+                }
+            });
+        close
+    }
+
+    fn show_setup(&mut self, ui: &mut Ui, editor: &mut Editor) {
+        if editor.package.is_none() {
+            ui.label("Create or open a project to start a study.");
+            return;
+        }
+        egui::CollapsingHeader::new("Study setup")
+            .default_open(self.run.is_none())
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.property, false, "Flowsheet");
+                    ui.selectable_value(&mut self.property, true, "Properties");
+                });
+                let property = self.property;
+                if property {
+                    self.property_setup(ui);
+                } else {
+                    self.flowsheet_draft.flowsheet_setup(ui, editor);
+                }
+                let draft = if property {
+                    &mut self.property_draft
+                } else {
+                    &mut self.flowsheet_draft
+                };
+                let mode = draft.study_mode(property);
+                draft.show_plan(ui, mode, (!property).then_some(&*editor));
+                if let Err(reason) = self.validated_plan(editor) {
+                    ui.label(reason);
+                }
+            });
+    }
+
+    fn show_recent(&mut self, ui: &mut Ui) {
+        let recent = self
+            .recent
+            .get_or_insert_with(|| recent::discover(self.recent_limit));
+        let mut selected = None;
+        if recent.entries.is_empty() {
+            ui.label("No recent study runs.");
+        }
+        for entry in &recent.entries {
+            ui.push_id(&entry.path, |ui| {
+                let open = ui.button(&entry.title);
+                name_control(
+                    ui,
+                    &open,
+                    format!("Open {} · {} · {}", entry.title, entry.details, entry.state),
+                );
+                if open.clicked() {
+                    selected = Some(entry.path.clone());
+                }
+                ui.label(&entry.details);
+                ui.label(&entry.state);
+            });
+        }
+        if recent.has_older && ui.button("Show older study runs").clicked() {
+            self.recent_limit += recent::PAGE_SIZE;
+            self.recent = None;
+            ui.ctx().request_repaint();
+        }
+        if let Some(path) = selected {
+            self.load(&path, ui.ctx());
+        }
+    }
+
+    fn load(&mut self, path: &Path, ctx: &Context) {
+        match Run::load(path) {
+            Ok(run) => {
+                self.announce(
+                    ctx,
+                    format!("Saved study opened. {}.", run.status_label(false)),
+                );
+                self.run = Some(run);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn action_button(
+        &mut self,
+        ui: &mut Ui,
+        editor: &mut Editor,
+        action: StudyAction,
+    ) -> egui::Response {
+        let reason = self.disabled_reason(action, editor);
+        let response =
+            CommandId::Study(action)
+                .command()
+                .button(ui, action.label(), reason.as_deref());
+        if response.clicked() {
+            self.execute(action, editor, ui.ctx());
+        }
+        response
+    }
+
+    pub(crate) fn disabled_reason(
+        &mut self,
+        action: StudyAction,
+        editor: &mut Editor,
+    ) -> Option<String> {
+        self.sync_project(editor);
+        if let Some(job) = &self.job {
+            match action {
+                StudyAction::Cancel if job.cancel.load(Ordering::Relaxed) => {
+                    return Some("The study is already cancelling.".into());
+                }
+                StudyAction::Cancel | StudyAction::Export => {}
+                _ => return Some("A study is running.".into()),
+            }
+        }
+        match action {
+            StudyAction::Open => None,
+            StudyAction::Run => self.validated_plan(editor).err(),
+            StudyAction::Cancel => self.job.is_none().then(|| "No study is running.".into()),
+            StudyAction::Resume => self.run.as_ref().map_or_else(
+                || Some("Open a saved ordered study first.".into()),
+                Run::resume_reason,
+            ),
+            StudyAction::Export => self.run.as_ref().map_or_else(
+                || Some("Run a study or open a saved study first.".into()),
+                Run::export_reason,
+            ),
+        }
+    }
+
+    pub(crate) fn execute(&mut self, action: StudyAction, editor: &mut Editor, ctx: &Context) {
+        if let Some(reason) = self.disabled_reason(action, editor) {
+            self.error = Some(reason);
+            return;
+        }
+        match action {
+            StudyAction::Open => {
+                let mut dialog = rfd::FileDialog::new().add_filter("Study manifest", &["json"]);
+                if let Some(root) = root() {
+                    dialog = dialog.set_directory(root);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    self.load(&path, ctx);
+                }
+            }
+            StudyAction::Run => {
+                self.error = self.start(editor, ctx).err();
+                if let Some(error) = &self.error {
+                    self.announce(ctx, format!("Study failed to start. {error}"));
+                } else {
+                    self.announce(ctx, "Study started.");
+                }
+            }
+            StudyAction::Cancel => {
+                if let Some(job) = &self.job {
+                    job.cancel.store(true, Ordering::Release);
+                    self.announce(ctx, "Cancelling study.");
+                }
+            }
+            StudyAction::Resume => {
+                if let Some(run) = &mut self.run {
+                    match run.resume(ctx) {
+                        Ok(job) => {
+                            self.job = Some(job);
+                            self.error = None;
+                            self.announce(ctx, "Study resumed.");
+                        }
+                        Err(error) => {
+                            self.announce(ctx, format!("Study could not resume. {error}"));
+                            self.error = Some(error);
                         }
                     }
                 }
-            });
-        });
-        if self.job.is_none() && editor.package.is_some() {
-            egui::CollapsingHeader::new("Study setup")
-                .default_open(true)
-                .show(ui, |ui| {
-                    if self.property {
-                        self.property_setup(ui);
-                    } else {
-                        self.flowsheet_draft.flowsheet_setup(ui, editor);
-                    }
-                    let draft = if self.property {
-                        &mut self.property_draft
-                    } else {
-                        &mut self.flowsheet_draft
-                    };
-                    let mode = draft.study_mode(self.property);
-                    let rows = draft.plan(ui, mode, (!self.property).then_some(editor));
-                    let ready = rows.as_ref().is_ok_and(|_| !draft.outputs.is_empty());
-                    let start_label = if mode.is_independent() {
-                        "Run independent points"
-                    } else {
-                        "Run Ordered Continuation"
-                    };
-                    if ui
-                        .add_enabled(ready, egui::Button::new(start_label))
-                        .clicked()
-                    {
-                        self.error = self
-                            .start(editor, rows.expect("validated plan"), ui.ctx())
-                            .err();
-                    }
-                });
-        } else if editor.package.is_none() && self.job.is_none() {
-            ui.label("Create or open a project to start a study.");
-        }
-        if let Some(job) = &self.job {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                let cancelling = job.cancel.load(Ordering::Relaxed);
-                ui.label(if cancelling {
-                    "Cancelling…"
-                } else if self.run.as_ref().is_some_and(Run::is_ordered) {
-                    "Running Ordered Continuation…"
-                } else {
-                    "Running independent points…"
-                });
-                if ui
-                    .add_enabled(!cancelling, egui::Button::new("Cancel study"))
-                    .clicked()
-                {
-                    job.cancel.store(true, Ordering::Release);
+            }
+            StudyAction::Export => {
+                if let Some(run) = &self.run {
+                    run.export(&mut self.error);
                 }
-            });
-        }
-        if let Some(error) = &self.error {
-            ui.colored_label(crate::symbols::Theme::for_ui(ui).error, error);
-        }
-        if let Some(run) = &mut self.run
-            && run.show(ui, editor, self.job.is_some(), &mut self.error)
-            && let Some((dir, manifest)) = run.resume_plan()
-        {
-            match execution::resume(dir, manifest, ui.ctx().clone()) {
-                Ok(job) => {
-                    self.job = Some(job);
-                    run.begin_resume();
-                    self.error = None;
-                }
-                Err(error) => self.error = Some(error),
             }
         }
     }
@@ -277,59 +522,42 @@ impl Studies {
         draft.bindings(ui, None);
     }
 
-    fn start(
-        &mut self,
-        editor: &Editor,
-        rows: Vec<Vec<Option<f64>>>,
-        ctx: &Context,
-    ) -> Result<(), String> {
-        let selection = editor
-            .package
-            .as_ref()
-            .ok_or("Select a property package first.")?;
-        let draft = if self.property {
+    fn draft(&self) -> &Draft {
+        if self.property {
             &self.property_draft
         } else {
             &self.flowsheet_draft
-        };
-        let mut project = None;
-        let mode = draft.study_mode(self.property);
-        let package = execution::prepare(selection, self.property)?;
-        let baseline = if self.property {
-            let fractions: Vec<_> = self
-                .fractions
-                .iter()
-                .map(|value| {
-                    number(value, "Mole fraction").and_then(|fraction| {
-                        if (0.0..=1.0).contains(&fraction) {
-                            Ok(fraction)
-                        } else {
-                            Err("Each mole fraction must be between 0 and 1.".into())
-                        }
-                    })
-                })
-                .collect::<Result<_, _>>()?;
-            if (fractions.iter().sum::<f64>() - 1.0).abs() > COMPOSITION_SUM_TOLERANCE {
-                return Err("Baseline mole fractions must sum to 1.".into());
-            }
-            let temperature_k = number(&self.temperature, "Baseline temperature")?;
-            let pressure_pa = number(&self.pressure, "Baseline pressure")?;
-            if temperature_k <= 0.0 || pressure_pa <= 0.0 {
-                return Err("Enter a positive baseline temperature and absolute pressure.".into());
-            }
-            Baseline::Property {
-                package: selection.clone(),
-                fractions,
-                temperature_k,
-                pressure_pa,
-            }
+        }
+    }
+
+    fn validated_plan(&self, editor: &mut Editor) -> Result<Vec<Vec<Option<f64>>>, String> {
+        let selection = editor
+            .package
+            .as_ref()
+            .ok_or("Create or open a project first.")?;
+        let draft = self.draft();
+        if draft.inputs.is_empty() {
+            return Err("Add an input to plan the study.".into());
+        }
+        if draft.outputs.is_empty() {
+            return Err("Add at least one output.".into());
+        }
+        let rows = draft.rows((!self.property).then_some(editor))?;
+        draft.timeout_seconds()?;
+        execution::check_selection(selection, self.property)?;
+        let package = editor
+            .package_cache
+            .get(selection)
+            .built
+            .as_ref()
+            .map_err(Clone::clone)?;
+        if self.property {
+            self.property_baseline(selection)?;
         } else {
-            let snapshot = editor
-                .study_project()
-                .ok_or("Select a property package first.")?;
-            if !mode.is_independent() {
-                flowsheet_project::recycle_study_support(&snapshot)?;
-            }
+            package
+                .package()
+                .require_flowsheet_equilibrium()
+                .map_err(|error| error.to_string())?;
             for output in &draft.outputs {
                 if !output_available(editor, output) {
                     return Err(format!(
@@ -338,19 +566,87 @@ impl Studies {
                     ));
                 }
             }
-            let input_values = draft
-                .inputs
-                .iter()
-                .map(|draft| {
-                    let input = draft.key;
-                    input_value(&snapshot.flowsheet, input).ok_or_else(|| {
-                        format!(
-                            "{} is unavailable or owned by another specification.",
-                            input_label(input, Some(editor))
-                        )
-                    })
+            self.flowsheet_input_values(editor)?;
+            if !draft.study_mode(false).is_independent() {
+                let project = editor
+                    .study_project()
+                    .ok_or("Select a property package first.")?;
+                flowsheet_project::recycle_study_support(&project)?;
+            }
+        }
+        root().ok_or("The local application storage directory is unavailable.")?;
+        Ok(rows)
+    }
+
+    fn flowsheet_input_values(&self, editor: &Editor) -> Result<Vec<f64>, String> {
+        self.draft()
+            .inputs
+            .iter()
+            .map(|input| {
+                input_value(&editor.fs, input.key).ok_or_else(|| {
+                    format!(
+                        "{} is unavailable or owned by another specification.",
+                        input_label(input.key, Some(editor))
+                    )
                 })
-                .collect::<Result<_, _>>()?;
+            })
+            .collect()
+    }
+
+    fn property_baseline(&self, selection: &PackageSelection) -> Result<Baseline, String> {
+        let fractions: Vec<_> = self
+            .fractions
+            .iter()
+            .map(|value| {
+                number(value, "Mole fraction").and_then(|fraction| {
+                    if (0.0..=1.0).contains(&fraction) {
+                        Ok(fraction)
+                    } else {
+                        Err("Each mole fraction must be between 0 and 1.".into())
+                    }
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        if (fractions.iter().sum::<f64>() - 1.0).abs() > COMPOSITION_SUM_TOLERANCE {
+            return Err("Baseline mole fractions must sum to 1.".into());
+        }
+        let temperature_k = number(&self.temperature, "Baseline temperature")?;
+        let pressure_pa = number(&self.pressure, "Baseline pressure")?;
+        if temperature_k <= 0.0 || pressure_pa <= 0.0 {
+            return Err("Enter a positive baseline temperature and absolute pressure.".into());
+        }
+        Ok(Baseline::Property {
+            package: selection.clone(),
+            fractions,
+            temperature_k,
+            pressure_pa,
+        })
+    }
+
+    fn start(&mut self, editor: &mut Editor, ctx: &Context) -> Result<(), String> {
+        let rows = self.validated_plan(editor)?;
+        let selection = editor
+            .package
+            .as_ref()
+            .ok_or("Select a property package first.")?;
+        let draft = self.draft();
+        let mut project = None;
+        let mode = draft.study_mode(self.property);
+        let package = editor
+            .package_cache
+            .get(selection)
+            .built
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let provenance = package.provenance().clone();
+        let baseline = if self.property {
+            self.property_baseline(selection)?
+        } else {
+            let package = package.clone();
+            let snapshot = editor
+                .study_project()
+                .ok_or("Select a property package first.")?;
+            let input_values = self.flowsheet_input_values(editor)?;
             let fingerprint = execution::fingerprint(&snapshot, &package);
             let revision = snapshot.flowsheet.revision();
             project = Some(snapshot);
@@ -364,7 +660,11 @@ impl Studies {
             version: if mode.is_independent() { 1 } else { 2 },
             baseline,
             captured_at: execution::now(),
-            provenance: package.provenance().clone(),
+            source_project: Some(editor.path.as_ref().map_or_else(
+                || "Untitled project".into(),
+                |path| path.display().to_string(),
+            )),
+            provenance,
             inputs: draft
                 .inputs
                 .iter()
@@ -388,11 +688,7 @@ impl Studies {
             },
             mode,
             rows,
-            timeout_seconds: draft
-                .timeout
-                .trim()
-                .parse()
-                .map_err(|_| "Enter a whole timeout in seconds.")?,
+            timeout_seconds: draft.timeout_seconds()?,
         });
         execution::validate(&manifest)?;
         let root = root().ok_or("The local application storage directory is unavailable.")?;
@@ -598,7 +894,9 @@ impl Draft {
             ui.push_id(("study_output", index), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(format!("Output  {label}"));
-                    if ui.button("Remove output").clicked() {
+                    let remove = ui.button("Remove output");
+                    name_control(ui, &remove, format!("Remove output {label}"));
+                    if remove.clicked() {
                         remove_output = Some(index);
                     }
                 })
@@ -609,11 +907,7 @@ impl Draft {
         }
     }
 
-    fn case_rows(
-        &mut self,
-        ui: &mut Ui,
-        editor: Option<&Editor>,
-    ) -> Result<Vec<Vec<Option<f64>>>, String> {
+    fn case_rows(&mut self, ui: &mut Ui, editor: Option<&Editor>) {
         ui.label("Leave a cell blank to use its captured baseline value.");
         let labels: Vec<_> = self
             .inputs
@@ -670,48 +964,61 @@ impl Draft {
                 input.cells.push(String::new());
             }
         }
-        (0..self.case_count)
-            .map(|index| {
-                self.inputs
-                    .iter()
-                    .zip(&labels)
-                    .map(|(input, label)| {
-                        case_value(&input.cells[index])
-                            .map_err(|error| format!("Case {}, {label}. {error}", index + 1))
-                    })
-                    .collect()
-            })
-            .collect()
     }
 
-    fn plan(
-        &mut self,
-        ui: &mut Ui,
-        mode: StudyMode,
-        editor: Option<&Editor>,
-    ) -> Result<Vec<Vec<Option<f64>>>, String> {
-        let rows = match self.inputs.as_mut_slice() {
+    fn rows(&self, editor: Option<&Editor>) -> Result<Vec<Vec<Option<f64>>>, String> {
+        match self.inputs.as_slice() {
             [] => Err("Add an input to plan the study.".into()),
-            _ if self.explicit => self.case_rows(ui, editor),
-            [input] => {
-                ui.label(format!("Grid input · {}", input_label(input.key, editor)));
-                Grid::new(("study_grid", input.key)).show(ui, |ui| {
-                    text_row(ui, "Start", &mut input.start);
-                    text_row(ui, "End", &mut input.end);
-                    text_row(ui, "Point count", &mut self.count);
-                });
-                number(&input.start, "Grid start").and_then(|start| {
-                    let end = number(&input.end, "Grid end")?;
-                    let count = self
-                        .count
-                        .trim()
-                        .parse()
-                        .map_err(|_| "Enter a whole point count.")?;
-                    grid(start, end, count)
+            inputs if self.explicit => (0..self.case_count)
+                .map(|index| {
+                    inputs
+                        .iter()
+                        .map(|input| {
+                            case_value(&input.cells[index]).map_err(|error| {
+                                let label = input_label(input.key, editor);
+                                format!("Case {}, {label}. {error}", index + 1)
+                            })
+                        })
+                        .collect()
                 })
+                .collect(),
+            [input] => {
+                let start = number(&input.start, "Grid start")?;
+                let end = number(&input.end, "Grid end")?;
+                let count = self
+                    .count
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Enter a whole point count.")?;
+                grid(start, end, count)
             }
             _ => Err("Select one input for a linear grid.".into()),
-        };
+        }
+    }
+
+    fn timeout_seconds(&self) -> Result<u64, String> {
+        let seconds = self
+            .timeout
+            .trim()
+            .parse()
+            .map_err(|_| "Enter a whole timeout in seconds.")?;
+        if !(1..=3600).contains(&seconds) {
+            return Err("Enter a timeout from 1 to 3600 seconds.".into());
+        }
+        Ok(seconds)
+    }
+
+    fn show_plan(&mut self, ui: &mut Ui, mode: StudyMode, editor: Option<&Editor>) {
+        if self.explicit && !self.inputs.is_empty() {
+            self.case_rows(ui, editor);
+        } else if let [input] = self.inputs.as_mut_slice() {
+            ui.label(format!("Grid input · {}", input_label(input.key, editor)));
+            Grid::new(("study_grid", input.key)).show(ui, |ui| {
+                text_row(ui, "Start", &mut input.start);
+                text_row(ui, "End", &mut input.end);
+                text_row(ui, "Point count", &mut self.count);
+            });
+        }
         Grid::new("study_execution").show(ui, |ui| {
             let timeout_label = if mode.is_independent() {
                 "Point timeout (s)"
@@ -730,18 +1037,9 @@ impl Draft {
                 ui.end_row();
             }
         });
-        if self.outputs.is_empty() {
-            ui.label("Add at least one output.");
+        if let Ok(rows) = self.rows(editor) {
+            ui.label(format!("{} planned points", rows.len()));
         }
-        match &rows {
-            Ok(rows) => {
-                ui.label(format!("{} planned points", rows.len()));
-            }
-            Err(error) => {
-                ui.label(error);
-            }
-        }
-        rows
     }
 }
 
@@ -841,5 +1139,128 @@ fn output_available(editor: &Editor, output: &Output) -> bool {
             .is_some_and(|set| set.reactions.contains(&flowsheet_core::ReactionId(*id))),
         Output::RecycleResidual => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{atomic::AtomicBool, mpsc};
+
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    use super::*;
+
+    #[test]
+    fn study_announces_cancel_and_terminal_status_without_progress_updates() {
+        let ctx = Context::default();
+        let (sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut studies = Studies {
+            job: Some(Job {
+                receiver,
+                cancel: cancel.clone(),
+            }),
+            ..Default::default()
+        };
+        studies.announce(&ctx, "Study started.");
+        sender.send(Event::Dispatched(0)).unwrap();
+        studies.poll(&ctx);
+        assert_eq!(studies.announcement(), "Study started.");
+        sender.send(Event::Dispatched(1)).unwrap();
+        studies.poll(&ctx);
+        assert_eq!(studies.announcement(), "Study started.");
+
+        studies.execute(StudyAction::Cancel, &mut Editor::default(), &ctx);
+        assert!(cancel.load(Ordering::Acquire));
+        sender
+            .send(Event::End(Ok(RunSummary {
+                status: RunStatus::Cancelled,
+                elapsed_ms: None,
+                committed_points: Some(0),
+            })))
+            .unwrap();
+        studies.poll(&ctx);
+        assert_eq!(studies.announcement(), "Cancelling study.");
+        studies.poll(&ctx);
+        assert_eq!(studies.announcement(), "Study cancelled.");
+    }
+
+    #[test]
+    fn running_study_keeps_its_job_and_result_tools_when_scrolled_or_closed() {
+        let package = PackageSelection::zero_interactions(
+            flowsheet_project::PackageChoice::PengRobinson,
+            vec!["methane".into()],
+            "study test",
+        );
+        let manifest = Arc::new(Manifest {
+            version: 1,
+            captured_at: 0,
+            source_project: None,
+            provenance: package.provenance().unwrap(),
+            baseline: Baseline::Property {
+                package,
+                fractions: vec![1.0],
+                temperature_k: 300.0,
+                pressure_pa: 100_000.0,
+            },
+            inputs: vec![Binding {
+                key: Input::Property(Field::Temperature),
+                label: "Temperature (K)".into(),
+            }],
+            outputs: vec![Binding {
+                key: Output::Enthalpy,
+                label: "Molar enthalpy (J/mol)".into(),
+            }],
+            rows: vec![vec![None]; MAX_POINTS],
+            timeout_seconds: 30,
+            workers: 1,
+            mode: StudyMode::Independent,
+        });
+        let (_sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut studies = Studies {
+            job: Some(Job {
+                receiver,
+                cancel: cancel.clone(),
+            }),
+            run: Some(Run::new(manifest, None)),
+            ..Default::default()
+        };
+        studies.open(true, None);
+        let mut h = Harness::builder()
+            .with_pixels_per_point(2.0)
+            .with_size(egui::vec2(450.0, 245.0))
+            .build_ui_state(
+                |ui, (studies, editor)| studies.show(ui.ctx(), editor, true),
+                (studies, Editor::default()),
+            );
+        let cancel_rect = h.get_by_label("Cancel study").rect();
+        let plot_rect = h.get_by_label("Output to plot").rect();
+        assert!(h.ctx.content_rect().contains_rect(cancel_rect));
+        assert!(h.ctx.content_rect().contains_rect(plot_rect));
+        let last = "Point 100, status: Pending";
+        let before = h.get_by_label(last).rect();
+        let body = h.get_by_label("Study results").rect().center();
+        h.event(egui::Event::PointerMoved(body));
+        h.step();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, -1600.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        h.run_steps(12);
+        assert!(h.get_by_label(last).rect().top() < before.top());
+        assert_eq!(h.get_by_label("Cancel study").rect(), cancel_rect);
+        assert_eq!(h.get_by_label("Output to plot").rect(), plot_rect);
+
+        h.get_by_label("Close study window").click_accesskit();
+        h.run_steps(3);
+        assert!(!h.state().0.open);
+        assert!(!cancel.load(Ordering::Acquire));
+        h.state_mut().0.open(true, None);
+        h.run_steps(3);
+        assert!(h.get_by_label("Cancel study").is_focused());
     }
 }
