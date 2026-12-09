@@ -16,7 +16,7 @@ toolchain, lockfile, lints and quality gates as the rest of the repository. See
 |---|---|
 | `crates/block-balance` | Block documents, balance equations, templates, property adapters and Sankey layout |
 | `crates/block-balance-desktop` | Standalone desktop app (`egui`) and its headless self-test |
-| `docs/` | [Development plan](docs/block-flow-sankey-development-plan.md) and [property qualification matrix](docs/block-flow-property-qualification.md) |
+| `docs/` | [Development plan](docs/block-flow-sankey-development-plan.md), [property qualification matrix](docs/block-flow-property-qualification.md) and open [UI review findings](docs/ui-review-2026-12.md) |
 | `examples/` | Native `.balance.json` documents with worked-case references, such as the [future fuels, terminals and pipelines set](examples/future-fuels/README.md) |
 | `packaging/` | Windows installer, Ubuntu archive, staging, notices and desktop smoke tests ([distribution guide](packaging/README.md)) |
 
