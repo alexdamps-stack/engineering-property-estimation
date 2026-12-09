@@ -10,6 +10,98 @@ fn binding<T>(key: T) -> Binding<T> {
     }
 }
 
+#[test]
+fn inspection_checks_independent_manifest_and_point_identity() {
+    let root = Scratch(
+        std::env::temp_dir().join(format!("desktop-study-inspection-{}", std::process::id())),
+    );
+    let package = PackageSelection::zero_interactions(
+        PackageChoice::PengRobinson,
+        vec!["methane".into()],
+        "study test",
+    );
+    let mut manifest = Manifest {
+        version: 1,
+        captured_at: now(),
+        provenance: package.provenance().unwrap(),
+        baseline: Baseline::Property {
+            package,
+            fractions: vec![1.0],
+            temperature_k: 300.0,
+            pressure_pa: 100000.0,
+        },
+        inputs: vec![binding(Input::Property(Field::Temperature))],
+        outputs: vec![binding(Output::Enthalpy)],
+        rows: grid(300.0, 320.0, 2).unwrap(),
+        timeout_seconds: 30,
+        workers: 1,
+        mode: StudyMode::Independent,
+    };
+    let solve = |manifest: &Manifest| {
+        let dir = create_run(&root.0, manifest, None).unwrap();
+        schedule(
+            &dir,
+            manifest,
+            &AtomicBool::new(false),
+            &|_| {},
+            &|index, _| evaluate(manifest, &manifest.rows[index], &dir, &|| false),
+        )
+        .unwrap();
+        dir
+    };
+    let dir = solve(&manifest);
+    let path = dir.join(MANIFEST);
+    let opened = inspect(&path, &dir).unwrap();
+    assert!(!opened.legacy);
+    assert_eq!(opened.summary.status, RunStatus::Completed);
+    assert!(
+        opened
+            .points
+            .iter()
+            .flatten()
+            .all(|point| point.outputs[0].is_some())
+    );
+
+    manifest.outputs[0].label = "Changed units".into();
+    let copy = dir.join("copy.json");
+    write(&copy, &manifest).unwrap();
+    assert!(
+        inspect(&copy, &dir)
+            .err()
+            .unwrap()
+            .contains("does not match")
+    );
+
+    let other = solve(&manifest);
+    fs::copy(point_path(&other, 0), point_path(&dir, 0)).unwrap();
+    assert!(
+        inspect(&path, &dir)
+            .err()
+            .unwrap()
+            .contains("different study plan")
+    );
+
+    fs::remove_file(dir.join(INDEPENDENT_PIN)).unwrap();
+    assert!(
+        inspect(&path, &dir)
+            .err()
+            .unwrap()
+            .contains("pin is missing")
+    );
+    // Older independent files had no plan or point identity.
+    for (index, point) in opened.points.iter().enumerate() {
+        write(&point_path(&dir, index), point.as_ref().unwrap()).unwrap();
+    }
+    assert!(inspect(&path, &dir).unwrap().legacy);
+    fs::remove_file(point_path(&dir, 1)).unwrap();
+    assert!(
+        inspect(&path, &dir)
+            .err()
+            .unwrap()
+            .contains("missing the checkpoint for point 2")
+    );
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -184,7 +276,7 @@ fn property_points_keep_order_and_distinguish_missing_outputs_from_invalid_input
         provenance: package.provenance().clone(),
         inputs: vec![binding(Input::Property(Field::Temperature))],
         outputs: vec![binding(Output::Enthalpy), binding(Output::VaporFraction)],
-        rows: cases("300\n-1\n280", 1).unwrap(),
+        rows: vec![vec![Some(300.0)], vec![Some(-1.0)], vec![Some(280.0)]],
         timeout_seconds: 30,
         workers: 1,
         mode: StudyMode::Independent,
@@ -205,10 +297,10 @@ fn property_points_keep_order_and_distinguish_missing_outputs_from_invalid_input
         grid(300.0, 280.0, 3).unwrap(),
         vec![vec![Some(300.0)], vec![Some(290.0)], vec![Some(280.0)]]
     );
-    assert_eq!(
-        cases("300,\n,100000", 2).unwrap(),
-        vec![vec![Some(300.0), None], vec![None, Some(100000.0)]]
-    );
+    assert_eq!(case_value(" 300 ").unwrap(), Some(300.0));
+    assert_eq!(case_value(" ").unwrap(), None);
+    assert_eq!(case_value("baseline").unwrap(), None);
+    assert!(case_value("NaN").is_err());
 }
 
 #[test]

@@ -11,8 +11,8 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flowsheet_project::{
-    Fingerprints, PackageChoice, PreparedPackage, Project, RecycleStudySeed, ResultSet,
-    solve_project, solve_project_with_recycle_seed, write_atomically,
+    Fingerprint, Fingerprints, MAX_PROJECT_FILE_BYTES, PackageChoice, PreparedPackage, Project,
+    RecycleStudySeed, ResultSet, solve_project, solve_project_with_recycle_seed, write_atomically,
 };
 use serde::de::DeserializeOwned;
 
@@ -27,6 +27,7 @@ mod tests;
 
 pub(super) const MANIFEST: &str = "run.study.json";
 const BASELINE: &str = "baseline.json";
+const INDEPENDENT_PIN: &str = "independent-plan.json";
 const REQUEST: &str = "attempt.json";
 const REPLY: &str = "reply.json";
 const CANCEL: &str = "cancel";
@@ -49,7 +50,207 @@ fn serialize_record<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
 
 pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let bytes = read_bytes(path, LIMIT)?;
-    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    decode(path, &bytes)
+}
+
+fn decode<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+// Pin the actual captured bytes, including project settings outside the result fingerprint.
+fn digest(bytes: &[u8]) -> Fingerprint {
+    Fingerprint(bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    }))
+}
+
+fn verify_manifest(dir: &Path, selected: Fingerprint, pinned: Fingerprint) -> Result<(), String> {
+    let captured = read_bytes(&dir.join(MANIFEST), LIMIT)?;
+    if digest(&captured) != pinned || selected != pinned {
+        return Err("The selected manifest does not match the captured study plan.".into());
+    }
+    Ok(())
+}
+
+fn baseline_bytes(dir: &Path, expected: Fingerprint) -> Result<Vec<u8>, String> {
+    let bytes = read_bytes(&dir.join(BASELINE), MAX_PROJECT_FILE_BYTES)?;
+    if digest(&bytes) != expected {
+        return Err("The captured flowsheet snapshot changed.".into());
+    }
+    Ok(bytes)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct IndependentPlan {
+    manifest: Fingerprint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline: Option<Fingerprint>,
+}
+
+impl IndependentPlan {
+    fn read(dir: &Path) -> Result<Option<Self>, String> {
+        let path = dir.join(INDEPENDENT_PIN);
+        path.try_exists()
+            .map_err(|error| error.to_string())?
+            .then(|| read(&path))
+            .transpose()
+    }
+
+    fn verify(self, dir: &Path, manifest: &Manifest, selected: Fingerprint) -> Result<(), String> {
+        verify_manifest(dir, selected, self.manifest)?;
+        match (&manifest.baseline, self.baseline) {
+            (Baseline::Flowsheet { .. }, Some(expected)) => {
+                baseline_bytes(dir, expected)?;
+            }
+            (Baseline::Property { .. }, None) => {}
+            _ => {
+                return Err(
+                    "The independent study baseline does not match the pinned plan.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn pin_independent(
+    dir: &Path,
+    manifest: &[u8],
+    baseline: Option<Fingerprint>,
+) -> Result<(), String> {
+    write(
+        &dir.join(INDEPENDENT_PIN),
+        &IndependentPlan {
+            manifest: digest(manifest),
+            baseline,
+        },
+    )
+}
+
+#[derive(Serialize, Deserialize)]
+struct IndependentPoint {
+    index: usize,
+    plan: IndependentPlan,
+    #[serde(flatten)]
+    point: Point,
+}
+
+pub(super) struct SavedRun {
+    pub(super) manifest: Manifest,
+    pub(super) points: Vec<Option<Point>>,
+    pub(super) summary: RunSummary,
+    pub(super) legacy: bool,
+}
+
+pub(super) fn inspect(path: &Path, dir: &Path) -> Result<SavedRun, String> {
+    let bytes = read_bytes(path, LIMIT)?;
+    let manifest = decode(path, &bytes)?;
+    validate(&manifest)?;
+    let selected = digest(&bytes);
+    let summary = load_summary(dir)?.unwrap_or(RunSummary {
+        status: RunStatus::Interrupted,
+        elapsed_ms: None,
+        committed_points: None,
+    });
+    let independent = IndependentPlan::read(dir)?;
+    let ordered_pin = dir
+        .join(ordered::PIN)
+        .try_exists()
+        .map_err(|error| error.to_string())?;
+    let (points, legacy) = if manifest.mode.is_independent() {
+        if ordered_pin {
+            return Err("The selected manifest does not match the ordered study plan.".into());
+        }
+        if let Some(plan) = independent {
+            plan.verify(dir, &manifest, selected)?;
+        } else {
+            // Legacy independent files have no pin. Their original manifest still
+            // provides a check against opening a differently labeled copy.
+            verify_manifest(dir, selected, selected)?;
+        }
+        (
+            load_independent_points(dir, &manifest, independent)?,
+            independent.is_none(),
+        )
+    } else {
+        if independent.is_some() {
+            return Err("The selected manifest does not match the independent study plan.".into());
+        }
+        let prefix = ordered::load_points(dir, &manifest, selected)?;
+        if summary.status == RunStatus::StoppedOnFailure
+            && prefix
+                .last()
+                .is_none_or(|point| point.status() == Status::Solved)
+        {
+            return Err("The stopped run is missing its failed point checkpoint.".into());
+        }
+        let mut points: Vec<_> = prefix.into_iter().map(Some).collect();
+        points.resize_with(manifest.rows.len(), || None);
+        (points, false)
+    };
+    if matches!(
+        summary.status,
+        RunStatus::Completed | RunStatus::CompletedWithFailures
+    ) && let Some(index) = points.iter().position(Option::is_none)
+    {
+        return Err(format!(
+            "The completed run is missing the checkpoint for point {}.",
+            index + 1
+        ));
+    }
+    if let Some(expected) = summary.committed_points {
+        let actual = points.iter().flatten().count();
+        if actual < expected {
+            return Err(format!(
+                "The saved run records {expected} committed points. Only {actual} checkpoint files were found."
+            ));
+        }
+    }
+    Ok(SavedRun {
+        manifest,
+        points,
+        summary,
+        legacy,
+    })
+}
+
+fn load_independent_points(
+    dir: &Path,
+    manifest: &Manifest,
+    plan: Option<IndependentPlan>,
+) -> Result<Vec<Option<Point>>, String> {
+    (0..manifest.rows.len())
+        .map(|index| {
+            let path = point_path(dir, index);
+            if !path.try_exists().map_err(|error| error.to_string())? {
+                return Ok(None);
+            }
+            let point = if let Some(plan) = plan {
+                let record: IndependentPoint = read(&path)?;
+                if record.index != index || record.plan != plan {
+                    return Err(format!(
+                        "Checkpoint for point {} belongs to a different study plan or point.",
+                        index + 1
+                    ));
+                }
+                record.point
+            } else {
+                let record: serde_json::Value = read(&path)?;
+                if record.get("plan").is_some() || record.get("index").is_some() {
+                    return Err("The independent study plan pin is missing.".into());
+                }
+                serde_json::from_value(record)
+                    .map_err(|error| format!("{}: {error}", path.display()))?
+            };
+            if !point.matches_plan(manifest, index) {
+                return Err(format!(
+                    "Checkpoint for point {} does not match the study plan.",
+                    index + 1
+                ));
+            }
+            Ok(Some(point))
+        })
+        .collect()
 }
 
 fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
@@ -168,6 +369,8 @@ impl RunStatus {
 pub(super) struct RunSummary {
     pub status: RunStatus,
     pub elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) committed_points: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -187,6 +390,7 @@ pub(super) fn load_summary(dir: &Path) -> Result<Option<RunSummary>, String> {
         SavedSummary::Legacy(status) => RunSummary {
             status,
             elapsed_ms: None,
+            committed_points: None,
         },
     };
     Ok(Some(summary))
@@ -225,6 +429,7 @@ pub(super) fn launch(
                 &RunSummary {
                     status: RunStatus::Failed,
                     elapsed_ms: None,
+                    committed_points: None,
                 },
             );
         }
@@ -282,15 +487,20 @@ fn create_run(
     fs::create_dir_all(root)
         .and_then(|()| fs::create_dir(&dir))
         .map_err(|e| e.to_string())?;
-    if let Some(project) = project {
+    let baseline = if let Some(project) = project {
         let snapshot = project.to_json().map_err(|e| e.to_string())?;
         if snapshot.len() as u64 > flowsheet_project::MAX_PROJECT_FILE_BYTES {
             return Err("The captured project exceeds the supported project size.".into());
         }
         write_atomically(&dir.join(BASELINE), snapshot.as_bytes()).map_err(|e| e.to_string())?;
-    }
+        Some(digest(snapshot.as_bytes()))
+    } else {
+        None
+    };
     if !manifest.mode.is_independent() {
         ordered::pin(&dir, &plan)?;
+    } else {
+        pin_independent(&dir, &plan, baseline)?;
     }
     write_atomically(&dir.join(MANIFEST), &plan).map_err(|error| error.to_string())?;
     Ok(dir)
@@ -314,10 +524,12 @@ fn coordinate(
     if !manifest.mode.is_independent() {
         return ordered::coordinate(executable, dir, manifest, cancel, notify, false);
     }
+    let plan = IndependentPlan::read(dir)?.ok_or("The independent study plan pin is missing.")?;
     schedule(dir, manifest, cancel, notify, &|index, attempt| {
         run_attempt(
             executable,
             dir,
+            plan,
             index,
             attempt,
             manifest.timeout_seconds,
@@ -333,10 +545,12 @@ fn schedule(
     notify: &dyn Fn(Event),
     attempt: &(impl Fn(usize, usize) -> Result<Point, String> + Sync + std::panic::RefUnwindSafe),
 ) -> Result<RunSummary, String> {
+    let plan = IndependentPlan::read(dir)?.ok_or("The independent study plan pin is missing.")?;
+    plan.verify(dir, manifest, digest(&serialize_record(manifest)?))?;
     let started = Instant::now();
     let planned = manifest.rows.len();
     let (sender, receiver) = mpsc::channel();
-    let status = std::thread::scope(|scope| {
+    let (status, recorded) = std::thread::scope(|scope| {
         let mut next = 0;
         let mut active = 0;
         let mut recorded = 0;
@@ -387,11 +601,12 @@ fn schedule(
                     });
                     point.outputs.clear();
                 }
-                write(&point_path(dir, index), &point)?;
+                let record = IndependentPoint { index, plan, point };
+                write(&point_path(dir, index), &record)?;
                 recorded += 1;
-                failed |= point.status() != Status::Solved;
-                cancelled_point |= point.status() == Status::Cancelled;
-                notify(Event::Point(index, point));
+                failed |= !record.point.converged();
+                cancelled_point |= record.point.status() == Status::Cancelled;
+                notify(Event::Point(index, record.point));
                 Ok(())
             });
             if let Err(failure) = saved {
@@ -402,7 +617,7 @@ fn schedule(
         if let Some(error) = error {
             return Err(error);
         }
-        Ok(
+        Ok((
             if cancel.load(Ordering::Acquire) && (cancelled_point || recorded < planned) {
                 RunStatus::Cancelled
             } else if failed {
@@ -410,11 +625,13 @@ fn schedule(
             } else {
                 RunStatus::Completed
             },
-        )
+            recorded,
+        ))
     })?;
     let summary = RunSummary {
         status,
         elapsed_ms: Some(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX)),
+        committed_points: Some(recorded),
     };
     write(&terminal_path(dir), &summary)?;
     Ok(summary)
@@ -449,6 +666,8 @@ struct Request {
     index: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ordered: Option<ordered::RequestContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    independent: Option<IndependentPlan>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -468,6 +687,7 @@ impl From<Point> for Evaluation {
 fn run_attempt(
     executable: &Path,
     dir: &Path,
+    plan: IndependentPlan,
     index: usize,
     number: usize,
     timeout: u64,
@@ -476,6 +696,7 @@ fn run_attempt(
     let request = Request {
         index,
         ordered: None,
+        independent: Some(plan),
     };
     Ok(run_worker_attempt(executable, dir, &request, number, timeout, cancel)?.point)
 }
@@ -593,7 +814,9 @@ pub fn worker() -> bool {
     };
     let result = (|| {
         let dir = scratch.parent().ok_or("Worker has no run directory.")?;
-        let manifest: Manifest = read(&dir.join(MANIFEST))?;
+        let path = dir.join(MANIFEST);
+        let bytes = read_bytes(&path, LIMIT)?;
+        let manifest: Manifest = decode(&path, &bytes)?;
         validate(&manifest)?;
         std::thread::spawn(|| {
             let _ = io::stdin().read(&mut [0]);
@@ -605,6 +828,9 @@ pub fn worker() -> bool {
             .ok_or("Unknown study point.")?;
         if manifest.mode.is_independent() != request.ordered.is_none() {
             return Err("The worker request does not match the study mode.".into());
+        }
+        if let Some(plan) = request.independent {
+            plan.verify(dir, &manifest, digest(&bytes))?;
         }
         let evaluation = evaluate_attempt(&manifest, row, dir, request.ordered, &|| {
             scratch.join(CANCEL).exists()
@@ -789,7 +1015,7 @@ fn evaluate_attempt(
     };
     Ok(Evaluation {
         point: point(status, detail, applied, outputs, start),
-        seed: accepted_seed.filter(|_| status == Status::Solved),
+        seed: accepted_seed,
     })
 }
 

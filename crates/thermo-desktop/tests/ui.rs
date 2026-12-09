@@ -3802,6 +3802,88 @@ fn tools_opens_independent_studies_for_both_workspaces() {
     window.get_by_label("Concurrent workers");
 }
 
+#[test]
+fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+
+    for theme in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{theme:?}"),
+        )]));
+        let mut h = harness(
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+            theme.base(),
+        );
+        open_menu_path(&mut h, &["Tools"]);
+        h.get_by_role_and_label(Role::MenuItem, "Sensitivity and case studies…")
+            .click();
+        h.run();
+        h.get_by_role_and_label(Role::Dialog, "Sensitivity and case studies")
+            .get_by_label("Properties")
+            .click();
+        h.run();
+        let choose = |h: &mut Harness<FlowsheetApp>, menu, item| {
+            h.get_by_label(menu).click();
+            h.run();
+            h.get_by_role_and_label(Role::Button, item).click();
+            h.run();
+        };
+        let type_value = |h: &mut Harness<FlowsheetApp>, name, value: &str| {
+            h.get_by_role_and_label(Role::TextInput, name).focus();
+            h.run();
+            h.event(Event::Text(value.into()));
+            h.run();
+        };
+        let assert_value = |h: &Harness<FlowsheetApp>, name, expected| {
+            let field = h.get_by_role_and_label(Role::TextInput, name);
+            assert_eq!(field.accesskit_node().data().value(), Some(expected));
+        };
+        let temperature = "Temperature (K)";
+        let pressure = "Absolute pressure (Pa)";
+        choose(&mut h, "Add input…", temperature);
+        choose(&mut h, "Add output…", "Molar enthalpy (J/mol)");
+        type_value(&mut h, "Start", "300");
+        type_value(&mut h, "End", "320");
+        h.get_by_label("5 planned points");
+        h.get_by_label("Remove input Temperature (K)").click();
+        h.run();
+        choose(&mut h, "Add input…", pressure);
+        h.get_by_label("Grid input · Absolute pressure (Pa)");
+        assert_value(&h, "Start", "");
+        assert_value(&h, "End", "");
+        h.get_by_label("Enter a finite number for Grid start.");
+
+        h.get_by_label("Case rows").click();
+        h.run();
+        choose(&mut h, "Add input…", temperature);
+        h.get_by_label("Add case").scroll_to_me();
+        h.run();
+        h.get_by_label("Add case").click_accesskit();
+        h.run();
+        type_value(&mut h, "Case 1 · Absolute pressure (Pa)", "100000");
+        type_value(&mut h, "Case 1 · Temperature (K)", "300");
+        type_value(&mut h, "Case 2 · Temperature (K)", "320");
+        h.get_by_label("Remove input Absolute pressure (Pa)")
+            .click();
+        h.run();
+        choose(&mut h, "Add input…", pressure);
+        assert_value(&h, "Case 1 · Temperature (K)", "300");
+        assert_value(&h, "Case 2 · Temperature (K)", "320");
+        assert_value(&h, "Case 1 · Absolute pressure (Pa)", "");
+        assert_value(&h, "Case 2 · Absolute pressure (Pa)", "");
+        h.get_by_label("2 planned points");
+        if theme == ThemePreset::DarkClassic {
+            h.get_by_label("Run independent points").scroll_to_me();
+            h.event(Event::PointerGone);
+            h.run();
+            check_snapshot(&mut h, "study_case_inputs_dark");
+        }
+    }
+}
+
 fn open_canvas_command(h: &mut Harness<FlowsheetApp>, command: &str) {
     use egui::accesskit::Role;
 

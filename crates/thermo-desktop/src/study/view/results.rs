@@ -6,6 +6,29 @@ use crate::panels::write_delimited_row;
 
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Capture {
+    Property,
+    Matching,
+    Changed,
+    DifferentProject,
+    Unavailable,
+}
+
+impl Capture {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Property => "Results use the captured property inputs.",
+            Self::Matching => "The captured calculation matches the current flowsheet.",
+            Self::Changed => {
+                "The current flowsheet calculation differs from the captured baseline."
+            }
+            Self::DifferentProject => "The study was captured from a different project.",
+            Self::Unavailable => "The current flowsheet baseline is unavailable for comparison.",
+        }
+    }
+}
+
 pub(super) struct Run {
     manifest: Arc<Manifest>,
     generation: Option<u64>,
@@ -13,6 +36,7 @@ pub(super) struct Run {
     points: Vec<Option<Point>>,
     active: Vec<bool>,
     pub(super) summary: Option<RunSummary>,
+    legacy: bool,
     plot: Option<usize>,
     apply: Option<usize>,
 }
@@ -28,6 +52,7 @@ impl Run {
             points,
             active,
             summary: None,
+            legacy: false,
             plot: None,
             apply: None,
         }
@@ -35,27 +60,12 @@ impl Run {
 
     pub(super) fn load(path: &Path) -> Result<Self, String> {
         let dir = path.parent().ok_or("The study has no run directory.")?;
-        let manifest = Arc::new(execution::read(path)?);
-        execution::validate(&manifest)?;
-        let mut run = Self::new(manifest, None);
+        let saved = execution::inspect(path, dir)?;
+        let mut run = Self::new(Arc::new(saved.manifest), None);
         run.dir = Some(dir.to_path_buf());
-        run.summary = execution::load_summary(dir)?.or(Some(RunSummary {
-            status: RunStatus::Interrupted,
-            elapsed_ms: None,
-        }));
-        if run.is_ordered() {
-            let points = execution::ordered::load_points(dir, &run.manifest)?;
-            for (index, point) in points.into_iter().enumerate() {
-                run.committed(index, point);
-            }
-        } else {
-            for (index, point) in run.points.iter_mut().enumerate() {
-                let path = execution::point_path(dir, index);
-                if path.exists() {
-                    *point = Some(execution::read(&path)?);
-                }
-            }
-        }
+        run.summary = Some(saved.summary);
+        run.points = saved.points;
+        run.legacy = saved.legacy;
         Ok(run)
     }
 
@@ -92,6 +102,7 @@ impl Run {
         let failed = RunSummary {
             status: RunStatus::Failed,
             elapsed_ms: None,
+            committed_points: None,
         };
         let summary = if self.is_ordered() {
             self.dir.as_deref().map_or(failed, |dir| {
@@ -101,6 +112,7 @@ impl Run {
                     .unwrap_or(RunSummary {
                         status: RunStatus::Interrupted,
                         elapsed_ms: None,
+                        committed_points: None,
                     })
             })
         } else {
@@ -118,6 +130,32 @@ impl Run {
         self.points[index] = Some(point);
     }
 
+    fn capture(&self, editor: &mut Editor) -> Capture {
+        let Baseline::Flowsheet { fingerprint, .. } = &self.manifest.baseline else {
+            return Capture::Property;
+        };
+        let Some(selection) = &editor.package else {
+            return Capture::Unavailable;
+        };
+        if self
+            .generation
+            .is_some_and(|generation| generation != editor.project_generation)
+        {
+            return Capture::DifferentProject;
+        }
+        let Ok(package) = &editor.package_cache.get(selection).built else {
+            return Capture::Unavailable;
+        };
+        if package.package().require_flowsheet_equilibrium().is_err() {
+            return Capture::Unavailable;
+        }
+        if editor.fingerprints().combined().to_string() == *fingerprint {
+            Capture::Matching
+        } else {
+            Capture::Changed
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -127,22 +165,52 @@ impl Run {
     ) -> bool {
         ui.separator();
         ui.heading("Study results");
+        let capture = self.capture(editor);
+        ui.strong(capture.label());
+        if self.legacy {
+            ui.strong("Legacy independent run. The point files have no study plan identity.");
+        }
         let completed = self.points.iter().flatten().count();
         let failures = self
             .points
             .iter()
             .flatten()
-            .filter(|point| !matches!(point.status(), Status::Solved | Status::Cancelled))
+            .filter(|point| !point.converged() && point.status() != Status::Cancelled)
             .count();
-        let status = self
-            .summary
-            .map_or(if running { "Running" } else { "Failed" }, |summary| {
-                summary.status.label()
-            });
+        let incomplete = self
+            .points
+            .iter()
+            .flatten()
+            .filter(|point| point.status() == Status::IncompleteOutput)
+            .count();
+        let status = match self.summary.map(|summary| summary.status) {
+            None if running => "Running",
+            None => "Failed",
+            Some(RunStatus::CompletedWithFailures)
+                if completed == self.points.len()
+                    && self.points.iter().flatten().all(Point::converged) =>
+            {
+                RunStatus::Completed.label()
+            }
+            Some(RunStatus::StoppedOnFailure)
+                if self
+                    .points
+                    .iter()
+                    .flatten()
+                    .next_back()
+                    .is_some_and(|point| point.status() == Status::IncompleteOutput) =>
+            {
+                "Stopped on unavailable output"
+            }
+            Some(status) => status.label(),
+        };
         ui.label(format!(
-            "{status} · {completed}/{} points recorded · {failures} with issues",
+            "{status} · {completed}/{} points recorded · {failures} failed",
             self.points.len()
         ));
+        if incomplete > 0 {
+            ui.label(format!("{incomplete} converged with unavailable outputs"));
+        }
         let workers = self.manifest.workers;
         let execution = if running {
             format!(
@@ -257,12 +325,14 @@ impl Run {
                                 );
                             }
                             for output in 0..self.manifest.outputs.len() {
-                                let value = point
-                                    .as_ref()
-                                    .and_then(|point| point.outputs.get(output))
-                                    .copied()
-                                    .flatten();
-                                ui.label(value.map_or_else(|| "—".into(), display));
+                                ui.label(
+                                    match point.as_ref().and_then(|point| point.outputs.get(output))
+                                    {
+                                        Some(Some(value)) => display(*value),
+                                        Some(None) => "Unavailable".into(),
+                                        None => "—".into(),
+                                    },
+                                );
                             }
                             if let Some(point) = point {
                                 ui.push_id(index, |ui| {
@@ -286,10 +356,7 @@ impl Run {
                                             self.manifest.baseline,
                                             Baseline::Flowsheet { .. }
                                         )
-                                        && matches!(
-                                            point.status(),
-                                            Status::Solved | Status::IncompleteOutput
-                                        )
+                                        && point.converged()
                                         && !running
                                         && ui.button("Preview inputs").clicked()
                                     {
@@ -302,7 +369,7 @@ impl Run {
                     });
             });
         if let Some(index) = self.apply {
-            self.preview(ui, editor, index, error);
+            self.preview(ui, editor, index, capture, error);
         }
         resume
     }
@@ -327,6 +394,7 @@ impl Run {
         ui: &mut Ui,
         editor: &mut Editor,
         index: usize,
+        capture: Capture,
         error: &mut Option<String>,
     ) {
         let Baseline::Flowsheet { input_values, .. } = &self.manifest.baseline else {
@@ -339,6 +407,16 @@ impl Run {
         let mut conflict = self.generation != Some(editor.project_generation);
         ui.separator();
         ui.strong(format!("Apply inputs from point {}", index + 1));
+        ui.label(capture.label());
+        match capture {
+            Capture::Changed | Capture::DifferentProject => {
+                ui.label("The study outcome came from a different baseline. Recalculate the flowsheet after applying these inputs.");
+            }
+            Capture::Unavailable => {
+                ui.label("The study outcome could not be verified against this baseline. Recalculate the flowsheet after applying these inputs.");
+            }
+            Capture::Matching | Capture::Property => {}
+        }
         for ((binding, captured), requested) in
             self.manifest.inputs.iter().zip(input_values).zip(values)
         {
@@ -452,6 +530,7 @@ impl Run {
             "Diagnostics".into(),
         ]
         .into_iter()
+        .chain(self.legacy.then_some("Study verification".into()))
         .chain(
             self.manifest
                 .inputs
@@ -514,6 +593,7 @@ impl Run {
             });
             let cells: Vec<_> = info
                 .into_iter()
+                .chain(self.legacy.then_some("Legacy independent run".into()))
                 .chain(requested)
                 .chain(applied)
                 .chain(outputs)
@@ -532,5 +612,98 @@ fn display(value: f64) -> String {
             .trim_end_matches('0')
             .trim_end_matches('.')
             .to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use flowsheet_core::{RecycleSolver, UnitKind};
+
+    use super::*;
+
+    #[test]
+    fn capture_tracks_calculation_changes_and_the_apply_preview() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/stress-tests/hydrogen-standard.flowsheet.json");
+        let mut editor = Editor::default();
+        editor.open_path(&path).unwrap();
+        let feed = editor
+            .fs
+            .units()
+            .find(|unit| unit.kind == UnitKind::Feed)
+            .unwrap()
+            .id;
+        let key = Input::Unit(feed.0, Field::MolarFlow);
+        let captured = input_value(&editor.fs, key).unwrap();
+        let project = editor.study_project().unwrap();
+        let package = execution::prepare(&project.package, false).unwrap();
+        let mut run = Run::new(
+            Arc::new(Manifest {
+                version: 1,
+                captured_at: 0,
+                baseline: Baseline::Flowsheet {
+                    fingerprint: execution::fingerprint(&project, &package),
+                    revision: project.flowsheet.revision(),
+                    input_values: vec![captured],
+                },
+                provenance: package.provenance().clone(),
+                inputs: vec![Binding {
+                    key,
+                    label: "Feed flow".into(),
+                }],
+                outputs: vec![Binding {
+                    key: Output::RecycleResidual,
+                    label: "Recycle residual".into(),
+                }],
+                rows: vec![vec![None]],
+                timeout_seconds: 30,
+                workers: 1,
+                mode: StudyMode::Independent,
+            }),
+            Some(editor.project_generation),
+        );
+        assert_eq!(run.capture(&mut editor), Capture::Matching);
+        editor.layout.insert(feed, egui::pos2(5.0, 5.0));
+        assert_eq!(run.capture(&mut editor), Capture::Matching);
+        let method = editor.recycle_solver;
+        editor.recycle_solver = RecycleSolver::ALL
+            .into_iter()
+            .find(|&solver| solver != method)
+            .unwrap();
+        assert_eq!(run.capture(&mut editor), Capture::Changed);
+        run.committed(
+            0,
+            Point {
+                applied: vec![captured],
+                outputs: vec![None],
+                attempts: vec![Attempt {
+                    status: Status::IncompleteOutput,
+                    elapsed_ms: 0,
+                    detail: String::new(),
+                    start: None,
+                }],
+            },
+        );
+        run.finish(RunSummary {
+            status: RunStatus::Completed,
+            elapsed_ms: None,
+            committed_points: Some(1),
+        });
+        run.apply = Some(0);
+        {
+            let h = Harness::builder()
+                .with_size(egui::vec2(1000.0, 600.0))
+                .build_ui(|ui| {
+                    run.show(ui, &mut editor, false, &mut None);
+                });
+            h.get_by_label("Converged · outputs unavailable");
+            h.get_by_label("Unavailable");
+            h.get_by_label("The study outcome came from a different baseline. Recalculate the flowsheet after applying these inputs.");
+        }
+        editor.open_path(&path).unwrap();
+        assert_eq!(run.capture(&mut editor), Capture::DifferentProject);
+        editor.clear();
+        assert_eq!(run.capture(&mut editor), Capture::Unavailable);
     }
 }

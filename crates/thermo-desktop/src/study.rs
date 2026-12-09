@@ -24,7 +24,7 @@ const fn serial_workers() -> usize {
     1
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Field {
     Temperature,
     Pressure,
@@ -114,7 +114,7 @@ impl Field {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Input {
     Unit(u64, Field),
     Property(Field),
@@ -217,7 +217,7 @@ impl Status {
             Self::Solved => "Solved",
             Self::InvalidInput => "Invalid input",
             Self::SolveFailed => "Solve failed",
-            Self::IncompleteOutput => "Incomplete output",
+            Self::IncompleteOutput => "Converged · outputs unavailable",
             Self::TimedOut => "Timed out",
             Self::WorkerError => "Worker error",
             Self::Cancelled => "Cancelled",
@@ -261,6 +261,25 @@ impl Point {
         self.attempts
             .last()
             .map_or(Status::WorkerError, |attempt| attempt.status)
+    }
+
+    fn converged(&self) -> bool {
+        // Even in legacy records, incomplete observations follow a successful solve.
+        matches!(self.status(), Status::Solved | Status::IncompleteOutput)
+    }
+
+    fn matches_plan(&self, manifest: &Manifest, index: usize) -> bool {
+        !self.attempts.is_empty()
+            && (self.applied.is_empty() || self.applied.len() == manifest.inputs.len())
+            && (self.outputs.is_empty() || self.outputs.len() == manifest.outputs.len())
+            && (!self.converged()
+                || self.applied.len() == manifest.inputs.len()
+                    && self.outputs.len() == manifest.outputs.len()
+                    && self
+                        .applied
+                        .iter()
+                        .zip(&manifest.rows[index])
+                        .all(|(applied, value)| value.is_none_or(|value| *applied == value)))
     }
 }
 
@@ -336,41 +355,15 @@ fn grid(start: f64, end: f64, count: usize) -> Result<Vec<Vec<Option<f64>>>, Str
     Ok(values.into_iter().map(|value| vec![Some(value)]).collect())
 }
 
-fn cases(text: &str, width: usize) -> Result<Vec<Vec<Option<f64>>>, String> {
-    let mut rows = Vec::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        if rows.len() == MAX_POINTS {
-            return Err(format!("A run can contain at most {MAX_POINTS} cases."));
-        }
-        let row: Result<Vec<_>, _> = line
-            .split(',')
-            .take(width + 1)
-            .map(|cell| {
-                let cell = cell.trim();
-                if cell.is_empty() || cell.eq_ignore_ascii_case("baseline") {
-                    Ok(None)
-                } else {
-                    cell.parse::<f64>()
-                        .ok()
-                        .filter(|n| n.is_finite())
-                        .map(Some)
-                        .ok_or_else(|| {
-                            format!(
-                                "Case {} contains a value that is not a finite number.",
-                                rows.len() + 1
-                            )
-                        })
-                }
-            })
-            .collect();
-        let row = row?;
-        if row.len() != width {
-            return Err(format!("Case {} needs {width} fields.", rows.len() + 1));
-        }
-        rows.push(row);
+fn case_value(text: &str) -> Result<Option<f64>, String> {
+    let cell = text.trim();
+    if cell.is_empty() || cell.eq_ignore_ascii_case("baseline") {
+        Ok(None)
+    } else {
+        cell.parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .map(Some)
+            .ok_or_else(|| "Enter a finite number or leave the field blank for baseline.".into())
     }
-    if rows.is_empty() {
-        return Err("Enter at least one case.".into());
-    }
-    Ok(rows)
 }
