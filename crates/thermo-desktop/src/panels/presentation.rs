@@ -250,6 +250,14 @@ pub(super) fn fraction_text(fractions: &[f64], i: usize, units: UnitDisplay) -> 
     fraction_value(fractions, i, units).map_or_else(|| "—".to_string(), |v| units.value(v))
 }
 
+pub(super) fn dry_mass_share(fraction: f64, units: UnitDisplay) -> String {
+    format!(
+        "{} {}",
+        fraction_text(&[fraction], 0, units),
+        units.fraction_symbol("kg/kg"),
+    )
+}
+
 pub(super) fn mole_fraction_list(units: UnitDisplay, fractions: &[f64]) -> String {
     let values = fractions
         .iter()

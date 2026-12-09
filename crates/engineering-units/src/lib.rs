@@ -49,6 +49,8 @@ pub enum Quantity {
     MolarEnthalpy,
     /// Specific enthalpy, stored in J/kg.
     SpecificEnthalpy,
+    /// Specific heat capacity, stored in J/(kg K).
+    SpecificHeatCapacity,
     /// Activation energy, stored in J/mol.
     ActivationEnergy,
     /// Molar entropy, stored in J/(mol K).
@@ -98,6 +100,8 @@ pub enum UnitOverride {
     BarGauge,
     TonnePerHour,
     Megawatt,
+    Millimetre,
+    Metre,
 }
 
 impl UnitOverride {
@@ -110,6 +114,7 @@ impl UnitOverride {
                 Self::BarGauge,
             ],
             Quantity::PressureDrop => &[Self::Si, Self::Kilopascal, Self::ProcessMetric],
+            Quantity::ParticleDiameter => &[Self::ProcessMetric, Self::Millimetre, Self::Metre],
             _ => &[Self::Si, Self::ProcessMetric],
         }
     }
@@ -123,6 +128,8 @@ impl UnitOverride {
             Self::BarGauge => "bar(g)",
             Self::TonnePerHour => "t/h",
             Self::Megawatt => "MW",
+            Self::Millimetre => "mm",
+            Self::Metre => "m",
         }
     }
 }
@@ -130,23 +137,33 @@ impl UnitOverride {
 impl UnitOverride {
     pub fn to_display(self, quantity: Quantity, si: f64, atmospheric_pressure_pa: f64) -> f64 {
         match self {
+            Self::Si if quantity == Quantity::ParticleDiameter => {
+                DisplayUnits::Si.si_to_display(quantity, si)
+            }
             Self::Si => si,
             Self::ProcessMetric => DisplayUnits::ProcessMetric.si_to_display(quantity, si),
             Self::Kilopascal => si / 1_000.0,
             Self::BarGauge => (si - atmospheric_pressure_pa) / 100_000.0,
             Self::TonnePerHour => si * 3.6,
             Self::Megawatt => si / 1_000_000.0,
+            Self::Millimetre => si * 1_000.0,
+            Self::Metre => si,
         }
     }
 
     pub fn to_si(self, quantity: Quantity, value: f64, atmospheric_pressure_pa: f64) -> f64 {
         match self {
+            Self::Si if quantity == Quantity::ParticleDiameter => {
+                DisplayUnits::Si.display_to_si(quantity, value)
+            }
             Self::Si => value,
             Self::ProcessMetric => DisplayUnits::ProcessMetric.display_to_si(quantity, value),
             Self::Kilopascal => value * 1_000.0,
             Self::BarGauge => value.mul_add(100_000.0, atmospheric_pressure_pa),
             Self::TonnePerHour => value / 3.6,
             Self::Megawatt => value * 1_000_000.0,
+            Self::Millimetre => value / 1_000.0,
+            Self::Metre => value,
         }
     }
 
@@ -171,6 +188,7 @@ impl UnitOverride {
                 ("bara", Self::ProcessMetric),
             ],
             Quantity::Temperature => &[("C", Self::ProcessMetric)],
+            Quantity::ParticleDiameter => &[("um", Self::ProcessMetric)],
             _ => &[],
         };
         convert(self, text).or_else(|| {
@@ -203,6 +221,8 @@ impl UnitOverride {
             Self::ProcessMetric => DisplayUnits::ProcessMetric.drag_speed(quantity),
             Self::Kilopascal => 1.0,
             Self::BarGauge | Self::TonnePerHour | Self::Megawatt => 0.1,
+            Self::Millimetre => 0.001,
+            Self::Metre => 1e-6,
         }
     }
 }
@@ -261,6 +281,7 @@ impl DisplayUnitsExt for DisplayUnits {
             (DisplayUnits::Si, Quantity::MolarEnthalpy | Quantity::ActivationEnergy) => "J/mol",
             (DisplayUnits::Si, Quantity::SpecificEnthalpy) => "J/kg",
             (DisplayUnits::ProcessMetric, Quantity::SpecificEnthalpy) => "kJ/kg",
+            (_, Quantity::SpecificHeatCapacity) => "J/(kg K)",
             (DisplayUnits::Si, Quantity::MolarEntropy) => "J/(mol K)",
             (_, Quantity::Density) => "kg/m³",
             (_, Quantity::DustConcentration) => "mg/m³",
@@ -333,6 +354,7 @@ impl DisplayUnitsExt for DisplayUnits {
                 | Quantity::MolarEntropy
                 | Quantity::Density
                 | Quantity::TemperatureDifference
+                | Quantity::SpecificHeatCapacity
                 | Quantity::Factor,
             ) => si,
             (
@@ -383,6 +405,7 @@ impl DisplayUnitsExt for DisplayUnits {
                 | Quantity::MolarEntropy
                 | Quantity::Density
                 | Quantity::TemperatureDifference
+                | Quantity::SpecificHeatCapacity
                 | Quantity::Factor,
             ) => shown,
             (
@@ -424,6 +447,7 @@ impl DisplayUnitsExt for DisplayUnits {
             Quantity::Duty
             | Quantity::TemperatureDifference
             | Quantity::ElevationChange
+            | Quantity::SpecificEnthalpy
             | Quantity::ActivationEnergy => f64::NEG_INFINITY,
             _ => self.si_to_display(q, 0.0),
         }
@@ -452,6 +476,27 @@ mod tests {
                 assert_eq!(units.symbol(quantity), symbol);
                 assert_eq!(units.si_to_display(quantity, 2.5e-6), 2.5);
                 assert_eq!(units.display_to_si(quantity, 2.5), 2.5e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn particle_diameter_accepts_explicit_units_in_every_display_basis() {
+        let quantity = Quantity::ParticleDiameter;
+        let choices = UnitOverride::choices(quantity);
+        for display in [UnitOverride::Si, choices[0], choices[1], choices[2]] {
+            for text in ["200 µm", "200 um", "0,2 mm", "0,0002 m"] {
+                assert_eq!(
+                    display.parse_si(
+                        quantity,
+                        text,
+                        DecimalPreference::Comma.resolve(),
+                        choices,
+                        STANDARD_ATMOSPHERE_PA,
+                    ),
+                    Some(0.0002),
+                    "{display:?}: {text}",
+                );
             }
         }
     }

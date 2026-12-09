@@ -130,7 +130,9 @@ pub(super) fn unit_properties(
                 .any(|(_, target)| target.unit == id && target.field.label() == field)
         })
     {
-        FieldLookup::begin(ui, field, probe);
+        FieldLookup::begin(ui, MessageTarget::Specification(field), probe);
+    } else if let Some(target @ MessageTarget::ParticlePopulation(..)) = activated_target {
+        FieldLookup::begin(ui, target, probe);
     }
     if !matches!(spec, UnitSpec::Product | UnitSpec::EnergySink) {
         sections.show(ui, SPECIFICATIONS, true, |ui| {
@@ -180,7 +182,9 @@ pub(super) fn unit_properties(
                         .package
                         .as_ref()
                         .map_or(&[][..], |p| p.components.as_slice());
-                    super::spec::particles::populations(ui, feed, u, components);
+                    ui.push_id(("particle_feed", ed.project_generation, id), |ui| {
+                        super::spec::particles::populations(ui, feed, u, components);
+                    });
                 }
             }
         });
@@ -250,7 +254,10 @@ pub(super) fn unit_properties(
     }
     let updated = ed.fs.unit(id).unwrap_or(unit);
     for issue in ed.fs.spec_issues(updated) {
-        if issue.problem != SpecProblem::Missing {
+        if !matches!(
+            issue.problem,
+            SpecProblem::Missing | SpecProblem::ParticlePopulation(_)
+        ) {
             ui.colored_label(
                 theme.warning,
                 format!("! {} {}", issue.field, issue.problem),

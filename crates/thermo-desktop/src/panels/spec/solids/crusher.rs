@@ -2,6 +2,7 @@ use eframe::egui::Ui;
 use flowsheet_core::units::solids::{CrusherSpec, JawCrusherRatingSpec};
 
 use super::{FieldLookup, mesh_fields, note_row, opt_field, value_field};
+use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay};
 
 pub(super) fn form(ui: &mut Ui, spec: &mut CrusherSpec, units: UnitDisplay) {
@@ -19,7 +20,7 @@ pub(super) fn form(ui: &mut Ui, spec: &mut CrusherSpec, units: UnitDisplay) {
     spec.jaw_rating = None;
     note_row(
         ui,
-        "Enter one daughter mass fraction row per parent bin. Each row must sum to 100%. Leave the power port open.",
+        "Enter one daughter mass fraction row per parent bin. Leave the power port open.",
     );
     let old_bins = spec.mesh_edges_m.len().saturating_sub(1);
     mesh_fields(ui, &mut spec.mesh_edges_m, "crusher mesh", units);
@@ -45,6 +46,30 @@ pub(super) fn form(ui: &mut Ui, spec: &mut CrusherSpec, units: UnitDisplay) {
                 units,
             );
         }
+        let show_fraction = |value| {
+            let shown = units.compact_value(units.si_to_display(Quantity::Fraction, value));
+            if units.symbol(Quantity::Fraction) == "%" {
+                format!("{shown}%")
+            } else {
+                shown
+            }
+        };
+        let sum: f64 = row.iter().sum();
+        let total = if sum.is_finite() {
+            show_fraction(sum)
+        } else {
+            "—".into()
+        };
+        ui.label(format!("Parent {} row total", parent + 1));
+        if CrusherSpec::valid_matrix_row(parent, row, bins) {
+            ui.label(total);
+        } else {
+            ui.colored_label(
+                Theme::for_ui(ui).error,
+                format!("{total} · Invalid row (target {})", show_fraction(1.0)),
+            );
+        }
+        ui.end_row();
     }
 }
 

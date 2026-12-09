@@ -97,18 +97,88 @@ impl ParticleFeedSpec {
             });
         }
         let mut names = BTreeSet::new();
-        if self.populations.is_empty()
-            || self
-                .populations
-                .iter()
-                .any(|p| p.name.trim().is_empty() || !names.insert(p.name.trim()) || !p.is_valid())
-        {
+        if self.populations.is_empty() {
             issues.push(SpecIssue {
                 field: "particle populations",
-                problem: SpecProblem::OutOfRange,
+                problem: SpecProblem::Empty,
             });
         }
+        for (population, p) in self.populations.iter().enumerate() {
+            let mut push = |field, reason| {
+                issues.push(SpecIssue {
+                    field: "particle population",
+                    problem: SpecProblem::ParticlePopulation(ParticlePopulationIssue {
+                        population,
+                        field,
+                        reason,
+                    }),
+                });
+            };
+            if p.name.trim().is_empty() {
+                push(ParticleField::Name, "Enter a population name.");
+            } else if !names.insert(p.name.trim()) {
+                push(ParticleField::Name, "Use a unique population name.");
+            }
+            p.validate_fields(push);
+        }
         issues
+    }
+}
+
+/// An editable field within a particle population. Indices are zero-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParticleField {
+    Name,
+    Temperature,
+    Edge(usize),
+    AddBin,
+    AddConstituent,
+    Constituent(usize),
+    DryMass { constituent: usize, bin: usize },
+    RetainedMass(usize),
+}
+
+/// A preflight issue with an exact inspector target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticlePopulationIssue {
+    pub population: usize,
+    pub field: ParticleField,
+    pub reason: &'static str,
+}
+
+impl ParticlePopulationIssue {
+    pub(crate) fn message(self, feed: &ParticleFeedSpec) -> String {
+        let p = &feed.populations[self.population];
+        let mut location = format!("Population {}", self.population + 1);
+        if !p.name.trim().is_empty() {
+            location.push_str(&format!(" ({})", p.name.trim()));
+        }
+        let field = match self.field {
+            ParticleField::Name => "name".into(),
+            ParticleField::Temperature => "particle temperature".into(),
+            ParticleField::Edge(edge) => format!("size edge {}", edge + 1),
+            ParticleField::AddBin => "size mesh".into(),
+            ParticleField::AddConstituent => "dry constituents".into(),
+            ParticleField::Constituent(i) => format!("dry constituent {}", i + 1),
+            ParticleField::DryMass { constituent, bin } => {
+                let id = &p.dry_constituents[constituent].component;
+                let owner = if id.trim().is_empty() {
+                    format!("constituent {}", constituent + 1)
+                } else {
+                    format!("constituent {} ({id})", constituent + 1)
+                };
+                if p.mesh_edges_m.is_empty() && bin == 0 {
+                    format!("{owner}, bulk dry mass flow")
+                } else {
+                    format!("{owner}, bin {} dry mass flow", bin + 1)
+                }
+            }
+            ParticleField::RetainedMass(i) => {
+                let id = p.retained_liquid_kg_s.keys().nth(i).expect("retained row");
+                format!("retained liquid row {} ({id})", i + 1)
+            }
+        };
+        format!("{location} · {field}. {}", self.reason)
     }
 }
 
@@ -150,26 +220,84 @@ impl ParticlePopulationSpec {
     }
 
     pub(crate) fn is_valid(&self) -> bool {
+        let mut valid = true;
+        self.validate_fields(|_, _| valid = false);
+        valid
+    }
+
+    fn validate_fields(&self, mut issue: impl FnMut(ParticleField, &'static str)) {
         let edges = &self.mesh_edges_m;
         let bins = edges.len().saturating_sub(1).max(1);
         let mass_is_valid = |m: f64| m.is_finite() && m >= 0.0;
         let mut components = BTreeSet::new();
-        self.temperature_k.is_finite()
-            && self.temperature_k > 0.0
-            && edges.len() != 1
-            && edges.iter().all(|&d| mass_is_valid(d))
-            && edges.windows(2).all(|p| p[0] < p[1])
-            && !self.dry_constituents.is_empty()
-            && self.dry_constituents.iter().all(|c| {
-                !c.component.trim().is_empty()
-                    && components.insert(c.component.trim())
-                    && c.class_mass_kg_s.len() == bins
-                    && c.class_mass_kg_s.iter().all(|&m| mass_is_valid(m))
-            })
-            && self
-                .retained_liquid_kg_s
-                .iter()
-                .all(|(id, &m)| !id.trim().is_empty() && mass_is_valid(m))
+        if !self.temperature_k.is_finite() || self.temperature_k <= 0.0 {
+            issue(
+                ParticleField::Temperature,
+                "Enter a finite temperature above 0 K.",
+            );
+        }
+        if edges.len() == 1 {
+            issue(
+                ParticleField::AddBin,
+                "A size mesh needs at least two edges.",
+            );
+        }
+        for (i, &edge) in edges.iter().enumerate() {
+            if !mass_is_valid(edge) {
+                issue(
+                    ParticleField::Edge(i),
+                    "Enter a finite, nonnegative diameter.",
+                );
+            } else if i > 0 && edge <= edges[i - 1] {
+                issue(
+                    ParticleField::Edge(i),
+                    "Enter a diameter larger than the preceding edge.",
+                );
+            }
+        }
+        if self.dry_constituents.is_empty() {
+            issue(
+                ParticleField::AddConstituent,
+                "Add at least one dry constituent.",
+            );
+        }
+        for (constituent, c) in self.dry_constituents.iter().enumerate() {
+            if c.component.trim().is_empty() {
+                issue(
+                    ParticleField::Constituent(constituent),
+                    "Enter a constituent ID.",
+                );
+            } else if !components.insert(c.component.trim()) {
+                issue(
+                    ParticleField::Constituent(constituent),
+                    "Use a unique dry constituent ID.",
+                );
+            }
+            for bin in 0..bins.max(c.class_mass_kg_s.len()) {
+                let target = ParticleField::DryMass { constituent, bin };
+                match c.class_mass_kg_s.get(bin).copied() {
+                    _ if bin >= bins => issue(target, "Remove the mass outside the size mesh."),
+                    None => issue(target, "Enter a dry mass flow for this bin."),
+                    Some(m) if !mass_is_valid(m) => {
+                        issue(target, "Enter a finite, nonnegative dry mass flow.")
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        for (i, (id, &mass)) in self.retained_liquid_kg_s.iter().enumerate() {
+            if id.trim().is_empty() {
+                issue(
+                    ParticleField::RetainedMass(i),
+                    "Remove the retained liquid row with an empty component ID.",
+                );
+            } else if !mass_is_valid(mass) {
+                issue(
+                    ParticleField::RetainedMass(i),
+                    "Enter a finite, nonnegative retained liquid mass flow.",
+                );
+            }
+        }
     }
 
     pub(crate) fn solve(
@@ -620,4 +748,49 @@ fn mix_population(
     )
     .map_err(|e| format!("cannot close particle enthalpy at the mixer pressure: {e}"))?;
     evaluate(temperature)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn particle_preflight_reports_bad_edges_and_each_missing_or_extra_mass() {
+        let mut population = ParticlePopulationSpec::bulk("Powder".into());
+        population.mesh_edges_m = vec![0.1, 0.1, 0.05, 0.3];
+        population.dry_constituents = vec![
+            DryConstituentSpec {
+                component: "calcium_oxide".into(),
+                class_mass_kg_s: vec![0.0, -0.5],
+                properties: None,
+            },
+            DryConstituentSpec {
+                component: "calcium_carbonate".into(),
+                class_mass_kg_s: vec![0.0, 0.0, 0.0, 0.5],
+                properties: None,
+            },
+        ];
+        assert!(!population.is_valid());
+        let mut fields = Vec::new();
+        population.validate_fields(|field, _| fields.push(field));
+        assert_eq!(
+            fields,
+            [
+                ParticleField::Edge(1),
+                ParticleField::Edge(2),
+                ParticleField::DryMass {
+                    constituent: 0,
+                    bin: 1
+                },
+                ParticleField::DryMass {
+                    constituent: 0,
+                    bin: 2
+                },
+                ParticleField::DryMass {
+                    constituent: 1,
+                    bin: 3
+                },
+            ],
+        );
+    }
 }

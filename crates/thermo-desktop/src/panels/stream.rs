@@ -4,12 +4,14 @@ use eframe::egui::{self, RichText, Ui};
 use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::{StreamResult, format_utc};
 
-use super::presentation::{StreamProperty, component_names, duty_text, fraction_text};
+use super::presentation::{
+    StreamProperty, component_names, dry_mass_share, duty_text, fraction_text,
+};
 use super::{ProjectAction, result_value, result_warning, stale_notice};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
-use crate::units::{Quantity, UnitDisplay, format_quantity};
+use crate::units::{Quantity, UnitDisplay, format_quantity, particle_bounds};
 
 pub(super) fn stream_properties(
     ui: &mut Ui,
@@ -282,20 +284,21 @@ pub(super) fn particle_results(ui: &mut Ui, r: &StreamResult, u: UnitDisplay, st
                         );
                     }
                     if let Some(fractions) = &p.bin_mass_fractions {
+                        row(
+                            ui,
+                            "Size distribution",
+                            "Share of population dry mass".into(),
+                        );
                         for (i, (&fraction, edge)) in fractions
                             .iter()
                             .zip(inventory.mesh_edges_m.windows(2))
                             .enumerate()
                         {
-                            let bounds = format!(
-                                "{}–{}",
-                                u.value(edge[0]),
-                                format_quantity(u, Quantity::Length, edge[1])
-                            );
+                            let bounds = particle_bounds(u, edge[0], edge[1]);
                             row(
                                 ui,
                                 &format!("Bin {} ({bounds})", i + 1),
-                                format!("{}%", u.value(100.0 * fraction)),
+                                dry_mass_share(fraction, u),
                             );
                         }
                     } else {
