@@ -10,7 +10,8 @@ use super::{Draft, MAX_SAMPLES, Measurement, PropertyAnalysis, Report};
 use crate::app::commands::{AnalysisAction, CommandId};
 use crate::dropdown::dropdown;
 use crate::panels::{
-    accessibility_bounds, finish_row, interaction_source, project_section, set_cell_role,
+    accessibility_bounds, composition_fraction, finish_row, interaction_source, project_section,
+    set_cell_role,
 };
 use crate::symbols::Theme;
 use crate::ui_style::{NUMBER_WIDTH, SECTION_SPACE, inspector_grid, section_heading};
@@ -221,22 +222,34 @@ impl Draft {
     fn composition(&mut self, ui: &mut Ui, roster: &[String], generation: u64) -> bool {
         let units = self.units;
         let symbol = units.mole_fraction_symbol();
-        let mut changed = false;
+        let before = self.composition_snapshot();
+        let mut invalid = None;
         ui.strong(format!("Mole fractions ({symbol})"));
         ui.label("Enter a value for every component, including 0 for absent components.");
-        inspector_grid(ui, ("analysis_composition", generation)).show(ui, |ui| {
-            for (id, value) in roster.iter().zip(&mut self.fractions) {
-                if text_row(
+        inspector_grid(ui, ("analysis_composition", generation, roster)).show(ui, |ui| {
+            for (index, (id, value)) in roster.iter().zip(&mut self.fractions).enumerate() {
+                let name = format!("{id} mole fraction ({symbol})");
+                let label = ui.add(Label::new(&name).wrap());
+                let focus = !ui.is_sizing_pass() && self.reveal_fraction == Some(index);
+                let (response, field_invalid) = composition_fraction(
                     ui,
-                    &format!("{id} mole fraction ({symbol})"),
-                    &mut value.text,
-                ) {
-                    value.si = units.validate_mole_fraction(&value.text).ok();
-                    if value.si.is_some() {
-                        self.new_fractions.remove(id);
-                    }
-                    changed = true;
+                    label.id,
+                    value,
+                    units,
+                    focus,
+                    self.show_required_fractions,
+                );
+                response.accessible_name(name);
+                if focus {
+                    self.reveal_fraction = None;
                 }
+                if field_invalid {
+                    invalid.get_or_insert(index);
+                }
+                if value.is_some() {
+                    self.new_fractions.remove(id);
+                }
+                ui.end_row();
                 if self.new_fractions.contains(id) {
                     ui.label("");
                     ui.weak(format!("New component. Enter a mole fraction for {id}."));
@@ -244,13 +257,16 @@ impl Draft {
                 }
             }
         });
-        let sum: Option<f64> = self.fractions.iter().map(|value| value.si).sum();
-        ui.horizontal(|ui| {
+        self.invalid_draft = invalid;
+        let sum: Option<f64> = self.fractions.iter().copied().sum();
+        let mut undo = false;
+        ui.horizontal_wrapped(|ui| {
             let label = format!("Sum {}", units.mole_fraction_value(sum));
             let off = sum.filter(|sum| (sum - 1.0).abs() > COMPOSITION_SUM_TOLERANCE);
             if let Some(sum) = off {
                 ui.colored_label(Theme::for_ui(ui).warning, format!("! {label}"));
-                if sum > 0.0
+                if invalid.is_none()
+                    && sum > 0.0
                     && ui
                         .small_button("Normalize")
                         .accessible_name(format!(
@@ -264,18 +280,35 @@ impl Draft {
                         .clicked()
                 {
                     for value in &mut self.fractions {
-                        value.si = value.si.map(|si| si / sum);
-                        value.redisplay(units, Quantity::Fraction);
+                        *value = value.map(|si| si / sum);
                     }
                     self.review_sum = false;
-                    changed = true;
                 }
             } else {
                 ui.label(label);
             }
+            if !self.composition_history.is_empty() {
+                let button = ui.small_button("Undo composition edit");
+                if button.gained_focus() {
+                    button.scroll_to_me(None);
+                }
+                Theme::for_ui(ui).focus_outline(ui, &button, -1.0);
+                undo = button.clicked();
+            }
         });
-        if changed && sum.is_some_and(|sum| (sum - 1.0).abs() <= COMPOSITION_SUM_TOLERANCE) {
+        if self.fractions != before.fractions
+            && sum.is_some_and(|sum| (sum - 1.0).abs() <= COMPOSITION_SUM_TOLERANCE)
+        {
             self.review_sum = false;
+        }
+        let mut changed = self.fractions != before.fractions
+            || self.new_fractions != before.new_fractions
+            || self.review_sum != before.review_sum;
+        if changed {
+            self.composition_history.push(before);
+        }
+        if undo {
+            changed |= self.undo_composition();
         }
         if self.review_sum {
             ui.colored_label(
@@ -399,7 +432,7 @@ impl Report {
             }
             ui.strong(format!(
                 "Input mole fractions ({})",
-                units.fraction_symbol("mol/mol")
+                units.mole_fraction_symbol()
             ));
             for (id, fraction) in package.components.iter().zip(&self.input.fractions) {
                 ui.label(format!(
@@ -499,7 +532,7 @@ impl PlotQuantity {
     fn symbol(self, units: UnitDisplay) -> &'static str {
         match self {
             Self::Enthalpy => units.symbol(Quantity::MolarEnthalpy),
-            Self::VaporFraction => units.fraction_symbol("mol/mol"),
+            Self::VaporFraction => units.mole_fraction_symbol(),
         }
     }
 

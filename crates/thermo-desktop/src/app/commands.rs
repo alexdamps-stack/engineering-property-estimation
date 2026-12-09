@@ -1124,17 +1124,26 @@ pub(super) fn project_shortcuts(app: &mut FlowsheetApp, ctx: &Context) {
     if fresh_f11 && canvas_only.disabled_reason(app).is_none() && canvas_only.take_shortcut(ctx) {
         canvas_only.execute(app, ctx, None);
     }
+    let text_focused = ctx.text_edit_focused();
+    let quantity_committed =
+        app.workspace_tab == WorkspaceTab::Flowsheet && panels::committed_quantity_focused(ctx);
     let solve = Solve.command();
     if (app.workspace_tab == WorkspaceTab::Flowsheet || app.model_editor.is_none())
-        && !ctx.text_edit_focused()
+        && (!text_focused || quantity_committed)
         && !Popup::is_any_open(ctx)
         && solve.take_shortcut(ctx)
     {
         solve.execute(app, ctx, None);
     }
-    if !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx) && app.editor.drag.is_none() {
+    if (!text_focused || quantity_committed)
+        && !egui::Popup::is_any_open(ctx)
+        && app.editor.drag.is_none()
+    {
         // Redo takes precedence because Ctrl+Shift+Z also matches Ctrl+Z.
         for id in [Redo, Undo, Cut, Copy, Paste, Duplicate, SelectAll, Rename] {
+            if text_focused && !matches!(id, Undo | Redo) {
+                continue;
+            }
             if app.workspace_tab != WorkspaceTab::Flowsheet && !matches!(id, Undo | Redo) {
                 continue;
             }

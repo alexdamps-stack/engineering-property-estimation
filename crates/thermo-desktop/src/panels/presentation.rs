@@ -75,7 +75,7 @@ impl StreamProperty {
     /// Unit symbol in the display set, including the mole-fraction basis.
     pub(super) fn unit_symbol(self, u: UnitDisplay) -> &'static str {
         if self == Self::VaporFraction {
-            u.fraction_symbol("mol/mol")
+            u.mole_fraction_symbol()
         } else {
             u.symbol(self.quantity())
         }
@@ -103,8 +103,21 @@ impl StreamProperty {
 
     /// Value with its unit as shown in the stream properties panel.
     pub(super) fn panel_text(self, r: &StreamResult, u: UnitDisplay) -> String {
+        self.formatted_text(r, u, UnitDisplay::value)
+    }
+
+    pub(super) fn table_text(self, r: &StreamResult, u: UnitDisplay) -> String {
+        self.formatted_text(r, u, UnitDisplay::table_scalar)
+    }
+
+    fn formatted_text(
+        self,
+        r: &StreamResult,
+        u: UnitDisplay,
+        format: fn(UnitDisplay, f64) -> String,
+    ) -> String {
         match self.display_value(r, u) {
-            Some(v) => format!("{} {}", u.value(v), self.unit_symbol(u)),
+            Some(v) => format!("{} {}", format(u, v), self.unit_symbol(u)),
             None if self == StreamProperty::VaporFraction => "— (supercritical)".into(),
             None => "—".into(),
         }
@@ -245,15 +258,10 @@ pub(super) fn fraction_value(fractions: &[f64], i: usize, units: UnitDisplay) ->
         .map(|&v| units.si_to_display(Quantity::Fraction, v))
 }
 
-/// Mole fraction `i` as display text, with a dash for a missing entry.
-pub(super) fn fraction_text(fractions: &[f64], i: usize, units: UnitDisplay) -> String {
-    fraction_value(fractions, i, units).map_or_else(|| "—".to_string(), |v| units.value(v))
-}
-
 pub(super) fn dry_mass_share(fraction: f64, units: UnitDisplay) -> String {
     format!(
         "{} {}",
-        fraction_text(&[fraction], 0, units),
+        units.value(units.si_to_display(Quantity::Fraction, fraction)),
         units.fraction_symbol("kg/kg"),
     )
 }
@@ -460,13 +468,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn out_of_range_mole_fractions_render_as_a_dash() {
+    fn component_mole_fractions_convert_to_display_units_when_present() {
         let units = UnitDisplay::default();
         assert_eq!(
-            fraction_text(&[0.25, 0.75], 1, units),
-            units.value(units.si_to_display(Quantity::Fraction, 0.75))
+            fraction_value(&[0.25, 0.75], 1, units),
+            Some(units.si_to_display(Quantity::Fraction, 0.75))
         );
-        assert_eq!(fraction_text(&[0.25], 3, units), "—");
+        assert_eq!(fraction_value(&[0.25], 3, units), None);
     }
 
     #[test]

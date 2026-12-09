@@ -69,6 +69,13 @@ impl PropertyAnalysis {
         package: &PreparedPackage,
         ctx: &Context,
     ) {
+        if let Some(index) = self.draft.first_invalid_fraction() {
+            self.draft.reveal_fraction = Some(index);
+            self.draft.show_required_fractions = true;
+            self.error = None;
+            ctx.request_repaint();
+            return;
+        }
         match action {
             AnalysisAction::Run => self.start(package, ctx),
             AnalysisAction::Estimate => {
@@ -157,9 +164,13 @@ impl PropertyAnalysis {
 }
 
 struct Draft {
-    fractions: Vec<Measurement>,
+    fractions: Vec<Option<f64>>,
     new_fractions: BTreeSet<String>,
     review_sum: bool,
+    composition_history: Vec<CompositionSnapshot>,
+    invalid_draft: Option<usize>,
+    reveal_fraction: Option<usize>,
+    show_required_fractions: bool,
     pressure: Measurement,
     first_temperature: Measurement,
     last_temperature: Measurement,
@@ -168,12 +179,22 @@ struct Draft {
     units: UnitDisplay,
 }
 
+struct CompositionSnapshot {
+    fractions: Vec<Option<f64>>,
+    new_fractions: BTreeSet<String>,
+    review_sum: bool,
+}
+
 impl Default for Draft {
     fn default() -> Self {
         Self {
             fractions: Vec::new(),
             new_fractions: BTreeSet::new(),
             review_sum: false,
+            composition_history: Vec::new(),
+            invalid_draft: None,
+            reveal_fraction: None,
+            show_required_fractions: false,
             pressure: Measurement::default(),
             first_temperature: Measurement::default(),
             last_temperature: Measurement::default(),
@@ -185,7 +206,42 @@ impl Default for Draft {
 }
 
 impl Draft {
+    fn composition_snapshot(&self) -> CompositionSnapshot {
+        CompositionSnapshot {
+            fractions: self.fractions.clone(),
+            new_fractions: self.new_fractions.clone(),
+            review_sum: self.review_sum,
+        }
+    }
+
+    fn undo_composition(&mut self) -> bool {
+        let Some(previous) = self.composition_history.pop() else {
+            return false;
+        };
+        self.fractions = previous.fractions;
+        self.new_fractions = previous.new_fractions;
+        self.review_sum = previous.review_sum;
+        true
+    }
+
+    fn first_invalid_fraction(&self) -> Option<usize> {
+        self.fractions
+            .iter()
+            .enumerate()
+            .position(|(index, si)| si.is_none() || self.invalid_draft == Some(index))
+    }
+
+    fn fraction_error(&self, component: &str) -> String {
+        let max = self.units.si_to_display(Quantity::Fraction, 1.0);
+        let symbol = self.units.mole_fraction_symbol();
+        format!("Enter a mole fraction from 0 to {max} {symbol} for {component}.")
+    }
+
     fn reconcile_fractions(&mut self, previous: &[String], roster: &[String]) {
+        self.composition_history.clear();
+        self.invalid_draft = None;
+        self.reveal_fraction = None;
+        self.show_required_fractions = false;
         let mut values: BTreeMap<_, _> = previous
             .iter()
             .zip(std::mem::take(&mut self.fractions))
@@ -198,24 +254,15 @@ impl Draft {
                     if !previous.is_empty() {
                         self.new_fractions.insert(id.clone());
                     }
-                    Measurement::default()
+                    None
                 })
             })
             .collect();
-        self.review_sum |= values
-            .values()
-            .any(|value| value.si.is_some_and(|si| si > 0.0));
+        self.review_sum |= values.values().flatten().any(|&si| si > 0.0);
     }
 
     fn set_units(&mut self, units: UnitDisplay) {
         if units != self.units {
-            if self.units.decimal() != units.decimal()
-                || self.units.mole_fraction_symbol() != units.mole_fraction_symbol()
-            {
-                for fraction in &mut self.fractions {
-                    fraction.redisplay(units, Quantity::Fraction);
-                }
-            }
             self.pressure.redisplay(units, Quantity::Pressure);
             self.first_temperature
                 .redisplay(units, Quantity::Temperature);
@@ -232,13 +279,7 @@ impl Draft {
         let fractions = roster
             .iter()
             .zip(&self.fractions)
-            .map(|(component, value)| {
-                value.si.ok_or_else(|| {
-                    let max = self.units.si_to_display(Quantity::Fraction, 1.0);
-                    let symbol = self.units.mole_fraction_symbol();
-                    format!("Enter a mole fraction from 0 to {max} {symbol} for {component}.")
-                })
-            })
+            .map(|(component, &value)| value.ok_or_else(|| self.fraction_error(component)))
             .collect::<Result<Vec<_>, _>>()?;
         let total: f64 = fractions.iter().sum();
         if (total - 1.0).abs() > COMPOSITION_SUM_TOLERANCE {

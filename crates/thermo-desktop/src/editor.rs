@@ -212,8 +212,10 @@ struct FingerprintCache {
 /// Groups model changes from a focused text editor or a pointer drag.
 pub(crate) fn edit_field(ctx: &egui::Context) -> Option<Id> {
     ctx.dragged_id().or_else(|| {
-        ctx.memory(|memory| memory.focused())
-            .filter(|&id| egui::TextEdit::load_state(ctx, id).is_some())
+        ctx.memory(|memory| memory.focused()).filter(|&id| {
+            egui::TextEdit::load_state(ctx, id).is_some()
+                && !crate::panels::committed_quantity_focused(ctx)
+        })
     })
 }
 

@@ -5,13 +5,27 @@ use flowsheet_core::{PortMedium, PortRef, Stream, StreamId, UnitId};
 use flowsheet_project::{StreamResult, format_utc};
 
 use super::presentation::{
-    StreamProperty, component_names, dry_mass_share, duty_text, fraction_text,
+    StreamProperty, component_names, dry_mass_share, duty_text, fraction_value,
 };
 use super::{ProjectAction, result_value, result_warning, stale_notice};
 use crate::canvas::stream_tag_name;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::ui_style::section_heading;
 use crate::units::{Quantity, UnitDisplay, format_quantity, particle_bounds};
+
+fn phase_readings(
+    ui: &mut Ui,
+    units: UnitDisplay,
+    readings: impl Iterator<Item = Option<f64>> + Clone,
+    missing: &str,
+    stale: bool,
+) {
+    let decimals = units.table_decimals(readings.clone().flatten());
+    for reading in readings {
+        let text = reading.map_or_else(|| missing.to_owned(), |v| units.table_value(v, decimals));
+        result_value(ui, text, stale);
+    }
+}
 
 pub(super) fn stream_properties(
     ui: &mut Ui,
@@ -91,11 +105,11 @@ pub(super) fn stream_properties(
                     } else {
                         "Total mass flow"
                     };
-                    row(ui, label, property.panel_text(r, u));
+                    row(ui, label, property.table_text(r, u));
                 }
                 if r.state.is_some() {
                     for property in StreamProperty::PANEL_STATE {
-                        row(ui, property.label(), property.panel_text(r, u));
+                        row(ui, property.label(), property.table_text(r, u));
                     }
                 }
             });
@@ -110,7 +124,7 @@ pub(super) fn stream_properties(
         };
         ui.add_space(6.0);
         egui::Grid::new(("phases", id))
-            .num_columns(s.phases.len() + 1)
+            .num_columns(s.phases.len() + 2)
             .striped(true)
             .show(ui, |ui| {
                 ui.label("");
@@ -121,29 +135,41 @@ pub(super) fn stream_properties(
                 ui.end_row();
                 ui.label(format!(
                     "Phase mole fraction ({})",
-                    u.fraction_symbol("mol/mol")
+                    u.mole_fraction_symbol()
                 ));
                 ui.label("");
-                for p in &s.phases {
-                    let text = if p.label.eq_ignore_ascii_case("supercritical") {
-                        "Unavailable".into()
-                    } else {
-                        u.value(u.si_to_display(Quantity::Fraction, p.fraction))
-                    };
-                    result_value(ui, text, stale);
-                }
+                phase_readings(
+                    ui,
+                    u,
+                    s.phases.iter().map(|p| {
+                        (!p.label.eq_ignore_ascii_case("supercritical"))
+                            .then(|| u.si_to_display(Quantity::Fraction, p.fraction))
+                    }),
+                    "Unavailable",
+                    stale,
+                );
                 ui.end_row();
                 ui.label(format!("Density, {}", u.symbol(Quantity::Density)));
                 ui.label("");
-                for p in &s.phases {
-                    result_value(ui, u.value(p.density_kg_m3), stale);
-                }
+                phase_readings(
+                    ui,
+                    u,
+                    s.phases
+                        .iter()
+                        .map(|p| Some(u.si_to_display(Quantity::Density, p.density_kg_m3))),
+                    "Unavailable",
+                    stale,
+                );
                 ui.end_row();
                 ui.label("Z");
                 ui.label("");
-                for p in &s.phases {
-                    result_value(ui, u.value(p.compressibility), stale);
-                }
+                phase_readings(
+                    ui,
+                    u,
+                    s.phases.iter().map(|p| Some(p.compressibility)),
+                    "Unavailable",
+                    stale,
+                );
                 ui.end_row();
                 type PhaseProperty = fn(&flowsheet_project::PhaseResult) -> Option<f64>;
                 let properties: [(&str, PhaseProperty); 6] = [
@@ -159,22 +185,22 @@ pub(super) fn stream_properties(
                 for (label, property) in properties {
                     ui.label(label);
                     ui.label("");
-                    for phase in &s.phases {
-                        let text = property(phase)
-                            .map_or_else(|| "Unavailable".to_owned(), |value| u.value(value));
-                        result_value(ui, text, stale);
-                    }
+                    phase_readings(ui, u, s.phases.iter().map(property), "Unavailable", stale);
                     ui.end_row();
                 }
                 for (i, c) in components.iter().enumerate() {
-                    ui.label(format!(
-                        "{c} mole fraction ({})",
-                        u.fraction_symbol("mol/mol")
-                    ));
-                    result_value(ui, fraction_text(&s.mole_fractions, i, u), stale);
-                    for p in &s.phases {
-                        result_value(ui, fraction_text(&p.mole_fractions, i, u), stale);
-                    }
+                    ui.label(format!("{c} mole fraction ({})", u.mole_fraction_symbol()));
+                    phase_readings(
+                        ui,
+                        u,
+                        std::iter::once(fraction_value(&s.mole_fractions, i, u)).chain(
+                            s.phases
+                                .iter()
+                                .map(|p| fraction_value(&p.mole_fractions, i, u)),
+                        ),
+                        "—",
+                        stale,
+                    );
                     ui.end_row();
                 }
             });
