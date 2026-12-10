@@ -224,7 +224,12 @@ fn snapshot_feedback(theme: Theme, name: &str) {
     artifact["events"][0]["timestamp_unix_s"] = serde_json::json!(timestamp);
     std::fs::write(path, serde_json::to_vec(&artifact).unwrap()).unwrap();
 
-    let mut h = draft.window_with_theme(theme);
+    let mut storage = LayoutStorage::default();
+    eframe::set_value(&mut storage, "desktop_your_name_v1", &"Morgan Lee");
+    let mut app =
+        FlowsheetApp::with_file(draft.0.clone()).with_saved_workspace_layout(Some(&storage));
+    app.editor_mut().status = None;
+    let mut h = harness(app, theme);
     fix_snapshot_clock(&h.ctx);
     menu(&mut h, "Revision History…");
     button(&mut h, "Feedback");

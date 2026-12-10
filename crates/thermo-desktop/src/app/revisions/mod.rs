@@ -351,6 +351,9 @@ impl FlowsheetApp {
             Action::SaveDraft => {
                 if self.save(false) {
                     view.selected = self.observed_history().ok().and_then(RevisionHistory::head);
+                    if matches!(view.screen, Screen::Save) {
+                        view.entering = true;
+                    }
                 }
             }
             Action::Refresh => {
@@ -495,6 +498,7 @@ impl FlowsheetApp {
                 format!("Saved revision {}.", record.number)
             }
             Screen::Issue(number) => {
+                let reissuing = view.existing_issue(self).is_some();
                 let expected = self.expected_revision_head()?;
                 let issue = self
                     .revision_store()?
@@ -507,7 +511,11 @@ impl FlowsheetApp {
                     )
                     .map_err(|e| e.to_string())?;
                 self.revision_history_mut().issues.push(issue);
-                format!("Issued revision {number}.")
+                if reissuing {
+                    format!("Re-issued revision {number}.")
+                } else {
+                    format!("Issued revision {number}.")
+                }
             }
             Screen::Restore(number) => {
                 let draft = self.revision_draft()?;
@@ -582,6 +590,12 @@ impl RevisionDialog {
             self.change_filter.clear();
         }
         self.screen = screen;
+        if matches!(
+            screen,
+            Screen::Save | Screen::SaveRun | Screen::Issue(_) | Screen::Restore(_)
+        ) {
+            self.entering = true;
+        }
         self.reason.clear();
         self.cited_run = None;
         self.changes.clear();

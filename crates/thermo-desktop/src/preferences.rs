@@ -18,6 +18,7 @@ pub(crate) use engineering_desktop_style::preferences::{
 };
 
 const BEHAVIOUR_KEY: &str = "desktop_behaviour_v1";
+const YOUR_NAME_KEY: &str = "desktop_your_name_v1";
 const MINIMAP_KEY: &str = "desktop_minimap_v1";
 const SPECIFIED_INPUTS_KEY: &str = "desktop_specified_inputs_v1";
 const UNITS_KEY: &str = "desktop_units_and_numbers_v1";
@@ -63,6 +64,7 @@ pub(crate) struct Preferences {
     pub(crate) minimap: Option<bool>,
     pub(crate) specified_inputs: bool,
     pub(crate) units: UnitsAndNumbers,
+    your_name: Option<String>,
 }
 
 impl Preferences {
@@ -84,6 +86,7 @@ impl Preferences {
             minimap: eframe::get_value(storage, MINIMAP_KEY).unwrap_or_default(),
             specified_inputs: eframe::get_value(storage, SPECIFIED_INPUTS_KEY).unwrap_or_default(),
             units,
+            your_name: eframe::get_value(storage, YOUR_NAME_KEY),
         }
     }
 
@@ -94,6 +97,15 @@ impl Preferences {
         eframe::set_value(storage, MINIMAP_KEY, &self.minimap);
         eframe::set_value(storage, SPECIFIED_INPUTS_KEY, &self.specified_inputs);
         eframe::set_value(storage, UNITS_KEY, &self.units);
+        if let Some(name) = &self.your_name {
+            eframe::set_value(storage, YOUR_NAME_KEY, name);
+        } else {
+            storage.remove_string(YOUR_NAME_KEY);
+        }
+    }
+
+    pub(crate) fn your_name(&self) -> String {
+        self.your_name.clone().unwrap_or_else(os_user_name)
     }
 
     pub(crate) fn apply_scale(&self, ctx: &Context) {
@@ -104,6 +116,14 @@ impl Preferences {
         self.appearance.scale = scale;
         self.apply_scale(ctx);
     }
+}
+
+fn os_user_name() -> String {
+    let variable = if cfg!(windows) { "USERNAME" } else { "USER" };
+    std::env::var(variable)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -176,6 +196,7 @@ impl PreferencesWindow {
         let before = preferences.appearance;
         let theme = preferences.theme;
         let id = Id::unique("preferences_window");
+        let previous_area = ctx.memory(|memory| memory.area_rect(id));
         let dialog = preferences_dialog(
             ctx,
             id,
@@ -200,13 +221,20 @@ impl PreferencesWindow {
                 .inner
             },
         );
+        if previous_area != Some(dialog.response.rect) {
+            // The centered area uses the previous pass's size to position its controls.
+            ctx.request_repaint();
+        }
         if dialog.inner {
             match self.page {
                 Page::Appearance => {
                     preferences.theme = None;
                     preferences.appearance = Appearance::default();
                 }
-                Page::Behaviour => preferences.auto_solve = false,
+                Page::Behaviour => {
+                    preferences.auto_solve = false;
+                    preferences.your_name = None;
+                }
                 Page::Units => preferences.units = UnitsAndNumbers::default(),
                 _ => {}
             }
@@ -294,6 +322,20 @@ impl PreferencesWindow {
                 ui.label("Canvas and drawing defaults will be set here.");
             }
             Page::Behaviour => {
+                let mut name = preferences.your_name();
+                ui.horizontal(|ui| {
+                    let caption = ui.label("Your name");
+                    if engineering_desktop_style::fields::field(
+                        ui,
+                        engineering_desktop_style::theme::ValueRole::Specified,
+                        |ui| ui.text_edit_singleline(&mut name),
+                    )
+                    .labelled_by(caption.id)
+                    .changed()
+                    {
+                        preferences.your_name = Some(name);
+                    }
+                });
                 ui.checkbox(
                     &mut preferences.auto_solve,
                     "Auto-solve after edits in new projects",

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use eframe::egui::{self, ScrollArea, Ui};
+use engineering_desktop_style::{fields, theme::ValueRole, value_text};
 use flowsheet_project::Project;
 use flowsheet_project::review::{
     ReviewAction, ReviewAnchor, ReviewEvent, ReviewObject, ReviewStore,
@@ -275,6 +276,7 @@ impl FeedbackUi {
                 .and_then(|store| ReviewData::load(store, revision))
             {
                 Ok(mut data) => {
+                    self.actor = app.preferences.your_name();
                     self.request = None;
                     self.comment = None;
                     self.mode = None;
@@ -309,12 +311,17 @@ impl FeedbackUi {
                 }
             },
         };
-        let action = self.contents(ui, &mut data);
+        let action = self.contents(ui, &mut data, app);
         self.data = Some(data);
         action
     }
 
-    fn contents(&mut self, ui: &mut Ui, data: &mut ReviewData) -> Option<Action> {
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        data: &mut ReviewData,
+        app: &FlowsheetApp,
+    ) -> Option<Action> {
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("Revision {}", data.revision));
             self.files(ui, data);
@@ -406,7 +413,7 @@ impl FeedbackUi {
         } else {
             ui.label("No review requests yet.");
         }
-        self.compose(ui, data);
+        self.compose(ui, data, app);
         None
     }
 
@@ -750,7 +757,7 @@ fn preview_at_boundary(line: &str, at_boundary: bool, fits: impl Fn(&str) -> boo
 }
 
 impl FeedbackUi {
-    fn compose(&mut self, ui: &mut Ui, data: &mut ReviewData) {
+    fn compose(&mut self, ui: &mut Ui, data: &mut ReviewData, app: &FlowsheetApp) {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             for (mode, enabled) in [
@@ -774,9 +781,23 @@ impl FeedbackUi {
         };
         ui.heading(mode.label().trim_end_matches('…'));
         ui.horizontal(|ui| {
-            ui.label("Creator");
-            ui.add(egui::TextEdit::singleline(&mut self.actor).desired_width(200.0))
-                .accessible_name("Creator");
+            let caption = ui.label("Creator");
+            let was_empty = self.actor.trim().is_empty();
+            let role = if was_empty {
+                ValueRole::Required
+            } else {
+                ValueRole::Specified
+            };
+            let field = fields::field(ui, role, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.actor).desired_width(200.0))
+            })
+            .labelled_by(caption.id);
+            if let Some(cue) = role.cue() {
+                ui.label(value_text(ui, cue, role));
+            }
+            if field.changed() && was_empty != self.actor.trim().is_empty() {
+                ui.request_repaint();
+            }
         });
         if mode == ComposerMode::Reply {
             choose_revision(
@@ -879,6 +900,7 @@ impl FeedbackUi {
                         self.comment = Some(event.id.clone());
                     }
                     data.events.push(event);
+                    self.actor = app.preferences.your_name();
                     self.addressed_revision = None;
                     self.addressed_run = None;
                     Ok("Feedback saved.".into())
