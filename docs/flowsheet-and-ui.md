@@ -151,7 +151,7 @@ Open **Feedback** on a revision and choose **Request Review**. Include the
 operating limits or other criteria the reviewer should check. A comment can
 refer to the whole revision, a particular engineering change, or a run
 outcome or result. Replies can cite a revision or a completed run. Resolution
-and reopening are recorded in the thread.
+and reopening are recorded with the comment.
 
 **Export Review Package…** carries the selected snapshot, an optional
 comparison snapshot, run evidence, and the subject's review requests into a

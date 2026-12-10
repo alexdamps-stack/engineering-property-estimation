@@ -124,7 +124,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         "Confirm the condenser duty limit.",
     );
     button(&mut review, "Post comment");
-    review.get_by_label("Threads · 1 open");
+    review.get_by_label("Review comments · 1 open");
 
     let feedback_file = scratch.0.join("feedback.flowfeedback");
     let reviewer_feedback = ReviewStore::new(&copy_store);
@@ -176,14 +176,14 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         "Reply or resolution note",
         "Reviewer confirmed closure.",
     );
-    button(&mut review, "Resolve thread");
+    button(&mut review, "Resolve comment");
     let resolution_file = scratch.0.join("resolution.flowfeedback");
     reviewer_feedback
         .export_revision_feedback(second.number, &resolution_file)
         .unwrap();
     assert_eq!(feedback.import_feedback(&resolution_file).unwrap(), 1);
     button(&mut author, "Refresh feedback");
-    author.get_by_label("Threads · 0 open");
+    author.get_by_label("Review comments · 0 open");
     author.get_by_label_contains("Resolved · Reviewer · Confirm the condenser duty limit.");
     let events = feedback.events().unwrap();
     assert_eq!(events.len(), 4);
@@ -199,4 +199,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         store.history().unwrap().current_issue_revision(),
         Some(second.number)
     );
+
+    button(&mut author, "Reply");
+    author.get_by_role_and_label(Role::Button, "Reopen comment");
 }
