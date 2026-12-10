@@ -118,7 +118,7 @@ pub(super) fn field(
             engineering_desktop_style::fields::describe(
                 ui,
                 &response,
-                engineering_desktop_style::theme::ValueRole::Specified,
+                super::DefaultFields::role(ui, super::count_default_field(label)),
                 Some(&message),
             );
             let link = ui.link(format!("Open stream {}", conflict.stream_tag));

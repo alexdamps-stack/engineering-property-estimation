@@ -4,7 +4,10 @@ use egui::{
     accesskit::{Action, HasPopup, Role},
 };
 
-use crate::theme::Theme;
+use crate::{
+    fields,
+    theme::{Theme, ValueRole},
+};
 
 /// Width of a label and its trigger so a wrapping toolbar can move them together.
 pub fn inline_width(ui: &Ui, label: &str, value: &str) -> f32 {
@@ -40,7 +43,36 @@ pub fn dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
     option_label: impl Fn(T) -> Label,
     options: impl IntoIterator<Item = (T, Option<String>)>,
 ) -> Option<T> {
-    dropdown_inner(ui, id_salt, label, true, selected, option_label, options)
+    dropdown_inner(
+        ui,
+        id_salt,
+        label,
+        (true, None),
+        selected,
+        option_label,
+        options,
+    )
+}
+
+/// A selection whose current value has inspector provenance.
+pub fn value_dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    selected: T,
+    option_label: impl Fn(T) -> Label,
+    options: impl IntoIterator<Item = (T, Option<String>)>,
+    role: ValueRole,
+) -> Option<T> {
+    dropdown_inner(
+        ui,
+        id_salt,
+        label,
+        (true, Some(role)),
+        selected,
+        option_label,
+        options,
+    )
 }
 
 pub fn standalone_dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
@@ -51,14 +83,22 @@ pub fn standalone_dropdown<T: Copy + PartialEq, Label: AsRef<str>>(
     option_label: impl Fn(T) -> Label,
     options: impl IntoIterator<Item = (T, Option<String>)>,
 ) -> Option<T> {
-    dropdown_inner(ui, id_salt, label, false, selected, option_label, options)
+    dropdown_inner(
+        ui,
+        id_salt,
+        label,
+        (false, None),
+        selected,
+        option_label,
+        options,
+    )
 }
 
 fn dropdown_inner<T: Copy + PartialEq, Label: AsRef<str>>(
     ui: &mut Ui,
     id_salt: &str,
     label: &str,
-    show_label: bool,
+    (show_label, role): (bool, Option<ValueRole>),
     selected: T,
     option_label: impl Fn(T) -> Label,
     options: impl IntoIterator<Item = (T, Option<String>)>,
@@ -84,36 +124,63 @@ fn dropdown_inner<T: Copy + PartialEq, Label: AsRef<str>>(
     let mut selected_option = None;
     let mut first_option = None;
     let mut restore_focus = collapse;
-    let combo = egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(selected_label)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
-            let cancelled = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-            let mut choice = None;
-            for (value, refusal) in options {
-                let is_selected = value == selected;
-                let text = option_label(value);
-                let response = option_row(ui, text.as_ref(), is_selected, refusal.as_deref());
-                if refusal.is_none() && !cancelled && response.clicked() {
-                    choice = Some(value);
-                    restore_focus = !response.clicked_by(PointerButton::Primary);
+    let style = ui.style().clone();
+    let draw = |ui: &mut Ui| {
+        egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(match role {
+                Some(ValueRole::Required) => crate::semibold(ui, "Required"),
+                Some(ValueRole::Specified) => crate::semibold(ui, selected_label),
+                Some(ValueRole::Default) => RichText::new(selected_label).italics(),
+                _ => RichText::new(selected_label),
+            })
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                if role.is_some() {
+                    ui.set_style(style);
                 }
-                if is_selected {
-                    selected_option = Some(response.clone());
+                let cancelled =
+                    ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+                let mut choice = None;
+                for (value, refusal) in options {
+                    let is_selected = value == selected;
+                    let text = option_label(value);
+                    let response = option_row(ui, text.as_ref(), is_selected, refusal.as_deref());
+                    if refusal.is_none() && !cancelled && response.clicked() {
+                        choice = Some(value);
+                        restore_focus = !response.clicked_by(PointerButton::Primary);
+                    }
+                    if is_selected {
+                        selected_option = Some(response.clone());
+                    }
+                    if refusal.is_none() && first_option.is_none() {
+                        first_option = Some(response);
+                    }
                 }
-                if refusal.is_none() && first_option.is_none() {
-                    first_option = Some(response);
+                restore_focus |= cancelled;
+                if cancelled || choice.is_some() {
+                    ui.close();
                 }
-            }
-            restore_focus |= cancelled;
-            if cancelled || choice.is_some() {
-                ui.close();
-            }
-            choice
+                choice
+            })
+    };
+    let (response, inner) = if let Some(role) = role {
+        let mut inner = None;
+        let response = fields::field(ui, role, |ui| {
+            let combo = draw(ui);
+            inner = combo.inner;
+            combo.response
         });
+        if role == ValueRole::Default {
+            fields::default_tag(ui);
+        }
+        (response, inner)
+    } else {
+        let combo = draw(ui);
+        (combo.response, combo.inner)
+    };
     let trigger = match label_response {
-        Some(label) => combo.response.labelled_by(label.id),
-        None => combo.response,
+        Some(label) => response.labelled_by(label.id),
+        None => response,
     };
     let expanded = egui::ComboBox::is_open(ui.ctx(), trigger.id);
     if crate::short_workspace(ui) && trigger.gained_focus() {
@@ -142,7 +209,8 @@ fn dropdown_inner<T: Copy + PartialEq, Label: AsRef<str>>(
         // omits the expanded state, so expose both through Description there.
         #[cfg(target_os = "linux")]
         node.set_description(format!(
-            "{selected_label}. {}.",
+            "{}{selected_label}. {}.",
+            role.map_or_else(String::new, |role| format!("{}. ", role.description())),
             if expanded { "Expanded" } else { "Collapsed" }
         ));
     });
@@ -157,7 +225,7 @@ fn dropdown_inner<T: Copy + PartialEq, Label: AsRef<str>>(
         option.request_focus();
         ui.request_repaint();
     }
-    combo.inner.flatten()
+    inner.flatten()
 }
 
 pub fn trigger_id(ui: &Ui, id_salt: &str) -> egui::Id {

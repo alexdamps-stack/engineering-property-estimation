@@ -3,7 +3,7 @@ use flowsheet_core::UnitId;
 use flowsheet_project::{Fingerprints, HeaterSizingBasis, HeaterUtilityMode};
 
 use crate::editor::Editor;
-use crate::panels::{numeric_readout, result_warning};
+use crate::panels::{draft_value, numeric_readout, result_warning};
 use crate::ui_style::inspector_grid;
 
 pub(super) fn show(ui: &mut Ui, ed: &Editor, id: UnitId, fingerprints: &Fingerprints) {
@@ -21,7 +21,8 @@ pub(super) fn show(ui: &mut Ui, ed: &Editor, id: UnitId, fingerprints: &Fingerpr
                 "Duty margin fraction",
             ].into_iter().zip(&mut fields) {
                 let label = ui.label(label);
-                ui.add(TextEdit::singleline(field).desired_width(84.0))
+                let blank = field.trim().is_empty();
+                draft_value(ui, TextEdit::singleline(field).desired_width(84.0), blank, true)
                     .labelled_by(label.id);
                 ui.end_row();
             }

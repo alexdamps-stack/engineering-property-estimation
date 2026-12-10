@@ -2,6 +2,7 @@
 //! heat-transport work package.
 
 use eframe::egui::{ComboBox, Ui};
+use flowsheet_core::DefaultSpecField;
 use flowsheet_core::units::heat_transport::{
     AirCoolerAirSide, AirCoolerThermal, ExchangerPassDirection, ExchangerPassSpec,
     ExchangerPassThermal, FiredHeaterSizingSpec, FuelHeatingValueBasis, MAX_PASSES,
@@ -10,9 +11,9 @@ use flowsheet_core::units::heat_transport::{
 use flowsheet_core::units::{GroupSpec, HeatTransportSpec};
 
 use super::{
-    FieldLookup, choice, drawn_only_note, named_choice, named_value_field, note_row, opt_field,
+    DefaultFields, FieldLookup, choice, drawn_only_note, named_choice, note_row, opt_field,
     optional_field, optional_field_impl, port_counts, process_thermal_fields, section_row,
-    value_field,
+    tracked_value_field, value_field,
 };
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay};
@@ -209,7 +210,10 @@ fn air_side_fields(ui: &mut Ui, air_side: &mut AirCoolerAirSide, u: UnitDisplay)
         current,
         &["Specified airflow", "Fan curve rating"],
     ) {
-        Some(0) => *air_side = AirCoolerAirSide::default(),
+        Some(0) => {
+            *air_side = AirCoolerAirSide::default();
+            DefaultFields::seed(ui, DefaultSpecField::FanPower);
+        }
         Some(_) => *air_side = AirCoolerAirSide::FanRating(Box::default()),
         None => {}
     }
@@ -438,6 +442,9 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
     section_row(ui, "Pass setup", theme.numeric_ink);
     let mut count = spec.passes.len() as u16;
     if port_counts::field(ui, "Passes", &mut count, 2..=MAX_PASSES) {
+        for i in spec.passes.len() as u16..count {
+            DefaultFields::seed(ui, DefaultSpecField::PassPressureDrop(i));
+        }
         spec.passes.resize(
             usize::from(count),
             ExchangerPassSpec {
@@ -623,13 +630,14 @@ fn multi_stream_form(ui: &mut Ui, spec: &mut MultiStreamExchangerSpec, u: UnitDi
                 "Shares the remaining duty in proportion to terminal enthalpy capacity.",
             ),
         }
-        named_value_field(
+        tracked_value_field(
             ui,
             "Pressure drop",
             &format!("{pass_name} pressure drop"),
             &mut pass.pressure_drop_pa,
             Quantity::PressureDrop,
             u,
+            Some(DefaultSpecField::PassPressureDrop(i as u16)),
         );
     }
 }

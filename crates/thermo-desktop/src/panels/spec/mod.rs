@@ -9,10 +9,11 @@ use eframe::egui::{
     Align, Color32, DragValue, Id, Layout, Rect, Response, RichText, Ui, UiBuilder,
     accesskit::{Action, Role},
 };
+use engineering_desktop_style::{fields, theme::ValueRole};
 use flowsheet_core::units::separator_sizing::{SeparatorSizingSpec, VaporVelocityBasis};
 use flowsheet_core::{
-    CalculationStatus, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure, PressureSpec,
-    SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
+    CalculationStatus, DefaultSpecField, EnergySourceDuty, ExchangerSpec, Flowsheet, MixerPressure,
+    PressureSpec, SeparatorThermal, ThermalSpec, UnitKind, UnitSpec,
 };
 use flowsheet_project::PackageSelection;
 
@@ -511,15 +512,11 @@ fn section_row(ui: &mut Ui, title: &str, ink: Color32) {
     ui.end_row();
 }
 
-fn spec_input(ui: &mut Ui, input: DragValue<'_>, label: Id) -> (Response, bool) {
+fn spec_input(ui: &mut Ui, input: DragValue<'_>, label: Id, role: ValueRole) -> (Response, bool) {
     let id = ui.next_auto_id();
     let editing = ui.memory(|mem| mem.has_focus(id));
-    let response = engineering_desktop_style::fields::field(
-        ui,
-        engineering_desktop_style::theme::ValueRole::Specified,
-        |ui| ui.add(input.clamp_existing_to_range(false)),
-    )
-    .labelled_by(label);
+    let response = fields::field(ui, role, |ui| ui.add(input.clamp_existing_to_range(false)))
+        .labelled_by(label);
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
@@ -780,11 +777,75 @@ impl DefaultFields {
         ui.data_mut(|data| data.remove_temp(Self::key()))
             .unwrap_or_default()
     }
+
+    fn role(ui: &Ui, field: Option<DefaultSpecField>) -> ValueRole {
+        if field.is_some_and(|field| {
+            ui.data(|data| data.get_temp::<Vec<DefaultSpecField>>(Self::key()))
+                .is_some_and(|fields| fields.contains(&field))
+        }) {
+            ValueRole::Default
+        } else {
+            ValueRole::Specified
+        }
+    }
+
+    fn seed(ui: &Ui, field: DefaultSpecField) {
+        if !ui.is_sizing_pass() {
+            ui.data_mut(|data| {
+                let fields = data.get_temp_mut_or_default::<Vec<DefaultSpecField>>(Self::key());
+                if !fields.contains(&field) {
+                    fields.push(field);
+                }
+            });
+        }
+    }
+
+    fn specified(ui: &Ui, field: Option<DefaultSpecField>) {
+        if let Some(field) = field
+            && !ui.is_sizing_pass()
+        {
+            ui.data_mut(|data| {
+                data.get_temp_mut_or_default::<Vec<DefaultSpecField>>(Self::key())
+                    .retain(|candidate| *candidate != field);
+            });
+            ui.request_repaint();
+        }
+    }
 }
 
 /// A value that always has a numeric specification.
 pub(super) fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: UnitDisplay) {
-    named_value_field(ui, label, label, si, q, u);
+    let field = match label {
+        "Pressure drop" => Some(DefaultSpecField::PressureDrop),
+        "Hot-side pressure drop" => Some(DefaultSpecField::HotPressureDrop),
+        "Cold-side pressure drop" => Some(DefaultSpecField::ColdPressureDrop),
+        "Isentropic efficiency" | "Stage isentropic efficiency" => {
+            Some(DefaultSpecField::Efficiency)
+        }
+        "Temperature approach" => Some(DefaultSpecField::TemperatureApproach),
+        "Condenser pressure drop" => Some(DefaultSpecField::CondenserPressureDrop),
+        "Drop per stage" | "Drop first tray to reboiler" => {
+            Some(DefaultSpecField::StagePressureDrop)
+        }
+        "Minimum approach" => Some(DefaultSpecField::MinimumApproach),
+        "Fan power (≥ 0)" => Some(DefaultSpecField::FanPower),
+        "Elevation change (+ uphill)" => Some(DefaultSpecField::ElevationChange),
+        "Carbonator temperature" => Some(DefaultSpecField::CarbonatorTemperature),
+        "Calciner temperature" => Some(DefaultSpecField::CalcinerTemperature),
+        "Calciner pressure" => Some(DefaultSpecField::CalcinerPressure),
+        "Circulating Ca / feed CO₂" => Some(DefaultSpecField::CalciumToCo2Ratio),
+        "Available CaO utilization" => Some(DefaultSpecField::OxideUtilization),
+        "Target SO₂ removal" => Some(DefaultSpecField::SulfateRemoval),
+        "Carbonate calcination" => Some(DefaultSpecField::Calcination),
+        "Solids purge fraction" => Some(DefaultSpecField::PurgeFraction),
+        "Feed N₂ carried into calciner" => Some(DefaultSpecField::NitrogenCarryover),
+        "Inlet capacity margin" => Some(DefaultSpecField::CompressorCapacityMargin),
+        "Driver shaft margin" => Some(DefaultSpecField::CompressorDriverMargin),
+        "Intercooler duty margin" => Some(DefaultSpecField::CompressorIntercoolerMargin),
+        "Interfacial area factor" => Some(DefaultSpecField::InterfacialAreaFactor),
+        _ => None,
+    };
+    tracked_value_field(ui, label, label, si, q, u, field);
 }
 
 fn named_value_field(
@@ -795,47 +856,28 @@ fn named_value_field(
     q: Quantity,
     u: UnitDisplay,
 ) {
-    use engineering_desktop_style::theme::ValueRole;
-    use flowsheet_core::DefaultSpecField;
-    let field = match name {
-        "Pressure drop" => Some(DefaultSpecField::PressureDrop),
-        "Hot-side pressure drop" => Some(DefaultSpecField::HotPressureDrop),
-        "Cold-side pressure drop" => Some(DefaultSpecField::ColdPressureDrop),
-        "Isentropic efficiency" | "Stage isentropic efficiency" => {
-            Some(DefaultSpecField::Efficiency)
-        }
-        _ => None,
-    };
-    let default = field.filter(|field| {
-        ui.data(|data| data.get_temp::<Vec<DefaultSpecField>>(DefaultFields::key()))
-            .is_some_and(|fields| fields.contains(field))
-    });
+    tracked_value_field(ui, label, name, si, q, u, None);
+}
+
+fn tracked_value_field(
+    ui: &mut Ui,
+    label: &str,
+    name: &str,
+    si: &mut f64,
+    q: Quantity,
+    u: UnitDisplay,
+    field: Option<DefaultSpecField>,
+) {
+    let role = DefaultFields::role(ui, field);
     let caption = quantity_edit::caption(ui, label);
     ui.horizontal(|ui| {
-        let response = if let Some(default) = default {
-            let mut value = Some(*si);
-            let response = quantity_edit::input_role(
-                ui,
-                caption.id,
-                &mut value,
-                q,
-                u,
-                *si,
-                (false, ValueRole::Default),
-            )
-            .0;
-            *si = value.unwrap_or(*si);
-            if response.changed() && !ui.is_sizing_pass() {
-                ui.data_mut(|data| {
-                    data.get_temp_mut_or(DefaultFields::key(), Vec::<DefaultSpecField>::new())
-                        .retain(|field| *field != default);
-                });
-                ui.request_repaint();
-            }
-            response
-        } else {
-            quantity_input(ui, caption.id, si, q, u)
-        };
+        let mut value = Some(*si);
+        let response =
+            quantity_edit::input_role(ui, caption.id, &mut value, q, u, *si, (false, role)).0;
+        *si = value.unwrap_or(*si);
+        if role == ValueRole::Default && response.changed() {
+            DefaultFields::specified(ui, field);
+        }
         FieldLookup::record(ui, name, &response);
         if label != name {
             response.accessible_name(name);
@@ -862,18 +904,54 @@ fn count_input(
     range: std::ops::RangeInclusive<u16>,
 ) -> (Response, bool) {
     let caption = ui.label(label);
+    let field = count_default_field(label);
+    let role = DefaultFields::role(ui, field);
     let mut shown = *n;
-    let (response, edited) = spec_input(
-        ui,
-        DragValue::new(&mut shown).range(range).speed(0.05),
-        caption.id,
-    );
+    let draw = |ui: &mut Ui| {
+        let result = spec_input(
+            ui,
+            DragValue::new(&mut shown).range(range).speed(0.05),
+            caption.id,
+            role,
+        );
+        if role == ValueRole::Default {
+            fields::default_tag(ui);
+        }
+        result
+    };
+    let (response, edited) = if field.is_some() {
+        ui.horizontal(draw).inner
+    } else {
+        draw(ui)
+    };
     FieldLookup::record(ui, label, &response);
     ui.end_row();
     if edited {
         *n = shown;
+        if role == ValueRole::Default {
+            DefaultFields::specified(ui, field);
+        }
     }
     (response, edited)
+}
+
+fn count_default_field(label: &str) -> Option<DefaultSpecField> {
+    Some(match label {
+        "Internal trays" => DefaultSpecField::InternalTrays,
+        "Feed stage" => DefaultSpecField::FeedStage,
+        "Stages" => DefaultSpecField::CompressorStages,
+        "Inlets" => DefaultSpecField::Inlets,
+        "Segments" | "Sieve trays" => DefaultSpecField::RateSegments,
+        "Feeds" => DefaultSpecField::Feeds,
+        "Liquid side draws" => DefaultSpecField::LiquidDraws,
+        "Vapor side draws" => DefaultSpecField::VaporDraws,
+        "Side products" => DefaultSpecField::SideProducts,
+        "Pump-arounds" => DefaultSpecField::PumpArounds,
+        "Side strippers" => DefaultSpecField::SideStrippers,
+        "Passes" => DefaultSpecField::Passes,
+        "Outlets" => DefaultSpecField::Outlets,
+        _ => return None,
+    })
 }
 
 fn stage_input(
@@ -882,10 +960,32 @@ fn stage_input(
     stage: &mut u16,
     range: std::ops::RangeInclusive<u16>,
 ) -> (bool, bool) {
+    stage_input_role(ui, label, stage, range, None)
+}
+
+fn stage_input_role(
+    ui: &mut Ui,
+    label: &str,
+    stage: &mut u16,
+    range: std::ops::RangeInclusive<u16>,
+    tracked_role: Option<ValueRole>,
+) -> (bool, bool) {
     let caption = ui.label(label);
     let previous = *stage;
-    let (response, error) =
-        quantity_edit::stage(ui, caption.id, stage, *range.start(), *range.end());
+    let role = tracked_role.unwrap_or(ValueRole::Specified);
+    let mut draw = |ui: &mut Ui| {
+        let result =
+            quantity_edit::stage(ui, caption.id, stage, *range.start(), *range.end(), role);
+        if role == ValueRole::Default {
+            fields::default_tag(ui);
+        }
+        result
+    };
+    let (response, error) = if tracked_role.is_some() {
+        ui.horizontal(draw).inner
+    } else {
+        draw(ui)
+    };
     FieldLookup::record(ui, label, &response);
     ui.end_row();
     let invalid_draft = error.is_some();
@@ -897,7 +997,10 @@ fn stage_input(
         });
         ui.end_row();
     }
-    (*stage != previous, invalid_draft)
+    (
+        *stage != previous || (role == ValueRole::Default && response.changed()),
+        invalid_draft,
+    )
 }
 
 /// Note shown in the form of a kind that is drawn only.

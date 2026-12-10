@@ -719,13 +719,28 @@ impl Editor {
         })
     }
 
-    pub(crate) fn set_feed(&mut self, id: UnitId, fractions: Vec<f64>, field: Option<Id>) {
+    pub(crate) fn set_feed(
+        &mut self,
+        id: UnitId,
+        fractions: Vec<f64>,
+        field: Option<Id>,
+        seeded: bool,
+    ) {
         let Some(unit) = self.fs.unit(id) else { return };
-        if self.feeds.get(&id) == Some(&fractions) {
+        let composition = flowsheet_core::DefaultSpecField::FeedComposition;
+        if self.feeds.get(&id) == Some(&fractions)
+            && unit.default_spec_fields.contains(&composition) == seeded
+        {
             return;
+        }
+        let mut defaults = unit.default_spec_fields.clone();
+        defaults.retain(|field| *field != composition);
+        if seeded {
+            defaults.push(composition);
         }
         self.edit_infallible(format!("edit {} composition", unit.name), field, |inputs| {
             inputs.feeds.insert(id, fractions);
+            inputs.flowsheet.set_default_spec_fields(id, &defaults);
         });
     }
 

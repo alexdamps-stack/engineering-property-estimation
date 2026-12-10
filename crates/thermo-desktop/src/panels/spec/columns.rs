@@ -2,6 +2,7 @@
 //! package.
 
 use eframe::egui::{self, ComboBox, FontSelection, RichText, TextWrapMode, Ui, WidgetText};
+use engineering_desktop_style::{fields, theme::ValueRole};
 use flowsheet_core::units::columns::packing::{
     MAX_RATE_SEGMENTS, PackedCalculation, PackedSectionBasis, PackedSectionSpec, RateBasedSpec,
     StageRounding,
@@ -19,7 +20,7 @@ use flowsheet_core::units::columns::{
     ShortcutCondenser, ShortcutReflux, SideStripper, SideStripperBottom, TopSpecification,
 };
 use flowsheet_core::units::{ColumnSpec, GroupSpec};
-use flowsheet_core::{UnitId, UnitSpec};
+use flowsheet_core::{DefaultSpecField, UnitId, UnitSpec};
 
 use crate::app::commands::{ColumnCatalogAction, CommandId};
 use crate::editor::{Editor, Selection};
@@ -27,8 +28,8 @@ use crate::panels::inspector::{Section, Sections};
 use crate::ui_style;
 
 use super::{
-    FieldLookup, choice, count_field, drawn_only_note, note_row, opt_field, optional_field,
-    port_counts, quantity_input, section_row, stage_input, value_field,
+    DefaultFields, FieldLookup, choice, count_field, drawn_only_note, note_row, opt_field,
+    optional_field, port_counts, section_row, stage_input, stage_input_role, value_field,
 };
 use crate::symbols::Theme;
 use crate::units::{Quantity, UnitDisplay};
@@ -279,6 +280,8 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: UnitDisplay, component
                 }
                 Some(1) => {
                     let mut rate = RateBasedSpec::default();
+                    DefaultFields::seed(ui, DefaultSpecField::RateSegments);
+                    DefaultFields::seed(ui, DefaultSpecField::InterfacialAreaFactor);
                     if let ColumnInternals::Packed(section) = s.internals
                         && let Some(packing) = section.packing
                     {
@@ -298,7 +301,10 @@ pub(super) fn form(ui: &mut Ui, spec: &mut ColumnSpec, u: UnitDisplay, component
                 Some(2) => {
                     let segments = match s.internals {
                         ColumnInternals::Trays(count) => count.clamp(1, MAX_RATE_SEGMENTS),
-                        ColumnInternals::Packed(_) => RateBasedSpec::default().segments,
+                        ColumnInternals::Packed(_) => {
+                            DefaultFields::seed(ui, DefaultSpecField::RateSegments);
+                            RateBasedSpec::default().segments
+                        }
                     };
                     s.internals = ColumnInternals::Trays(segments);
                     s.calculation = PackedCalculation::RateBased(RateBasedSpec {
@@ -409,9 +415,14 @@ fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitD
     let total = total.ok();
     for i in 0..usize::from(s.feeds.min(MAX_COLUMN_PORTS)) {
         let mut stage = s.feed_stages.get(i).copied().unwrap_or(2);
-        if distillation_stage_field(ui, &format!("Feed {} stage", i + 1), &mut stage, total) {
-            s.feed_stages.resize(s.feed_stages.len().max(i + 1), 2);
-            s.feed_stages[i] = stage;
+        if distillation_stage_field(
+            ui,
+            &format!("Feed {} stage", i + 1),
+            &mut stage,
+            total,
+            feed_stage_role(ui, &s.feed_stages, i),
+        ) {
+            set_feed_stage(ui, &mut s.feed_stages, i, stage);
         }
     }
     for i in 0..usize::from(s.side_draws.min(MAX_COLUMN_PORTS)) {
@@ -422,6 +433,7 @@ fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitD
             &format!("Draw {} stage", i + 1),
             &mut draw.stage,
             total.map(|last| last - 1),
+            ValueRole::Specified,
         );
         ui.push_id(("liquid side draw", i), |ui| {
             opt_field(
@@ -446,6 +458,7 @@ fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitD
             &format!("Vapor draw {} stage", i + 1),
             &mut draw.stage,
             total.map(|last| last - 1),
+            ValueRole::Specified,
         );
         ui.push_id(("vapor side draw", i), |ui| {
             opt_field(
@@ -464,12 +477,38 @@ fn distillation_stages(ui: &mut Ui, s: &mut DistillationColumnSpec, units: UnitD
     }
 }
 
-fn distillation_stage_field(ui: &mut Ui, label: &str, stage: &mut u16, last: Option<u16>) -> bool {
-    let (changed, invalid_draft) = stage_input(
+fn feed_stage_role(ui: &Ui, stages: &[u16], index: usize) -> ValueRole {
+    if index >= stages.len() {
+        ValueRole::Default
+    } else {
+        DefaultFields::role(ui, Some(DefaultSpecField::ColumnFeedStage(index as u16)))
+    }
+}
+
+fn set_feed_stage(ui: &Ui, stages: &mut Vec<u16>, index: usize, stage: u16) {
+    if index >= stages.len() {
+        for i in stages.len()..index {
+            DefaultFields::seed(ui, DefaultSpecField::ColumnFeedStage(i as u16));
+        }
+        stages.resize(index + 1, 2);
+    }
+    stages[index] = stage;
+    DefaultFields::specified(ui, Some(DefaultSpecField::ColumnFeedStage(index as u16)));
+}
+
+fn distillation_stage_field(
+    ui: &mut Ui,
+    label: &str,
+    stage: &mut u16,
+    last: Option<u16>,
+    role: ValueRole,
+) -> bool {
+    let (changed, invalid_draft) = stage_input_role(
         ui,
         label,
         stage,
         2..=last.unwrap_or(MAX_DISTILLATION_INTERNAL_STAGES + 2),
+        Some(role),
     );
     if let Some(last) = last {
         let range = if last == 2 {
@@ -609,16 +648,16 @@ fn petroleum_stages(ui: &mut Ui, s: &mut PetroleumFractionatorSpec, units: UnitD
     let stage_range = 2..=MAX_DISTILLATION_INTERNAL_STAGES + 2;
     for i in 0..usize::from(s.feeds.min(MAX_COLUMN_PORTS)) {
         let mut stage = s.feed_stages.get(i).copied().unwrap_or(2);
-        if stage_input(
+        if stage_input_role(
             ui,
             &format!("Feed {} stage", i + 1),
             &mut stage,
             stage_range.clone(),
+            Some(feed_stage_role(ui, &s.feed_stages, i)),
         )
         .0
         {
-            s.feed_stages.resize(s.feed_stages.len().max(i + 1), 2);
-            s.feed_stages[i] = stage;
+            set_feed_stage(ui, &mut s.feed_stages, i, stage);
         }
     }
     for i in 0..usize::from(s.side_draws.min(MAX_COLUMN_PORTS)) {
@@ -869,14 +908,16 @@ fn cut_point_form(
         95.0
     };
     let label = ui.label(format!("{product} volume distilled"));
-    ui.add(
-        crate::units::decimal_drag(ui, &mut cut.volume_percent)
-            .range(0.0..=max)
-            .clamp_existing_to_range(false)
-            .speed(0.5)
-            .max_decimals(3)
-            .suffix(" vol%"),
-    )
+    fields::field(ui, ValueRole::Specified, |ui| {
+        ui.add(
+            crate::units::decimal_drag(ui, &mut cut.volume_percent)
+                .range(0.0..=max)
+                .clamp_existing_to_range(false)
+                .speed(0.5)
+                .max_decimals(3)
+                .suffix(" vol%"),
+        )
+    })
     .labelled_by(label.id);
     ui.end_row();
     opt_field(
@@ -891,16 +932,17 @@ fn cut_point_form(
     ui.horizontal(|ui| match &mut cut.estimate_mol_s {
         Some(v) => {
             let mut shown = units.si_to_display(Quantity::MolarFlow, *v);
-            if ui
-                .add(
+            if fields::field(ui, ValueRole::Specified, |ui| {
+                ui.add(
                     crate::units::decimal_drag(ui, &mut shown)
                         .range(0.0..=f64::MAX)
                         .clamp_existing_to_range(false)
                         .speed(units.drag_speed(Quantity::MolarFlow))
                         .suffix(format!(" {}", units.symbol(Quantity::MolarFlow))),
                 )
-                .labelled_by(caption.id)
-                .changed()
+            })
+            .labelled_by(caption.id)
+            .changed()
             {
                 *v = units.display_to_si(Quantity::MolarFlow, shown);
             }
@@ -914,9 +956,11 @@ fn cut_point_form(
             }
         }
         None => {
-            ui.label("automatic");
-            if ui
-                .small_button("Set")
+            let button = fields::field(ui, ValueRole::Default, |ui| {
+                ui.small_button(RichText::new("automatic").italics())
+            });
+            fields::default_tag(ui);
+            if button
                 .accessible_name(super::field_action_name("Enter", &label))
                 .clicked()
             {
@@ -1062,8 +1106,14 @@ fn pressure_form(
         current,
         &["Per stage", "Whole column"],
     ) {
-        Some(0) if current != 0 => *pressure_drop = ColumnPressureDrop::PerStage(0.0),
-        Some(1) if current != 1 => *pressure_drop = ColumnPressureDrop::Column(0.0),
+        Some(0) if current != 0 => {
+            *pressure_drop = ColumnPressureDrop::PerStage(0.0);
+            DefaultFields::seed(ui, DefaultSpecField::StagePressureDrop);
+        }
+        Some(1) if current != 1 => {
+            *pressure_drop = ColumnPressureDrop::Column(0.0);
+            DefaultFields::seed(ui, DefaultSpecField::StagePressureDrop);
+        }
         _ => {}
     }
     let (label, drop) = match pressure_drop {
@@ -1238,7 +1288,10 @@ fn internals_form(
         packed,
         &["Ideal trays", "Packed bed (HETP)"],
     ) {
-        Some(0) => *internals = ColumnInternals::Trays(5),
+        Some(0) => {
+            *internals = ColumnInternals::Trays(5);
+            DefaultFields::seed(ui, DefaultSpecField::InternalTrays);
+        }
         Some(_) => *internals = ColumnInternals::Packed(PackedSectionSpec::default()),
         None => {}
     }
@@ -1321,19 +1374,28 @@ fn required_positive_input(
     q: Quantity,
     units: UnitDisplay,
 ) {
-    let warning = Theme::for_ui(ui).warning;
-    let caption = if *value <= 0.0 || !value.is_finite() {
-        RichText::new(label).color(warning)
-    } else {
-        RichText::new(label)
-    };
-    let caption = ui.label(caption);
+    let caption = super::quantity_edit::caption(ui, label);
     ui.horizontal(|ui| {
-        let response = quantity_input(ui, caption.id, value, q, units);
-        FieldLookup::record(ui, label, &response);
-        if *value <= 0.0 || !value.is_finite() {
-            ui.label(RichText::new("Required").small().strong().color(warning));
+        let mut reading = (*value > 0.0 && value.is_finite()).then_some(*value);
+        let role = if reading.is_some() {
+            ValueRole::Specified
+        } else {
+            ValueRole::Required
+        };
+        let response = super::quantity_edit::input_role(
+            ui,
+            caption.id,
+            &mut reading,
+            q,
+            units,
+            f64::NAN,
+            (false, role),
+        )
+        .0;
+        if let Some(reading) = reading {
+            *value = reading;
         }
+        FieldLookup::record(ui, label, &response);
     });
     ui.end_row();
 }
@@ -1489,12 +1551,14 @@ fn rate_based_form(
         let label = ui.label(format!("{name} (N/m)"));
         ui.horizontal(|ui| match &mut rate.critical_surface_tension_n_m {
             Some(value) => {
-                ui.add(
-                    crate::units::decimal_drag(ui, value)
-                        .speed(0.001)
-                        .range(0.001..=0.5)
-                        .clamp_existing_to_range(false),
-                )
+                fields::field(ui, ValueRole::Specified, |ui| {
+                    ui.add(
+                        crate::units::decimal_drag(ui, value)
+                            .speed(0.001)
+                            .range(0.001..=0.5)
+                            .clamp_existing_to_range(false),
+                    )
+                })
                 .labelled_by(label.id);
                 if ui
                     .small_button("×")
@@ -1506,11 +1570,15 @@ fn rate_based_form(
                 }
             }
             None => {
-                ui.label("required (σc of the packing material, Onda 1968)");
-                if ui
-                    .small_button("Enter value")
-                    .accessible_name(super::field_action_name("Enter", name))
-                    .clicked()
+                if fields::empty_field(
+                    ui,
+                    ValueRole::Required,
+                    crate::ui_style::NUMBER_WIDTH,
+                    "Enter value",
+                )
+                .accessible_name(super::field_action_name("Enter", name))
+                .on_hover_text("Critical surface tension of the packing material (Onda 1968)")
+                .clicked()
                 {
                     rate.critical_surface_tension_n_m = Some(0.05);
                 }
@@ -1998,21 +2066,28 @@ fn packing_catalog_contents(
 
 fn key_field(ui: &mut Ui, label: &str, key: &mut Option<String>, components: &[String]) {
     let text = ui.label(label);
+    let role = if key.is_some() {
+        ValueRole::Specified
+    } else {
+        ValueRole::Required
+    };
     let shown = match key.as_deref() {
-        None => "Choose a component".to_owned(),
+        None => "Required".to_owned(),
         Some(id) if components.iter().any(|c| c == id) => id.to_owned(),
         Some(id) => format!("{id} (outside package)"),
     };
-    let response = ComboBox::from_id_salt(label)
-        .selected_text(shown)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(key, None, "Choose a component");
-            for id in components {
-                ui.selectable_value(key, Some(id.clone()), id);
-            }
-        })
-        .response
-        .labelled_by(text.id);
+    let response = fields::field(ui, role, |ui| {
+        ComboBox::from_id_salt(label)
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(key, None, "Choose a component");
+                for id in components {
+                    ui.selectable_value(key, Some(id.clone()), id);
+                }
+            })
+            .response
+    })
+    .labelled_by(text.id);
     FieldLookup::record(ui, label, &response);
     ui.end_row();
 }

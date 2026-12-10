@@ -502,8 +502,9 @@ impl Flowsheet {
         }
         self.reactions.reserve_references(&spec);
         let unit = self.units.get_mut(&id).expect("unit");
-        unit.default_spec_fields
-            .retain(|field| field.value(&unit.spec) == field.value(&spec));
+        unit.default_spec_fields.retain(|field| {
+            field.applies_to(&spec) && field.value(&unit.spec) == field.value(&spec)
+        });
         unit.spec = spec;
         self.revision += 1;
         Ok(())
@@ -513,8 +514,7 @@ impl Flowsheet {
     pub fn record_seeded_spec_fields(&mut self, id: UnitId) {
         if let Some(unit) = self.unit(id) {
             let defaults = unit.kind.default_spec();
-            let fields = DefaultSpecField::ALL
-                .into_iter()
+            let fields = DefaultSpecField::seeded_fields(&defaults)
                 .filter(|field| {
                     field
                         .value(&unit.spec)
@@ -528,10 +528,13 @@ impl Flowsheet {
     /// Set display provenance. The calculation reads the specification itself.
     pub fn set_default_spec_fields(&mut self, id: UnitId, fields: &[DefaultSpecField]) {
         if let Some(unit) = self.units.get_mut(&id) {
-            let fields = DefaultSpecField::ALL
-                .into_iter()
-                .filter(|field| fields.contains(field) && field.value(&unit.spec).is_some())
+            let mut fields = fields
+                .iter()
+                .copied()
+                .filter(|field| field.applies_to(&unit.spec))
                 .collect::<Vec<_>>();
+            fields.sort_unstable();
+            fields.dedup();
             if unit.default_spec_fields != fields {
                 unit.default_spec_fields = fields;
                 self.revision += 1;
@@ -1093,6 +1096,39 @@ mod tests {
         // Heaters and coolers share the heat-exchanger series.
         assert_eq!(fs.unit(d).unwrap().name, "E-100");
         assert_eq!(fs.unit(e).unwrap().name, "E-101");
+    }
+
+    #[test]
+    fn indexed_defaults_follow_only_their_unchanged_passes() {
+        use crate::units::HeatTransportSpec;
+        use DefaultSpecField::PassPressureDrop;
+
+        let mut fs = Flowsheet::new();
+        let exchanger = fs.add_unit(UnitKind::MultiStreamExchanger);
+        fs.record_seeded_spec_fields(exchanger);
+        assert!(
+            fs.unit(exchanger)
+                .unwrap()
+                .default_spec_fields
+                .contains(&PassPressureDrop(0))
+        );
+        let UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(mut spec)) =
+            fs.unit(exchanger).unwrap().spec.clone()
+        else {
+            panic!("expected exchanger specification");
+        };
+        spec.passes[0].pressure_drop_pa = 1_000.0;
+        spec.passes.truncate(2);
+        fs.try_set_spec(
+            exchanger,
+            UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(spec)),
+        )
+        .unwrap();
+
+        let defaults = &fs.unit(exchanger).unwrap().default_spec_fields;
+        assert!(!defaults.contains(&PassPressureDrop(0)));
+        assert!(defaults.contains(&PassPressureDrop(1)));
+        assert!(!defaults.contains(&PassPressureDrop(2)));
     }
 
     #[test]

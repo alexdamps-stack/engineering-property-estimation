@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, ComboBox, Id, TextEdit, Ui};
+use engineering_desktop_style::{fields, theme::ValueRole};
 use flowsheet_core::Flowsheet;
 use flowsheet_core::units::simple_logical::module_assembly::ModuleTarget;
 use flowsheet_core::units::simple_logical::{
@@ -117,13 +118,20 @@ fn equation_form(ui: &mut Ui, model: &mut EquationModelSpec) {
     .on_hover_text("Replace the model text with an editable example.");
     let label = ui.label("Model equations");
     ui.small("Use SI units and decimal points (1.5). p_out is absolute pressure in Pa.");
-    ui.add(
-        TextEdit::multiline(&mut model.source)
-            .code_editor()
-            .desired_rows(9)
-            .desired_width(ui.available_width())
-            .hint_text("let T_out = T_in + 30"),
-    )
+    let role = if model.source.trim().is_empty() {
+        ValueRole::Required
+    } else {
+        ValueRole::Specified
+    };
+    fields::field(ui, role, |ui| {
+        ui.add(
+            TextEdit::multiline(&mut model.source)
+                .code_editor()
+                .desired_rows(9)
+                .desired_width(ui.available_width())
+                .hint_text(role.cue().unwrap_or_default()),
+        )
+    })
     .labelled_by(label.id);
     crate::model_builder::source_limits(
         ui,
@@ -157,6 +165,7 @@ fn custom_form(ui: &mut Ui, spec: &mut CustomUnitSpec, fs: &Flowsheet) {
         &mut spec.outlet_pressure,
         &spec.sheet,
         SetQuantity::Pressure,
+        false,
     );
     let methods = ["Adiabatic", "Outlet temperature", "Specified duty"];
     let current = match spec.thermal {
@@ -189,6 +198,7 @@ fn custom_form(ui: &mut Ui, spec: &mut CustomUnitSpec, fs: &Flowsheet) {
             cell,
             &spec.sheet,
             SetQuantity::Temperature,
+            true,
         ),
         CustomThermal::Duty(cell) => cell_choice(
             ui,
@@ -197,6 +207,7 @@ fn custom_form(ui: &mut Ui, spec: &mut CustomUnitSpec, fs: &Flowsheet) {
             cell,
             &spec.sheet,
             SetQuantity::Power,
+            true,
         ),
         CustomThermal::Adiabatic => None,
     };
@@ -218,6 +229,7 @@ fn cell_choice(
     selected: &mut Option<CellAddress>,
     sheet: &SpreadsheetSpec,
     quantity: SetQuantity,
+    required: bool,
 ) -> Option<CellAddress> {
     let invalid = selected.and_then(|address| {
         CustomUnitSpec::validate_output_cell(sheet, address, quantity)
@@ -229,23 +241,33 @@ fn cell_choice(
         let value = match (&invalid, *selected) {
             (Some((address, _)), _) => format!("{address} (invalid)"),
             (_, Some(address)) => address.to_string(),
+            _ if required => "Required".to_owned(),
             _ => unset.to_owned(),
         };
-        let choice = ComboBox::from_id_salt(label.id)
-            .selected_text(value)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(selected, None, unset);
-                for &address in sheet.cells.keys() {
-                    if CustomUnitSpec::validate_output_cell(sheet, address, quantity).is_ok() {
-                        ui.selectable_value(selected, Some(address), address.to_string());
+        let role = match (*selected, required) {
+            (Some(_), _) => ValueRole::Specified,
+            (None, true) => ValueRole::Required,
+            (None, false) => ValueRole::Default,
+        };
+        let choice = fields::field(ui, role, |ui| {
+            ComboBox::from_id_salt(label.id)
+                .selected_text(value)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(selected, None, unset);
+                    for &address in sheet.cells.keys() {
+                        if CustomUnitSpec::validate_output_cell(sheet, address, quantity).is_ok() {
+                            ui.selectable_value(selected, Some(address), address.to_string());
+                        }
                     }
-                }
-            })
-            .response
-            .labelled_by(label.id);
+                })
+                .response
+        })
+        .labelled_by(label.id);
+        if role == ValueRole::Default {
+            fields::default_tag(ui);
+        }
         if let Some((_, detail)) = &invalid {
-            ui.ctx()
-                .accesskit_node_builder(choice.id, |node| node.set_description(detail));
+            fields::describe(ui, &choice, role, Some(detail));
         }
     });
     let (address, detail) = invalid?;

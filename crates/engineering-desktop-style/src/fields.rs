@@ -1,6 +1,6 @@
 //! Semantic styling for editable controls while retaining their interaction.
 
-use egui::{Button, Pos2, Response, Shape, Stroke, StrokeKind, Ui, Visuals, vec2};
+use egui::{Button, Pos2, Response, RichText, Shape, Stroke, StrokeKind, Ui, Visuals, vec2};
 
 use crate::theme::{FieldOutline, Theme, ValueRole};
 
@@ -13,6 +13,9 @@ pub fn field(ui: &mut Ui, role: ValueRole, widget: impl FnOnce(&mut Ui) -> Respo
     let visuals = &mut style.visuals;
     visuals.override_text_color = Some(colors.ink);
     visuals.text_edit_bg_color = Some(colors.fill);
+    if role == ValueRole::Required {
+        visuals.weak_text_color = Some(colors.ink);
+    }
     style_field_widgets(visuals, colors.fill);
     let response = widget(ui);
     ui.set_style(original);
@@ -97,6 +100,17 @@ pub fn empty_field(ui: &mut Ui, role: ValueRole, width: f32, optional_label: &st
                 .min_size(vec2(width.min(available.max(0.0)), height)),
         )
     })
+}
+
+/// Visible provenance cue for a built-in value.
+pub fn default_tag(ui: &mut Ui) -> Response {
+    let role = ValueRole::Default;
+    ui.label(
+        RichText::new(role.cue().unwrap_or_default())
+            .small()
+            .italics()
+            .color(Theme::for_ui(ui).value_colors(role).ink),
+    )
 }
 
 /// Include the role alongside the control's existing value or error description.

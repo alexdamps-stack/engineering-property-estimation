@@ -53,13 +53,14 @@ pub(super) fn stage(
     value: &mut u16,
     min: u16,
     max: u16,
+    role: ValueRole,
 ) -> (Response, Option<String>) {
     let field = Field {
         quantity: Quantity::Factor,
         units: UnitDisplay::default(),
         molar: false,
         integer: Some((min, max)),
-        role: ValueRole::Specified,
+        role,
     };
     let mut numeric = Some(f64::from(*value));
     let control = field.show_control(ui, &mut numeric, 0.0, false, ui.spacing().interact_size.x);
@@ -121,9 +122,18 @@ pub(in crate::panels) fn mole_fraction(
     label: Id,
     si: &mut f64,
     units: UnitDisplay,
+    role: ValueRole,
 ) -> Response {
     let mut value = Some(*si);
-    let response = composition_fraction(ui, label, &mut value, units, false, false).0;
+    let response = Field {
+        quantity: Quantity::Fraction,
+        units,
+        molar: true,
+        integer: None,
+        role,
+    }
+    .show(ui, label, &mut value, *si, false)
+    .0;
     *si = value.unwrap_or(*si);
     response
 }
@@ -258,13 +268,7 @@ impl Field {
                 let units = |ui: &mut Ui| {
                     let unit = ui.label(RichText::new(symbol).small().weak());
                     if self.role == ValueRole::Default {
-                        let ink = Theme::for_ui(ui).value_colors(self.role).ink;
-                        ui.label(
-                            RichText::new(self.role.cue().unwrap_or_default())
-                                .small()
-                                .italics()
-                                .color(ink),
-                        );
+                        fields::default_tag(ui);
                     }
                     unit
                 };
@@ -475,6 +479,7 @@ impl Field {
             edited: false,
         });
         let hint = match (original, self.molar, self.role) {
+            (None, false, ValueRole::Required) if !placeholder.is_finite() => "Required".into(),
             (None, false, _) => self.text(placeholder),
             (None, true, ValueRole::Required) => "Required".into(),
             _ => String::new(),
