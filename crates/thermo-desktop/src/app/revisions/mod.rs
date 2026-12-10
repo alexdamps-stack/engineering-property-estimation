@@ -187,6 +187,34 @@ impl FlowsheetApp {
         self.observed()?.history.as_ref().map_err(String::as_str)
     }
 
+    pub(super) fn revision_indicator(&self) -> Option<String> {
+        if self.editor.path.is_none() || self.revisions.trial.is_some() {
+            return None;
+        }
+        let revision = self.observed().ok().and_then(|observed| {
+            let history = observed.history.as_ref().ok()?;
+            let number = history
+                .review_scope
+                .as_ref()
+                .map(|scope| scope.subject_revision)
+                .or(observed.expected_head)?;
+            history
+                .revisions
+                .iter()
+                .find(|record| record.number == number)
+        });
+        Some(revision.map_or_else(
+            || "No revisions".to_owned(),
+            |record| {
+                let modified = self.has_source_draft()
+                    || self.has_reaction_drafts()
+                    || !self.editor.matches_revision_snapshot(&record.snapshot);
+                let suffix = if modified { " · modified" } else { "" };
+                format!("Rev {}{suffix}", record.number)
+            },
+        ))
+    }
+
     fn observed(&self) -> Result<&ObservedHistory, &str> {
         self.revisions
             .observed
@@ -202,7 +230,7 @@ impl FlowsheetApp {
         let observed = self.observed()?;
         if observed.reopen_required {
             return Err(
-                "The revision head advanced while this draft had changes. Reopen the draft before writing revision history.",
+                "A newer revision was saved while this draft had changes. Reopen the draft before writing revision history.",
             );
         }
         Ok(observed.expected_head)

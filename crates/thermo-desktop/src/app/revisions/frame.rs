@@ -16,7 +16,9 @@ impl FlowsheetApp {
         };
         let title = view.screen.title();
         let modal = dialog_focus::modal(ctx, Id::unique("project revisions"), title, |ui| {
-            ui.set_width((ctx.content_rect().width() - 48.0).clamp(220.0, 720.0));
+            let history = matches!(view.screen, Screen::History);
+            let max_width = if history { 1_000.0 } else { 720.0 };
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(220.0, max_width));
             // Keep the body height independent of the modal's previous position.
             let modal_height = (ctx.content_rect().height() - 32.0).max(0.0);
             ui.set_max_height(modal_height);
@@ -37,18 +39,18 @@ impl FlowsheetApp {
 
             let footer_height = ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.y;
             let height = (modal_height - ui.min_size().y - footer_height).max(0.0);
-            let body_action = ScrollArea::vertical()
-                .id_salt(("revision screen body", title))
-                .max_height(height)
-                .show(ui, |ui| {
-                    if self.editor.path.is_none() {
-                        ui.label("Save the draft to choose where to keep its revision history.");
-                        None
-                    } else {
-                        view.content(ui, self)
-                    }
-                })
-                .inner;
+            let body_action = if self.editor.path.is_none() {
+                ui.label("Save the draft to choose where to keep its revision history.");
+                None
+            } else if history {
+                view.history(ui, self, height)
+            } else {
+                ScrollArea::vertical()
+                    .id_salt(("revision screen body", title))
+                    .max_height(height)
+                    .show(ui, |ui| view.content(ui, self))
+                    .inner
+            };
             action = action.or(body_action);
 
             ui.separator();
@@ -107,7 +109,7 @@ impl FlowsheetApp {
 impl RevisionDialog {
     fn content(&mut self, ui: &mut Ui, app: &FlowsheetApp) -> Option<Action> {
         match self.screen {
-            Screen::History => self.history(ui, app),
+            Screen::History => None,
             Screen::Runs(revision) => self.runs(ui, app, revision),
             Screen::Review(number) => self.feedback.show(ui, app, number),
             Screen::Compare(_) | Screen::CompareSaved(..) => self.compare(ui, app),

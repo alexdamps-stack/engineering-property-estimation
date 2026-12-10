@@ -189,6 +189,7 @@ struct ModifiedCache {
     utilities: UtilityCatalog,
     control_valve_sizing: BTreeMap<UnitId, ControlValveSizingBasis>,
     modified: bool,
+    snapshot_digest: Option<Option<String>>,
 }
 
 impl ModifiedCache {
@@ -1092,8 +1093,25 @@ impl Editor {
             utilities: self.utilities.clone(),
             control_valve_sizing: self.control_valve_sizing.clone(),
             modified,
+            snapshot_digest: None,
         });
         modified
+    }
+
+    pub(crate) fn matches_revision_snapshot(&self, digest: &str) -> bool {
+        use flowsheet_project::revisions::{sha256, snapshot_bytes};
+
+        self.is_modified();
+        let mut cache = self.modified_cache.borrow_mut();
+        let current = cache
+            .as_mut()
+            .unwrap()
+            .snapshot_digest
+            .get_or_insert_with(|| {
+                let project = self.study_project()?;
+                snapshot_bytes(&project).ok().map(|bytes| sha256(&bytes))
+            });
+        current.as_deref() == Some(digest)
     }
 
     /// Current input fingerprints (none without a package). Cached on the

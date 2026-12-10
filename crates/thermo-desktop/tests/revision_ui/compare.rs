@@ -24,7 +24,8 @@ fn revision_ui_compares_selected_revision_with_a_saved_target() {
 
     let mut h = draft.window();
     menu(&mut h, "Revision History…");
-    button(&mut h, "Compare to Saved Revision");
+    button(&mut h, "Compare");
+    button(&mut h, "With revision…");
     h.get_by_label("Changes from revision 3 to revision 2");
     h.get_by_label("1 change");
     h.get_by_role_and_label(Role::ComboBox, "Compare with revision")
@@ -35,5 +36,6 @@ fn revision_ui_compares_selected_revision_with_a_saved_target() {
     h.get_by_label("Changes from revision 3 to revision 1");
     h.get_by_label("2 changes");
     back(&mut h);
-    h.get_by_label_contains("Two additions");
+    h.get_by_label("Revision 3 details");
+    assert_eq!(h.get_all_by_label("Two additions").count(), 2);
 }
