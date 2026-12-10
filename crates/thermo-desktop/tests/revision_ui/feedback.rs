@@ -40,10 +40,11 @@ fn revision_ui_feedback_uses_the_shared_history_navigation() {
 fn revision_ui_frame_supports_keyboard_navigation_in_each_theme() {
     let draft = TestDraft::new();
     let project = Project::load(&draft.0).unwrap();
-    draft
-        .store()
+    let store = draft.store();
+    let revision = store
         .save_revision(None, &project, "Engineer", "Baseline", None)
         .unwrap();
+    add_request(&ReviewStore::new(&store), &revision);
     for preset in ThemePreset::ALL {
         let mut storage = LayoutStorage::default();
         ThemePreset::save(Some(preset), &mut storage);
@@ -60,6 +61,7 @@ fn revision_ui_frame_supports_keyboard_navigation_in_each_theme() {
         h.get_by_role_and_label(Role::Button, "Feedback").focus();
         h.run();
         key(&mut h, Key::Enter);
+        h.get_by_label("Review comments · 0 open");
         h.get_by_role_and_label(Role::Button, "Request review…")
             .focus();
         h.run();

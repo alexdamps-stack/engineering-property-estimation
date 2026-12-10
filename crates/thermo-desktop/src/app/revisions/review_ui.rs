@@ -536,7 +536,7 @@ impl FeedbackUi {
             .filter(|(_, _, _, resolved)| !resolved)
             .count();
         ui.add_space(6.0);
-        ui.strong(format!("Threads · {open} open"));
+        ui.strong(format!("Review comments · {open} open"));
         if self
             .comment
             .as_ref()
@@ -860,9 +860,9 @@ impl FeedbackUi {
                         .add_enabled(
                             enabled,
                             egui::Button::new(if resolved {
-                                "Reopen thread"
+                                "Reopen comment"
                             } else {
-                                "Resolve thread"
+                                "Resolve comment"
                             }),
                         )
                         .clicked();
