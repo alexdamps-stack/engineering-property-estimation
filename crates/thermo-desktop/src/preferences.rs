@@ -19,6 +19,7 @@ pub(crate) use engineering_desktop_style::preferences::{
 
 const BEHAVIOUR_KEY: &str = "desktop_behaviour_v1";
 const MINIMAP_KEY: &str = "desktop_minimap_v1";
+const SPECIFIED_INPUTS_KEY: &str = "desktop_specified_inputs_v1";
 const UNITS_KEY: &str = "desktop_units_and_numbers_v1";
 
 #[derive(Deserialize, Serialize)]
@@ -60,6 +61,7 @@ pub(crate) struct Preferences {
     pub(crate) appearance: Appearance,
     pub(crate) auto_solve: bool,
     pub(crate) minimap: Option<bool>,
+    pub(crate) specified_inputs: bool,
     pub(crate) units: UnitsAndNumbers,
 }
 
@@ -80,6 +82,7 @@ impl Preferences {
             appearance: Appearance::load(storage),
             auto_solve: eframe::get_value(storage, BEHAVIOUR_KEY).unwrap_or_default(),
             minimap: eframe::get_value(storage, MINIMAP_KEY).unwrap_or_default(),
+            specified_inputs: eframe::get_value(storage, SPECIFIED_INPUTS_KEY).unwrap_or_default(),
             units,
         }
     }
@@ -89,6 +92,7 @@ impl Preferences {
         self.appearance.save(storage);
         eframe::set_value(storage, BEHAVIOUR_KEY, &self.auto_solve);
         eframe::set_value(storage, MINIMAP_KEY, &self.minimap);
+        eframe::set_value(storage, SPECIFIED_INPUTS_KEY, &self.specified_inputs);
         eframe::set_value(storage, UNITS_KEY, &self.units);
     }
 

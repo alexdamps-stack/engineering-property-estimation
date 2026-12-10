@@ -1165,14 +1165,15 @@ impl FlowsheetApp {
 
     fn show_flowsheet(&mut self, ui: &mut Ui, ctx: &egui::Context) -> egui::Response {
         let dialog_open = self.dialog_open();
-        let mut overlay = self.stream_overlay.data(&mut self.editor);
+        let specified_inputs = self.preferences.specified_inputs;
+        let mut overlay = self.stream_overlay.data(&mut self.editor, specified_inputs);
         if let Some(data) = &overlay
             && Panel::top("stream_overlay")
                 .show(ui, |ui| data.legend(ui, &self.editor, dialog_open))
                 .inner
         {
             self.stream_overlay = StreamOverlay::Drafting;
-            overlay = None;
+            overlay = self.stream_overlay.data(&mut self.editor, specified_inputs);
             ui.ctx().request_repaint();
         }
         let items = panels::messages_of(&mut self.editor);
@@ -1331,6 +1332,7 @@ impl FlowsheetApp {
                         menu_bar::submenu(ui, "Stream overlay", |ui| {
                             rows(ui, &StreamOverlay::ALL.map(Overlay));
                         });
+                        rows(ui, &[ToggleSpecifiedInputs]);
                         menu_bar::submenu(ui, "Theme", |ui| {
                             let themes: Vec<_> = preferences::theme_options().map(Theme).collect();
                             rows(ui, &themes);

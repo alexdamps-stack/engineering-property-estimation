@@ -1405,6 +1405,116 @@ fn pressure_overlay_shows_current_absolute_pressure_and_stale_status() {
 }
 
 #[test]
+fn specified_inputs_overlay_marks_boundary_inputs_and_remembers_the_toggle() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::{ThemePreset, ValueRole};
+
+    let legend = "Specified outline · feed conditions and specified energy duties";
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    let project = h.state().editor().to_project().unwrap();
+    assert!(h.query_by_label(legend).is_none());
+    open_menu_path(&mut h, &["View"]);
+    let toggle = h.get_by_role_and_label(Role::MenuItemCheckBox, "Specified inputs");
+    assert_eq!(
+        toggle.accesskit_node().data().toggled(),
+        Some(Toggled::False)
+    );
+    toggle.focus();
+    h.run();
+    key(&mut h, Key::Enter);
+    h.get_by_label(legend);
+
+    let (feed, feed_stream, downstream) = {
+        let fs = &h.state().editor().fs;
+        let feed = fs
+            .units()
+            .find(|unit| unit.kind == UnitKind::Feed)
+            .unwrap()
+            .id;
+        let feed_stream = fs
+            .material_streams()
+            .find(|stream| stream.from.unit == feed)
+            .unwrap()
+            .id;
+        let downstream = fs
+            .material_streams()
+            .find(|stream| fs.unit(stream.from.unit).unwrap().kind != UnitKind::Feed)
+            .unwrap()
+            .id;
+        (feed, feed_stream, downstream)
+    };
+    for (item, outlined) in [
+        (Selection::Unit(feed), true),
+        (Selection::Stream(feed_stream), true),
+        (Selection::Stream(downstream), false),
+    ] {
+        h.state_mut().editor_mut().select(Some(item));
+        h.run();
+        assert_eq!(
+            h.query_by_label_contains("Has specified inputs").is_some(),
+            outlined
+        );
+    }
+
+    open_menu_path(&mut h, &["View", "Stream overlay"]);
+    h.get_by_role_and_label(Role::MenuItemRadio, "Pressure overlay")
+        .click_accesskit();
+    h.run();
+    h.get_by_label("No current pressures (bar(a))");
+    h.get_by_label(legend);
+    h.get_by_role_and_label(Role::Button, "Drafting view")
+        .click();
+    h.run();
+    h.get_by_label(legend);
+    assert_eq!(h.state().editor().to_project().unwrap(), project);
+    h.state_mut().editor_mut().select(None);
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, "specified_inputs_overlay_light");
+
+    let mut storage = LayoutStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let mut reopened = harness(
+        FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+        egui::Theme::Light,
+    );
+    reopened.get_by_label(legend);
+    open_command_search(&mut reopened);
+    search_for(&mut reopened, "Specified inputs");
+    reopened.get_by_role_and_label(Role::ListItem, "Specified inputs");
+    key(&mut reopened, Key::Enter);
+    assert!(reopened.query_by_label(legend).is_none());
+
+    for theme in ThemePreset::ALL {
+        ThemePreset::save(Some(theme), &mut storage);
+        let themed = harness(
+            FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage)),
+            theme.base(),
+        );
+        themed.get_by_label(legend);
+        let mut visuals = if theme.base() == egui::Theme::Light {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        };
+        let specified = theme
+            .style(&mut visuals)
+            .value_colors(ValueRole::Specified)
+            .border;
+        let canvas = themed.state().editor().canvas_rect;
+        assert!(themed.output().shapes.iter().any(|entry| {
+            entry.clip_rect == canvas
+                && matches!(&entry.shape, egui::Shape::Rect(rect) if rect.stroke.color == specified)
+        }), "{theme:?}");
+        assert!(themed.output().shapes.iter().any(|entry| {
+            entry.clip_rect == canvas
+                && matches!(&entry.shape, egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(specified))
+        }), "{theme:?}");
+    }
+}
+
+#[test]
 fn stream_overlays_show_current_values_and_keep_project_data_unchanged() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::By;
@@ -2070,7 +2180,13 @@ fn experimental_amine_is_a_selectable_model_and_uses_apparent_composition() {
     key(&mut h, Key::Enter);
     h.run();
     h.get_by_label("Experimental result");
-    h.get_by_label_contains("Equilibrium CO₂ partial pressure · 2,7");
+    assert_eq!(
+        h.get_by_label_contains("Equilibrium CO₂ partial pressure · 2,7")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Calculated")
+    );
     h.get_by_label_contains("1,5× engineering screening bounds · 1,833");
 
     fill(&mut h, "Temperature (°C)", "20");
@@ -3710,6 +3826,13 @@ fn view_submenu_arrows_return_to_the_parent_and_preserve_radio_state() {
     assert!(h.query_by_role_and_label(Role::Menu, "View").is_some());
 
     key(&mut h, Key::ArrowDown);
+    let specified = h.get_by_role_and_label(Role::MenuItemCheckBox, "Specified inputs");
+    assert!(specified.is_focused());
+    assert_eq!(
+        specified.accesskit_node().data().toggled(),
+        Some(Toggled::False)
+    );
+    key(&mut h, Key::ArrowDown);
     key(&mut h, Key::ArrowRight);
     let system = h.get_by_role_and_label(Role::MenuItemRadio, "Follow system");
     assert!(system.is_focused());
@@ -3911,7 +4034,17 @@ fn tools_and_help_open_their_workspaces_and_dialogs() {
     ] {
         help.get_by_role_and_label(Role::MenuItem, label);
     }
-    help.get_by_role_and_label(Role::MenuItem, "About").click();
+    help.get_by_role_and_label(Role::MenuItem, "Units and conventions")
+        .click();
+    h.run();
+    let units = h.get_by_role_and_label(Role::Dialog, "Units and conventions");
+    for label in ["Specified", "Calculated", "Default", "Required"] {
+        units.get_by_label_contains(label);
+    }
+    units.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    open_menu_path(&mut h, &["Help"]);
+    h.get_by_role_and_label(Role::MenuItem, "About").click();
     h.run();
     let about = h.get_by_role_and_label(Role::Dialog, "About");
     about.get_by_label(concat!("Application version ", env!("CARGO_PKG_VERSION")));
@@ -4197,6 +4330,18 @@ fn study_case_cells_and_grid_endpoints_follow_their_bound_inputs() {
         let dialog = h.get_by_role_and_label(Role::Dialog, "Sensitivity and case studies");
         let last = dialog.get_by_role_and_label(Role::TextInput, "Case 3 · Temperature (K)");
         assert!(dialog.rect().contains_rect(last.rect()));
+        assert_eq!(
+            last.accesskit_node().data().description(),
+            Some("Default. Uses the captured baseline")
+        );
+        assert_eq!(
+            dialog
+                .get_by_role_and_label(Role::TextInput, "Case 1 · Temperature (K)")
+                .accesskit_node()
+                .data()
+                .description(),
+            Some("Specified")
+        );
         if theme == ThemePreset::DarkClassic {
             h.get_by_label("Run study").scroll_to_me();
             h.event(Event::PointerGone);
@@ -17501,6 +17646,16 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     h.get_by_role_and_label(Role::Tab, "Properties").click();
     h.run();
     select_property_section(&mut h, "Property analysis");
+    let assert_role = |h: &Harness<FlowsheetApp>, label, role| {
+        assert_eq!(
+            h.get_by_role_and_label(Role::TextInput, label)
+                .accesskit_node()
+                .data()
+                .description(),
+            Some(role)
+        );
+    };
+    assert_role(&h, "Absolute pressure (bar(a))", "Required");
     h.get_by_label("Run analysis").focus();
     h.run();
     key(&mut h, Key::Enter);
@@ -17525,6 +17680,7 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     h.get_by_label("Temperature sweep").focus();
     h.run();
     key(&mut h, Key::Space);
+    assert_role(&h, "Samples (2–41)", "Default");
     for (label, value) in [
         ("Absolute pressure (bar(a))", "30"),
         ("Start temperature (°C)", "-23.15"),
@@ -17533,6 +17689,9 @@ fn property_analysis_keyboard_workflow_preserves_the_project_and_converts_result
     ] {
         fill(&mut h, label, value);
     }
+    h.run();
+    assert_role(&h, "Absolute pressure (bar(a))", "Specified");
+    assert_role(&h, "Samples (2–41)", "Specified");
     let methane = "methane mole fraction (mol%)";
     fill_fraction(&mut h, methane, "40 mol%");
     fill_fraction(&mut h, "propane mole fraction (mol%)", "0.4 mol/mol");

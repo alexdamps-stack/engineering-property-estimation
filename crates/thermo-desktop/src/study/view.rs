@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::Ordering};
 
 use egui::{ComboBox, Context, Grid, Id, ScrollArea, TextEdit, Ui, Window};
+use engineering_desktop_style::{fields, theme::ValueRole};
 use flowsheet_project::SpreadsheetCsvDialect;
 use thermo_types::COMPOSITION_SUM_TOLERANCE;
 
@@ -1002,12 +1003,28 @@ impl Draft {
                             let cell = &mut input.cells[index];
                             let quantity = input.key.field().quantity();
                             cell.redisplay(units, quantity);
-                            let response = ui.add(
+                            let inherited = cell.text.trim().is_empty();
+                            let role = if inherited {
+                                ValueRole::Default
+                            } else {
+                                ValueRole::Specified
+                            };
+                            let response = fields::number_edit(
+                                ui,
+                                role,
                                 TextEdit::singleline(&mut cell.text)
                                     .id_salt(("case_cell", input.key, index))
-                                    .hint_text("Baseline")
+                                    .hint_text(egui::RichText::new("Baseline").italics())
                                     .desired_width(115.0),
                             );
+                            if inherited {
+                                fields::describe(
+                                    ui,
+                                    &response,
+                                    role,
+                                    Some("Uses the captured baseline"),
+                                );
+                            }
                             if response.changed() {
                                 cell.parse_edit(units, quantity, quantity == Quantity::Fraction);
                             }
@@ -1177,9 +1194,17 @@ fn quantity_row(
 ) {
     value.redisplay(units, quantity);
     let label = ui.label(label);
-    let edit = ui
-        .add(TextEdit::singleline(&mut value.text).min_size(egui::vec2(115.0, 0.0)))
-        .labelled_by(label.id);
+    let role = if value.text.trim().is_empty() {
+        ValueRole::Required
+    } else {
+        ValueRole::Specified
+    };
+    let edit = fields::number_edit(
+        ui,
+        role,
+        TextEdit::singleline(&mut value.text).min_size(egui::vec2(115.0, 0.0)),
+    )
+    .labelled_by(label.id);
     if edit.changed() {
         value.parse_edit(units, quantity, molar);
     }

@@ -149,6 +149,7 @@ command_ids! {
     TogglePalette,
     ToggleResults,
     ToggleMinimap,
+    ToggleSpecifiedInputs,
     ToggleCanvasOnly,
     ApplyLayout(LayoutPreset) => LayoutPreset::ALL,
     ResetLayout,
@@ -254,6 +255,7 @@ impl CommandId {
             Self::TogglePalette => ("Palette", None),
             Self::ToggleResults => ("Results", None),
             Self::ToggleMinimap => ("Minimap", None),
+            Self::ToggleSpecifiedInputs => ("Specified inputs", None),
             Self::ToggleCanvasOnly => ("Toggle canvas only", plain(F11)),
             Self::ApplyLayout(preset) => (preset.label(), None),
             Self::ResetLayout => ("Reset layout", None),
@@ -433,7 +435,12 @@ impl Command {
         }
         let editor = &mut app.editor;
         match self.id {
-            ApplyLayout(_) | ResetLayout | ToggleCanvasOnly | ToggleMinimap | Overlay(_)
+            ApplyLayout(_)
+            | ResetLayout
+            | ToggleCanvasOnly
+            | ToggleMinimap
+            | ToggleSpecifiedInputs
+            | Overlay(_)
                 if in_builder =>
             {
                 Some("This control applies to the flowsheet.".into())
@@ -552,6 +559,7 @@ impl Command {
             CommandId::AutoSolve => Check::Checkbox(app.editor.auto_solve),
             CommandId::RecycleMethod(solver) => Check::Radio(app.editor.recycle_solver == solver),
             CommandId::ToggleMinimap => Check::Checkbox(app.minimap_visible()),
+            CommandId::ToggleSpecifiedInputs => Check::Checkbox(app.preferences.specified_inputs),
             CommandId::ToggleCanvasOnly => {
                 Check::Checkbox(app.workspace_layout.preset() == Some(LayoutPreset::CanvasOnly))
             }
@@ -709,6 +717,9 @@ impl Command {
                 set_canvas_zoom(app, ctx, target);
             }
             ToggleMinimap => app.preferences.minimap = Some(!app.minimap_visible()),
+            ToggleSpecifiedInputs => {
+                app.preferences.specified_inputs = !app.preferences.specified_inputs
+            }
             ToggleInspector => app.workspace_layout.panels.inspector.visible ^= true,
             TogglePalette => app.workspace_layout.panels.palette.visible ^= true,
             ToggleResults => app.workspace_layout.panels.results.visible ^= true,
@@ -907,18 +918,13 @@ impl Command {
                 }
                 app.studies.execute(action, &mut app.editor, ctx);
             }
-            Shortcuts | About => {
+            Shortcuts | Units | About => {
                 app.command_dialog = Some(CommandDialog::information(self.id, return_focus));
             }
-            SymbolReference | Units => {
-                let path = if self.id == SymbolReference {
-                    "docs/design-reference/iso-10628/README.md"
-                } else {
-                    "docs/flowsheet-and-ui.md#43-units-of-measure"
-                };
-                ctx.open_url(egui::OpenUrl::new_tab(format!(
-                    "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/{path}"
-                )));
+            SymbolReference => {
+                ctx.open_url(egui::OpenUrl::new_tab(
+                    "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/design-reference/iso-10628/README.md",
+                ));
             }
         }
     }
