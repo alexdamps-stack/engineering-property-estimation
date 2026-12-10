@@ -35,6 +35,18 @@ struct Field {
     role: ValueRole,
 }
 
+fn stacked_units(ui: &Ui) -> bool {
+    ui.clip_rect().width() < 210.0 && ui.ctx().content_rect().width() <= 600.0
+}
+
+pub(super) fn caption(ui: &mut Ui, label: &str) -> Response {
+    if stacked_units(ui) {
+        ui.small(label)
+    } else {
+        ui.label(label)
+    }
+}
+
 pub(super) fn stage(
     ui: &mut Ui,
     label: Id,
@@ -50,7 +62,7 @@ pub(super) fn stage(
         role: ValueRole::Specified,
     };
     let mut numeric = Some(f64::from(*value));
-    let control = field.show_control(ui, &mut numeric, 0.0, false);
+    let control = field.show_control(ui, &mut numeric, 0.0, false, ui.spacing().interact_size.x);
     *value = numeric.expect("stage is always present") as u16;
     let response = control.response.labelled_by(label);
     if response.gained_focus() {
@@ -230,13 +242,20 @@ impl Field {
         } else {
             self.units.symbol(self.quantity)
         };
+        let stack = stacked_units(ui);
         ui.vertical(|ui| {
-            let control = ui
-                .horizontal(|ui| {
-                    let mut control = right_aligned(ui, NUMBER_WIDTH, |ui| {
-                        self.show_control(ui, value, placeholder, focus)
-                    });
-                    control.response = control.response.labelled_by(label);
+            let reading = |ui: &mut Ui| {
+                let width = if stack {
+                    (ui.clip_rect().right() - ui.cursor().left() - ui.spacing().button_padding.x)
+                        .clamp(16.0, NUMBER_WIDTH)
+                } else {
+                    NUMBER_WIDTH
+                };
+                let mut control = right_aligned(ui, width, |ui| {
+                    self.show_control(ui, value, placeholder, focus, width)
+                });
+                control.response = control.response.labelled_by(label);
+                let units = |ui: &mut Ui| {
                     let unit = ui.label(RichText::new(symbol).small().weak());
                     if self.role == ValueRole::Default {
                         let ink = Theme::for_ui(ui).value_colors(self.role).ink;
@@ -247,14 +266,26 @@ impl Field {
                                 .color(ink),
                         );
                     }
-                    if let Some(si) = *value {
-                        let full = format!("{} {symbol}", self.text(si));
-                        unit.on_hover_text(&full);
-                        control.response = control.response.on_hover_text(full);
-                    }
-                    control
-                })
-                .inner;
+                    unit
+                };
+                let unit = if stack {
+                    ui.horizontal(units).inner
+                } else {
+                    units(ui)
+                };
+                if let Some(si) = *value {
+                    let full = format!("{} {symbol}", self.text(si));
+                    unit.on_hover_text(&full);
+                    control.response = control.response.on_hover_text(full);
+                }
+                control
+            };
+            let row = if stack {
+                ui.vertical(reading)
+            } else {
+                ui.horizontal(reading)
+            };
+            let control = row.inner;
             let mut field_rect = control.response.rect;
             let error = control.error.or_else(|| {
                 (show_required && value.is_none())
@@ -273,6 +304,7 @@ impl Field {
                 "Press Enter to apply or Escape to cancel.".into()
             };
             if focus || control.response.gained_focus() {
+                field_rect = field_rect.union(row.response.rect);
                 if let Some(caption) = ui.ctx().read_response(label) {
                     field_rect = field_rect.union(caption.rect);
                 }
@@ -334,6 +366,7 @@ impl Field {
         value: &mut Option<f64>,
         placeholder: f64,
         focus: bool,
+        width: f32,
     ) -> Control {
         let id = ui.next_auto_id();
         let key = id.with(("quantity draft", self.quantity as u8));
@@ -385,7 +418,7 @@ impl Field {
                 self.units.display_max(self.quantity),
                 speed,
                 speed,
-                vec2(NUMBER_WIDTH, ui.spacing().interact_size.y),
+                vec2(width, ui.spacing().interact_size.y),
             )
         };
         let setting_stage = self.integer.is_some()

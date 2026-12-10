@@ -77,7 +77,7 @@ fn paint_pattern(ui: &Ui, points: &[Pos2; 5], stroke: Stroke, outline: FieldOutl
 /// Activate the existing draft editor with an empty required or optional field.
 pub fn empty_field(ui: &mut Ui, role: ValueRole, width: f32, optional_label: &str) -> Response {
     let height = ui.spacing().interact_size.y;
-    let available = ui.clip_rect().right() - ui.cursor().left();
+    let available = ui.clip_rect().right() - ui.cursor().left() - 2.0;
     let narrow = available < width;
     let caption = role.cue().unwrap_or(optional_label);
     let mut text = if role.semibold() {

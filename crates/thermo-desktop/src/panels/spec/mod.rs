@@ -651,7 +651,7 @@ fn optional_field_impl(
     scope: Option<&str>,
 ) {
     use engineering_desktop_style::{fields, theme::ValueRole};
-    let caption = ui.label(label);
+    let caption = quantity_edit::caption(ui, label);
     let name = scope.unwrap_or(label);
     let record = |ui: &Ui, response: Response| {
         FieldLookup::record(ui, name, &response);
@@ -810,7 +810,7 @@ fn named_value_field(
         ui.data(|data| data.get_temp::<Vec<DefaultSpecField>>(DefaultFields::key()))
             .is_some_and(|fields| fields.contains(field))
     });
-    let caption = ui.label(label);
+    let caption = quantity_edit::caption(ui, label);
     ui.horizontal(|ui| {
         let response = if let Some(default) = default {
             let mut value = Some(*si);

@@ -544,7 +544,7 @@ impl App {
 
     fn inspector(&mut self, ui: &mut Ui, evaluation: &Evaluation) {
         ui.heading("Details");
-        ComboBox::from_label("Item")
+        ComboBox::from_id_salt("Item")
             .selected_text(
                 self.selected
                     .and_then(|id| {
@@ -587,7 +587,9 @@ impl App {
                         format!("{} · Stage · #{}", stage.name, stage.id),
                     );
                 }
-            });
+            })
+            .response
+            .accessible_name("Item");
         let Some(id) = self.selected else { return };
         ui.separator();
         if self.document.stage(id).is_some() {
@@ -891,7 +893,7 @@ impl App {
         let grid_value = |quantity, value, decimals| {
             units.format_grid_value(quantity, value, decimal, decimals, figures)
         };
-        ui.horizontal_wrapped(|ui| {
+        let statuses = |ui: &mut Ui| {
             for quantity in [Quantity::Mass, Quantity::Energy] {
                 if quantity == Quantity::Mass || self.document.energy_enabled {
                     status_chip(
@@ -904,7 +906,12 @@ impl App {
                     );
                 }
             }
-        });
+        };
+        if ui.clip_rect().width() < 360.0 {
+            ui.vertical(statuses);
+        } else {
+            ui.horizontal_wrapped(statuses);
+        }
         ui.heading("Plant boundary");
         for quantity in [Quantity::Mass, Quantity::Energy] {
             show_balance(ui, quantity, evaluation.boundary(quantity), Some(figures));
@@ -1275,12 +1282,18 @@ impl eframe::App for App {
         });
         let viewing_sankey = self.sankey_quantity().is_some();
         let panel_width = ctx.content_rect().width();
+        let compact_width = panel_width < 590.0;
+        let (palette_fraction, inspector_fraction) = if compact_width {
+            (0.26, 0.37)
+        } else {
+            (0.30, 0.44)
+        };
         if !viewing_sankey && self.layout.palette {
             Panel::left("tools")
                 .default_size(178.0)
-                .max_size((panel_width * 0.30).max(100.0))
+                .max_size((panel_width * palette_fraction).max(100.0))
                 .show(ui, |ui| {
-                    ScrollArea::new([panel_width < 590.0, true]).show(ui, |ui| self.palette(ui));
+                    ScrollArea::new([compact_width, true]).show(ui, |ui| self.palette(ui));
                 });
         }
         let evaluation = self
@@ -1289,9 +1302,9 @@ impl eframe::App for App {
         if !viewing_sankey && self.layout.inspector {
             Panel::right("details")
                 .default_size(258.0)
-                .max_size((panel_width * 0.44).max(150.0))
+                .max_size((panel_width * inspector_fraction).max(150.0))
                 .show(ui, |ui| {
-                    ScrollArea::new([panel_width < 590.0, true])
+                    ScrollArea::new([compact_width, true])
                         .show(ui, |ui| self.inspector(ui, &evaluation));
                 });
         }
@@ -1538,8 +1551,9 @@ fn endpoint(
 ) {
     let name = value
         .and_then(|id| doc.blocks.iter().find(|block| block.id == id))
-        .map_or(label, |block| block.name.as_str());
-    ComboBox::from_label(label)
+        .map_or("Select a block", |block| block.name.as_str());
+    let caption = ui.label(label);
+    ComboBox::from_id_salt(label)
         .selected_text(name)
         .show_ui(ui, |ui| {
             for block in doc.blocks.iter().filter(|block| allowed(block.role)) {
@@ -1549,7 +1563,9 @@ fn endpoint(
                     format!("{} · #{}", block.name, block.id),
                 );
             }
-        });
+        })
+        .response
+        .labelled_by(caption.id);
 }
 
 pub(crate) fn mass_editor(ui: &mut Ui, mass: &mut Option<MassSpec>, process_outlet: bool) {

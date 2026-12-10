@@ -243,6 +243,21 @@ pub fn draw_bfd(
     view: &mut DiagramView,
 ) -> (egui::Response, Option<Action>, Option<MenuRequest>) {
     let mut action = None;
+    let legend = |ui: &mut Ui| {
+        for medium in [FlowMedium::Material, FlowMedium::Energy] {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                port_marker(
+                    ui.painter(),
+                    rect.center(),
+                    medium,
+                    ui.visuals().text_color(),
+                );
+                ui.weak(format!("{} port", medium.label()));
+            });
+        }
+    };
+    let narrow = ui.available_width() < 500.0;
     ui.horizontal_wrapped(|ui| {
         if ui.button(Command::Fit.label()).clicked() {
             view.fit();
@@ -255,18 +270,18 @@ pub fn draw_bfd(
         if (view.placement.is_some() || view.outlet.is_some()) && ui.button("Cancel").clicked() {
             view.cancel_tool();
         }
-        ui.separator();
-        for medium in [FlowMedium::Material, FlowMedium::Energy] {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-            port_marker(
-                ui.painter(),
-                rect.center(),
-                medium,
-                ui.visuals().text_color(),
-            );
-            ui.weak(format!("{} port", medium.label()));
+        if !narrow {
+            ui.separator();
+            legend(ui);
         }
     });
+    if narrow {
+        if ui.available_width() < 190.0 {
+            ui.vertical(legend);
+        } else {
+            ui.horizontal(legend);
+        }
+    }
     if let Some(placement) = &view.placement {
         ui.label(format!("Click the diagram to place {}.", placement.label()));
     } else if view.outlet.is_some() {
