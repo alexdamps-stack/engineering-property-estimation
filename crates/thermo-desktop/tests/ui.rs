@@ -19746,6 +19746,109 @@ fn shared_quantity_roles_follow_the_value_across_themes_and_undo() {
 }
 
 #[test]
+fn snapshot_value_roles_in_every_theme() {
+    use egui::accesskit::Role;
+    use egui_kittest::SnapshotResults;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_core::SeparatorThermal;
+    use flowsheet_core::units::separator_sizing::{SeparatorSizingSpec, VaporVelocityBasis};
+    use thermo_desktop::units::{Quantity, format_quantity};
+
+    let mut snapshots = SnapshotResults::new();
+    for (preset, name) in [
+        (ThemePreset::LightClassic, "value_roles_light_classic"),
+        (ThemePreset::DarkClassic, "value_roles_dark_classic"),
+        (ThemePreset::Blueprint, "value_roles_blueprint"),
+        (ThemePreset::DraftingPaper, "value_roles_drafting_paper"),
+        (ThemePreset::HighContrast, "value_roles_high_contrast"),
+    ] {
+        let mut app = FlowsheetApp::with_demonstration();
+        let ed = app.editor_mut();
+        let separator = ed
+            .fs
+            .units()
+            .find(|unit| unit.kind == UnitKind::Separator)
+            .unwrap()
+            .id;
+        // An incomplete design basis can coexist with current process results.
+        ed.fs.set_spec(
+            separator,
+            UnitSpec::Separator {
+                thermal: SeparatorThermal::OutletTemperature(None),
+                pressure_drop_pa: 0.0,
+                sizing: Some(SeparatorSizingSpec {
+                    vapor_velocity: VaporVelocityBasis::AllowableVelocityMps(Some(1.0)),
+                    liquid_holdup_s: None,
+                    liquid_operating_fraction: Some(0.5),
+                }),
+            },
+        );
+        ed.fs.record_seeded_spec_fields(separator);
+        ed.select(Some(Selection::Unit(separator)));
+
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{preset:?}"),
+        )]));
+        let mut h = harness(
+            app.with_saved_workspace_layout(Some(&storage)),
+            preset.base(),
+        );
+        h.get_by_label("Enter outlet temperature").click_accesskit();
+        h.run();
+        type_and_accept(&mut h, "-65 C");
+        solve_now(h.state_mut());
+        h.get_by_role_and_label(Role::Button, "Results").click();
+        h.event(Event::PointerGone);
+        h.run();
+
+        for (field, role) in [
+            ("Outlet temperature", "Specified."),
+            ("Pressure drop", "Default."),
+        ] {
+            let input = h.get_by_role_and_label(Role::SpinButton, field);
+            assert!(
+                input
+                    .accesskit_node()
+                    .data()
+                    .description()
+                    .is_some_and(|description| description.starts_with(role))
+            );
+        }
+        h.get_by_label("default");
+        assert_eq!(
+            h.get_by_label("Enter liquid holdup time")
+                .accesskit_node()
+                .data()
+                .description(),
+            Some("Required")
+        );
+        h.get_by_role_and_label(Role::Label, "Duty (+ into unit)");
+        let ed = h.state().editor();
+        let duty = ed.results.as_ref().unwrap().units[&separator].duty_w;
+        assert!(duty.abs() > 0.0);
+        let expected = format_quantity(ed.units, Quantity::Duty, duty);
+        let duty = h
+            .get_all_by_role(Role::Label)
+            .find(|node| node.accesskit_node().data().value() == Some(expected.as_str()))
+            .expect("numeric duty result");
+        assert!(h.ctx.content_rect().contains_rect(duty.rect()));
+        assert!(
+            !duty
+                .accesskit_node()
+                .data()
+                .description()
+                .unwrap_or_default()
+                .starts_with("Stale")
+        );
+        check_snapshot(&mut h, name);
+        snapshots.extend_harness(&mut h);
+    }
+    snapshots.unwrap();
+}
+
+#[test]
 fn specification_radio_groups_keep_their_context_in_each_theme() {
     use egui::accesskit::Role;
 
