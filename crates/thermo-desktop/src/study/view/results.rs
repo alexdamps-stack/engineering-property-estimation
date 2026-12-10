@@ -335,7 +335,7 @@ impl Run {
                         ui.end_row();
                         for (index, point) in self.points.iter().enumerate() {
                             let number = index + 1;
-                            result_label(ui, &number.to_string(), format!("Point {number}"));
+                            result_label(ui, number.to_string(), format!("Point {number}"));
                             let status = self.point_status(index);
                             result_label(ui, status, format!("Point {number}, status: {status}"));
                             for (binding, value) in self.manifest.rows[index].iter().enumerate() {
@@ -348,11 +348,8 @@ impl Run {
                                     || "Baseline".into(),
                                     |si| display(units, quantity, si),
                                 );
-                                result_label(
-                                    ui,
-                                    &value,
-                                    result_name(number, &input_labels[binding], &value),
-                                );
+                                let name = result_name(number, &input_labels[binding], &value);
+                                result_label(ui, value, name);
                             }
                             for (output, label) in output_labels.iter().enumerate() {
                                 let result =
