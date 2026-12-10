@@ -254,10 +254,7 @@ fn grouped_changes(ui: &mut Ui, changes: &[RevisionChange], filter: &str, units:
                     ui.separator();
                 }
                 if rows.len() == 1 && rows[0].values.is_none() {
-                    ui.horizontal_wrapped(|ui| {
-                        rows[0].show(ui, &theme);
-                        ui.weak("(1 change)");
-                    });
+                    rows[0].show(ui, &theme);
                     continue;
                 }
                 ui.horizontal_wrapped(|ui| {

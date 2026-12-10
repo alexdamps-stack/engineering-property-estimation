@@ -116,8 +116,8 @@ fn revision_ui_compare_filters_and_displays_active_project_units() {
 
     enter(&mut h, "Filter changes", "old OUTLET");
     h.get_by_label("Showing 1 of 4 changes");
-    h.get_by_label("(1 change)");
     h.get_by_label("Removed: Old outlet (Product)");
+    assert!(h.query_by_label("(1 change)").is_none());
     assert!(h.query_by_label("Added: New outlet (Product)").is_none());
     assert!(h.query_by_label("Changed: Temperature").is_none());
 
