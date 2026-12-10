@@ -662,7 +662,9 @@ impl StreamRowKey {
             (UnitSpec::ParticleFeed(_), Self::Property(MolarFlow)) => true,
             (UnitSpec::Feed { .. } | UnitSpec::ParticleFeed(_), Self::Fraction(_)) => {
                 ed.feeds.contains_key(&unit.id)
-                    && !unit.default_spec_fields.contains(&DefaultSpecField::FeedComposition)
+                    && !unit
+                        .default_spec_fields
+                        .contains(&DefaultSpecField::FeedComposition)
             }
             _ => false,
         }

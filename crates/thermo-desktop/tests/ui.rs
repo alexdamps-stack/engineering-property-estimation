@@ -11291,10 +11291,8 @@ fn set_links_are_selected_and_solved_from_the_properties_panel() {
         });
     ed.fs.rename_stream(source, "Temperature reference");
     ed.fs.rename_stream(output, "Linked feed");
-    ed.fs.set_default_spec_fields(
-        target,
-        &[flowsheet_core::DefaultSpecField::FeedComposition],
-    );
+    ed.fs
+        .set_default_spec_fields(target, &[flowsheet_core::DefaultSpecField::FeedComposition]);
     let target_name = ed.fs.unit(target).unwrap().name.clone();
     let link = ed.add_unit_at(UnitKind::Set, egui::pos2(140.0, 80.0));
     let mut h = harness(app, egui::Theme::Dark);
@@ -11339,7 +11337,11 @@ fn set_links_are_selected_and_solved_from_the_properties_panel() {
     for (stream, property, role) in [
         ("Temperature reference", "Temperature", Some("Specified")),
         ("Linked feed", "Temperature", None),
-        ("Temperature reference", "Mole fraction of methane", Some("Specified")),
+        (
+            "Temperature reference",
+            "Mole fraction of methane",
+            Some("Specified"),
+        ),
         ("Linked feed", "Mole fraction of methane", None),
     ] {
         let name = format!("Stream {stream}, {property}, ");
