@@ -269,14 +269,32 @@ impl Flowsheet {
     /// allocation counters advancing across branches of the edit history.
     pub fn restore_edit(&mut self, mut snapshot: Self) {
         snapshot.revision = self.revision + 1;
-        snapshot.next_unit = snapshot.next_unit.max(self.next_unit);
-        snapshot.next_stream = snapshot.next_stream.max(self.next_stream);
-        snapshot.reactions.preserve_allocations(&self.reactions);
-        for (&series, &count) in &self.tag_counters {
-            let counter = snapshot.tag_counters.entry(series).or_default();
+        snapshot.preserve_allocations_from(self);
+        *self = snapshot;
+    }
+
+    /// Retains allocation history when older project inputs are restored.
+    pub fn preserve_allocations_from(&mut self, previous: &Self) {
+        self.reserve_identifiers(previous.allocation_floors());
+        for (&series, &count) in &previous.tag_counters {
+            let counter = self.tag_counters.entry(series).or_default();
             *counter = (*counter).max(count);
         }
-        *self = snapshot;
+    }
+
+    /// High-water marks for unit, stream, reaction and reaction-set IDs,
+    /// in that order. Zero indicates an unused ID sequence.
+    pub fn allocation_floors(&self) -> [u64; 4] {
+        let [reaction, reaction_set] = self.reactions.allocation_floors();
+        [self.next_unit, self.next_stream, reaction, reaction_set]
+    }
+
+    /// Reserves IDs through each high-water mark without changing the model.
+    /// Values above the maximum are treated as an exhausted ID sequence.
+    pub fn reserve_identifiers(&mut self, [unit, stream, reaction, reaction_set]: [u64; 4]) {
+        self.next_unit = self.next_unit.max(unit.min(MAX_IDENTIFIER));
+        self.next_stream = self.next_stream.max(stream.min(MAX_IDENTIFIER));
+        self.reactions.reserve_identifiers([reaction, reaction_set]);
     }
 
     /// Project reaction library, shared by all reactor specifications.
