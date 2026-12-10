@@ -97,13 +97,14 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         egui::Theme::Light,
     );
     open_feedback(&mut author);
+    button(&mut author, "Request review…");
     enter(&mut author, "Creator", "Author");
     enter(
         &mut author,
         "Review instructions",
         "Check the cooling margin.",
     );
-    button(&mut author, "Request Review");
+    button(&mut author, "Save request");
     author.get_by_label("Check the cooling margin.");
     drop(author);
 
@@ -115,14 +116,15 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
     let mut review = harness(FlowsheetApp::with_file(copy), egui::Theme::Light);
     open_feedback(&mut review);
     review.get_by_label("Check the cooling margin.");
+    button(&mut review, "New comment");
     enter(&mut review, "Creator", "Reviewer");
     enter(
         &mut review,
         "Review comment",
         "Confirm the condenser duty limit.",
     );
-    button(&mut review, "Add Comment");
-    review.get_by_label("Open feedback (1)");
+    button(&mut review, "Post comment");
+    review.get_by_label("Threads · 1 open");
 
     let feedback_file = scratch.0.join("feedback.flowfeedback");
     let reviewer_feedback = ReviewStore::new(&copy_store);
@@ -139,6 +141,11 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .get_by_label_contains("Open · Reviewer · Confirm the condenser duty limit.")
         .click();
     author.run();
+    assert!(author.query_by_label("Reply or resolution note").is_none());
+    button(&mut author, "Reply");
+    button(&mut author, "New comment");
+    author.get_by_role_and_label(Role::MultilineTextInput, "Review comment");
+    button(&mut author, "Reply");
     enter(&mut author, "Creator", "Author");
     enter(
         &mut author,
@@ -153,31 +160,37 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .get_by_label_contains(" · Flowsheet solve · Completed")
         .click();
     author.run();
-    button(&mut author, "Post Reply");
+    button(&mut author, "Post reply");
 
     let reply_file = scratch.0.join("reply.flowfeedback");
     feedback
         .export_revision_feedback(second.number, &reply_file)
         .unwrap();
     assert_eq!(reviewer_feedback.import_feedback(&reply_file).unwrap(), 1);
-    button(&mut review, "Refresh Feedback");
+    button(&mut review, "Refresh feedback");
     review.get_by_label_contains("Reviewed the limit against the cited run.");
+    button(&mut review, "Reply");
     enter(&mut review, "Creator", "Reviewer");
     enter(
         &mut review,
         "Reply or resolution note",
         "Reviewer confirmed closure.",
     );
-    button(&mut review, "Resolve Comment");
+    button(&mut review, "Resolve thread");
     let resolution_file = scratch.0.join("resolution.flowfeedback");
     reviewer_feedback
         .export_revision_feedback(second.number, &resolution_file)
         .unwrap();
     assert_eq!(feedback.import_feedback(&resolution_file).unwrap(), 1);
-    button(&mut author, "Refresh Feedback");
-    author.get_by_label("Open feedback (0)");
+    button(&mut author, "Refresh feedback");
+    author.get_by_label("Threads · 0 open");
+    author.get_by_label_contains("Resolved · Reviewer · Confirm the condenser duty limit.");
     let events = feedback.events().unwrap();
     assert_eq!(events.len(), 4);
+    assert!(matches!(
+        &events[2].action,
+        ReviewAction::Reply { addressed_run: Some(id), .. } if id == run_id
+    ));
     assert!(matches!(
         events[3].action,
         ReviewAction::Resolve { resolved: true, .. }
