@@ -916,7 +916,8 @@ impl Editor {
     }
 
     fn write_draft(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
-        let target = RevisionStore::for_project(path).map_err(|error| error.to_string())?;
+        let target = RevisionStore::for_project(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         if target.is_enabled().map_err(|error| error.to_string())? {
             let current = self
                 .path
