@@ -1,32 +1,21 @@
-use flowsheet_project::revisions::RevisionHistory;
+use chrono::{DateTime, Local, Utc};
 use flowsheet_project::study_run::{RunKind, RunOutcome, RunRecord};
 
 pub(super) use flowsheet_project::format_utc;
 
-pub(super) fn revision_status(
-    history: &RevisionHistory,
-    number: u64,
-    current_issue: Option<u64>,
-) -> (&'static str, &'static str) {
-    let status = if history
-        .review_scope
-        .as_ref()
-        .is_some_and(|scope| scope.subject_revision != number)
-    {
-        "Comparison snapshot"
-    } else if current_issue == Some(number) {
-        "Issued · Current"
-    } else if history.issues.iter().any(|issue| issue.revision == number) {
-        "Issued · Superseded"
-    } else {
-        "Unissued"
+pub(super) fn format_local(unix_s: u64) -> String {
+    let Some(utc) = i64::try_from(unix_s)
+        .ok()
+        .and_then(DateTime::<Utc>::from_timestamp_secs)
+    else {
+        return format_utc(unix_s);
     };
-    let head = if history.review_scope.is_none() && Some(number) == history.head() {
-        " · Head"
+    let local = utc.with_timezone(&Local);
+    if local.date_naive() == Local::now().date_naive() {
+        local.format("Today %H:%M").to_string()
     } else {
-        ""
-    };
-    (status, head)
+        local.format("%-d %b %Y %H:%M").to_string()
+    }
 }
 
 pub(super) fn run_label(number: usize, run: &RunRecord) -> String {

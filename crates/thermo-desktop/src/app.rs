@@ -1240,6 +1240,8 @@ impl FlowsheetApp {
             && (self.workspace_tab == WorkspaceTab::Flowsheet || self.model_editor.is_none());
         let show_count_scope = self.project_feedback.iter().any(|entry| entry.is_error);
         let cancelled = matches!(self.solve_announcement, Some(SolveActivity::Cancelled));
+        let revision = self.revision_indicator();
+        let mut revision_opener = None;
         if let Some(severity) = Panel::bottom("status_bar")
             .show(ui, |ui| {
                 status_bar(
@@ -1249,6 +1251,19 @@ impl FlowsheetApp {
                     enabled,
                     show_count_scope,
                     cancelled,
+                    |ui| {
+                        if let Some(label) = &revision {
+                            let response = ui.add_enabled(
+                                enabled,
+                                egui::Link::new(RichText::new(label).small()),
+                            );
+                            Theme::for_ui(ui).focus_outline(ui, &response, -2.0);
+                            if response.clicked() {
+                                revision_opener = Some(response.id);
+                            }
+                            response.on_hover_text("Open Revision History");
+                        }
+                    },
                 )
             })
             .inner
@@ -1258,6 +1273,10 @@ impl FlowsheetApp {
             self.message_filter = panels::MessageFilter::only(severity);
             self.workspace_layout.panels.results.visible = true;
             self.focus_results = Some(BottomTab::Messages);
+            ui.request_repaint();
+        }
+        if let Some(opener) = revision_opener {
+            self.open_revision_dialog(false, Some(opener));
             ui.request_repaint();
         }
     }
@@ -1747,6 +1766,7 @@ fn status_bar(
     messages_enabled: bool,
     show_count_scope: bool,
     cancelled: bool,
+    mut revision_link: impl FnMut(&mut Ui),
 ) -> Option<panels::MessageSeverity> {
     let theme = Theme::for_ui(ui);
     let fps = ed.fingerprints();
@@ -1840,6 +1860,7 @@ fn status_bar(
                     if show_count_scope {
                         ui.label(RichText::new("Messages").small());
                     }
+                    revision_link(ui);
                     ui.separator();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.label(RichText::new(model).small())
@@ -1864,6 +1885,7 @@ fn status_bar(
         if let Some(timestamp) = timestamp {
             ui.label(RichText::new(timestamp).small());
         }
+        revision_link(ui);
         let mut selected = None;
         if show_count_scope {
             ui.label(RichText::new("Messages").small());

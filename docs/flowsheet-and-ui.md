@@ -103,11 +103,21 @@ the project. Open it from the **Tools** menu to run or resume it.
 
 Use **File → Save Revision** to checkpoint the current draft. The note can
 be blank. **Save** and **Ctrl+S** keep saving the editable project file.
-Use **File → Revision History** to inspect and compare revisions, open a
-detached trial, or restore a revision as a new checkpoint. The restore record
-links to both the previous head and the restored source. **Issue Revision**
-records the actor and reason. **Copy Issued Record** exports JSON with the
-issue events, verified snapshot, and matching completed runs for filing.
+Open **Revision History** from **File**. After saving the draft, you can
+also open it from the revision link in the status bar. The link shows
+**No revisions** or the revision number with
+**modified** when the draft differs from that revision. History shows the
+newest revision first. **Latest** marks the most recent checkpoint, and issue
+status identifies **Issued · current**, **Superseded**, and **Unissued**
+revisions. Dates show local time, with UTC in the tooltip.
+
+Select a row to read its note, creator, and issue records. Use **Compare**
+with the current draft or another revision. **Open copy** offers
+**Open read-only copy** and **Open editable copy**. **Restore…** creates a
+checkpoint linked to the previous revision and the restored source.
+**Issue…** records the actor and reason. **Copy issued record** in the issue
+details exports JSON with UTC timestamps, the verified snapshot, and matching
+completed runs for filing.
 
 A revisioned project has an adjacent `<project filename>.revisions` directory.
 **File → Back Up Project…** packages the saved draft, revision history,
@@ -122,7 +132,8 @@ issued record under the organization's quality procedures.
 On revisioned projects, an explicit **Solve** or **Run study** captures the
 inputs then present in the editor, including unsaved edits. The saved run
 references those inputs and records its outcome. Open **Recorded Runs** in
-Revision History to inspect the baseline and outcome or save the baseline as a
+Revision History for all runs or **Runs** for the selected revision. Inspect the
+baseline and outcome or save the baseline as a
 revision. **Open Replay Trial** checks the engine and property data before
 opening the captured inputs for a new calculation in a detached editor.
 An attempt interrupted before an outcome is written can still be

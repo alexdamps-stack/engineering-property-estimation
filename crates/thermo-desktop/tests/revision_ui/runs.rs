@@ -92,10 +92,12 @@ fn revision_ui_returns_to_the_matching_run_and_selected_revision() {
 
     let mut h = draft.window();
     menu(&mut h, "Revision History…");
-    h.get_by_label_contains("Revision 1 · Unissued").click();
+    h.get_by_label("Revision 1").click();
+    h.run();
+    h.get_by_label("Verification").click();
     h.run();
     h.get_by_label("Snapshot digest shared with revision 2");
-    button(&mut h, "Matching Recorded Runs");
+    button(&mut h, "Runs");
     h.get_by_label("Recorded runs matching the snapshot of revision 1");
     assert!(h.query_by_label_contains(&unrelated.id).is_none());
     h.get_by_label_contains(&format!(" · {}", selected_run.id))
@@ -117,12 +119,15 @@ fn revision_ui_returns_to_the_matching_run_and_selected_revision() {
     button(&mut h, "Discard Trial and Return");
     h.get_by_label(&format!("Run ID {}", selected_run.id));
     back(&mut h);
-    h.get_by_label_contains("Selected baseline");
-    button(&mut h, "Open Read-Only Trial");
+    h.get_by_label("Revision 1 details");
+    assert_eq!(h.get_all_by_label("Selected baseline").count(), 2);
+    button(&mut h, "Open copy");
+    button(&mut h, "Open read-only copy");
     h.get_by_label("Read-only trial · Revision 1");
     button(&mut h, "Return to Review");
-    h.get_by_label_contains("Selected baseline");
-    button(&mut h, "Open Read-Only Trial");
+    h.get_by_label("Revision 1 details");
+    button(&mut h, "Open copy");
+    button(&mut h, "Open read-only copy");
     button(&mut h, "Return to Draft");
     h.get_by_role_and_label(Role::MenuItem, "File");
     assert!(h.query_by_label("Revision History").is_none());

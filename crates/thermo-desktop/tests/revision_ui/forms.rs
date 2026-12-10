@@ -26,15 +26,17 @@ fn revision_ui_compares_issues_and_restores_with_a_dirty_draft_checkpoint() {
     enter(&mut h, "Creator", "Process engineer");
     button(&mut h, "Save Revision");
     let first = store.history().unwrap().revisions.remove(0);
-    h.get_by_label("Snapshot verification").click();
+    h.get_by_label("Verification").click();
     h.run();
     h.get_by_label(&format!("Snapshot digest {}", first.snapshot));
-    h.get_by_label_contains("Revision 1 · Unissued");
-    button(&mut h, "Issue Revision");
+    h.get_by_label("Unissued");
+    button(&mut h, "Issue…");
     enter(&mut h, "Issue reason", "Approved for review");
     button(&mut h, "Issue Revision");
-    h.get_by_label_contains("Revision 1 · Issued · Current");
-    button(&mut h, "Copy Issued Record");
+    h.get_by_label("Issued · current");
+    h.get_by_role_and_label(Role::Link, "Copy issued record")
+        .click();
+    h.run();
     h.get_by_label("Copied the issued record for revision 1.");
     assert_eq!(
         store.history().unwrap().issues[0].reason,
@@ -47,18 +49,21 @@ fn revision_ui_compares_issues_and_restores_with_a_dirty_draft_checkpoint() {
         .editor_mut()
         .add_unit_at(UnitKind::Product, Pos2::ZERO);
     menu(&mut h, "Revision History…");
-    button(&mut h, "Compare to Draft");
+    button(&mut h, "Compare");
+    button(&mut h, "With current draft");
     h.get_by_label_contains("Changes from revision 1 to the current draft");
     h.get_by_label("1 change");
     back(&mut h);
-    button(&mut h, "Open Read-Only Trial");
+    button(&mut h, "Open copy");
+    button(&mut h, "Open read-only copy");
     h.get_by_label("Read-only trial · Revision 1");
     assert!(h.query_by_role_and_label(Role::MenuItem, "File").is_none());
     button(&mut h, "Return to Draft");
     assert!(h.state().editor().fs.unit(added).is_some());
 
     menu(&mut h, "Revision History…");
-    button(&mut h, "Open Editable Trial");
+    button(&mut h, "Open copy");
+    button(&mut h, "Open editable copy");
     h.get_by_label("Editable detached trial · Revision 1");
     open_menu_path(&mut h, &["Insert"]);
     h.get_by_role_and_label(Role::MenuItem, "Product").click();
@@ -71,7 +76,7 @@ fn revision_ui_compares_issues_and_restores_with_a_dirty_draft_checkpoint() {
     assert_eq!(store.history().unwrap().head(), Some(1));
 
     menu(&mut h, "Revision History…");
-    button(&mut h, "Restore as New");
+    button(&mut h, "Restore…");
     h.get_by_label_contains("A checkpoint revision will preserve your current draft");
     enter(&mut h, "Creator", "Process engineer");
     enter(&mut h, "Restore reason", "Return to approved basis");
@@ -123,7 +128,7 @@ fn revision_ui_cites_a_completed_matching_run_when_issuing() {
 
     let mut h = draft.window();
     menu(&mut h, "Revision History…");
-    button(&mut h, "Issue Revision");
+    button(&mut h, "Issue…");
     enter(&mut h, "Issued by", "Process engineer");
     enter(&mut h, "Issue reason", "Approved for review");
     h.get_by_role_and_label(Role::ComboBox, "Cite recorded run (optional)")
@@ -138,6 +143,8 @@ fn revision_ui_cites_a_completed_matching_run_when_issuing() {
         store.history().unwrap().issues[0].cited_run.as_deref(),
         Some(completed.id.as_str())
     );
+    h.get_by_label("Verification").click();
+    h.run();
     h.get_by_label(&format!("Cited run {}", completed.id));
 }
 
