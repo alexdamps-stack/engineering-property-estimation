@@ -13,6 +13,8 @@ use flowsheet_core::{
     ConnectError, EditHistory, Flowsheet, PortMedium, PortRef, RecycleSolver, SpecChangeError,
     StreamId, UnitId, UnitKind, UnitSpec, UnitStatus,
 };
+use flowsheet_project::revisions::{RevisionStore, sha256};
+use flowsheet_project::study_run::RunCapture;
 use flowsheet_project::{
     ControlValveSizingBasis, CubicVariantChoice, Currency, EditInputs, EnergyStreamResult,
     FeedFractions, Fingerprint, Fingerprints, InputIssue, InventoryControlStudy, PackageSelection,
@@ -131,6 +133,8 @@ pub(crate) enum FeedbackAction {
     ImportSpreadsheet,
     ExportSpreadsheet,
     ExportStreamTable,
+    BackUpProject,
+    RecordCalculation,
 }
 
 impl FeedbackAction {
@@ -145,6 +149,8 @@ impl FeedbackAction {
             Self::ImportSpreadsheet => "spreadsheet import",
             Self::ExportSpreadsheet => "spreadsheet export",
             Self::ExportStreamTable => "stream table export",
+            Self::BackUpProject => "back up project",
+            Self::RecordCalculation => "record calculation",
         }
         .into()
     }
@@ -251,6 +257,10 @@ pub struct Editor {
     pub auto_solve: bool,
     /// File the project was last saved to or opened from.
     pub path: Option<PathBuf>,
+    /// Digest of the bytes last read from or written to the draft file.
+    draft_digest: Option<String>,
+    /// Canonical store for the draft last opened or saved successfully.
+    draft_store: Option<RevisionStore>,
     /// World-space centre of each unit block. Layout is GUI-only data.
     pub layout: HashMap<UnitId, Pos2>,
     /// Internal module positions, independent of the physical flowsheet.
@@ -308,6 +318,8 @@ impl Default for Editor {
             failure: None,
             auto_solve: false,
             path: None,
+            draft_digest: None,
+            draft_store: None,
             layout: HashMap::new(),
             module_layout: BTreeMap::new(),
             viewport: Viewport::default(),
@@ -849,8 +861,11 @@ impl Editor {
         let text = project
             .to_json()
             .map_err(|e| format!("Saving failed: {}: {e}", path.display()))?;
-        write_atomically(path, text.as_bytes()).map_err(|e| format!("Saving failed: {e}"))?;
+        self.write_draft(path, text.as_bytes())
+            .map_err(|e| format!("Saving failed: {e}"))?;
         self.path = Some(path.to_path_buf());
+        self.draft_digest = Some(sha256(text.as_bytes()));
+        self.draft_store = RevisionStore::for_project(path).ok();
         self.set_saved(Some(text));
         self.status = Some(format!("Saved {}.", path.display()));
         Ok(())
@@ -872,10 +887,20 @@ impl Editor {
 
     /// Opens a project file. On failure the current project is unchanged.
     pub fn open_path(&mut self, path: &Path) -> Result<(), String> {
-        let project = Project::load(path)
-            .map_err(|e| format!("Cannot open: {e}.\nFile: {}", path.display()))?;
+        let (mut project, raw) = Project::load_with_source(path)
+            .map_err(|error| format!("Cannot open: {error}.\nFile: {}", path.display()))?;
+        let store = RevisionStore::for_project(path).ok();
+        if let Some(store) = &store
+            && let Ok(history) = store.history()
+        {
+            project
+                .flowsheet
+                .reserve_identifiers(history.allocation_floors);
+        }
         self.load_project(project);
         self.path = Some(path.to_path_buf());
+        self.draft_digest = Some(sha256(raw.as_bytes()));
+        self.draft_store = store;
         let saved = self.to_project().and_then(|p| p.to_json().ok());
         self.set_saved(saved);
         let stale = self.count_stale();
@@ -888,6 +913,54 @@ impl Editor {
             format!("Opened {}.", path.display())
         });
         Ok(())
+    }
+
+    fn write_draft(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
+        let target = RevisionStore::for_project(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if target.is_enabled().map_err(|error| error.to_string())? {
+            let current = self
+                .path
+                .as_deref()
+                .and_then(|path| RevisionStore::for_project(path).ok());
+            if current.as_ref().map(RevisionStore::directory) != Some(target.directory()) {
+                return Err(
+                    "This destination has revision history. Open its draft or choose a new file."
+                        .into(),
+                );
+            }
+            let digest = self
+                .revision_draft_digest()
+                .ok_or("Reopen the draft before saving.")?;
+            return target
+                .write_draft(digest, contents)
+                .map_err(|error| error.to_string());
+        }
+        write_atomically(path, contents).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn revision_draft_digest(&self) -> Option<&str> {
+        self.draft_digest.as_deref()
+    }
+
+    pub(crate) fn restore_revision_project(&mut self, project: Project) {
+        let path = self.path.take();
+        let draft_digest = self.draft_digest.take();
+        let draft_store = self.draft_store.take();
+        let saved = self.saved.take();
+        self.load_project(project);
+        self.path = path;
+        self.draft_digest = draft_digest;
+        self.draft_store = draft_store;
+        self.set_saved(saved);
+    }
+
+    pub(crate) fn active_revision_store(&self) -> Result<Option<RevisionStore>, String> {
+        let Some(store) = &self.draft_store else {
+            return Ok(None);
+        };
+        let enabled = store.is_enabled().map_err(|error| error.to_string())?;
+        Ok(enabled.then(|| store.clone()))
     }
 
     /// Opens a preview of a worksheet CSV without changing the sheet.
@@ -1265,6 +1338,10 @@ impl Editor {
     /// Starts a background solve of the current inputs. Without `repaint`
     /// the caller must poll [`Self::poll_solve`] (tests do this).
     pub fn start_solve(&mut self, repaint: Option<eframe::egui::Context>) {
+        self.start_solve_with_capture(repaint, true);
+    }
+
+    fn start_solve_with_capture(&mut self, repaint: Option<eframe::egui::Context>, record: bool) {
         if self.solve_blocker().is_some() {
             return;
         }
@@ -1275,9 +1352,28 @@ impl Editor {
             Ok(p) => p.clone(),
             Err(_) => return,
         };
+        let capture = if record {
+            match self.active_revision_store().and_then(|store| {
+                store
+                    .map(|store| RunCapture::flowsheet(&store, &project, &package))
+                    .transpose()
+                    .map_err(|error| error.to_string())
+            }) {
+                Ok(capture) => capture,
+                Err(error) => {
+                    self.report_action(
+                        FeedbackAction::RecordCalculation,
+                        Err(format!("Could not record calculation inputs: {error}")),
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let inputs = self.fingerprints();
         self.last_attempt = Some(inputs.combined());
-        self.job = Some(SolveJob::spawn(project, package, inputs, repaint));
+        self.job = Some(SolveJob::spawn(project, package, inputs, repaint, capture));
         self.solve_activity = Some(SolveActivity::Started);
     }
 
@@ -1307,7 +1403,7 @@ impl Editor {
 
     /// Collects a finished background solve. Returns `true` if one finished.
     pub fn poll_solve(&mut self) -> bool {
-        let Some(outcome) = self.job.as_ref().and_then(SolveJob::try_take) else {
+        let Some((outcome, record_error)) = self.job.as_ref().and_then(SolveJob::try_take) else {
             return false;
         };
         let job = self.job.take().expect("job present");
@@ -1341,6 +1437,12 @@ impl Editor {
                 });
             }
         }
+        if let Some(error) = record_error {
+            self.report_action(
+                FeedbackAction::RecordCalculation,
+                Err(format!("Could not save calculation record: {error}")),
+            );
+        }
         true
     }
 
@@ -1363,7 +1465,7 @@ impl Editor {
         if self.last_attempt == Some(combined) {
             return;
         }
-        self.start_solve(repaint);
+        self.start_solve_with_capture(repaint, false);
     }
 }
 
@@ -1859,6 +1961,89 @@ mod tests {
         assert!(err.contains("version 99"), "{err}");
         assert_eq!(other.path.as_deref(), Some(path.as_path()));
         assert_eq!(other.fs.units().count(), 8);
+    }
+
+    #[test]
+    fn revisioned_manual_solve_pins_unsaved_inputs_and_stale_draft_cannot_overwrite() {
+        use flowsheet_project::study_run::{RunOutcome, list_runs, run_baseline};
+
+        let directory = std::env::temp_dir().join(format!(
+            "thermo-desktop-revisioned-solve-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("project.flowsheet.json");
+        let mut editor = Editor::default();
+        editor.load_demonstration();
+        editor.save_to(&path).unwrap();
+        let store = RevisionStore::for_project(&path).unwrap();
+        store
+            .save_revision_checked(
+                None,
+                editor.revision_draft_digest().unwrap(),
+                &editor.to_project().unwrap(),
+                "Engineer",
+                "",
+                None,
+            )
+            .unwrap();
+        let mut other = Editor::default();
+        other.open_path(&path).unwrap();
+
+        let feed = editor
+            .fs
+            .units()
+            .find(|unit| unit.kind == UnitKind::Feed)
+            .unwrap()
+            .id;
+        editor.fs.rename_unit(feed, "Captured feed");
+        editor.start_solve(None);
+        assert!(editor.is_solving());
+        editor.fs.rename_unit(feed, "Later draft edit");
+        editor.wait_for_solve();
+        let runs = list_runs(&store).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert!(matches!(
+            runs[0].outcome,
+            Some(RunOutcome::Completed { .. })
+        ));
+        let baseline = run_baseline(&store, &runs[0].id).unwrap();
+        assert_eq!(baseline.flowsheet.unit(feed).unwrap().name, "Captured feed");
+        assert_eq!(editor.fs.unit(feed).unwrap().name, "Later draft edit");
+
+        editor.save_to(&path).unwrap();
+        other.fs.rename_unit(feed, "Conflicting draft");
+        let error = other.save_to(&path).unwrap_err();
+        assert!(error.contains("changed on disk"), "{error}");
+        assert_eq!(other.fs.unit(feed).unwrap().name, "Conflicting draft");
+        assert_eq!(
+            Project::load(&path)
+                .unwrap()
+                .flowsheet
+                .unit(feed)
+                .unwrap()
+                .name,
+            "Later draft edit"
+        );
+        let unsaved_unit = editor.fs.add_unit(UnitKind::Mixer);
+        store
+            .save_revision_checked(
+                Some(1),
+                editor.revision_draft_digest().unwrap(),
+                &editor.to_project().unwrap(),
+                "Engineer",
+                "Checkpoint with a new mixer",
+                None,
+            )
+            .unwrap();
+        other.open_path(&path).unwrap();
+        assert!(other.fs.unit(unsaved_unit).is_none());
+        assert!(other.fs.add_unit(UnitKind::Mixer).0 > unsaved_unit.0);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     fn directory_entries(dir: &Path) -> Vec<String> {

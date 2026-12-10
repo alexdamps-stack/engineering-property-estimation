@@ -99,6 +99,59 @@ The optional PI inventory study stores its settings and committed step count in
 the project. Open it from the **Tools** menu to run or resume it.
 [PI inventory study](a17-dynamic-controls.md)
 
+### 2.7 Revision history
+
+Use **File → Save Revision** to checkpoint the current draft. The note can
+be blank. **Save** and **Ctrl+S** keep saving the editable project file.
+Use **File → Revision History** to inspect and compare revisions, open a
+detached trial, or restore a revision as a new checkpoint. The restore record
+links to both the previous head and the restored source. **Issue Revision**
+records the actor and reason. **Copy Issued Record** exports JSON with the
+issue events, verified snapshot, and matching completed runs for filing.
+
+A revisioned project has an adjacent `<project filename>.revisions` directory.
+**File → Back Up Project…** packages the saved draft, revision history,
+recorded runs, and review feedback. Save first to include current draft edits.
+**File → Open Project Package…** verifies the package and creates a new
+project folder. When copying the files manually, close all editor windows
+and keep the draft and its revision directory together.
+Each snapshot is checked against its SHA-256 digest when opened.
+The history is local. For controlled distribution or formal approval, file the
+issued record under the organization's quality procedures.
+
+On revisioned projects, an explicit **Solve** or **Run study** captures the
+inputs then present in the editor, including unsaved edits. The saved run
+references those inputs and records its outcome. Open **Recorded Runs** in
+Revision History to inspect the baseline and outcome or save the baseline as a
+revision. **Open Replay Trial** checks the engine and property data before
+opening the captured inputs for a new calculation in a detached editor.
+An attempt interrupted before an outcome is written can still be
+inspected with its captured baseline.
+
+### 2.8 Reviewing changes and returning feedback
+
+Select a revision in **Revision History** to compare it with another saved
+revision or see its matching runs. Restored revisions can share a snapshot
+and therefore share matching runs. **Issue Revision** can cite one completed
+run against the exact snapshot. In a trial opened for review, **Return to
+Review** goes back to the selected evidence.
+
+Open **Feedback** on a revision and choose **Request Review**. Include the
+operating limits or other criteria the reviewer should check. A comment can
+refer to the whole revision, a particular engineering change, or a run
+outcome or result. Replies can cite a revision or a completed run. Resolution
+and reopening are recorded in the thread.
+
+**Export Review Package…** carries the selected snapshot, an optional
+comparison snapshot, run evidence, and the subject's review requests into a
+review copy. Open it with **Open Project Package…**. **Export Feedback…**
+sends the selected revision's discussion in either direction. **Import
+Feedback…** checks lineage and referenced records, and repeated imports keep
+one copy of each event. If a reply cites a successor the reviewer does not
+have, export a fresh review package for the original subject and select the
+successor as its comparison revision. Open that package before importing the
+reply. Issue and review status remain separate records.
+
 ## 3. Main window
 
 ```text

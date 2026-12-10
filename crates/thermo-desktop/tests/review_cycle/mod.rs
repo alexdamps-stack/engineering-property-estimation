@@ -1,0 +1,192 @@
+use std::ops::ControlFlow;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use eframe::egui::{self, Event, Key, Modifiers, accesskit::Role};
+use egui_kittest::{Harness, kittest::Queryable};
+use flowsheet_project::review::{ReviewAction, ReviewStore};
+use flowsheet_project::review_package::{restore_package, write_review_package};
+use flowsheet_project::revisions::RevisionStore;
+use flowsheet_project::study_run::{RunCapture, list_runs};
+use flowsheet_project::{PackageChoice, demonstration, solve_project};
+use thermo_desktop::FlowsheetApp;
+
+use super::{harness, key_with_modifiers, open_menu_path};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("thermo-review-ui-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn open_feedback(window: &mut Harness<FlowsheetApp>) {
+    open_menu_path(window, &["File"]);
+    window
+        .get_by_role_and_label(Role::MenuItem, "Revision History…")
+        .click();
+    window.run();
+    button(window, "Feedback");
+}
+
+fn button(window: &mut Harness<FlowsheetApp>, label: &str) {
+    window.get_by_role_and_label(Role::Button, label).click();
+    window.run();
+}
+
+fn enter(window: &mut Harness<FlowsheetApp>, field: &str, value: &str) {
+    let role = if field == "Creator" {
+        Role::TextInput
+    } else {
+        Role::MultilineTextInput
+    };
+    window.get_by_role_and_label(role, field).click();
+    window.run();
+    key_with_modifiers(window, Key::A, Modifiers::COMMAND);
+    window.event(Event::Text(value.into()));
+    window.run();
+}
+
+#[test]
+fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
+    let scratch = Scratch::new();
+    let project_path = scratch.0.join("author.flowsheet.json");
+    let mut project = demonstration(PackageChoice::PengRobinson);
+    project.save(&project_path).unwrap();
+    let store = RevisionStore::for_project(&project_path).unwrap();
+    let first = store
+        .save_revision(None, &project, "Author", "Initial design", None)
+        .unwrap();
+    let unit = project.flowsheet.units().next().unwrap().id;
+    project.flowsheet.rename_unit(unit, "Review feed");
+    let second = store
+        .save_revision(Some(first.number), &project, "Author", "Review", None)
+        .unwrap();
+    let package = project.package.prepare().unwrap();
+    let run = RunCapture::flowsheet(&store, &project, &package).unwrap();
+    let result = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+    run.complete_flowsheet(&result).unwrap();
+    let recorded_run = list_runs(&store).unwrap().remove(0);
+    let run_id = &recorded_run.id;
+    store
+        .issue_revision_with_run(
+            Some(second.number),
+            second.number,
+            "Author",
+            "Design review",
+            Some(run_id),
+        )
+        .unwrap();
+
+    let mut author = harness(
+        FlowsheetApp::with_file(project_path.clone()),
+        egui::Theme::Light,
+    );
+    open_feedback(&mut author);
+    enter(&mut author, "Creator", "Author");
+    enter(
+        &mut author,
+        "Review instructions",
+        "Check the cooling margin.",
+    );
+    button(&mut author, "Request Review");
+    author.get_by_label("Check the cooling margin.");
+    drop(author);
+
+    let archive = scratch.0.join("review.flowpack");
+    write_review_package(&store, second.number, Some(first.number), &archive).unwrap();
+    let copy = restore_package(&archive, &scratch.0.join("reviewer")).unwrap();
+    let copy_store = RevisionStore::for_project(&copy).unwrap();
+    assert!(copy_store.is_review_copy().unwrap());
+    let mut review = harness(FlowsheetApp::with_file(copy), egui::Theme::Light);
+    open_feedback(&mut review);
+    review.get_by_label("Check the cooling margin.");
+    enter(&mut review, "Creator", "Reviewer");
+    enter(
+        &mut review,
+        "Review comment",
+        "Confirm the condenser duty limit.",
+    );
+    button(&mut review, "Add Comment");
+    review.get_by_label("Open feedback (1)");
+
+    let feedback_file = scratch.0.join("feedback.flowfeedback");
+    let reviewer_feedback = ReviewStore::new(&copy_store);
+    reviewer_feedback
+        .export_revision_feedback(second.number, &feedback_file)
+        .unwrap();
+    let feedback = ReviewStore::new(&store);
+    assert_eq!(feedback.import_feedback(&feedback_file).unwrap(), 1);
+    assert_eq!(feedback.import_feedback(&feedback_file).unwrap(), 0);
+
+    let mut author = harness(FlowsheetApp::with_file(project_path), egui::Theme::Light);
+    open_feedback(&mut author);
+    author
+        .get_by_label_contains("Open · Reviewer · Confirm the condenser duty limit.")
+        .click();
+    author.run();
+    enter(&mut author, "Creator", "Author");
+    enter(
+        &mut author,
+        "Reply or resolution note",
+        "Reviewed the limit against the cited run.",
+    );
+    author
+        .get_by_role_and_label(Role::ComboBox, "Response run")
+        .click();
+    author.run();
+    author
+        .get_by_label(&format!(
+            "Run 1 · {} · Flowsheet solve · Completed",
+            flowsheet_project::format_utc(recorded_run.started_at_unix_s)
+        ))
+        .click();
+    author.run();
+    button(&mut author, "Post Reply");
+
+    let reply_file = scratch.0.join("reply.flowfeedback");
+    feedback
+        .export_revision_feedback(second.number, &reply_file)
+        .unwrap();
+    assert_eq!(reviewer_feedback.import_feedback(&reply_file).unwrap(), 1);
+    button(&mut review, "Refresh Feedback");
+    review.get_by_label_contains("Reviewed the limit against the cited run.");
+    enter(&mut review, "Creator", "Reviewer");
+    enter(
+        &mut review,
+        "Reply or resolution note",
+        "Reviewer confirmed closure.",
+    );
+    button(&mut review, "Resolve Comment");
+    let resolution_file = scratch.0.join("resolution.flowfeedback");
+    reviewer_feedback
+        .export_revision_feedback(second.number, &resolution_file)
+        .unwrap();
+    assert_eq!(feedback.import_feedback(&resolution_file).unwrap(), 1);
+    button(&mut author, "Refresh Feedback");
+    author.get_by_label("Open feedback (0)");
+    let events = feedback.events().unwrap();
+    assert_eq!(events.len(), 4);
+    assert!(matches!(
+        events[3].action,
+        ReviewAction::Resolve { resolved: true, .. }
+    ));
+    assert_eq!(
+        store.history().unwrap().current_issue_revision(),
+        Some(second.number)
+    );
+}

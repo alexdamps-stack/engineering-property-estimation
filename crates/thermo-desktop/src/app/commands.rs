@@ -120,6 +120,10 @@ command_ids! {
     OpenExample,
     Save,
     SaveAs,
+    SaveRevision,
+    RevisionHistory,
+    BackUpProject,
+    OpenProjectPackage,
     Preferences,
     CommandSearch,
     Exit,
@@ -226,6 +230,10 @@ impl CommandId {
             Self::OpenExample => ("Open example…", None),
             Self::Save => ("Save", cmd(S)),
             Self::SaveAs => ("Save as…", shifted(S)),
+            Self::SaveRevision => ("Save Revision…", None),
+            Self::RevisionHistory => ("Revision History…", None),
+            Self::BackUpProject => ("Back Up Project…", None),
+            Self::OpenProjectPackage => ("Open Project Package…", None),
             Self::Preferences => ("Preferences…", cmd(Comma)),
             Self::CommandSearch => ("Command search…", cmd(K)),
             Self::Exit => ("Exit", None),
@@ -398,8 +406,42 @@ impl Command {
         }
     }
 
+    fn trial_reason(&self, app: &FlowsheetApp) -> Option<&'static str> {
+        use CommandId::*;
+        (app.detached_trial
+            && matches!(
+                self.id,
+                New | Open
+                    | OpenExample
+                    | Save
+                    | SaveAs
+                    | SaveRevision
+                    | RevisionHistory
+                    | BackUpProject
+                    | OpenProjectPackage
+                    | Exit
+                    | Preferences
+                    | InterfaceScale(_)
+                    | ScaleUp
+                    | ScaleDown
+                    | ResetScale
+            ))
+        .then_some("Return to the draft to use this command.")
+    }
+
     pub(crate) fn disabled_reason(&self, app: &mut FlowsheetApp) -> Option<String> {
         use CommandId::*;
+        if let Some(reason) = self.trial_reason(app) {
+            return Some(reason.into());
+        }
+        if matches!(self.id, SaveRevision | RevisionHistory) {
+            return app
+                .revision_command_reason(self.id == SaveRevision)
+                .map(str::to_owned);
+        }
+        if self.id == BackUpProject && app.editor.path.is_none() {
+            return Some("Save the project before backing it up.".into());
+        }
         if let Study(action) = self.id {
             return app.studies.disabled_reason(action, &mut app.editor);
         }
@@ -596,6 +638,9 @@ impl Command {
         position: Option<Pos2>,
     ) {
         use CommandId::*;
+        if self.trial_reason(app).is_some() {
+            return;
+        }
         let return_focus = return_focus.or_else(|| ctx.memory(|mem| mem.focused()));
         // The property editors need a focus target even when started outside a menu.
         let trigger = || return_focus.unwrap_or(Id::NULL);
@@ -620,8 +665,13 @@ impl Command {
             OpenExample => {
                 app.example_picker = Some(super::examples::ExamplePicker::new(return_focus))
             }
+            OpenProjectPackage => app.request(Pending::OpenProjectPackage, return_focus),
+            BackUpProject => app.back_up_project(),
             Save | SaveAs => {
                 app.save(self.id == SaveAs);
+            }
+            SaveRevision | RevisionHistory => {
+                app.open_revision_dialog(self.id == SaveRevision, return_focus);
             }
             Preferences => app.preferences_window = Some(PreferencesWindow::new(return_focus)),
             CommandSearch => app.search_dialog = Some(SearchDialog::new(return_focus)),
