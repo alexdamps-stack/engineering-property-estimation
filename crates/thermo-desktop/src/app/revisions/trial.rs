@@ -1,9 +1,11 @@
-use eframe::egui::{self, Context, Id, Panel, Ui, ViewportCommand};
+use eframe::egui::{self, Context, Id, Panel, RichText, Ui, ViewportCommand};
+use engineering_desktop_style::theme::Theme;
 use flowsheet_project::Project;
 use flowsheet_project::study_run::{
-    RunKind, RunOutcome, RunRecord, RunResult, get_run, run_baseline, run_result,
+    RunKind, RunOutcome, RunRecord, RunResult, list_runs, run_baseline, run_result,
 };
 
+use super::labels::{format_utc, run_by_id, run_label};
 use super::{FlowsheetApp, RevisionDialog};
 use crate::app::WorkspaceTab;
 use crate::{canvas, dialog_focus, editor::Selection, panels, ui_style};
@@ -34,26 +36,34 @@ pub(in crate::app) struct RevisionTrial {
 impl FlowsheetApp {
     pub(super) fn open_recorded_trial(
         &mut self,
+        ctx: &Context,
         run_id: &str,
         revision: Option<u64>,
         replay: bool,
         show_results: bool,
     ) -> Result<(), String> {
         let store = self.revision_store()?;
-        let run = get_run(&store, run_id).map_err(|e| e.to_string())?;
+        let runs = list_runs(&store).map_err(|e| e.to_string())?;
+        let (number, run) = run_by_id(&runs, run_id).ok_or("The recorded run is unavailable.")?;
         if let Some(number) = revision
             && run.snapshot != self.revision_snapshot(number)?
         {
             return Err("The recorded run does not match this revision.".into());
         }
+        let label = run_label(ctx, number, run);
+        let source = if let Some(revision) = revision {
+            format!("Revision {revision} · {label}")
+        } else {
+            label
+        };
         let mut baseline = run_baseline(&store, &run.id).map_err(|e| e.to_string())?;
         if replay {
             run.check_replay(&baseline).map_err(|e| e.to_string())?;
             self.open_revision_trial(
                 baseline,
-                format!("Run {} replay", run.id),
+                source,
                 TrialMode::Editable,
-                None,
+                Some(run.clone()),
                 false,
             );
         } else {
@@ -63,12 +73,11 @@ impl FlowsheetApp {
                     RunResult::InventoryStudy(study) => baseline.inventory_control = Some(study),
                 }
             }
-            let source = format!("Run {} baseline", run.id);
             self.open_revision_trial(
                 baseline,
                 source,
                 TrialMode::ReadOnly,
-                Some(run),
+                Some(run.clone()),
                 show_results,
             );
         }
@@ -127,25 +136,45 @@ impl FlowsheetApp {
             return;
         };
         let ctx = ui.ctx().clone();
-        ui_style::install(ui, self.preferences.theme, self.preferences.appearance);
-        let label = match trial.mode {
-            TrialMode::ReadOnly => format!("Read-only trial · {}", trial.source),
-            TrialMode::Editable => format!("Editable detached trial · {}", trial.source),
+        ui_style::install(
+            ui,
+            trial.app.preferences.theme,
+            trial.app.preferences.appearance,
+        );
+        let theme = Theme::for_ui(ui);
+        let (state, icon, (ink, fill)) = match trial.mode {
+            TrialMode::ReadOnly => ("Read-only copy", "🔒", theme.read_only_banner),
+            TrialMode::Editable => ("Editable copy", "✏", theme.editable_banner),
+        };
+        let title = format!("{state} · {}", trial.source);
+        if self.title != title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title.clone();
+        }
+        let label = if trial.mode == TrialMode::Editable {
+            format!("{title} · changes are not saved to the draft")
+        } else {
+            title
         };
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         let back = Panel::top("revision trial banner")
+            .frame(egui::Frame::new().fill(fill).inner_margin(8))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(&label);
+                    ui.label(RichText::new(icon).monospace().color(ink));
+                    let banner = ui.label(RichText::new(&label).strong().color(ink));
+                    if let Some(run) = &trial.recorded_run {
+                        banner.on_hover_text(format_utc(run.started_at_unix_s));
+                    }
                     let enabled = trial.confirm_return.is_none() && !trial.app.dialog_open();
                     let review = trial
                         .origin
                         .is_some()
-                        .then(|| ui.add_enabled(enabled, egui::Button::new("Return to Review")));
-                    let draft = ui.add_enabled(enabled, egui::Button::new("Return to Draft"));
+                        .then(|| ui.add_enabled(enabled, egui::Button::new("Return to review")));
+                    let draft = ui.add_enabled(enabled, egui::Button::new("Return to draft"));
                     dialog_focus::initial(
                         ui,
                         review.as_ref().unwrap_or(&draft),
@@ -182,10 +211,6 @@ impl FlowsheetApp {
                     trial.app.show_workspace(ui);
                 }
             } else {
-                if trial.app.title != label {
-                    ctx.send_viewport_cmd(ViewportCommand::Title(label.clone()));
-                    trial.app.title = label;
-                }
                 Panel::top("read only trial tabs").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for tab in [WorkspaceTab::Flowsheet, WorkspaceTab::Properties] {
@@ -202,7 +227,7 @@ impl FlowsheetApp {
                         }
                         if trial.recorded_run.is_some()
                             && ui
-                                .selectable_label(trial.show_results, "Recorded Outcome")
+                                .selectable_label(trial.show_results, "Recorded results")
                                 .clicked()
                         {
                             trial.show_results = true;
@@ -226,24 +251,20 @@ impl FlowsheetApp {
             }
         });
         if let Some(destination) = trial.confirm_return {
-            let title = "Discard Trial Changes?";
+            let title = "Discard copy changes?";
             let modal =
                 dialog_focus::modal(&ctx, Id::unique("discard detached trial"), title, |ui| {
                     ui.heading(title);
                     ui.label(match destination {
-                        TrialReturn::Draft => {
-                            "Return to the original draft and discard the detached trial changes."
-                        }
-                        TrialReturn::Review => {
-                            "Return to revision review and discard the detached trial changes."
-                        }
+                        TrialReturn::Draft => "Return to the draft and discard the copy’s changes.",
+                        TrialReturn::Review => "Return to review and discard the copy’s changes.",
                     });
                     ui.horizontal(|ui| {
-                        let keep = ui.button("Keep Editing Trial");
+                        let keep = ui.button("Keep editing");
                         dialog_focus::initial(ui, &keep, &mut trial.entering);
                         (
                             keep.clicked(),
-                            ui.button("Discard Trial and Return").clicked(),
+                            ui.button("Discard changes and return").clicked(),
                         )
                     })
                     .inner
@@ -343,12 +364,14 @@ impl FlowsheetApp {
                         }
                     })
                     .response
-                    .accessible_name("Inspect trial item");
+                    .accessible_name("Inspect item");
                 if ui.button("Fit").clicked() {
                     editor.fit_requested = true;
                 }
             });
-            editor.select(selection);
+            if selection != editor.selection {
+                editor.select(selection);
+            }
         });
         if self.editor.selection.is_some() {
             self.workspace_layout.panels.inspector.visible = true;
@@ -367,6 +390,6 @@ impl FlowsheetApp {
                     );
                 });
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| canvas::show(ui, &mut self.editor, true));
+        egui::CentralPanel::no_frame().show(ui, |ui| canvas::show_read_only(ui, &mut self.editor));
     }
 }

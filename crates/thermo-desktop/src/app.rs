@@ -560,18 +560,19 @@ impl FlowsheetApp {
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
-        let name = if self.detached_trial {
-            "Detached revision trial".to_owned()
-        } else {
-            self.editor
-                .path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map_or_else(
-                    || "Untitled".to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                )
-        };
+        // The parent window owns the title while it displays a copy.
+        if self.detached_trial {
+            return;
+        }
+        let name = self
+            .editor
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map_or_else(
+                || "Untitled".to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
         let marker =
             if self.editor.is_modified() || self.has_source_draft() || self.has_reaction_drafts() {
                 " •"

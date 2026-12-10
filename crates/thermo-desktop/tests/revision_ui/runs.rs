@@ -1,12 +1,14 @@
-use eframe::egui::Pos2;
+use chrono::{TimeZone, Utc};
 use eframe::egui::accesskit::Role;
+use eframe::egui::{self, Event, Key, Pos2, ViewportCommand};
 use egui_kittest::kittest::Queryable;
+use engineering_desktop_style::theme::ThemePreset;
 use flowsheet_core::UnitKind;
 use flowsheet_project::Project;
 use flowsheet_project::study_run::{RunCapture, list_runs};
 
-use super::super::open_menu_path;
-use super::{TestDraft, back, button, enter, menu};
+use super::super::{LayoutStorage, check_snapshot, click_at, harness, key, open_menu_path};
+use super::{TestDraft, back, button, enter, fix_snapshot_clock, menu};
 
 #[test]
 fn revision_ui_promotes_the_recorded_baseline_instead_of_the_live_draft() {
@@ -30,20 +32,23 @@ fn revision_ui_promotes_the_recorded_baseline_instead_of_the_live_draft() {
     menu(&mut h, "Revision History…");
     button(&mut h, "Recorded Runs");
     h.get_by_label_contains("Inventory control study · Cancelled");
-    button(&mut h, "Open Baseline Trial");
-    h.get_by_label_contains("Read-only trial · Run");
-    h.get_by_label("Recorded Outcome").click();
+    assert!(h.query_by_label_contains(&run.id).is_none());
+    button(&mut h, "Open inputs (read-only)");
+    h.get_by_label_contains("Read-only copy · Run 1 ·");
+    assert!(h.query_by_label_contains(&run.id).is_none());
+    h.get_by_label("Recorded results").click();
     h.run();
     h.get_by_label("Cancelled in UI test");
-    button(&mut h, "Return to Draft");
+    button(&mut h, "Return to draft");
     menu(&mut h, "Revision History…");
     button(&mut h, "Recorded Runs");
-    button(&mut h, "Open Replay Trial");
-    h.get_by_label_contains("Editable detached trial · Run");
-    button(&mut h, "Return to Draft");
+    button(&mut h, "Re-run in editable copy");
+    h.get_by_label_contains("Editable copy · Run 1 ·");
+    assert!(h.query_by_label_contains(&run.id).is_none());
+    button(&mut h, "Return to draft");
     menu(&mut h, "Revision History…");
     button(&mut h, "Recorded Runs");
-    button(&mut h, "Save Baseline as Revision");
+    button(&mut h, "Save inputs as revision");
     enter(&mut h, "Creator", "Process engineer");
     button(&mut h, "Save Revision");
     assert_eq!(store.history().unwrap().revisions[1].snapshot, run.snapshot);
@@ -100,35 +105,176 @@ fn revision_ui_returns_to_the_matching_run_and_selected_revision() {
     button(&mut h, "Runs");
     h.get_by_label("Recorded runs matching the snapshot of revision 1");
     assert!(h.query_by_label_contains(&unrelated.id).is_none());
-    h.get_by_label_contains(&format!(" · {}", selected_run.id))
-        .click();
+    assert!(h.query_by_label_contains("Run 3 ·").is_none());
+    h.get_by_label_contains("Run 1 ·").click();
     h.run();
-    h.get_by_label("Run verification").click();
+    h.get_by_label("Verification").click();
     h.run();
     h.get_by_label(&format!("Run ID {}", selected_run.id));
-    button(&mut h, "Open Recorded Outcome");
+    button(&mut h, "View results");
     h.get_by_label("First matching run");
-    button(&mut h, "Return to Review");
+    button(&mut h, "Return to review");
     h.get_by_label("Recorded runs matching the snapshot of revision 1");
     h.get_by_label(&format!("Run ID {}", selected_run.id));
-    button(&mut h, "Open Replay Trial");
+    button(&mut h, "Re-run in editable copy");
     open_menu_path(&mut h, &["Insert"]);
     h.get_by_role_and_label(Role::MenuItem, "Product").click();
     h.run();
-    button(&mut h, "Return to Review");
-    button(&mut h, "Discard Trial and Return");
+    button(&mut h, "Return to review");
+    button(&mut h, "Discard changes and return");
     h.get_by_label(&format!("Run ID {}", selected_run.id));
     back(&mut h);
     h.get_by_label("Revision 1 details");
     assert_eq!(h.get_all_by_label("Selected baseline").count(), 2);
     button(&mut h, "Open copy");
     button(&mut h, "Open read-only copy");
-    h.get_by_label("Read-only trial · Revision 1");
-    button(&mut h, "Return to Review");
+    h.get_by_label("Read-only copy · Revision 1");
+    button(&mut h, "Return to review");
     h.get_by_label("Revision 1 details");
     button(&mut h, "Open copy");
     button(&mut h, "Open read-only copy");
-    button(&mut h, "Return to Draft");
+    button(&mut h, "Return to draft");
     h.get_by_role_and_label(Role::MenuItem, "File");
     assert!(h.query_by_label("Revision History").is_none());
+}
+
+#[test]
+fn revision_ui_titles_and_inspects_copies_in_every_theme() {
+    let draft = TestDraft::new();
+    let mut project = Project::load(&draft.0).unwrap();
+    project.flowsheet = Default::default();
+    project.feeds.clear();
+    project.layout.clear();
+    let unit = project.flowsheet.add_unit(UnitKind::Product);
+    project.layout.insert(unit, [0.0, 0.0]);
+    let name = &project.flowsheet.unit(unit).unwrap().name;
+    draft
+        .store()
+        .save_revision(None, &project, "Engineer", "", None)
+        .unwrap();
+
+    for theme in ThemePreset::ALL {
+        let mut storage = LayoutStorage::default();
+        ThemePreset::save(Some(theme), &mut storage);
+        let mut h = harness(
+            thermo_desktop::FlowsheetApp::with_file(draft.0.clone())
+                .with_saved_workspace_layout(Some(&storage)),
+            theme.base(),
+        );
+        menu(&mut h, "Revision History…");
+        for (action, state) in [
+            ("Open read-only copy", "Read-only copy"),
+            ("Open editable copy", "Editable copy"),
+        ] {
+            button(&mut h, "Open copy");
+            h.get_by_role_and_label(Role::Button, action).click();
+            let expected = format!("{state} · Revision 1");
+            let issued = (0..4).any(|_| {
+                h.step();
+                h.output().viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .iter()
+                    .rev()
+                    .find_map(|cmd| match cmd {
+                        ViewportCommand::Title(title) => Some(title),
+                        _ => None,
+                    })
+                    == Some(&expected)
+            });
+            assert!(issued, "{theme:?}: expected window title {expected}");
+            h.run();
+            h.get_by_label_contains(&expected);
+            if state == "Read-only copy" {
+                let canvas = h
+                    .get_by_role_and_label(Role::Pane, "Flowsheet canvas")
+                    .rect();
+                click_at(&mut h, canvas.center());
+                let selected = format!("{name} (Product)");
+                h.get_by_role_and_label(Role::Status, &selected);
+                h.get_by_role_and_label(Role::ComboBox, "Inspect item");
+                key(&mut h, Key::Delete);
+                h.get_by_role_and_label(Role::Status, &selected);
+            }
+            button(&mut h, "Return to review");
+        }
+    }
+}
+
+#[test]
+fn revision_ui_runs_and_copy_banners_light() {
+    snapshot_runs_and_copies(egui::Theme::Light, "light");
+}
+
+#[test]
+fn revision_ui_runs_and_copy_banners_dark() {
+    snapshot_runs_and_copies(egui::Theme::Dark, "dark");
+}
+
+fn snapshot_runs_and_copies(theme: egui::Theme, suffix: &str) {
+    let draft = TestDraft::new();
+    let store = draft.store();
+    let mut project = Project::load(&draft.0).unwrap();
+    let study = flowsheet_project::InventoryControlStudy::example();
+    project.inventory_control = Some(study);
+    store
+        .save_revision(None, &project, "Engineer", "", None)
+        .unwrap();
+    store
+        .save_revision(Some(1), &project, "Engineer", "", None)
+        .unwrap();
+    RunCapture::inventory(&store, &project)
+        .unwrap()
+        .complete_inventory(study)
+        .unwrap();
+    project.flowsheet.add_unit(UnitKind::Product);
+    RunCapture::inventory(&store, &project)
+        .unwrap()
+        .cancel("Calculation cancelled before completion.")
+        .unwrap();
+
+    for (minute, run) in [40, 42]
+        .into_iter()
+        .zip(list_runs(&store).unwrap().iter().rev())
+    {
+        let path = store
+            .directory()
+            .join("runs")
+            .join(&run.id)
+            .join("run.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let started = Utc
+            .with_ymd_and_hms(2026, 12, 11, 14, minute, 0)
+            .unwrap()
+            .timestamp();
+        record["started_at_unix_s"] = started.into();
+        record["completed_at_unix_s"] = (started + 60).into();
+        std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+    let mut h = draft.window_with_theme(theme);
+    fix_snapshot_clock(&h.ctx);
+    menu(&mut h, "Revision History…");
+    button(&mut h, "Recorded Runs");
+    for column in ["Run", "Started", "Kind", "Outcome", "Matches"] {
+        h.get_by_label(column);
+    }
+    h.get_by_label("revisions 1, 2");
+    h.get_by_label("11 Dec 2026 14:42");
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, &format!("recorded_runs_{suffix}"));
+    back(&mut h);
+    button(&mut h, "Open copy");
+    button(&mut h, "Open read-only copy");
+    h.get_by_label("Read-only copy · Revision 2");
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, &format!("read_only_copy_{suffix}"));
+    button(&mut h, "Return to review");
+    button(&mut h, "Open copy");
+    button(&mut h, "Open editable copy");
+    h.get_by_label("Editable copy · Revision 2 · changes are not saved to the draft");
+    h.event(Event::PointerGone);
+    h.run();
+    check_snapshot(&mut h, &format!("editable_copy_{suffix}"));
 }

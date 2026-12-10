@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use eframe::egui::{self, ScrollArea, Ui};
+use eframe::egui::{self, Context, ScrollArea, Ui};
 use flowsheet_project::Project;
 use flowsheet_project::review::{
     ReviewAction, ReviewAnchor, ReviewEvent, ReviewObject, ReviewStore,
@@ -10,7 +10,7 @@ use flowsheet_project::revision_diff::compare_projects;
 use flowsheet_project::revisions::{RevisionHistory, RevisionStore};
 use flowsheet_project::study_run::{RunOutcome, RunRecord, RunResult, list_runs, run_result};
 
-use super::labels::{format_utc, run_label};
+use super::labels::{format_utc, run_by_id, run_label, run_number};
 use super::{Action, FlowsheetApp};
 
 #[derive(Default)]
@@ -62,7 +62,7 @@ impl ReviewData {
         })
     }
 
-    fn refresh_anchors(&mut self, comparison: Option<u64>) -> Result<(), String> {
+    fn refresh_anchors(&mut self, ctx: &Context, comparison: Option<u64>) -> Result<(), String> {
         let mut anchors = vec![("Whole revision".into(), ReviewAnchor::Revision)];
         if let Some(number) = comparison {
             let baseline = self.store.load_revision(number).map_err(stringify)?;
@@ -83,10 +83,10 @@ impl ReviewData {
         for (index, run) in self
             .runs
             .iter()
-            .filter(|run| run.snapshot == self.snapshot)
             .enumerate()
+            .filter(|(_, run)| run.snapshot == self.snapshot)
         {
-            let name = format!("Run {} · {}", index + 1, format_utc(run.started_at_unix_s));
+            let name = run_label(ctx, run_number(&self.runs, index), run);
             let anchor = |label, output| {
                 (
                     label,
@@ -172,7 +172,7 @@ impl FeedbackUi {
                                 .map(|other| other.number)
                         });
                     self.anchor = 0;
-                    if let Err(error) = data.refresh_anchors(self.comparison) {
+                    if let Err(error) = data.refresh_anchors(ui.ctx(), self.comparison) {
                         self.notice = Some((true, error));
                     }
                     data
@@ -207,7 +207,7 @@ impl FeedbackUi {
         );
         if previous != self.comparison {
             self.anchor = 0;
-            if let Err(error) = data.refresh_anchors(self.comparison) {
+            if let Err(error) = data.refresh_anchors(ui.ctx(), self.comparison) {
                 self.notice = Some((true, error));
             }
         }
@@ -312,7 +312,7 @@ impl FeedbackUi {
             if ui.button("Refresh Feedback").clicked() {
                 let refreshed = ReviewData::load(data.store.clone(), data.revision).and_then(
                     |mut refreshed| {
-                        refreshed.refresh_anchors(self.comparison)?;
+                        refreshed.refresh_anchors(ui.ctx(), self.comparison)?;
                         *data = refreshed;
                         Ok("Feedback refreshed.".into())
                     },
@@ -425,23 +425,28 @@ impl FeedbackUi {
                                     ui.small(format!("Addressed in revision {revision}"));
                                 }
                                 if let Some(run_id) = addressed_run {
-                                    let revision =
-                                        data.runs.iter().find(|run| &run.id == run_id).and_then(
-                                            |run| {
-                                                data.history.revisions.iter().rev().find(
-                                                    |revision| revision.snapshot == run.snapshot,
-                                                )
-                                            },
-                                        );
-                                    if let Some(revision) = revision {
-                                        if ui.button("Open Response Run").clicked() {
+                                    if let Some((number, run)) = run_by_id(&data.runs, run_id) {
+                                        ui.small(format!(
+                                            "Response run · {}",
+                                            run_label(ui.ctx(), number, run)
+                                        ))
+                                        .on_hover_text(format_utc(run.started_at_unix_s));
+                                        let revision = data
+                                            .history
+                                            .revisions
+                                            .iter()
+                                            .rev()
+                                            .find(|revision| revision.snapshot == run.snapshot);
+                                        if let Some(revision) = revision
+                                            && ui.button("Open Response Run").clicked()
+                                        {
                                             action = Some(Action::OpenMatchingRun {
                                                 revision: revision.number,
                                                 run_id: run_id.clone(),
                                             });
                                         }
                                     } else {
-                                        ui.small(format!("Response run {run_id}"));
+                                        ui.small("Response run · Recorded run unavailable");
                                     }
                                 }
                             }
@@ -633,7 +638,10 @@ impl FeedbackUi {
             .selected_text(
                 runs.iter()
                     .find(|(_, run)| Some(&run.id) == self.addressed_run.as_ref())
-                    .map_or_else(|| "None".into(), |(index, run)| run_label(*index + 1, run)),
+                    .map_or_else(
+                        || "None".into(),
+                        |(index, run)| run_label(ui.ctx(), run_number(&data.runs, *index), run),
+                    ),
             )
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.addressed_run, None, "None");
@@ -641,8 +649,9 @@ impl FeedbackUi {
                     ui.selectable_value(
                         &mut self.addressed_run,
                         Some(run.id.clone()),
-                        run_label(index + 1, run),
-                    );
+                        run_label(ui.ctx(), run_number(&data.runs, index), run),
+                    )
+                    .on_hover_text(format_utc(run.started_at_unix_s));
                 }
             });
     }

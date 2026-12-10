@@ -4,8 +4,9 @@ use eframe::egui::{
 };
 use engineering_desktop_style::theme::Theme;
 use flowsheet_project::revisions::{RevisionHistory, RevisionRecord};
+use flowsheet_project::study_run::RunRecord;
 
-use super::labels::{format_local, format_utc};
+use super::labels::{format_local, format_utc, run_by_id, run_label};
 use super::runs::revision_numbers;
 use super::{Action, FlowsheetApp, RevisionDialog, TrialMode};
 
@@ -199,7 +200,7 @@ impl RevisionDialog {
                 {
                     ui.strong("Review requested");
                 }
-                let mut action = details(ui, history, record);
+                let mut action = details(ui, history, record, &self.runs);
                 ui.separator();
 
                 ui.horizontal_wrapped(|ui| {
@@ -285,7 +286,12 @@ impl RevisionDialog {
     }
 }
 
-fn details(ui: &mut Ui, history: &RevisionHistory, record: &RevisionRecord) -> Option<Action> {
+fn details(
+    ui: &mut Ui,
+    history: &RevisionHistory,
+    record: &RevisionRecord,
+    runs: &[RunRecord],
+) -> Option<Action> {
     let number = record.number;
     if !record.note.is_empty() {
         ui.label(&record.note);
@@ -321,8 +327,13 @@ fn details(ui: &mut Ui, history: &RevisionHistory, record: &RevisionRecord) -> O
             ui.strong(format!("{status} · Issued by {}", issue.author));
             timestamp(ui, issue.timestamp_unix_s);
             ui.label(&issue.reason);
-            if issue.cited_run.is_some() {
-                ui.label("Recorded run cited");
+            if let Some(id) = &issue.cited_run {
+                if let Some((number, run)) = run_by_id(runs, id) {
+                    ui.label(format!("Cited run · {}", run_label(ui.ctx(), number, run)))
+                        .on_hover_text(format_utc(run.started_at_unix_s));
+                } else {
+                    ui.label("Cited run · Recorded run unavailable");
+                }
             }
         }
     }
@@ -364,7 +375,7 @@ fn cell(ui: &mut Ui, width: f32, height: f32, content: impl FnOnce(&mut Ui)) {
 }
 
 fn timestamp(ui: &mut Ui, unix_s: u64) {
-    truncated_with_tooltip(ui, &format_local(unix_s), &format_utc(unix_s));
+    truncated_with_tooltip(ui, &format_local(ui.ctx(), unix_s), &format_utc(unix_s));
 }
 
 fn truncated(ui: &mut Ui, text: &str) {

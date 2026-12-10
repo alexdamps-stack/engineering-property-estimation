@@ -7,7 +7,7 @@ use flowsheet_project::review::ReviewObject;
 use flowsheet_project::revision_diff::{RevisionChange, compare_projects};
 use flowsheet_project::revision_export::issued_record_json;
 use flowsheet_project::revisions::{RevisionHistory, RevisionRecord, RevisionStore};
-use flowsheet_project::study_run::{RunOutcome, RunRecord, run_baseline};
+use flowsheet_project::study_run::{RunRecord, run_baseline};
 
 use super::{FlowsheetApp, WorkspaceTab};
 use crate::{editor::Selection, panels};
@@ -55,7 +55,7 @@ pub(super) struct RevisionDialog {
     reason: String,
     message: Option<ProjectFeedback>,
     runs: Vec<RunRecord>,
-    selected_run: usize,
+    selected_run: Option<usize>,
     cited_run: Option<String>,
     feedback: review_ui::FeedbackUi,
 }
@@ -85,7 +85,7 @@ impl Screen {
             Self::Review(_) => "Revision Feedback",
             Self::Runs(Some(_)) => "Matching Recorded Runs",
             Self::Runs(None) => "Recorded Runs",
-            Self::SaveRun => "Save Run Baseline as Revision",
+            Self::SaveRun => "Save inputs as revision",
         }
     }
 
@@ -330,8 +330,8 @@ impl FlowsheetApp {
             actor: String::new(),
             reason: String::new(),
             message: None,
-            runs: Vec::new(),
-            selected_run: 0,
+            runs: self.recorded_runs().unwrap_or_default(),
+            selected_run: None,
             cited_run: None,
             feedback: review_ui::FeedbackUi::default(),
         });
@@ -353,6 +353,8 @@ impl FlowsheetApp {
             }
             Action::Refresh => {
                 self.observe_revision_history();
+                view.runs = self.recorded_runs().unwrap_or_default();
+                view.selected_run = None;
                 if let Ok(history) = self.observed_history() {
                     view.selected = view
                         .selected
@@ -364,11 +366,9 @@ impl FlowsheetApp {
             Action::Review(number) => view.switch_to(Screen::Review(number)),
             Action::Issue(number) => {
                 view.switch_to(Screen::Issue(number));
+                view.selected_run = None;
                 view.runs.clear();
-                view.selected_run = 0;
-                view.runs = self.runs_for_revision(Some(number))?;
-                view.runs
-                    .retain(|run| matches!(run.outcome, Some(RunOutcome::Completed { .. })));
+                view.runs = self.recorded_runs()?;
             }
             Action::CompareSaved(before, after) => {
                 let store = self.revision_store()?;
@@ -431,24 +431,25 @@ impl FlowsheetApp {
                 return Ok(true);
             }
             Action::Runs(revision) => {
-                let selected_id = view.runs.get(view.selected_run).map(|run| run.id.clone());
-                let runs = self.runs_for_revision(revision)?;
+                let selected_id = view.selected_run().map(|(_, run)| &run.id);
+                let runs = self.recorded_runs()?;
+                let snapshot = revision
+                    .map(|number| self.revision_snapshot(number))
+                    .transpose()?;
+                view.selected_run = runs::matching_runs(&runs, snapshot)
+                    .min_by_key(|(_, run)| Some(&run.id) != selected_id)
+                    .map(|(index, _)| index);
                 view.switch_to(Screen::Runs(revision));
                 view.runs = runs;
-                view.selected_run = selected_id
-                    .and_then(|id| view.runs.iter().position(|run| run.id == id))
-                    .unwrap_or(0);
             }
             Action::OpenMatchingRun { revision, run_id } => {
-                self.open_recorded_trial(&run_id, Some(revision), false, true)?;
+                self.open_recorded_trial(ctx, &run_id, Some(revision), false, true)?;
                 return Ok(true);
             }
             Action::OpenRun | Action::OpenOutcome | Action::ReplayRun => {
-                let run = view
-                    .runs
-                    .get(view.selected_run)
-                    .ok_or("Select a recorded run.")?;
+                let (_, run) = view.selected_run().ok_or("Select a recorded run.")?;
                 self.open_recorded_trial(
+                    ctx,
                     &run.id,
                     match view.screen {
                         Screen::Runs(revision) => revision,
@@ -546,18 +547,12 @@ impl FlowsheetApp {
                 }
             }
             Screen::SaveRun => {
-                let run = view
-                    .runs
-                    .get(view.selected_run)
-                    .ok_or("Select a recorded run.")?;
+                let (_, run) = view.selected_run().ok_or("Select a recorded run.")?;
                 let baseline =
                     run_baseline(&self.revision_store()?, &run.id).map_err(|e| e.to_string())?;
                 let record = self.write_revision(&baseline, actor, reason, None)?;
                 view.selected = Some(record.number);
-                format!(
-                    "Saved the baseline for run {} as revision {}.",
-                    run.id, record.number
-                )
+                format!("Saved inputs as revision {}.", record.number)
             }
             Screen::History
             | Screen::Compare(_)

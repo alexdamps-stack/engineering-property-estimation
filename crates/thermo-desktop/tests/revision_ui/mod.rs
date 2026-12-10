@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use chrono::{TimeZone, Utc};
 use eframe::egui::{self, Event, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
 use flowsheet_project::revisions::RevisionStore;
@@ -13,6 +14,11 @@ mod feedback;
 mod forms;
 mod history;
 mod runs;
+
+fn fix_snapshot_clock(ctx: &egui::Context) {
+    let now = Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap();
+    FlowsheetApp::set_revision_display_time(ctx, now.fixed_offset());
+}
 
 struct TestDraft(PathBuf);
 
