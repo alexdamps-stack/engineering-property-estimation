@@ -98,6 +98,60 @@ fn revision_details_stack_below_the_table_on_narrow_viewports() {
 }
 
 #[test]
+fn revision_table_gives_notes_room_without_horizontal_scrolling() {
+    let draft = seeded_history();
+    for (width, height) in [(1280.0, 800.0), (1024.0, 640.0)] {
+        let mut h = harness_at_size(
+            thermo_desktop::FlowsheetApp::with_file(draft.0.clone()),
+            egui::Theme::Light,
+            vec2(width, height),
+        );
+        menu(&mut h, "Revision History…");
+        let note = revision_note(30);
+        let row = h.get_by_label("Revision 30").rect();
+        let note_cell = h
+            .get_all_by_label(&note)
+            .map(|node| node.rect())
+            .find(|rect| (rect.center().y - row.center().y).abs() < 2.0)
+            .expect("note in the revision row");
+        let details = h.get_by_label("Revision 30 details").rect();
+        assert!(note_cell.max.x < details.min.x);
+        assert!(details.max.x < width);
+        if width == 1280.0 {
+            let prefix: String = note.chars().take(40).collect();
+            let displayed = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text() == note
+                            && note_cell.expand(2.0).contains(text.pos) =>
+                    {
+                        Some(text.galley.rows[0].text())
+                    }
+                    _ => None,
+                })
+                .expect("painted text in the Note column");
+            assert!(displayed.starts_with(&prefix), "{displayed}");
+            assert!(displayed.ends_with('…'), "{displayed}");
+        }
+
+        h.event(egui::Event::PointerMoved(note_cell.center()));
+        h.step();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: vec2(-400.0, 0.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        h.run_steps(12);
+        assert_eq!(h.get_by_label("Revision 30").rect().min.x, row.min.x);
+    }
+}
+
+#[test]
 fn revision_history_light() {
     snapshot_history(
         egui::Theme::Light,

@@ -11,6 +11,7 @@ use super::runs::revision_numbers;
 use super::{Action, FlowsheetApp, RevisionDialog, TrialMode};
 
 pub(super) const WIDE_VIEWPORT: f32 = 900.0;
+const DETAILS_WIDTH: f32 = 330.0;
 
 impl RevisionDialog {
     pub(super) fn history(
@@ -58,13 +59,12 @@ impl RevisionDialog {
         let selection = if ui.ctx().content_rect().width() >= WIDE_VIEWPORT {
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
-                    vec2(width * 0.62, height),
+                    vec2(width - DETAILS_WIDTH - spacing.x, height),
                     Layout::top_down(Align::Min),
                     |ui| self.history_table(ui, history, height),
                 );
-                let width = ui.available_width();
                 ui.allocate_ui_with_layout(
-                    vec2(width, height),
+                    vec2(DETAILS_WIDTH, height),
                     Layout::top_down(Align::Min),
                     |ui| self.history_details(ui, app, history, write_blocked, height),
                 )
