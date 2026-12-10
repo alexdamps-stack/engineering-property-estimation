@@ -14,7 +14,12 @@ impl FlowsheetApp {
         let Some(mut view) = self.revisions.dialog.take() else {
             return;
         };
-        let title = view.screen.title();
+        let reissue_title = view
+            .existing_issue(self)
+            .map(|issue| format!("Re-issue revision {}", issue.revision));
+        let title = reissue_title
+            .as_deref()
+            .unwrap_or_else(|| view.screen.title());
         let modal = dialog_focus::modal(ctx, Id::unique("project revisions"), title, |ui| {
             let history = matches!(view.screen, Screen::History);
             let max_width = if history { 1_000.0 } else { 720.0 };
@@ -62,14 +67,20 @@ impl FlowsheetApp {
                 }
                 if let Some(primary) = view.primary(self) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let button = ui.add_enabled(primary.enabled, Button::new(primary.label));
-                        let button = if matches!(primary.action, Action::OpenOutcome) {
-                            button.on_hover_text(
+                        let mut button =
+                            ui.add_enabled(primary.enabled, Button::new(primary.label));
+                        if matches!(primary.action, Action::OpenOutcome) {
+                            button = button.on_hover_text(
                                 "View the outcome and any results recorded for this run.",
-                            )
-                        } else {
-                            button
-                        };
+                            );
+                        } else if matches!(primary.action, Action::Submit)
+                            && let Some(hint) = view.form_hint(self)
+                        {
+                            ui.ctx().accesskit_node_builder(button.id, |node| {
+                                node.set_description(hint);
+                            });
+                            button = button.on_disabled_hover_text(hint);
+                        }
                         if button.clicked() {
                             action = Some(primary.action);
                         }
@@ -119,8 +130,7 @@ impl RevisionDialog {
             Screen::Review(number) => self.feedback.show(ui, app, number),
             Screen::Compare(pair) => self.compare(ui, app, pair),
             Screen::Save | Screen::Issue(_) | Screen::Restore(_) | Screen::SaveRun => {
-                self.form(ui, app);
-                None
+                self.form(ui, app)
             }
         }
     }
