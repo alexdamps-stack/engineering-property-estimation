@@ -1,4 +1,6 @@
-use eframe::egui::{self, Context, Id, Panel, RichText, Ui, ViewportCommand};
+use eframe::egui::{
+    self, Color32, Context, Id, Panel, RichText, Stroke, Ui, ViewportCommand, vec2,
+};
 use engineering_desktop_style::theme::Theme;
 use flowsheet_project::Project;
 use flowsheet_project::study_run::{
@@ -20,6 +22,50 @@ pub(super) enum TrialMode {
 enum TrialReturn {
     Draft,
     Review,
+}
+
+fn banner_icon(ui: &mut Ui, mode: TrialMode, ink: Color32) {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    let point = |x, y| rect.min + vec2(x, y) * size;
+    let stroke = Stroke::new(size / 10.0, ink);
+    let painter = ui.painter();
+    match mode {
+        TrialMode::ReadOnly => {
+            painter.add(egui::Shape::line(
+                vec![
+                    point(0.30, 0.47),
+                    point(0.30, 0.31),
+                    point(0.36, 0.17),
+                    point(0.50, 0.11),
+                    point(0.64, 0.17),
+                    point(0.70, 0.31),
+                    point(0.70, 0.47),
+                ],
+                stroke,
+            ));
+            painter.rect_stroke(
+                egui::Rect::from_min_max(point(0.17, 0.47), point(0.83, 0.89)),
+                1.0,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.circle_filled(point(0.50, 0.68), stroke.width * 0.5, ink);
+        }
+        TrialMode::Editable => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    point(0.11, 0.89),
+                    point(0.20, 0.59),
+                    point(0.68, 0.11),
+                    point(0.89, 0.32),
+                    point(0.41, 0.80),
+                ],
+                stroke,
+            ));
+            painter.line_segment([point(0.57, 0.22), point(0.78, 0.43)], stroke);
+        }
+    }
 }
 
 pub(in crate::app) struct RevisionTrial {
@@ -142,9 +188,9 @@ impl FlowsheetApp {
             trial.app.preferences.appearance,
         );
         let theme = Theme::for_ui(ui);
-        let (state, icon, (ink, fill)) = match trial.mode {
-            TrialMode::ReadOnly => ("Read-only copy", "🔒", theme.read_only_banner),
-            TrialMode::Editable => ("Editable copy", "✏", theme.editable_banner),
+        let (state, (ink, fill)) = match trial.mode {
+            TrialMode::ReadOnly => ("Read-only copy", theme.read_only_banner),
+            TrialMode::Editable => ("Editable copy", theme.editable_banner),
         };
         let title = format!("{state} · {}", trial.source);
         if self.title != title {
@@ -164,7 +210,7 @@ impl FlowsheetApp {
             .frame(egui::Frame::new().fill(fill).inner_margin(8))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(icon).monospace().color(ink));
+                    banner_icon(ui, trial.mode, ink);
                     let banner = ui.label(RichText::new(&label).strong().color(ink));
                     if let Some(run) = &trial.recorded_run {
                         banner.on_hover_text(format_utc(run.started_at_unix_s));

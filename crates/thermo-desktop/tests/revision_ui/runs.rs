@@ -162,6 +162,7 @@ fn revision_ui_titles_and_inspects_copies_in_every_theme() {
             theme.base(),
         );
         menu(&mut h, "Revision History…");
+        let mut icon_heights = Vec::new();
         for (action, state) in [
             ("Open read-only copy", "Read-only copy"),
             ("Open editable copy", "Editable copy"),
@@ -183,7 +184,30 @@ fn revision_ui_titles_and_inspects_copies_in_every_theme() {
             });
             assert!(issued, "{theme:?}: expected window title {expected}");
             h.run();
-            h.get_by_label_contains(&expected);
+            let banner = h.get_by_label_contains(&expected).rect();
+            let mut icon = egui::Rect::NOTHING;
+            let mut text_height = 0.0;
+            for clipped in &h.output().shapes {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && text.galley.text().starts_with(&expected)
+                {
+                    text_height = text.galley.mesh_bounds.height();
+                }
+                let bounds = clipped.shape.visual_bounding_rect();
+                if bounds.is_positive()
+                    && bounds.max.x <= banner.min.x
+                    && bounds.min.y >= banner.min.y
+                    && bounds.max.y <= banner.max.y
+                {
+                    icon = icon.union(bounds);
+                }
+            }
+            assert!(
+                (0.8 * text_height..=1.2 * text_height).contains(&icon.height()),
+                "{theme:?}: {state} icon is {} pt, text is {text_height} pt",
+                icon.height()
+            );
+            icon_heights.push(icon.height());
             if state == "Read-only copy" {
                 let canvas = h
                     .get_by_role_and_label(Role::Pane, "Flowsheet canvas")
@@ -197,6 +221,7 @@ fn revision_ui_titles_and_inspects_copies_in_every_theme() {
             }
             button(&mut h, "Return to review");
         }
+        assert!((icon_heights[0] - icon_heights[1]).abs() < 0.5);
     }
 }
 

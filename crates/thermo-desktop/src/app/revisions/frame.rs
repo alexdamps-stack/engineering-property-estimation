@@ -22,7 +22,7 @@ impl FlowsheetApp {
             .unwrap_or_else(|| view.screen.title());
         let modal = dialog_focus::modal(ctx, Id::unique("project revisions"), title, |ui| {
             let history = matches!(view.screen, Screen::History);
-            let max_width = if history { 1_000.0 } else { 720.0 };
+            let max_width = if history { 1_160.0 } else { 720.0 };
             ui.set_width((ctx.content_rect().width() - 48.0).clamp(220.0, max_width));
             // Keep the body height independent of the modal's previous position.
             let modal_height = (ctx.content_rect().height() - 32.0).max(0.0);
