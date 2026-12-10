@@ -46,7 +46,7 @@ pub(crate) fn width(ui: &Ui) -> f32 {
 }
 
 pub(crate) fn button_row_width(ui: &Ui, labels: impl IntoIterator<Item = &'static str>) -> f32 {
-    let font = egui::TextStyle::Button.resolve(ui.style());
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let spacing = ui.spacing();
     labels
         .into_iter()

@@ -8,9 +8,9 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::heat_transport::size_heat_exchanger;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    Calculation, FeedCompositions, Flowsheet, PortRef, ReactionLibrary, RecycleOptions,
-    RecycleSolver, SolveProgress, Stream, StreamId, Unit, UnitId, UnitKind, UnitSpec,
-    UtilityService,
+    Calculation, DefaultSpecField, FeedCompositions, Flowsheet, PortRef, ReactionLibrary,
+    RecycleOptions, RecycleSolver, SolveProgress, Stream, StreamId, Unit, UnitId, UnitKind,
+    UnitSpec, UtilityService,
 };
 use serde::{Deserialize, Serialize};
 use thermo_types::{
@@ -137,6 +137,8 @@ struct UnitRecord {
     spec: SpecRecord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     control_valve_sizing: Option<crate::ControlValveSizingBasis>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    default_spec_fields: Vec<DefaultSpecField>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -270,6 +272,7 @@ impl Project {
                         tag: u.name.clone(),
                         spec: (&u.spec).into(),
                         control_valve_sizing: sizing.cloned(),
+                        default_spec_fields: u.default_spec_fields.clone(),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -479,6 +482,7 @@ impl Project {
                 kind: u.kind.into(),
                 name: u.tag,
                 spec,
+                default_spec_fields: u.default_spec_fields,
             });
         }
         let streams = file

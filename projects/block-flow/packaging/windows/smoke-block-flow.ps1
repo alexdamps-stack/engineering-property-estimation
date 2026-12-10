@@ -30,6 +30,10 @@ try {
         "/DIR=`"$install`"", "/LOG=`"$report\install.log`"")
     if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut is missing' }
     if (-not (Test-Path -LiteralPath "$install\quick-start.md")) { throw 'Quick start is missing' }
+    foreach ($file in 'Inter-Regular.ttf', 'Inter-SemiBold.ttf', 'Inter-OFL.txt',
+        'JetBrainsMono-Regular.ttf', 'JetBrainsMono-SemiBold.ttf', 'JetBrainsMono-Italic.ttf', 'JetBrainsMono-OFL.txt') {
+        if (-not (Test-Path -LiteralPath "$install\notices\$file")) { throw "Missing $file" }
+    }
     $shell = New-Object -ComObject WScript.Shell
     $target = $shell.CreateShortcut($shortcut).TargetPath
     if ($target -ne $exe) {

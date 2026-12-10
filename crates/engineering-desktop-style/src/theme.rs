@@ -5,6 +5,107 @@ use serde::{Deserialize, Serialize};
 
 const STORAGE_KEY: &str = "desktop_theme_v1";
 
+/// Origin or completion state of a displayed value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ValueRole {
+    Plain,
+    Specified,
+    Calculated,
+    Default,
+    Required,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldOutline {
+    None,
+    Solid,
+    Dotted,
+    Dashed,
+}
+
+impl ValueRole {
+    pub fn outline(self) -> FieldOutline {
+        match self {
+            Self::Plain | Self::Specified => FieldOutline::Solid,
+            Self::Calculated => FieldOutline::None,
+            Self::Default => FieldOutline::Dotted,
+            Self::Required => FieldOutline::Dashed,
+        }
+    }
+
+    pub fn semibold(self) -> bool {
+        matches!(self, Self::Specified | Self::Required)
+    }
+
+    pub fn italic(self) -> bool {
+        matches!(self, Self::Default | Self::Required)
+    }
+
+    /// Visible default tag or placeholder for a required value.
+    pub fn cue(self) -> Option<&'static str> {
+        match self {
+            Self::Default => Some("default"),
+            Self::Required => Some("Required"),
+            _ => None,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Plain => "Optional",
+            Self::Specified => "Specified",
+            Self::Calculated => "Calculated",
+            Self::Default => "Default",
+            Self::Required => "Required",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ValueColors {
+    pub ink: Color32,
+    pub fill: Color32,
+    pub border: Color32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ValuePalette {
+    specified: Color32,
+    specified_fill: Color32,
+    calculated: Color32,
+    default: Color32,
+    required: Color32,
+    required_fill: Color32,
+    field_border: Color32,
+    field_fill: Color32,
+}
+
+impl ValuePalette {
+    fn new(
+        [
+            specified,
+            specified_fill,
+            calculated,
+            default,
+            required,
+            required_fill,
+            field_border,
+            field_fill,
+        ]: [u32; 8],
+    ) -> Self {
+        Self {
+            specified: rgb(specified),
+            specified_fill: rgb(specified_fill),
+            calculated: rgb(calculated),
+            default: rgb(default),
+            required: rgb(required),
+            required_fill: rgb(required_fill),
+            field_border: rgb(field_border),
+            field_fill: rgb(field_fill),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ThemePreset {
     LightClassic,
@@ -61,6 +162,7 @@ impl ThemePreset {
 
     pub fn style(self, visuals: &mut Visuals) -> Theme {
         let mut theme = Theme::from_visuals(visuals);
+        theme.values = self.values();
         if let Some(colors) = self.colors() {
             colors.apply(visuals, &mut theme);
         } else {
@@ -68,9 +170,40 @@ impl ThemePreset {
                 egui::Theme::Light => rgb(0x666d75),
                 egui::Theme::Dark => rgb(0x9da5af),
             });
+            if self == Self::DarkClassic {
+                for widget in [
+                    &mut visuals.widgets.noninteractive,
+                    &mut visuals.widgets.inactive,
+                    &mut visuals.widgets.hovered,
+                    &mut visuals.widgets.active,
+                    &mut visuals.widgets.open,
+                ] {
+                    widget.fg_stroke.color = rgb(0xc8ccd2);
+                }
+            }
         }
         theme.style_controls(visuals);
         theme
+    }
+
+    fn values(self) -> ValuePalette {
+        ValuePalette::new(match self {
+            Self::LightClassic => [
+                0x0b4fa3, 0xeef4fc, 0x111417, 0x5b636c, 0x9a5b00, 0xfff4e0, 0x7c8590, 0xffffff,
+            ],
+            Self::DarkClassic => [
+                0x7cb8ff, 0x14263b, 0xf2f4f6, 0x9aa2ad, 0xf2bd67, 0x2e2516, 0x6b7480, 0x111316,
+            ],
+            Self::Blueprint => [
+                0x8fe0ff, 0x0f3249, 0xffffff, 0xa3bccd, 0xffcc66, 0x33301e, 0x7d9cb3, 0x0c1824,
+            ],
+            Self::DraftingPaper => [
+                0x0d4f8b, 0xe3ecf5, 0x1f1b16, 0x655a4a, 0x8a5200, 0xfbe9cc, 0x857865, 0xfffaee,
+            ],
+            Self::HighContrast => [
+                0x9fdcff, 0x0b2233, 0xffffff, 0xcfd6dd, 0xffd166, 0x2b230d, 0xb8c2cc, 0x000000,
+            ],
+        })
     }
 
     fn colors(self) -> Option<Colors> {
@@ -205,6 +338,7 @@ const fn rgb(hex: u32) -> Color32 {
 /// Drafting and semantic colours for the active desktop theme.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
+    values: ValuePalette,
     /// Drawing background (model space or paper).
     pub background: Color32,
     /// Minor grid lines.
@@ -233,7 +367,7 @@ pub struct Theme {
     pub ok: Color32,
     /// Stale results (neutral dashed badges and labels).
     pub stale: Color32,
-    /// Geometry headings and worksheet numbers.
+    /// Geometry headings and selection accents.
     pub numeric_ink: Color32,
     /// Calculation headings and worksheet formulas.
     pub method_ink: Color32,
@@ -270,6 +404,7 @@ impl Theme {
     pub fn from_visuals(visuals: &Visuals) -> Self {
         if visuals.dark_mode {
             Self {
+                values: ThemePreset::DarkClassic.values(),
                 background: Color32::from_rgb(33, 40, 48),
                 grid_minor: Color32::from_rgb(40, 48, 57),
                 grid_major: Color32::from_rgb(54, 64, 76),
@@ -304,6 +439,7 @@ impl Theme {
             }
         } else {
             Self {
+                values: ThemePreset::LightClassic.values(),
                 background: Color32::WHITE,
                 grid_minor: Color32::from_rgb(240, 242, 245),
                 grid_major: Color32::from_rgb(222, 226, 232),
@@ -337,6 +473,19 @@ impl Theme {
                 ],
             }
         }
+    }
+
+    /// Colours for a value and its editable field, if any.
+    pub fn value_colors(&self, role: ValueRole) -> ValueColors {
+        let p = self.values;
+        let (ink, fill, border) = match role {
+            ValueRole::Plain => (p.calculated, p.field_fill, p.field_border),
+            ValueRole::Specified => (p.specified, p.specified_fill, p.specified),
+            ValueRole::Calculated => (p.calculated, Color32::TRANSPARENT, Color32::TRANSPARENT),
+            ValueRole::Default => (p.default, p.field_fill, p.field_border),
+            ValueRole::Required => (p.required, p.required_fill, p.required),
+        };
+        ValueColors { ink, fill, border }
     }
 
     pub fn on_accent(&self) -> Color32 {
@@ -424,6 +573,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn value_roles_have_contrasting_text_and_borders() {
+        for preset in ThemePreset::ALL {
+            let mut visuals = preset.base().default_visuals();
+            let theme = preset.style(&mut visuals);
+            for role in [
+                ValueRole::Plain,
+                ValueRole::Specified,
+                ValueRole::Calculated,
+                ValueRole::Default,
+                ValueRole::Required,
+            ] {
+                let colors = theme.value_colors(role);
+                let has_field = role.outline() != FieldOutline::None;
+                let surface = if has_field {
+                    colors.fill
+                } else {
+                    visuals.panel_fill
+                };
+                let ratio = contrast_ratio(colors.ink, surface);
+                assert!(
+                    ratio >= TEXT_CONTRAST,
+                    "{preset:?} {role:?} text: {ratio:.2}:1"
+                );
+                if has_field {
+                    for surface in [visuals.panel_fill, colors.fill] {
+                        let ratio = contrast_ratio(colors.border, surface);
+                        assert!(
+                            ratio >= MARK_CONTRAST,
+                            "{preset:?} {role:?} border: {ratio:.2}:1"
+                        );
+                    }
+                }
+            }
+            assert!(contrast_ratio(theme.values.default, visuals.panel_fill) >= TEXT_CONTRAST);
+        }
+    }
+
+    #[test]
+    fn value_roles_have_non_colour_cues() {
+        use ValueRole::*;
+        assert_eq!(Specified.outline(), FieldOutline::Solid);
+        assert!(Specified.semibold());
+        assert_eq!(Calculated.outline(), FieldOutline::None);
+        assert_eq!(Default.outline(), FieldOutline::Dotted);
+        assert!(Default.italic());
+        assert_eq!(Default.cue(), Some("default"));
+        assert_eq!(Required.outline(), FieldOutline::Dashed);
+        assert_eq!(Required.cue(), Some("Required"));
+    }
+
+    #[test]
     fn semantic_inks_have_text_contrast_in_every_preset() {
         for preset in ThemePreset::ALL {
             let mut visuals = preset.base().default_visuals();
@@ -457,7 +657,7 @@ mod tests {
             let mut visuals = preset.base().default_visuals();
             let theme = preset.style(&mut visuals);
             for (foreground, background, minimum) in [
-                (visuals.text_color(), visuals.panel_fill, TEXT_CONTRAST),
+                (visuals.text_color(), visuals.panel_fill, 7.0),
                 (visuals.weak_text_color(), visuals.panel_fill, TEXT_CONTRAST),
                 (
                     visuals.widgets.inactive.fg_stroke.color,

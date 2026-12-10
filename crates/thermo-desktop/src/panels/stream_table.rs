@@ -348,7 +348,10 @@ fn frozen_widths(ui: &Ui, rows: &[TableRow], view_width: f32) -> [f32; 2] {
         rows.iter()
             .map(|row| [row.quantity.as_str(), row.units][index])
             .map(|text| text_width(ui, RichText::new(text)))
-            .fold(text_width(ui, RichText::new(heading).strong()), f32::max)
+            .fold(
+                text_width(ui, engineering_desktop_style::semibold(ui, heading)),
+                f32::max,
+            )
             .clamp(54.0, (view_width / 4.0 - 2.0 * CELL_PADDING).max(54.0))
             + 2.0 * CELL_PADDING
     })
@@ -377,7 +380,7 @@ fn frozen_columns(
             let rect = Rect::from_min_size(min, egui::vec2(widths[col], height));
             min.x += widths[col];
             let text = row.map_or_else(
-                || RichText::new(HEADINGS[col]).strong(),
+                || engineering_desktop_style::semibold(ui, HEADINGS[col]),
                 |row| {
                     if col == 0 {
                         RichText::new(&row.quantity)
@@ -441,7 +444,7 @@ impl ValueColumns<'_> {
             .iter()
             .enumerate()
             .map(|(index, (_, col))| {
-                let header = text_width(ui, RichText::new(col.name).strong())
+                let header = text_width(ui, engineering_desktop_style::semibold(ui, col.name))
                     + 2.0 * ui.spacing().button_padding.x;
                 self.rows
                     .iter()
@@ -500,7 +503,7 @@ impl ValueColumns<'_> {
             .enumerate()
             .map(|(index, (id, c))| {
                 let selected = self.selected[index];
-                let mut text = RichText::new(c.name).strong();
+                let mut text = engineering_desktop_style::semibold(ui, c.name);
                 if selected {
                     text = text.underline().color(theme.numeric_ink);
                 }

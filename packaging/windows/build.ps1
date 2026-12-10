@@ -62,6 +62,8 @@ try {
         Copy-Item -LiteralPath (Join-Path $root "docs\$f") -Destination $guides
     }
     Copy-Item (Join-Path $PSScriptRoot 'NOTICE.txt') $notices
+    $fonts = Join-Path $root 'crates\engineering-desktop-style\fonts'
+    Copy-Item -Path (Join-Path $fonts '*.ttf'), (Join-Path $fonts '*-OFL.txt') -Destination $notices
     foreach ($f in 'CoolProp-LICENSE.txt', 'Cantera-License.txt', 'thermo-LICENSE.txt') {
         Copy-Item (Join-Path $root "data\source-extracts\$f") $notices
     }

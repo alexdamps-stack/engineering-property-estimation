@@ -923,10 +923,16 @@ impl App {
                 egui::Grid::new("boundary_energy_types")
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.strong("Energy type");
+                        ui.label(engineering_desktop_style::semibold(ui, "Energy type"));
                         let unit = units.rate_symbol(Quantity::Energy);
-                        ui.strong(format!("In ({unit})"));
-                        ui.strong(format!("Out ({unit})"));
+                        ui.label(engineering_desktop_style::semibold(
+                            ui,
+                            format!("In ({unit})"),
+                        ));
+                        ui.label(engineering_desktop_style::semibold(
+                            ui,
+                            format!("Out ({unit})"),
+                        ));
                         ui.end_row();
                         for row in evaluation.energy_boundary_rates() {
                             ui.label(
@@ -935,8 +941,15 @@ impl App {
                             );
                             for rate in [row.inlet, row.outlet] {
                                 ui.label(rate.map_or_else(
-                                    || "Incomplete".into(),
-                                    |value| grid_value(Quantity::Energy, value, decimals),
+                                    || egui::RichText::new("Incomplete"),
+                                    |value| {
+                                        egui::RichText::new(grid_value(
+                                            Quantity::Energy,
+                                            value,
+                                            decimals,
+                                        ))
+                                        .monospace()
+                                    },
                                 ));
                             }
                             ui.end_row();
@@ -965,9 +978,9 @@ impl App {
             egui::Grid::new("block_balances")
                 .striped(true)
                 .show(ui, |ui| {
-                    ui.strong("Block");
-                    ui.strong("Mass");
-                    ui.strong("Energy");
+                    ui.label(engineering_desktop_style::semibold(ui, "Block"));
+                    ui.label(engineering_desktop_style::semibold(ui, "Mass"));
+                    ui.label(engineering_desktop_style::semibold(ui, "Energy"));
                     ui.end_row();
                     for block in &self.document.blocks {
                         if ui.link(format!("{} · #{}", block.name, block.id)).clicked() {
@@ -978,7 +991,7 @@ impl App {
                                 if let Some(balance) = evaluation.block(quantity, block.id) {
                                     ui.strong(balance.status.label());
                                     if let Some(residual) = balance.residual {
-                                        ui.label(
+                                        ui.monospace(
                                             units.format_residual(quantity, residual, decimal),
                                         );
                                     }
@@ -1015,11 +1028,17 @@ impl App {
         egui::Grid::new("balance_flows")
             .striped(true)
             .show(ui, |ui| {
-                ui.strong("Flow");
-                ui.strong(format!("Mass ({})", units.rate_symbol(Quantity::Mass)));
-                ui.strong(format!("Energy ({})", units.rate_symbol(Quantity::Energy)));
+                ui.label(engineering_desktop_style::semibold(ui, "Flow"));
+                ui.label(engineering_desktop_style::semibold(
+                    ui,
+                    format!("Mass ({})", units.rate_symbol(Quantity::Mass)),
+                ));
+                ui.label(engineering_desktop_style::semibold(
+                    ui,
+                    format!("Energy ({})", units.rate_symbol(Quantity::Energy)),
+                ));
                 if self.document.energy_enabled {
-                    ui.strong("Energy type");
+                    ui.label(engineering_desktop_style::semibold(ui, "Energy type"));
                 }
                 ui.end_row();
                 for flow in &self.document.flows {
@@ -1052,8 +1071,11 @@ impl App {
                         }
                         let rate = evaluation.rate(quantity, flow.id);
                         ui.label(rate.value().map_or_else(
-                            || evaluation.rate_diagnostic(quantity, flow.id),
-                            |value| grid_value(quantity, value, decimals),
+                            || egui::RichText::new(evaluation.rate_diagnostic(quantity, flow.id)),
+                            |value| {
+                                egui::RichText::new(grid_value(quantity, value, decimals))
+                                    .monospace()
+                            },
                         ));
                     }
                     if self.document.energy_enabled {

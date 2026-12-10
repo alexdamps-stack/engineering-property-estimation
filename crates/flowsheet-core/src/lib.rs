@@ -55,11 +55,11 @@ pub use flowsheet::{
 };
 pub use unit::{
     Arrhenius, BatchThermal, CalculationStatus, ConcentrationBasis, Correlation,
-    DEFAULT_EFFICIENCY, EnergyRole, EnergySourceDuty, EquilibriumConstant, EquilibriumOptions,
-    EquilibriumReaction, ExchangerSpec, FugacityBasis, KindInfo, KineticReaction, Kinetics,
-    LhhwTerm, LiquidVolumeBasis, MixerPressure, PaletteCategory, PlugFlowThermal, PortDirection,
-    PortMedium, PortRef, PortSpec, PressureRise, PressureSpec, RateBasis, RateLaw, RateTerm,
-    ReactingPhase, Reaction, ReactionExtent, SeparatorThermal, Sign, SpecIssue, SpecProblem,
-    ThermalSpec, Unit, UnitGroup, UnitId, UnitKind, UnitSpec, check_optional, check_value,
-    ports_for,
+    DEFAULT_EFFICIENCY, DefaultSpecField, EnergyRole, EnergySourceDuty, EquilibriumConstant,
+    EquilibriumOptions, EquilibriumReaction, ExchangerSpec, FugacityBasis, KindInfo,
+    KineticReaction, Kinetics, LhhwTerm, LiquidVolumeBasis, MixerPressure, PaletteCategory,
+    PlugFlowThermal, PortDirection, PortMedium, PortRef, PortSpec, PressureRise, PressureSpec,
+    RateBasis, RateLaw, RateTerm, ReactingPhase, Reaction, ReactionExtent, SeparatorThermal, Sign,
+    SpecIssue, SpecProblem, ThermalSpec, Unit, UnitGroup, UnitId, UnitKind, UnitSpec,
+    check_optional, check_value, ports_for,
 };

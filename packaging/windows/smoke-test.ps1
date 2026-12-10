@@ -33,6 +33,9 @@ try {
     Invoke-Checked $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"", "/LOG=`"$ReportDir\install.log`"")
     if (-not (Test-Path $exe)) { throw "installed executable missing: $exe" }
     foreach ($f in 'README.txt', 'notices\NOTICE.txt', 'notices\THIRD-PARTY-CRATES.txt', 'notices\CoolProp-LICENSE.txt',
+        'notices\Inter-Regular.ttf', 'notices\Inter-SemiBold.ttf', 'notices\Inter-OFL.txt',
+        'notices\JetBrainsMono-Regular.ttf', 'notices\JetBrainsMono-SemiBold.ttf',
+        'notices\JetBrainsMono-Italic.ttf', 'notices\JetBrainsMono-OFL.txt',
         'examples\demonstration.flowsheet.json', 'examples\recycle.flowsheet.json',
         'examples\kcl-brine-crystallizer.flowsheet.json',
         'examples\stress-tests\methanol-standard.flowsheet.json',

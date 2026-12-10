@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Button, ComboBox, EventFilter, Key, Modifiers, Popup, Response, RichText, Sense,
     TextEdit, Ui, UiBuilder, accesskit::Role, style::ScrollAnimation, vec2,
 };
+use engineering_desktop_style::{fields, semibold, theme::ValueRole, value_text};
 use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::simple_logical::{
     CellAddress, MAX_EXPRESSION_NESTING, MAX_FORMULA_BYTES, MaterialCellProperty,
@@ -672,7 +673,7 @@ fn worksheet_grid(
         .show(ui, |ui| {
             let header_cell = |ui: &mut Ui, width, text: String| {
                 ui.add(
-                    Button::new(RichText::new(text).strong())
+                    Button::new(semibold(ui, text))
                         .min_size(vec2(width, CELL_HEIGHT))
                         .sense(egui::Sense::hover())
                         .corner_radius(0)
@@ -721,10 +722,15 @@ fn worksheet_grid(
                                 Some(cell) => {
                                     let style = CellStyle::of(cell);
                                     match value(address) {
-                                        Some(Ok(value)) => (
-                                            style.text(&units.table_scalar(value), &theme),
-                                            units.decimal().format(value.to_string()),
-                                        ),
+                                        Some(Ok(value)) => {
+                                            let shown = units.table_scalar(value);
+                                            let text = if matches!(cell, SpreadsheetCell::Number(_)) {
+                                                value_text(ui, shown, ValueRole::Specified)
+                                            } else {
+                                                style.text(&shown, &theme)
+                                            };
+                                            (text, units.decimal().format(value.to_string()))
+                                        }
                                         Some(Err(error)) => {
                                             (style.text("#ERR", &theme).color(theme.error), error)
                                         }
@@ -755,7 +761,12 @@ fn worksheet_grid(
                                 let letter = char::from(b'A' + column as u8);
                                 let reading = if detail.is_empty() { "Blank" } else { &detail };
                                 node.set_label(format!("Cell {address_label}, {reading}"));
-                                node.set_description(format!("Row {}, column {letter}", row + 1));
+                                let role = match spec.cells.get(&address) {
+                                    Some(SpreadsheetCell::Number(_) | SpreadsheetCell::Text(_)) => ValueRole::Specified,
+                                    Some(_) => ValueRole::Calculated,
+                                    None => ValueRole::Plain,
+                                };
+                                node.set_description(format!("Row {}, column {letter}. {}", row + 1, role.description()));
                                 node.set_selected(selected);
                             });
                             let response = if detail.is_empty() {
@@ -1046,31 +1057,33 @@ fn cell_type(
         },
         "Energy stream",
     ];
-    ComboBox::from_id_salt("type")
-        .selected_text(labels[mode])
-        .show_ui(ui, |ui| {
-            for (index, label) in labels.into_iter().enumerate() {
-                if local_inlet && !matches!(index, 0 | 1 | 4) {
-                    continue;
+    fields::field(ui, ValueRole::Specified, |ui| {
+        ComboBox::from_id_salt("type")
+            .selected_text(semibold(ui, labels[mode]))
+            .show_ui(ui, |ui| {
+                for (index, label) in labels.into_iter().enumerate() {
+                    if local_inlet && !matches!(index, 0 | 1 | 4) {
+                        continue;
+                    }
+                    if ui.selectable_label(mode == index, label).clicked() && mode != index {
+                        *cell = match index {
+                            0 => SpreadsheetCell::Formula(String::new()),
+                            1 => SpreadsheetCell::Number(0.0),
+                            2 => SpreadsheetCell::Text(String::new()),
+                            3 => SpreadsheetCell::Specification(None),
+                            4 => SpreadsheetCell::Material {
+                                stream: None,
+                                property: MaterialCellProperty::MolarFlow,
+                            },
+                            _ => SpreadsheetCell::Energy { stream: None },
+                        };
+                        ui.request_repaint();
+                    }
                 }
-                if ui.selectable_label(mode == index, label).clicked() && mode != index {
-                    *cell = match index {
-                        0 => SpreadsheetCell::Formula(String::new()),
-                        1 => SpreadsheetCell::Number(0.0),
-                        2 => SpreadsheetCell::Text(String::new()),
-                        3 => SpreadsheetCell::Specification(None),
-                        4 => SpreadsheetCell::Material {
-                            stream: None,
-                            property: MaterialCellProperty::MolarFlow,
-                        },
-                        _ => SpreadsheetCell::Energy { stream: None },
-                    };
-                    ui.request_repaint();
-                }
-            }
-        })
-        .response
-        .accessible_name(format!("{address} input type"))
+            })
+            .response
+    })
+    .accessible_name(format!("{address} input type"))
 }
 
 fn cell_input(
@@ -1083,21 +1096,41 @@ fn cell_input(
 ) -> Vec<Response> {
     match cell {
         SpreadsheetCell::Formula(expression) => {
-            let response = ui
-                .add(TextEdit::singleline(expression).hint_text("=2.5 * (A1 + 3)"))
-                .labelled_by(label);
+            let role = if expression.is_empty() {
+                ValueRole::Plain
+            } else {
+                ValueRole::Specified
+            };
+            let response = fields::field(ui, role, |ui| {
+                ui.add(
+                    TextEdit::singleline(expression)
+                        .hint_text("=2.5 * (A1 + 3)")
+                        .font(ui.style().drag_value_text_style.clone()),
+                )
+            })
+            .labelled_by(label);
             if response.changed() && expression.contains(',') {
                 *expression = expression.replace(',', ".");
             }
             vec![response]
         }
         SpreadsheetCell::Number(value) => vec![
-            ui.add(crate::units::decimal_drag(ui, value))
-                .labelled_by(label),
+            fields::field(ui, ValueRole::Specified, |ui| {
+                ui.add(crate::units::decimal_drag(ui, value))
+            })
+            .labelled_by(label),
         ],
         SpreadsheetCell::Text(text) => vec![
-            ui.add(TextEdit::multiline(text).desired_rows(1))
-                .labelled_by(label),
+            fields::field(
+                ui,
+                if text.is_empty() {
+                    ValueRole::Plain
+                } else {
+                    ValueRole::Specified
+                },
+                |ui| ui.add(TextEdit::multiline(text).desired_rows(1)),
+            )
+            .labelled_by(label),
         ],
         SpreadsheetCell::Specification(input) => vec![input_choice(ui, address, input, fs)],
         SpreadsheetCell::Material { stream, property } => {
@@ -1111,15 +1144,17 @@ fn cell_input(
                 None
             };
             let previous = *property;
-            let response = ComboBox::from_id_salt("property")
-                .selected_text(property.label())
-                .show_ui(ui, |ui| {
-                    for field in MaterialCellProperty::ALL {
-                        ui.selectable_value(property, field, field.label());
-                    }
-                })
-                .response
-                .accessible_name(format!("{address} material property"));
+            let response = fields::field(ui, ValueRole::Specified, |ui| {
+                ComboBox::from_id_salt("property")
+                    .selected_text(semibold(ui, property.label()))
+                    .show_ui(ui, |ui| {
+                        for field in MaterialCellProperty::ALL {
+                            ui.selectable_value(property, field, field.label());
+                        }
+                    })
+                    .response
+            })
+            .accessible_name(format!("{address} material property"));
             if *property != previous {
                 ui.request_repaint();
             }
@@ -1149,24 +1184,36 @@ fn input_choice(
             .map_or_else(|| input.unit.to_string(), |unit| unit.name.clone());
         format!("{name} · {}", input.field.label())
     };
-    let field = ComboBox::from_id_salt("process_input")
-        .selected_text(selected.map_or_else(|| "Choose a fixed input".into(), label))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(selected, None, "Choose a fixed input");
-            for unit in fs.units() {
-                for field in SetTargetField::ALL {
-                    if matches!(field.input(&unit.spec), Some(Some(_))) {
-                        let input = SetTarget {
-                            unit: unit.id,
-                            field,
-                        };
-                        ui.selectable_value(selected, Some(input), label(input));
+    let role = if selected.is_some() {
+        ValueRole::Specified
+    } else {
+        ValueRole::Required
+    };
+    let field = fields::field(ui, role, |ui| {
+        let text = if let Some(input) = *selected {
+            semibold(ui, label(input))
+        } else {
+            semibold(ui, "Required").italics()
+        };
+        ComboBox::from_id_salt("process_input")
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(selected, None, "Choose a fixed input");
+                for unit in fs.units() {
+                    for field in SetTargetField::ALL {
+                        if matches!(field.input(&unit.spec), Some(Some(_))) {
+                            let input = SetTarget {
+                                unit: unit.id,
+                                field,
+                            };
+                            ui.selectable_value(selected, Some(input), label(input));
+                        }
                     }
                 }
-            }
-        })
-        .response
-        .accessible_name(format!("{address} fixed process input"));
+            })
+            .response
+    })
+    .accessible_name(format!("{address} fixed process input"));
     if let Some(input) = selected {
         ui.label(input.field.quantity().label());
     }
@@ -1181,20 +1228,31 @@ fn stream_choice(
 ) -> Response {
     let label = |s: &Stream| format!("{} ({})", s.name, s.id);
     let current = match *selected {
-        None => "Choose a stream".into(),
+        None => "Required".into(),
         Some(id) => streams
             .iter()
             .find(|s| s.id == id)
             .map_or_else(|| format!("{id} (unavailable)"), |s| label(s)),
     };
-    ComboBox::from_id_salt("stream")
-        .selected_text(current)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(selected, None, "Choose a stream");
-            for s in streams {
-                ui.selectable_value(selected, Some(s.id), label(s));
-            }
-        })
-        .response
-        .accessible_name(format!("{address} stream"))
+    let role = if selected.is_some() {
+        ValueRole::Specified
+    } else {
+        ValueRole::Required
+    };
+    fields::field(ui, role, |ui| {
+        let mut text = semibold(ui, current);
+        if role.italic() {
+            text = text.italics();
+        }
+        ComboBox::from_id_salt("stream")
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(selected, None, "Choose a stream");
+                for s in streams {
+                    ui.selectable_value(selected, Some(s.id), label(s));
+                }
+            })
+            .response
+    })
+    .accessible_name(format!("{address} stream"))
 }
