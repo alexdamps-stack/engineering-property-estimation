@@ -56,21 +56,21 @@ fn revision_ui_compares_issues_and_restores_with_a_dirty_draft_checkpoint() {
     back(&mut h);
     button(&mut h, "Open copy");
     button(&mut h, "Open read-only copy");
-    h.get_by_label("Read-only trial · Revision 1");
+    h.get_by_label("Read-only copy · Revision 1");
     assert!(h.query_by_role_and_label(Role::MenuItem, "File").is_none());
-    button(&mut h, "Return to Draft");
+    button(&mut h, "Return to draft");
     assert!(h.state().editor().fs.unit(added).is_some());
 
     menu(&mut h, "Revision History…");
     button(&mut h, "Open copy");
     button(&mut h, "Open editable copy");
-    h.get_by_label("Editable detached trial · Revision 1");
+    h.get_by_label("Editable copy · Revision 1 · changes are not saved to the draft");
     open_menu_path(&mut h, &["Insert"]);
     h.get_by_role_and_label(Role::MenuItem, "Product").click();
     h.run();
     key_with_modifiers(&mut h, Key::S, Modifiers::COMMAND);
-    button(&mut h, "Return to Draft");
-    button(&mut h, "Discard Trial and Return");
+    button(&mut h, "Return to draft");
+    button(&mut h, "Discard changes and return");
     assert!(h.state().editor().fs.unit(added).is_some());
     assert_eq!(h.state().editor().fs.units().count(), initial_count + 1);
     assert_eq!(store.history().unwrap().head(), Some(1));
@@ -135,14 +135,17 @@ fn revision_ui_cites_a_completed_matching_run_when_issuing() {
         .click();
     h.run();
     assert!(h.query_by_label_contains(&cancelled.id).is_none());
-    h.get_by_label_contains(&format!("{} ·", completed.id))
-        .click();
+    assert!(h.query_by_label_contains(&completed.id).is_none());
+    assert!(h.query_by_label_contains("Run 1 ·").is_none());
+    h.get_by_label_contains("Run 2 ·").click();
     h.run();
     button(&mut h, "Issue Revision");
     assert_eq!(
         store.history().unwrap().issues[0].cited_run.as_deref(),
         Some(completed.id.as_str())
     );
+    h.get_by_label_contains("Cited run · Run 2 ·");
+    assert!(h.query_by_label_contains(&completed.id).is_none());
     h.get_by_label("Verification").click();
     h.run();
     h.get_by_label(&format!("Cited run {}", completed.id));

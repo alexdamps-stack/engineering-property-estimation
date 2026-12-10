@@ -1,4 +1,4 @@
-use chrono::{Local, TimeZone};
+use chrono::{TimeZone, Utc};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{self, Key, Modifiers, Pos2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -6,7 +6,7 @@ use flowsheet_core::UnitKind;
 use flowsheet_project::Project;
 
 use super::super::{check_snapshot, harness_at_size, key, key_with_modifiers};
-use super::{TestDraft, back, button, enter, menu};
+use super::{TestDraft, back, button, enter, fix_snapshot_clock, menu};
 
 #[test]
 fn revision_indicator_tracks_changes_since_the_revision() {
@@ -129,6 +129,7 @@ fn snapshot_history(theme: egui::Theme, size: egui::Vec2, name: &str) {
     let mut app = thermo_desktop::FlowsheetApp::with_file(draft.0.clone());
     app.editor_mut().status = None;
     let mut h = harness_at_size(app, theme, size);
+    fix_snapshot_clock(&h.ctx);
     menu(&mut h, "Revision History…");
     h.get_by_role_and_label(Role::Button, "Close").focus();
     h.event(egui::Event::PointerGone);
@@ -164,8 +165,8 @@ fn seeded_history() -> TestDraft {
         .issue_revision(head, 30, "B. Reviewer", "Approved for review")
         .unwrap();
 
-    // Pin the displayed local time so snapshots work in different time zones.
-    let fixed = Local
+    // Store an absolute UTC timestamp and render it with the fixed snapshot clock.
+    let fixed = Utc
         .with_ymd_and_hms(2026, 1, 15, 12, 30, 0)
         .single()
         .unwrap()

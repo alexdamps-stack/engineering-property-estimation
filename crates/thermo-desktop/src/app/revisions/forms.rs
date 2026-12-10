@@ -2,18 +2,20 @@ use eframe::egui::{self, Ui};
 
 use super::compare::changes;
 use super::frame::PrimaryAction;
-use super::labels::run_summary;
+use super::labels::{format_utc, run_by_id, run_label, run_number};
+use super::runs::matching_runs;
 use super::{Action, FlowsheetApp, RevisionDialog, Screen};
+use flowsheet_project::study_run::RunOutcome;
 
 impl RevisionDialog {
     pub(super) fn form(&mut self, ui: &mut Ui, app: &FlowsheetApp) {
         match self.screen {
             Screen::SaveRun => {
-                let Some(run) = self.runs.get(self.selected_run) else {
+                let Some((number, run)) = self.selected_run() else {
                     return;
                 };
-                ui.label(format!("Record the captured baseline for run {}.", run.id));
-                ui.label(format!("Snapshot digest {}", run.snapshot));
+                ui.label(run_label(ui.ctx(), number, run))
+                    .on_hover_text(format_utc(run.started_at_unix_s));
             }
             Screen::Save => {
                 ui.label(
@@ -37,20 +39,38 @@ impl RevisionDialog {
             Screen::Issue(number) => {
                 ui.label(format!("Record that revision {number} was issued."));
                 ui.label("Cite recorded run (optional)");
-                egui::ComboBox::from_id_salt("issue run citation")
-                    .selected_text(self.cited_run.as_deref().unwrap_or("No run cited"))
+                let cited = self
+                    .cited_run
+                    .as_deref()
+                    .and_then(|id| run_by_id(&self.runs, id));
+                let picker = egui::ComboBox::from_id_salt("issue run citation")
+                    .selected_text(cited.map_or_else(
+                        || "No run cited".into(),
+                        |(number, run)| run_label(ui.ctx(), number, run),
+                    ))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.cited_run, None, "No run cited");
-                        for run in &self.runs {
+                        let Ok(snapshot) = app.revision_snapshot(number) else {
+                            return;
+                        };
+                        for (index, run) in
+                            matching_runs(&self.runs, Some(snapshot)).filter(|(_, run)| {
+                                matches!(run.outcome, Some(RunOutcome::Completed { .. }))
+                            })
+                        {
                             ui.selectable_value(
                                 &mut self.cited_run,
                                 Some(run.id.clone()),
-                                format!("{} · {}", run.id, run_summary(run)),
-                            );
+                                run_label(ui.ctx(), run_number(&self.runs, index), run),
+                            )
+                            .on_hover_text(format_utc(run.started_at_unix_s));
                         }
                     })
                     .response
                     .accessible_name("Cite recorded run (optional)");
+                if let Some((_, run)) = cited {
+                    picker.on_hover_text(format_utc(run.started_at_unix_s));
+                }
             }
             _ => unreachable!("form screen"),
         }
@@ -78,7 +98,7 @@ impl RevisionDialog {
     pub(super) fn form_primary(&self, app: &FlowsheetApp) -> Option<PrimaryAction> {
         let label = match self.screen {
             Screen::Save if app.observed_history().is_err() => return None,
-            Screen::SaveRun if self.runs.get(self.selected_run).is_none() => return None,
+            Screen::SaveRun if self.selected_run.is_none() => return None,
             Screen::Save | Screen::SaveRun => "Save Revision",
             Screen::Issue(_) => "Issue Revision",
             Screen::Restore(_) => "Restore as New Revision",

@@ -62,10 +62,15 @@ impl FlowsheetApp {
                 }
                 if let Some(primary) = view.primary(self) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled(primary.enabled, Button::new(primary.label))
-                            .clicked()
-                        {
+                        let button = ui.add_enabled(primary.enabled, Button::new(primary.label));
+                        let button = if matches!(primary.action, Action::OpenOutcome) {
+                            button.on_hover_text(
+                                "View the outcome and any results recorded for this run.",
+                            )
+                        } else {
+                            button
+                        };
+                        if button.clicked() {
                             action = Some(primary.action);
                         }
                     });
@@ -132,8 +137,8 @@ impl RevisionDialog {
             Screen::Save | Screen::Issue(_) | Screen::Restore(_) | Screen::SaveRun => {
                 self.form_primary(app)
             }
-            Screen::Runs(_) if !self.runs.is_empty() => Some(PrimaryAction {
-                label: "Open Recorded Outcome",
+            Screen::Runs(_) if self.selected_run.is_some() => Some(PrimaryAction {
+                label: "View results",
                 action: Action::OpenOutcome,
                 enabled: true,
             }),

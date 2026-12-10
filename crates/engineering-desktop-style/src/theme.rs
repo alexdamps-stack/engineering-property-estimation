@@ -163,6 +163,10 @@ impl ThemePreset {
     pub fn style(self, visuals: &mut Visuals) -> Theme {
         let mut theme = Theme::from_visuals(visuals);
         theme.values = self.values();
+        if self == Self::HighContrast {
+            theme.read_only_banner = (rgb(0xd5f2ff), rgb(0x102e4c));
+            theme.editable_banner = (rgb(0xffe6aa), rgb(0x352500));
+        }
         if let Some(colors) = self.colors() {
             colors.apply(visuals, &mut theme);
         } else {
@@ -361,6 +365,10 @@ pub struct Theme {
     pub snap: Color32,
     /// Warnings (amber), on the canvas and in the surrounding panels.
     pub warning: Color32,
+    /// Text and fill for a read-only copy banner.
+    pub read_only_banner: (Color32, Color32),
+    /// Text and fill for an editable copy banner.
+    pub editable_banner: (Color32, Color32),
     /// Failures (red).
     pub error: Color32,
     /// Current, solved results (green check badges).
@@ -416,6 +424,8 @@ impl Theme {
                 focus: Color32::from_rgb(182, 216, 255),
                 snap: Color32::from_rgb(255, 200, 0),
                 warning: Color32::from_rgb(242, 189, 103),
+                read_only_banner: (rgb(0xd0e8ff), rgb(0x203f60)),
+                editable_banner: (rgb(0xffdfa0), rgb(0x493514)),
                 error: Color32::from_rgb(255, 141, 141),
                 ok: Color32::from_rgb(107, 203, 157),
                 stale: Color32::from_rgb(173, 184, 199),
@@ -451,6 +461,8 @@ impl Theme {
                 focus: Color32::from_rgb(0, 62, 128),
                 snap: Color32::from_rgb(214, 130, 0),
                 warning: Color32::from_rgb(131, 84, 0),
+                read_only_banner: (rgb(0x123e69), rgb(0xdbeeff)),
+                editable_banner: (rgb(0x5d3800), rgb(0xffe8bc)),
                 error: Color32::from_rgb(174, 37, 53),
                 ok: Color32::from_rgb(23, 110, 69),
                 stale: Color32::from_rgb(88, 101, 121),
@@ -641,7 +653,11 @@ mod tests {
             } else {
                 TEXT_CONTRAST
             };
-            for (ink, surface) in semantic_pairs.chain([(theme.on_accent(), theme.select)]) {
+            for (ink, surface) in semantic_pairs.chain([
+                (theme.on_accent(), theme.select),
+                theme.read_only_banner,
+                theme.editable_banner,
+            ]) {
                 let ratio = contrast_ratio(ink, surface);
                 assert!(
                     ratio >= minimum,
@@ -667,6 +683,8 @@ mod tests {
                 (theme.focus, visuals.panel_fill, MARK_CONTRAST),
                 (theme.select, visuals.panel_fill, MARK_CONTRAST),
                 (theme.select, visuals.selection.bg_fill, MARK_CONTRAST),
+                (theme.focus, theme.read_only_banner.1, MARK_CONTRAST),
+                (theme.focus, theme.editable_banner.1, MARK_CONTRAST),
             ] {
                 let ratio = contrast_ratio(foreground, background);
                 assert!(

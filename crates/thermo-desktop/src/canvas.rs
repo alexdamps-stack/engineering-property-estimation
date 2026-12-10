@@ -107,6 +107,17 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, dialog_open: bool) {
     }
 }
 
+pub(crate) fn show_read_only(ui: &mut Ui, ed: &mut Editor) {
+    show_canvas(ui, ed, CanvasMode::ReadOnly, None, None, false);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CanvasMode {
+    Editable,
+    ReadOnly,
+    Blocked,
+}
+
 pub(crate) struct MenuRequest {
     pub(crate) anchor: Pos2,
     pub(crate) keyboard: bool,
@@ -124,7 +135,25 @@ pub(crate) fn show_revealing(
     overlay: Option<&OverlayData>,
     show_minimap: bool,
 ) -> (Response, Option<MenuRequest>, Option<String>) {
+    let mode = if dialog_open {
+        CanvasMode::Blocked
+    } else {
+        CanvasMode::Editable
+    };
+    show_canvas(ui, ed, mode, reveal, overlay, show_minimap)
+}
+
+fn show_canvas(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    mode: CanvasMode,
+    reveal: Option<Selection>,
+    overlay: Option<&OverlayData>,
+    show_minimap: bool,
+) -> (Response, Option<MenuRequest>, Option<String>) {
     let id = ui.make_persistent_id("flowsheet_canvas");
+    let dialog_open = mode == CanvasMode::Blocked;
+    let editable = mode == CanvasMode::Editable;
     let keyboard_enabled = !dialog_open && !Popup::is_any_open(ui.ctx());
     // Handle travel before the response registers for egui's Tab navigation.
     // At either end, leave the event available to move focus out of the canvas.
@@ -173,8 +202,10 @@ pub(crate) fn show_revealing(
         ed.viewport.pan += canvas.center() - bounds.center();
         ui.ctx().request_repaint();
     }
-    let connection_error = if !dialog_open {
+    if !dialog_open {
         handle_view_input(ui, &response, ed, canvas);
+    }
+    let connection_error = if editable {
         handle_edit_input(ui, &response, ed, canvas, targets)
     } else {
         None
@@ -182,7 +213,7 @@ pub(crate) fn show_revealing(
     let minimap = show_minimap
         .then(|| minimap::Minimap::interact(ui, ed, canvas, keyboard_enabled))
         .flatten();
-    let nudged = nudge(ui, &response, ed, keyboard_enabled);
+    let nudged = nudge(ui, &response, ed, editable && keyboard_enabled);
     if (traveled || nudged)
         && let Some(at) = ed
             .selection
@@ -220,7 +251,9 @@ pub(crate) fn show_revealing(
         response.hover_pos()
     };
     let idle = ed.drag.is_none();
-    let hovered_port = hover.and_then(|p| port_at(ed, canvas, p, targets.port_radius));
+    let hovered_port = hover
+        .filter(|_| mode != CanvasMode::ReadOnly)
+        .and_then(|p| port_at(ed, canvas, p, targets.port_radius));
     let connection_rejection = hovered_port.and_then(|port| {
         if let Some(reason) = ed.fs.port_spec(port)?.unavailable_reason {
             return Some(ed.connection_reason(ConnectError::PortUnavailable(port, reason)));
@@ -353,7 +386,7 @@ pub(crate) fn show_revealing(
             (distance_to_polyline(p, route) <= STREAM_HIT_DISTANCE).then_some(*id)
         })
     };
-    let secondary = response.secondary_clicked();
+    let secondary = editable && response.secondary_clicked();
     let clicked = response.clicked_by(PointerButton::Primary) || secondary;
     if !dialog_open
         && clicked
@@ -371,7 +404,7 @@ pub(crate) fn show_revealing(
             } else if ed.selection_count() <= 1 {
                 ed.select(None);
             }
-        } else if ui.input(|input| input.modifiers.ctrl || input.modifiers.command) {
+        } else if editable && ui.input(|input| input.modifiers.ctrl || input.modifiers.command) {
             if let Some(target) = target {
                 ed.toggle_selection(target);
             }
@@ -385,7 +418,7 @@ pub(crate) fn show_revealing(
             anchor,
             keyboard: false,
         })
-    } else if keyboard_enabled && context_menu_requested(ui, &response) {
+    } else if editable && keyboard_enabled && context_menu_requested(ui, &response) {
         let anchor = ed
             .selection
             .and_then(|target| selection_position(ed, canvas, target))
@@ -716,7 +749,7 @@ pub(crate) fn show_revealing(
         );
         painter.galley(at, galley, color);
     }
-    if ed.fs.units().next().is_none() {
+    if mode != CanvasMode::ReadOnly && ed.fs.units().next().is_none() {
         let guide = painter.layout(
             "Place a unit or open a flowsheet.\n\
              Drag between ports to connect.\n\

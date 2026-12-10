@@ -150,10 +150,7 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         .click();
     author.run();
     author
-        .get_by_label(&format!(
-            "Run 1 · {} · Flowsheet solve · Completed",
-            flowsheet_project::format_utc(recorded_run.started_at_unix_s)
-        ))
+        .get_by_label_contains(" · Flowsheet solve · Completed")
         .click();
     author.run();
     button(&mut author, "Post Reply");
