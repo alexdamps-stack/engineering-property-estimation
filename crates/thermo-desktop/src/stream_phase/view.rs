@@ -13,6 +13,7 @@ use crate::panels::{
     accessibility_bounds, finish_row, project_section, set_cell_role, show_project_section,
 };
 use crate::symbols::Theme;
+use crate::ui_style::calculated_cell_text;
 use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 pub(crate) fn show(ui: &mut Ui, ed: &mut Editor, id: StreamId, fps: &Fingerprints) {
@@ -329,9 +330,9 @@ fn results_table(ui: &mut Ui, branches: &[&PhaseEnvelope], units: UnitDisplay, t
                     });
                     let cells = [
                         heading,
-                        ui.monospace(&temperature)
+                        ui.label(calculated_cell_text(ui, &temperature, false))
                             .accessible_name(format!("{temperature} {t_unit}")),
-                        ui.monospace(&pressure)
+                        ui.label(calculated_cell_text(ui, &pressure, false))
                             .accessible_name(format!("{pressure} {p_unit}")),
                     ];
                     let row = rows.len();

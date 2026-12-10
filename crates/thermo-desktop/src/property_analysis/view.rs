@@ -14,7 +14,9 @@ use crate::panels::{
     set_cell_role,
 };
 use crate::symbols::Theme;
-use crate::ui_style::{NUMBER_WIDTH, SECTION_SPACE, inspector_grid, section_heading};
+use crate::ui_style::{
+    NUMBER_WIDTH, SECTION_SPACE, calculated_cell_text, inspector_grid, section_heading,
+};
 use crate::units::{Quantity, UnitDisplay, format_quantity};
 
 impl PropertyAnalysis {
@@ -706,7 +708,7 @@ fn results_table(
             let h = units.table_value(units.si_to_display(Quantity::MolarEnthalpy, point.enthalpy()), h_decimals);
             let heading = ui
                 .add(
-                    Label::new(result_text(&temperature, current).monospace())
+                    Label::new(calculated_cell_text(ui, &temperature, !current))
                         .sense(Sense::focusable_noninteractive()),
                 )
                 .accessible_name(format!("Temperature {temperature} {temperature_unit}"));
@@ -729,8 +731,8 @@ fn results_table(
             let cells = [
                 heading,
                 ui.label(phase),
-                ui.label(result_text(&fraction, current).monospace()).accessible_name(fraction_readout),
-                ui.label(result_text(&h, current).monospace())
+                ui.label(calculated_cell_text(ui, &fraction, !current)).accessible_name(fraction_readout),
+                ui.label(calculated_cell_text(ui, &h, !current))
                     .accessible_name(format!("{h} {}", enthalpy.symbol(units))),
             ];
             let row = index + 1;

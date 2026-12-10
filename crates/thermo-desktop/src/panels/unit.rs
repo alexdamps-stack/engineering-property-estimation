@@ -1830,9 +1830,8 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
     let small_size = egui::TextStyle::Small.resolve(ui.style()).size;
     let heading = |ui: &Ui, text| engineering_desktop_style::semibold(ui, text).size(small_size);
     let unit_text = |text| RichText::new(text).small().weak();
-    let number_text = |value: &str| {
-        let text = RichText::new(value).monospace().size(small_size.max(13.0));
-        if stale { text.italics() } else { text }
+    let number_text = |ui: &Ui, value: &str| {
+        ui_style::calculated_cell_text(ui, value, stale).size(small_size.max(13.0))
     };
     let name_width = table
         .names
@@ -1858,7 +1857,7 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
             column
                 .values
                 .iter()
-                .map(|v| text_width(number_text(v)))
+                .map(|v| text_width(number_text(ui, v)))
                 .fold(width, f32::max)
         })
         .collect::<Vec<_>>();
@@ -1929,7 +1928,7 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
                                 |ui| {
                                     ui.set_min_width(width);
                                     let value = &column.values[i];
-                                    let response = ui.add(egui::Label::new(number_text(value)).extend()).accessible_name(format!(
+                                    let response = ui.add(egui::Label::new(number_text(ui, value)).extend()).accessible_name(format!(
                                         "{name}, {}, {value} {}",
                                         column.export_heading, column.unit,
                                     ));

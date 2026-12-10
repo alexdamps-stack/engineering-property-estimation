@@ -3,6 +3,7 @@ use std::path::Path;
 use egui::ScrollArea;
 
 use crate::panels::write_delimited_row;
+use crate::ui_style::calculated_cell_text;
 
 use super::*;
 
@@ -347,13 +348,16 @@ impl Run {
                                     || "Baseline".into(),
                                     |si| display(units, quantity, si),
                                 );
-                                result_cell(ui, number, &input_labels[binding], &value);
+                                result_label(
+                                    ui,
+                                    &value,
+                                    result_name(number, &input_labels[binding], &value),
+                                );
                             }
                             for (output, label) in output_labels.iter().enumerate() {
-                                let value = match point
-                                    .as_ref()
-                                    .and_then(|point| point.outputs.get(output))
-                                {
+                                let result =
+                                    point.as_ref().and_then(|point| point.outputs.get(output));
+                                let value = match result {
                                     Some(Some(value)) => display(
                                         units,
                                         self.manifest.outputs[output].key.quantity(),
@@ -362,7 +366,12 @@ impl Run {
                                     Some(None) => "Unavailable".into(),
                                     None => "—".into(),
                                 };
-                                result_cell(ui, number, label, &value);
+                                let reading = if result.is_some_and(Option::is_some) {
+                                    calculated_cell_text(ui, &value, false)
+                                } else {
+                                    value.as_str().into()
+                                };
+                                result_label(ui, reading, result_name(number, label, &value));
                             }
                             if let Some(point) = point {
                                 ui.push_id(index, |ui| {
@@ -837,16 +846,16 @@ fn display(units: UnitDisplay, quantity: Quantity, si: f64) -> String {
     units.table_scalar(units.si_to_display(quantity, si))
 }
 
-fn result_cell(ui: &mut Ui, point: usize, quantity: &str, value: &str) {
+fn result_name(point: usize, quantity: &str, value: &str) -> String {
     let spoken = if value == "—" {
         "No recorded value"
     } else {
         value
     };
-    result_label(ui, value, format!("Point {point}, {quantity}: {spoken}"));
+    format!("Point {point}, {quantity}: {spoken}")
 }
 
-fn result_label(ui: &mut Ui, text: &str, accessible_text: String) {
+fn result_label(ui: &mut Ui, text: impl Into<egui::WidgetText>, accessible_text: String) {
     let response = ui.label(text);
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_value(accessible_text));

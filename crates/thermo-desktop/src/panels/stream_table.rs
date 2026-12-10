@@ -5,13 +5,17 @@ use eframe::egui::{
     Sense, Ui, UiBuilder,
     accesskit::{Action, NodeId, Role},
 };
-use flowsheet_core::StreamId;
+use engineering_desktop_style::theme::ValueRole;
+use flowsheet_core::{DefaultSpecField, StreamId, UnitSpec};
 
-use super::presentation::{StreamColumn, component_names, fraction_value, stream_columns};
+use super::presentation::{
+    StreamColumn, StreamProperty, component_names, fraction_value, stream_columns,
+};
 use super::status_style;
 use super::stream_rows::StreamRowKey;
 use crate::editor::{Editor, ItemStatus, Selection};
 use crate::symbols::Theme;
+use crate::ui_style::{describe_specified_cell, result_cell_text};
 use crate::units::UnitDisplay;
 #[cfg(test)]
 use crate::units::{format_table_value, table_decimals};
@@ -225,7 +229,21 @@ struct TableRow {
     key: StreamRowKey,
     quantity: String,
     units: &'static str,
-    values: Vec<RichText>,
+    values: Vec<TableCell>,
+}
+
+struct TableCell {
+    text: RichText,
+    role: Option<ValueRole>,
+}
+
+impl TableCell {
+    fn styled(&self, ui: &Ui) -> RichText {
+        self.role.map_or_else(
+            || self.text.clone(),
+            |role| result_cell_text(ui, self.text.text(), role),
+        )
+    }
 }
 
 impl TableRow {
@@ -247,40 +265,55 @@ impl TableRow {
             .iter()
             .zip(numbers)
             .zip(selected)
-            .map(|(((id, c), number), &selected)| match key {
-                StreamRowKey::From | StreamRowKey::To => {
-                    let text = RichText::new(key.endpoint(ed, *id));
-                    if selected {
-                        text.color(theme.numeric_ink)
+            .map(|(((id, c), number), &selected)| {
+                let role = (number.is_some()
+                    && matches!(
+                        c.result.status,
+                        Some(ItemStatus::Solved | ItemStatus::Warning)
+                    ))
+                .then(|| {
+                    if key.is_specified(ed, *id) {
+                        ValueRole::Specified
                     } else {
-                        text
+                        ValueRole::Calculated
                     }
-                }
-                StreamRowKey::Status => c.result.status.map_or_else(
-                    || missing_value(selected, theme),
-                    |status| {
-                        let (glyph, label, color) = status_style(status, theme);
-                        RichText::new(format!("{glyph} {label}")).color(if selected {
-                            theme.numeric_ink
-                        } else {
-                            color
-                        })
-                    },
-                ),
-                _ => match number {
-                    Some(number) => {
-                        let text = units.table_value(number, decimals);
-                        let mut text = RichText::new(text).monospace();
-                        if c.result.status == Some(ItemStatus::Stale) {
-                            text = text.italics().color(theme.stale);
-                        }
+                });
+                let text = match key {
+                    StreamRowKey::From | StreamRowKey::To => {
+                        let text = RichText::new(key.endpoint(ed, *id));
                         if selected {
-                            text = text.color(theme.numeric_ink);
+                            text.color(theme.numeric_ink)
+                        } else {
+                            text
                         }
-                        text
                     }
-                    None => missing_value(selected, theme).monospace(),
-                },
+                    StreamRowKey::Status => c.result.status.map_or_else(
+                        || missing_value(selected, theme),
+                        |status| {
+                            let (glyph, label, color) = status_style(status, theme);
+                            RichText::new(format!("{glyph} {label}")).color(if selected {
+                                theme.numeric_ink
+                            } else {
+                                color
+                            })
+                        },
+                    ),
+                    _ => match number {
+                        Some(number) => {
+                            let text = units.table_value(number, decimals);
+                            let mut text = RichText::new(text).monospace();
+                            if c.result.status == Some(ItemStatus::Stale) {
+                                text = text.italics().color(theme.stale);
+                            }
+                            if selected {
+                                text = text.color(theme.numeric_ink);
+                            }
+                            text
+                        }
+                        None => missing_value(selected, theme).monospace(),
+                    },
+                };
+                TableCell { text, role }
             })
             .collect();
         Self {
@@ -448,7 +481,7 @@ impl ValueColumns<'_> {
                     + 2.0 * ui.spacing().button_padding.x;
                 self.rows
                     .iter()
-                    .map(|row| text_width(ui, row.values[index].clone()))
+                    .map(|row| text_width(ui, row.values[index].styled(ui)))
                     .fold(header, f32::max)
                     .clamp(88.0, 216.0)
                     + 2.0 * CELL_PADDING
@@ -532,12 +565,12 @@ impl ValueColumns<'_> {
             let table_row = row_index + 1;
             let mut responses = Vec::with_capacity(self.cols.len());
             for (col, (_, column)) in self.cols.iter().enumerate() {
-                let text = &row.values[col];
+                let value = &row.values[col];
                 let name = row.key.cell_name(
                     column,
                     &row.quantity,
                     row.units,
-                    text.text(),
+                    value.text.text(),
                     self.solve_failed,
                 );
                 let mut cell_ui = cell_ui(ui, rect_at(table_row, col), row.key.is_numeric());
@@ -548,7 +581,7 @@ impl ValueColumns<'_> {
                 if focus_requested {
                     active = (row_index, col);
                 }
-                let mut label = Label::new(text.clone()).truncate();
+                let mut label = Label::new(value.styled(ui)).truncate();
                 if active == (row_index, col) {
                     label = label.sense(Sense::focusable_noninteractive());
                 }
@@ -568,6 +601,9 @@ impl ValueColumns<'_> {
                     self.reveal(ui, rect_at(table_row, col), false);
                 }
                 set_cell_role(&cell, Role::GridCell, table_row, col + HEADINGS.len());
+                if value.role == Some(ValueRole::Specified) {
+                    describe_specified_cell(ui, &cell, value.text.text());
+                }
                 ui.ctx().accesskit_node_builder(cell.id, |node| {
                     node.set_label(name);
                     node.set_labelled_by(vec![
@@ -602,6 +638,36 @@ impl ValueColumns<'_> {
 }
 
 impl StreamRowKey {
+    fn is_specified(&self, ed: &Editor, id: StreamId) -> bool {
+        let stream = ed.fs.stream(id).expect("listed stream");
+        let Some(unit) = ed.fs.unit(stream.from.unit) else {
+            return false;
+        };
+        use StreamProperty::{MolarFlow, Pressure, Temperature};
+        match (&unit.spec, self) {
+            (UnitSpec::Feed { temperature_k, .. }, Self::Property(Temperature)) => {
+                temperature_k.is_some()
+            }
+            (UnitSpec::Feed { pressure_pa, .. }, Self::Property(Pressure)) => pressure_pa.is_some(),
+            (
+                UnitSpec::Feed {
+                    molar_flow_mol_s, ..
+                },
+                Self::Property(MolarFlow),
+            ) => molar_flow_mol_s.is_some(),
+            (UnitSpec::ParticleFeed(feed), Self::Property(Temperature)) => {
+                feed.carrier_temperature_k.is_some()
+            }
+            (UnitSpec::ParticleFeed(feed), Self::Property(Pressure)) => feed.pressure_pa.is_some(),
+            (UnitSpec::ParticleFeed(_), Self::Property(MolarFlow)) => true,
+            (UnitSpec::Feed { .. } | UnitSpec::ParticleFeed(_), Self::Fraction(_)) => {
+                ed.feeds.contains_key(&unit.id)
+                    && !unit.default_spec_fields.contains(&DefaultSpecField::FeedComposition)
+            }
+            _ => false,
+        }
+    }
+
     fn unit(&self, units: UnitDisplay) -> &'static str {
         match self {
             Self::From | Self::To | Self::Status => "",

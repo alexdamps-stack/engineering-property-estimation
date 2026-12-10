@@ -446,7 +446,16 @@ fn energy_stream_properties(
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label("Duty (positive along stream)");
-                result_value(ui, duty_text(r.duty_w, u), stale);
+                let text = duty_text(r.duty_w, u);
+                if stale {
+                    result_value(ui, text, true);
+                } else {
+                    super::energy::energy_value(
+                        ui,
+                        &text,
+                        super::energy::duty_is_specified(ed, stream),
+                    );
+                }
                 ui.end_row();
             });
     });

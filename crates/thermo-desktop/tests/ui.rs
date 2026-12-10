@@ -1049,7 +1049,14 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
         duty.accesskit_node().data().description(),
         Some("Duty in kW. Positive in the stream direction, from source to destination.")
     );
-    results.get_by_label("5.0000");
+    assert_eq!(
+        results
+            .get_by_label("5.0000")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Specified")
+    );
     results.get_by_label_contains("Solved");
     for (figures, expected) in [("3", "5,00"), ("8", "5,0000000")] {
         open_units_preferences(&mut h);
@@ -1169,7 +1176,20 @@ fn required_energy_connection_can_be_solved_and_labelled_with_a_utility() {
     h.get_by_label("Quality (kg vapor/kg fluid)");
     h.get_by_label_contains("Utility mass rate ·");
     h.get_by_label("Absolute pressure (bar(a))");
-    h.get_by_label("3,0000000");
+    assert_eq!(
+        h.get_by_label("3,0000000")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Specified")
+    );
+    assert_eq!(
+        h.get_by_label("0,90000000")
+            .accesskit_node()
+            .data()
+            .description(),
+        Some("Specified")
+    );
     for (figures, pressure) in [("3", "3,00"), ("8", "3,0000000")] {
         open_units_preferences(&mut h);
         choose_preference(&mut h, "Result table significant figures", figures);
@@ -11237,6 +11257,7 @@ fn virtual_stream_palette_form_and_results() {
 
 #[test]
 fn set_links_are_selected_and_solved_from_the_properties_panel() {
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::units::simple_logical::{
         SetSource, SetSpec, SetStreamProperty, SetTarget, SetTargetField,
     };
@@ -11269,6 +11290,11 @@ fn set_links_are_selected_and_solved_from_the_properties_panel() {
             (feed, stream)
         });
     ed.fs.rename_stream(source, "Temperature reference");
+    ed.fs.rename_stream(output, "Linked feed");
+    ed.fs.set_default_spec_fields(
+        target,
+        &[flowsheet_core::DefaultSpecField::FeedComposition],
+    );
     let target_name = ed.fs.unit(target).unwrap().name.clone();
     let link = ed.add_unit_at(UnitKind::Set, egui::pos2(140.0, 80.0));
     let mut h = harness(app, egui::Theme::Dark);
@@ -11308,6 +11334,23 @@ fn set_links_are_selected_and_solved_from_the_properties_panel() {
     h.state_mut().editor_mut().selection = Some(Selection::Unit(target));
     h.run();
     h.get_by_label("Linked temperature");
+    h.get_by_label("Stream table").click();
+    h.run();
+    for (stream, property, role) in [
+        ("Temperature reference", "Temperature", Some("Specified")),
+        ("Linked feed", "Temperature", None),
+        ("Temperature reference", "Mole fraction of methane", Some("Specified")),
+        ("Linked feed", "Mole fraction of methane", None),
+    ] {
+        let name = format!("Stream {stream}, {property}, ");
+        assert_eq!(
+            h.get_by_label_contains(&name)
+                .accesskit_node()
+                .data()
+                .description(),
+            role
+        );
+    }
 }
 
 #[test]
@@ -18565,9 +18608,112 @@ fn stream_table_exposes_rows_headers_and_keyboard_navigation() {
             })
             .expect("visible stream reading")
     };
-    assert!((rendered_right(temp, "330.00") - rendered_right(pressure, "5.0000e6")).abs() <= 2.0);
+    assert!((rendered_right(temp, "▸330.00") - rendered_right(pressure, "▸5.0000e6")).abs() <= 2.0);
     h.get_by_role_and_label(Role::GridCell, "K");
     h.get_by_role_and_label(Role::GridCell, "Pa(a)");
+}
+
+#[test]
+fn stream_table_marks_values_from_feed_specs_in_every_theme() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::{ThemePreset, ValueRole};
+
+    for preset in ThemePreset::ALL {
+        let mut app = FlowsheetApp::with_demonstration();
+        solve_now(&mut app);
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{preset:?}"),
+        )]));
+        let mut h = harness(
+            app.with_saved_workspace_layout(Some(&storage)),
+            preset.base(),
+        );
+        h.get_by_label("Stream table").click();
+        h.run();
+        h.get_by_role_and_label(Role::ColumnHeader, "A").click();
+        h.run();
+
+        for (stream, role) in [("A", ValueRole::Specified), ("mix", ValueRole::Calculated)] {
+            for quantity in [
+                "Temperature",
+                "Pressure",
+                "Free-carrier molar flow",
+                "Mole fraction of methane",
+                "Total mass flow",
+            ] {
+                let name = format!("Stream {stream}, {quantity}, ");
+                let cell = h.get_by_label_contains(&name);
+                let node = cell.accesskit_node();
+                assert_eq!(
+                    node.data().description(),
+                    (role == ValueRole::Specified && quantity != "Total mass flow")
+                        .then_some("Specified"),
+                    "{preset:?}, {stream}, {quantity}"
+                );
+                assert!(node.data().value().is_none_or(|value| !value.contains('▸')));
+            }
+            let name = format!("Stream {stream}, Temperature, ");
+            let cell = h.get_by_label_contains(&name);
+            let rect = cell.rect();
+            let mut visuals = preset.base().default_visuals();
+            let ink = preset.style(&mut visuals).value_colors(role).ink;
+            let background = if stream == "A" {
+                visuals.selection.bg_fill
+            } else {
+                visuals.panel_fill
+            };
+            assert!(
+                engineering_desktop_style::theme::contrast_ratio(ink, background) >= 4.5,
+                "{preset:?}, {stream}, {role:?}"
+            );
+            assert!(
+                h.output().shapes.iter().any(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return false;
+                    };
+                    rect.contains(text.visual_bounding_rect().center())
+                        && text.galley.text().starts_with('▸') == (role == ValueRole::Specified)
+                        && text
+                            .galley
+                            .job
+                            .sections
+                            .iter()
+                            .any(|section| section.format.color == ink)
+                }),
+                "{preset:?}, {stream}, {role:?}"
+            );
+        }
+
+        let ed = h.state_mut().editor_mut();
+        let feed = ed
+            .fs
+            .material_streams()
+            .find(|stream| stream.name == "A")
+            .unwrap()
+            .from
+            .unit;
+        let UnitSpec::Feed {
+            pressure_pa,
+            molar_flow_mol_s,
+            ..
+        } = ed.fs.unit(feed).unwrap().spec
+        else {
+            panic!("expected feed");
+        };
+        ed.fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(331.0),
+                pressure_pa,
+                molar_flow_mol_s,
+            },
+        );
+        h.run();
+        let stale = h.get_by_label_contains("Stream A, Temperature, 56.850 °C. Stale result");
+        assert_eq!(stale.accesskit_node().data().description(), None);
+    }
 }
 
 #[test]
@@ -20310,6 +20456,22 @@ fn snapshot_semantic_states_dark() {
     snapshot_semantic_states(egui::Theme::Dark, "dark");
 }
 
+#[test]
+fn snapshot_semantic_stream_table_high_contrast() {
+    use engineering_desktop_style::theme::ThemePreset;
+
+    let preset = ThemePreset::HighContrast;
+    let storage = LayoutStorage(BTreeMap::from([(
+        "desktop_theme_v1".into(),
+        format!("{preset:?}"),
+    )]));
+    let mut h = harness(
+        semantic_states_app().with_saved_workspace_layout(Some(&storage)),
+        preset.base(),
+    );
+    snapshot_semantic_stream_table(&mut h, "high_contrast");
+}
+
 fn snapshot_semantic_states(theme: egui::Theme, name: &str) {
     let mut h = harness(semantic_states_app(), theme);
     h.get_by_label_contains("Solve failed:").focus();
@@ -20317,12 +20479,6 @@ fn snapshot_semantic_states(theme: egui::Theme, name: &str) {
     assert!(h.get_by_label_contains("Solve failed:").is_focused());
     check_snapshot(&mut h, &format!("semantic_messages_{name}"));
 
-    h.get_by_label("Stream table").click();
-    h.run();
-    let failed_cell = "Stream expand, Temperature, ";
-    h.get_by_label_contains(failed_cell).focus();
-    h.run();
-    assert!(h.get_by_label_contains(failed_cell).is_focused());
     // The light table has more isolated glyph edge differences between
     // Windows CI and Mesa than the snapshot budget allows.
     let table_theme = if cfg!(windows) && theme == egui::Theme::Light {
@@ -20330,7 +20486,24 @@ fn snapshot_semantic_states(theme: egui::Theme, name: &str) {
     } else {
         name
     };
-    check_snapshot(&mut h, &format!("semantic_stream_table_{table_theme}"));
+    snapshot_semantic_stream_table(&mut h, table_theme);
+}
+
+fn snapshot_semantic_stream_table(h: &mut Harness<FlowsheetApp>, theme: &str) {
+    h.get_by_label("Stream table").click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::Splitter, "Results height")
+        .focus();
+    h.run();
+    for _ in 0..8 {
+        key(h, Key::ArrowUp);
+    }
+    let failed_cell = "Stream expand, Temperature, ";
+    h.get_by_label_contains(failed_cell).focus();
+    h.event(Event::PointerGone);
+    h.run();
+    assert!(h.get_by_label_contains(failed_cell).is_focused());
+    check_snapshot(h, &format!("semantic_stream_table_{theme}"));
 }
 
 /// Framework evaluation (#52): CPU time per frame of the whole window with a

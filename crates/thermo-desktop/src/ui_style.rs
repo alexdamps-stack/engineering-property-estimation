@@ -1,11 +1,12 @@
 //! Shared egui typography and dimensions for the desktop controls.
 
 use eframe::egui::{
-    Align, AsIdSalt, Color32, FontFamily, Grid, Layout, RichText, Stroke, Style, TextStyle, Ui,
-    WidgetText,
+    Align, AsIdSalt, Color32, FontFamily, Grid, Layout, Response, RichText, Stroke, Style,
+    TextStyle, Ui, WidgetText,
     text::{LayoutJob, TextFormat},
     vec2,
 };
+use engineering_desktop_style::{theme::ValueRole, value_text};
 
 pub(crate) const PANEL_TOP_SPACE: f32 = 6.0;
 pub(crate) const SECTION_SPACE: f32 = 8.0;
@@ -13,6 +14,30 @@ pub(crate) const NUMBER_WIDTH: f32 = 90.0;
 pub(crate) const NARROW_INSPECTOR_WIDTH: f32 = 260.0;
 
 pub(crate) use engineering_desktop_style::{density, install, short_workspace};
+
+/// Numeric results use the value-role ink and weight without field borders.
+pub(crate) fn result_cell_text(ui: &Ui, value: &str, role: ValueRole) -> RichText {
+    let text = if role == ValueRole::Specified {
+        format!("▸{value}")
+    } else {
+        value.to_owned()
+    };
+    value_text(ui, text, role)
+}
+
+pub(crate) fn describe_specified_cell(ui: &Ui, response: &Response, value: &str) {
+    engineering_desktop_style::fields::describe(ui, response, ValueRole::Specified, None);
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_value(value));
+}
+
+pub(crate) fn calculated_cell_text(ui: &Ui, value: &str, stale: bool) -> RichText {
+    if stale {
+        RichText::new(value).monospace().italics()
+    } else {
+        result_cell_text(ui, value, ValueRole::Calculated)
+    }
+}
 
 /// Give a catalog a scrollable body while reserving space for its footer.
 pub(crate) fn catalog_dialog_body(ui: &mut Ui, title: &str) -> eframe::egui::ScrollArea {
