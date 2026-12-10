@@ -2,12 +2,12 @@
 
 pub(super) mod cooler_sizing;
 
-use eframe::egui::{self, RichText, ScrollArea, Ui, accesskit::Role};
+use eframe::egui::{self, Response, RichText, ScrollArea, Ui, accesskit::Role};
 use engineering_desktop_style::theme::ValueRole;
-use flowsheet_core::{StreamId, UtilityService};
+use flowsheet_core::{EnergySourceDuty, Stream, StreamId, ThermalSpec, UnitSpec, UtilityService};
 use flowsheet_project::{
     EnergyStreamResult, Fingerprints, UtilityAssignment, UtilityMassBasis, UtilityPhase,
-    evaluate_utility, required_utility_package,
+    UtilityState, evaluate_utility, required_utility_package,
 };
 
 use super::stream::endpoint;
@@ -16,7 +16,7 @@ use crate::app::commands::{CommandId, Workbench};
 use crate::dropdown::{dropdown, value_dropdown};
 use crate::editor::{Editor, FeedbackAction, ItemStatus, Selection};
 use crate::symbols::Theme;
-use crate::ui_style::section_heading;
+use crate::ui_style::{describe_specified_cell, result_cell_text, section_heading};
 use crate::units::{Quantity, UnitDisplay};
 
 fn service_label(service: Option<UtilityService>) -> &'static str {
@@ -182,28 +182,30 @@ pub(super) fn utility_results(
             ui.strong("Supply");
             ui.strong("Return");
             ui.end_row();
-            let mut row = |label: &str, values: [&str; 2]| {
-                ui.label(label);
-                ui.label(values[0]);
-                ui.label(values[1]);
-                ui.end_row();
-            };
             let endpoints = [result.supply, result.return_state];
-            row(
-                "Phase",
-                endpoints.map(|state| match state.phase {
+            let conditions = [profile.supply, profile.return_state];
+            ui.label("Phase");
+            for state in endpoints {
+                ui.label(match state.phase {
                     UtilityPhase::Liquid => "Liquid",
                     UtilityPhase::WetSteam => "Wet steam",
                     UtilityPhase::Vapor => "Vapor",
-                }),
-            );
-            let mut state_row = |label: &str, values: [Option<f64>; 2]| {
-                let decimals = units.table_decimals(values.into_iter().flatten());
-                let [supply, return_state] = values.map(|value| {
-                    value.map_or_else(|| "—".into(), |v| units.table_value(v, decimals))
                 });
-                row(label, [&supply, &return_state]);
+            }
+            ui.end_row();
+            let mut state_row = |label: &str, values: [Option<f64>; 2], specified: [bool; 2]| {
+                let decimals = units.table_decimals(values.into_iter().flatten());
+                ui.label(label);
+                for (value, specified) in values.into_iter().zip(specified) {
+                    if let Some(value) = value {
+                        energy_value(ui, &units.table_value(value, decimals), specified);
+                    } else {
+                        ui.label("—");
+                    }
+                }
+                ui.end_row();
             };
+            use UtilityState::*;
             for (label, quantity, si) in [
                 (
                     "Temperature",
@@ -219,20 +221,34 @@ pub(super) fn utility_results(
                 state_row(
                     &format!("{label} ({})", units.symbol(quantity)),
                     si.map(|value| Some(units.si_to_display(quantity, value))),
+                    conditions.map(|condition| match quantity {
+                        Quantity::Temperature => matches!(
+                            condition,
+                            TemperaturePressure { .. }
+                                | SuperheatedSteam { .. }
+                                | HumidAir { .. }
+                                | HumidAirCoolingReturn { .. }
+                        ),
+                        Quantity::Pressure => !matches!(condition, HumidAirCoolingReturn { .. }),
+                        _ => false,
+                    }),
                 );
             }
             state_row(
                 &format!("Enthalpy (J/{mass})"),
                 endpoints.map(|state| Some(state.enthalpy.value())),
+                [false; 2],
             );
             state_row(
                 "Density (kg/m³)",
                 endpoints.map(|state| Some(state.density_kg_m3)),
+                [false; 2],
             );
             if endpoints.iter().any(|state| state.cp_j_kg_k.is_some()) {
                 state_row(
                     &format!("Heat capacity (J/({mass}·K))"),
                     endpoints.map(|state| state.cp_j_kg_k),
+                    [false; 2],
                 );
             }
             if endpoints
@@ -242,12 +258,14 @@ pub(super) fn utility_results(
                 state_row(
                     "Quality (kg vapor/kg fluid)",
                     endpoints.map(|state| state.quality_mass_fraction),
+                    conditions.map(|condition| matches!(condition, WetSteam { .. })),
                 );
             }
             if result.supply.humidity_ratio_kg_kg_dry_air.is_some() {
                 state_row(
                     "Humidity ratio (kg water/kg dry air)",
                     endpoints.map(|state| state.humidity_ratio_kg_kg_dry_air),
+                    conditions.map(|condition| matches!(condition, HumidAir { .. })),
                 );
             }
         });
@@ -325,8 +343,40 @@ struct EnergyRow {
     id: StreamId,
     labels: [String; 5],
     duty: Option<f64>,
+    specified_duty: bool,
     status: ItemStatus,
     diagnostic: Option<String>,
+}
+
+pub(super) fn energy_value(ui: &mut Ui, value: &str, specified: bool) -> Response {
+    let role = if specified {
+        ValueRole::Specified
+    } else {
+        ValueRole::Calculated
+    };
+    let response = ui
+        .label(result_cell_text(ui, value, role))
+        .accessible_name(value);
+    if specified {
+        describe_specified_cell(ui, &response, value);
+    }
+    response
+}
+
+pub(super) fn duty_is_specified(ed: &Editor, stream: &Stream) -> bool {
+    [stream.from, stream.to].into_iter().any(|port| {
+        ed.fs.unit(port.unit).is_some_and(|unit| {
+            matches!(
+                unit.spec,
+                UnitSpec::EnergySource {
+                    duty: EnergySourceDuty::Specified(Some(_))
+                } | UnitSpec::HeatExchange {
+                    thermal: ThermalSpec::Duty(Some(_)),
+                    ..
+                }
+            )
+        })
+    })
 }
 
 fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
@@ -352,6 +402,7 @@ fn energy_rows(ed: &mut Editor) -> Vec<EnergyRow> {
                     profile.to_owned(),
                 ],
                 duty: result.energy.map(|energy| energy.duty_w),
+                specified_duty: duty_is_specified(ed, stream),
                 status: result.status.unwrap_or(ItemStatus::Ready),
                 diagnostic: result.diagnostic.map(str::to_owned),
             }
@@ -445,23 +496,26 @@ pub(super) fn energy_streams(ui: &mut Ui, ed: &mut Editor, reveal_selection: boo
                             activated = Some(item);
                         }
                         let (glyph, label, color) = status_style(status, &theme);
-                        let value = stream.duty.map_or_else(
-                            || RichText::new("—"),
-                            |duty| {
-                                let shown = units.si_to_display(Quantity::Duty, duty);
-                                let text = units.table_value(shown, duty_decimals);
-                                if status == ItemStatus::Stale {
-                                    RichText::new(format!("{text} (stale)")).italics()
-                                } else {
-                                    RichText::new(text)
-                                }
-                            },
-                        );
                         let source = ui.label(from).accessible_name(from);
                         let destination = ui.label(to).accessible_name(to);
                         let service = ui.label(service).accessible_name(service);
                         let profile = ui.label(profile).accessible_name(profile);
-                        let duty = ui.label(value.clone()).accessible_name(value.text());
+                        let duty = if let Some(duty) = stream.duty {
+                            let shown = units.si_to_display(Quantity::Duty, duty);
+                            let text = units.table_value(shown, duty_decimals);
+                            match status {
+                                ItemStatus::Stale => {
+                                    let text = format!("{text} (stale)");
+                                    ui.label(RichText::new(&text).italics()).accessible_name(text)
+                                }
+                                ItemStatus::Solved | ItemStatus::Warning => {
+                                    energy_value(ui, &text, stream.specified_duty)
+                                }
+                                _ => ui.label(&text).accessible_name(text),
+                            }
+                        } else {
+                            ui.label("—").accessible_name("—")
+                        };
                         let status_cell = ui.colored_label(color, format!("{glyph} {label}"));
                         let status_cell = if let Some(reason) = &stream.diagnostic {
                             let text = format!("{label}. {reason}");
