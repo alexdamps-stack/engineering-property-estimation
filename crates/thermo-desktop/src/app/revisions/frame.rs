@@ -117,7 +117,7 @@ impl RevisionDialog {
             Screen::History => None,
             Screen::Runs(revision) => self.runs(ui, app, revision),
             Screen::Review(number) => self.feedback.show(ui, app, number),
-            Screen::Compare(_) | Screen::CompareSaved(..) => self.compare(ui, app),
+            Screen::Compare(pair) => self.compare(ui, app, pair),
             Screen::Save | Screen::Issue(_) | Screen::Restore(_) | Screen::SaveRun => {
                 self.form(ui, app);
                 None

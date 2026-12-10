@@ -21,6 +21,7 @@ mod review_ui;
 mod runs;
 mod trial;
 
+use compare::Comparison;
 use history::default_revision;
 use trial::TrialMode;
 
@@ -51,6 +52,7 @@ pub(super) struct RevisionDialog {
     entering: bool,
     selected: Option<u64>,
     changes: Vec<RevisionChange>,
+    change_filter: String,
     actor: String,
     reason: String,
     message: Option<ProjectFeedback>,
@@ -64,8 +66,7 @@ pub(super) struct RevisionDialog {
 enum Screen {
     Save,
     History,
-    Compare(u64),
-    CompareSaved(u64, u64),
+    Compare(Comparison),
     Issue(u64),
     Restore(u64),
     Review(u64),
@@ -78,8 +79,7 @@ impl Screen {
         match self {
             Self::Save => "Save Revision",
             Self::History => "Revision History",
-            Self::Compare(_) => "Compare with Current Draft",
-            Self::CompareSaved(..) => "Compare Saved Revisions",
+            Self::Compare(pair) => pair.title(),
             Self::Issue(_) => "Issue Revision",
             Self::Restore(_) => "Restore as New Revision",
             Self::Review(_) => "Revision Feedback",
@@ -100,6 +100,7 @@ enum Action {
     Refresh,
     Compare(u64),
     CompareSaved(u64, u64),
+    SetComparison(Comparison),
     Issue(u64),
     Restore(u64),
     Review(u64),
@@ -327,6 +328,7 @@ impl FlowsheetApp {
             entering: true,
             selected: self.observed_history().ok().and_then(default_revision),
             changes: Vec::new(),
+            change_filter: String::new(),
             actor: String::new(),
             reason: String::new(),
             message: None,
@@ -370,14 +372,14 @@ impl FlowsheetApp {
                 view.runs.clear();
                 view.runs = self.recorded_runs()?;
             }
-            Action::CompareSaved(before, after) => {
-                let store = self.revision_store()?;
-                let load = |number| store.load_revision(number).map_err(|e| e.to_string());
-                let changes = compare_projects(&load(before)?, &load(after)?);
-                view.switch_to(Screen::CompareSaved(before, after));
-                view.changes = changes;
+            Action::CompareSaved(first, second) => {
+                self.set_comparison(view, Comparison::saved(first, second))?;
             }
-            Action::Compare(number) | Action::Restore(number) => {
+            Action::Compare(number) => {
+                self.set_comparison(view, Comparison::draft(number))?;
+            }
+            Action::SetComparison(pair) => self.set_comparison(view, pair)?,
+            Action::Restore(number) => {
                 let revision = self
                     .revision_store()?
                     .load_revision(number)
@@ -386,13 +388,8 @@ impl FlowsheetApp {
                     .editor
                     .to_project()
                     .ok_or("The current draft has no property package.")?;
-                if matches!(action, Action::Restore(_)) {
-                    view.switch_to(Screen::Restore(number));
-                    view.changes = compare_projects(&draft, &revision);
-                } else {
-                    view.switch_to(Screen::Compare(number));
-                    view.changes = compare_projects(&revision, &draft);
-                }
+                view.switch_to(Screen::Restore(number));
+                view.changes = compare_projects(&draft, &revision);
             }
             Action::Trial(number, mode) => {
                 let project = self
@@ -554,11 +551,9 @@ impl FlowsheetApp {
                 view.selected = Some(record.number);
                 format!("Saved inputs as revision {}.", record.number)
             }
-            Screen::History
-            | Screen::Compare(_)
-            | Screen::CompareSaved(..)
-            | Screen::Runs(_)
-            | Screen::Review(_) => return Ok(()),
+            Screen::History | Screen::Compare(_) | Screen::Runs(_) | Screen::Review(_) => {
+                return Ok(());
+            }
         };
         view.switch_to(Screen::History);
         view.message = Some(ProjectFeedback {
@@ -580,6 +575,12 @@ impl FlowsheetApp {
 
 impl RevisionDialog {
     fn switch_to(&mut self, screen: Screen) {
+        if !matches!(
+            (self.screen, screen),
+            (Screen::Compare(_), Screen::Compare(_))
+        ) {
+            self.change_filter.clear();
+        }
         self.screen = screen;
         self.reason.clear();
         self.cited_run = None;

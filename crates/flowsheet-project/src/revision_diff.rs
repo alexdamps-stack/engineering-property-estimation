@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flowsheet_core::{PortRef, Stream, Unit};
+use flowsheet_core::{PortMedium, PortRef, Stream, Unit};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -23,6 +23,50 @@ pub struct RevisionChange {
     /// JSON Pointer relative to the identified object, including diff-only
     /// fields such as `/presence` and `/canvas_position`.
     pub field_path: String,
+    pub kind: RevisionChangeKind,
+    /// Name and type for an object added to or removed from the project.
+    present_object: Option<String>,
+    structured_values: [Option<Value>; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionChangeKind {
+    Added,
+    Removed,
+    Changed,
+}
+
+impl RevisionChangeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Added => "Added",
+            Self::Removed => "Removed",
+            Self::Changed => "Changed",
+        }
+    }
+
+    fn from_presence(before: bool, after: bool) -> Self {
+        match (before, after) {
+            (false, true) => Self::Added,
+            (true, false) => Self::Removed,
+            _ => Self::Changed,
+        }
+    }
+}
+
+impl RevisionChange {
+    pub fn presence_label(&self) -> Option<String> {
+        Some(format!(
+            "{}: {}",
+            self.kind.label(),
+            self.present_object.as_ref()?
+        ))
+    }
+
+    /// Numbers and compound records used to display quantities in local units.
+    pub fn structured_values(&self) -> [Option<&Value>; 2] {
+        self.structured_values.each_ref().map(Option::as_ref)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +125,7 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
                 Target(identity, &object),
                 left.map(|u| u.name.as_str()),
                 right.map(|u| u.name.as_str()),
+                left.or(right).map(|u| u.kind.label()).unwrap_or("Unit"),
             ),
         }
     }
@@ -97,6 +142,15 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
         let right = after.flowsheet.stream(id);
         let object = format!("Stream {}", id.0);
         let identity = ReviewObject::Stream(id.0);
+        let stream_kind = || match after
+            .flowsheet
+            .stream_medium(id)
+            .or_else(|| before.flowsheet.stream_medium(id))
+        {
+            Some(PortMedium::Material) => "Material stream",
+            Some(PortMedium::Energy) => "Energy stream",
+            None => "Stream",
+        };
         match (left, right) {
             (Some(left), Some(right)) => changes.stream(
                 Target(identity, &format!("{object} ({})", right.name)),
@@ -109,6 +163,7 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
                 Target(identity, &object),
                 left.map(|s| s.name.as_str()),
                 right.map(|s| s.name.as_str()),
+                stream_kind(),
             ),
         }
     }
@@ -133,7 +188,14 @@ pub fn compare_projects(before: &Project, after: &Project) -> Vec<RevisionChange
 struct Changes(Vec<RevisionChange>);
 
 impl Changes {
-    fn push(&mut self, target: Target<'_>, field: &str, path: &str, before: String, after: String) {
+    fn push(
+        &mut self,
+        target: Target<'_>,
+        field: &str,
+        path: &str,
+        before: String,
+        after: String,
+    ) -> Option<&mut RevisionChange> {
         if before != after {
             self.0.push(RevisionChange {
                 object: target.1.into(),
@@ -142,18 +204,34 @@ impl Changes {
                 after,
                 identity: target.0,
                 field_path: path.into(),
+                kind: RevisionChangeKind::Changed,
+                present_object: None,
+                structured_values: [None, None],
             });
+            return self.0.last_mut();
         }
+        None
     }
 
-    fn presence(&mut self, target: Target<'_>, before: Option<&str>, after: Option<&str>) {
-        self.push(
+    fn presence(
+        &mut self,
+        target: Target<'_>,
+        before: Option<&str>,
+        after: Option<&str>,
+        object_type: &str,
+    ) {
+        if let Some(change) = self.push(
             target,
             "Presence",
             "/presence",
             before.map_or_else(|| "Absent".into(), |name| format!("Present ({name})")),
             after.map_or_else(|| "Absent".into(), |name| format!("Present ({name})")),
-        );
+        ) {
+            change.kind = RevisionChangeKind::from_presence(before.is_some(), after.is_some());
+            change.present_object = before
+                .or(after)
+                .map(|name| format!("{name} ({object_type})"));
+        }
     }
 
     fn unit(
@@ -165,14 +243,14 @@ impl Changes {
         after: &Project,
     ) {
         let id = left.id;
-        self.push(
+        let _ = self.push(
             target,
             "Name",
             "/name",
             left.name.clone(),
             right.name.clone(),
         );
-        self.push(
+        let _ = self.push(
             target,
             "Kind",
             "/kind",
@@ -248,7 +326,9 @@ impl Changes {
             Some([x, y]) => format!("({x}, {y})"),
             None => "Unset".into(),
         };
-        self.push(target, field, path, text(before), text(after));
+        if let Some(change) = self.push(target, field, path, text(before), text(after)) {
+            change.kind = RevisionChangeKind::from_presence(before.is_some(), after.is_some());
+        }
     }
 
     fn stream(
@@ -259,7 +339,7 @@ impl Changes {
         before: &Project,
         after: &Project,
     ) {
-        self.push(
+        let _ = self.push(
             target,
             "Name",
             "/name",
@@ -271,7 +351,7 @@ impl Changes {
             ("To", "/to", left.to, right.to),
         ] {
             if left != right {
-                self.push(
+                let _ = self.push(
                     target,
                     field,
                     path,
@@ -346,6 +426,11 @@ impl Changes {
                 target,
                 left.and_then(|r| r["name"].as_str()),
                 right.and_then(|r| r["name"].as_str()),
+                if group == "sets" {
+                    "Reaction set"
+                } else {
+                    "Reaction"
+                },
             );
         }
     }
@@ -403,11 +488,21 @@ impl Changes {
             _ => {
                 let before_text = text(before);
                 let after_text = text(after);
-                if before_text == after_text {
+                let change = if before_text == after_text {
                     // A stored string can read the same as an unset value or number.
-                    self.push(target, field, path, quoted_text(before), quoted_text(after));
+                    self.push(target, field, path, quoted_text(before), quoted_text(after))
                 } else {
-                    self.push(target, field, path, before_text, after_text);
+                    self.push(target, field, path, before_text, after_text)
+                };
+                if let Some(change) = change {
+                    let present = |value: Option<&Value>| value.is_some_and(|v| !v.is_null());
+                    change.kind =
+                        RevisionChangeKind::from_presence(present(before), present(after));
+                    change.structured_values = [before, after].map(|value| {
+                        value
+                            .filter(|v| v.is_number() || v.is_object() || v.is_array())
+                            .cloned()
+                    });
                 }
             }
         }
@@ -448,6 +543,24 @@ fn quoted_text(value: Option<&Value>) -> String {
 mod tests {
     use super::*;
     use crate::{PackageChoice, demonstration};
+
+    #[test]
+    fn object_presence_has_one_directional_label_without_changing_the_anchor() {
+        let before = demonstration(PackageChoice::PengRobinson);
+        let mut after = before.clone();
+        let id = after.flowsheet.add_unit(flowsheet_core::UnitKind::Product);
+        after.flowsheet.rename_unit(id, "Product 3");
+        for (from, to, label) in [
+            (&before, &after, "Added: Product 3 (Product)"),
+            (&after, &before, "Removed: Product 3 (Product)"),
+        ] {
+            let changes = compare_projects(from, to);
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].identity, ReviewObject::Unit(id.0));
+            assert_eq!(changes[0].field_path, "/presence");
+            assert_eq!(changes[0].presence_label().as_deref(), Some(label));
+        }
+    }
 
     #[test]
     fn change_anchors_retain_unit_identity_across_rename_and_removal() {
