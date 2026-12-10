@@ -1080,8 +1080,9 @@ impl Drop for DirectoryClaims {
 
 #[cfg(windows)]
 fn publish_directory(source: &Path, destination: &Path) -> io::Result<()> {
-    // Windows directory renames fail when a destination already exists.
-    fs::rename(source, destination)
+    // Use MoveFileExW without replacement so a directory created during
+    // restore stays intact, even when it is empty.
+    atomicwrites::move_atomic(source, destination)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
