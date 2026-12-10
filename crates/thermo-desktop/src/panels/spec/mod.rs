@@ -477,7 +477,14 @@ fn named_choice(
                 node.set_labelled_by(vec![caption.id.accesskit_id()]);
             });
             for (i, text) in options.iter().enumerate() {
-                let radio = ui.radio_value(&mut picked, i, *text);
+                let radio = if i == picked {
+                    use engineering_desktop_style::{fields, semibold, theme::ValueRole};
+                    let radio = ui.radio_value(&mut picked, i, semibold(ui, *text));
+                    fields::describe(ui, &radio, ValueRole::Specified, None);
+                    radio
+                } else {
+                    ui.radio_value(&mut picked, i, *text)
+                };
                 if radio.gained_focus() {
                     ui.scroll_to_rect_animation(
                         radio.rect.union(caption.rect),
@@ -507,9 +514,12 @@ fn section_row(ui: &mut Ui, title: &str, ink: Color32) {
 fn spec_input(ui: &mut Ui, input: DragValue<'_>, label: Id) -> (Response, bool) {
     let id = ui.next_auto_id();
     let editing = ui.memory(|mem| mem.has_focus(id));
-    let response = ui
-        .add(input.clamp_existing_to_range(false))
-        .labelled_by(label);
+    let response = engineering_desktop_style::fields::field(
+        ui,
+        engineering_desktop_style::theme::ValueRole::Specified,
+        |ui| ui.add(input.clamp_existing_to_range(false)),
+    )
+    .labelled_by(label);
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
@@ -543,7 +553,7 @@ pub(super) fn quantity_input(
 }
 
 /// An optional SI value edited in display units. Unset values are
-/// highlighted and offer an "Enter value" button.
+/// shown as a required field that opens a draft when activated.
 pub(super) fn opt_field(
     ui: &mut Ui,
     label: &str,
@@ -640,7 +650,8 @@ fn optional_field_impl(
     (required, initial_si): (bool, Option<f64>),
     scope: Option<&str>,
 ) {
-    let caption = ui.label(label);
+    use engineering_desktop_style::{fields, theme::ValueRole};
+    let caption = quantity_edit::caption(ui, label);
     let name = scope.unwrap_or(label);
     let record = |ui: &Ui, response: Response| {
         FieldLookup::record(ui, name, &response);
@@ -652,6 +663,11 @@ fn optional_field_impl(
     let draft_id = caption.id.with(("open quantity draft", label, q as u8));
     let return_id = draft_id.with("activation focus");
     let opening = ui.data_mut(|data| data.remove_temp::<bool>(draft_id));
+    let empty_role = if required {
+        ValueRole::Required
+    } else {
+        ValueRole::Plain
+    };
     ui.horizontal(|ui| match value {
         Some(si) => {
             let response = quantity_input(ui, caption.id, si, q, u);
@@ -667,8 +683,15 @@ fn optional_field_impl(
         }
         None if let Some(focus) = opening => {
             let placeholder = initial_si.unwrap_or_else(|| starting_value(q));
-            let (response, active) =
-                quantity_edit::input(ui, caption.id, value, q, u, placeholder, focus);
+            let (response, active) = quantity_edit::input_role(
+                ui,
+                caption.id,
+                value,
+                q,
+                u,
+                placeholder,
+                (focus, empty_role),
+            );
             let response = record(ui, response);
             if active {
                 ui.data_mut(|data| data.insert_temp(draft_id, false));
@@ -681,14 +704,16 @@ fn optional_field_impl(
         }
         None => {
             let hint = |ui: &mut Ui| {
-                ui.label(RichText::new(u.symbol(q)).weak());
-                if required {
-                    let warning = Theme::for_ui(ui).warning;
-                    ui.label(RichText::new("required").italics().color(warning));
-                }
+                ui.label(RichText::new(u.symbol(q)).small().weak());
             };
             let button = |ui: &mut Ui| {
-                let enter = ui.button("Enter value").on_hover_text("Enter a value");
+                let enter = fields::empty_field(
+                    ui,
+                    empty_role,
+                    crate::ui_style::NUMBER_WIDTH,
+                    "Enter value",
+                )
+                .on_hover_text("Enter a value");
                 let enter = record(ui, enter).accessible_name(field_action_name("Enter", name));
                 let returning = !ui.is_sizing_pass()
                     && ui.data_mut(|data| data.remove_temp::<bool>(return_id)) == Some(true);
@@ -713,8 +738,9 @@ fn optional_field_impl(
                 })
                 .inner
             } else {
+                let clicked = button(ui);
                 hint(ui);
-                button(ui)
+                clicked
             };
             if clicked {
                 ui.data_mut(|data| data.insert_temp(draft_id, true));
@@ -738,7 +764,25 @@ fn field_action_name(action: &str, label: &str) -> String {
     }
 }
 
-/// A value that always has a default (for example a pressure drop of zero).
+/// Track seeded values while the inspector renders the unit's fields.
+pub(super) struct DefaultFields;
+
+impl DefaultFields {
+    fn key() -> Id {
+        Id::unique("unit default specification fields")
+    }
+
+    pub(super) fn begin(ui: &Ui, unit: &flowsheet_core::Unit) {
+        ui.data_mut(|data| data.insert_temp(Self::key(), unit.default_spec_fields.clone()));
+    }
+
+    pub(super) fn finish(ui: &Ui) -> Vec<flowsheet_core::DefaultSpecField> {
+        ui.data_mut(|data| data.remove_temp(Self::key()))
+            .unwrap_or_default()
+    }
+}
+
+/// A value that always has a numeric specification.
 pub(super) fn value_field(ui: &mut Ui, label: &str, si: &mut f64, q: Quantity, u: UnitDisplay) {
     named_value_field(ui, label, label, si, q, u);
 }
@@ -751,9 +795,47 @@ fn named_value_field(
     q: Quantity,
     u: UnitDisplay,
 ) {
-    let caption = ui.label(label);
+    use engineering_desktop_style::theme::ValueRole;
+    use flowsheet_core::DefaultSpecField;
+    let field = match name {
+        "Pressure drop" => Some(DefaultSpecField::PressureDrop),
+        "Hot-side pressure drop" => Some(DefaultSpecField::HotPressureDrop),
+        "Cold-side pressure drop" => Some(DefaultSpecField::ColdPressureDrop),
+        "Isentropic efficiency" | "Stage isentropic efficiency" => {
+            Some(DefaultSpecField::Efficiency)
+        }
+        _ => None,
+    };
+    let default = field.filter(|field| {
+        ui.data(|data| data.get_temp::<Vec<DefaultSpecField>>(DefaultFields::key()))
+            .is_some_and(|fields| fields.contains(field))
+    });
+    let caption = quantity_edit::caption(ui, label);
     ui.horizontal(|ui| {
-        let response = quantity_input(ui, caption.id, si, q, u);
+        let response = if let Some(default) = default {
+            let mut value = Some(*si);
+            let response = quantity_edit::input_role(
+                ui,
+                caption.id,
+                &mut value,
+                q,
+                u,
+                *si,
+                (false, ValueRole::Default),
+            )
+            .0;
+            *si = value.unwrap_or(*si);
+            if response.changed() && !ui.is_sizing_pass() {
+                ui.data_mut(|data| {
+                    data.get_temp_mut_or(DefaultFields::key(), Vec::<DefaultSpecField>::new())
+                        .retain(|field| *field != default);
+                });
+                ui.request_repaint();
+            }
+            response
+        } else {
+            quantity_input(ui, caption.id, si, q, u)
+        };
         FieldLookup::record(ui, name, &response);
         if label != name {
             response.accessible_name(name);

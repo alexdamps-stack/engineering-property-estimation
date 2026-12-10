@@ -27,6 +27,10 @@ mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal" "$HOME/app"
 printf '[preferred]\ndefault=gtk\n' >"$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
 tar -xzf "$archive" -C "$HOME/app" --strip-components=1
 test -s "$HOME/app/quick-start.md"
+for file in Inter-Regular.ttf Inter-SemiBold.ttf Inter-OFL.txt \
+    JetBrainsMono-Regular.ttf JetBrainsMono-SemiBold.ttf JetBrainsMono-Italic.ttf JetBrainsMono-OFL.txt; do
+    test -s "$HOME/app/notices/$file"
+done
 launcher="$HOME/app/block-flow"
 
 "$launcher" --self-test "$report"

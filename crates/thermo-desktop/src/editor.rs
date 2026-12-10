@@ -410,6 +410,8 @@ impl Editor {
                     .flowsheet
                     .try_set_spec(id, spec)
                     .map_err(|error| error.to_string())?;
+            } else {
+                inputs.flowsheet.record_seeded_spec_fields(id);
             }
             inputs.layout.insert(id, [center.x, center.y]);
             let tag = &inputs.flowsheet.unit(id).expect("new unit").name;
@@ -640,7 +642,19 @@ impl Editor {
         spec: UnitSpec,
         field: Option<Id>,
     ) -> Result<(), SpecChangeError> {
-        if self.fs.unit(id).is_some_and(|unit| unit.spec == spec) {
+        self.set_inspector_spec(id, spec, field, None)
+    }
+
+    pub(crate) fn set_inspector_spec(
+        &mut self,
+        id: UnitId,
+        spec: UnitSpec,
+        field: Option<Id>,
+        defaults: Option<&[flowsheet_core::DefaultSpecField]>,
+    ) -> Result<(), SpecChangeError> {
+        if self.fs.unit(id).is_some_and(|unit| {
+            unit.spec == spec && defaults.is_none_or(|fields| unit.default_spec_fields == fields)
+        }) {
             return Ok(());
         }
         self.edit(field, |inputs| {
@@ -653,6 +667,9 @@ impl Editor {
                 inputs.module_layout.remove(&id);
             }
             inputs.flowsheet.try_set_spec(id, spec)?;
+            if let Some(fields) = defaults {
+                inputs.flowsheet.set_default_spec_fields(id, fields);
+            }
             let tag = &inputs.flowsheet.unit(id).expect("updated unit").name;
             Ok(((), format!("edit {tag} specification")))
         })

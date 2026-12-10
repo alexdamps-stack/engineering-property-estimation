@@ -34,8 +34,8 @@ use super::messages::{Message, MessageTarget};
 use super::presentation::{ReactorTable, ReactorTables, material_readout};
 use super::reaction::{Chemistry, extent_form, inerts_form, set_picker, yields_form};
 use super::spec::{
-    FieldLookup, adjustable_quantity, columns, difference_quantity, measurement_quantity,
-    opt_field, port_counts, quantity_edit, spec_form, spreadsheet, user_unit,
+    DefaultFields, FieldLookup, adjustable_quantity, columns, difference_quantity,
+    measurement_quantity, opt_field, port_counts, quantity_edit, spec_form, spreadsheet, user_unit,
 };
 use super::{
     ProjectAction, numeric_readout, result_value, result_warning, stale_notice, status_style,
@@ -108,6 +108,7 @@ pub(super) fn unit_properties(
         return None;
     }
     let mut spec = unit.spec.clone();
+    DefaultFields::begin(ui, unit);
     let mut selected_link = None;
     let mut action = None;
     let u = ed.display();
@@ -245,7 +246,8 @@ pub(super) fn unit_properties(
     {
         ui.colored_label(theme.error, message);
     }
-    let result = ed.set_spec(id, spec, edit_field(ui.ctx()));
+    let defaults = DefaultFields::finish(ui);
+    let result = ed.set_inspector_spec(id, spec, edit_field(ui.ctx()), Some(&defaults));
     if let Some(stream) = port_counts::finish(ui, ed, unit, result) {
         selected_link = Some(Selection::Stream(stream));
     }
@@ -567,10 +569,14 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
     let Some(mut x) = ed.feeds.get(&id).cloned() else {
         return Some(
             ui.horizontal(|ui| {
-                ui.label(RichText::new("required").italics().color(theme.warning));
-                let enter = ui
-                    .small_button("Enter composition")
-                    .on_hover_text("Start from equal mole fractions");
+                let enter = engineering_desktop_style::fields::empty_field(
+                    ui,
+                    engineering_desktop_style::theme::ValueRole::Required,
+                    ui_style::NUMBER_WIDTH,
+                    "Enter composition",
+                )
+                .accessible_name("Enter composition")
+                .on_hover_text("Start from equal mole fractions");
                 if enter.clicked() {
                     ed.set_feed(id, equal_fractions(n), None);
                 }
@@ -1806,23 +1812,25 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
                 .ceil()
         })
     };
-    let heading = |text| RichText::new(text).small().strong();
+    let small_size = egui::TextStyle::Small.resolve(ui.style()).size;
+    let heading = |ui: &Ui, text| engineering_desktop_style::semibold(ui, text).size(small_size);
     let unit_text = |text| RichText::new(text).small().weak();
     let number_text = |value: &str| {
-        let text = RichText::new(value).monospace();
+        let text = RichText::new(value).monospace().size(small_size.max(13.0));
         if stale { text.italics() } else { text }
     };
     let name_width = table
         .names
         .iter()
         .map(|name| text_width(RichText::new(name)))
-        .fold(text_width(heading(table.name_header)), f32::max)
-        .min(106.0);
+        .fold(text_width(heading(ui, table.name_header)), f32::max)
+        .min(90.0);
     let widths = table
         .columns
         .iter()
         .map(|column| {
-            let width = text_width(heading(column.heading)).max(text_width(unit_text(column.unit)));
+            let width =
+                text_width(heading(ui, column.heading)).max(text_width(unit_text(column.unit)));
             let key_width = column
                 .keys
                 .iter()
@@ -1839,6 +1847,14 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
                 .fold(width, f32::max)
         })
         .collect::<Vec<_>>();
+    let name_width = name_width.min(
+        (ui.clip_rect().right()
+            - ui.cursor().left()
+            - widths.iter().sum::<f32>()
+            - 3.5 * widths.len() as f32
+            - 14.0)
+            .max(text_width(heading(ui, table.name_header))),
+    );
     ui.push_id(table.title, |ui| {
         egui::ScrollArea::horizontal().show(ui, |ui| {
             let header_height = ui.text_style_height(&egui::TextStyle::Small) * 2.0
@@ -1855,7 +1871,7 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_min_width(name_width);
-                            ui.add(egui::Label::new(heading(table.name_header)).extend());
+                            ui.add(egui::Label::new(heading(ui, table.name_header)).extend());
                         },
                     );
                     for (column, &width) in table.columns.iter().zip(&widths) {
@@ -1870,7 +1886,7 @@ fn reactor_table(ui: &mut Ui, table: &ReactorTable, stale: bool, equations: &[St
                                     "Key conversion" => "Conversion based on the named reactant entering the step (conversion reactor) or the reactor (kinetic reactors)",
                                     _ => column.heading,
                                 };
-                                ui.add(egui::Label::new(heading(column.heading)).extend())
+                                ui.add(egui::Label::new(heading(ui, column.heading)).extend())
                                     .accessible_name(column.export_heading)
                                     .on_hover_text(help);
                                 ui.add(egui::Label::new(unit_text(column.unit)).extend());

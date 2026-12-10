@@ -142,7 +142,7 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
         value = value.italics();
     }
     let width = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
-        82.0
+        76.0
     } else {
         ui_style::NUMBER_WIDTH
     };
@@ -155,7 +155,7 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
             }
         });
         if !symbol.is_empty() {
-            ui.add(Label::new(RichText::new(symbol).weak()).extend());
+            ui.add(Label::new(RichText::new(symbol).small().weak()).extend());
         }
         response
     })

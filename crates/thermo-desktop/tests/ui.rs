@@ -5900,13 +5900,13 @@ fn worksheet_grid_announces_cells_and_moves_focus_between_grid_and_editor() {
     rows[1].get_by_role_and_label(Role::RowHeader, "1");
     let first = rows[1].get_by_role_and_label(Role::GridCell, "Cell A1, Feed note");
     let data = first.accesskit_node().data();
-    assert_eq!(data.description(), Some("Row 1, column A"));
+    assert_eq!(data.description(), Some("Row 1, column A. Specified"));
     assert_eq!(data.is_selected(), Some(true));
     let error = rows[1].get_by_role_and_label(Role::GridCell, "Cell B1, Division by zero");
     let data = error.accesskit_node().data();
     assert_eq!(data.row_index(), Some(1));
     assert_eq!(data.column_index(), Some(2));
-    assert_eq!(data.description(), Some("Row 1, column B"));
+    assert_eq!(data.description(), Some("Row 1, column B. Calculated"));
     assert_eq!(data.is_selected(), Some(false));
     assert!(!data.supports_action(Action::Focus));
 
@@ -5938,7 +5938,7 @@ fn worksheet_grid_announces_cells_and_moves_focus_between_grid_and_editor() {
     assert!(h.ctx.content_rect().contains_rect(last.rect()));
     assert_eq!(
         last.accesskit_node().data().description(),
-        Some("Row 16, column H")
+        Some("Row 16, column H. Optional")
     );
     key(&mut h, Key::Enter);
     assert!(h.get_by_role_and_label(Role::TextInput, "H16").is_focused());
@@ -13910,6 +13910,7 @@ fn kinetic_editor_keeps_both_rate_law_variants() {
 #[test]
 fn kinetic_inspector_requires_density_only_for_catalyst_mass_rates() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::{RateBasis, ReactionDefinition};
 
     let (mut app, reactor) = shift_flowsheet(UnitKind::Cstr);
@@ -13929,7 +13930,11 @@ fn kinetic_inspector_requires_density_only_for_catalyst_mass_rates() {
     ed.fs.set_reactions(library);
     h.run();
     h.get_by_label("Catalyst bulk density");
-    h.get_by_label("required");
+    let field = h.get_by_role_and_label(Role::Button, "Enter catalyst bulk density");
+    assert_eq!(
+        field.accesskit_node().data().description(),
+        Some("Required")
+    );
     h.get_by_role_and_label(Role::Button, "Enter catalyst bulk density")
         .click_accesskit();
     h.run();
@@ -16349,7 +16354,7 @@ fn exchanger_shows_transferred_duty_in_display_units() {
             assert_eq!(field.accesskit_node().data().numeric_value(), Some(0.0));
             assert_eq!(
                 field.accesskit_node().data().description(),
-                Some(format!("0 {symbol}").as_str())
+                Some(format!("Specified. 0 {symbol}").as_str())
             );
         }
         h.get_by_label(transferred);
@@ -19664,6 +19669,186 @@ fn repeated_specification_diagnostics_focus_the_exact_control() {
 }
 
 #[test]
+fn shared_quantity_roles_follow_the_value_across_themes_and_undo() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+
+    for preset in ThemePreset::ALL {
+        let mut app = FlowsheetApp::with_demonstration();
+        let heater = app.editor_mut().add_unit_at(UnitKind::Heater, Pos2::ZERO);
+        let storage = LayoutStorage(BTreeMap::from([
+            ("desktop_theme_v1".into(), format!("{preset:?}")),
+            (
+                "desktop_units_and_numbers_v1".into(),
+                "(decimal: Comma)".into(),
+            ),
+        ]));
+        let mut h = harness(
+            app.with_saved_workspace_layout(Some(&storage)),
+            preset.base(),
+        );
+        let pressure_role_is = |h: &Harness<FlowsheetApp>, role: &str| {
+            h.get_by_role_and_label(Role::SpinButton, "Pressure drop")
+                .accesskit_node()
+                .data()
+                .description()
+                .unwrap()
+                .starts_with(role)
+        };
+        let enter = h.get_by_label("Enter outlet temperature");
+        assert_eq!(
+            enter.accesskit_node().data().description(),
+            Some("Required")
+        );
+        assert!(pressure_role_is(&h, "Default."));
+        h.get_by_label("default");
+        enter.click_accesskit();
+        h.run();
+        type_and_accept(&mut h, "120 C");
+        let temperature = h.get_by_role_and_label(Role::SpinButton, "Outlet temperature");
+        assert!(
+            temperature
+                .accesskit_node()
+                .data()
+                .description()
+                .unwrap()
+                .starts_with("Specified.")
+        );
+
+        h.get_by_role_and_label(Role::SpinButton, "Pressure drop")
+            .focus();
+        h.run();
+        key_with_modifiers(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text("0,35 bar".into()));
+        h.run();
+        key(&mut h, Key::Enter);
+        h.run();
+        assert!(pressure_role_is(&h, "Specified."));
+        assert!(
+            !h.state()
+                .editor()
+                .fs
+                .unit(heater)
+                .unwrap()
+                .default_spec_fields
+                .contains(&flowsheet_core::DefaultSpecField::PressureDrop)
+        );
+        key_with_modifiers(&mut h, Key::Z, Modifiers::COMMAND);
+        assert!(pressure_role_is(&h, "Default."));
+        let project = h.state().editor().to_project().unwrap();
+        let restored = flowsheet_project::Project::from_json(&project.to_json().unwrap()).unwrap();
+        assert_eq!(
+            restored.flowsheet.unit(heater).unwrap().default_spec_fields,
+            [flowsheet_core::DefaultSpecField::PressureDrop]
+        );
+    }
+}
+
+#[test]
+fn snapshot_value_roles_in_every_theme() {
+    use egui::accesskit::Role;
+    use egui_kittest::SnapshotResults;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_core::SeparatorThermal;
+    use flowsheet_core::units::separator_sizing::{SeparatorSizingSpec, VaporVelocityBasis};
+    use thermo_desktop::units::{Quantity, format_quantity};
+
+    let mut snapshots = SnapshotResults::new();
+    for (preset, name) in [
+        (ThemePreset::LightClassic, "value_roles_light_classic"),
+        (ThemePreset::DarkClassic, "value_roles_dark_classic"),
+        (ThemePreset::Blueprint, "value_roles_blueprint"),
+        (ThemePreset::DraftingPaper, "value_roles_drafting_paper"),
+        (ThemePreset::HighContrast, "value_roles_high_contrast"),
+    ] {
+        let mut app = FlowsheetApp::with_demonstration();
+        let ed = app.editor_mut();
+        let separator = ed
+            .fs
+            .units()
+            .find(|unit| unit.kind == UnitKind::Separator)
+            .unwrap()
+            .id;
+        // An incomplete design basis can coexist with current process results.
+        ed.fs.set_spec(
+            separator,
+            UnitSpec::Separator {
+                thermal: SeparatorThermal::OutletTemperature(None),
+                pressure_drop_pa: 0.0,
+                sizing: Some(SeparatorSizingSpec {
+                    vapor_velocity: VaporVelocityBasis::AllowableVelocityMps(Some(1.0)),
+                    liquid_holdup_s: None,
+                    liquid_operating_fraction: Some(0.5),
+                }),
+            },
+        );
+        ed.fs.record_seeded_spec_fields(separator);
+        ed.select(Some(Selection::Unit(separator)));
+
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{preset:?}"),
+        )]));
+        let mut h = harness(
+            app.with_saved_workspace_layout(Some(&storage)),
+            preset.base(),
+        );
+        h.get_by_label("Enter outlet temperature").click_accesskit();
+        h.run();
+        type_and_accept(&mut h, "-65 C");
+        solve_now(h.state_mut());
+        h.get_by_role_and_label(Role::Button, "Results").click();
+        h.event(Event::PointerGone);
+        h.run();
+
+        for (field, role) in [
+            ("Outlet temperature", "Specified."),
+            ("Pressure drop", "Default."),
+        ] {
+            let input = h.get_by_role_and_label(Role::SpinButton, field);
+            assert!(
+                input
+                    .accesskit_node()
+                    .data()
+                    .description()
+                    .is_some_and(|description| description.starts_with(role))
+            );
+        }
+        h.get_by_label("default");
+        assert_eq!(
+            h.get_by_label("Enter liquid holdup time")
+                .accesskit_node()
+                .data()
+                .description(),
+            Some("Required")
+        );
+        h.get_by_role_and_label(Role::Label, "Duty (+ into unit)");
+        let ed = h.state().editor();
+        let duty = ed.results.as_ref().unwrap().units[&separator].duty_w;
+        assert!(duty.abs() > 0.0);
+        let expected = format_quantity(ed.units, Quantity::Duty, duty);
+        let duty = h
+            .get_all_by_role(Role::Label)
+            .find(|node| node.accesskit_node().data().value() == Some(expected.as_str()))
+            .expect("numeric duty result");
+        assert!(h.ctx.content_rect().contains_rect(duty.rect()));
+        assert!(
+            !duty
+                .accesskit_node()
+                .data()
+                .description()
+                .unwrap_or_default()
+                .starts_with("Stale")
+        );
+        check_snapshot(&mut h, name);
+        snapshots.extend_harness(&mut h);
+    }
+    snapshots.unwrap();
+}
+
+#[test]
 fn specification_radio_groups_keep_their_context_in_each_theme() {
     use egui::accesskit::Role;
 
@@ -19829,7 +20014,13 @@ fn snapshot_stale_valve_at_minimum_size_and_larger_text_scale() {
     h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
         .focus();
     h.run();
-    check_snapshot(&mut h, "stale_valve_dark_scaled");
+    // At this scale Windows rasterizes enough glyph edges differently to need its own baseline.
+    let name = if cfg!(windows) {
+        "stale_valve_dark_scaled_windows"
+    } else {
+        "stale_valve_dark_scaled"
+    };
+    check_snapshot(&mut h, name);
 }
 
 fn semantic_states_app() -> FlowsheetApp {
@@ -21566,7 +21757,11 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Rocha–Bravo–Fair films and area (experimental)");
     h.get_by_label("Rocha–Bravo–Fair flood point (experimental)");
     h.get_by_label("Billet–Schultes pre-loading drop (experimental)");
-    h.get_by_label("Packing contact angle (degrees)").click();
+    h.get_by_role_and_label(
+        egui::accesskit::Role::TextInput,
+        "Packing contact angle (degrees)",
+    )
+    .focus();
     h.run();
     h.event(Event::Text("55".into()));
     h.run();

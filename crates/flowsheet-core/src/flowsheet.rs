@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use crate::unit::{
-    EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue, SpecProblem, Unit, UnitId,
-    UnitKind, UnitSpec, ports_for,
+    DefaultSpecField, EnergyRole, PortDirection, PortMedium, PortRef, PortSpec, SpecIssue,
+    SpecProblem, Unit, UnitId, UnitKind, UnitSpec, ports_for,
 };
 use crate::units::SimpleLogicalSpec;
 use crate::units::simple_logical::{
@@ -417,6 +417,7 @@ impl Flowsheet {
             kind,
             name,
             spec: kind.default_spec(),
+            default_spec_fields: Vec::new(),
         });
         self.revision += 1;
         Ok(id)
@@ -500,9 +501,42 @@ impl Flowsheet {
             }
         }
         self.reactions.reserve_references(&spec);
-        self.units.get_mut(&id).expect("unit").spec = spec;
+        let unit = self.units.get_mut(&id).expect("unit");
+        unit.default_spec_fields
+            .retain(|field| field.value(&unit.spec) == field.value(&spec));
+        unit.spec = spec;
         self.revision += 1;
         Ok(())
+    }
+
+    /// Record the defaults initialized by placement in the inspector.
+    pub fn record_seeded_spec_fields(&mut self, id: UnitId) {
+        if let Some(unit) = self.unit(id) {
+            let defaults = unit.kind.default_spec();
+            let fields = DefaultSpecField::ALL
+                .into_iter()
+                .filter(|field| {
+                    field
+                        .value(&unit.spec)
+                        .is_some_and(|value| field.value(&defaults) == Some(value))
+                })
+                .collect::<Vec<_>>();
+            self.set_default_spec_fields(id, &fields);
+        }
+    }
+
+    /// Set display provenance. The calculation reads the specification itself.
+    pub fn set_default_spec_fields(&mut self, id: UnitId, fields: &[DefaultSpecField]) {
+        if let Some(unit) = self.units.get_mut(&id) {
+            let fields = DefaultSpecField::ALL
+                .into_iter()
+                .filter(|field| fields.contains(field) && field.value(&unit.spec).is_some())
+                .collect::<Vec<_>>();
+            if unit.default_spec_fields != fields {
+                unit.default_spec_fields = fields;
+                self.revision += 1;
+            }
+        }
     }
 
     /// Connects an outlet port to an inlet port with a new stream. Material

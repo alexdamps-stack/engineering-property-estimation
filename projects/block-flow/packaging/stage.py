@@ -27,6 +27,10 @@ def main():
         ("data/EOS-CG-2021-NOTICE.md", "EOS-CG-2021-NOTICE.md"),
     ]:
         shutil.copyfile(root / source, notices / name)
+    fonts = root / "crates" / "engineering-desktop-style" / "fonts"
+    for pattern in ("*.ttf", "*-OFL.txt"):
+        for font_file in fonts.glob(pattern):
+            shutil.copyfile(font_file, notices / font_file.name)
     tree = subprocess.check_output(
         [
             "cargo", "tree", "--package", "block-balance-desktop", "--locked",

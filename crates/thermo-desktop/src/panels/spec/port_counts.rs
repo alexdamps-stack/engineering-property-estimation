@@ -115,8 +115,12 @@ pub(super) fn field(
             let notice = ui.label(RichText::new(&message).color(theme.error));
             ui.ctx()
                 .accesskit_node_builder(notice.id, |node| node.set_live(Live::Polite));
-            ui.ctx()
-                .accesskit_node_builder(response.id, |node| node.set_description(message));
+            engineering_desktop_style::fields::describe(
+                ui,
+                &response,
+                engineering_desktop_style::theme::ValueRole::Specified,
+                Some(&message),
+            );
             let link = ui.link(format!("Open stream {}", conflict.stream_tag));
             theme.focus_outline(ui, &link, -1.0);
             if link.gained_focus() {

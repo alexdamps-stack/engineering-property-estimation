@@ -2169,6 +2169,61 @@ pub fn check_optional(out: &mut Vec<SpecIssue>, field: &'static str, v: Option<f
     }
 }
 
+/// Seeded numeric specifications whose provenance is tracked by the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultSpecField {
+    PressureDrop,
+    HotPressureDrop,
+    ColdPressureDrop,
+    Efficiency,
+}
+
+impl DefaultSpecField {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::PressureDrop,
+        Self::HotPressureDrop,
+        Self::ColdPressureDrop,
+        Self::Efficiency,
+    ];
+
+    pub(crate) fn value(self, spec: &UnitSpec) -> Option<f64> {
+        match (self, spec) {
+            (
+                Self::PressureDrop,
+                UnitSpec::HeatExchange {
+                    pressure_drop_pa, ..
+                }
+                | UnitSpec::Separator {
+                    pressure_drop_pa, ..
+                },
+            ) => Some(*pressure_drop_pa),
+            (
+                Self::HotPressureDrop,
+                UnitSpec::HeatExchanger {
+                    hot_pressure_drop_pa,
+                    ..
+                },
+            ) => Some(*hot_pressure_drop_pa),
+            (
+                Self::ColdPressureDrop,
+                UnitSpec::HeatExchanger {
+                    cold_pressure_drop_pa,
+                    ..
+                },
+            ) => Some(*cold_pressure_drop_pa),
+            (
+                Self::Efficiency,
+                UnitSpec::Pressurize { efficiency, .. } | UnitSpec::Expand { efficiency, .. },
+            ) => Some(*efficiency),
+            (Self::Efficiency, UnitSpec::Rotating(RotatingSpec::MultistageCompressor(spec))) => {
+                Some(spec.efficiency)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A unit operation placed on the flowsheet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unit {
@@ -2180,6 +2235,8 @@ pub struct Unit {
     pub name: String,
     /// User specification.
     pub spec: UnitSpec,
+    /// Fields still using their seeded specification. Empty in older projects.
+    pub default_spec_fields: Vec<DefaultSpecField>,
 }
 
 impl Unit {
@@ -2507,6 +2564,7 @@ mod tests {
             id: UnitId(1),
             kind,
             name: "E-100".into(),
+            default_spec_fields: Vec::new(),
             spec: UnitSpec::HeatExchange {
                 thermal,
                 pressure_drop_pa: 0.0,

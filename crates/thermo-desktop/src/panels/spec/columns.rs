@@ -1784,13 +1784,25 @@ fn contact_angle_field(ui: &mut Ui, angle_deg: &mut Option<f64>) {
             .map(|angle| decimal.format(angle.to_string()))
             .unwrap_or_default();
     }
-    let response = ui
-        .add(
+    use engineering_desktop_style::{fields, theme::ValueRole};
+    let role = if angle_deg.is_some() {
+        ValueRole::Specified
+    } else {
+        ValueRole::Required
+    };
+    let response = fields::field(ui, role, |ui| {
+        ui.add(
             egui::TextEdit::singleline(&mut draft)
                 .id(id)
-                .hint_text("Required, 0 to 180"),
+                .font(ui.style().drag_value_text_style.clone())
+                .desired_width(crate::ui_style::NUMBER_WIDTH)
+                .hint_text("Required"),
         )
-        .labelled_by(caption.id);
+    })
+    .labelled_by(caption.id);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     FieldLookup::record(ui, "packing contact angle (degrees)", &response);
     if response.changed() {
         *angle_deg = decimal.parse(&draft);
@@ -1810,29 +1822,38 @@ fn packing_chooser(
     let mut browser = ui.data_mut(|data| data.get_temp::<PackingBrowser>(id));
 
     ui.label("Packing");
+    // Measure wrapped content from the top of the grid row.
+    let mut bounds = ui.available_rect_before_wrap();
+    bounds.max.x = ui.clip_rect().right();
+    bounds.set_height(ui.spacing().interact_size.y);
     let opener = ui
-        .horizontal_wrapped(|ui| {
-            ui.label(packing.map_or("Unspecified", Packing::name));
-            if equilibrium
-                && packing.is_some()
-                && (request == Some(ColumnCatalogAction::ClearPacking)
-                    || ui
-                        .small_button(ColumnCatalogAction::ClearPacking.label())
-                        .clicked())
-            {
-                *packing = None;
-            }
-            let command = CommandId::ColumnCatalog(ColumnCatalogAction::Packing).command();
-            let opener = command.button(ui, command.label, None);
-            if request == Some(ColumnCatalogAction::Packing) || opener.clicked() {
-                browser = Some(PackingBrowser {
-                    filter: None,
-                    selected: packing.map_or("", Packing::name),
-                    entering: true,
-                });
-            }
-            opener.id
-        })
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(bounds)
+                .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)),
+            |ui| {
+                ui.label(packing.map_or("Unspecified", Packing::name));
+                if equilibrium
+                    && packing.is_some()
+                    && (request == Some(ColumnCatalogAction::ClearPacking)
+                        || ui
+                            .small_button(ColumnCatalogAction::ClearPacking.label())
+                            .clicked())
+                {
+                    *packing = None;
+                }
+                let command = CommandId::ColumnCatalog(ColumnCatalogAction::Packing).command();
+                let opener = command.button(ui, command.label, None);
+                if request == Some(ColumnCatalogAction::Packing) || opener.clicked() {
+                    browser = Some(PackingBrowser {
+                        filter: None,
+                        selected: packing.map_or("", Packing::name),
+                        entering: true,
+                    });
+                }
+                opener.id
+            },
+        )
         .inner;
     ui.end_row();
 

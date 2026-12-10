@@ -63,6 +63,7 @@ impl UnitClipboard {
             candidate
                 .try_set_spec(id, unit.spec.clone())
                 .map_err(|e| e.to_string())?;
+            candidate.set_default_spec_fields(id, &unit.default_spec_fields);
             units.insert(unit.id, id);
         }
         let mut streams = BTreeMap::new();

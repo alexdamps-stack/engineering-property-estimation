@@ -802,9 +802,20 @@ impl FlowsheetApp {
             ui.spacing_mut().button_padding.x = 1.0;
             ui.spacing_mut().item_spacing.x = 1.0;
         }
+        let header_width = |ui: &Ui| {
+            menu_bar::width(ui)
+                + menu_bar::button_row_width(ui, labels())
+                + ui.spacing().item_spacing.x
+        };
+        if header_width(ui) > ui.available_width() {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            ui.style_mut()
+                .text_styles
+                .insert(egui::TextStyle::Body, font);
+        }
         let menu_width = menu_bar::width(ui);
-        let tab_width = menu_bar::button_row_width(ui, labels());
-        if self.model_builder.is_some() && menu_width + tab_width > ui.available_width() {
+        let tab_width = menu_bar::button_row_width(ui, labels()) + ui.spacing().item_spacing.x;
+        if menu_width + tab_width > ui.available_width() {
             self.menu_bar(ui);
             self.workspace_tabs(ui, tabs);
             return;

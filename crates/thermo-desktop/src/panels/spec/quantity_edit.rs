@@ -5,6 +5,7 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
     vec2,
 };
+use engineering_desktop_style::{fields, theme::ValueRole};
 
 use crate::symbols::Theme;
 use crate::ui_style::{NUMBER_WIDTH, right_aligned};
@@ -16,6 +17,7 @@ struct Draft {
     units: UnitDisplay,
     text: String,
     redisplayed: Option<(String, Result<f64, String>)>,
+    edited: bool,
 }
 
 struct Control {
@@ -30,6 +32,19 @@ struct Field {
     units: UnitDisplay,
     molar: bool,
     integer: Option<(u16, u16)>,
+    role: ValueRole,
+}
+
+fn stacked_units(ui: &Ui) -> bool {
+    ui.clip_rect().width() < 210.0 && ui.ctx().content_rect().width() <= 600.0
+}
+
+pub(super) fn caption(ui: &mut Ui, label: &str) -> Response {
+    if stacked_units(ui) {
+        ui.small(label)
+    } else {
+        ui.label(label)
+    }
 }
 
 pub(super) fn stage(
@@ -44,18 +59,16 @@ pub(super) fn stage(
         units: UnitDisplay::default(),
         molar: false,
         integer: Some((min, max)),
+        role: ValueRole::Specified,
     };
     let mut numeric = Some(f64::from(*value));
-    let control = field.show_control(ui, &mut numeric, 0.0, false);
+    let control = field.show_control(ui, &mut numeric, 0.0, false, ui.spacing().interact_size.x);
     *value = numeric.expect("stage is always present") as u16;
     let response = control.response.labelled_by(label);
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
-    if let Some(error) = &control.error {
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_description(error));
-    }
+    fields::describe(ui, &response, field.role, control.error.as_deref());
     (response, control.error)
 }
 
@@ -68,11 +81,37 @@ pub(super) fn input(
     placeholder: f64,
     focus: bool,
 ) -> (Response, bool) {
+    let role = if value.is_some() {
+        ValueRole::Specified
+    } else {
+        ValueRole::Plain
+    };
+    input_role(
+        ui,
+        label,
+        value,
+        quantity,
+        units,
+        placeholder,
+        (focus, role),
+    )
+}
+
+pub(super) fn input_role(
+    ui: &mut Ui,
+    label: Id,
+    value: &mut Option<f64>,
+    quantity: Quantity,
+    units: UnitDisplay,
+    placeholder: f64,
+    (focus, role): (bool, ValueRole),
+) -> (Response, bool) {
     Field {
         quantity,
         units,
         molar: false,
         integer: None,
+        role,
     }
     .show(ui, label, value, placeholder, focus)
 }
@@ -103,6 +142,13 @@ pub(crate) fn composition_fraction(
         units,
         molar: true,
         integer: None,
+        role: if value.is_some() {
+            ValueRole::Specified
+        } else if show_required {
+            ValueRole::Required
+        } else {
+            ValueRole::Plain
+        },
     };
     let (response, _, invalid) = field.number_row(ui, label, value, 0.0, focus, show_required);
     (response, invalid)
@@ -196,22 +242,50 @@ impl Field {
         } else {
             self.units.symbol(self.quantity)
         };
+        let stack = stacked_units(ui);
         ui.vertical(|ui| {
-            let control = ui
-                .horizontal(|ui| {
-                    let mut control = right_aligned(ui, NUMBER_WIDTH, |ui| {
-                        self.show_control(ui, value, placeholder, focus)
-                    });
-                    control.response = control.response.labelled_by(label);
-                    let unit = ui.label(RichText::new(symbol).weak());
-                    if let Some(si) = *value {
-                        let full = format!("{} {symbol}", self.text(si));
-                        unit.on_hover_text(&full);
-                        control.response = control.response.on_hover_text(full);
+            let reading = |ui: &mut Ui| {
+                let width = if stack {
+                    (ui.clip_rect().right() - ui.cursor().left() - ui.spacing().button_padding.x)
+                        .clamp(16.0, NUMBER_WIDTH)
+                } else {
+                    NUMBER_WIDTH
+                };
+                let mut control = right_aligned(ui, width, |ui| {
+                    self.show_control(ui, value, placeholder, focus, width)
+                });
+                control.response = control.response.labelled_by(label);
+                let units = |ui: &mut Ui| {
+                    let unit = ui.label(RichText::new(symbol).small().weak());
+                    if self.role == ValueRole::Default {
+                        let ink = Theme::for_ui(ui).value_colors(self.role).ink;
+                        ui.label(
+                            RichText::new(self.role.cue().unwrap_or_default())
+                                .small()
+                                .italics()
+                                .color(ink),
+                        );
                     }
-                    control
-                })
-                .inner;
+                    unit
+                };
+                let unit = if stack {
+                    ui.horizontal(units).inner
+                } else {
+                    units(ui)
+                };
+                if let Some(si) = *value {
+                    let full = format!("{} {symbol}", self.text(si));
+                    unit.on_hover_text(&full);
+                    control.response = control.response.on_hover_text(full);
+                }
+                control
+            };
+            let row = if stack {
+                ui.vertical(reading)
+            } else {
+                ui.horizontal(reading)
+            };
+            let control = row.inner;
             let mut field_rect = control.response.rect;
             let error = control.error.or_else(|| {
                 (show_required && value.is_none())
@@ -230,16 +304,19 @@ impl Field {
                 "Press Enter to apply or Escape to cancel.".into()
             };
             if focus || control.response.gained_focus() {
+                field_rect = field_rect.union(row.response.rect);
                 if let Some(caption) = ui.ctx().read_response(label) {
                     field_rect = field_rect.union(caption.rect);
                 }
                 ui.scroll_to_rect_animation(field_rect, None, ScrollAnimation::none());
             }
             Theme::for_ui(ui).focus_outline(ui, &control.response, -1.0);
-            ui.ctx()
-                .accesskit_node_builder(control.response.id, |node| {
-                    node.set_description(description)
-                });
+            let role = if value.is_some() && self.role == ValueRole::Required {
+                ValueRole::Specified
+            } else {
+                self.role
+            };
+            fields::describe(ui, &control.response, role, Some(&description));
             (control.response, control.draft_open, invalid)
         })
         .inner
@@ -289,6 +366,7 @@ impl Field {
         value: &mut Option<f64>,
         placeholder: f64,
         focus: bool,
+        width: f32,
     ) -> Control {
         let id = ui.next_auto_id();
         let key = id.with(("quantity draft", self.quantity as u8));
@@ -340,7 +418,7 @@ impl Field {
                 self.units.display_max(self.quantity),
                 speed,
                 speed,
-                vec2(NUMBER_WIDTH, ui.spacing().interact_size.y),
+                vec2(width, ui.spacing().interact_size.y),
             )
         };
         let setting_stage = self.integer.is_some()
@@ -363,7 +441,7 @@ impl Field {
                 .range(min..=max)
                 .clamp_existing_to_range(false)
                 .custom_formatter(move |shown, _| self.display_text(shown));
-            let response = ui.add(drag);
+            let response = fields::field(ui, self.role, |ui| ui.add(drag));
             if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
                 response.request_focus();
                 ui.request_repaint();
@@ -394,20 +472,30 @@ impl Field {
             units: self.units,
             text: initial_text.clone(),
             redisplayed: None,
+            edited: false,
         });
-        let mut field = TextEdit::singleline(&mut draft.text)
-            .id(id)
-            .hint_text(if original.is_none() && !self.molar {
-                self.text(placeholder)
-            } else {
-                String::new()
-            })
-            .min_size(size)
-            .desired_width(size.x)
-            .align(ui.layout().align2())
-            .font(ui.style().drag_value_text_style.clone())
-            .return_key(None)
-            .show(ui);
+        let hint = match (original, self.molar, self.role) {
+            (None, false, _) => self.text(placeholder),
+            (None, true, ValueRole::Required) => "Required".into(),
+            _ => String::new(),
+        };
+        let mut output = None;
+        fields::field(ui, self.role, |ui| {
+            let field = TextEdit::singleline(&mut draft.text)
+                .id(id)
+                .hint_text(hint)
+                .min_size(size)
+                .desired_width(size.x)
+                .align(ui.layout().align2())
+                .font(ui.style().drag_value_text_style.clone())
+                .return_key(None)
+                .show(ui);
+            let response = field.response.response.clone();
+            output = Some(field);
+            response
+        });
+        let mut field = output.expect("field was rendered");
+        draft.edited |= field.response.changed();
         if focus {
             field.response.request_focus();
         }
@@ -450,7 +538,8 @@ impl Field {
                 (focused || blurred) && input.key_pressed(Key::Escape),
             )
         });
-        let changed = draft.text != initial_text;
+        let changed =
+            draft.text != initial_text || (self.role == ValueRole::Default && draft.edited);
         let accepting =
             enter || adjustment.is_some() || (blurred && (original.is_some() || self.molar));
         let dismiss = cancel
@@ -462,6 +551,12 @@ impl Field {
             error: None,
             draft_open: false,
         };
+        if self.role == ValueRole::Default {
+            control
+                .response
+                .flags
+                .remove(eframe::egui::response::Flags::CHANGED);
+        }
         if dismiss {
             if cancel || enter {
                 control.response.request_focus();
@@ -470,6 +565,7 @@ impl Field {
             }
         } else if accepting && let Some(Ok(si)) = parsed {
             *value = Some(si);
+            control.response.mark_changed();
             if enter {
                 control.response.request_focus();
                 ui.data_mut(|data| data.insert_temp(committed_focus(id), true));
