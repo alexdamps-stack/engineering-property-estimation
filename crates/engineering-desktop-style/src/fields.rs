@@ -1,6 +1,8 @@
 //! Semantic styling for editable controls while retaining their interaction.
 
-use egui::{Button, Pos2, Response, RichText, Shape, Stroke, StrokeKind, Ui, Visuals, vec2};
+use egui::{
+    Button, Pos2, Response, RichText, Shape, Stroke, StrokeKind, TextEdit, Ui, Visuals, vec2,
+};
 
 use crate::theme::{FieldOutline, Theme, ValueRole};
 
@@ -75,6 +77,17 @@ fn paint_pattern(ui: &Ui, points: &[Pos2; 5], stroke: Stroke, outline: FieldOutl
     };
     ui.painter()
         .extend(Shape::dashed_line(points, stroke, dash, gap));
+}
+
+/// Style a numeric text editor while preserving its draft and keyboard behavior.
+pub fn number_edit(ui: &mut Ui, role: ValueRole, mut edit: TextEdit<'_>) -> Response {
+    if role == ValueRole::Required {
+        let hint = crate::value_text(ui, "Required", role).italics();
+        edit = edit.hint_text(hint);
+    }
+    field(ui, role, |ui| {
+        ui.add(edit.font(ui.style().drag_value_text_style.clone()))
+    })
 }
 
 /// Activate the existing draft editor with an empty required or optional field.

@@ -243,6 +243,22 @@ and expected solve result. Use **Save as** to keep an editable project file.
 
 ### 4.4 Interaction basics
 
+The interface uses four value roles. **Help → Units and conventions** shows the
+same legend.
+
+| Role | Meaning | Visual cue |
+|---|---|---|
+| Specified | Entered input | Semibold text and a solid outline in the theme's specified colour |
+| Calculated | Result | Full-strength text without an outline |
+| Default | Built-in, estimated or inherited value | Muted italic text and a dotted outline, with a default or baseline cue |
+| Required | Missing input needed to run | Dashed outline in the theme's required colour and the word **Required** |
+
+Study baseline inputs and case overrides use the specified role when entered.
+An empty case cell uses the captured baseline and shows **Baseline**.
+Property analysis marks missing conditions and mole fractions as required and
+tags the initial sweep sample count as a default. Its results use the
+calculated role.
+
 - Open **Help → Command search…** (`Ctrl+K`) to find commands, place a unit by
   kind, or reveal an existing equipment tag or stream. Use the arrow keys
   and Enter to choose a result.
@@ -328,6 +344,12 @@ solved absent-phase stream shows zero flows and explains why its thermodynamic
 state is unavailable.
 
 Use **View → Stream overlay** to color solved material streams by absolute pressure, temperature or phase. The pressure and temperature legends show the range of current results in the active display units. Stale, failed and unavailable results use status marks.
+
+Use **View → Specified inputs** or search for **Specified inputs** with
+**Ctrl+K**. The overlay outlines feeds with entered conditions, energy sources
+with entered duties, and the streams leaving those boundaries. It works before
+solving and can be combined with a stream result overlay. It starts off and its
+setting is remembered across sessions.
 
 Use **View → Minimap** to show the drawing geometry and viewport in a small
 map. Click or drag inside the map to pan. With keyboard focus on the minimap,

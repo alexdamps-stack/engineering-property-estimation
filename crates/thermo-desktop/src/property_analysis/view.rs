@@ -2,6 +2,7 @@ use eframe::egui::{
     self, Align, Label, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, accesskit::Role, pos2,
     vec2,
 };
+use engineering_desktop_style::{fields, theme::ValueRole};
 use flowsheet_project::{PackageChoice, PreparedPackage};
 use property_packages::{AminePackage, EquilibriumState};
 use thermo_types::{COMPOSITION_SUM_TOLERANCE, Phase, ValidityStatus};
@@ -154,18 +155,19 @@ impl PropertyAnalysis {
             ];
             for reading in readings {
                 let response = ui.add(
-                    Label::new(result_text(&reading, current))
+                    Label::new(calculated_text(ui, &reading, current))
                         .sense(Sense::focusable_noninteractive()),
                 );
                 if response.gained_focus() {
                     response.scroll_to_me(None);
                 }
                 theme.focus_outline(ui, &response, -2.0);
-                if !current {
-                    ui.ctx().accesskit_node_builder(response.id, |node| {
-                        node.set_description(PREVIOUS_RUN)
-                    });
-                }
+                fields::describe(
+                    ui,
+                    &response,
+                    ValueRole::Calculated,
+                    (!current).then_some(PREVIOUS_RUN),
+                );
             }
         }
     }
@@ -214,7 +216,19 @@ impl Draft {
                     units,
                     Quantity::Temperature,
                 );
-                changed |= text_row(ui, &format!("Samples (2–{MAX_SAMPLES})"), &mut self.samples);
+                let role = if self.samples_edited {
+                    required_input_role(&self.samples)
+                } else {
+                    ValueRole::Default
+                };
+                let edited = text_row(
+                    ui,
+                    &format!("Samples (2–{MAX_SAMPLES})"),
+                    &mut self.samples,
+                    role,
+                );
+                self.samples_edited |= edited;
+                changed |= edited;
             }
         });
         ui.add_space(SECTION_SPACE);
@@ -233,14 +247,8 @@ impl Draft {
                 let name = format!("{id} mole fraction ({symbol})");
                 let label = ui.add(Label::new(&name).wrap());
                 let focus = !ui.is_sizing_pass() && self.reveal_fraction == Some(index);
-                let (response, field_invalid) = composition_fraction(
-                    ui,
-                    label.id,
-                    value,
-                    units,
-                    focus,
-                    self.show_required_fractions,
-                );
+                let (response, field_invalid) =
+                    composition_fraction(ui, label.id, value, units, focus, true);
                 response.accessible_name(name);
                 if focus {
                     self.reveal_fraction = None;
@@ -329,10 +337,12 @@ fn measurement_row(
     units: UnitDisplay,
     quantity: Quantity,
 ) -> bool {
+    let role = required_input_role(&measurement.text);
     let changed = text_row(
         ui,
         &format!("{name} ({})", units.symbol(quantity)),
         &mut measurement.text,
+        role,
     );
     if changed {
         measurement.parse(units, quantity);
@@ -340,14 +350,31 @@ fn measurement_row(
     changed
 }
 
-fn text_row(ui: &mut Ui, name: &str, value: &mut String) -> bool {
+fn required_input_role(value: &str) -> ValueRole {
+    if value.trim().is_empty() {
+        ValueRole::Required
+    } else {
+        ValueRole::Specified
+    }
+}
+
+fn text_row(ui: &mut Ui, name: &str, value: &mut String, role: ValueRole) -> bool {
     let label = ui.add(Label::new(name).wrap());
     let response = ui
-        .add(
-            TextEdit::singleline(value)
-                .id_salt(name)
-                .desired_width(NUMBER_WIDTH),
-        )
+        .horizontal(|ui| {
+            let response = fields::number_edit(
+                ui,
+                role,
+                TextEdit::singleline(value)
+                    .id_salt(name)
+                    .desired_width(NUMBER_WIDTH),
+            );
+            if role == ValueRole::Default {
+                fields::default_tag(ui);
+            }
+            response
+        })
+        .inner
         .labelled_by(label.id)
         .accessible_name(name);
     if response.gained_focus() {
@@ -590,7 +617,7 @@ fn chart(
         units.value(x1),
         units.symbol(Quantity::Temperature)
     );
-    ui.label(result_text(&y_range, current));
+    ui.label(calculated_text(ui, &y_range, current));
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 120.0), Sense::hover());
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -628,7 +655,7 @@ fn chart(
         // Missing fractions break the line rather than interpolating a gap.
         previous = position;
     }
-    ui.label(result_text(&x_range, current));
+    ui.label(calculated_text(ui, &x_range, current));
 }
 
 const PREVIOUS_RUN: &str = "Previous run. Recalculation needed.";
@@ -644,6 +671,10 @@ fn result_status(current: bool) -> &'static str {
 fn result_text(text: &str, current: bool) -> RichText {
     let text = RichText::new(text);
     if current { text } else { text.italics() }
+}
+
+fn calculated_text(ui: &Ui, text: &str, current: bool) -> RichText {
+    result_text(text, current).color(Theme::for_ui(ui).value_colors(ValueRole::Calculated).ink)
 }
 
 fn results_table(

@@ -71,7 +71,6 @@ impl PropertyAnalysis {
     ) {
         if let Some(index) = self.draft.first_invalid_fraction() {
             self.draft.reveal_fraction = Some(index);
-            self.draft.show_required_fractions = true;
             self.error = None;
             ctx.request_repaint();
             return;
@@ -170,12 +169,12 @@ struct Draft {
     composition_history: Vec<CompositionSnapshot>,
     invalid_draft: Option<usize>,
     reveal_fraction: Option<usize>,
-    show_required_fractions: bool,
     pressure: Measurement,
     first_temperature: Measurement,
     last_temperature: Measurement,
     sweep: bool,
     samples: String,
+    samples_edited: bool,
     units: UnitDisplay,
 }
 
@@ -194,12 +193,12 @@ impl Default for Draft {
             composition_history: Vec::new(),
             invalid_draft: None,
             reveal_fraction: None,
-            show_required_fractions: false,
             pressure: Measurement::default(),
             first_temperature: Measurement::default(),
             last_temperature: Measurement::default(),
             sweep: false,
             samples: "11".into(),
+            samples_edited: false,
             units: UnitDisplay::default(),
         }
     }
@@ -241,7 +240,6 @@ impl Draft {
         self.composition_history.clear();
         self.invalid_draft = None;
         self.reveal_fraction = None;
-        self.show_required_fractions = false;
         let mut values: BTreeMap<_, _> = previous
             .iter()
             .zip(std::mem::take(&mut self.fractions))

@@ -21,6 +21,7 @@ enum Content {
     Rename { target: Selection, name: String },
     Delete { count: usize, streams: Vec<String> },
     Shortcuts,
+    Units,
     About,
 }
 
@@ -78,6 +79,7 @@ impl CommandDialog {
     pub(super) fn information(id: CommandId, return_focus: Option<Id>) -> Self {
         let content = match id {
             CommandId::Shortcuts => Content::Shortcuts,
+            CommandId::Units => Content::Units,
             CommandId::About => Content::About,
             _ => unreachable!("not an information dialog"),
         };
@@ -100,6 +102,7 @@ impl CommandDialog {
             Content::Rename { .. } => "Rename tag",
             Content::Delete { .. } => "Delete selection",
             Content::Shortcuts => "Keyboard shortcuts",
+            Content::Units => "Units and conventions",
             Content::About => "About",
         };
         let id = Id::unique(("command_dialog", title));
@@ -157,6 +160,11 @@ impl CommandDialog {
                             ui.label("Dashed lines are energy streams (W, + in flow direction).");
                         });
                 }
+                Content::Units => {
+                    egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() - 100.0).max(60.0))
+                        .show(ui, units);
+                }
                 Content::About => about(ui, ed),
             }
             let close = ui.button("Close");
@@ -172,6 +180,23 @@ impl CommandDialog {
         }
         false
     }
+}
+
+fn units(ui: &mut Ui) {
+    ui.label("The solver uses SI units and absolute pressure. Use the toolbar to set display units and Preferences to set the gauge reference.");
+    ui.strong("Value roles");
+    ui.label(
+        "Specified · Entered input. Semibold text and a solid outline in the specified colour.",
+    );
+    ui.label("Calculated · Result. Full-strength text without an outline.");
+    ui.label("Default · Built-in, estimated or inherited value. Muted italic text in a dotted outline, with a default or baseline cue.");
+    ui.label(
+        "Required · Missing input. Dashed outline in the required colour and the word Required.",
+    );
+    ui.hyperlink_to(
+        "Read the units and conventions guide",
+        "https://github.com/alexdamps-stack/engineering-property-estimation/blob/main/docs/flowsheet-and-ui.md#43-units-of-measure",
+    );
 }
 
 fn rename(

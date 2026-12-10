@@ -1,11 +1,13 @@
-//! Canvas view of current material-stream results. No project data is edited here.
+//! Canvas overlays for stream results and directly specified inputs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, TextStyle, Ui, vec2,
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, TextStyle, Ui,
+    vec2,
 };
-use flowsheet_core::StreamId;
+use engineering_desktop_style::theme::ValueRole;
+use flowsheet_core::{DefaultSpecField, EnergySourceDuty, StreamId, UnitId, UnitSpec};
 use flowsheet_project::StateResult;
 
 use crate::canvas::stream_tag_name;
@@ -40,9 +42,16 @@ impl StreamOverlay {
         }
     }
 
-    pub(crate) fn data(self, ed: &mut Editor) -> Option<OverlayData> {
+    pub(crate) fn data(self, ed: &mut Editor, show_specified: bool) -> Option<OverlayData> {
+        let specified = show_specified.then(|| SpecifiedInputs::new(ed));
         if self == Self::Drafting {
-            return None;
+            return specified.map(|specified| OverlayData {
+                mode: self,
+                readings: HashMap::new(),
+                range: None,
+                solve_failed: false,
+                specified: Some(specified),
+            });
         }
         let fps = ed.fingerprints();
         let solve_failed = ed
@@ -84,6 +93,7 @@ impl StreamOverlay {
             readings,
             range,
             solve_failed,
+            specified,
         })
     }
 
@@ -276,9 +286,72 @@ pub(crate) struct OverlayData {
     readings: HashMap<StreamId, Reading>,
     range: Option<ScalarRange>,
     solve_failed: bool,
+    specified: Option<SpecifiedInputs>,
 }
 
+struct SpecifiedInputs {
+    units: HashSet<UnitId>,
+    streams: HashSet<StreamId>,
+}
+
+impl SpecifiedInputs {
+    fn new(ed: &Editor) -> Self {
+        let units: HashSet<_> = ed
+            .fs
+            .units()
+            .filter(|unit| {
+                let has_specified_composition = || {
+                    !unit
+                        .default_spec_fields
+                        .contains(&DefaultSpecField::FeedComposition)
+                        && ed.feeds.get(&unit.id).is_some_and(|z| !z.is_empty())
+                };
+                match &unit.spec {
+                    UnitSpec::Feed {
+                        temperature_k,
+                        pressure_pa,
+                        molar_flow_mol_s,
+                    } => {
+                        temperature_k.is_some()
+                            || pressure_pa.is_some()
+                            || molar_flow_mol_s.is_some()
+                            || has_specified_composition()
+                    }
+                    UnitSpec::ParticleFeed(feed) => {
+                        feed.carrier_temperature_k.is_some()
+                            || feed.pressure_pa.is_some()
+                            || feed.carrier_molar_flow_mol_s != 0.0
+                            || !feed.populations.is_empty()
+                            || has_specified_composition()
+                    }
+                    UnitSpec::EnergySource {
+                        duty: EnergySourceDuty::Specified(Some(_)),
+                    } => true,
+                    _ => false,
+                }
+            })
+            .map(|unit| unit.id)
+            .collect();
+        let streams = ed
+            .fs
+            .streams()
+            .filter(|stream| units.contains(&stream.from.unit))
+            .map(|stream| stream.id)
+            .collect();
+        Self { units, streams }
+    }
+}
+
+pub(crate) const SPECIFIED_READOUT: &str = "Has specified inputs";
+
 impl OverlayData {
+    pub(crate) fn has_specified_inputs(&self, item: Selection) -> bool {
+        self.specified.as_ref().is_some_and(|specified| match item {
+            Selection::Unit(id) => specified.units.contains(&id),
+            Selection::Stream(id) => specified.streams.contains(&id),
+        })
+    }
+
     pub(crate) fn reading_label(
         &self,
         tag: &str,
@@ -330,11 +403,14 @@ impl OverlayData {
         let theme = Theme::for_ui(ui);
         let reset = ui
             .horizontal_wrapped(|ui| {
-                let reset = ui
-                    .add_enabled(!dialog_open, egui::Button::new("Drafting view"))
-                    .clicked();
-                ui.strong(self.mode.menu_label())
-                    .on_hover_text("Focus the canvas and press Tab to read each stream.");
+                let reset = self.mode != StreamOverlay::Drafting
+                    && ui
+                        .add_enabled(!dialog_open, egui::Button::new("Drafting view"))
+                        .clicked();
+                if self.mode != StreamOverlay::Drafting {
+                    ui.strong(self.mode.menu_label())
+                        .on_hover_text("Focus the canvas and press Tab to read each stream.");
+                }
                 match self.mode {
                     StreamOverlay::Phase => {
                         for phase in StreamPhase::ALL {
@@ -361,6 +437,19 @@ impl OverlayData {
                     if self.readings.values().any(|r| r.marker() == Some(marker)) {
                         legend_marker(ui, marker, &theme);
                     }
+                }
+                if self.specified.is_some() {
+                    let label = "Specified outline · feed conditions and specified energy duties";
+                    inline_group(ui, 18.0, &[label], |ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(18.0, 12.0), Sense::hover());
+                        ui.painter().rect_stroke(
+                            rect,
+                            2,
+                            Stroke::new(1.5, theme.value_colors(ValueRole::Specified).border),
+                            StrokeKind::Inside,
+                        );
+                        ui.label(label);
+                    });
                 }
                 if let Some(Selection::Stream(id)) = ed.selection
                     && let Some(stream) = ed.fs.stream(id)
@@ -477,6 +566,46 @@ fn scalar_swatch(ui: &mut Ui, ink: [Color32; 2], gradient: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flowsheet_core::{PortRef, UnitKind};
+
+    #[test]
+    fn specified_overlay_updates_when_a_boundary_input_changes() {
+        let mut ed = Editor::default();
+        let feed = ed.fs.add_unit(UnitKind::Feed);
+        let product = ed.fs.add_unit(UnitKind::Product);
+        let stream = ed
+            .fs
+            .connect(PortRef::new(feed, 0), PortRef::new(product, 0))
+            .unwrap();
+        let source = ed.fs.add_unit(UnitKind::EnergySource);
+        let marked = |ed: &mut Editor, item| {
+            StreamOverlay::Drafting
+                .data(ed, true)
+                .unwrap()
+                .has_specified_inputs(item)
+        };
+        assert!(!marked(&mut ed, Selection::Unit(feed)));
+        assert!(!marked(&mut ed, Selection::Stream(stream)));
+        assert!(!marked(&mut ed, Selection::Unit(source)));
+
+        ed.feeds.insert(feed, vec![1.0]);
+        ed.fs
+            .set_default_spec_fields(feed, &[DefaultSpecField::FeedComposition]);
+        assert!(!marked(&mut ed, Selection::Stream(stream)));
+        ed.fs.set_default_spec_fields(feed, &[]);
+        ed.fs.set_spec(
+            source,
+            UnitSpec::EnergySource {
+                duty: EnergySourceDuty::Specified(Some(0.0)),
+            },
+        );
+        assert!(marked(&mut ed, Selection::Unit(feed)));
+        assert!(marked(&mut ed, Selection::Stream(stream)));
+        assert!(marked(&mut ed, Selection::Unit(source)));
+        assert!(!marked(&mut ed, Selection::Unit(product)));
+        ed.feeds.remove(&feed);
+        assert!(!marked(&mut ed, Selection::Stream(stream)));
+    }
 
     #[test]
     fn phase_uses_reported_nonzero_phases() {
@@ -509,7 +638,7 @@ mod tests {
     fn temperature_range_uses_only_current_finite_states() {
         let mut ed = Editor::default();
         ed.load_demonstration();
-        let data = StreamOverlay::Temperature.data(&mut ed).unwrap();
+        let data = StreamOverlay::Temperature.data(&mut ed, false).unwrap();
         assert!(data.range.is_none());
         ed.start_solve(None);
         ed.wait_for_solve();
@@ -525,7 +654,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .temperature_k = f64::NAN;
-        let data = StreamOverlay::Temperature.data(&mut ed).unwrap();
+        let data = StreamOverlay::Temperature.data(&mut ed, false).unwrap();
         let range = data.range.unwrap();
         assert_eq!(
             (range.low, range.high, range.position(330.0)),

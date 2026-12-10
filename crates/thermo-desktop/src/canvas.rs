@@ -21,7 +21,7 @@ use flowsheet_project::Fingerprints;
 use crate::editor::{Drag, Editor, ItemStatus, Selection};
 use crate::panels::{presentation::stream_readout, status_style};
 use crate::preferences::Density;
-use crate::stream_overlay::{Marker, OverlayData};
+use crate::stream_overlay::{Marker, OverlayData, SPECIFIED_READOUT};
 use crate::symbols::{Theme, arrowhead, draw_unit};
 use crate::ui_style;
 use crate::view::{
@@ -236,6 +236,13 @@ pub(crate) fn show_revealing(
         .filter_map(|s| Some((s.id, stream_screen_route(ed, canvas, s.id)?)))
         .collect();
     let lines: Vec<&[Pos2]> = routes.iter().map(|(_, r)| r.as_slice()).collect();
+    let specified = |item| overlay.is_some_and(|data| data.has_specified_inputs(item));
+    let specified_stroke = Stroke::new(
+        1.5,
+        theme
+            .value_colors(engineering_desktop_style::theme::ValueRole::Specified)
+            .border,
+    );
     let mut taken = Vec::new();
     let mut unit_bounds = Vec::new();
     for unit in ed.fs.units() {
@@ -247,8 +254,9 @@ pub(crate) fn show_revealing(
             ed.viewport.to_screen(canvas, world.min),
             ed.viewport.to_screen(canvas, world.max),
         );
-        unit_bounds.push((unit.id, center, r));
-        taken.push(r.expand(2.0));
+        let outline = specified(Selection::Unit(unit.id)).then(|| r.expand(7.0));
+        unit_bounds.push((unit.id, center, r, outline));
+        taken.push(outline.unwrap_or(r).expand(2.0));
         if statuses
             .get(&unit.id)
             .is_some_and(|s| *s != ItemStatus::Ready)
@@ -285,12 +293,12 @@ pub(crate) fn show_revealing(
     // Keep unit names next to their symbols. Defer any label that cannot fit
     // at a readable size.
     let mut unit_labels = Vec::new();
-    for &(id, _, bounds) in &unit_bounds {
+    for &(id, _, bounds, outline) in &unit_bounds {
         if !bounds.intersects(canvas) {
             continue;
         }
         let unit = ed.fs.unit(id).expect("bounds belong to an existing unit");
-        let (pos, align) = name_anchor(unit.kind, bounds, scale);
+        let (pos, align) = name_anchor(unit.kind, outline.unwrap_or(bounds), scale);
         let galley = painter.layout_no_wrap(unit.name.clone(), label_font.clone(), theme.line);
         let rect = align.anchor_size(pos, galley.size());
         if canvas.contains_rect(rect) && !taken.iter().any(|obstacle| obstacle.intersects(rect)) {
@@ -405,6 +413,9 @@ pub(crate) fn show_revealing(
         if let Some(unit) = unit {
             response.clone().on_hover_ui_at_pointer(|ui| {
                 ui.strong(&unit.name);
+                if specified(Selection::Unit(unit.id)) {
+                    ui.label(SPECIFIED_READOUT);
+                }
             });
         } else if let Some(stream) = hovered_stream.and_then(|id| ed.fs.stream(id)) {
             response.clone().on_hover_ui_at_pointer(|ui| {
@@ -412,6 +423,9 @@ pub(crate) fn show_revealing(
                 ui.strong(&tag);
                 if stream.name != tag {
                     ui.label(&stream.name);
+                }
+                if specified(Selection::Stream(stream.id)) {
+                    ui.label(SPECIFIED_READOUT);
                 }
                 let readout = stream_readout(ed, stream, &fps);
                 let (glyph, label, color) = readout_status(readout.status, &theme);
@@ -468,6 +482,13 @@ pub(crate) fn show_revealing(
         } else {
             width
         };
+        if specified(Selection::Stream(*id)) {
+            painter.line(
+                route.clone(),
+                Stroke::new(width + 6.0, specified_stroke.color),
+            );
+            painter.line(route.clone(), Stroke::new(width + 3.0, theme.background));
+        }
         // Keep the dashed energy routes visible even at minimum zoom.
         if ed.fs.stream_medium(*id) == Some(PortMedium::Energy) {
             let dash = 7.0 * scale;
@@ -529,7 +550,7 @@ pub(crate) fn show_revealing(
     }
 
     // Equipment.
-    for (id, center, r) in unit_bounds {
+    for (id, center, r, outline) in unit_bounds {
         let unit = ed.fs.unit(id).expect("bounds belong to an existing unit");
         let item = Selection::Unit(unit.id);
         let selected = ed.selected(item);
@@ -548,6 +569,9 @@ pub(crate) fn show_revealing(
             Stroke::new(width, theme.line),
             theme.background,
         );
+        if let Some(outline) = outline {
+            painter.rect_stroke(outline, 2, specified_stroke, StrokeKind::Outside);
+        }
 
         if status == ItemStatus::Stale && !selected {
             // A selected stale unit still shows its dashed status badge.
@@ -1290,6 +1314,9 @@ fn describe_canvas(
         let stream = ed.fs.stream(id)?;
         overlay?.reading_label(&stream_tag_name(&ed.fs, stream), id, ed.display(), theme)
     });
+    let specified = ed
+        .selection
+        .is_some_and(|item| overlay.is_some_and(|data| data.has_specified_inputs(item)));
     if let Some(Selection::Stream(id)) = ed.selection
         && let Some(stream) = ed.fs.stream(id)
     {
@@ -1298,6 +1325,10 @@ fn describe_canvas(
             let (_, status, _) = readout_status(readout.status, theme);
             let tag = stream_full_label(&ed.fs, stream);
             let mut description = format!("{tag}. {status}");
+            if specified {
+                description.push_str(". ");
+                description.push_str(SPECIFIED_READOUT);
+            }
             for (label, value) in readout.values {
                 description.push_str(&format!(". {label} {value}"));
             }
@@ -1310,7 +1341,7 @@ fn describe_canvas(
     } else if overlay.is_some() {
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_description(
-                "Press Tab to move through the flowsheet and read stream overlay values.",
+                "Press Tab to move through the flowsheet and read overlay information.",
             );
         });
     }
@@ -1342,7 +1373,12 @@ fn describe_canvas(
             node.set_role(Role::Status);
             node.set_live(Live::Polite);
             node.set_live_atomic();
-            node.set_label(label.unwrap_or_else(|| "No canvas selection".into()));
+            let mut label = label.unwrap_or_else(|| "No canvas selection".into());
+            if specified && count == 1 {
+                label.push_str(". ");
+                label.push_str(SPECIFIED_READOUT);
+            }
+            node.set_label(label);
         });
 }
 
