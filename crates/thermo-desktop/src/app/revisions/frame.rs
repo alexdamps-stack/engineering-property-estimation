@@ -1,0 +1,141 @@
+use eframe::egui::{Align, Button, Context, Id, Layout, ScrollArea, Ui};
+
+use super::{Action, FlowsheetApp, ProjectFeedback, RevisionDialog, Screen};
+use crate::dialog_focus;
+
+pub(super) struct PrimaryAction {
+    pub(super) label: &'static str,
+    pub(super) action: Action,
+    pub(super) enabled: bool,
+}
+
+impl FlowsheetApp {
+    pub(in crate::app) fn show_revision_dialog(&mut self, ctx: &Context) {
+        let Some(mut view) = self.revisions.dialog.take() else {
+            return;
+        };
+        let title = view.screen.title();
+        let modal = dialog_focus::modal(ctx, Id::unique("project revisions"), title, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(220.0, 720.0));
+            // Keep the body height independent of the modal's previous position.
+            let modal_height = (ctx.content_rect().height() - 32.0).max(0.0);
+            ui.set_max_height(modal_height);
+            let mut action = None;
+            if !matches!(view.screen, Screen::History) && ui.link("← Revision history").clicked()
+            {
+                action = Some(Action::History);
+            }
+            ui.heading(title);
+            ui.add_space(4.0);
+            if let Some(message) = &view.message {
+                if message.is_error {
+                    ui.colored_label(ui.visuals().error_fg_color, &message.message);
+                } else {
+                    ui.label(&message.message);
+                }
+            }
+
+            let footer_height = ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.y;
+            let height = (modal_height - ui.min_size().y - footer_height).max(0.0);
+            let body_action = ScrollArea::vertical()
+                .id_salt(("revision screen body", title))
+                .max_height(height)
+                .show(ui, |ui| {
+                    if self.editor.path.is_none() {
+                        ui.label("Save the draft to choose where to keep its revision history.");
+                        None
+                    } else {
+                        view.content(ui, self)
+                    }
+                })
+                .inner;
+            action = action.or(body_action);
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                let close = ui.button("Close");
+                dialog_focus::initial(ui, &close, &mut view.entering);
+                if close.clicked() {
+                    action = Some(Action::Close);
+                }
+                if let Some(primary) = view.primary(self) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(primary.enabled, Button::new(primary.label))
+                            .clicked()
+                        {
+                            action = Some(primary.action);
+                        }
+                    });
+                }
+            });
+            action
+        });
+        if modal.should_close() || matches!(modal.inner, Some(Action::Close)) {
+            dialog_focus::restore(ctx, view.opener);
+            return;
+        }
+        if let Some(mut action) = modal.inner {
+            if matches!(action, Action::History) && matches!(view.screen, Screen::Save) {
+                view.switch_to(Screen::History);
+                action = Action::Refresh;
+            }
+            view.message = None;
+            match self.revision_action(ctx, action, &mut view) {
+                Ok(true) => {
+                    if let Some(trial) = &mut self.revisions.trial {
+                        trial.origin = Some(view);
+                    } else {
+                        dialog_focus::restore(ctx, view.opener);
+                    }
+                    return;
+                }
+                Ok(false) => {}
+                Err(message) => {
+                    view.message = Some(ProjectFeedback {
+                        message,
+                        is_error: true,
+                    });
+                }
+            }
+            ctx.request_repaint();
+        }
+        self.revisions.dialog = Some(view);
+    }
+}
+
+impl RevisionDialog {
+    fn content(&mut self, ui: &mut Ui, app: &FlowsheetApp) -> Option<Action> {
+        match self.screen {
+            Screen::History => self.history(ui, app),
+            Screen::Runs(revision) => self.runs(ui, app, revision),
+            Screen::Review(number) => self.feedback.show(ui, app, number),
+            Screen::Compare(_) | Screen::CompareSaved(..) => self.compare(ui, app),
+            Screen::Save | Screen::Issue(_) | Screen::Restore(_) | Screen::SaveRun => {
+                self.form(ui, app);
+                None
+            }
+        }
+    }
+
+    fn primary(&self, app: &FlowsheetApp) -> Option<PrimaryAction> {
+        if app.editor.path.is_none() {
+            return Some(PrimaryAction {
+                label: "Save Draft First",
+                action: Action::SaveDraft,
+                enabled: true,
+            });
+        }
+        match self.screen {
+            Screen::Save | Screen::Issue(_) | Screen::Restore(_) | Screen::SaveRun => {
+                self.form_primary(app)
+            }
+            Screen::Runs(_) if !self.runs.is_empty() => Some(PrimaryAction {
+                label: "Open Recorded Outcome",
+                action: Action::OpenOutcome,
+                enabled: true,
+            }),
+            _ => None,
+        }
+    }
+}

@@ -1,17 +1,16 @@
 use std::path::Path;
 
 use eframe::egui::{self, ScrollArea, Ui};
+use flowsheet_project::Project;
 use flowsheet_project::review::{
     ReviewAction, ReviewAnchor, ReviewEvent, ReviewObject, ReviewStore,
 };
 use flowsheet_project::review_package::write_review_package;
 use flowsheet_project::revision_diff::compare_projects;
 use flowsheet_project::revisions::{RevisionHistory, RevisionStore};
-use flowsheet_project::study_run::{
-    RunKind, RunOutcome, RunRecord, RunResult, list_runs, run_result,
-};
-use flowsheet_project::{Project, format_utc};
+use flowsheet_project::study_run::{RunOutcome, RunRecord, RunResult, list_runs, run_result};
 
+use super::labels::{format_utc, run_label};
 use super::{Action, FlowsheetApp};
 
 #[derive(Default)]
@@ -613,7 +612,8 @@ impl FeedbackUi {
         let runs: Vec<_> = data
             .runs
             .iter()
-            .filter(|run| {
+            .enumerate()
+            .filter(|(_, run)| {
                 matches!(run.outcome, Some(RunOutcome::Completed { .. }))
                     && self.addressed_revision.is_none_or(|number| {
                         data.history.revisions.iter().any(|revision| {
@@ -625,35 +625,23 @@ impl FeedbackUi {
         if self
             .addressed_run
             .as_ref()
-            .is_some_and(|id| !runs.iter().any(|run| &run.id == id))
+            .is_some_and(|id| !runs.iter().any(|(_, run)| &run.id == id))
         {
             self.addressed_run = None;
         }
-        let run_label = |run: &RunRecord| {
-            let kind = match run.kind {
-                RunKind::Flowsheet => "Flowsheet solve",
-                RunKind::InventoryStudy => "PI inventory study",
-            };
-            format!(
-                "{} · {} · {}",
-                kind,
-                format_utc(run.started_at_unix_s),
-                &run.id[25..32]
-            )
-        };
         egui::ComboBox::from_label("Response run")
             .selected_text(
                 runs.iter()
-                    .find(|run| Some(&run.id) == self.addressed_run.as_ref())
-                    .map_or_else(|| "None".into(), |run| run_label(run)),
+                    .find(|(_, run)| Some(&run.id) == self.addressed_run.as_ref())
+                    .map_or_else(|| "None".into(), |(index, run)| run_label(*index + 1, run)),
             )
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.addressed_run, None, "None");
-                for run in runs {
+                for (index, run) in runs {
                     ui.selectable_value(
                         &mut self.addressed_run,
                         Some(run.id.clone()),
-                        run_label(run),
+                        run_label(index + 1, run),
                     );
                 }
             });

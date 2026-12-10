@@ -80,14 +80,15 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
     let run = RunCapture::flowsheet(&store, &project, &package).unwrap();
     let result = solve_project(&project, &package, |_| ControlFlow::Continue(()), 0).unwrap();
     run.complete_flowsheet(&result).unwrap();
-    let run_id = list_runs(&store).unwrap().remove(0).id;
+    let recorded_run = list_runs(&store).unwrap().remove(0);
+    let run_id = &recorded_run.id;
     store
         .issue_revision_with_run(
             Some(second.number),
             second.number,
             "Author",
             "Design review",
-            Some(&run_id),
+            Some(run_id),
         )
         .unwrap();
 
@@ -144,6 +145,17 @@ fn review_cycle_returns_feedback_from_a_package_and_closes_the_comment() {
         "Reply or resolution note",
         "Reviewed the limit against the cited run.",
     );
+    author
+        .get_by_role_and_label(Role::ComboBox, "Response run")
+        .click();
+    author.run();
+    author
+        .get_by_label(&format!(
+            "Run 1 · {} · Flowsheet solve · Completed",
+            flowsheet_project::format_utc(recorded_run.started_at_unix_s)
+        ))
+        .click();
+    author.run();
     button(&mut author, "Post Reply");
 
     let reply_file = scratch.0.join("reply.flowfeedback");
