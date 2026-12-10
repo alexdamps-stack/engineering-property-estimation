@@ -19911,7 +19911,13 @@ fn snapshot_stale_valve_at_minimum_size_and_larger_text_scale() {
     h.get_by_role_and_label(Role::SpinButton, "Outlet pressure")
         .focus();
     h.run();
-    check_snapshot(&mut h, "stale_valve_dark_scaled");
+    // At this scale Windows rasterizes enough glyph edges differently to need its own baseline.
+    let name = if cfg!(windows) {
+        "stale_valve_dark_scaled_windows"
+    } else {
+        "stale_valve_dark_scaled"
+    };
+    check_snapshot(&mut h, name);
 }
 
 fn semantic_states_app() -> FlowsheetApp {
