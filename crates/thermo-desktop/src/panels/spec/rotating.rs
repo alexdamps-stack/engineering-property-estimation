@@ -160,7 +160,17 @@ pub(super) fn form(ui: &mut Ui, spec: &mut RotatingSpec, u: UnitDisplay) {
                 &["Off", "Design point"],
             ) {
                 Some(0) => s.sizing = None,
-                Some(_) => s.sizing = Some(CompressorSizingBasis::default()),
+                Some(_) => {
+                    use flowsheet_core::DefaultSpecField;
+                    s.sizing = Some(CompressorSizingBasis::default());
+                    for field in [
+                        DefaultSpecField::CompressorCapacityMargin,
+                        DefaultSpecField::CompressorDriverMargin,
+                        DefaultSpecField::CompressorIntercoolerMargin,
+                    ] {
+                        super::DefaultFields::seed(ui, field);
+                    }
+                }
                 None => {}
             }
             if let Some(basis) = &mut s.sizing {

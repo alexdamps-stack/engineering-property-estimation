@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, ComboBox, DragValue, RichText, Ui};
+use engineering_desktop_style::{fields, semibold, theme::ValueRole, value_text};
 use flowsheet_core::{
     Correlation, EquilibriumConstant, EquilibriumReaction, NamedReaction, ReactionDefinition,
     ReactionId, ReactionKind, ReactionLibrary, ReactionSetId,
@@ -1046,24 +1047,34 @@ pub(super) fn set_picker(
 ) -> egui::Response {
     let label = ui.label("Reaction set");
     let before = *selected;
-    let mut response = ComboBox::from_id_salt("reaction_set_picker")
-        .selected_text(match before {
-            Some(id) => library
+    let (role, current) = match before {
+        Some(id) => (
+            ValueRole::Specified,
+            library
                 .sets()
                 .get(&id)
                 .map_or("Missing reaction set", |s| s.name.as_str()),
-            None => unselected,
-        })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(selected, None, unselected);
-            for (&id, set) in library.sets() {
-                if kind.is_none_or(|kind| kind == set.kind) {
-                    ui.push_id(id, |ui| ui.selectable_value(selected, Some(id), &set.name));
+        ),
+        None => (ValueRole::Required, "Required"),
+    };
+    let mut response = fields::field(ui, role, |ui| {
+        ComboBox::from_id_salt("reaction_set_picker")
+            .selected_text(semibold(ui, current))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(selected, None, unselected);
+                for (&id, set) in library.sets() {
+                    if kind.is_none_or(|kind| kind == set.kind) {
+                        ui.push_id(id, |ui| ui.selectable_value(selected, Some(id), &set.name));
+                    }
                 }
-            }
-        })
-        .response
-        .labelled_by(label.id);
+            })
+            .response
+    })
+    .labelled_by(label.id);
+    if before.is_none() {
+        response = response.on_hover_text(unselected);
+        fields::describe(ui, &response, role, Some(unselected));
+    }
     if *selected != before {
         response.mark_changed();
     }
@@ -1181,29 +1192,46 @@ pub(super) fn yields_form(
                     ui.colored_label(theme.warning, format!("{id} (not in package)"));
                 }
                 let mut inert = inerts.contains(id);
-                let mut y = yields
-                    .iter()
-                    .find(|(c, _)| c == id)
-                    .map_or(0.0, |(_, y)| *y);
+                let specified = yields.iter().find(|(c, _)| c == id);
+                let mut y = specified.map_or(0.0, |(_, y)| *y);
+                let role = if inert {
+                    ValueRole::Plain
+                } else if specified.is_some() {
+                    ValueRole::Specified
+                } else {
+                    ValueRole::Default
+                };
                 let edited = ui
-                    .add_enabled(
-                        !inert,
-                        crate::units::decimal_drag(ui, &mut y)
-                            .speed(0.05)
-                            .range(0.0..=f64::MAX)
-                            .clamp_existing_to_range(false)
-                            .max_decimals(6),
-                    )
-                    .accessible_name(format!("{id} yield weight"))
-                    .changed();
+                    .vertical(|ui| {
+                        let response = fields::field(ui, role, |ui| {
+                            ui.add_enabled(
+                                !inert,
+                                crate::units::decimal_drag(ui, &mut y)
+                                    .speed(0.05)
+                                    .range(0.0..=f64::MAX)
+                                    .clamp_existing_to_range(false)
+                                    .max_decimals(6),
+                            )
+                        })
+                        .accessible_name(format!("{id} yield weight"));
+                        if role == ValueRole::Default {
+                            fields::default_tag(ui);
+                        }
+                        response.changed()
+                    })
+                    .inner;
                 if edited {
                     set_entry(yields, id, y);
                 }
-                ui.label(if total > 0.0 && !inert {
-                    format!("{:.1} %", 100.0 * y.max(0.0) / total)
+                if total > 0.0 && !inert {
+                    ui.label(value_text(
+                        ui,
+                        format!("{:.1} %", 100.0 * y.max(0.0) / total),
+                        ValueRole::Calculated,
+                    ));
                 } else {
-                    String::new()
-                });
+                    ui.label("");
+                }
                 if ui
                     .checkbox(&mut inert, "")
                     .accessible_name(format!("{id} inert"))

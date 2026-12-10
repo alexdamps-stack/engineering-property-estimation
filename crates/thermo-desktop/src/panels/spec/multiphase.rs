@@ -131,7 +131,10 @@ fn three_phase_column_form(ui: &mut Ui, s: &mut ThreePhaseColumnSpec, u: UnitDis
         packed,
         &["Ideal trays", "Packed bed (HETP)"],
     ) {
-        Some(0) => s.internals = ColumnInternals::Trays(5),
+        Some(0) => {
+            s.internals = ColumnInternals::Trays(5);
+            super::DefaultFields::seed(ui, flowsheet_core::DefaultSpecField::InternalTrays);
+        }
         Some(_) => s.internals = ColumnInternals::Packed(PackedSectionSpec::default()),
         None => {}
     }

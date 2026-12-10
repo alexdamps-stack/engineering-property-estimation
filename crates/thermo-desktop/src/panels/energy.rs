@@ -3,6 +3,7 @@
 pub(super) mod cooler_sizing;
 
 use eframe::egui::{self, RichText, ScrollArea, Ui, accesskit::Role};
+use engineering_desktop_style::theme::ValueRole;
 use flowsheet_core::{StreamId, UtilityService};
 use flowsheet_project::{
     EnergyStreamResult, Fingerprints, UtilityAssignment, UtilityMassBasis, UtilityPhase,
@@ -12,7 +13,7 @@ use flowsheet_project::{
 use super::stream::endpoint;
 use super::{ProjectAction, finish_row, set_cell_role, status_style};
 use crate::app::commands::{CommandId, Workbench};
-use crate::dropdown::dropdown;
+use crate::dropdown::{dropdown, value_dropdown};
 use crate::editor::{Editor, FeedbackAction, ItemStatus, Selection};
 use crate::symbols::Theme;
 use crate::ui_style::section_heading;
@@ -88,13 +89,18 @@ pub(super) fn utility_field(ui: &mut Ui, ed: &mut Editor, id: StreamId) -> Optio
         .chain(ed.utilities.profiles().filter_map(|(id, profile)| {
             (profile.service == service).then_some(UtilityAssignment::Profile(id))
         }));
-        if let Some(selected) = dropdown(
+        if let Some(selected) = value_dropdown(
             ui,
             "utility_profile",
             "Utility profile",
             assigned,
             label,
             choices.map(|choice| (choice, None)),
+            if assigned == UtilityAssignment::ProjectDefault {
+                ValueRole::Default
+            } else {
+                ValueRole::Specified
+            },
         ) {
             let result = ed.edit(None, |inputs| {
                 inputs

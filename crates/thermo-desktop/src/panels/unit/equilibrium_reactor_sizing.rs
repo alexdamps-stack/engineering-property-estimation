@@ -1,4 +1,5 @@
 use eframe::egui::{CollapsingHeader, Ui};
+use engineering_desktop_style::theme::ValueRole;
 use flowsheet_core::UnitId;
 use flowsheet_project::{
     EquilibriumReactorSizingInputs, EquilibriumReactorVolumeBasis, size_equilibrium_reactor,
@@ -7,7 +8,7 @@ use flowsheet_project::{
 use super::{quantity_readout_with, result_warning};
 use crate::panels::spec::opt_field;
 use crate::units::{Quantity, UnitDisplay};
-use crate::{dropdown::dropdown, editor::Editor, ui_style::inspector_grid};
+use crate::{dropdown::value_dropdown, editor::Editor, ui_style::inspector_grid};
 
 #[derive(Clone, Default)]
 struct Inputs {
@@ -30,13 +31,14 @@ pub(super) fn show(ui: &mut Ui, ed: &mut Editor, reactor: UnitId) {
         let units = ed.display().absolute_pressure();
         inspector_grid(ui, id).show(ui, |ui| {
             use EquilibriumReactorVolumeBasis::{OutletEngineeringLiquid, OutletVapor};
-            if let Some(basis) = dropdown(
+            if let Some(basis) = value_dropdown(
                 ui,
                 "equilibrium_reactor_volume_basis",
                 "Volumetric basis",
                 inputs.basis,
                 |basis| basis.map_or("Select a basis", label),
                 [None, Some(OutletVapor), Some(OutletEngineeringLiquid)].map(|basis| (basis, None)),
+                if inputs.basis.is_some() { ValueRole::Specified } else { ValueRole::Required },
             ) {
                 inputs.basis = basis;
             }

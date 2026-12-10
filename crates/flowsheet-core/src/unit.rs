@@ -2170,24 +2170,123 @@ pub fn check_optional(out: &mut Vec<SpecIssue>, field: &'static str, v: Option<f
 }
 
 /// Seeded numeric specifications whose provenance is tracked by the editor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DefaultSpecField {
     PressureDrop,
     HotPressureDrop,
     ColdPressureDrop,
     Efficiency,
+    TemperatureApproach,
+    CondenserPressureDrop,
+    StagePressureDrop,
+    InternalTrays,
+    FeedStage,
+    ColumnFeedStage(u16),
+    CompressorStages,
+    MinimumApproach,
+    FanPower,
+    ElevationChange,
+    Inlets,
+    PassPressureDrop(u16),
+    OutletFactor(u16),
+    CarbonatorTemperature,
+    CalcinerTemperature,
+    CalcinerPressure,
+    CalciumToCo2Ratio,
+    OxideUtilization,
+    SulfateRemoval,
+    Calcination,
+    PurgeFraction,
+    NitrogenCarryover,
+    CompressorCapacityMargin,
+    CompressorDriverMargin,
+    CompressorIntercoolerMargin,
+    RateSegments,
+    InterfacialAreaFactor,
+    FeedComposition,
+    Feeds,
+    LiquidDraws,
+    VaporDraws,
+    SideProducts,
+    PumpArounds,
+    SideStrippers,
+    Passes,
+    Outlets,
 }
 
 impl DefaultSpecField {
-    pub(crate) const ALL: [Self; 4] = [
+    const SCALARS: &'static [Self] = &[
         Self::PressureDrop,
         Self::HotPressureDrop,
         Self::ColdPressureDrop,
         Self::Efficiency,
+        Self::TemperatureApproach,
+        Self::CondenserPressureDrop,
+        Self::StagePressureDrop,
+        Self::InternalTrays,
+        Self::FeedStage,
+        Self::CompressorStages,
+        Self::MinimumApproach,
+        Self::FanPower,
+        Self::ElevationChange,
+        Self::Inlets,
+        Self::CarbonatorTemperature,
+        Self::CalcinerTemperature,
+        Self::CalcinerPressure,
+        Self::CalciumToCo2Ratio,
+        Self::OxideUtilization,
+        Self::SulfateRemoval,
+        Self::Calcination,
+        Self::PurgeFraction,
+        Self::NitrogenCarryover,
+        Self::Feeds,
+        Self::LiquidDraws,
+        Self::VaporDraws,
+        Self::SideProducts,
+        Self::PumpArounds,
+        Self::SideStrippers,
+        Self::Passes,
+        Self::Outlets,
     ];
 
+    pub(crate) fn seeded_fields(spec: &UnitSpec) -> impl Iterator<Item = Self> {
+        let passes = match spec {
+            UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(s)) => s.passes.len(),
+            _ => 0,
+        };
+        let outlets = match spec {
+            UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(s)) => s.outlet_factors.len(),
+            _ => 0,
+        };
+        Self::SCALARS
+            .iter()
+            .copied()
+            .chain((0..passes as u16).map(Self::PassPressureDrop))
+            .chain((0..outlets as u16).map(Self::OutletFactor))
+    }
+
+    pub(crate) fn applies_to(self, spec: &UnitSpec) -> bool {
+        if self == Self::FeedComposition {
+            matches!(spec, UnitSpec::Feed { .. } | UnitSpec::ParticleFeed(_))
+        } else {
+            self.value(spec).is_some()
+        }
+    }
+
     pub(crate) fn value(self, spec: &UnitSpec) -> Option<f64> {
+        use units::columns::packing::PackedCalculation;
+        use units::columns::{ColumnInternals, ColumnPressureDrop};
+        use units::heat_transport::AirCoolerAirSide;
+        let trays = |internals| match internals {
+            ColumnInternals::Trays(count) => Some(f64::from(count)),
+            ColumnInternals::Packed(_) => None,
+        };
+        let stage_drop = |drop| match drop {
+            ColumnPressureDrop::PerStage(drop) | ColumnPressureDrop::Column(drop) => Some(drop),
+        };
         match (self, spec) {
             (
                 Self::PressureDrop,
@@ -2196,8 +2295,41 @@ impl DefaultSpecField {
                 }
                 | UnitSpec::Separator {
                     pressure_drop_pa, ..
+                }
+                | UnitSpec::ConversionReactor {
+                    pressure_drop_pa, ..
+                }
+                | UnitSpec::YieldReactor {
+                    pressure_drop_pa, ..
+                }
+                | UnitSpec::EquilibriumReactor {
+                    pressure_drop_pa, ..
+                }
+                | UnitSpec::GibbsReactor {
+                    pressure_drop_pa, ..
+                }
+                | UnitSpec::Cstr {
+                    pressure_drop_pa, ..
+                }
+                | UnitSpec::PlugFlow {
+                    pressure_drop_pa, ..
                 },
             ) => Some(*pressure_drop_pa),
+            (Self::PressureDrop, UnitSpec::HeatTransport(HeatTransportSpec::FiredHeater(s))) => {
+                Some(s.pressure_drop_pa)
+            }
+            (Self::PressureDrop, UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(s))) => {
+                Some(s.pressure_drop_pa)
+            }
+            (Self::PressureDrop, UnitSpec::SimpleLogical(SimpleLogicalSpec::Tank(s))) => {
+                Some(s.pressure_drop_pa)
+            }
+            (Self::PressureDrop, UnitSpec::Multiphase(MultiphaseSpec::ThreePhaseSeparator(s))) => {
+                Some(s.pressure_drop_pa)
+            }
+            (Self::PressureDrop, UnitSpec::Multiphase(MultiphaseSpec::Decanter(s))) => {
+                Some(s.vessel.pressure_drop_pa)
+            }
             (
                 Self::HotPressureDrop,
                 UnitSpec::HeatExchanger {
@@ -2218,6 +2350,138 @@ impl DefaultSpecField {
             ) => Some(*efficiency),
             (Self::Efficiency, UnitSpec::Rotating(RotatingSpec::MultistageCompressor(spec))) => {
                 Some(spec.efficiency)
+            }
+            (
+                Self::TemperatureApproach,
+                UnitSpec::EquilibriumReactor { equilibrium, .. }
+                | UnitSpec::GibbsReactor { equilibrium, .. },
+            ) => Some(equilibrium.temperature_approach_k),
+            (Self::CondenserPressureDrop, UnitSpec::Columns(ColumnSpec::Distillation(s))) => {
+                Some(s.condenser_pressure_drop_pa)
+            }
+            (
+                Self::CondenserPressureDrop,
+                UnitSpec::Columns(ColumnSpec::PetroleumFractionator(s)),
+            ) => Some(s.condenser_pressure_drop_pa),
+            (Self::StagePressureDrop, UnitSpec::Columns(ColumnSpec::Distillation(s))) => {
+                stage_drop(s.pressure_drop)
+            }
+            (Self::StagePressureDrop, UnitSpec::Columns(ColumnSpec::PetroleumFractionator(s))) => {
+                stage_drop(s.pressure_drop)
+            }
+            (Self::InternalTrays, UnitSpec::Columns(ColumnSpec::Distillation(s))) => {
+                trays(s.internals)
+            }
+            (Self::InternalTrays, UnitSpec::Columns(ColumnSpec::Absorber(s))) => trays(s.internals),
+            (Self::InternalTrays, UnitSpec::Columns(ColumnSpec::PetroleumFractionator(s))) => {
+                trays(s.internals)
+            }
+            (Self::InternalTrays, UnitSpec::Multiphase(MultiphaseSpec::ThreePhaseColumn(s))) => {
+                trays(s.internals)
+            }
+            (Self::FeedStage, UnitSpec::Multiphase(MultiphaseSpec::ThreePhaseColumn(s))) => {
+                Some(f64::from(s.feed_stage))
+            }
+            (Self::ColumnFeedStage(i), UnitSpec::Columns(ColumnSpec::Distillation(s))) => {
+                s.feed_stages.get(usize::from(i)).copied().map(f64::from)
+            }
+            (Self::ColumnFeedStage(i), UnitSpec::Columns(ColumnSpec::PetroleumFractionator(s))) => {
+                s.feed_stages.get(usize::from(i)).copied().map(f64::from)
+            }
+            (Self::CompressorStages, UnitSpec::Rotating(RotatingSpec::MultistageCompressor(s))) => {
+                Some(f64::from(s.stages))
+            }
+            (
+                Self::MinimumApproach,
+                UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(s)),
+            ) => Some(s.minimum_approach_k),
+            (
+                Self::PassPressureDrop(i),
+                UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(s)),
+            ) => s
+                .passes
+                .get(usize::from(i))
+                .map(|pass| pass.pressure_drop_pa),
+            (Self::FanPower, UnitSpec::HeatTransport(HeatTransportSpec::AirCooler(s))) => {
+                match &s.air_side {
+                    AirCoolerAirSide::Specified { fan_power_w, .. } => Some(*fan_power_w),
+                    _ => None,
+                }
+            }
+            (Self::ElevationChange, UnitSpec::HeatTransport(HeatTransportSpec::PipeSegment(s))) => {
+                Some(s.elevation_change_m)
+            }
+            (Self::Inlets, UnitSpec::SimpleLogical(SimpleLogicalSpec::Selector(s))) => {
+                Some(f64::from(s.inlets))
+            }
+            (Self::Inlets, UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(s))) => {
+                Some(f64::from(s.inlets))
+            }
+            (
+                Self::OutletFactor(i),
+                UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(s)),
+            ) => s.outlet_factors.get(usize::from(i)).copied(),
+            (field, UnitSpec::Columns(ColumnSpec::Distillation(s))) => match field {
+                Self::Feeds => Some(f64::from(s.feeds)),
+                Self::LiquidDraws => Some(f64::from(s.side_draws)),
+                Self::VaporDraws => Some(f64::from(s.vapor_side_draws)),
+                _ => None,
+            },
+            (field, UnitSpec::Columns(ColumnSpec::PetroleumFractionator(s))) => match field {
+                Self::Feeds => Some(f64::from(s.feeds)),
+                Self::SideProducts => Some(f64::from(s.side_draws)),
+                Self::PumpArounds => Some(s.pump_arounds.len() as f64),
+                Self::SideStrippers => Some(s.side_strippers.len() as f64),
+                _ => None,
+            },
+            (Self::Passes, UnitSpec::HeatTransport(HeatTransportSpec::MultiStreamExchanger(s))) => {
+                Some(s.passes.len() as f64)
+            }
+            (Self::Outlets, UnitSpec::SimpleLogical(SimpleLogicalSpec::VirtualStream(s))) => {
+                Some(s.outlet_factors.len() as f64)
+            }
+            (field, UnitSpec::Solids(SolidsSpec::CalciumLooping(s))) => match field {
+                Self::CarbonatorTemperature => Some(s.carbonator_temperature_k),
+                Self::CalcinerTemperature => Some(s.calciner_temperature_k),
+                Self::CalciumToCo2Ratio => Some(s.calcium_to_co2_ratio),
+                Self::OxideUtilization => Some(s.oxide_utilization),
+                Self::SulfateRemoval => Some(s.sulfate_removal),
+                Self::Calcination => Some(s.calcination),
+                Self::PurgeFraction => Some(s.purge_fraction),
+                Self::NitrogenCarryover => Some(s.nitrogen_carryover),
+                _ => None,
+            },
+            (field, UnitSpec::Solids(SolidsSpec::Carbonator(s))) => match field {
+                Self::CarbonatorTemperature => Some(s.temperature_k),
+                Self::OxideUtilization => Some(s.oxide_utilization),
+                Self::SulfateRemoval => Some(s.sulfate_removal),
+                Self::NitrogenCarryover => Some(s.nitrogen_carryover),
+                _ => None,
+            },
+            (field, UnitSpec::Solids(SolidsSpec::Calciner(s))) => match field {
+                Self::CalcinerTemperature => Some(s.temperature_k),
+                Self::CalcinerPressure => Some(s.pressure_pa),
+                Self::Calcination => Some(s.calcination),
+                _ => None,
+            },
+            (field, UnitSpec::Rotating(RotatingSpec::MultistageCompressor(s))) => {
+                let basis = s.sizing.as_ref()?;
+                match field {
+                    Self::CompressorCapacityMargin => Some(basis.capacity_margin_fraction),
+                    Self::CompressorDriverMargin => Some(basis.driver_margin_fraction),
+                    Self::CompressorIntercoolerMargin => Some(basis.intercooler_margin_fraction),
+                    _ => None,
+                }
+            }
+            (field, UnitSpec::Columns(ColumnSpec::Absorber(s))) => {
+                let PackedCalculation::RateBased(rate) = &s.calculation else {
+                    return None;
+                };
+                match field {
+                    Self::RateSegments => Some(f64::from(rate.segments)),
+                    Self::InterfacialAreaFactor => Some(rate.interfacial_area_factor),
+                    _ => None,
+                }
             }
             _ => None,
         }

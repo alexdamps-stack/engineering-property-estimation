@@ -8,6 +8,7 @@ use eframe::egui::{
     Align, Color32, Label, Layout, Response, RichText, ScrollArea, Ui, UiBuilder, accesskit::Role,
     style::ScrollAnimation,
 };
+use engineering_desktop_style::{fields, theme::ValueRole, value_text};
 use flowsheet_core::StreamId;
 
 use crate::app::commands::{Check, Command, CommandId, CsvSeparator, solve_disabled_reason};
@@ -97,7 +98,10 @@ fn status_mark(status: ItemStatus) -> (&'static str, &'static str) {
 
 /// A result value; stale values stay at normal text contrast and are marked.
 pub(crate) fn result_value(ui: &mut Ui, text: impl Into<RichText>, stale: bool) -> Response {
-    let text = text.into();
+    let mut text = text.into();
+    if text.color_override().is_none() {
+        text = text.color(Theme::for_ui(ui).value_colors(ValueRole::Calculated).ink);
+    }
     let response = ui.label(if stale { text.italics() } else { text });
     if stale {
         ui.ctx()
@@ -135,12 +139,12 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
     } else {
         format!("{text} {symbol}")
     };
-    let mut value = RichText::new(text).monospace();
-    if unavailable {
-        value = value.weak();
-    } else if stale {
-        value = value.italics();
-    }
+    let value = if unavailable {
+        RichText::new(text).monospace().weak()
+    } else {
+        let value = value_text(ui, text, ValueRole::Calculated);
+        if stale { value.italics() } else { value }
+    };
     let width = if ui.clip_rect().width() < ui_style::NARROW_INSPECTOR_WIDTH {
         76.0
     } else {
@@ -150,8 +154,8 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
         let response = ui_style::right_aligned(ui, width, |ui| ui.add(Label::new(value).extend()));
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_value(name);
-            if stale && !unavailable {
-                node.set_description("Stale");
+            if !unavailable {
+                node.set_description(if stale { "Stale" } else { "Calculated" });
             }
         });
         if !symbol.is_empty() {
@@ -160,6 +164,21 @@ fn numeric_readout(ui: &mut Ui, text: String, symbol: &str, stale: bool) -> Resp
         response
     })
     .inner
+}
+
+/// Edit inspector-only drafts that already have their own validation and storage.
+fn draft_value(ui: &mut Ui, edit: egui::TextEdit<'_>, blank: bool, required: bool) -> Response {
+    let role = match (blank, required) {
+        (false, _) => ValueRole::Specified,
+        (true, true) => ValueRole::Required,
+        (true, false) => ValueRole::Plain,
+    };
+    fields::field(ui, role, |ui| {
+        ui.add(
+            edit.hint_text(role.cue().unwrap_or_default())
+                .font(ui.style().drag_value_text_style.clone()),
+        )
+    })
 }
 
 fn result_warning(ui: &mut Ui, warning: &str, stale: bool) {

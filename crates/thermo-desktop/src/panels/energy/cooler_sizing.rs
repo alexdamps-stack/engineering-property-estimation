@@ -4,6 +4,7 @@ use flowsheet_project::{
     CoolerProcessRegime, CoolerSizingBasis, Fingerprints, cooler_on_utility_stream, size_cooler,
 };
 
+use crate::panels::{draft_value, result_value};
 use crate::{editor::Editor, symbols::Theme};
 
 pub(in crate::panels) fn show(ui: &mut Ui, ed: &Editor, id: StreamId, fingerprints: &Fingerprints) {
@@ -27,8 +28,14 @@ pub(in crate::panels) fn show(ui: &mut Ui, ed: &Editor, id: StreamId, fingerprin
                         "Duty margin fraction",
                     ]) {
                         let label = ui.label(label);
-                        ui.add(egui::TextEdit::singleline(field).desired_width(90.0))
-                            .labelled_by(label.id);
+                        let blank = field.trim().is_empty();
+                        draft_value(
+                            ui,
+                            egui::TextEdit::singleline(field).desired_width(90.0),
+                            blank,
+                            true,
+                        )
+                        .labelled_by(label.id);
                         ui.end_row();
                     }
                 });
@@ -67,16 +74,24 @@ pub(in crate::panels) fn show(ui: &mut Ui, ed: &Editor, id: StreamId, fingerprin
                 }
             };
             let value = |number| ed.display().value(number);
-            ui.label(format!(
-                "Design heat removal {} W · process duty {} W",
-                value(sizing.design_heat_removal_w),
-                value(sizing.process_duty_w),
-            ));
-            ui.label(format!(
-                "Terminal approaches {} K hot end · {} K cold end",
-                value(sizing.hot_end_approach_k),
-                value(sizing.cold_end_approach_k),
-            ));
+            result_value(
+                ui,
+                format!(
+                    "Design heat removal {} W · process duty {} W",
+                    value(sizing.design_heat_removal_w),
+                    value(sizing.process_duty_w),
+                ),
+                false,
+            );
+            result_value(
+                ui,
+                format!(
+                    "Terminal approaches {} K hot end · {} K cold end",
+                    value(sizing.hot_end_approach_k),
+                    value(sizing.cold_end_approach_k),
+                ),
+                false,
+            );
             match sizing.surface {
                 Ok(surface) => {
                     let regime = match surface.process_regime {
@@ -85,12 +100,24 @@ pub(in crate::panels) fn show(ui: &mut Ui, ed: &Editor, id: StreamId, fingerprin
                             "Isothermal process condensation"
                         }
                     };
-                    ui.label(format!(
-                        "{regime} · LMTD {} K · design UA {} W/K",
-                        value(surface.lmtd_k),
-                        value(surface.design_ua_w_k),
-                    ));
-                    ui.strong(format!("Design area {} m²", value(surface.design_area_m2)));
+                    result_value(
+                        ui,
+                        format!(
+                            "{regime} · LMTD {} K · design UA {} W/K",
+                            value(surface.lmtd_k),
+                            value(surface.design_ua_w_k),
+                        ),
+                        false,
+                    );
+                    result_value(
+                        ui,
+                        egui::RichText::new(format!(
+                            "Design area {} m²",
+                            value(surface.design_area_m2)
+                        ))
+                        .strong(),
+                        false,
+                    );
                 }
                 Err(error) => {
                     ui.colored_label(theme.warning, format!("Area unavailable · {error}"));

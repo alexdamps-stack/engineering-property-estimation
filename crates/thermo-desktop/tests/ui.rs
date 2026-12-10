@@ -8142,7 +8142,8 @@ fn custom_unit_output_mappings_follow_cell_changes_and_undo() {
             .accesskit_node()
             .data()
             .description()
-            .map(str::to_owned)
+            .and_then(|description| description.split_once(". "))
+            .map(|(_, warning)| warning.to_owned())
     };
     let pressure = "Outlet pressure (Pa absolute)";
     let temperature = "Outlet temperature (K)";
@@ -19849,6 +19850,237 @@ fn snapshot_value_roles_in_every_theme() {
 }
 
 #[test]
+fn inspector_value_roles_cover_heater_column_reactor_and_feed() {
+    use egui::accesskit::Role;
+    use egui_kittest::SnapshotResults;
+    use egui_kittest::kittest::NodeT;
+    use engineering_desktop_style::theme::ThemePreset;
+    use flowsheet_core::units::ColumnSpec;
+    use flowsheet_core::units::columns::{
+        BottomSpecification, DistillationColumnSpec, TopSpecification,
+    };
+
+    let assert_role = |h: &Harness<FlowsheetApp>, label, role: &str| {
+        let control = h.get_by_role_and_label(Role::SpinButton, label);
+        assert!(
+            control
+                .accesskit_node()
+                .data()
+                .description()
+                .is_some_and(|s| s.starts_with(role)),
+            "{label} should be {role}"
+        );
+    };
+    let assert_calculated = |h: &Harness<FlowsheetApp>| {
+        assert!(h.get_all_by_role(Role::Label).any(|node| {
+            node.accesskit_node()
+                .data()
+                .description()
+                .is_some_and(|s| s.starts_with("Calculated"))
+                && h.ctx.content_rect().contains_rect(node.rect())
+        }));
+    };
+    let mut snapshots = SnapshotResults::new();
+    for (preset, suffix) in [
+        (ThemePreset::LightClassic, Some("light_classic")),
+        (ThemePreset::DarkClassic, None),
+        (ThemePreset::Blueprint, None),
+        (ThemePreset::DraftingPaper, None),
+        (ThemePreset::HighContrast, Some("high_contrast")),
+    ] {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{preset:?}"),
+        )]));
+        let inspector = |mut app: FlowsheetApp, id| {
+            app.editor_mut().select(Some(Selection::Unit(id)));
+            // Leave room for specification and result rows together.
+            let mut h = harness_at_size(
+                app.with_saved_workspace_layout(Some(&storage)),
+                preset.base(),
+                vec2(1240.0, 900.0),
+            );
+            h.get_all_by_role(Role::Button)
+                .find(|node| {
+                    let node = node.accesskit_node();
+                    node.data().label() == Some("Results") && node.data().toggled().is_some()
+                })
+                .expect("Results visibility toggle")
+                .click_accesskit();
+            h.event(Event::PointerGone);
+            h.run();
+            h
+        };
+        let mut snapshot = |h: &mut Harness<FlowsheetApp>, equipment| {
+            if let Some(suffix) = suffix {
+                check_snapshot(h, &format!("inspector_roles_{equipment}_{suffix}"));
+                snapshots.extend_harness(h);
+            }
+        };
+
+        let (mut app, heater, feed) = value_role_heater_flowsheet();
+        solve_now(&mut app);
+        assert!(app.editor().results.as_ref().unwrap().units[&heater].duty_w > 0.0);
+        let mut h = inspector(app, heater);
+        assert_role(&h, "Outlet temperature", "Specified");
+        assert_role(&h, "Pressure drop", "Default");
+        assert_calculated(&h);
+        snapshot(&mut h, "heater");
+        h.state_mut()
+            .editor_mut()
+            .select(Some(Selection::Unit(feed)));
+        h.run();
+        assert_calculated(&h);
+
+        // The feed can have specified conditions and still require one input.
+        let (mut app, _, feed) = value_role_heater_flowsheet();
+        app.editor_mut().feeds.remove(&feed);
+        app.editor_mut().fs.set_spec(
+            feed,
+            UnitSpec::Feed {
+                temperature_k: Some(295.0),
+                pressure_pa: Some(2.3e6),
+                molar_flow_mol_s: None,
+            },
+        );
+        let mut h = inspector(app, feed);
+        assert_role(&h, "Temperature", "Specified");
+        assert_eq!(
+            h.get_by_label("Enter molar flow")
+                .accesskit_node()
+                .data()
+                .description(),
+            Some("Required")
+        );
+        h.get_by_label("Enter composition").click_accesskit();
+        h.run();
+        assert_role(&h, "ethane", "Default");
+        assert_role(&h, "propane", "Default");
+        snapshot(&mut h, "feed");
+        h.get_by_role_and_label(Role::SpinButton, "ethane").focus();
+        h.run();
+        type_and_accept(&mut h, "0.45 mol/mol");
+        assert_role(&h, "ethane", "Specified");
+
+        let (mut app, reactor) = reactor_flowsheet();
+        let ed = app.editor_mut();
+        let mut spec = ed.fs.unit(reactor).unwrap().spec.clone();
+        if let UnitSpec::ConversionReactor {
+            pressure_drop_pa, ..
+        } = &mut spec
+        {
+            *pressure_drop_pa = 0.0;
+        }
+        ed.fs.set_spec(reactor, spec);
+        ed.fs.record_seeded_spec_fields(reactor);
+        solve_now(&mut app);
+        assert!(
+            app.editor().results.as_ref().unwrap().units[&reactor]
+                .reaction
+                .is_some()
+        );
+        let mut h = inspector(app, reactor);
+        assert_role(&h, "Outlet temperature", "Specified");
+        assert_role(&h, "Pressure drop", "Default");
+        h.get_by_role_and_label(Role::Button, "Connections")
+            .click_accesskit();
+        h.run();
+        assert_calculated(&h);
+        snapshot(&mut h, "reactor");
+
+        let (mut app, heater, feed) = value_role_heater_flowsheet();
+        let ed = app.editor_mut();
+        ed.fs.remove_unit(heater).unwrap();
+        ed.layout.remove(&heater);
+        let column = ed.add_unit_at(UnitKind::DistillationColumn, egui::pos2(20.0, 0.0));
+        let top = ed.add_unit_at(UnitKind::Product, egui::pos2(160.0, -55.0));
+        let bottom = ed
+            .fs
+            .units()
+            .find(|unit| unit.kind == UnitKind::Product && unit.id != top)
+            .unwrap()
+            .id;
+        ed.fs.set_spec(
+            column,
+            UnitSpec::Columns(ColumnSpec::Distillation(DistillationColumnSpec {
+                pressure_pa: Some(2.0e6),
+                top: TopSpecification::RefluxRatio(Some(2.5)),
+                bottom: BottomSpecification::DistillateFraction(Some(0.45)),
+                feed_stages: vec![4],
+                ..Default::default()
+            })),
+        );
+        for (from, to) in [
+            (PortRef::new(feed, 0), PortRef::new(column, 4)),
+            (PortRef::new(column, 0), PortRef::new(top, 0)),
+            (PortRef::new(column, 1), PortRef::new(bottom, 0)),
+        ] {
+            ed.fs.connect(from, to).unwrap();
+        }
+        solve_now(&mut app);
+        assert!(
+            app.editor().results.as_ref().unwrap().units[&column]
+                .distillation_column
+                .is_some()
+        );
+        let mut h = inspector(app, column);
+        assert_role(&h, "Feeds", "Default");
+        assert_role(&h, "Condenser pressure", "Specified");
+        assert_role(&h, "Condenser pressure drop", "Default");
+        for section in ["Packing", "Stages", "Connections"] {
+            h.get_by_role_and_label(Role::Button, section)
+                .click_accesskit();
+            h.run();
+        }
+        h.event(Event::PointerGone);
+        h.run();
+        assert_calculated(&h);
+        snapshot(&mut h, "column");
+    }
+    snapshots.unwrap();
+}
+
+fn value_role_heater_flowsheet() -> (FlowsheetApp, UnitId, UnitId) {
+    use flowsheet_core::ThermalSpec;
+    use flowsheet_project::{CubicVariantChoice, PackageSelection};
+
+    let mut app = FlowsheetApp::default();
+    let ed = app.editor_mut();
+    ed.new_project(PackageSelection::zero_interactions(
+        CubicVariantChoice::PengRobinsonBostonMathias,
+        vec!["ethane".into(), "propane".into()],
+        "Inspector value roles",
+    ));
+    let feed = ed.add_unit_at(UnitKind::Feed, egui::pos2(-120.0, 0.0));
+    let heater = ed.add_unit_at(UnitKind::Heater, egui::pos2(20.0, 0.0));
+    let product = ed.add_unit_at(UnitKind::Product, egui::pos2(160.0, 0.0));
+    ed.fs.set_spec(
+        feed,
+        UnitSpec::Feed {
+            temperature_k: Some(295.0),
+            pressure_pa: Some(2.3e6),
+            molar_flow_mol_s: Some(100.0),
+        },
+    );
+    ed.feeds.insert(feed, vec![0.45, 0.55]);
+    ed.fs.set_spec(
+        heater,
+        UnitSpec::HeatExchange {
+            thermal: ThermalSpec::OutletTemperature(Some(330.0)),
+            pressure_drop_pa: 0.0,
+        },
+    );
+    ed.fs
+        .connect(PortRef::new(feed, 0), PortRef::new(heater, 0))
+        .unwrap();
+    ed.fs
+        .connect(PortRef::new(heater, 1), PortRef::new(product, 0))
+        .unwrap();
+    ed.fit_requested = true;
+    (app, heater, feed)
+}
+
+#[test]
 fn specification_radio_groups_keep_their_context_in_each_theme() {
     use egui::accesskit::Role;
 
@@ -21669,6 +21901,8 @@ fn absorber_runs_from_the_desktop_and_displays_contact_stages() {
 
 #[test]
 fn rate_based_absorber_form_and_segment_results() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     use flowsheet_core::units::{
         ColumnSpec,
         columns::{
@@ -21875,7 +22109,16 @@ fn rate_based_absorber_form_and_segment_results() {
     h.get_by_label("Active bubbling area");
     h.get_by_label("Flood active-area vapor velocity");
     assert_eq!(h.get_all_by_label("m/s").count(), 2);
-    assert!(h.get_all_by_label("Required").count() >= 10);
+    let required = h
+        .get_all_by_role(Role::SpinButton)
+        .filter(|node| {
+            node.accesskit_node()
+                .data()
+                .description()
+                .is_some_and(|description| description.starts_with("Required"))
+        })
+        .count();
+    assert!(required >= 10);
     h.get_by_label("Coupled tray pressure drop")
         .click_accesskit();
     h.run();

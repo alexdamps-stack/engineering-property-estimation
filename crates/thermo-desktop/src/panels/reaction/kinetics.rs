@@ -1,6 +1,7 @@
 //! Kinetic inputs and the temporary values of inactive editor variants.
 
 use eframe::egui::{self, ComboBox, RichText, Ui};
+use engineering_desktop_style::{fields, semibold, theme::ValueRole};
 use flowsheet_core::{
     Arrhenius, ConcentrationBasis, KineticReaction, KineticUnits, LhhwTerm, RateBasis, RateLaw,
     RateTerm, ReactingPhase, ReactionExtent,
@@ -96,15 +97,22 @@ pub(in crate::panels) fn extent_form(
                 .map(|(c, _)| c)
                 .collect();
             // The id is scoped by the enclosing per-reaction grid.
-            ComboBox::from_id_salt("key")
-                .selected_text(key.as_deref().unwrap_or("choose"))
-                .show_ui(ui, |ui| {
-                    for id in reactants {
-                        ui.selectable_value(key, Some(id.clone()), id.as_str());
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+            let role = if key.is_some() {
+                ValueRole::Specified
+            } else {
+                ValueRole::Required
+            };
+            fields::field(ui, role, |ui| {
+                ComboBox::from_id_salt("key")
+                    .selected_text(semibold(ui, key.as_deref().unwrap_or("Required")))
+                    .show_ui(ui, |ui| {
+                        for id in reactants {
+                            ui.selectable_value(key, Some(id.clone()), id.as_str());
+                        }
+                    })
+                    .response
+            })
+            .labelled_by(label.id);
             ui.end_row();
             opt_field(ui, "Conversion", fraction, Quantity::Fraction, u);
         }

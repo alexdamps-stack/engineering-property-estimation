@@ -4,6 +4,7 @@
 mod heater_sizing;
 
 use eframe::egui::{self, RichText, Ui, accesskit::Live, style::ScrollAnimation};
+use engineering_desktop_style::theme::ValueRole;
 use flowsheet_core::units::columns::DistillationSizingResult;
 use flowsheet_core::units::columns::ShortcutTraySizing;
 use flowsheet_core::units::heat_transport::{
@@ -578,12 +579,21 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
                 .accessible_name("Enter composition")
                 .on_hover_text("Start from equal mole fractions");
                 if enter.clicked() {
-                    ed.set_feed(id, equal_fractions(n), None);
+                    ed.set_feed(id, equal_fractions(n), None, true);
                 }
                 enter
             })
             .inner,
         );
+    };
+    let mut seeded = ed.fs.unit(id).is_some_and(|unit| {
+        unit.default_spec_fields
+            .contains(&flowsheet_core::DefaultSpecField::FeedComposition)
+    });
+    let role = if seeded {
+        ValueRole::Default
+    } else {
+        ValueRole::Specified
     };
     let relevant = x.iter().position(|v| !(0.0..=1.0).contains(v)).unwrap_or(0);
     let editor = egui::Grid::new(("composition", ed.project_generation, id))
@@ -592,7 +602,11 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
             let mut editor = None;
             for (index, (name, value)) in package.components.iter().zip(&mut x).enumerate() {
                 let label = ui.label(name);
-                let response = quantity_edit::mole_fraction(ui, label.id, value, units);
+                let response = quantity_edit::mole_fraction(ui, label.id, value, units, role);
+                if response.changed() && seeded {
+                    seeded = false;
+                    ui.request_repaint();
+                }
                 if index == relevant {
                     editor = Some(response);
                 }
@@ -628,12 +642,13 @@ fn feed_composition(ui: &mut Ui, ed: &mut Editor, id: UnitId) -> Option<egui::Re
                 for v in x.iter_mut() {
                     *v /= sum;
                 }
+                seeded = false;
             }
         } else {
             ui.label(RichText::new(text).weak());
         }
     });
-    ed.set_feed(id, x, edit_field(ui.ctx()));
+    ed.set_feed(id, x, edit_field(ui.ctx()), seeded);
     editor
 }
 
@@ -658,7 +673,7 @@ fn quantity_readout_with(
             if stale {
                 node.set_description(format!("Stale. {full}"));
             } else {
-                node.set_description(&full);
+                node.set_description(format!("Calculated. {full}"));
             }
         });
         response.on_hover_text(full);

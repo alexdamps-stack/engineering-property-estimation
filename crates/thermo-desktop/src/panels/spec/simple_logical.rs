@@ -9,12 +9,12 @@ use flowsheet_core::units::simple_logical::{
     TankSizingSpec,
 };
 use flowsheet_core::units::{GroupSpec, SimpleLogicalSpec};
-use flowsheet_core::{Flowsheet, PortMedium};
+use flowsheet_core::{DefaultSpecField, Flowsheet, PortMedium};
 use flowsheet_project::{PackageChoice, PackageSelection};
 
 use super::{
-    choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet, value_field,
-    vessel_thermal_fields,
+    DefaultFields, choice, count_field, drawn_only_note, note_row, opt_field, spreadsheet,
+    tracked_value_field, vessel_thermal_fields,
 };
 use crate::units::{Quantity, UnitDisplay};
 
@@ -122,15 +122,21 @@ pub(super) fn form(
 
             let mut outlets = s.outlet_factors.len() as u16;
             if count_field(ui, "Outlets", &mut outlets, 1..=MAX_VIRTUAL_STREAM_PORTS) {
+                for i in s.outlet_factors.len() as u16..outlets {
+                    DefaultFields::seed(ui, DefaultSpecField::OutletFactor(i));
+                }
                 s.outlet_factors.resize(usize::from(outlets), 1.0);
             }
             for (i, factor) in s.outlet_factors.iter_mut().enumerate() {
-                value_field(
+                let label = format!("Outlet {} flow factor", i + 1);
+                tracked_value_field(
                     ui,
-                    &format!("Outlet {} flow factor", i + 1),
+                    &label,
+                    &label,
                     factor,
                     Quantity::Factor,
                     u,
+                    Some(DefaultSpecField::OutletFactor(i as u16)),
                 );
             }
             note_row(

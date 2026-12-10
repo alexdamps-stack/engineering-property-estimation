@@ -744,11 +744,14 @@ impl FieldView<'_> {
         let response = ui
             .horizontal_wrapped(|ui| {
                 let caption = ui.label(label);
-                let response = ui
-                    .add(egui::TextEdit::singleline(text).id(id).desired_width(120.0))
-                    .labelled_by(caption.id);
-                ui.weak("Required");
-                response
+                let blank = text.trim().is_empty();
+                super::draft_value(
+                    ui,
+                    egui::TextEdit::singleline(text).id(id).desired_width(120.0),
+                    blank,
+                    true,
+                )
+                .labelled_by(caption.id)
             })
             .inner;
         if self.focus == Some(field) {

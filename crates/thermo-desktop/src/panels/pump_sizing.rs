@@ -2,7 +2,7 @@ use eframe::egui::{self, Ui};
 use flowsheet_core::UnitId;
 use flowsheet_project::{Fingerprints, PumpSizingBasis};
 
-use super::{numeric_readout, result_warning};
+use super::{draft_value, numeric_readout, result_warning};
 use crate::editor::{Editor, ItemStatus};
 use crate::ui_style::inspector_grid;
 use crate::units::DecimalSeparator;
@@ -54,13 +54,14 @@ pub(super) fn panel(ui: &mut Ui, ed: &Editor, id: UnitId, status: ItemStatus, fp
         let key = ui.make_persistent_id(("pump_sizing_inputs", ed.project_generation, id));
         let mut inputs = ui.data(|data| data.get_temp::<Inputs>(key)).unwrap_or_default();
         inspector_grid(ui, ("pump_sizing_basis", id)).show(ui, |ui| {
-            for (label, input) in [
-                ("Pump efficiency (fraction)", &mut inputs.efficiency),
-                ("Driver service margin (fraction)", &mut inputs.margin),
-                ("Vendor NPSH required (m, optional)", &mut inputs.npsh),
+            for (label, input, required) in [
+                ("Pump efficiency (fraction)", &mut inputs.efficiency, true),
+                ("Driver service margin (fraction)", &mut inputs.margin, true),
+                ("Vendor NPSH required (m, optional)", &mut inputs.npsh, false),
             ] {
                 let label = ui.label(label);
-                ui.add(egui::TextEdit::singleline(input).desired_width(85.0))
+                let blank = input.trim().is_empty();
+                draft_value(ui, egui::TextEdit::singleline(input).desired_width(85.0), blank, required)
                     .labelled_by(label.id);
                 ui.end_row();
             }

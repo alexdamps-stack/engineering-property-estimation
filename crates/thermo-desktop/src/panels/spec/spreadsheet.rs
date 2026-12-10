@@ -613,23 +613,19 @@ impl CellStyle {
         }
     }
 
-    fn text(self, value: &str, theme: &Theme) -> RichText {
+    fn text(self, ui: &Ui, value: &str) -> RichText {
         match self {
-            Self::Text => RichText::new(value),
-            Self::Number => RichText::new(value).monospace().color(theme.numeric_ink),
-            Self::Formula => RichText::new(format!("fx {value}"))
-                .monospace()
-                .strong()
-                .color(theme.method_ink),
-            Self::Linked => RichText::new(format!("link {value}"))
-                .monospace()
-                .color(theme.operating_ink),
+            Self::Text => {
+                semibold(ui, value).color(Theme::for_ui(ui).value_colors(ValueRole::Specified).ink)
+            }
+            Self::Number => value_text(ui, value, ValueRole::Specified),
+            Self::Formula => value_text(ui, format!("fx {value}"), ValueRole::Calculated),
+            Self::Linked => value_text(ui, format!("link {value}"), ValueRole::Calculated),
         }
     }
 }
 
 fn worksheet_legend(ui: &mut Ui) {
-    let theme = Theme::for_ui(ui);
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), ui.spacing().interact_size.y),
         egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
@@ -640,7 +636,7 @@ fn worksheet_legend(ui: &mut Ui) {
                 (CellStyle::Number, "123 Number"),
                 (CellStyle::Text, "Aa Text"),
             ] {
-                ui.label(style.text(example, &theme).small());
+                ui.label(style.text(ui, example).small());
             }
             ui.label(RichText::new("Legend").small().strong());
         },
@@ -717,25 +713,21 @@ fn worksheet_grid(
                             let address_label = address.to_string();
                             let (display, detail) = match spec.cells.get(&address) {
                                 Some(SpreadsheetCell::Text(text)) => {
-                                    (CellStyle::Text.text(text, &theme), text.clone())
+                                    (CellStyle::Text.text(ui, text), text.clone())
                                 }
                                 Some(cell) => {
                                     let style = CellStyle::of(cell);
                                     match value(address) {
                                         Some(Ok(value)) => {
                                             let shown = units.table_scalar(value);
-                                            let text = if matches!(cell, SpreadsheetCell::Number(_)) {
-                                                value_text(ui, shown, ValueRole::Specified)
-                                            } else {
-                                                style.text(&shown, &theme)
-                                            };
+                                            let text = style.text(ui, &shown);
                                             (text, units.decimal().format(value.to_string()))
                                         }
                                         Some(Err(error)) => {
-                                            (style.text("#ERR", &theme).color(theme.error), error)
+                                            (style.text(ui, "#ERR").color(theme.error), error)
                                         }
                                         None => (
-                                            style.text("Pending", &theme),
+                                            style.text(ui, "Pending"),
                                             "No current value".into(),
                                         ),
                                     }
