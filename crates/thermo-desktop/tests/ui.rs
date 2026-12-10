@@ -32,6 +32,8 @@ use thermo_desktop::view::{line_crosses_rect, port_exit, port_pos, stream_route,
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
 
 mod jaw_crusher_ui;
+mod review_cycle;
+mod revision_ui;
 
 fn dense_streams() -> FlowsheetApp {
     let mut app = FlowsheetApp::default();

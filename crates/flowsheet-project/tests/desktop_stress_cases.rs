@@ -2,6 +2,12 @@
 use std::{ops::ControlFlow, path::Path};
 
 use flowsheet_core::{UnitId, UnitKind, UnitSpec};
+use flowsheet_project::revision_diff::compare_projects;
+use flowsheet_project::revision_export::issued_record_json;
+use flowsheet_project::revisions::{RevisionStore, sha256};
+use flowsheet_project::study_run::{
+    RunCapture, RunOutcome, RunResult, list_runs, run_baseline, run_result,
+};
 use flowsheet_project::{Project, ResultSet, StreamResult, solve_project};
 
 fn stream<'a>(project: &Project, result: &'a ResultSet, name: &str) -> &'a StreamResult {
@@ -232,6 +238,116 @@ fn methanol() {
             -result.units[&UnitId(11)].duty_w / 1000.0
         },
     });
+}
+
+#[test]
+fn methanol_revisions_and_runs_reopen_with_the_captured_inputs() {
+    let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stress-tests");
+    let scratch = std::env::temp_dir().join(format!(
+        "flowsheet-methanol-revisions-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&scratch).unwrap();
+    let path = scratch.join("methanol.flowsheet.json");
+    let mut draft = Project::load(&cases.join("methanol-standard.flowsheet.json")).unwrap();
+    draft.save(&path).unwrap();
+    let store = RevisionStore::for_project(&path).unwrap();
+    let original = store
+        .save_revision(None, &draft, "Test engineer", "", None)
+        .unwrap();
+    for (mode, feed_factor, purity_limit) in [("standard", 0.5, 0.995), ("tight", 1.5, 0.998)] {
+        draft = Project::load(&cases.join(format!("methanol-{mode}.flowsheet.json"))).unwrap();
+        let fresh_input = scale_feeds(&mut draft, feed_factor);
+        let package = draft.package.prepare().unwrap();
+        let run = RunCapture::flowsheet(&store, &draft, &package).unwrap();
+        let id = list_runs(&store).unwrap().remove(0).id;
+        let later_edit = scale_feeds(&mut draft, 1.2);
+        assert_ne!(fresh_input, later_edit);
+
+        let reopened = RevisionStore::for_project(&path).unwrap();
+        let baseline = run_baseline(&reopened, &id).unwrap();
+        let mut recorded = list_runs(&reopened).unwrap().remove(0);
+        recorded.check_replay(&baseline).unwrap();
+        recorded.engine = "unavailable engine build".into();
+        assert!(recorded.check_replay(&baseline).is_err());
+        assert!(!compare_projects(&baseline, &draft).is_empty());
+        assert!(baseline.results.is_none());
+        let solved = solve_project(&baseline, &package, |_| ControlFlow::Continue(()), 0).unwrap();
+        run.complete_flowsheet(&solved).unwrap();
+        let RunResult::Flowsheet(saved) = run_result(&reopened, &id).unwrap() else {
+            panic!("expected saved flowsheet results");
+        };
+        assert_eq!(*saved, solved);
+        let reaction = saved.units[&UnitId(10)].reaction.as_ref().unwrap();
+        assert!(reaction.extents_mol_s[0] > 0.0);
+        assert!(
+            reaction
+                .details
+                .as_ref()
+                .unwrap()
+                .max_scaled_element_residual
+                < 1e-9
+        );
+        let available: Vec<_> = fresh_input
+            .iter()
+            .zip(&reaction.generation_mol_s)
+            .map(|(fresh, generated)| fresh + generated)
+            .collect();
+        check_balance(&baseline, &saved, &available);
+        assert!(saved.recycle.as_ref().unwrap().max_scaled_residual <= 1e-10);
+        assert!(stream(&baseline, &saved, "Recycle").molar_flow_mol_s > 0.0);
+        assert!(
+            stream(&baseline, &saved, "Stabilized methanol")
+                .state
+                .as_ref()
+                .unwrap()
+                .mole_fractions[0]
+                >= purity_limit
+        );
+
+        let head = reopened.history().unwrap().head();
+        let promoted = reopened
+            .save_revision(head, &baseline, "Test engineer", mode, None)
+            .unwrap();
+        let runs = list_runs(&reopened).unwrap();
+        let record = runs.iter().find(|record| record.id == id).unwrap();
+        assert_eq!(record.snapshot, promoted.snapshot);
+        assert!(matches!(record.outcome, Some(RunOutcome::Completed { .. })));
+        reopened
+            .issue_revision(
+                Some(promoted.number),
+                promoted.number,
+                "Reviewer",
+                "Engineering review",
+            )
+            .unwrap();
+        let evidence: serde_json::Value =
+            serde_json::from_str(&issued_record_json(&reopened, promoted.number).unwrap()).unwrap();
+        assert_eq!(
+            sha256(evidence["snapshot_json"].as_str().unwrap().as_bytes()),
+            promoted.snapshot
+        );
+        assert_eq!(evidence["completed_runs"][0]["id"], id);
+    }
+    let baseline = store.load_revision(original.number).unwrap();
+    let head = store.history().unwrap().head();
+    let restored = store
+        .save_revision(
+            head,
+            &baseline,
+            "Test engineer",
+            "Restore original",
+            Some(original.number),
+        )
+        .unwrap();
+    assert_eq!(restored.parent, head);
+    assert_eq!(restored.restored_from, Some(original.number));
+    assert!(compare_projects(&baseline, &store.load_revision(restored.number).unwrap()).is_empty());
+    std::fs::remove_dir_all(scratch).unwrap();
 }
 
 #[test]

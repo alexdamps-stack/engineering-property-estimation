@@ -8,8 +8,8 @@ use flowsheet_core::units::SimpleLogicalSpec;
 use flowsheet_core::units::heat_transport::size_heat_exchanger;
 use flowsheet_core::units::simple_logical::{ModuleAssemblySpec, UserUnitSpec};
 use flowsheet_core::{
-    Calculation, FeedCompositions, Flowsheet, PortRef, ReactionLibrary, SolveProgress, Stream,
-    StreamId, Unit, UnitId, UnitKind, UnitSpec, UtilityService,
+    Calculation, FeedCompositions, Flowsheet, MAX_IDENTIFIER, PortRef, ReactionLibrary,
+    SolveProgress, Stream, StreamId, Unit, UnitId, UnitKind, UnitSpec, UtilityService,
 };
 use serde::{Deserialize, Serialize};
 use thermo_types::{
@@ -25,7 +25,8 @@ use crate::{
 
 /// Project file format version written by this program.
 ///
-/// Version 5 moves reactor chemistry into a project reaction library.
+/// Version 5 moves reactor chemistry into a project reaction library. Optional
+/// allocation floors preserve IDs through deletion and reopening.
 /// Version 4 (A17 foundation, #170/#171) adds energy streams (energy ports,
 /// the `energy_source` / `energy_sink` specifications, the heater
 /// `energy_stream` thermal choice and `results.energy_streams`), every A17
@@ -168,6 +169,53 @@ struct DisplayRecord {
     unit_set: DisplayUnitSet,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AllocationFloors {
+    unit: u64,
+    stream: u64,
+    reaction: u64,
+    reaction_set: u64,
+}
+
+impl AllocationFloors {
+    fn for_flowsheet(fs: &Flowsheet) -> Option<Self> {
+        let [unit, stream, reaction, reaction_set] = fs.allocation_floors();
+        let live_unit = fs.units().map(|u| u.id.0).max().unwrap_or_default();
+        let live_stream = fs.streams().map(|s| s.id.0).max().unwrap_or_default();
+        let reactions = fs.reactions();
+        let live_reaction = reactions
+            .reactions()
+            .keys()
+            .next_back()
+            .map_or(0, |id| id.0);
+        let live_set = reactions.sets().keys().next_back().map_or(0, |id| id.0);
+        // Existing records already establish these floors when no higher
+        // IDs were retired or reserved by a reference.
+        (unit > live_unit
+            || stream > live_stream
+            || reaction > live_reaction
+            || reaction_set > live_set)
+            .then_some(Self {
+                unit,
+                stream,
+                reaction,
+                reaction_set,
+            })
+    }
+
+    fn restore_into(self, fs: &mut Flowsheet) -> Result<(), ProjectError> {
+        let floors = [self.unit, self.stream, self.reaction, self.reaction_set];
+        if floors.iter().any(|&floor| floor > MAX_IDENTIFIER) {
+            return Err(ProjectError::Invalid(format!(
+                "Allocation floors cannot exceed {MAX_IDENTIFIER}."
+            )));
+        }
+        fs.reserve_identifiers(floors);
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectFile {
@@ -176,6 +224,8 @@ struct ProjectFile {
     package: PackageSelection,
     #[serde(default, skip_serializing_if = "ReactionLibraryRecord::is_empty")]
     reaction_library: ReactionLibraryRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allocation_floors: Option<AllocationFloors>,
     units: Vec<UnitRecord>,
     streams: Vec<StreamRecord>,
     feeds: Vec<FeedRecord>,
@@ -207,6 +257,13 @@ impl Project {
         }
     }
 
+    /// Preserves the previous project's allocation history when restoring
+    /// older inputs in the same project history.
+    pub fn preserve_allocations_from(&mut self, previous: &Self) {
+        self.flowsheet
+            .preserve_allocations_from(&previous.flowsheet);
+    }
+
     /// Serializes to the versioned JSON project format. Results for units
     /// and streams that no longer exist are omitted, along with utility
     /// assignments for deleted streams.
@@ -217,6 +274,14 @@ impl Project {
     /// rejected with [`ProjectError::Invalid`].
     /// File sizes and topology counts use the same limits as [`Self::from_json`].
     pub fn to_json(&self) -> Result<String, ProjectError> {
+        self.encode_json(self.results.as_ref())
+    }
+
+    pub(crate) fn snapshot_json(&self) -> Result<String, ProjectError> {
+        self.encode_json(None)
+    }
+
+    fn encode_json(&self, results: Option<&ResultSet>) -> Result<String, ProjectError> {
         let fs = &self.flowsheet;
         check_topology_size(fs.units().count(), fs.streams().count())?;
         let reaction_library = ReactionLibraryRecord::from(fs.reactions());
@@ -228,7 +293,7 @@ impl Project {
             unit: p.unit.0,
             port: p.port,
         };
-        let results = self.results.clone().map(|mut r| {
+        let results = results.cloned().map(|mut r| {
             r.retain_existing(fs);
             r.provenance.update_identifiers();
             r
@@ -241,6 +306,7 @@ impl Project {
             generator: concat!("thermo-desktop ", env!("CARGO_PKG_VERSION")).into(),
             package: self.package.clone(),
             reaction_library,
+            allocation_floors: AllocationFloors::for_flowsheet(fs),
             units: fs
                 .units()
                 .map(|u| -> Result<_, ProjectError> {
@@ -492,6 +558,9 @@ impl Project {
         let mut flowsheet =
             Flowsheet::restore(units, streams).map_err(|e| ProjectError::Invalid(e.to_string()))?;
         flowsheet.set_reactions(reactions);
+        if let Some(floors) = file.allocation_floors {
+            floors.restore_into(&mut flowsheet)?;
+        }
         if version < 4 && !file.utilities.is_empty() {
             return Err(ProjectError::Invalid(
                 "utility profiles require project format version 4 or later".into(),
@@ -584,6 +653,12 @@ impl Project {
     /// Reads a project file. Files larger than [`MAX_PROJECT_FILE_BYTES`]
     /// are rejected before they are read into memory.
     pub fn load(path: &Path) -> Result<Self, ProjectError> {
+        Self::load_with_source(path).map(|(project, _)| project)
+    }
+
+    /// Reads a validated project and returns the original UTF-8 bytes as text.
+    /// Callers can fingerprint the source without reading the file again.
+    pub fn load_with_source(path: &Path) -> Result<(Self, String), ProjectError> {
         use std::io::Read;
         let io = |e: std::io::Error| ProjectError::Io(e.to_string());
         let file = std::fs::File::open(path).map_err(io)?;
@@ -595,7 +670,7 @@ impl Project {
         file.take(MAX_PROJECT_FILE_BYTES + 1)
             .read_to_string(&mut text)
             .map_err(io)?;
-        Self::from_json(&text)
+        Ok((Self::from_json(&text)?, text))
     }
 
     /// Current input fingerprints.
@@ -632,7 +707,7 @@ fn check_control_valve_basis(
     Ok(())
 }
 
-fn module_assembly(fs: &Flowsheet, unit: UnitId) -> Option<&ModuleAssemblySpec> {
+pub(crate) fn module_assembly(fs: &Flowsheet, unit: UnitId) -> Option<&ModuleAssemblySpec> {
     match &fs.unit(unit)?.spec {
         UnitSpec::SimpleLogical(SimpleLogicalSpec::UserUnit(UserUnitSpec::ModuleAssembly(
             model,

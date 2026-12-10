@@ -167,6 +167,15 @@ impl ReactionLibrary {
         self.next_set = self.next_set.max(previous.next_set);
     }
 
+    pub(crate) fn allocation_floors(&self) -> [u64; 2] {
+        [self.next_reaction, self.next_set]
+    }
+
+    pub(crate) fn reserve_identifiers(&mut self, [reaction, reaction_set]: [u64; 2]) {
+        self.next_reaction = self.next_reaction.max(reaction.min(MAX_IDENTIFIER));
+        self.next_set = self.next_set.max(reaction_set.min(MAX_IDENTIFIER));
+    }
+
     pub fn reactions(&self) -> &BTreeMap<ReactionId, NamedReaction> {
         &self.reactions
     }

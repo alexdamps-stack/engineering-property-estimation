@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::Context;
+use flowsheet_project::study_run::RunCapture;
 use flowsheet_project::{
     Fingerprints, PackageSelection, PreparedPackage, Project, Provenance, ResultSet, SolveFailure,
     solve_project,
@@ -43,10 +44,12 @@ pub(crate) enum SolveOutcome {
     Failed(SolveFailure, Option<u64>),
 }
 
+type SolveDelivery = (SolveOutcome, Option<String>);
+
 /// A solve running on a worker thread. Dropping or cancelling the job
 /// discards its outcome; the worker stops at the next unit boundary.
 pub(crate) struct SolveJob {
-    receiver: Receiver<SolveOutcome>,
+    receiver: Receiver<SolveDelivery>,
     cancel: Arc<AtomicBool>,
     completed: Arc<AtomicUsize>,
     total: Arc<AtomicUsize>,
@@ -61,6 +64,7 @@ impl SolveJob {
         package: PreparedPackage,
         inputs: Fingerprints,
         repaint: Option<Context>,
+        capture: Option<RunCapture>,
     ) -> Self {
         let (sender, receiver) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -97,8 +101,22 @@ impl SolveJob {
                     }
                     Err(f) => SolveOutcome::Failed(f, completed_at),
                 };
-                // The receiver is gone if the job was cancelled; that is fine.
-                let _ = sender.send(outcome);
+                let record_error = capture.and_then(|capture| {
+                    let result = if c.load(Ordering::Relaxed) {
+                        capture.cancel("Calculation cancelled before its result was accepted.")
+                    } else {
+                        match &outcome {
+                            SolveOutcome::Solved(results) => capture.complete_flowsheet(results),
+                            SolveOutcome::Failed(failure, _) if failure.cancelled => {
+                                capture.cancel(&failure.message)
+                            }
+                            SolveOutcome::Failed(failure, _) => capture.fail(&failure.message),
+                        }
+                    };
+                    result.err().map(|error| error.to_string())
+                });
+                // A cancelled or superseded editor can discard the delivery.
+                let _ = sender.send((outcome, record_error));
                 if let Some(ctx) = &repaint {
                     ctx.request_repaint();
                 }
@@ -126,11 +144,11 @@ impl SolveJob {
         )
     }
 
-    pub(crate) fn try_take(&self) -> Option<SolveOutcome> {
+    pub(crate) fn try_take(&self) -> Option<SolveDelivery> {
         match self.receiver.try_recv() {
             Ok(outcome) => Some(outcome),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(SolveOutcome::Failed(SolveFailure {
+            Err(TryRecvError::Disconnected) => Some((SolveOutcome::Failed(SolveFailure {
                 unit: None,
                 field: None,
                 module_target: None,
@@ -138,7 +156,7 @@ impl SolveJob {
                     "The calculation stopped unexpectedly (worker thread ended without a result)."
                         .into(),
                 cancelled: false,
-            }, None)),
+            }, None), None)),
         }
     }
 }

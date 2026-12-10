@@ -37,6 +37,7 @@ pub(crate) mod commands;
 mod toolbar;
 use commands::{CommandDialog, CommandId, CsvSeparator};
 mod palette;
+mod revisions;
 pub use palette::palette_open_by_default;
 use palette::{Palette, palette_categories, palette_kinds};
 
@@ -53,6 +54,7 @@ pub const DIALOG_INTERACTIONS: &str = "explicit synthetic zero-kij approximation
 enum Pending {
     CreateProject(PackageSelection),
     Open,
+    OpenProjectPackage,
     Close,
 }
 
@@ -125,6 +127,8 @@ pub struct FlowsheetApp {
     restore_interface_scale: bool,
     stream_overlay: StreamOverlay,
     zoom_draft: Option<String>,
+    revisions: revisions::RevisionWorkspace,
+    detached_trial: bool,
 }
 
 struct ProjectFeedback {
@@ -155,6 +159,8 @@ impl FlowsheetApp {
         let mut app = Self::default();
         if let Err(error) = app.editor.open_path(&path) {
             app.show_project_error(error);
+        } else {
+            app.observe_revision_history();
         }
         app
     }
@@ -230,6 +236,7 @@ impl FlowsheetApp {
                 self.model_editor = None;
                 self.model_builder = None;
                 self.workspace_tab = WorkspaceTab::Flowsheet;
+                self.reset_revision_history();
             }
             Pending::Open => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -239,7 +246,78 @@ impl FlowsheetApp {
                     self.open_project_path(&path);
                 }
             }
+            Pending::OpenProjectPackage => self.open_project_package(),
             Pending::Close => self.allow_close = true,
+        }
+    }
+
+    fn open_project_package(&mut self) {
+        let Some(archive) = rfd::FileDialog::new()
+            .add_filter("Flowsheet project package", &["flowpack"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(parent) = rfd::FileDialog::new()
+            .set_title("Choose where to create the restored project folder")
+            .pick_folder()
+        else {
+            return;
+        };
+        let stem = archive
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Flowsheet");
+        let location = parent.join(format!("{stem} - restored"));
+        match flowsheet_project::review_package::restore_package(&archive, &location) {
+            Ok(project) => {
+                self.open_project_path(&project);
+                if self.editor.path.as_deref() == Some(project.as_path())
+                    && flowsheet_project::revisions::RevisionStore::for_project(&project)
+                        .and_then(|store| store.is_review_copy())
+                        .unwrap_or(false)
+                {
+                    self.open_revision_dialog(false, None);
+                }
+            }
+            Err(error) => {
+                self.show_project_error(format!("Could not open project package: {error}"))
+            }
+        }
+    }
+
+    fn back_up_project(&mut self) {
+        let Some(path) = self.editor.path.as_deref() else {
+            return;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Flowsheet");
+        let Some(destination) = rfd::FileDialog::new()
+            .set_title("Back up the saved project")
+            .add_filter("Flowsheet project package", &["flowpack"])
+            .set_file_name(format!("{stem}-backup.flowpack"))
+            .save_file()
+        else {
+            return;
+        };
+        let result = flowsheet_project::revisions::RevisionStore::for_project(path)
+            .map_err(|error| error.to_string())
+            .and_then(|store| {
+                flowsheet_project::review_package::write_project_backup(&store, &destination)
+                    .map_err(|error| error.to_string())
+            });
+        match result {
+            Ok(()) => {
+                self.project_feedback = Some(ProjectFeedback {
+                    message: format!("Backed up the saved project to {}.", destination.display()),
+                    is_error: false,
+                })
+            }
+            Err(error) => {
+                self.show_project_error(format!("Could not back up the project: {error}"))
+            }
         }
     }
 
@@ -256,6 +334,7 @@ impl FlowsheetApp {
                 self.model_editor = None;
                 self.model_builder = None;
                 self.workspace_tab = WorkspaceTab::Flowsheet;
+                self.reset_revision_history();
             }
             Err(error) => self.show_project_error(error),
         }
@@ -270,6 +349,9 @@ impl FlowsheetApp {
 
     /// Saves to the current file, or asks for one. Returns `true` if saved.
     fn save(&mut self, choose: bool) -> bool {
+        if self.detached_trial {
+            return false;
+        }
         let has_source_draft = self.has_source_draft();
         let ed = &mut self.editor;
         if ed.package.is_none() {
@@ -288,6 +370,7 @@ impl FlowsheetApp {
         let Some(path) = path else {
             return false;
         };
+        let previous_path = ed.path.clone();
         match ed.save_to(&path) {
             Ok(()) => {
                 ed.status = None;
@@ -299,6 +382,7 @@ impl FlowsheetApp {
                     message,
                     is_error: false,
                 });
+                self.observe_revision_save(previous_path.as_deref(), &path);
                 true
             }
             Err(error) => {
@@ -310,7 +394,8 @@ impl FlowsheetApp {
 
     /// Whether a modal dialog is open.
     fn dialog_open(&self) -> bool {
-        self.confirm.is_some()
+        self.revisions.dialog.is_some()
+            || self.confirm.is_some()
             || self.reaction_editor.confirming()
             || (self.workspace_tab == WorkspaceTab::ModelBuilder
                 && self
@@ -357,15 +442,18 @@ impl FlowsheetApp {
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
-        let name = self
-            .editor
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map_or_else(
-                || "Untitled".to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
+        let name = if self.detached_trial {
+            "Detached revision trial".to_owned()
+        } else {
+            self.editor
+                .path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map_or_else(
+                    || "Untitled".to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+        };
         let marker =
             if self.editor.is_modified() || self.has_source_draft() || self.has_reaction_drafts() {
                 " •"
@@ -382,6 +470,23 @@ impl FlowsheetApp {
 
 impl eframe::App for FlowsheetApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if self.revisions.trial.is_some() {
+            self.show_revision_trial(ui);
+        } else {
+            self.show_workspace(ui);
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.workspace_layout.save(storage);
+        self.preferences.save(storage);
+        self.palette.save_recents(storage);
+        self.editor.stream_table_rows.save(storage);
+    }
+}
+
+impl FlowsheetApp {
+    fn show_workspace(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.restore_interface_scale) {
             self.preferences.apply_scale(&ctx);
@@ -393,11 +498,15 @@ impl eframe::App for FlowsheetApp {
         );
         ui_style::install(ui, self.preferences.theme, self.preferences.appearance);
         self.editor.poll_solve();
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && !self.detached_trial
+        {
             self.canvas_dialog = None;
             self.command_dialog = None;
             self.search_dialog = None;
             self.preferences_window = None;
+            self.revisions.dialog = None;
             self.component_editor = None;
             self.model_editor = None;
             if self.editor.is_modified() || self.has_source_draft() || self.has_reaction_drafts() {
@@ -517,6 +626,7 @@ impl eframe::App for FlowsheetApp {
             self.command_dialog = None;
         }
         commands::show_search(self, &ctx);
+        self.show_revision_dialog(&ctx);
         if self.inventory_control_open
             && !self.dialog_open()
             && !self.allow_close
@@ -579,7 +689,8 @@ impl eframe::App for FlowsheetApp {
         );
         // Automatic recalculation waits until no pointer drag is in progress,
         // so dragging a value does not start a solve per frame.
-        if !self.editing_project_properties()
+        if self.revisions.dialog.is_none()
+            && !self.editing_project_properties()
             && !ctx.input(|i| i.pointer.any_down())
             && ctx.dragged_id().is_none()
         {
@@ -590,15 +701,6 @@ impl eframe::App for FlowsheetApp {
         }
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.workspace_layout.save(storage);
-        self.preferences.save(storage);
-        self.palette.save_recents(storage);
-        self.editor.stream_table_rows.save(storage);
-    }
-}
-
-impl FlowsheetApp {
     fn select_workspace_tab(&mut self, tab: WorkspaceTab) {
         if self.workspace_tab != tab {
             self.zoom_draft = None;
@@ -1125,6 +1227,16 @@ impl FlowsheetApp {
                 match menu {
                     Menu::File => {
                         rows(ui, &[New, Open, Save, SaveAs]);
+                        ui.separator();
+                        rows(
+                            ui,
+                            &[
+                                SaveRevision,
+                                RevisionHistory,
+                                BackUpProject,
+                                OpenProjectPackage,
+                            ],
+                        );
                         ui.separator();
                         rows(ui, &[Preferences, Exit]);
                     }
