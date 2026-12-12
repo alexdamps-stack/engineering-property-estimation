@@ -103,6 +103,54 @@ tests use manufactured equilibria and check balance, activities, reference
 conversion, feed scaling and wrong-dataset rejection.
 [Akula D14–D24](https://www.osti.gov/pages/servlets/purl/1963954#page=75)
 
+For phase transfer and energy balances, `ReducedMeaEnrtl::liquid_phase`
+uses the corresponding molecular transfer standards and fixed-pressure
+temperature slopes together with the reaction constants and their slopes.
+It returns water, MEA and molecular CO₂ fugacities and apparent-molar Gibbs
+and enthalpy departures from the ideal gas. Enthalpy includes the volatility
+standards on apparent inventories, van 't Hoff reaction enthalpy on both
+reaction extents, and eNRTL excess enthalpy on the true inventory. A test
+checks the enthalpy and the three apparent chemical potentials by
+differentiating the equilibrium Gibbs energy numerically. These operations
+require explicit, formulation-matched inputs for all three volatility
+standards and both reactions.
+
+### Reduced MEA capture screening model
+
+`MeaCaptureScreen` uses six true species and the two balanced reactions above.
+Its short-range terms use the Chen–Song ion-centered neighborhoods with the
+six reported MEA overrides, common nonrandomness 0.2, and the published
+defaults. Its electrostatics use pure-water Pitzer–Debye–Hückel without a
+Born term. The two forward reaction constants and their temperature slopes
+come from reactions 15−17−18 and 15−17 in the DWSIM Plus guide. The MEA
+std-state conversion includes the model's own infinite-dilution coefficient.
+The [source record](../data/source-extracts/reduced-mea-capture-screen-v1.md)
+identifies the literature and the simplifying assumptions.
+
+The [independent Python calculation](../validation/electrolytes/check-reduced-mea-capture.py)
+gives 8.0265, 171.8598, and 3344.7048 Pa of CO₂ fugacity at 313.15 K and
+0.20, 0.40, and 0.50 mol/mol loading, respectively. The native implementation
+agrees within the fixed 0.005% numerical allowance without the pressure
+correction. DWSIM Plus prints 7.91, 169, and 3330 Pa of bubble CO₂ partial
+pressure for the corresponding loadings. The measured Moioli rows give
+8 of 19 within the existing comparison budget when treating fugacity as
+partial pressure. The screening model drops carbonate and both water ions.
+Its pressure scope and carrier gas assumptions are limited to the stage
+benchmark. [DWSIM Plus example](https://dwsim.org/help/api/property-packages/co2-capture.html#example) ·
+[Moioli pressure series](https://doi.org/10.3390/gases6010001)
+
+The stage flash uses ideal-gas vapor and insoluble N₂ and O₂. It matches
+the three volatile fugacities on the apparent inventory basis and treats
+the ions as aqueous species. The screening standards are evaluable at
+303.15–403.15 K and 7–210 kPa absolute. The stage requires a water-rich
+liquid and explicitly rejects trials outside its supported loading range.
+Single-liquid states are available for solvent feeds. For two-phase states
+it brackets dissolved apparent CO₂ and closes water and MEA partitioning
+at each trial. The fixed-pressure enthalpy solve uses the same TP state
+and a caller-provided temperature bracket. Packed-column operation and a
+registered flowsheet package remain open.
+[Mongstad process comparison](aqueous-amine-status.md#first-mea-process-benchmark)
+
 The adapter's native A/B-consistent standards are pure liquid for water
 and MEA, and infinite dilution in pure water on a true mole-fraction basis
 for CO₂ and all ions. D23 uses the pure-solvent fugacity with reference
