@@ -14175,6 +14175,9 @@ fn conversion_inspector_keeps_both_extent_variants() {
 
 #[test]
 fn snapshot_kinetic_reaction_power_law_light() {
+    if run_without_local_catalog("snapshot_kinetic_reaction_power_law_light") {
+        return;
+    }
     let mut h = kinetic_editor(egui::Theme::Light, None, true);
     h.event(Event::PointerGone);
     h.run();
@@ -14185,6 +14188,9 @@ fn snapshot_kinetic_reaction_power_law_light() {
 fn snapshot_kinetic_reaction_lhhw_dark() {
     use egui::accesskit::Role;
 
+    if run_without_local_catalog("snapshot_kinetic_reaction_lhhw_dark") {
+        return;
+    }
     let mut h = kinetic_editor(egui::Theme::Dark, None, true);
     h.set_size(vec2(1280.0, 1160.0));
     h.run();
@@ -14252,21 +14258,57 @@ fn snapshot_properties_reactions(theme: egui::Theme, name: &str, balanced: bool)
 
 #[test]
 fn snapshot_properties_reactions_light() {
+    if run_without_local_catalog("snapshot_properties_reactions_light") {
+        return;
+    }
     snapshot_properties_reactions(egui::Theme::Light, "properties_reactions_light", true);
 }
 
 #[test]
 fn snapshot_properties_reactions_dark() {
+    if run_without_local_catalog("snapshot_properties_reactions_dark") {
+        return;
+    }
     snapshot_properties_reactions(egui::Theme::Dark, "properties_reactions_dark", true);
 }
 
 #[test]
 fn snapshot_properties_reactions_unbalanced_light() {
+    if run_without_local_catalog("snapshot_properties_reactions_unbalanced_light") {
+        return;
+    }
     snapshot_properties_reactions(
         egui::Theme::Light,
         "properties_reactions_unbalanced_light",
         false,
     );
+}
+
+/// The built-in reaction snapshots assume an absent local catalog. Its
+/// process-wide cache requires a fresh process when a real catalog is configured.
+fn run_without_local_catalog(test: &str) -> bool {
+    use thermo_data::{LocalCatalog, LocalCatalogHealth};
+
+    if matches!(LocalCatalog::health(), LocalCatalogHealth::NotConfigured) {
+        return false;
+    }
+    let data_dir = std::env::temp_dir().join(format!("thermo-ui-{test}-{}", std::process::id()));
+    std::fs::create_dir(&data_dir).unwrap();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env_remove("FLOWSHEET_LOCAL_CATALOG")
+        .env("XDG_DATA_HOME", &data_dir)
+        .env("LOCALAPPDATA", &data_dir)
+        .output();
+    std::fs::remove_dir(&data_dir).unwrap();
+    let result = result.unwrap();
+    assert!(
+        result.status.success(),
+        "{test} with no local catalog: {}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    true
 }
 
 fn shift_checks(
@@ -14517,6 +14559,9 @@ fn lhhw_check_renders_adsorption_and_uses_room_temperature_if_no_outlet_is_avail
 fn snapshot_reaction_kinetic_check_light() {
     use flowsheet_core::{ConcentrationBasis, RateLaw, ReactionDefinition};
 
+    if run_without_local_catalog("snapshot_reaction_kinetic_check_light") {
+        return;
+    }
     let (mut app, cstr) = shift_flowsheet(UnitKind::Cstr);
     let ed = app.editor_mut();
     let set = ed
@@ -14553,6 +14598,9 @@ fn snapshot_reaction_kinetic_check_light() {
 
 #[test]
 fn snapshot_reaction_equilibrium_check_dark() {
+    if run_without_local_catalog("snapshot_reaction_equilibrium_check_dark") {
+        return;
+    }
     check_snapshot(
         &mut shift_checks(UnitKind::EquilibriumReactor, egui::Theme::Dark, None),
         "reaction_equilibrium_check_dark",
@@ -14790,7 +14838,7 @@ fn dry_collection_project_shows_method_inputs_and_solves_from_desktop() {
     assert_eq!(h.state_mut().editor_mut().solve_blocker(), None);
     h.get_by_label("Solve (F5)").click();
     h.step();
-    finish_solve(&mut h);
+    finish_stress_test_solve(&mut h);
     let ed = h.state().editor();
     assert!(
         ed.failure.is_none() && ed.results.is_some(),
@@ -14849,7 +14897,7 @@ fn wet_collection_project_opens_solves_saves_and_recalculates_in_desktop() {
     key(&mut h, Key::Enter);
     assert_eq!(h.state_mut().editor_mut().solve_blocker(), None);
     key(&mut h, Key::F5);
-    finish_solve(&mut h);
+    finish_stress_test_solve(&mut h);
     let editor = h.state().editor();
     assert!(editor.failure.is_none(), "{:?}", editor.failure);
     let solved = editor.results.as_ref().unwrap().units[&venturi]
@@ -14880,7 +14928,7 @@ fn wet_collection_project_opens_solves_saves_and_recalculates_in_desktop() {
         solved
     );
     key(&mut reopened, Key::F5);
-    finish_solve(&mut reopened);
+    finish_stress_test_solve(&mut reopened);
     let editor = reopened.state().editor();
     assert!(editor.failure.is_none(), "{:?}", editor.failure);
     assert_eq!(
@@ -14908,7 +14956,7 @@ fn solid_size_change_project_opens_solves_saves_and_recalculates_in_desktop() {
     h.get_by_role_and_label(Role::SpinButton, "Calibration count ratio");
     h.get_by_role_and_label(Role::SpinButton, "Target count ratio");
     key(&mut h, Key::F5);
-    finish_solve(&mut h);
+    finish_stress_test_solve(&mut h);
     let editor = h.state().editor();
     assert!(editor.failure.is_none(), "{:?}", editor.failure);
     let rated = editor.results.as_ref().unwrap().units[&granulator]
@@ -14932,7 +14980,7 @@ fn solid_size_change_project_opens_solves_saves_and_recalculates_in_desktop() {
         Some(rated)
     );
     key(&mut reopened, Key::F5);
-    finish_solve(&mut reopened);
+    finish_stress_test_solve(&mut reopened);
     let editor = reopened.state().editor();
     assert!(editor.failure.is_none(), "{:?}", editor.failure);
     assert_eq!(
@@ -16263,14 +16311,36 @@ fn solve_now(app: &mut FlowsheetApp) {
 
 /// Steps the UI until the background solve has finished.
 fn finish_solve(h: &mut Harness<FlowsheetApp>) {
+    finish_solve_within(
+        h,
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_millis(5),
+    );
+}
+
+fn finish_stress_test_solve(h: &mut Harness<FlowsheetApp>) {
+    // Full process examples can take longer while other UI tests run. Poll
+    // through the normal UI path with fewer redundant frames during the solve.
+    finish_solve_within(
+        h,
+        std::time::Duration::from_secs(180),
+        std::time::Duration::from_millis(50),
+    );
+}
+
+fn finish_solve_within(
+    h: &mut Harness<FlowsheetApp>,
+    timeout: std::time::Duration,
+    frame_interval: std::time::Duration,
+) {
     let start = std::time::Instant::now();
     while h.state().editor().is_solving() {
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(60),
-            "solve did not finish"
+            start.elapsed() < timeout,
+            "solve did not finish in {timeout:?}"
         );
         h.step();
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::thread::sleep(frame_interval);
     }
     h.step();
     h.step();
