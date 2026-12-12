@@ -13,13 +13,77 @@ balances and computes phase splits independently of the Rust implementation.
 It uses the embedded carbonate reaction constants and fixed model conventions
 at 298.15 K and 101325 Pa. The nine cases include pure feeds, single-phase and
 two-phase states, and a point on each side of both phase boundaries. The
-comparison verifies the stated formulation. Comparison with measured VLE and
-calorimetry remains separate work.
+comparison verifies the stated formulation. See the [experimental comparison
+for the temperature-dependent solver](#comparison-with-measured-co₂-uptake-and-dissolution-heat).
 
 ```sh
 python validation/electrolytes/generate-reactive-co2-water-reference.py --check
 cargo test -p thermo-solvers --locked --test reactive_co2_water_reference
 ```
+
+## Reactive CO₂–water PH reference
+
+The independent 60-digit Decimal reference uses a charge-balance solve on
+the true-solvent mass basis, then closes the apparent phase inventories and
+the enthalpy balance. It reads pinned pure-water saturation and ideal-gas
+caloric inputs. The fixture records the analytical reaction constants and
+the formulation, includes each single-phase limit and both sides of each
+phase transition, and reserves two targets outside the enthalpy bracket.
+The same reference states exercise the Rust TP calculations and the PH
+inverse. All comparison budgets are registered in
+[`validation/tolerances.json`](../tolerances.json).
+
+```sh
+python validation/electrolytes/generate-reactive-co2-water-ph-reference.py --check
+cargo test -p thermo-solvers --locked --test reactive_co2_water_reference
+```
+
+### Comparison with measured CO₂ uptake and dissolution heat
+
+Fonseca, Almeida and Fachada (2007) measured dissolved CO₂ by the change in
+gas volume and calculated the apparent liquid mole fraction using virial and
+solvent vapor corrections. Their 14 CO₂–water points span 290.27–302.93 K and
+postdate the 2003 Henry correlation used here. Use the experimental `x₂`
+column in the CO₂ block of Table 2 on printed p. 1410.
+It reports uptake normalized to 101325 Pa **CO₂ partial pressure** with
+Henry's law. The authors report a mole-fraction uncertainty of `1e-6` and
+repeatability of about 0.5%. The ThermoML compiler evaluated separate 95%
+expanded uncertainties of `1.1e-5` to `1.5e-5` in absolute mole fraction. The
+paper specifies the pressure basis for ThermoML's generic pressure field.
+[Primary paper, Sections 3.1–3.2 and Table 2](https://www.eq.uc.pt/~fonseca/artigos/Automated_apparatus_for_gas_solubility_measurements.pdf#page=4) ·
+[NIST ThermoML dataset](https://trc.nist.gov/ThermoML/10.1016/j.jct.2007.05.013.html) ·
+[JSON data and compiler uncertainties](https://trc.nist.gov/ThermoML/10.1016/j.jct.2007.05.013.json)
+
+For each temperature, run `reactive_co2_water_thermal_tp` with 1 mol of
+apparent water, 1 mol of apparent CO₂ and 101325 Pa total pressure. Calculate
+`x_CO2` from the apparent liquid inventories and `p_CO2 = y_CO2 * 101325 Pa`
+from the vapor inventories. Put the published `x₂` on the model's pressure
+basis using `r = p_CO2 / 101325 Pa` and `x_adjusted = r x₂ / (1 − (1 − r) x₂)`.
+This scales the measured carbon-to-water molar ratio by `r`. Map the absolute
+uncertainty by multiplying it by `r / (1 − (1 − r) x₂)²`. Dissociation adds a
+small nonlinearity, so the pressure adjustment is a dilute approximation.
+
+The signed relative differences `(x_CO2 − x_adjusted) / x_adjusted` ranged
+from −3.03% at 290.27 K to +0.86% at 302.13 K, with a mean absolute difference
+of 0.88%. Thirteen points fall within the mapped compiler uncertainties. At
+290.27 K the model falls short by `2.29e-5` in liquid mole fraction, against
+a mapped uncertainty of `1.47e-5`. The series covers measured total liquid
+uptake from 290.27 to 302.93 K. Vapor water content, pH and the ends of the
+288–313 K solver interval still need independent measurements.
+
+Berg and Vanderzee (1978) used solution calorimetry in excess NaOH and a
+thermochemical cycle to obtain the standard gas-to-neutral-aqueous CO₂
+dissolution enthalpy at 298.15 K. The original abstract gives
+`−(4720 ± 40) cal_th/mol`, or `−19.748 ± 0.167 kJ/mol` using
+4.184 J/cal_th. The model's neutral CO₂* standard is `−R × 2300 K`, or
+`−19.123 kJ/mol`. It predicts 0.625 kJ/mol less heat release, 3.17% of the
+experimental magnitude and greater than the reported uncertainty. This
+comparison treats the model's lumped neutral pool as the experimental neutral
+aqueous standard. The constant slope leaves the transfer heat independent of
+temperature. Qualification of the PH model against finite-feed calorimetry
+and of the temperature dependence of dissolution heat remains open.
+[Primary paper and abstract](https://doi.org/10.1016/0021-9614(78)90029-0) ·
+[Original abstract mirror](https://auth.eurekamag.com/research/089/026/089026785.php)
 
 ## NaCl source and calibration record
 

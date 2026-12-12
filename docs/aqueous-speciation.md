@@ -112,19 +112,43 @@ about 0.03261 mol of apparent CO₂ per kg of apparent water, within the catalog
 1 mol/kg limit.
 
 The independent Decimal fixture covers phase appearance, both pure feeds,
-phase amounts and aqueous speciation. This is a fixed-state solver API.
-Pressure–enthalpy flash, flowsheet package selection and experimental
-qualification remain open. [Reference reproduction](../validation/electrolytes/README.md#reactive-co₂water-tp-reference)
+phase amounts and aqueous speciation. [Reference reproduction](../validation/electrolytes/README.md#reactive-co₂water-tp-reference)
 
-For PH, the first candidate scope is salt-free CO₂–water over a narrow
-temperature interval at 101325 Pa. Use analytical carbonate equilibrium
-constants as functions of temperature and derive reaction enthalpies from
-the same expressions. Derive water and neutral CO₂ transfer enthalpies from
-the phase-transfer standards and use a common reference for the two phases.
-Before using the liquid activities in an enthalpy model, use a solvent
-activity consistent with the ideal molal solute activities. Qualify against
-a formulation-matched calculation first, then compare measured uptake and
-dissolution heat on their reported molecular or total-carbon bases.
+## Temperature-dependent reactive CO₂–water TP and PH equilibrium
+
+`reactive_co2_water_thermal_tp` and `reactive_co2_water_ph` solve the
+salt-free binary from 288 to 313 K at 101325 Pa. TP accepts temperature,
+pressure and apparent feed moles. PH accepts pressure, total enthalpy in
+J per apparent feed mole and the same feed amounts. PH brackets the solution
+between the feed's two endpoint enthalpies. Both return temperature, phase
+inventories, liquid speciation, pH when liquid is present, and phase
+enthalpies in J on the feed scale.
+
+The liquid uses ideal molal solute activities with
+`ln(a_water) = −M_water Σ m_i`, where the sum runs over all solutes and uses
+the current solvent mass. The vapor is ideal. Water transfer uses the
+embedded CoolProp saturation pressure and the liquid water activity. Neutral
+CO₂* transfer uses the freshwater Henry coefficient above, with the pinned
+2300 K temperature slope. The analytical PHREEQC expressions supply the
+carbonate equilibrium constants and their derivatives via a separate
+[versioned data extract](../data/source-extracts/aqueous-reactive-co2-water-v1.json).
+The fixed-state TP API retains its original point constants and unit water
+activity.
+
+The enthalpy reference sets the ideal gases to zero at 298.15 K and uses
+a zero H⁺ ionic gauge. The water and neutral CO₂* dissolution enthalpies are
+derivatives of their phase-transfer standards. Ionic standard enthalpies
+follow from the three reaction enthalpies, obtained by differentiating the
+same equilibrium constants used for speciation. Phase enthalpy is the sum
+over species on that common reference.
+
+The solver APIs have a formulation-matched numerical reference. A comparison
+with 14 near-atmospheric measurements found up to 3.03% relative difference
+in pressure-normalized liquid uptake. At 298.15 K the model predicts
+0.625 kJ/mol less standard dissolution heat release than the calorimetric
+reference, outside its reported uncertainty. Flowsheet package selection,
+validation of finite-feed duty and extension to salts or MEA remain open.
+[Numerical reference reproduction](../validation/electrolytes/README.md#reactive-co₂water-ph-reference) ·
+[Experimental comparison](../validation/electrolytes/README.md#comparison-with-measured-co₂-uptake-and-dissolution-heat) ·
 [PHREEQC equilibrium constants](https://water.usgs.gov/water-resources/software/PHREEQC/documentation/phreeqc3-html/phreeqc3-50.htm) ·
-[IAPWS Henry correlations](https://iapws.org/technical-guidance/release/HenGuide) ·
 [CO₂ dissolution calorimetry](https://doi.org/10.1016/0021-9614(78)90029-0)

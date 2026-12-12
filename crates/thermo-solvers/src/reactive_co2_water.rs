@@ -1,17 +1,28 @@
-//! Bounded reactive CO₂–water TP equilibrium at 298.15 K and 101325 Pa.
+//! Bounded reactive CO₂–water equilibrium at 101325 Pa.
 //!
-//! The embedded carbonate catalog supplies aqueous reactions and their
-//! molality standard states. Solute activity coefficients and water activity
-//! are unity. The vapor is ideal and contains only water and molecular CO₂.
+//! The fixed 298.15 K TP path uses the embedded carbonate catalog for
+//! aqueous reactions and their molality standard states. Solute activity
+//! coefficients and water activity are unity. The vapor is ideal and contains
+//! only water and molecular CO₂.
 //! Phase transfer uses fixed water saturation pressure and a fixed Henry
 //! coefficient for molecular aqueous CO₂. This is a reduced model for the
-//! binary at one state point. It supplies neither caloric properties nor
-//! a qualified accuracy estimate for real mixtures.
+//! binary at one state point.
+//!
+//! The thermal TP and PH paths use a separate temperature-dependent
+//! formulation over 288–313 K. Both formulations describe numerical model
+//! equilibria for salt-free water and CO₂; experimental accuracy and broader
+//! electrolyte or amine chemistry are outside their scope.
 
 use thermo_data::aqueous::{AqueousSystem, assemble_reactive_aqueous_system};
 use thermo_types::{CalculationError, ComponentId, InputError, Pressure, Temperature};
 
 use crate::speciation::{AqueousActivities, AqueousSpeciation, speciate_aqueous};
+
+mod thermal;
+pub use thermal::{
+    ReactiveCo2WaterPhaseEnthalpies, ReactiveCo2WaterThermalState, reactive_co2_water_ph,
+    reactive_co2_water_thermal_tp,
+};
 
 const TEMPERATURE_K: f64 = 298.15;
 const PRESSURE_PA: f64 = 101_325.0;
@@ -21,6 +32,7 @@ const WATER_SATURATION_PRESSURE_PA: f64 = 3169.8;
 const CO2_HENRY_MOL_PER_KG_PA: f64 = 0.00033 / 997.0474;
 const CO2_SPECIES: &str = "aqueous:carbon-dioxide";
 const HYDROGEN_ION: &str = "aqueous:hydrogen-ion";
+const WATER_SPECIES: &str = "aqueous:water";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactiveCo2WaterPhase {
@@ -80,49 +92,19 @@ pub fn reactive_co2_water_tp(
 ) -> Result<ReactiveCo2WaterTp, CalculationError> {
     let temperature = Temperature::new(temperature_k)?;
     let pressure = Pressure::new(pressure_pa)?;
-    for (name, amount) in [
-        ("water moles", water_mol),
-        ("carbon dioxide moles", carbon_dioxide_mol),
-    ] {
-        if !amount.is_finite() {
-            return Err(InputError::NonFinite(name).into());
-        }
-        if amount < 0.0 {
-            return Err(InputError::Negative(name).into());
-        }
-    }
-    let feed_total = water_mol + carbon_dioxide_mol;
-    if !feed_total.is_finite() {
-        return Err(InputError::NonFinite("total feed moles").into());
-    }
-    if feed_total == 0.0 {
-        return Err(InputError::ZeroTotal.into());
-    }
+    let feed = validated_feed(water_mol, carbon_dioxide_mol)?;
     if temperature_k != TEMPERATURE_K || pressure_pa != PRESSURE_PA {
         return Err(CalculationError::OutsideValidityDomain(format!(
             "reactive CO₂–water TP requires {TEMPERATURE_K} K and {PRESSURE_PA} Pa"
         )));
     }
 
-    let feed = ReactiveCo2WaterInventory {
-        water_mol,
-        carbon_dioxide_mol,
-    };
     // At dew, the feed vapor reaches the saturation partial pressure of water.
     let saturated_co2_pressure = pressure_pa - WATER_SATURATION_PRESSURE_PA;
     let vapor_water_per_co2 = WATER_SATURATION_PRESSURE_PA / saturated_co2_pressure;
     let water_at_dew = carbon_dioxide_mol * vapor_water_per_co2;
     if water_mol <= water_at_dew {
-        return Ok(ReactiveCo2WaterTp {
-            phase: ReactiveCo2WaterPhase::VaporOnly,
-            liquid: ReactiveCo2WaterInventory::default(),
-            vapor: feed,
-            liquid_species: Vec::new(),
-            ph: None,
-            max_mass_action_residual: None,
-            max_liquid_balance_residual: None,
-            charge_residual_mol_per_kg_feed_water: None,
-        });
+        return Ok(vapor_only(feed));
     }
 
     // At bubble, molecular CO₂ obeys Henry's law at the CO₂ partial pressure
@@ -174,9 +156,60 @@ pub fn reactive_co2_water_tp(
 
     let system = assemble_liquid(liquid.water_mol, liquid.carbon_dioxide_mol)?;
     let speciated = speciate_ideal_dilute(&system, temperature, pressure)?;
+    with_liquid(phase, liquid, vapor, speciated)
+}
+
+fn validated_feed(
+    water_mol: f64,
+    carbon_dioxide_mol: f64,
+) -> Result<ReactiveCo2WaterInventory, CalculationError> {
+    for (name, amount) in [
+        ("water moles", water_mol),
+        ("carbon dioxide moles", carbon_dioxide_mol),
+    ] {
+        if !amount.is_finite() {
+            return Err(InputError::NonFinite(name).into());
+        }
+        if amount < 0.0 {
+            return Err(InputError::Negative(name).into());
+        }
+    }
+    let feed_total = water_mol + carbon_dioxide_mol;
+    if !feed_total.is_finite() {
+        return Err(InputError::NonFinite("total feed moles").into());
+    }
+    if feed_total == 0.0 {
+        return Err(InputError::ZeroTotal.into());
+    }
+    Ok(ReactiveCo2WaterInventory {
+        water_mol,
+        carbon_dioxide_mol,
+    })
+}
+
+fn vapor_only(feed: ReactiveCo2WaterInventory) -> ReactiveCo2WaterTp {
+    ReactiveCo2WaterTp {
+        phase: ReactiveCo2WaterPhase::VaporOnly,
+        liquid: ReactiveCo2WaterInventory::default(),
+        vapor: feed,
+        liquid_species: Vec::new(),
+        ph: None,
+        max_mass_action_residual: None,
+        max_liquid_balance_residual: None,
+        charge_residual_mol_per_kg_feed_water: None,
+    }
+}
+
+fn with_liquid(
+    phase: ReactiveCo2WaterPhase,
+    liquid: ReactiveCo2WaterInventory,
+    vapor: ReactiveCo2WaterInventory,
+    speciated: AqueousSpeciation<'_>,
+) -> Result<ReactiveCo2WaterTp, CalculationError> {
     let ph = -ln_activity(&speciated, HYDROGEN_ION)? / std::f64::consts::LN_10;
     let mut solute_molalities = speciated.solute_molalities.into_iter();
-    let liquid_species = system
+    let liquid_species = speciated
+        .system
         .species()
         .iter()
         .zip(

@@ -1,7 +1,9 @@
 use serde_json::Value;
 use thermo_solvers::reactive_co2_water::{
-    ReactiveCo2WaterInventory, ReactiveCo2WaterPhase, reactive_co2_water_tp,
+    ReactiveCo2WaterInventory, ReactiveCo2WaterPhase, ReactiveCo2WaterThermalState,
+    reactive_co2_water_ph, reactive_co2_water_thermal_tp, reactive_co2_water_tp,
 };
+use thermo_types::CalculationError;
 
 fn number(value: &Value) -> f64 {
     value.as_f64().expect("numeric reference value")
@@ -20,6 +22,14 @@ fn components(inventory: ReactiveCo2WaterInventory) -> [(&'static str, f64); 2] 
         ("water", inventory.water_mol),
         ("carbon-dioxide", inventory.carbon_dioxide_mol),
     ]
+}
+
+fn phase_label(phase: ReactiveCo2WaterPhase) -> &'static str {
+    match phase {
+        ReactiveCo2WaterPhase::LiquidOnly => "liquid-only",
+        ReactiveCo2WaterPhase::VaporLiquid => "two-phase",
+        ReactiveCo2WaterPhase::VaporOnly => "vapor-only",
+    }
 }
 
 #[test]
@@ -44,12 +54,11 @@ fn reactive_tp_matches_independent_decimal_cases() {
         let expected = &row["expected"];
         let state = reactive_co2_water_tp(temperature, pressure, water, co2)
             .unwrap_or_else(|error| panic!("{case}: {error}"));
-        let phase = match state.phase {
-            ReactiveCo2WaterPhase::LiquidOnly => "liquid-only",
-            ReactiveCo2WaterPhase::VaporLiquid => "two-phase",
-            ReactiveCo2WaterPhase::VaporOnly => "vapor-only",
-        };
-        assert_eq!(Some(phase), expected["phase"].as_str(), "{case}");
+        assert_eq!(
+            Some(phase_label(state.phase)),
+            expected["phase"].as_str(),
+            "{case}"
+        );
 
         for (field, inventory) in [
             ("liquid_apparent_mol", state.liquid),
@@ -182,6 +191,185 @@ fn reactive_tp_matches_independent_decimal_cases() {
             water_saturation + dissolved_co2 / henry - pressure,
             number(&expected["liquid_incipient_vapor_pressure_excess_pa"]),
             &budgets["pressure"],
+        );
+    }
+}
+
+#[test]
+fn reactive_thermal_tp_and_ph_match_independent_decimal_cases() {
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../../validation/fixtures/reactive-co2-water-ph-v1.json"
+    ))
+    .unwrap();
+    let budgets = &reference["comparison_budgets"];
+    let water_mass = number(&reference["formulation"]["water_molar_mass_kg_per_mol"]);
+
+    for row in reference["cases"].as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        let expected = &row["expected"];
+        let pressure = number(&row["pressure_pa"]);
+        let target = number(&row["target_enthalpy_j_per_mol_apparent_feed"]);
+        let feed = &row["feed_apparent_mol"];
+        let water = number(&feed["water"]);
+        let co2 = number(&feed["carbon-dioxide"]);
+        for (calculation, state) in [
+            (
+                "TP",
+                reactive_co2_water_thermal_tp(
+                    number(&expected["temperature_k"]),
+                    pressure,
+                    water,
+                    co2,
+                ),
+            ),
+            ("PH", reactive_co2_water_ph(pressure, target, water, co2)),
+        ] {
+            let case = format!("{id} {calculation}");
+            let state = state.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(state.pressure_pa, pressure, "{case}");
+            compare_thermal_state(&case, &state, feed, expected, budgets, water_mass);
+            if calculation == "PH" {
+                compare(
+                    &case,
+                    "PH enthalpy residual",
+                    state.enthalpy_residual_j_per_mol_apparent_feed.unwrap(),
+                    0.0,
+                    &budgets["total_enthalpy_j_per_mol_apparent_feed"],
+                );
+            }
+        }
+    }
+
+    for row in reference["failure_cases"].as_array().unwrap() {
+        let feed = &row["feed_apparent_mol"];
+        let result = reactive_co2_water_ph(
+            number(&row["pressure_pa"]),
+            number(&row["target_enthalpy_j_per_mol_apparent_feed"]),
+            number(&feed["water"]),
+            number(&feed["carbon-dioxide"]),
+        );
+        assert_eq!(row["expected_error"], "outside-enthalpy-bracket");
+        assert!(
+            matches!(result, Err(CalculationError::OutsideValidityDomain(_))),
+            "{}: {result:?}",
+            row["id"]
+        );
+    }
+}
+
+fn compare_thermal_state(
+    case: &str,
+    state: &ReactiveCo2WaterThermalState,
+    feed: &Value,
+    expected: &Value,
+    budgets: &Value,
+    water_mass: f64,
+) {
+    let equilibrium = &state.equilibrium;
+    assert_eq!(
+        Some(phase_label(equilibrium.phase)),
+        expected["phase"].as_str(),
+        "{case}"
+    );
+    let vapor = equilibrium.vapor.water_mol + equilibrium.vapor.carbon_dioxide_mol;
+    let feed_total = number(&feed["water"]) + number(&feed["carbon-dioxide"]);
+    for (field, actual, budget) in [
+        ("temperature_k", state.temperature_k, "temperature_k"),
+        (
+            "vapor_fraction_apparent_molar",
+            vapor / feed_total,
+            "vapor_fraction_apparent_molar",
+        ),
+        (
+            "liquid_enthalpy_j",
+            state.phase_enthalpies.liquid_j,
+            "phase_enthalpy_j",
+        ),
+        (
+            "vapor_enthalpy_j",
+            state.phase_enthalpies.vapor_j,
+            "phase_enthalpy_j",
+        ),
+        (
+            "total_enthalpy_j_per_mol_apparent_feed",
+            state.enthalpy_j_per_mol_apparent_feed,
+            "total_enthalpy_j_per_mol_apparent_feed",
+        ),
+    ] {
+        compare(
+            case,
+            field,
+            actual,
+            number(&expected[field]),
+            &budgets[budget],
+        );
+    }
+    for ((id, liquid), (_, vapor)) in components(equilibrium.liquid)
+        .into_iter()
+        .zip(components(equilibrium.vapor))
+    {
+        for (field, amount) in [
+            ("liquid_apparent_mol", liquid),
+            ("vapor_apparent_mol", vapor),
+        ] {
+            compare(
+                case,
+                field,
+                amount,
+                number(&expected[field][id]),
+                &budgets["apparent_phase_amount"],
+            );
+        }
+        compare(
+            case,
+            id,
+            liquid + vapor,
+            number(&feed[id]),
+            &budgets["element_balance"],
+        );
+    }
+    for (id, amount) in expected["liquid_true_species_mol"].as_object().unwrap() {
+        let actual = equilibrium
+            .liquid_species
+            .iter()
+            .find(|species| species.id == *id)
+            .map_or(0.0, |species| species.moles);
+        let budget = if id == "aqueous:water" {
+            "liquid_true_water_mol"
+        } else {
+            "liquid_true_species_mol"
+        };
+        compare(case, id, actual, number(amount), &budgets[budget]);
+    }
+    if let Some(ph) = equilibrium.ph {
+        compare(
+            case,
+            "liquid_ph",
+            ph,
+            number(&expected["liquid_ph"]),
+            &budgets["liquid_ph"],
+        );
+        compare(
+            case,
+            "mass action residual",
+            equilibrium.max_mass_action_residual.unwrap(),
+            0.0,
+            &budgets["ln_mass_action_residual"],
+        );
+        let charge_equivalents = equilibrium.charge_residual_mol_per_kg_feed_water.unwrap()
+            * equilibrium.liquid.water_mol
+            * water_mass;
+        compare(
+            case,
+            "charge residual",
+            charge_equivalents,
+            0.0,
+            &budgets["charge_balance"],
+        );
+    } else {
+        assert!(
+            expected["liquid_ph"].is_null() && equilibrium.liquid_species.is_empty(),
+            "{case}"
         );
     }
 }
