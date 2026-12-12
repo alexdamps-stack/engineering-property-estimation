@@ -23,6 +23,7 @@ mod multiphase;
 mod ph;
 mod ps;
 mod rachford_rice;
+pub mod reactive_co2_water;
 mod saturation;
 pub mod speciation;
 mod stability;

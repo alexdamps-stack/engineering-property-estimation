@@ -1,0 +1,13 @@
+{
+  "schema": "aqueous-reactive-co2-water-1",
+  "version": "1.0.0",
+  "source": "U.S. Geological Survey PHREEQC, Parkhurst and Appelo, phreeqc.dat SOLUTION_SPECIES",
+  "source_url": "https://github.com/phreeqc-dev/phreeqc/blob/f62e3c2a2fc9422b7403083cfd47be27dd0a28fe/database/phreeqc.dat",
+  "source_rights_url": "https://water.usgs.gov/water-resources/software/PHREEQC/Phreeqc_UserRightsNotice.txt",
+  "source_notice": "The Property Models project extracted three sets of numerical coefficients on 2026-12-12. Coefficients are ordered A1 through A6. PHREEQC defaults the omitted A6 coefficients to zero. Project reaction IDs match the source reaction directions. The project reuses its aqueous-speciation-v1 species and apparent-feed mappings and defines the numerical domain.",
+  "analytic_log10_k_coefficients": {
+    "water-dissociation": [-283.971, -0.05069842, 13323.0, 102.24447, -1119669.0, 0.0],
+    "bicarbonate-association": [107.8871, 0.03252849, -5151.79, -38.92561, 563713.9, 0.0],
+    "carbon-dioxide-association": [464.1965, 0.09344813, -26986.16, -165.75951, 2248628.9, 0.0]
+  }
+}

@@ -91,3 +91,64 @@ establishes numerical closure for this chemical system.
 The explicit aqueous MEA chemistry dataset also uses
 `speciate_aqueous`, with its own standard states, inventory bounds and
 activity provider requirements. [MEA dataset and qualification status](aqueous-amine-status.md)
+
+## Reactive CO₂–water TP equilibrium
+
+`thermo_solvers::reactive_co2_water::reactive_co2_water_tp` couples the same
+carbonate chemistry to an ideal vapor at 298.15 K and 101325 Pa. It accepts
+apparent water and CO₂ in moles and returns apparent phase inventories and,
+when liquid is present, true aqueous species and pH. At the bubble and dew
+boundaries it omits the zero-amount phase.
+
+The liquid uses ideal molal solute activities and unit water activity. The
+water saturation pressure is fixed at 3169.8 Pa. The neutral dissolved CO₂
+molality uses the pinned freshwater Henry solubility coefficient, 0.00033
+mol/(m³ Pa), divided by the fixed water density of 997.0474 kg/m³. The flash
+uses this coefficient for the catalog's neutral CO₂* pool, which includes
+hydrated carbonic acid in its effective dissociation constant. The carbonate
+solver partitions total dissolved carbon among this pool, bicarbonate and
+carbonate. The saturated liquid contains
+about 0.03261 mol of apparent CO₂ per kg of apparent water, within the catalog's
+1 mol/kg limit.
+
+The independent Decimal fixture covers phase appearance, both pure feeds,
+phase amounts and aqueous speciation. [Reference reproduction](../validation/electrolytes/README.md#reactive-co₂water-tp-reference)
+
+## Temperature-dependent reactive CO₂–water TP and PH equilibrium
+
+`reactive_co2_water_thermal_tp` and `reactive_co2_water_ph` solve the
+salt-free binary from 288 to 313 K at 101325 Pa. TP accepts temperature,
+pressure and apparent feed moles. PH accepts pressure, total enthalpy in
+J per apparent feed mole and the same feed amounts. PH brackets the solution
+between the feed's two endpoint enthalpies. Both return temperature, phase
+inventories, liquid speciation, pH when liquid is present, and phase
+enthalpies in J on the feed scale.
+
+The liquid uses ideal molal solute activities with
+`ln(a_water) = −M_water Σ m_i`, where the sum runs over all solutes and uses
+the current solvent mass. The vapor is ideal. Water transfer uses the
+embedded CoolProp saturation pressure and the liquid water activity. Neutral
+CO₂* transfer uses the freshwater Henry coefficient above, with the pinned
+2300 K temperature slope. The analytical PHREEQC expressions supply the
+carbonate equilibrium constants and their derivatives via a separate
+[versioned data extract](../data/source-extracts/aqueous-reactive-co2-water-v1.json).
+The fixed-state TP API retains its original point constants and unit water
+activity.
+
+The enthalpy reference sets the ideal gases to zero at 298.15 K and uses
+a zero H⁺ ionic gauge. The water and neutral CO₂* dissolution enthalpies are
+derivatives of their phase-transfer standards. Ionic standard enthalpies
+follow from the three reaction enthalpies, obtained by differentiating the
+same equilibrium constants used for speciation. Phase enthalpy is the sum
+over species on that common reference.
+
+The solver APIs have a formulation-matched numerical reference. A comparison
+with 14 near-atmospheric measurements found up to 3.03% relative difference
+in pressure-normalized liquid uptake. At 298.15 K the model predicts
+0.625 kJ/mol less standard dissolution heat release than the calorimetric
+reference, outside its reported uncertainty. Flowsheet package selection,
+validation of finite-feed duty and extension to salts or MEA remain open.
+[Numerical reference reproduction](../validation/electrolytes/README.md#reactive-co₂water-ph-reference) ·
+[Experimental comparison](../validation/electrolytes/README.md#comparison-with-measured-co₂-uptake-and-dissolution-heat) ·
+[PHREEQC equilibrium constants](https://water.usgs.gov/water-resources/software/PHREEQC/documentation/phreeqc3-html/phreeqc3-50.htm) ·
+[CO₂ dissolution calorimetry](https://doi.org/10.1016/0021-9614(78)90029-0)

@@ -1,0 +1,603 @@
+{
+  "schema": "reactive-co2-water-ph-v1",
+  "qualification_scope": "Formulation-matched numerical implementation verification for the bounded salt-free CO2-water model.",
+  "limitations": "Experimental accuracy, general electrolyte systems and MEA chemistry are outside scope.",
+  "generator": {
+    "path": "validation/electrolytes/generate-reactive-co2-water-ph-reference.py",
+    "sha256": "1cdac6ae47ccd1ab2f0c57a940472827235885e251c5f86bbe1f645d7aef6838",
+    "python_version_used": "3.14.4",
+    "decimal_precision": 60,
+    "method": "Python standard-library Decimal. Charge balance at fixed molecular CO2 molality and unit true solvent mass, followed by scalar saturation and apparent-inventory roots, an apparent-mole lever rule, and bracketed thermal inversion."
+  },
+  "inputs": {
+    "components": {
+      "path": "data/source-extracts/components.provisional.json",
+      "version": "2026-11-07.1",
+      "sha256": "072cc688e5b7bd782df43da63426cb542247c3064ba9a7f65d50308b9472b147",
+      "upstream_sources": [
+        {
+          "id": "constants",
+          "url": "https://raw.githubusercontent.com/CoolProp/CoolProp/98b3523d5daa98454618d381d2ae53f7471d216b/dev/cubics/all_cubic_fluids.json",
+          "sha256_utf8_response_text": "8aac1bc9d41d64e2847a6776a3a6bcad0275b4c39d951a62325db3143f3c29ef"
+        },
+        {
+          "id": "nasa7",
+          "url": "https://raw.githubusercontent.com/Cantera/cantera/4a8358eb80cfeb50474386b5f9ec0b3a83519889/data/nasa_gas.yaml",
+          "sha256_utf8_response_text": "4de6199d65d2d3db782e30573720c723130953707336add59713b02d8667e4db"
+        },
+        {
+          "id": "coolprop_license",
+          "url": "https://raw.githubusercontent.com/CoolProp/CoolProp/98b3523d5daa98454618d381d2ae53f7471d216b/LICENSE",
+          "sha256_utf8_response_text": "9bf835333ef602af4cb19338b9f9d43671e174fa029b00280e9bdba6ea4719b2"
+        },
+        {
+          "id": "cantera_license",
+          "url": "https://raw.githubusercontent.com/Cantera/cantera/4a8358eb80cfeb50474386b5f9ec0b3a83519889/License.txt",
+          "sha256_utf8_response_text": "e92980b9712ce20e73898a97b0116889e84e07f548d6be8591e87dcad79c41bb"
+        }
+      ]
+    },
+    "water_saturation": {
+      "path": "data/source-extracts/liquid-nrtl.provisional.json",
+      "version": "2026-11-08.1",
+      "sha256": "b2f56e9dd1a05d547df8d5a6ddfb10aea7daf12493d01c888b23a96d7fa14a2c",
+      "upstream_source": {
+        "id": "coolprop_water",
+        "url": "https://raw.githubusercontent.com/CoolProp/CoolProp/98b3523d5daa98454618d381d2ae53f7471d216b/dev/fluids/Water.json",
+        "sha256": "f2004885fabb3f46a4210b4ef80511410408d597c868d1c7b48d78b22a7151aa"
+      }
+    },
+    "phreeqc_analytical": {
+      "source_url": "https://raw.githubusercontent.com/phreeqc-dev/phreeqc/f62e3c2a2fc9422b7403083cfd47be27dd0a28fe/database/phreeqc.dat",
+      "sha256": "0592c844d546bb076c842b31d9b31ef0b8d30d09f1712738cbe4258269c756e5",
+      "source_terms": "USGS PHREEQC database. The fixture retains factual numerical parameters and reaction stoichiometry.",
+      "analytic_rows_verified_at_lines": [
+        168,
+        182,
+        189
+      ],
+      "log10_k": "A1 + A2*T + A3/T + A4*log10(T) + A5/T^2 + A6*T^2, T in K. Source rows omit the final zero. Use the analytical value at every temperature.",
+      "reactions": {
+        "water-dissociation": {
+          "stoichiometry": {
+            "aqueous:water": -1,
+            "aqueous:hydrogen-ion": 1,
+            "aqueous:hydroxide": 1
+          },
+          "coefficients_a1_through_a6": [
+            -283.971,
+            -0.05069842,
+            13323.0,
+            102.24447,
+            -1119669.0,
+            0.0
+          ]
+        },
+        "bicarbonate-association": {
+          "stoichiometry": {
+            "aqueous:carbonate": -1,
+            "aqueous:hydrogen-ion": -1,
+            "aqueous:bicarbonate": 1
+          },
+          "coefficients_a1_through_a6": [
+            107.8871,
+            0.03252849,
+            -5151.79,
+            -38.92561,
+            563713.9,
+            0.0
+          ]
+        },
+        "carbon-dioxide-association": {
+          "stoichiometry": {
+            "aqueous:carbonate": -1,
+            "aqueous:hydrogen-ion": -2,
+            "aqueous:carbon-dioxide": 1,
+            "aqueous:water": 1
+          },
+          "coefficients_a1_through_a6": [
+            464.1965,
+            0.09344813,
+            -26986.16,
+            -165.75951,
+            2248628.9,
+            0.0
+          ]
+        }
+      }
+    }
+  },
+  "formulation": {
+    "temperature_interval_k_inclusive": [
+      288.0,
+      313.0
+    ],
+    "pressure_pa_exact": 101325.0,
+    "molar_gas_constant_j_per_mol_k": 8.31446261815324,
+    "water_molar_mass_kg_per_mol": 0.018015268,
+    "caloric_reference_temperature_k": 298.15,
+    "volumetric_co2_solubility_at_reference_mol_per_m3_pa": 0.00033,
+    "reference_water_density_kg_per_m3": 997.0474,
+    "co2_solubility_inverse_temperature_coefficient_k": 2300.0,
+    "co2_solubility_provenance": "Bounded milestone #286 formulation specification. The 298.15 K volumetric coefficient and density carry over from the fixed-water-activity TP reference.",
+    "solubility": "S_m=(0.00033/997.0474)*exp(2300*(1/T-1/298.15)) mol/kg/Pa for CO2*. The model uses the effective molecular pool and omits pressure corrections and separate hydration.",
+    "activities": "Solute activities are molality divided by 1 mol/kg. ln(a_w)=-M_w*sum(m_i) over all solutes. Molalities use current true solvent mass.",
+    "phase_equilibrium": "Molecular ideal vapor with p_w=a_w*p_sat and p_CO2=m_CO2/S_m. The water ancillary and its slope are evaluated from the pinned CoolProp pV equation.",
+    "enthalpy": "Vapor ideal sensible enthalpy from NASA7 heat capacity integrated from 298.15 K. Liquid H2O and CO2* standards derive from their transfer relations and the ionic standards from RT^2*d(ln K)/dT, with h_H+=0. Activity terms contribute zero at fixed true composition.",
+    "amounts": "All feed and phase amounts are extensive mol. Liquid apparent water is O-2C and apparent CO2 is total C, in mol of atoms. Vapor apparent amounts are molecular. An incipient phase has zero amounts and zero enthalpy.",
+    "enthalpy_units": "Phase enthalpies are extensive J. The total and PH target are J per mol of apparent feed.",
+    "ph": "Negative log10 of the dimensionless H+ activity. Null with absent liquid."
+  },
+  "case_design": {
+    "target_construction": "Each PH target is an independently calculated equilibrium enthalpy at the specified reference temperature. The inverse then recovers the expected state on [288, 313] K.",
+    "incipient_cases": "The bubble case uses the exact Decimal bubble composition at 288 K and the dew case the exact Decimal dew composition at 313 K. These ideal endpoints omit the zero phase. Composition and enthalpy serialize as binary64 JSON numbers, so phase and thermal endpoint comparisons need to account for roundoff.",
+    "near_edge_feed_co2_mole_fraction_offset": 1e-08,
+    "near_edge_feed_co2_mole_fraction_rounding": 1e-15,
+    "outside_bracket_cases": "Targets are 100 J/mol beyond the two endpoint enthalpies of the same two-phase feed."
+  },
+  "comparison_budget_rule": "abs(actual - expected) <= atol + rtol*abs(expected). Labels and null pH match exactly.",
+  "comparison_budget_basis": "Fixed before the Rust comparison. Apparent amounts, true water and phase enthalpies allow propagation of temperature-root error while resolving roughly 1e-8 minor-phase fractions. True solute and pH budgets follow the existing carbonate benchmark, with distinct elemental and reaction closure budgets.",
+  "comparison_budgets": {
+    "temperature_k": {
+      "atol": 2e-07,
+      "rtol": 0,
+      "unit": "K"
+    },
+    "vapor_fraction_apparent_molar": {
+      "atol": 1e-09,
+      "rtol": 0,
+      "unit": "1"
+    },
+    "apparent_phase_amount": {
+      "atol": 1e-09,
+      "rtol": 1e-08,
+      "unit": "mol"
+    },
+    "liquid_true_water_mol": {
+      "atol": 1e-09,
+      "rtol": 2e-07,
+      "unit": "mol"
+    },
+    "liquid_true_species_mol": {
+      "atol": 1e-12,
+      "rtol": 2e-07,
+      "unit": "mol"
+    },
+    "liquid_ph": {
+      "atol": 2e-07,
+      "rtol": 0,
+      "unit": "1"
+    },
+    "phase_enthalpy_j": {
+      "atol": 2e-05,
+      "rtol": 1e-08,
+      "unit": "J"
+    },
+    "total_enthalpy_j_per_mol_apparent_feed": {
+      "atol": 2e-05,
+      "rtol": 1e-08,
+      "unit": "J/mol"
+    },
+    "element_balance": {
+      "atol": 1e-09,
+      "rtol": 1e-09,
+      "unit": "mol"
+    },
+    "charge_balance": {
+      "atol": 1e-12,
+      "rtol": 0,
+      "unit": "equivalents"
+    },
+    "ln_mass_action_residual": {
+      "atol": 1e-08,
+      "rtol": 0,
+      "unit": "1"
+    }
+  },
+  "cases": [
+    {
+      "id": "pure-water-lower-temperature",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 1.0,
+        "carbon-dioxide": 0.0
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -44811.834315040935,
+      "expected": {
+        "temperature_k": 288.0,
+        "phase": "liquid-only",
+        "vapor_fraction_apparent_molar": 0.0,
+        "liquid_apparent_mol": {
+          "water": 1.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.999999998798097,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 1.201902969599438e-09,
+          "aqueous:hydroxide": 1.201902969599438e-09,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_ph": 7.175771318458105,
+        "liquid_enthalpy_j": -44811.834315040935,
+        "vapor_enthalpy_j": 0.0,
+        "total_enthalpy_j_per_mol_apparent_feed": -44811.834315040935
+      }
+    },
+    {
+      "id": "liquid-interior",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.9998,
+        "carbon-dioxide": 0.0002
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -43684.54230335458,
+      "expected": {
+        "temperature_k": 303.25,
+        "phase": "liquid-only",
+        "vapor_fraction_apparent_molar": 0.0,
+        "liquid_apparent_mol": {
+          "water": 0.9998,
+          "carbon-dioxide": 0.0002
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.9997987029122821,
+          "aqueous:carbon-dioxide": 0.00019870291592694346,
+          "aqueous:hydrogen-ion": 1.297088647767551e-06,
+          "aqueous:hydroxide": 3.644814046608674e-12,
+          "aqueous:bicarbonate": 1.2970831431595973e-06,
+          "aqueous:carbonate": 9.29896953598042e-13
+        },
+        "liquid_ph": 4.142583637807537,
+        "liquid_enthalpy_j": -43684.54230335458,
+        "vapor_enthalpy_j": 0.0,
+        "total_enthalpy_j_per_mol_apparent_feed": -43684.54230335458
+      }
+    },
+    {
+      "id": "bubble-incipient-vapor",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.9992185937094589,
+        "carbon-dioxide": 0.0007814062905411083
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -44792.023954817865,
+      "expected": {
+        "temperature_k": 288.0,
+        "phase": "liquid-only",
+        "vapor_fraction_apparent_molar": 0.0,
+        "liquid_apparent_mol": {
+          "water": 0.9992185937094589,
+          "carbon-dioxide": 0.0007814062905411083
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.9992162855419287,
+          "aqueous:carbon-dioxide": 0.0007790981236352199,
+          "aqueous:hydrogen-ion": 2.3081681989030017e-06,
+          "aqueous:hydroxide": 6.243810919207295e-13,
+          "aqueous:bicarbonate": 2.3081662372550814e-06,
+          "aqueous:carbonate": 6.686334141393474e-13
+        },
+        "liquid_ph": 3.8920327776997388,
+        "liquid_enthalpy_j": -44792.023954817865,
+        "vapor_enthalpy_j": 0.0,
+        "total_enthalpy_j_per_mol_apparent_feed": -44792.023954817865
+      }
+    },
+    {
+      "id": "bubble-liquid-side",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.999310583491283,
+        "carbon-dioxide": 0.000689416508717
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -44470.075636167145,
+      "expected": {
+        "temperature_k": 292.4,
+        "phase": "liquid-only",
+        "vapor_fraction_apparent_molar": 0.0,
+        "liquid_apparent_mol": {
+          "water": 0.999310583491283,
+          "carbon-dioxide": 0.000689416508717
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.9993083314615493,
+          "aqueous:carbon-dioxide": 0.0006871644799028095,
+          "aqueous:hydrogen-ion": 2.2520304788300428e-06,
+          "aqueous:hydroxide": 9.194861344900597e-13,
+          "aqueous:bicarbonate": 2.252028069037123e-06,
+          "aqueous:carbonate": 7.451533926701602e-13
+        },
+        "liquid_ph": 3.902765971495361,
+        "liquid_enthalpy_j": -44470.075636167145,
+        "vapor_enthalpy_j": 0.0,
+        "total_enthalpy_j_per_mol_apparent_feed": -44470.075636167145
+      }
+    },
+    {
+      "id": "bubble-two-phase-side",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.999310563491283,
+        "carbon-dioxide": 0.000689436508717
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -44470.07493160769,
+      "expected": {
+        "temperature_k": 292.4,
+        "phase": "two-phase",
+        "vapor_fraction_apparent_molar": 1.0232373495895924e-08,
+        "liquid_apparent_mol": {
+          "water": 0.9993105632659639,
+          "carbon-dioxide": 0.0006894265016625905
+        },
+        "vapor_apparent_mol": {
+          "water": 2.253190864030307e-10,
+          "carbon-dioxide": 1.0007054409492892e-08
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.9993083112199163,
+          "aqueous:carbon-dioxide": 0.000687174456534459,
+          "aqueous:hydrogen-ion": 2.2520467927642415e-06,
+          "aqueous:hydroxide": 9.194794272168544e-13,
+          "aqueous:bicarbonate": 2.252044382978059e-06,
+          "aqueous:carbonate": 7.451533775846042e-13
+        },
+        "liquid_ph": 3.9027628166371455,
+        "liquid_enthalpy_j": -44470.074929434835,
+        "vapor_enthalpy_j": -2.172854047692857e-06,
+        "total_enthalpy_j_per_mol_apparent_feed": -44470.07493160769
+      }
+    },
+    {
+      "id": "two-phase-interior",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 1.615,
+        "carbon-dioxide": 2.635
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -15866.940980576775,
+      "expected": {
+        "temperature_k": 298.15,
+        "phase": "two-phase",
+        "vapor_fraction_apparent_molar": 0.639792238759614,
+        "liquid_apparent_mol": {
+          "water": 1.5299842132950296,
+          "carbon-dioxide": 0.0008987719766107208
+        },
+        "vapor_apparent_mol": {
+          "water": 0.08501578670497044,
+          "carbon-dioxide": 2.6341012280233893
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 1.5299809010196526,
+          "aqueous:carbon-dioxide": 0.0008954597035285812,
+          "aqueous:hydrogen-ion": 3.3122766695368685e-06,
+          "aqueous:hydroxide": 2.294774857732698e-12,
+          "aqueous:bicarbonate": 3.3122717895169684e-06,
+          "aqueous:carbonate": 1.2926225212237382e-12
+        },
+        "liquid_ph": 3.9202001310781225,
+        "liquid_enthalpy_j": -67434.4991674513,
+        "vapor_enthalpy_j": -4.365824414273273e-31,
+        "total_enthalpy_j_per_mol_apparent_feed": -15866.940980576775
+      }
+    },
+    {
+      "id": "dew-two-phase-side",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.057558650331716,
+        "carbon-dioxide": 0.942441349668284
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": 395.70446902867474,
+      "expected": {
+        "temperature_k": 308.8,
+        "phase": "two-phase",
+        "vapor_fraction_apparent_molar": 0.9999999893843248,
+        "liquid_apparent_mol": {
+          "water": 1.0611023977473689e-08,
+          "carbon-dioxide": 4.651293176822544e-12
+        },
+        "vapor_apparent_mol": {
+          "water": 0.05755863972069202,
+          "carbon-dioxide": 0.9424413496636327
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 1.0611003117791165e-08,
+          "aqueous:carbon-dioxide": 4.630433531881202e-12,
+          "aqueous:hydrogen-ion": 2.085969332194715e-14,
+          "aqueous:hydroxide": 3.758181108249967e-20,
+          "aqueous:bicarbonate": 2.0859634142548013e-14,
+          "aqueous:carbonate": 1.0798794025429501e-20
+        },
+        "liquid_ph": 3.962089250166292,
+        "liquid_enthalpy_j": -0.00045936699642547095,
+        "vapor_enthalpy_j": 395.7049283956712,
+        "total_enthalpy_j_per_mol_apparent_feed": 395.70446902867474
+      }
+    },
+    {
+      "id": "dew-vapor-side",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.057558630331716,
+        "carbon-dioxide": 0.942441369668284
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": 395.7049329965599,
+      "expected": {
+        "temperature_k": 308.8,
+        "phase": "vapor-only",
+        "vapor_fraction_apparent_molar": 1.0,
+        "liquid_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.057558630331716,
+          "carbon-dioxide": 0.942441369668284
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.0,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 0.0,
+          "aqueous:hydroxide": 0.0,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_ph": null,
+        "liquid_enthalpy_j": 0.0,
+        "vapor_enthalpy_j": 395.7049329965599,
+        "total_enthalpy_j_per_mol_apparent_feed": 395.7049329965599
+      }
+    },
+    {
+      "id": "dew-incipient-liquid",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.07227690635794703,
+        "carbon-dioxide": 0.927723093642053
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": 552.2210301524069,
+      "expected": {
+        "temperature_k": 313.0,
+        "phase": "vapor-only",
+        "vapor_fraction_apparent_molar": 1.0,
+        "liquid_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.07227690635794703,
+          "carbon-dioxide": 0.927723093642053
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.0,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 0.0,
+          "aqueous:hydroxide": 0.0,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_ph": null,
+        "liquid_enthalpy_j": 0.0,
+        "vapor_enthalpy_j": 552.2210301524069,
+        "total_enthalpy_j_per_mol_apparent_feed": 552.2210301524069
+      }
+    },
+    {
+      "id": "vapor-interior",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.01,
+        "carbon-dioxide": 0.99
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -57.45125363459306,
+      "expected": {
+        "temperature_k": 296.6,
+        "phase": "vapor-only",
+        "vapor_fraction_apparent_molar": 1.0,
+        "liquid_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.01,
+          "carbon-dioxide": 0.99
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.0,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 0.0,
+          "aqueous:hydroxide": 0.0,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_ph": null,
+        "liquid_enthalpy_j": 0.0,
+        "vapor_enthalpy_j": -57.45125363459306,
+        "total_enthalpy_j_per_mol_apparent_feed": -57.45125363459306
+      }
+    },
+    {
+      "id": "pure-co2-upper-temperature",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.0,
+        "carbon-dioxide": 1.0
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": 556.3420005856339,
+      "expected": {
+        "temperature_k": 313.0,
+        "phase": "vapor-only",
+        "vapor_fraction_apparent_molar": 1.0,
+        "liquid_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 1.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.0,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 0.0,
+          "aqueous:hydroxide": 0.0,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_ph": null,
+        "liquid_enthalpy_j": 0.0,
+        "vapor_enthalpy_j": 556.3420005856339,
+        "total_enthalpy_j_per_mol_apparent_feed": 556.3420005856339
+      }
+    }
+  ],
+  "failure_cases": [
+    {
+      "id": "enthalpy-below-bracket",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.38,
+        "carbon-dioxide": 0.62
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -16899.375827764266,
+      "equilibrium_enthalpy_bracket_j_per_mol_apparent_feed": [
+        -16799.375827764266,
+        -13889.242104810823
+      ],
+      "expected_error": "outside-enthalpy-bracket"
+    },
+    {
+      "id": "enthalpy-above-bracket",
+      "pressure_pa": 101325.0,
+      "feed_apparent_mol": {
+        "water": 0.38,
+        "carbon-dioxide": 0.62
+      },
+      "target_enthalpy_j_per_mol_apparent_feed": -13789.242104810823,
+      "equilibrium_enthalpy_bracket_j_per_mol_apparent_feed": [
+        -16799.375827764266,
+        -13889.242104810823
+      ],
+      "expected_error": "outside-enthalpy-bracket"
+    }
+  ]
+}

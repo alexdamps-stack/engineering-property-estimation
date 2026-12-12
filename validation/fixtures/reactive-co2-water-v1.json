@@ -1,0 +1,514 @@
+{
+  "schema": "reactive-co2-water-v1",
+  "status": "candidate-formulation-matched-implementation-reference",
+  "qualification_scope": "Numerical comparison for the declared model only. Experimental validation is outside scope.",
+  "catalog_scope_note": "Each liquid case is checked against the catalog's apparent solute limit on the apparent water mass basis.",
+  "generator": {
+    "path": "validation/electrolytes/generate-reactive-co2-water-reference.py",
+    "method": "Python standard-library Decimal. Direct charge and apparent inventory equations with scalar bisection and an apparent-mole lever rule.",
+    "decimal_precision": 60
+  },
+  "aqueous_chemistry_input": {
+    "path": "data/source-extracts/aqueous-speciation-v1.json",
+    "sha256": "b2d97913ac1e11b167e952c1fac47a2642bb21b83c013be93ccec0abb3cf0bd9",
+    "version": "1.0.0",
+    "source": "Parkhurst (1995), USGS WRI 95-4227, Attachment B, PHREEQC.DAT; water molar mass from the embedded water component",
+    "source_url": "https://pubs.usgs.gov/wri/1995/4227/report.pdf#page=144",
+    "equilibrium_constant_basis": "molality_infinite_dilution_pure_liquid_water",
+    "single_liquid_max_apparent_solute_mol_per_kg_feed_water": 1.0,
+    "feed_mappings": [
+      {
+        "id": "water",
+        "aliases": [
+          "cas:7732-18-5"
+        ],
+        "elements": {
+          "H": 2,
+          "O": 1
+        },
+        "species": {
+          "aqueous:water": 1
+        },
+        "reactions": [
+          "water-dissociation"
+        ]
+      },
+      {
+        "id": "carbon-dioxide",
+        "aliases": [
+          "cas:124-38-9"
+        ],
+        "elements": {
+          "C": 1,
+          "O": 2
+        },
+        "species": {
+          "aqueous:carbon-dioxide": 1
+        },
+        "reactions": [
+          "bicarbonate-association",
+          "carbon-dioxide-association"
+        ]
+      }
+    ],
+    "reactions": [
+      {
+        "id": "water-dissociation",
+        "stoichiometry": {
+          "aqueous:water": -1,
+          "aqueous:hydrogen-ion": 1,
+          "aqueous:hydroxide": 1
+        },
+        "log10_k": -14.0
+      },
+      {
+        "id": "bicarbonate-association",
+        "stoichiometry": {
+          "aqueous:carbonate": -1,
+          "aqueous:hydrogen-ion": -1,
+          "aqueous:bicarbonate": 1
+        },
+        "log10_k": 10.329
+      },
+      {
+        "id": "carbon-dioxide-association",
+        "stoichiometry": {
+          "aqueous:carbonate": -1,
+          "aqueous:hydrogen-ion": -2,
+          "aqueous:carbon-dioxide": 1,
+          "aqueous:water": 1
+        },
+        "log10_k": 16.681
+      }
+    ]
+  },
+  "formulation": {
+    "temperature_k": 298.15,
+    "pressure_pa": 101325.0,
+    "vapor": "ideal gas, molecular water and carbon dioxide only",
+    "solute_activities": "molality divided by the 1 mol/kg water standard",
+    "water_activity": 1,
+    "water_molar_mass_kg_per_mol": 0.018015268,
+    "water_saturation_pressure_pa": 3169.8,
+    "molecular_co2_molality_relation": "m_CO2 = (0.00033 / 997.0474) * p_CO2",
+    "molecular_co2_concentration_coefficient_mol_per_m3_per_pa": 0.00033,
+    "reference_water_density_kg_per_m3": 997.0474,
+    "molecular_co2_molality_basis": "Divide the specified volumetric Henry coefficient by the reference water density to convert mol/m\u00b3/Pa to mol/kg water/Pa. Multiply by CO2 partial pressure in Pa.",
+    "molecular_co2_molality_coefficient_mol_per_kg_water_per_pa": 3.309772434088891e-07
+  },
+  "phase_boundaries": {
+    "basis": "Apparent liquid inventories use C as CO2 and O - 2 C as water. Vapor fraction uses the sum of apparent feed moles.",
+    "bubble_feed_co2_mole_fraction": 0.0005870835390055025,
+    "dew_feed_co2_mole_fraction": 0.9687165062916359,
+    "saturated_liquid_molecular_co2_mol_per_kg_water": 0.03248713752224819,
+    "saturated_liquid_apparent_solute_mol_per_kg_apparent_water": 0.032607253389431066,
+    "near_boundary_feed_co2_mole_fraction_offset": 1e-06
+  },
+  "comparison_budget_rule": "Candidate budgets use abs(actual - expected) <= atol + rtol * abs(expected). Phase labels and null fields match exactly.",
+  "comparison_budget_basis": "Chemistry comparisons follow the closed-carbonate reference budgets. Phase amount and pressure budgets resolve the selected near-boundary split and homogeneous stability signals.",
+  "comparison_budgets": {
+    "vapor_fraction_apparent_molar": {
+      "atol": 1e-09,
+      "rtol": 0,
+      "unit": "1"
+    },
+    "apparent_phase_amount": {
+      "atol": 1e-09,
+      "rtol": 1e-08,
+      "unit": "mol"
+    },
+    "liquid_true_species_mol": {
+      "atol": 1e-12,
+      "rtol": 2e-07,
+      "unit": "mol"
+    },
+    "liquid_solvent_water_kg": {
+      "atol": 1e-11,
+      "rtol": 2e-07,
+      "unit": "kg"
+    },
+    "liquid_solute_molality_mol_per_kg_water": {
+      "atol": 1e-12,
+      "rtol": 2e-07,
+      "unit": "mol/kg water"
+    },
+    "liquid_ph": {
+      "atol": 2e-07,
+      "rtol": 0,
+      "unit": "1"
+    },
+    "pressure": {
+      "atol": 0.001,
+      "rtol": 0,
+      "unit": "Pa"
+    },
+    "element_balance": {
+      "atol": 1e-09,
+      "rtol": 0,
+      "unit": "mol"
+    },
+    "charge_balance": {
+      "atol": 1e-12,
+      "rtol": 0,
+      "unit": "equivalents"
+    },
+    "ln_mass_action_residual": {
+      "atol": 1e-08,
+      "rtol": 0,
+      "unit": "1"
+    }
+  },
+  "cases": [
+    {
+      "id": "pure-water",
+      "feed_apparent_mol": {
+        "water": 1.0,
+        "carbon-dioxide": 0.0
+      },
+      "expected": {
+        "phase": "liquid-only",
+        "vapor_fraction_apparent_molar": 0.0,
+        "liquid_apparent_mol": {
+          "water": 1.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.9999999981984732,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 1.8015267967545011e-09,
+          "aqueous:hydroxide": 1.8015267967545011e-09,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_solvent_water_kg": 0.01801526796754501,
+        "liquid_solute_molality_mol_per_kg_water": {
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 1e-07,
+          "aqueous:hydroxide": 1e-07,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_ph": 7.0,
+        "vapor_partial_pressure_pa": null,
+        "liquid_incipient_vapor_pressure_excess_pa": -98155.2,
+        "vapor_water_saturation_pressure_excess_pa": null
+      }
+    },
+    {
+      "id": "liquid-interior",
+      "feed_apparent_mol": {
+        "water": 0.9999,
+        "carbon-dioxide": 0.0001
+      },
+      "expected": {
+        "phase": "liquid-only",
+        "vapor_fraction_apparent_molar": 0.0,
+        "liquid_apparent_mol": {
+          "water": 0.9999,
+          "carbon-dioxide": 0.0001
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.999899109044538,
+          "aqueous:carbon-dioxide": 9.910904818004948e-05,
+          "aqueous:hydrogen-ion": 8.909563064189053e-07,
+          "aqueous:hydroxide": 3.641978779233727e-12,
+          "aqueous:bicarbonate": 8.909509754609086e-07,
+          "aqueous:carbonate": 8.444896087042051e-13
+        },
+        "liquid_solvent_water_kg": 0.018013450422398578,
+        "liquid_solute_molality_mol_per_kg_water": {
+          "aqueous:carbon-dioxide": 0.0055019469261043796,
+          "aqueous:hydrogen-ion": 4.946061334873733e-05,
+          "aqueous:hydroxide": 2.0218107546487367e-10,
+          "aqueous:bicarbonate": 4.946031740554646e-05,
+          "aqueous:carbonate": 4.6881057704199535e-11
+        },
+        "liquid_ph": 4.305740502363713,
+        "vapor_partial_pressure_pa": null,
+        "liquid_incipient_vapor_pressure_excess_pa": -81531.86097693829,
+        "vapor_water_saturation_pressure_excess_pa": null
+      }
+    },
+    {
+      "id": "bubble-liquid-side",
+      "feed_apparent_mol": {
+        "water": 0.999413916461,
+        "carbon-dioxide": 0.000586083539
+      },
+      "expected": {
+        "phase": "liquid-only",
+        "vapor_fraction_apparent_molar": 0.0,
+        "liquid_apparent_mol": {
+          "water": 0.999413916461,
+          "carbon-dioxide": 0.000586083539
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.9994117543899459,
+          "aqueous:carbon-dioxide": 0.0005839214694452644,
+          "aqueous:hydrogen-ion": 2.162071898157728e-06,
+          "aqueous:hydroxide": 1.4993403485210824e-12,
+          "aqueous:bicarbonate": 2.1620687106537652e-06,
+          "aqueous:carbonate": 8.44081807314655e-13
+        },
+        "liquid_solvent_water_kg": 0.01800467059768505,
+        "liquid_solute_molality_mol_per_kg_water": {
+          "aqueous:carbon-dioxide": 0.03243166634330661,
+          "aqueous:hydrogen-ion": 0.00012008394635310441,
+          "aqueous:hydroxide": 8.327507800747323e-11,
+          "aqueous:bicarbonate": 0.00012008376931548821,
+          "aqueous:carbonate": 4.688126909820737e-11
+        },
+        "liquid_ph": 3.9205150481863824,
+        "vapor_partial_pressure_pa": null,
+        "liquid_incipient_vapor_pressure_excess_pa": -167.59816587465613,
+        "vapor_water_saturation_pressure_excess_pa": null
+      }
+    },
+    {
+      "id": "bubble-two-phase-side",
+      "feed_apparent_mol": {
+        "water": 0.999411916461,
+        "carbon-dioxide": 0.000588083539
+      },
+      "expected": {
+        "phase": "two-phase",
+        "vapor_fraction_apparent_molar": 1.032919742955727e-06,
+        "liquid_apparent_mol": {
+          "water": 0.9994118841476617,
+          "carbon-dioxide": 0.0005870829325953243
+        },
+        "vapor_apparent_mol": {
+          "water": 3.231333828000063e-08,
+          "carbon-dioxide": 1.0006064046757266e-06
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.9994097202327982,
+          "aqueous:carbon-dioxide": 0.0005849190192298291,
+          "aqueous:hydrogen-ion": 2.1639157076319214e-06,
+          "aqueous:hydroxide": 1.4980567061598746e-12,
+          "aqueous:bicarbonate": 2.1639125214150336e-06,
+          "aqueous:carbonate": 8.44080090871384e-13
+        },
+        "liquid_solvent_water_kg": 0.018004633951798882,
+        "liquid_solute_molality_mol_per_kg_water": {
+          "aqueous:carbon-dioxide": 0.03248713752224819,
+          "aqueous:hydrogen-ion": 0.00012018659826270557,
+          "aqueous:hydroxide": 8.320395239194521e-11,
+          "aqueous:bicarbonate": 0.00012018642129621481,
+          "aqueous:carbonate": 4.688126918498391e-11
+        },
+        "liquid_ph": 3.9201439568345036,
+        "vapor_partial_pressure_pa": {
+          "water": 3169.8,
+          "carbon-dioxide": 98155.2
+        },
+        "liquid_incipient_vapor_pressure_excess_pa": 0.0,
+        "vapor_water_saturation_pressure_excess_pa": 2e-56
+      }
+    },
+    {
+      "id": "two-phase-interior",
+      "feed_apparent_mol": {
+        "water": 0.5,
+        "carbon-dioxide": 0.5
+      },
+      "expected": {
+        "phase": "two-phase",
+        "vapor_fraction_apparent_molar": 0.515853464138132,
+        "liquid_apparent_mol": {
+          "water": 0.48386230140019687,
+          "carbon-dioxide": 0.00028423446167103985
+        },
+        "vapor_apparent_mol": {
+          "water": 0.01613769859980312,
+          "carbon-dioxide": 0.49971576553832897
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.48386125374722966,
+          "aqueous:carbon-dioxide": 0.0002831868094290895,
+          "aqueous:hydrogen-ion": 1.047653375888933e-06,
+          "aqueous:hydroxide": 7.252797139676792e-13,
+          "aqueous:bicarbonate": 1.0476518332914708e-06,
+          "aqueous:carbonate": 4.0865887409717043e-13
+        },
+        "liquid_solvent_water_kg": 0.008716890161072346,
+        "liquid_solute_molality_mol_per_kg_water": {
+          "aqueous:carbon-dioxide": 0.03248713752224819,
+          "aqueous:hydrogen-ion": 0.00012018659826270557,
+          "aqueous:hydroxide": 8.320395239194521e-11,
+          "aqueous:bicarbonate": 0.00012018642129621481,
+          "aqueous:carbonate": 4.688126918498391e-11
+        },
+        "liquid_ph": 3.9201439568345036,
+        "vapor_partial_pressure_pa": {
+          "water": 3169.8,
+          "carbon-dioxide": 98155.2
+        },
+        "liquid_incipient_vapor_pressure_excess_pa": 0.0,
+        "vapor_water_saturation_pressure_excess_pa": 3e-56
+      }
+    },
+    {
+      "id": "dew-two-phase-side",
+      "feed_apparent_mol": {
+        "water": 0.031284493708,
+        "carbon-dioxide": 0.968715506292
+      },
+      "expected": {
+        "phase": "two-phase",
+        "vapor_fraction_apparent_molar": 0.9999989670806275,
+        "liquid_apparent_mol": {
+          "water": 1.0323129625154188e-06,
+          "carbon-dioxide": 6.064099607006229e-10
+        },
+        "vapor_apparent_mol": {
+          "water": 0.03128346139503749,
+          "carbon-dioxide": 0.9687155056855901
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 1.032310727363527e-06,
+          "aqueous:carbon-dioxide": 6.041748103563121e-10,
+          "aqueous:hydrogen-ion": 2.2351527635518e-12,
+          "aqueous:hydroxide": 1.5473733911728253e-18,
+          "aqueous:bicarbonate": 2.235149472443252e-12,
+          "aqueous:carbonate": 8.718675783516906e-19
+        },
+        "liquid_solvent_water_kg": 1.8597354412728872e-08,
+        "liquid_solute_molality_mol_per_kg_water": {
+          "aqueous:carbon-dioxide": 0.03248713752224819,
+          "aqueous:hydrogen-ion": 0.00012018659826270557,
+          "aqueous:hydroxide": 8.320395239194521e-11,
+          "aqueous:bicarbonate": 0.00012018642129621481,
+          "aqueous:carbonate": 4.688126918498391e-11
+        },
+        "liquid_ph": 3.9201439568345036,
+        "vapor_partial_pressure_pa": {
+          "water": 3169.8,
+          "carbon-dioxide": 98155.2
+        },
+        "liquid_incipient_vapor_pressure_excess_pa": 0.0,
+        "vapor_water_saturation_pressure_excess_pa": 3e-56
+      }
+    },
+    {
+      "id": "dew-vapor-side",
+      "feed_apparent_mol": {
+        "water": 0.031282493708,
+        "carbon-dioxide": 0.968717506292
+      },
+      "expected": {
+        "phase": "vapor-only",
+        "vapor_fraction_apparent_molar": 1.0,
+        "liquid_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.031282493708,
+          "carbon-dioxide": 0.968717506292
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.0,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 0.0,
+          "aqueous:hydroxide": 0.0,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_solvent_water_kg": 0.0,
+        "liquid_solute_molality_mol_per_kg_water": null,
+        "liquid_ph": null,
+        "vapor_partial_pressure_pa": {
+          "water": 3169.6986749631,
+          "carbon-dioxide": 98155.3013250369
+        },
+        "liquid_incipient_vapor_pressure_excess_pa": null,
+        "vapor_water_saturation_pressure_excess_pa": -0.1013250369
+      }
+    },
+    {
+      "id": "vapor-interior",
+      "feed_apparent_mol": {
+        "water": 0.01,
+        "carbon-dioxide": 0.99
+      },
+      "expected": {
+        "phase": "vapor-only",
+        "vapor_fraction_apparent_molar": 1.0,
+        "liquid_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.01,
+          "carbon-dioxide": 0.99
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.0,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 0.0,
+          "aqueous:hydroxide": 0.0,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_solvent_water_kg": 0.0,
+        "liquid_solute_molality_mol_per_kg_water": null,
+        "liquid_ph": null,
+        "vapor_partial_pressure_pa": {
+          "water": 1013.25,
+          "carbon-dioxide": 100311.75
+        },
+        "liquid_incipient_vapor_pressure_excess_pa": null,
+        "vapor_water_saturation_pressure_excess_pa": -2156.55
+      }
+    },
+    {
+      "id": "pure-co2",
+      "feed_apparent_mol": {
+        "water": 0.0,
+        "carbon-dioxide": 1.0
+      },
+      "expected": {
+        "phase": "vapor-only",
+        "vapor_fraction_apparent_molar": 1.0,
+        "liquid_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 0.0
+        },
+        "vapor_apparent_mol": {
+          "water": 0.0,
+          "carbon-dioxide": 1.0
+        },
+        "liquid_true_species_mol": {
+          "aqueous:water": 0.0,
+          "aqueous:carbon-dioxide": 0.0,
+          "aqueous:hydrogen-ion": 0.0,
+          "aqueous:hydroxide": 0.0,
+          "aqueous:bicarbonate": 0.0,
+          "aqueous:carbonate": 0.0
+        },
+        "liquid_solvent_water_kg": 0.0,
+        "liquid_solute_molality_mol_per_kg_water": null,
+        "liquid_ph": null,
+        "vapor_partial_pressure_pa": {
+          "water": 0.0,
+          "carbon-dioxide": 101325.0
+        },
+        "liquid_incipient_vapor_pressure_excess_pa": null,
+        "vapor_water_saturation_pressure_excess_pa": -3169.8
+      }
+    }
+  ]
+}
