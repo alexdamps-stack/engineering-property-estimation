@@ -91,3 +91,40 @@ establishes numerical closure for this chemical system.
 The explicit aqueous MEA chemistry dataset also uses
 `speciate_aqueous`, with its own standard states, inventory bounds and
 activity provider requirements. [MEA dataset and qualification status](aqueous-amine-status.md)
+
+## Reactive CO₂–water TP equilibrium
+
+`thermo_solvers::reactive_co2_water::reactive_co2_water_tp` couples the same
+carbonate chemistry to an ideal vapor at 298.15 K and 101325 Pa. It accepts
+apparent water and CO₂ in moles and returns apparent phase inventories and,
+when liquid is present, true aqueous species and pH. At the bubble and dew
+boundaries it omits the zero-amount phase.
+
+The liquid uses ideal molal solute activities and unit water activity. The
+water saturation pressure is fixed at 3169.8 Pa. The neutral dissolved CO₂
+molality uses the pinned freshwater Henry solubility coefficient, 0.00033
+mol/(m³ Pa), divided by the fixed water density of 997.0474 kg/m³. The flash
+uses this coefficient for the catalog's neutral CO₂* pool, which includes
+hydrated carbonic acid in its effective dissociation constant. The carbonate
+solver partitions total dissolved carbon among this pool, bicarbonate and
+carbonate. The saturated liquid contains
+about 0.03261 mol of apparent CO₂ per kg of apparent water, within the catalog's
+1 mol/kg limit.
+
+The independent Decimal fixture covers phase appearance, both pure feeds,
+phase amounts and aqueous speciation. This is a fixed-state solver API.
+Pressure–enthalpy flash, flowsheet package selection and experimental
+qualification remain open. [Reference reproduction](../validation/electrolytes/README.md#reactive-co₂water-tp-reference)
+
+For PH, the first candidate scope is salt-free CO₂–water over a narrow
+temperature interval at 101325 Pa. Use analytical carbonate equilibrium
+constants as functions of temperature and derive reaction enthalpies from
+the same expressions. Derive water and neutral CO₂ transfer enthalpies from
+the phase-transfer standards and use a common reference for the two phases.
+Before using the liquid activities in an enthalpy model, use a solvent
+activity consistent with the ideal molal solute activities. Qualify against
+a formulation-matched calculation first, then compare measured uptake and
+dissolution heat on their reported molecular or total-carbon bases.
+[PHREEQC equilibrium constants](https://water.usgs.gov/water-resources/software/PHREEQC/documentation/phreeqc3-html/phreeqc3-50.htm) ·
+[IAPWS Henry correlations](https://iapws.org/technical-guidance/release/HenGuide) ·
+[CO₂ dissolution calorimetry](https://doi.org/10.1016/0021-9614(78)90029-0)

@@ -6,6 +6,21 @@ equilibrium problem. `observed_nacl` assesses agreement with experimental
 series. The checked-in inputs fix the sources, recipes and budgets before
 comparison. This evidence covers a single aqueous phase at 298.15 K.
 
+## Reactive CO₂–water TP reference
+
+The standalone Decimal generator solves charge and apparent-inventory
+balances and computes phase splits independently of the Rust implementation.
+It uses the embedded carbonate reaction constants and fixed model conventions
+at 298.15 K and 101325 Pa. The nine cases include pure feeds, single-phase and
+two-phase states, and a point on each side of both phase boundaries. The
+comparison verifies the stated formulation. Comparison with measured VLE and
+calorimetry remains separate work.
+
+```sh
+python validation/electrolytes/generate-reactive-co2-water-reference.py --check
+cargo test -p thermo-solvers --locked --test reactive_co2_water_reference
+```
+
 ## NaCl source and calibration record
 
 | Purpose | Selection and provenance | Redistribution |
