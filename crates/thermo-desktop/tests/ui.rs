@@ -18335,6 +18335,9 @@ fn property_analysis_calculation_types_show_their_inputs_and_results() {
             if let Some(table) = h.query_by_role_and_label(Role::Table, "Property analysis results")
             {
                 table.get_by_role_and_label(Role::ColumnHeader, header);
+                if matches!(calculation, "Bubble point" | "Dew point") {
+                    table.get_by_role_and_label(Role::RowHeader, "propane (C₃H₈)");
+                }
                 break;
             }
             if let Some(error) = h.query_by_label_contains("Stopped at point") {
@@ -18369,12 +18372,20 @@ fn property_analysis_copies_a_current_stream_in_either_basis() {
         h.run();
         select_property_section(&mut h, "Property analysis");
 
-        for (basis, sum) in [("Mole", "Sum 100 mol%"), ("Mass", "Sum 100 wt%")] {
+        for (basis, field, sum) in [
+            (
+                "Mole",
+                "carbon dioxide mole fraction (mol%)",
+                "Sum 100 mol%",
+            ),
+            ("Mass", "carbon dioxide mass fraction (wt%)", "Sum 100 wt%"),
+        ] {
             dropdown_trigger(&h, "Composition basis").click_accesskit();
             h.run();
             h.get_by_role_and_label(Role::ListBoxOption, basis)
                 .click_accesskit();
             h.run();
+            h.get_by_role_and_label(Role::SpinButton, field);
             dropdown_trigger(&h, "Copy from stream").focus();
             h.run();
             key(&mut h, Key::Enter);
