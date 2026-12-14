@@ -6038,6 +6038,23 @@ fn snapshot_options() -> egui_kittest::SnapshotOptions {
 
 /// Renders and compares with the baseline (see module docs for tolerances).
 fn check_snapshot(h: &mut Harness<FlowsheetApp>, name: &str) {
+    let windows_name;
+    let name = if cfg!(windows)
+        && matches!(
+            name,
+            "comfortable_200_1280x800"
+                | "inspector_roles_column_light_classic"
+                | "inspector_roles_feed_light_classic"
+                | "inspector_roles_heater_light_classic"
+                | "palette_dark"
+                | "particle_feed_distribution_light"
+        ) {
+        // The Windows renderer differs by more than the pixel budget on these views.
+        windows_name = format!("{name}_windows");
+        windows_name.as_str()
+    } else {
+        name
+    };
     let _gpu = RENDER.lock().unwrap_or_else(|e| e.into_inner());
     h.snapshot_options(name, &snapshot_options());
 }
