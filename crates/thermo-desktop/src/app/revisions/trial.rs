@@ -9,7 +9,7 @@ use flowsheet_project::study_run::{
 
 use super::labels::{format_utc, run_by_id, run_label};
 use super::{FlowsheetApp, RevisionDialog};
-use crate::app::WorkspaceTab;
+use crate::app::{WorkspaceTab, workspace_tabs};
 use crate::{canvas, dialog_focus, editor::Selection, panels, ui_style};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,33 +257,28 @@ impl FlowsheetApp {
                     trial.app.show_workspace(ui);
                 }
             } else {
-                Panel::top("read only trial tabs").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for tab in [WorkspaceTab::Flowsheet, WorkspaceTab::Properties] {
-                            if ui
-                                .selectable_label(
-                                    !trial.show_results && trial.app.workspace_tab == tab,
-                                    tab.label(),
-                                )
-                                .clicked()
-                            {
-                                trial.app.workspace_tab = tab;
-                                trial.show_results = false;
-                            }
-                        }
-                        if trial.recorded_run.is_some()
-                            && ui
-                                .selectable_label(trial.show_results, "Recorded results")
-                                .clicked()
-                        {
-                            trial.show_results = true;
-                        }
-                    });
-                });
+                let tabs = [WorkspaceTab::Flowsheet, WorkspaceTab::Properties];
+                let labels = [tabs[0].label(), tabs[1].label(), "Recorded results"];
+                let selected = if trial.show_results {
+                    tabs.len()
+                } else {
+                    usize::from(trial.app.workspace_tab == WorkspaceTab::Properties)
+                };
+                let (next, _) = workspace_tabs::show(
+                    ui,
+                    &labels[..tabs.len() + usize::from(trial.recorded_run.is_some())],
+                    selected,
+                    true,
+                );
+                trial.show_results = next == tabs.len();
+                if let Some(&tab) = tabs.get(next) {
+                    trial.app.workspace_tab = tab;
+                }
                 if trial.show_results
                     && let Some(run) = &trial.recorded_run
                 {
                     egui::CentralPanel::default().show(ui, |ui| {
+                        workspace_tabs::describe_panel(ui, "Recorded results");
                         trial.app.show_recorded_outcome(ui, run);
                     });
                 } else if trial.app.workspace_tab == WorkspaceTab::Properties {
@@ -436,6 +431,9 @@ impl FlowsheetApp {
                     );
                 });
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| canvas::show_read_only(ui, &mut self.editor));
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            workspace_tabs::describe_panel(ui, WorkspaceTab::Flowsheet.label());
+            canvas::show_read_only(ui, &mut self.editor);
+        });
     }
 }

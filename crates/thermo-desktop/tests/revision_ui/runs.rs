@@ -1,7 +1,7 @@
 use chrono::{TimeZone, Utc};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{self, Event, Key, Pos2, ViewportCommand};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use engineering_desktop_style::theme::ThemePreset;
 use flowsheet_core::UnitKind;
 use flowsheet_project::Project;
@@ -36,8 +36,10 @@ fn revision_ui_promotes_the_recorded_baseline_instead_of_the_live_draft() {
     button(&mut h, "Open inputs (read-only)");
     h.get_by_label_contains("Read-only copy · Run 1 ·");
     assert!(h.query_by_label_contains(&run.id).is_none());
-    h.get_by_label("Recorded results").click();
+    h.get_by_role_and_label(Role::Tab, "Recorded results")
+        .click();
     h.run();
+    h.get_by_role_and_label(Role::TabPanel, "Recorded results");
     h.get_by_label("Cancelled in UI test");
     button(&mut h, "Return to draft");
     menu(&mut h, "Revision history…");
@@ -185,6 +187,21 @@ fn revision_ui_titles_and_inspects_copies_in_every_theme() {
             assert!(issued, "{theme:?}: expected window title {expected}");
             h.run();
             let banner = h.get_by_label_contains(&expected).rect();
+            let tabs = h.get_by_role_and_label(Role::TabList, "Workspace");
+            let flowsheet = tabs.get_by_role_and_label(Role::Tab, "Flowsheet");
+            let properties = tabs.get_by_role_and_label(Role::Tab, "Properties");
+            assert!(flowsheet.rect().top() >= banner.bottom());
+            assert!(flowsheet.rect().height() >= 28.0);
+            assert_eq!(properties.rect().top(), flowsheet.rect().top());
+            flowsheet.focus();
+            h.run();
+            key(&mut h, Key::ArrowRight);
+            let properties = h.get_by_role_and_label(Role::Tab, "Properties");
+            assert!(properties.is_focused());
+            assert_eq!(properties.accesskit_node().is_selected(), Some(true));
+            h.get_by_role_and_label(Role::TabPanel, "Properties");
+            key(&mut h, Key::ArrowLeft);
+            assert!(h.get_by_role_and_label(Role::Tab, "Flowsheet").is_focused());
             let mut icon = egui::Rect::NOTHING;
             let mut text_height = 0.0;
             for clipped in &h.output().shapes {

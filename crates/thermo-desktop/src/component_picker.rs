@@ -163,7 +163,11 @@ impl ComponentPicker {
             filter.request_focus();
         }
         let query = self.filter.to_lowercase();
-        let height = (ui.ctx().content_rect().height() * 0.43).min(300.0);
+        let spacing = ui.spacing();
+        let footer = 2.0 * (spacing.interact_size.y + spacing.item_spacing.y) + 8.0;
+        let height = (ui.ctx().content_rect().height() * 0.43)
+            .min(300.0)
+            .min((ui.available_height() - footer).max(spacing.interact_size.y));
         let mut add = None;
         let mut remove = None;
         ui.columns(2, |columns| {

@@ -42,6 +42,7 @@ mod toolbar;
 use commands::{CommandDialog, CommandId, CsvSeparator};
 mod palette;
 mod revisions;
+mod workspace_tabs;
 pub use palette::palette_open_by_default;
 use palette::{Palette, palette_categories, palette_kinds};
 
@@ -79,6 +80,8 @@ enum WorkspaceTab {
 }
 
 impl WorkspaceTab {
+    const ALL: [Self; 3] = [Self::Flowsheet, Self::Properties, Self::ModelBuilder];
+
     fn label(self) -> &'static str {
         match self {
             Self::Flowsheet => "Flowsheet",
@@ -673,7 +676,8 @@ impl FlowsheetApp {
         self.update_title(&ctx);
 
         let popup_open = egui::Popup::is_any_open(&ctx);
-        Panel::top("menu").show(ui, |ui| self.workspace_header(ui));
+        Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        self.workspace_tabs(ui);
         if !self.dialog_open()
             && !self.inventory_control_open
             && !self.editing_project_properties()
@@ -720,6 +724,7 @@ impl FlowsheetApp {
                 let dialog_open = self.dialog_open();
                 let mut close = false;
                 egui::CentralPanel::default().show(ui, |ui| {
+                    workspace_tabs::describe_panel(ui, WorkspaceTab::ModelBuilder.label());
                     if let Some(builder) = &mut self.model_builder {
                         close = ui
                             .add_enabled_ui(!dialog_open, |ui| builder.show(ui, &mut self.editor))
@@ -895,100 +900,22 @@ impl FlowsheetApp {
         self.reveal_target = Some(target);
     }
 
-    fn workspace_header(&mut self, ui: &mut Ui) {
-        let tabs = [
-            WorkspaceTab::Flowsheet,
-            WorkspaceTab::Properties,
-            WorkspaceTab::ModelBuilder,
-        ];
-        let tabs = &tabs[..2 + usize::from(self.model_builder.is_some())];
-        let labels = || tabs.iter().map(|tab| tab.label());
-        if menu_bar::width(ui) + menu_bar::button_row_width(ui, labels()) > ui.available_width() {
-            // Tighten horizontal spacing at high interface scales, preserving text and height.
-            ui.spacing_mut().button_padding.x = 1.0;
-            ui.spacing_mut().item_spacing.x = 1.0;
+    fn workspace_tabs(&mut self, ui: &mut Ui) {
+        let labels = WorkspaceTab::ALL.map(WorkspaceTab::label);
+        let (next, focus) = workspace_tabs::show(
+            ui,
+            &labels[..2 + usize::from(self.model_builder.is_some())],
+            self.workspace_tab as usize,
+            !self.dialog_open(),
+        );
+        if self.workspace_tab != WorkspaceTab::ALL[next] {
+            self.select_workspace_tab(WorkspaceTab::ALL[next]);
         }
-        let header_width = |ui: &Ui| {
-            menu_bar::width(ui)
-                + menu_bar::button_row_width(ui, labels())
-                + ui.spacing().item_spacing.x
-        };
-        if header_width(ui) > ui.available_width() {
-            let font = egui::TextStyle::Small.resolve(ui.style());
-            ui.style_mut()
-                .text_styles
-                .insert(egui::TextStyle::Body, font);
-        }
-        let menu_width = menu_bar::width(ui);
-        let tab_width = menu_bar::button_row_width(ui, labels()) + ui.spacing().item_spacing.x;
-        if menu_width + tab_width > ui.available_width() {
-            self.menu_bar(ui);
-            self.workspace_tabs(ui, tabs);
-            return;
-        }
-        ui.horizontal(|ui| {
-            let width = menu_width.max(ui.available_width() - tab_width);
-            ui.allocate_ui_with_layout(
-                vec2(width, ui.spacing().interact_size.y),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| self.menu_bar(ui),
-            );
-            self.workspace_tabs(ui, tabs);
-        });
-    }
-
-    fn workspace_tabs(&mut self, ui: &mut Ui, tabs: &[WorkspaceTab]) {
-        ui.horizontal(|ui| {
-            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                node.set_role(Role::TabList);
-                node.set_label("Workspace");
-            });
-            if self.dialog_open() {
-                ui.disable();
-            }
-            let responses: Vec<_> = tabs
-                .iter()
-                .map(|&tab| ui.selectable_label(self.workspace_tab == tab, tab.label()))
-                .collect();
-            for (index, response) in responses.iter().enumerate() {
-                if response.clicked() {
-                    self.select_workspace_tab(tabs[index]);
-                }
-                if ui.is_enabled() && response.has_focus() {
-                    let neighbor = ui.input_mut(|input| {
-                        if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-                            Some((index + tabs.len() - 1) % tabs.len())
-                        } else if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
-                            Some((index + 1) % tabs.len())
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(neighbor) = neighbor {
-                        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-                        responses[neighbor].request_focus();
-                        self.select_workspace_tab(tabs[neighbor]);
-                    }
-                }
-            }
-            for (&tab, response) in tabs.iter().zip(responses) {
-                if self.workspace_tab == tab {
-                    self.workspace_focus_fallback = Some(response.id);
-                }
-                ui.ctx().accesskit_node_builder(response.id, |node| {
-                    node.set_role(Role::Tab);
-                    node.clear_toggled();
-                    node.set_selected(self.workspace_tab == tab);
-                });
-            }
-        });
+        self.workspace_focus_fallback = Some(focus);
     }
 
     fn show_project_properties(&mut self, ui: &mut Ui) {
-        ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-            node.set_role(Role::TabPanel);
-            node.set_label("Properties");
-        });
+        workspace_tabs::describe_panel(ui, WorkspaceTab::Properties.label());
         if self
             .component_editor
             .as_ref()
@@ -1012,7 +939,11 @@ impl FlowsheetApp {
                 ui.set_width(ui.available_width().min(560.0));
             }
             if let Some(setup) = &mut self.project_setup {
-                let (selection, cancel) = setup.show(ui);
+                let (selection, cancel) = ScrollArea::vertical()
+                    .id_salt("project_setup_scroll")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| setup.show(ui))
+                    .inner;
                 if let Some((selection, opener)) = selection {
                     if setup.replace_project {
                         self.request(Pending::CreateProject(selection), Some(opener));
@@ -1310,16 +1241,27 @@ impl FlowsheetApp {
             self.diagnostic_notice = None;
         }
         let mut action = None;
-        self.workspace_layout.show_results(ui, |ui| {
-            action = panels::bottom_panel(
-                ui,
-                &mut self.editor,
-                &mut self.bottom_tab,
-                &items,
-                &mut self.message_filter,
-                focus_results,
-            )
-        });
+        let previous_results_tab = self.bottom_tab;
+        let table_with_notice = ui_style::short_workspace(ui)
+            && self.bottom_tab != BottomTab::Messages
+            && matches!(
+                self.editor.solve_blocker(),
+                Some(crate::editor::SolveBlocker::Prerequisite(_))
+            );
+        self.workspace_layout
+            .show_results(ui, table_with_notice, |ui| {
+                action = panels::bottom_panel(
+                    ui,
+                    &mut self.editor,
+                    &mut self.bottom_tab,
+                    &items,
+                    &mut self.message_filter,
+                    focus_results,
+                )
+            });
+        if self.bottom_tab != previous_results_tab {
+            ui.request_repaint();
+        }
         let activated = match action {
             Some(panels::BottomPanelAction::Message(message)) => Some(message),
             Some(panels::BottomPanelAction::Tear(id)) => {
@@ -1394,6 +1336,7 @@ impl FlowsheetApp {
         let show_minimap = self.minimap_visible();
         let canvas_response = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
+                workspace_tabs::describe_panel(ui, WorkspaceTab::Flowsheet.label());
                 if analysis_only.is_some() {
                     egui::Frame::group(ui.style())
                         .fill(ui.visuals().panel_fill)
