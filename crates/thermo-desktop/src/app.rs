@@ -1428,8 +1428,6 @@ impl FlowsheetApp {
             !self.dialog_open() && !self.editing_project_properties(),
             |ui, menu, trigger| {
                 let builder = self.workspace_tab == WorkspaceTab::ModelBuilder;
-                let profiles = matches!(menu, Menu::Tools)
-                    .then(|| commands::utility_profile_commands(&self.editor));
                 let mut rows = |ui: &mut Ui, ids: &[CommandId]| {
                     commands::show_items(self, ui, trigger, ids.iter().copied());
                 };
@@ -1541,31 +1539,31 @@ impl FlowsheetApp {
                         }
                     }
                     Menu::Tools => {
+                        ui.strong("Properties");
                         rows(
                             ui,
-                            &[Components, EditComponents, PropertyModel, ChangeModel],
+                            &[
+                                Components,
+                                PropertyModel,
+                                Workbench(commands::Workbench::Utilities),
+                                Workbench(commands::Workbench::PropertyAnalysis),
+                                CalculatePhasePlot,
+                            ],
                         );
-                        rows(ui, &[Workbench(commands::Workbench::Utilities)]);
-                        menu_bar::submenu(ui, "Utility profile actions", |ui| {
-                            rows(ui, &commands::UtilityAction::GENERAL.map(Utility));
-                            if let Some(profiles) = &profiles {
-                                rows(ui, profiles);
-                            }
-                        });
-                        rows(ui, &[Workbench(commands::Workbench::PropertyAnalysis)]);
-                        menu_bar::submenu(ui, "Analysis actions", |ui| {
-                            rows(ui, &commands::AnalysisAction::ALL.map(Analysis));
-                            rows(ui, &[CalculatePhasePlot]);
-                        });
+                        ui.separator();
+                        ui.strong("Studies");
+                        rows(ui, &[CaseStudies, InventoryStudy]);
+                        ui.separator();
+                        ui.strong("Catalogs");
+                        rows(
+                            ui,
+                            &[
+                                ColumnCatalog(commands::ColumnCatalogAction::Packing),
+                                ColumnCatalog(commands::ColumnCatalogAction::Local),
+                            ],
+                        );
                         menu_bar::submenu(ui, "Worksheet", |ui| {
                             rows(ui, &commands::WorksheetAction::ALL.map(Worksheet));
-                        });
-                        menu_bar::submenu(ui, "Column catalogs", |ui| {
-                            rows(ui, &commands::ColumnCatalogAction::ALL.map(ColumnCatalog));
-                        });
-                        rows(ui, &[CaseStudies, InventoryStudy]);
-                        menu_bar::submenu(ui, "Study actions", |ui| {
-                            rows(ui, &crate::study::StudyAction::ALL.map(Study));
                         });
                     }
                     Menu::Help => rows(

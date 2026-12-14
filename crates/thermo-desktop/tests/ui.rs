@@ -4007,13 +4007,79 @@ fn insert_menu_places_boundaries_and_units_from_palette_categories() {
 }
 
 #[test]
+fn tools_groups_unique_commands_in_all_theme_presets() {
+    use egui::accesskit::Role;
+    use engineering_desktop_style::theme::ThemePreset;
+
+    for theme in ThemePreset::ALL {
+        let storage = LayoutStorage(BTreeMap::from([(
+            "desktop_theme_v1".into(),
+            format!("{theme:?}"),
+        )]));
+        let app = FlowsheetApp::with_demonstration().with_saved_workspace_layout(Some(&storage));
+        let mut h = harness(app, theme.base());
+        open_menu_path(&mut h, &["Tools"]);
+        let tools = h.get_by_role_and_label(Role::Menu, "Tools");
+        let mut previous = f32::NEG_INFINITY;
+        for (heading, rows) in [
+            (
+                "Properties",
+                [
+                    "Components…",
+                    "Property package…",
+                    "Utilities…",
+                    "Property analysis…",
+                    "Calculate phase plot",
+                ]
+                .as_slice(),
+            ),
+            (
+                "Studies",
+                &["Sensitivity and case studies…", "PI inventory study…"],
+            ),
+            (
+                "Catalogs",
+                &["Browse packings", "Browse local catalog", "Worksheet"],
+            ),
+        ] {
+            let top = tools
+                .get_by_role_and_label(Role::Label, heading)
+                .rect()
+                .top();
+            assert!(top > previous, "{theme:?} · {heading}");
+            previous = top;
+            for label in rows {
+                let row = tools.get_by_role_and_label(Role::MenuItem, label);
+                assert!(row.rect().top() > previous, "{theme:?} · {label}");
+                previous = row.rect().top();
+            }
+        }
+        for label in [
+            "Edit components",
+            "Property model…",
+            "Change model",
+            "Utility profile actions",
+            "Analysis actions",
+            "Study actions",
+            "Column catalogs",
+        ] {
+            assert!(
+                tools
+                    .query_by_role_and_label(Role::MenuItem, label)
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
 fn tools_and_help_open_their_workspaces_and_dialogs() {
     use egui::accesskit::Role;
 
     let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Dark);
     open_menu_path(&mut h, &["Tools"]);
     let tools = h.get_by_role_and_label(Role::Menu, "Tools");
-    for label in ["Components…", "Property model…", "PI inventory study…"] {
+    for label in ["Components…", "Property package…", "PI inventory study…"] {
         tools.get_by_role_and_label(Role::MenuItem, label);
     }
     tools
@@ -5164,6 +5230,61 @@ fn command_search_is_available_from_help_and_works_in_all_theme_presets() {
 }
 
 #[test]
+fn command_search_keeps_previous_tools_entries_and_submenu_terms() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(FlowsheetApp::with_demonstration(), egui::Theme::Light);
+    open_command_search(&mut h);
+    for (query, labels) in [
+        ("edit components", ["Edit components"].as_slice()),
+        ("change model", &["Change model"]),
+        ("change property package", &["Change model"]),
+        (
+            "utility profile actions",
+            &[
+                "New utility profile",
+                "Edit utility profile",
+                "Delete utility profile",
+                "Save utility profile",
+                "Cancel utility profile edit",
+            ],
+        ),
+        (
+            "analysis actions",
+            &[
+                "Run analysis",
+                "Estimate CO₂ partial pressure",
+                "Calculate phase plot",
+            ],
+        ),
+        (
+            "study actions",
+            &[
+                "Open saved study run…",
+                "Run study",
+                "Cancel study",
+                "Resume ordered study",
+                "Export study CSV…",
+            ],
+        ),
+        (
+            "column catalogs",
+            &["Browse packings", "Browse local catalog", "Clear packing"],
+        ),
+    ] {
+        search_for(&mut h, query);
+        for label in labels {
+            h.get_by_role_and_label(Role::ListItem, label);
+        }
+    }
+    search_for(&mut h, "property model");
+    h.get_by_role_and_label(Role::ListItem, "Property package…");
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(property_section(&h, "Property model").is_focused());
+}
+
+#[test]
 fn snapshot_command_search_light() {
     snapshot_command_search(egui::Theme::Light, "command_search_light", "stream");
 }
@@ -5423,7 +5544,7 @@ fn tools_deep_links_open_sections_in_wide_and_narrow_properties() {
         h.set_size(size).run();
         for (command, section, control) in [
             ("Components…", "Components", "Edit components"),
-            ("Property model…", "Property model", "Change model"),
+            ("Property package…", "Property model", "Change model"),
             ("Utilities…", "Utilities", "Utilities"),
             (
                 "Property analysis…",
@@ -5756,6 +5877,23 @@ fn snapshot_menu_shortcuts_and_overlay_light() {
     key(&mut light, Key::Escape);
     open_menu_path(&mut light, &["View", "Stream overlay"]);
     check_snapshot(&mut light, "menu_view_overlay_light");
+}
+
+#[test]
+fn snapshot_tools_menu() {
+    use egui_kittest::SnapshotResults;
+
+    let mut snapshots = SnapshotResults::new();
+    for (theme, name) in [
+        (egui::Theme::Light, "menu_tools_light"),
+        (egui::Theme::Dark, "menu_tools_dark"),
+    ] {
+        let mut h = harness(FlowsheetApp::with_demonstration(), theme);
+        open_menu_path(&mut h, &["Tools"]);
+        check_snapshot(&mut h, name);
+        snapshots.extend_harness(&mut h);
+    }
+    snapshots.unwrap();
 }
 
 #[test]
@@ -18001,7 +18139,7 @@ fn stream_phase_plot_keyboard_workflow_in_both_themes_and_widths() {
                         h.query_by_role_and_label(Role::DisclosureTriangle, header)
                             .is_none()
                     );
-                    open_menu_path(&mut h, &["Tools", "Analysis actions"]);
+                    open_menu_path(&mut h, &["Tools"]);
                     h.get_by_role_and_label(Role::MenuItem, calculate).focus();
                     h.run();
                     key(&mut h, Key::Enter);
